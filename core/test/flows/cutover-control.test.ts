@@ -38,7 +38,7 @@ describe("the cutover's kernel verbs", () => {
     cpSync(join(root, AUTH), join(root, "data/paperclip/home/state.db"));
     const instance = mkdtempSync(join(tmpdir(), "instance-"));
     writeFileSync(join(instance, "instance.yaml"), "product: x\n");
-    writeFileSync(join(root, ".env"), `SECRET=nope\nAIDENHQ_INSTANCE_DIR=${instance}\n`);
+    writeFileSync(join(root, ".env"), `SECRET=nope\nAIDENHQ_INSTANCE_DIR=${instance}\nAIDENHQ_INSTANCE_REPO=acme/instance\nAIDENHQ_PRODUCT_REPO=acme/product\n`);
     const to = mkdtempSync(join(tmpdir(), "staged-"));
     const logsTo = mkdtempSync(join(tmpdir(), "staged-logs-"));
     const out = await stageCopy({ from: root, to, logsFrom: open.deps.logs, logsTo, now: new Date() });
@@ -46,7 +46,7 @@ describe("the cutover's kernel verbs", () => {
     expect(existsSync(join(to, KERNEL))).toBe(true);
     expect(existsSync(join(to, "data/paperclip/home/state.db"))).toBe(false);
     expect(readFileSync(join(to, LEGACY_VAPID), "utf8")).toBe(readFileSync(join(root, LEGACY_VAPID), "utf8"));
-    expect(readFileSync(join(to, ".env"), "utf8")).toBe("AIDENHQ_INSTANCE_DIR=instance\n");
+    expect(readFileSync(join(to, ".env"), "utf8")).toBe("AIDENHQ_INSTANCE_DIR=instance\nAIDENHQ_INSTANCE_REPO=acme/instance\nAIDENHQ_PRODUCT_REPO=acme/product\n");
     expect(readFileSync(join(to, "instance/instance.yaml"), "utf8")).toBe("product: x\n");
     expect(existsSync(join(logsTo, "WOR-1-1.log"))).toBe(true);
     // A log already copied is kept.

@@ -6,7 +6,7 @@ import { APPS_REGISTRY, GATE_ACCOUNTS } from "./apps.ts";
 import { readOnlySqlite, sqliteFiles, stateFiles, withSqlite } from "./legacy.ts";
 import { STORE_PREFIXES } from "./map.ts";
 import { RUN_DAYS } from "./runs.ts";
-import { instanceDir } from "./settings.ts";
+import { ENV_REPO_SETTINGS, instanceDir, legacyEnv } from "./settings.ts";
 import { STORAGE } from "./tasks.ts";
 import { LEGACY_VAPID } from "./vault.ts";
 
@@ -126,8 +126,10 @@ async function copyStaged(o: CopyOpts): Promise<Staged> {
   const instance = instanceDir(o.from);
   if (instance) {
     for (const f of ["instance.yaml", "apps.yaml"]) if (existsSync(join(instance, f))) copy(join(instance, f), join(o.to, "instance", f));
-    writeFileSync(join(o.to, ".env"), "AIDENHQ_INSTANCE_DIR=instance\n");
   }
+  // The staged `.env` holds only what the import reads: the instance folder and the repositories legacy's kernel named (not secrets).
+  const env = [...(instance ? ["AIDENHQ_INSTANCE_DIR=instance"] : []), ...ENV_REPO_SETTINGS.flatMap(([, name]) => { const v = legacyEnv(o.from, name); return v ? [`${name}=${v}`] : []; })];
+  if (env.length) writeFileSync(join(o.to, ".env"), `${env.join("\n")}\n`);
   // The runner log of every job in the run-history window (a day more, so a job at the edge still finds its log). A log
   // already copied at the same size is kept: an earlier stage's copy is reused.
   if (o.logsFrom && o.logsTo) {

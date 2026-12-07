@@ -90,7 +90,7 @@ export function legacyEnv(root: string, name: string): string | undefined {
 /** The repositories legacy's kernel read from its `.env`, as the core's settings: the instance repo (`instance_repo`) and the
  * product repo (`github_product_repo`, unless instance.yaml's `product_repo` already carries it). The agents org is
  * `github_fleet_org`, carried with the instance's other settings. */
-const ENV_REPO_SETTINGS: [setting: string, env: string, unless?: string][] = [["instance_repo", "AIDENHQ_INSTANCE_REPO"], ["github_product_repo", "AIDENHQ_PRODUCT_REPO", "product_repo"]];
+export const ENV_REPO_SETTINGS: [setting: string, env: string, unless?: string][] = [["instance_repo", "AIDENHQ_INSTANCE_REPO"], ["github_product_repo", "AIDENHQ_PRODUCT_REPO", "product_repo"]];
 // ---- teams
 
 export const readInstance = (root: string) => {
