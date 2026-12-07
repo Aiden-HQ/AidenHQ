@@ -34,6 +34,31 @@ function fail(err: unknown, log: Logger, tool: string) {
   return { isError: true, content: [{ type: "text" as const, text: JSON.stringify({ error: message, code: err instanceof UserFacingError ? err.code : "internal" }) }] };
 }
 
+type VaultEntry = ReturnType<Vault["list"]>["entries"][number];
+
+/** A reply's own bounds (modules/AGENTS.md: under about 8,000 characters; Codex keeps about 3k tokens and drops the middle). */
+const LISTING_CHAR_BUDGET = 7000;
+/** At most 3 UTF-8 bytes per token, the densest common case (CJK text), so bytes/3 bounds tokens without a tokenizer. */
+const LISTING_BYTE_BUDGET = 7800;
+
+/**
+ * Trim a vault listing page until its rendered form fits both the character and the token budget.
+ * `more` says the vault holds entries after this page; the last kept path is the next cursor.
+ */
+export function fitListingPage(entries: VaultEntry[], more: boolean): { entries: VaultEntry[]; next?: string } {
+  const page = (list: VaultEntry[]) => {
+    const next = more || list.length < entries.length ? list[list.length - 1]?.path : undefined;
+    return next ? { entries: list, next } : { entries: list };
+  };
+  const fits = (list: VaultEntry[]) => {
+    const text = JSON.stringify(page(list), null, 2);
+    return text.length <= LISTING_CHAR_BUDGET && Buffer.byteLength(text, "utf8") <= LISTING_BYTE_BUDGET;
+  };
+  let kept = entries;
+  while (kept.length > 1 && !fits(kept)) kept = kept.slice(0, -1);
+  return page(kept);
+}
+
 export function buildServer(deps: ToolDeps): McpServer {
   const server = new McpServer({ name: "ops-mcp", version: "0.1.0" }, { instructions: SERVER_INSTRUCTIONS });
   const { meetings, vault, knowledge, voice, log } = deps;
@@ -171,6 +196,27 @@ export function buildServer(deps: ToolDeps): McpServer {
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     wrap("obsidian_search", (a: { query: string; limit: number }) => vault.search(a.query, a.limit)),
+  );
+
+  server.registerTool(
+    "obsidian_list",
+    {
+      title: "List notes with mtime and size",
+      description:
+        "Diff the vault since a previous run: notes in the allowed folders as { path, mtime (ISO 8601 UTC), size }, sorted by path, plus a sha256 with `hash`. `since` keeps notes at or after an instant; `prefix` one folder. Read-only.",
+      inputSchema: {
+        since: z.string().max(64).optional().describe("ISO 8601 instant; only notes with mtime at or after it"),
+        prefix: z.string().max(512).optional().describe("Vault-relative folder to limit the listing to, e.g. 'Projects'"),
+        after: z.string().max(512).optional().describe("Only notes whose path sorts after this one"),
+        hash: z.boolean().default(false).describe("Include a sha256 of each note's content (reads every listed file)"),
+        limit: z.number().int().min(1).max(1000).default(200),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    wrap("obsidian_list", (a: { since?: string; prefix?: string; after?: string; hash: boolean; limit: number }) => {
+      const { entries, more } = vault.list(a);
+      return fitListingPage(entries, more);
+    }),
   );
 
   server.registerTool(

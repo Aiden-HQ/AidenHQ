@@ -24,13 +24,15 @@ const APPLY_ARGS = obj({
   authority: { type: "array", minItems: 1, maxItems: 1000, items: { type: "string", maxLength: 4000, pattern: "^[^\\p{Cc}\\p{Cf}]+$" } },
   release: { type: "string", pattern: RELEASE_NAME.source },
   reapply: { type: "boolean" },
+  retry: { type: "boolean" },
 }, ["repo", "branch", "sha", "files"]);
 
 /** An apply's card, from its validated args and the diff the planner computed (bound by its hash in the record's targets). */
-export function applyCard(a: { repo: string; branch: string; sha: string; files: string[]; authority?: string[]; reapply?: boolean }, diff: string, line?: string): Card {
+export function applyCard(a: { repo: string; branch: string; sha: string; files: string[]; authority?: string[]; reapply?: boolean; retry?: boolean }, diff: string, line?: string): Card {
   const authority = a.authority?.length ? `\nModule changes:\n${a.authority.join("\n")}` : "";
   const identity = line ? `\n${line}` : "";
   if (a.reapply) return { target: `${a.repo} ${a.branch}`, sentence: `Re-apply the pin already on main (commit ${a.sha.slice(0, 12)}).`, changes: `Lands ${a.sha.slice(0, 12)} on ${a.repo}'s main and re-applies the live fleet: this host is not running the pin, so it installs it again. The commit changes no file.${authority}${identity}`, reads: "Nothing new.", cost: "No model cost; services restart.", details: diff };
+  if (a.retry) return { target: `${a.repo} ${a.branch}`, sentence: `Apply ${a.sha.slice(0, 12)} again: its last apply was refused before anything switched.`, changes: `Re-applies the instance's main (commit ${a.sha.slice(0, 12)}, already on ${a.repo}) on the live fleet: its newest apply was refused at validation, so nothing was switched and the commit changes no file now.${authority}${identity}`, reads: "Nothing new.", cost: "No model cost; services restart.", details: diff };
   return { target: `${a.repo} ${a.branch}`, sentence: `Apply a change to the fleet's configuration (commit ${a.sha.slice(0, 12)}).`, changes: `Lands ${a.sha.slice(0, 12)} on ${a.repo}'s main and re-applies the live fleet. Files: ${a.files.join(", ")}${authority}${identity}`, reads: "Nothing new.", cost: "No model cost; services restart.", details: diff };
 }
 

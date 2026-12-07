@@ -131,6 +131,7 @@ agents:
         - app_view
       ops_mcp?:
         - obsidian_search
+        - obsidian_list
         - obsidian_read
         - obsidian_read_document_map
         - meeting_note_correct

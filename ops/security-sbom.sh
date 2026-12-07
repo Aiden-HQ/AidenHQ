@@ -261,6 +261,8 @@ HOST_EXCLUDES=(
   './home/**' './root/**'
   './proc/**' './sys/**' './dev/**' './run/**' './tmp/**'
   './var/lib/docker/**' './var/lib/containerd/**'
+  # Cached .deb archives were installed once, not now: syft's deb-archive-cataloger would catalogue them as packages.
+  './var/cache/apt/archives/**'
 )
 # The pass's export directory is a sibling of $out, not below it, so excluding $out's own tree does not cover it: when
 # AIDENHQ_DATA_DIR sits on another disk (/srv/aidenhq-data, say) the host scan can reach it, and a staged container root

@@ -35,7 +35,7 @@ function kernel({ sides = undefined, modules = { modules: {}, marketplaces: [] }
     // Each launch is an apply that ends at once in a good generation of the instance's main, which contains the commit.
     db: records.db, pollMs: 5, generations: () => h.gens, contains: async () => true, tail: async () => "",
     codehost: { read: async () => commit(), land: async (s) => (h.lands.push(s), { landed: s.sha }) },
-    launch: async (u) => { h.launches.push(u); h.gens.push({ n: h.gens.length + 1, instance: "e".repeat(40), health: "good" }); },
+    launch: async (u, args) => { h.launches.push([u, ...(args ?? [])]); h.gens.push({ n: h.gens.length + 1, instance: "e".repeat(40), health: "good" }); },
     unit: async () => ({ loaded: false, active: "inactive", sub: "dead", result: "" }),
   });
   // kernel.apply is the kernel's own kind, planned and executed here.
@@ -205,6 +205,60 @@ test("a same-pin re-apply is an empty commit only the updater's flag allows", as
   const p = await planner({ args: { ...BUMP, reapply: true }, requester: UPDATER });
   assert.deepEqual([p.args.reapply, p.args.files], [true, []]);
   assert.match(p.card.sentence, /Re-apply the pin already on main/);
+  // A requester's own `retry` is never code's fact: it doesn't make an empty commit applyable.
+  await assert.rejects(planner({ args: { ...BUMP, retry: true } }), /retry is set by the planner/);
+});
+
+test("a commit already on the instance's main is applied again when its newest generation was refused, never when it failed", async () => {
+  const texts = { base: { "instance.yaml": yaml(OLD) }, head: { "instance.yaml": yaml(OLD) } };
+  // The commit is its own base: it is on the instance's main, and its diff against main is empty.
+  const gens = (...health: string[]) => () => health.map((h, i) => ({ n: i + 1, instance: COMMIT, health: h }));
+  const planner = (generations?: () => { n: number; instance?: string; health?: string }[], main = COMMIT) =>
+    createApplyPlanner({
+      instanceRepo: () => "acme/aidenhq-instance",
+      read: async () => ({ files: [], texts, diff: "", base: COMMIT, main }),
+      product: { onMain: async () => true, isAncestor: async () => true, log: async () => "" }, modules: () => ({}),
+      ...(generations ? { generations } : {}),
+    });
+  const p = await planner(gens("good", "refused"))({ args: BUMP });
+  assert.deepEqual([p.args.retry, p.args.files], [true, []]);
+  // A failed generation stays held until main moves: nothing is switched on a retry, and the host reverts a failed apply.
+  await assert.rejects(planner(gens("refused", "failed"))({ args: BUMP }), /changes nothing against the instance's main/);
+  await assert.rejects(planner(gens("refused", "pending"))({ args: BUMP }), /changes nothing against the instance's main/);
+  await assert.rejects(planner(gens("good"))({ args: BUMP }), /changes nothing against the instance's main/);
+  await assert.rejects(planner()({ args: BUMP }), /changes nothing against the instance's main/);
+  // A refused generation of another commit says nothing about this one.
+  const other = () => [{ n: 1, instance: OLD, health: "refused" }];
+  await assert.rejects(planner(other)({ args: BUMP }), /changes nothing against the instance's main/);
+  // Main moved past this commit: the retry applies main's tip, never this older commit under a card that names only it.
+  await assert.rejects(planner(gens("good", "refused"), OLD)({ args: BUMP }), /changes nothing against the instance's main/);
+});
+
+test("a retry applies exactly its commit at execution: the host is told it, and a main that moved past it is not applied", async () => {
+  const texts = { base: { "instance.yaml": yaml(OLD) }, head: { "instance.yaml": yaml(OLD) } };
+  const gens = () => [{ n: 1, instance: COMMIT, health: "refused" }];
+  const planner = createApplyPlanner({
+    instanceRepo: () => "acme/aidenhq-instance",
+    read: async () => ({ files: [], texts, diff: "", base: COMMIT, main: COMMIT }),
+    product: { onMain: async () => true, isAncestor: async () => true, log: async () => "" }, modules: () => ({}), generations: gens,
+  });
+  const records = openRecords(join(mkdtempSync(join(tmpdir(), "apply-retry-")), "kernel.db"));
+  const launches: string[][] = [];
+  const h = { gens: [...gens()] as { n: number; instance?: string; health?: string }[] };
+  const applies = createApply({
+    db: records.db, pollMs: 5, generations: () => h.gens, contains: async () => true, tail: async () => "",
+    codehost: { read: async () => ({ files: [], texts, diff: "", base: COMMIT, main: COMMIT }), land: async (s) => ({ landed: s.sha }) },
+    launch: async (u, args) => { launches.push([u, ...(args ?? [])]); h.gens.push({ n: h.gens.length + 1, instance: "e".repeat(40), health: "good" }); },
+    unit: async () => ({ loaded: false, active: "inactive", sub: "dead", result: "" }),
+  });
+  const plan = await planner({ args: BUMP });
+  assert.equal(plan.args.retry, true);
+  // The record carries the retry flag to the executor, which launches the host with the commit its card names.
+  const rec = { id: "r1", kind: "kernel.apply", args: plan.args, targets: { content: undefined } };
+  const out = await applies.execute(rec);
+  assert.equal(out.ok, true);
+  assert.deepEqual(launches[0]?.slice(1), [COMMIT]);
+  assert.equal(h.gens.at(-1)?.n, 2);
 });
 
 test("a change the rules refuse is refused at filing, saying why", async () => {

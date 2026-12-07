@@ -19,8 +19,8 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
   // Writes act as the owner on one account (`account`, default the primary): kernel write records (module.yaml tags them destructive: the AI reviewer decides first, gmail_label and gmail_mark_read excepted) needing the account's write scope.
   const rw = { readOnlyHint: false, destructiveHint: true, openWorldHint: true } as const;
   const writeAccount = z.string().max(320).optional().describe("Google account (email) to act as; default: primary");
-  // The ids gmail_read_thread answered: the write re-reads the thread and refuses if it gained or lost a message, so a reply that arrived while the call waited for review is not archived or trashed unseen.
-  const messageIds = z.array(z.string().min(1).max(200)).min(1).max(200).describe("The message ids gmail_read_thread returned for this thread, all of them across every page; the call refuses if the thread gained or lost a message since, so re-read it and ask the owner again");
+  // The ids gmail_read_thread answered: the write re-reads the thread and refuses if an id it read is gone (archive and trash also refuse a gained message), so a reply that arrived while the call waited for review is not archived or trashed unseen.
+  const messageIds = z.array(z.string().min(1).max(200)).min(1).max(200).describe("The message ids gmail_read_thread returned for this thread, all of them across every page; the call refuses if an id you read is gone (archive and trash also refuse a gained message), so re-read it and ask the owner again");
   // A retry after a confirmed failure (a Gmail error, never a changed thread): the kernel answers an identical call within ten
   // minutes with the failed record, so a retry names a new value to be a call of its own.
   const retryOf = z.string().min(1).max(200).optional().describe("Only on a retry after a failed archive/restore/trash/untrash: a new string for this attempt (e.g. a timestamp), so the kernel runs it instead of answering with the failed call's record. Omit on the first call; a changed thread is re-read and asked again, never retried");
