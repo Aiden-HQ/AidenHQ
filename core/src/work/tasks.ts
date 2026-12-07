@@ -10,7 +10,7 @@ import { maskSecrets } from "../text/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { TaskWaits } from "../writes/index.ts";
 import { routeTo } from "./teams.ts";
-import { pendingStep, taskStep, type Assignee, type PendingEvent, type PendingState, type Requester, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
+import { pendingStep, taskStep, type Assignee, type Filer, type PendingEvent, type PendingState, type Requester, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
 import { requesterOf } from "./requester.ts";
 
 export const ATTEMPT_CONTRACT = 1;
@@ -54,6 +54,7 @@ const TaskRow = z.object({
   waiting_on: WaitOnRow.nullable(),
   live_run: z.string().nullable(),
   parked: z.boolean(),
+  created_by: ActorSchema,
 });
 
 export async function emit(w: Pick<W, "tx" | "ws">, kind: string, o: { actor?: Actor; task?: TaskId; body?: unknown; sourceId?: string } = {}) {
@@ -181,9 +182,23 @@ export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Dat
   return next.liveRun && next.liveRun !== p.liveRun ? { revision: next.revision, spawn: next.liveRun } : { revision: next.revision };
 }
 
+// Who filed the task, for the owner's answer to reach: an agent's `task_create`, or a module's subscriber (the first
+// subscriber input names it, as box-ops reads it). Anything else (the owner, a connector, a schedule) has no filer.
+async function filerOf(w: Pick<W, "tx" | "ws">, task: TaskId, by: Actor): Promise<Filer | undefined> {
+  if (by.kind === "agent") return { kind: "agent", agent: by.agent };
+  if (by.kind !== "system") return undefined;
+  const { rows } = await w.tx.query(
+    `select i.body->>'module' as module from core.inputs i
+     where i.workspace_id = $1 and i.task_id = $2 and i.body->>'kind' = 'subscriber' order by i.revision limit 1`,
+    [w.ws, task],
+  );
+  const module = z.string().optional().parse(rows[0]?.module);
+  return module ? { kind: "module", module } : undefined;
+}
+
 async function loadTask(w: W, task: TaskId): Promise<TaskState> {
   const { rows } = await w.tx.query(
-    `select t.status, t.assignee_agent_id, t.assignee_user_id, t.waiting_on, p.live_run,
+    `select t.status, t.assignee_agent_id, t.assignee_user_id, t.waiting_on, p.live_run, t.created_by,
             exists (select 1 from core.team_routes r where r.workspace_id = t.workspace_id and r.task_id = t.id and r.blocked) as parked
      from core.tasks t left join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id and p.agent_id = t.assignee_agent_id
      where t.workspace_id = $1 and t.id = $2 for no key update of t`,
@@ -191,7 +206,9 @@ async function loadTask(w: W, task: TaskId): Promise<TaskState> {
   );
   const r = TaskRow.parse(rows[0]);
   const assignee: Assignee = r.assignee_agent_id ? { agent: r.assignee_agent_id } : { user: UserId.parse(r.assignee_user_id) };
-  return { status: r.status, assignee, waiting: r.waiting_on, run: r.live_run, ...(r.parked ? { parked: true } : {}) };
+  // Only an owner-held task needs its filer: an agent assignee is woken on the task itself.
+  const filer = r.assignee_agent_id ? undefined : await filerOf(w, task, r.created_by);
+  return { status: r.status, assignee, waiting: r.waiting_on, run: r.live_run, ...(r.parked ? { parked: true } : {}), ...(filer ? { filer } : {}) };
 }
 
 // Applies one task row under the task lock, with every effect in the caller's transaction.
@@ -245,6 +262,10 @@ export async function resumeWait(w: Pick<W, "tx" | "ws" | "engine">, wait: strin
   return put.rowCount ? "resumed" : "already";
 }
 
+// One agent's part of one owner task at a time: two runs looking for it at once find, or make, the same one.
+export const onePart = (w: Pick<W, "tx">, parent: TaskId, agent: AgentId) =>
+  w.tx.query("select pg_advisory_xact_lock(hashtext('core.part:' || $1 || ':' || $2))", [parent, agent]);
+
 async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor, due?: Date, hold?: boolean) {
   switch (fx.kind) {
     case "enqueue":
@@ -261,6 +282,38 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
       await notice(w, task, { body: redirectNote(r.number, r.asker), by: { kind: "system" }, effectKey: `redirect:${task}:${fx.agent}` });
       return;
     }
+    case "filer_part": {
+      await onePart(w, task, fx.agent);
+      const parent = z.object({ number: z.coerce.number(), title: z.string() }).parse(
+        (await w.tx.query("select number, title from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0],
+      );
+      const found = await w.tx.query(
+        "select id from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_agent_id = $3 and status not in ('done', 'cancelled') order by number limit 1",
+        [w.ws, task, fx.agent],
+      );
+      const key = `owner-reply:${fx.comment ?? randomUUID()}`;
+      const part = TaskId.optional().parse(found.rows[0]?.id)
+        ?? (await createTask(w, {
+          title: parent.title.slice(0, 200),
+          body: `Your part of the owner's task #${parent.number}.`,
+          assignee: { agent: fx.agent },
+          parent: task,
+          by: { kind: "system" },
+          authority: "owner",
+          quiet: true,
+          effect: { key: `${key}:${task}`, item: `owner-reply:${task}` },
+        }));
+      // The words are the wake, so they are not posted as a comment on the part (which would wake it twice).
+      await enqueue(w, { agent: fx.agent, task: part, key, input: fx.input, ...(fx.comment ? { comment: fx.comment } : {}) });
+      return;
+    }
+    case "owner_replied":
+      await emit(w, "task.owner_replied", {
+        task,
+        body: { task, module: fx.module, ...(fx.comment ? { comment: fx.comment } : {}) },
+        ...(fx.comment ? { sourceId: `task.owner_replied:${fx.comment}` } : {}),
+      });
+      return;
     case "signal":
       await resumeWait(w, fx.wait, fx.payload);
       return;

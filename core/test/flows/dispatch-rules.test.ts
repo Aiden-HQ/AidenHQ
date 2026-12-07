@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
-import { assign, comment, createTask, taskStep, type TaskState } from "../../src/work/index.ts";
+import { AgentId, AttemptId, TaskId, UserId } from "../../src/kinds/index.ts";
+import { assign, close, comment, createTask, taskStep, type TaskState } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 
 // The legacy dispatcher's two rules the core had lost: a task handed to its agent with no request is greeted instead of run, and
@@ -9,6 +9,9 @@ import { world, type World } from "../fixture.ts";
 const A = AgentId.parse(randomUUID());
 const B = AgentId.parse(randomUUID());
 const open: TaskState = { status: "open", assignee: { agent: A }, waiting: null, run: null };
+const T = TaskId.parse(randomUUID());
+const ownerUser = { kind: "user" as const, user: UserId.parse(randomUUID()) };
+const external = { kind: "connector" as const, connection: "slack", externalId: "U1", attestedOwner: false };
 const from = (agent: AgentId) => ({ kind: "agent" as const, agent, attempt: AttemptId.parse("run") });
 const say = (agent: AgentId, starts?: boolean) => ({ kind: "comment" as const, from: from(agent), authority: "owner" as const, ownerPrincipal: false, body: "hi", ...(starts === undefined ? {} : { starts }) });
 
@@ -25,6 +28,23 @@ describe("who starts work (reducer)", () => {
   });
   test("the assignee's words from a routine's run (its check-in) are new input there", () => {
     expect(taskStep(open, { ...say(A), fromRoutine: true }).effects.map((e) => e.kind)).toEqual(["enqueue"]);
+  });
+  test("only the owner's own words wake an owner task's filer: an agent's comment inheriting owner authority does not", () => {
+    const held: TaskState = { status: "open", assignee: { user: UserId.parse(randomUUID()) }, waiting: null, run: null, filer: { kind: "agent", agent: A } };
+    const byOwner = { kind: "comment" as const, from: ownerUser, authority: "owner" as const, ownerPrincipal: true, body: "Reboot at 02:00" };
+    expect(taskStep(held, byOwner).effects).toEqual([{ kind: "filer_part", agent: A, input: { sender: ownerUser, authority: "owner", body: { kind: "comment", body: "Reboot at 02:00" } } }]);
+    expect(taskStep(held, { ...byOwner, from: from(A), ownerPrincipal: false }).effects).toEqual([]);
+    expect(taskStep(held, { ...byOwner, from: external, ownerPrincipal: false }).effects).toEqual([]);
+    // A module filer gets an event, not a part; a task with no filer wakes nothing.
+    expect(taskStep({ ...held, filer: { kind: "module", module: "security" } }, byOwner).effects).toEqual([{ kind: "owner_replied", module: "security" }]);
+    const { filer: _none, ...unfiled } = held;
+    expect(taskStep(unfiled, byOwner).effects).toEqual([]);
+    // A task waiting on the owner's answer keeps its reply branch, and a filer gets no part from it.
+    const waiting: TaskState = { ...held, status: "waiting_owner", waiting: { kind: "reply", run: "r1", wait: "o:reply:q", requester: { kind: "owner" } } };
+    expect(taskStep(waiting, byOwner).effects.map((e) => e.kind)).toEqual(["signal", "event"]);
+    // A task waiting on an agent's reply is that agent's to answer, so the owner's words do not start the filer.
+    const agentWait: TaskState = { ...held, status: "waiting_owner", waiting: { kind: "reply", run: "r1", wait: "o:reply:q", requester: { kind: "agent", agent: B, task: T } } };
+    expect(taskStep(agentWait, byOwner).effects).toEqual([]);
   });
 });
 
@@ -174,5 +194,65 @@ describe("dispatch rules (shells)", () => {
     // The lead nobody manages, that others report to, is an overseer.
     await w.tx((x) => comment(x, task, { body: "from the lead", by: as(lead) }));
     expect(await inputs()).toBe(base + 3);
+  });
+
+  test("the owner's answer on an owner-held task wakes its agent filer on a part, carrying the words", async () => {
+    w = await world();
+    const a = await w.agent("a");
+    const by = { kind: "agent" as const, agent: a, attempt: AttemptId.parse("run") };
+    const task = await w.tx((x) => createTask(x, { title: "Reboot the host", assignee: { user: w.ownerId }, by, authority: "owner" }));
+    const before = Number((await w.q("select count(*)::int as n from core.inputs where task_id = $1", [task]))[0]?.n);
+    await w.tx((x) => comment(x, task, { body: "Reboot at 02:00", by: w.owner }));
+    const parts = await w.q("select id, assignee_agent_id, assignee_user_id, parent_id, status from core.tasks where parent_id = $1", [task]);
+    expect(parts).toHaveLength(1);
+    expect([parts[0]?.assignee_agent_id, parts[0]?.assignee_user_id]).toEqual([a, null]);
+    const part = TaskId.parse(parts[0]?.id);
+    expect(await w.q("select body from core.inputs where task_id = $1 and agent_id = $2", [part, a])).toEqual([{ body: { kind: "comment", body: "Reboot at 02:00" } }]);
+    // The owner's task stays the owner's, with the one comment it stored; the part is what ran.
+    const owner = await w.q("select assignee_agent_id, assignee_user_id, status from core.tasks where id = $1", [task]);
+    expect([owner[0]?.assignee_agent_id, owner[0]?.assignee_user_id, owner[0]?.status]).toEqual([null, w.ownerId, "open"]);
+    expect(await w.q("select body from core.comments where task_id = $1", [task])).toEqual([{ body: "Reboot at 02:00" }]);
+    expect(Number((await w.q("select count(*)::int as n from core.inputs where task_id = $1", [task]))[0]?.n)).toBe(before);
+    await w.settled(part);
+    // A second owner comment reuses the open part, and its words land once more as its input.
+    await w.tx((x) => comment(x, task, { body: "Actually 03:00", by: w.owner }));
+    expect(await w.q("select 1 from core.tasks where parent_id = $1", [task])).toHaveLength(1);
+    expect((await w.q("select body from core.inputs where task_id = $1 and agent_id = $2", [part, a])).map((r) => (r.body as { body: string }).body)).toContain("Actually 03:00");
+    await w.settled(part, 2);
+  });
+
+  test("an agent's comment, and the owner's on a task with no filer, wake nobody new; a closed owner task only reopens", async () => {
+    w = await world();
+    const [a, stranger] = [await w.agent("a"), await w.agent("stranger")];
+    const by = { kind: "agent" as const, agent: a, attempt: AttemptId.parse("run") };
+    const filed = await w.tx((x) => createTask(x, { title: "Reboot the host", assignee: { user: w.ownerId }, by, authority: "owner" }));
+    const parts = async (task: TaskId) => Number((await w.q("select count(*)::int as n from core.tasks where parent_id = $1", [task]))[0]?.n);
+    // An agent's comment on the owner's task, even with inherited owner authority, is not the owner's own words.
+    await w.tx((x) => comment(x, filed, { body: "psst", by: { kind: "agent" as const, agent: stranger, attempt: AttemptId.parse("other") } }));
+    expect(await parts(filed)).toBe(0);
+    // A task the owner filed itself has no filer: its answer wakes nobody.
+    const owned = await w.tx((x) => createTask(x, { title: "Mine", assignee: { user: w.ownerId }, by: w.owner, authority: "owner" }));
+    await w.tx((x) => comment(x, owned, { body: "do it", by: w.owner }));
+    expect(await parts(owned)).toBe(0);
+    // A closed owner task with a filer only reopens: the closed path is unchanged.
+    await w.tx((x) => close(x, filed, "done", w.owner));
+    await w.tx((x) => comment(x, filed, { body: "one more", by: w.owner }));
+    expect(await parts(filed)).toBe(0);
+    expect((await w.q("select status from core.tasks where id = $1", [filed]))[0]?.status).toBe("open");
+  });
+
+  test("a module-filed owner task's answer emits task.owner_replied and makes no part", async () => {
+    w = await world();
+    const a = await w.agent("a");
+    // A module files it for an agent (its subscriber input names the module), and the owner takes it over.
+    const task = await w.tx((x) => createTask(x, { title: "Window", assignee: { agent: a }, by: { kind: "system" }, authority: "owner", input: { body: { kind: "subscriber", module: "security", position: "1" } } }));
+    await w.settled(task);
+    await w.tx((x) => assign(x, task, { to: { user: w.ownerId }, by: w.owner, authority: "owner" }));
+    await w.tx((x) => comment(x, task, { body: "02:00 works", by: w.owner }));
+    expect((await w.q("select assignee_agent_id, assignee_user_id from core.tasks where id = $1", [task]))[0]).toEqual({ assignee_agent_id: null, assignee_user_id: w.ownerId });
+    const events = await w.events("task.owner_replied");
+    expect(events.map((e) => ({ module: (e.body as { module: string }).module, task: e.task_id }))).toEqual([{ module: "security", task }]);
+    expect(await w.q("select 1 from core.tasks where parent_id = $1", [task])).toEqual([]);
+    expect(a).toBeDefined();
   });
 });
