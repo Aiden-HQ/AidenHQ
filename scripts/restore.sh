@@ -58,10 +58,15 @@ restore_tree() { # name dir
     [ -d "/b/$NAME.sqlite" ] || exit 0
     cd "/b/$NAME.sqlite"
     find . -type f | while read -r f; do
-      # A store made after the tar was read (a live runner opened a new home) has no folder in the tree yet.
-      mkdir -p "$(dirname "/d/$f")"
+      # A store made after the tar was read (a live runner opened a new home) has no folder in the tree yet: made here, owned
+      # like the tree, so the non-root runner can write it.
+      dir="$(dirname "/d/$f")"
+      if [ ! -d "$dir" ]; then
+        top="$dir"; while [ ! -d "$(dirname "$top")" ]; do top="$(dirname "$top")"; done
+        mkdir -p "$dir"; chown -R --reference=/d "$top"
+      fi
       cp "$f" "/d/$f.restore"
-      [ -e "/d/$f" ] && chown --reference="/d/$f" "/d/$f.restore"
+      if [ -e "/d/$f" ]; then chown --reference="/d/$f" "/d/$f.restore"; else chown --reference=/d "/d/$f.restore"; fi
       mv "/d/$f.restore" "/d/$f"
       rm -f "/d/$f-wal" "/d/$f-shm"
     done'
