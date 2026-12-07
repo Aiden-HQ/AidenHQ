@@ -434,7 +434,7 @@ const Routine = z.strictObject({
   title: text,
   agent: name,
   description: text,
-  // Plain English or a five-field cron (schedule.ts); several lines become rows `<module>.<routine>#<n>`.
+  // Each a five-field cron line (core/src/schedule); several lines become rows `<module>.<routine>#<n>`.
   schedules: z.array(z.strictObject({ schedule: text, timezone: z.union([SettingsRef, text]).optional(), label: z.string().optional() })).optional(),
   // Phase 4's event routines.
   event: z.record(z.string(), z.unknown()).optional(),
@@ -579,7 +579,7 @@ const App = z
 /** One field of a secret-map entry the owner types on a module page. */
 export const SecretField = z.strictObject({ name: z.string().min(1), label: z.string().min(1), kind: z.enum(["text", "password", "key", "totp"]), maxLength: z.number().int().positive().optional() });
 /** One module page (`pages:`, keyed by page id). A page without `view` serves `ui://<module>/page`; `connection` is one of the module's own. */
-const PageEntry = z.strictObject({
+export const PageEntry = z.strictObject({
   title: text,
   icon: text,
   order: z.number(),
@@ -931,7 +931,7 @@ function unfinished(v: unknown, path: string[], out: string[], seen: WeakSet<obj
   else for (const [k, x] of Object.entries(v)) unfinished(x, [...path, k], out, seen);
 }
 
-type ParsedManifest = { ok: true; manifest: Manifest; later: Record<string, unknown> } | { ok: false; errors: string[] };
+export type ParsedManifest = { ok: true; manifest: Manifest; later: Record<string, unknown> } | { ok: false; errors: string[] };
 
 export function parseManifest(raw: unknown, tier: Tier): ParsedManifest {
   const todo: string[] = [];

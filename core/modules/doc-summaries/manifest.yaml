@@ -30,7 +30,7 @@ routines:
       - google_workspace
     concurrency: skip_if_active
     schedules:
-      - schedule: every hour
+      - schedule: "0 * * * *"
     description: |
       Now is {{timestamp}}. Keep the owner's document summaries current.
 

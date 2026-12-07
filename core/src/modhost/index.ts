@@ -61,7 +61,6 @@ export { resolveRoute, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInp
 export { KERNEL_DIGEST, loadModules, notReadOnly, seedKernelModule } from "./registry.ts";
 export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner, type IsolatedRun, type Sandbox } from "./sandbox.ts";
-export { coincide, describeCron, isRefusal as isScheduleRefusal, parseSchedule } from "./schedule.ts";
 export { asEnv, moduleServices, ownServiceUrl, SERVICE_CORE_SETTINGS, serviceSettings } from "./services.ts";
 export { mountSignin, type Signin } from "./signin.ts";
 export { type Pairing } from "./pairing.ts";

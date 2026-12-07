@@ -32,7 +32,7 @@ routines:
       kind: message
       history: true
     schedules:
-      - schedule: every weekday at 9:00 and 16:00
+      - schedule: "0 9,16 * * 1-5"
     description: |
       Today is {{date}}, now {{timestamp}}. Triage the owner's unread mail into suggestions. You read only: nothing is replied to, drafted, sent, archived, labelled or deleted.
       Senders and domains that are always an archive suggestion: ${settings.inbox_zero_skip_senders}.

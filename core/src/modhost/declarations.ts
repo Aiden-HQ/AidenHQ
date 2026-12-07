@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { toolsOf, type AgentDecl, type Manifest } from "@aidenhq/core-sdk";
-import { coincide, isRefusal, parseSchedule, refusalText } from "./schedule.ts";
 import { z } from "zod";
 import { AgentId, errText, type WorkspaceId } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
@@ -10,7 +9,7 @@ import { applies, loadSkills, type SkillIndex } from "../loop/index.ts";
 import type { Tx } from "../store/index.ts";
 import { readTeams, retractRoutineSubscriptions, type TeamMember, Selector, syncRoutineSubscription } from "../work/index.ts";
 import type { LoadedModule } from "./module.ts";
-import { nextSlot, validCron, validZone } from "../schedule/index.ts";
+import { coincide, cronProblem, nextSlot, validZone } from "../schedule/index.ts";
 
 // The loader of a module's declarations (agents, grants, routines, recipes, skills, prompts, labels, points), the same
 // for every tier. [R:core.module-powers]
@@ -346,13 +345,10 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     if (inherited.includes(true) && inherited.includes(false)) refuse(`${at}: its schedules mix the install's timezone with a named one; give a routine one zone`);
     const lines: { cron: string | null; tz: string | null }[] = [];
     for (const s of r.schedules ?? []) {
-      const p = parseSchedule(s.schedule, "24h");
-      if (isRefusal(p)) return refuse(`${at}: ${refusalText(p)}`);
-      const tz = zoneOf(s.timezone, o, at);
-      for (const cron of p.crons) {
-        if (!validCron(cron)) refuse(`${at}: the scheduler can't run ${cron}`);
-        lines.push({ cron, tz });
-      }
+      const cron = s.schedule.trim().split(/\s+/).join(" ");
+      const why = cronProblem(cron);
+      if (why) refuse(`${at}: ${why}`);
+      lines.push({ cron, tz: zoneOf(s.timezone, o, at) });
     }
     if (new Set(lines.map((l) => l.tz)).size > 1) refuse(`${at}: its schedules name different time zones; give a routine one zone`);
     // Two lines firing at one instant would file the routine's task twice.
@@ -408,11 +404,9 @@ async function writeTicks(c: Load, m: LoadedModule, o: DeclOpts) {
   const names: string[] = [];
   for (const [tname, t] of Object.entries(m.manifest.ticks ?? {})) {
     const at = `tick ${tname}`;
-    const p = parseSchedule(t.schedule, "24h");
-    if (isRefusal(p)) return refuse(`${at}: ${refusalText(p)}`);
-    if (p.crons.length !== 1) refuse(`${at}: a tick has one schedule line`);
-    const cron = p.crons[0] ?? refuse(`${at}: a tick has one schedule line`);
-    if (!validCron(cron)) refuse(`${at}: the scheduler can't run ${cron}`);
+    const cron = t.schedule.trim().split(/\s+/).join(" ");
+    const why = cronProblem(cron);
+    if (why) refuse(`${at}: ${why}`);
     const tz = zoneOf(t.timezone, o, at);
     names.push(tname);
     await tx.query(

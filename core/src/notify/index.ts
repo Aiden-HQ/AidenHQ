@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { NOTICE_EVENT, NOTICE_KINDS, OwnerNotice, read } from "../events/index.ts";
-import { TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { NOTICE_CHANNELS, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 export { NOTIFY_LIMIT, notifyBrake } from "./brake.ts";
 export { startOfDay } from "./day.ts";
@@ -109,8 +109,8 @@ const Cursor = z.coerce.bigint();
 /** The order to try: the channel the owner last wrote from, then the owner's channel setting, among the connected
  *  channels; silent ones go last for what needs the owner now. */
 function channelOrder(setting: unknown, connected: Channel[], kind: NoticeKind, last?: string | null): Channel[] {
-  // The settings view reads an unsaved list as the setting's own default (CORE_SETTINGS.channels), and saves only valid lists.
-  const listed = z.array(z.string()).parse(setting);
+  const saved = z.array(z.string()).safeParse(setting);
+  const listed = saved.success ? saved.data : NOTICE_CHANNELS;
   const order = last && listed.includes(last) ? [last, ...listed.filter((m) => m !== last)] : listed;
   const to = order.flatMap((m) => connected.filter((c) => c.module === m));
   return kind === "decision" || kind === "alert" ? [...to.filter((c) => !c.silent), ...to.filter((c) => c.silent)] : to;

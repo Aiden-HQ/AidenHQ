@@ -3,10 +3,10 @@ import { validZone } from "../kinds/index.ts";
 
 export { validZone };
 
-// One reading of a schedule for every caller (the loader, settings and the scheduler): a five-field cron line (or an
-// alias such as @daily, so the minute stays the finest grain), its day fields matched as the schedule parser writes them
+// One reading of a schedule for every caller (the loader, settings and the scheduler): a schedule is a five-field cron line
+// (or an alias such as @daily, so the minute stays the finest grain), its day fields matched as the board's matcher does
 // (a day of the month AND a weekday, `domAndDow`), and its next slot in a zone. A one-off routine has no cron and no
-// zone: it never slots.
+// zone: it never slots. An owner who asks in words gets the cron line their agent writes.
 
 // The slot of a schedule that never fires (a one-off, or a cron with no future run).
 export const NEVER = new Date(8.64e15);
@@ -53,4 +53,28 @@ export function lastSlot(cron: string, tz: string, at: Date): Date | undefined {
 export function nextSlot(cron: string | null, tz: string | null, after: Date): Date {
   if (cron === null || tz === null) return NEVER;
   return new Cron(cron, { timezone: tz, paused: true, domAndDow: true }).nextRun(after) ?? NEVER;
+}
+
+// A fixed leap-year start, so "never fires" (a date no month has) doesn't depend on today.
+const SCAN_FROM = new Date("2028-01-01T00:00:00Z");
+const cronOf = (cron: string) => new Cron(cron, { timezone: "UTC", domAndDow: true, paused: true });
+
+/** Why a manifest's schedule line can't run, or undefined when it can: not a cron line, or a date no month has. */
+export function cronProblem(cron: string): string | undefined {
+  if (!validCron(cron)) return `"${cron}" isn't a cron line (minute hour day month weekday), such as "0 9 * * 1-5"`;
+  if (!cronOf(cron).nextRun(SCAN_FROM)) return `"${cron}" never fires: that month has no such day`;
+  return undefined;
+}
+
+/** Whether two of the cron lines fire at the same moment: a routine files one task per line and slot, so that moment would run it twice.
+ * The rarer line's next runs (its sample reaches further) are each matched against the other. */
+export function coincide(crons: string[]): boolean {
+  const lines = crons.map(cronOf);
+  const runs = lines.map((l) => l.nextRuns(500, SCAN_FROM));
+  for (let i = 0; i < lines.length; i++)
+    for (let k = i + 1; k < lines.length; k++) {
+      const [rare, often] = (runs[i]!.at(-1)?.getTime() ?? Infinity) >= (runs[k]!.at(-1)?.getTime() ?? Infinity) ? [i, k] : [k, i];
+      if (runs[rare]!.some((t) => lines[often]!.match(t))) return true;
+    }
+  return false;
 }

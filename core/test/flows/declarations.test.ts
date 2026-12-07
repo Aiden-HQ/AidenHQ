@@ -254,7 +254,7 @@ test("a routine in the install's timezone moves when the timezone changes", asyn
   const x = h;
   const m = mod(x, "kit");
   const routine = m.manifest.routines?.["kit-daily"] ?? fail("no routine");
-  expect(await x.host.publish({ ...m, manifest: { ...m.manifest, routines: { "kit-daily": { ...routine, schedules: [{ schedule: "every day at 9:00", timezone: "${settings.timezone}" }] } } } })).toEqual({ ok: true });
+  expect(await x.host.publish({ ...m, manifest: { ...m.manifest, routines: { "kit-daily": { ...routine, schedules: [{ schedule: "0 9 * * *", timezone: "${settings.timezone}" }] } } } })).toEqual({ ok: true });
   const slot = async () => (await x.q("select tz, next_at from core.schedules where key = 'kit.kit-daily'"))[0];
   const before = await slot();
   expect(before?.tz).toBe("UTC");
