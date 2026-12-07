@@ -151,6 +151,32 @@ test("a module agent's rules are at most 20,000 characters, and the refusal name
   assert.throws(() => checkTyped({ kind: "rules", agent: "me", text: "x".repeat(20_001) }, src), /text must be at most 20,000 characters, without control characters/);
 });
 
+test("a rules change is the whole file: under half the current text is refused, the current text or half passes, and no reader means no check", () => {
+  const agents = { me: {}, local: { module: "acme", tier: "local" } };
+  const src = (current, key = "me") => ({ compiled: { agents }, catalog: [], self: { key, roles: [] }, ...(current ? { current } : {}) });
+  const file = "# Me\n\nYou help.\n";
+  // A module agent's current text is its instance rules (agents/<key>.md), never the module's own handbook.
+  const asked = [];
+  const reader = (text) => (p) => (asked.push(p), p === "agents/me.md" ? text : p === "modules/acme/agents/local/AGENTS.md" ? text : undefined);
+  const long = `${file}${"x".repeat(200)}`;
+  assert.throws(() => checkTyped({ kind: "rules", agent: "me", text: "# Me\n" }, src(reader(long))), /under half your current handbook's \d+ characters: a rules change sends the whole file with the one line changed, never only the new section/);
+  assert.deepEqual(asked, ["agents/me.md"]);
+  checkTyped({ kind: "rules", agent: "me", text: long }, src(reader(long)));
+  // Exactly half passes.
+  checkTyped({ kind: "rules", agent: "me", text: long.slice(0, Math.ceil(long.length / 2)) }, src(reader(long)));
+  // A local agent's whole-handbook path is its module's file, and the same rule applies.
+  assert.throws(() => checkTyped({ kind: "rules", agent: "local", text: "# Local\n" }, src(reader(long), "local")), /under half your current handbook's/);
+  assert.equal(asked.at(-1), "modules/acme/agents/local/AGENTS.md");
+  checkTyped({ kind: "rules", agent: "local", text: long }, src(reader(long), "local"));
+  // No reader (a unit caller, or another kind): nothing changes behaviour.
+  checkTyped({ kind: "rules", agent: "me", text: "# Me\n" }, src(undefined));
+  // A blank module-agent payload is the explicit clear of its instance rules, not a partial paste.
+  checkTyped({ kind: "rules", agent: "me", text: "" }, src(reader(long)));
+  checkTyped({ kind: "rules", agent: "me", text: "  \n" }, src(reader(long)));
+  // A missing current file (a module agent's first rules) has no length to compare.
+  checkTyped({ kind: "rules", agent: "me", text: "# Me\n" }, src(() => undefined));
+});
+
 test("a setting its module declares `entry:` takes a list of names or maps carrying that field, bounded; other lists stay plain", () => {
   const src = { compiled: { settings: {} }, catalog: [{ name: "github", enabled: true, settings: { maintainer_repos: { entry: "repo" }, ignore: {} } }] };
   checkTyped({ kind: "setting", key: "maintainer_repos", value: ["a/b", { repo: "c/d", issues: false }] }, src);
