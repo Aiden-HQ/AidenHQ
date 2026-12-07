@@ -2,8 +2,7 @@ const NET = [];
 // The handoff URL carries the one-time code and state: nothing the renderer reports may quote them, even a diagnostic URL.
 const scrub = (s) => String(s ?? "").replace(/([?&](?:code|state)=)[^&\s"'<>]+/g, "$1***");
 setTimeout(() => out({ error: "canary timed out (55 s)" }), 55000);
-let s = "";
-process.stdin.on("data", (c) => (s += c)).on("end", async () => {
+request().then(async (s) => {
   try {
     const r = JSON.parse(s);
     const listener = r.listener;
