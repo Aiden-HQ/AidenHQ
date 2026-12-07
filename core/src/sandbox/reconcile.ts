@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { cpSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -459,10 +460,10 @@ async function checkContext(git: GitCache, spec: CheckSpec, judge: Buffer | null
     const tips = new Map<string, string | null | undefined>();
     for (const [field, kind] of Object.entries(spec.recipe.kinds ?? {})) {
       if (kind === "input") {
-        // An uploaded file (`checks.input`), laid read-only whole as the file `out/<field>`; none given lays none.
+        // An uploaded file (`checks.input`), laid whole as the file `out/<field>` (a copy, mode 0444); none given lays none.
         if (!values[field]) continue;
         const bytes = await input(values[field]);
-        if (!bytes) throw new Error(`the input ${field} (${values[field].slice(0, 12)}) is gone`);
+        if (!bytes || createHash("sha256").update(bytes).digest("hex") !== values[field]) throw new Error(`the input ${field} (${values[field].slice(0, 12)}) is gone`);
         writeFileSync(join(root, "out", field), bytes, { mode: 0o444 });
         continue;
       }

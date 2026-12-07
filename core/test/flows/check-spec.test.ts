@@ -12,6 +12,12 @@ const spec = (base: string) => ({
   recipe: { command: ["true"], timeoutMs: 60_000, readOnly: true, hash: "h", kinds: { base: "merge_base" } }, spec: { base },
 });
 
+test("an input field may not take a box path's name", () => {
+  const input = (field: string) => ({ ...spec("main"), recipe: { command: ["true"], timeoutMs: 60_000, readOnly: true, hash: "h", kinds: { [field]: "input" } }, spec: { [field]: "" } });
+  for (const bad of ["home", "keep", "sbom"]) expect(CheckSpec.safeParse(input(bad)).success).toBe(false);
+  expect(CheckSpec.safeParse(input("context")).success).toBe(true);
+});
+
 test("a merge_base field takes a commit or any branch git's ref rules accept, and nothing else", () => {
   for (const ok of ["b".repeat(40), "main", "release/v1+hotfix", "feature/ünïcode", "a.b_c-d"]) expect(CheckSpec.safeParse(spec(ok)).success).toBe(true);
   for (const bad of ["", "-rf", "/main", ".hidden", "a..b", "a b", "a~1", "a^", "a:b", "x@{1}", "a//b", "a/", "a.lock", "release.lock/main", "a/.b", "a\\b"]) expect(CheckSpec.safeParse(spec(bad)).success).toBe(false);
@@ -79,5 +85,6 @@ test("an input sha no module uploaded, or one another module uploaded, refuses t
   await expect(start(h, "judger", sha256("never uploaded"))).rejects.toThrow(/no file this module uploaded/);
   await expect(start(h, "outsider", sha)).rejects.toThrow(/no file this module uploaded/);
   await expect(call(h, "judger", "upload", { content: "" })).rejects.toThrow();
+  await expect(call(h, "judger", "upload", { content: "x".repeat(2 * 1024 * 1024 + 1) })).rejects.toThrow();
   expect(await h.q("select count(*)::int as n from core.sandboxes")).toEqual([{ n: 0 }]);
 }, 30_000);

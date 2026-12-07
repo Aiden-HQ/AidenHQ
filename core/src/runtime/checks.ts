@@ -4,8 +4,7 @@ import { join, relative, sep } from "node:path";
 import { z } from "zod";
 import type { CheckRecipe } from "@aidenhq/core-sdk";
 import { SandboxId, TaskId, type WorkspaceId } from "../kinds/index.ts";
-import { HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
-import { STAGED_MAX } from "../modhost/staged.ts";
+import { CHECK_INPUT_MAX, HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import { CheckSpec, LocalRefused, checkInputKey, publishScopeRefusal, repoScope, type PushScope, type Binding, type CheckRequest, type CheckView, type CodeHost, type LocalChanges } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 
@@ -111,7 +110,7 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
     InputArgs,
     async (call, args) => {
       const bytes = Buffer.from(InputArgs.parse(args).content, "utf8");
-      if (bytes.length > STAGED_MAX) throw new HostRefused(`a check input is 1 byte to ${STAGED_MAX} bytes`);
+      if (bytes.length > CHECK_INPUT_MAX) throw new HostRefused(`a check input is 1 byte to ${CHECK_INPUT_MAX} bytes`);
       const sha256 = createHash("sha256").update(bytes).digest("hex");
       await d.store.pool.query(
         `insert into core.staged_files (workspace_id, module, key, name, mime, bytes) values ($1, $2, $3, 'input', 'application/octet-stream', $4)
