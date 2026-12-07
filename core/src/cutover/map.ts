@@ -130,7 +130,7 @@ export const JSON_STATE: Record<string, Fate> = {
   "data/modules/aria/aria/state.json": mod("aria"),
   "data/modules/maintainer/maintainer/state.json": mod("maintainer"),
   "data/modules/ship/ship/state.json": mod("ship"),
-  "data/modules/fleet-steward/steward/state.json": { fate: "retired", why: "the Fleet Steward is retired: the journal and leases replace its state (2026-12-06)" },
+  "data/modules/fleet-steward/steward/state.json": mod("fleet-steward"),
 };
 
 /**
