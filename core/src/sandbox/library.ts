@@ -71,6 +71,9 @@ export function applyLibrary(existing: Record<string, string> | undefined, calle
       if (ch.agent !== undefined && ch.agent !== "" && ch.agent !== caller.key) return refuse("not_yourself", `skills: \`agent\` is your own key (${caller.key})`);
       const list = Array.isArray(added[caller.key]) ? added[caller.key] : [];
       const have = new Set(z.array(z.string()).catch([]).parse(list));
+      // Only the library's own skills: another module's skill names tools the agent may not hold, which only that module's own declaration checks.
+      const foreign = (ch.add ?? []).find((id) => !id.startsWith(`${LIBRARY}.`));
+      if (foreign) return refuse("bad_skills", `${foreign} is not a library skill: another module's skills are on its agents' lists only through that module`);
       for (const id of ch.add ?? []) have.add(id);
       for (const id of ch.remove ?? []) have.delete(id);
       if (!(ch.add?.length || ch.remove?.length)) return refuse("bad_skills", "skills: add or remove at least one skill");
