@@ -78,9 +78,14 @@ async function signIn(page: PwPage, url: string, user: string, password: string,
   let status = 0;
   page.on("response", (r) => { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) status = r.status(); });
   const pwh = await fillOwn(pw, password);
-  // A code field in the same form as the password is filled before it is sent; one that shows only after is the next step's.
-  const together = code ? await visible(page, CODE) : null;
-  if (together && !(await together.evaluate((e, u) => e === u, uh))) await fillOwn(together, code!());
+  // The one code field in the password's own form is filled before it is sent; a code step shown only after is handled below.
+  const together = code && await pwh.evaluate((p, [codeSel, userSel]) => {
+    const hits = [...((p as HTMLInputElement).form?.querySelectorAll(codeSel) ?? [])].filter((e) => e !== p && !e.matches(userSel) && (e as HTMLInputElement).type !== "password" && (e as HTMLElement).offsetParent !== null);
+    if (hits.length !== 1) return false;
+    hits[0].setAttribute("data-ui-review-code", "");
+    return true;
+  }, [CODE, USER] as const);
+  if (together) await fillOwn(page.locator("[data-ui-review-code]"), code!());
   await pwh.press("Enter");
   // ignore: a page with no load event is read as it is
   await page.waitForLoadState("domcontentloaded").catch(() => {});

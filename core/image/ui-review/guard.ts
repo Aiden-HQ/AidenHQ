@@ -96,7 +96,8 @@ export async function installGuard(cdp: string, mode: Mode, o: { log?: string; s
     const page = info.type === "page" || info.type === "iframe";
     const pageOn = page ? send("Page.enable", {}, sessionId) : Promise.resolve();
     const steps: Promise<unknown>[] = [send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sessionId)];
-    if (mode !== "any" || login) steps.push(send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] }, sessionId));
+    // A dedicated worker's requests pause in its page's Fetch; it has none of its own (enabling it fails and would leave the worker held).
+    if ((mode !== "any" || login) && info.type !== "worker") steps.push(send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] }, sessionId));
     if (mode === "read" || login) {
       // WebSocket/WebTransport/peer connections bypass request interception: replaced before the app's code runs in every document and worker (a socket reports the refusal and closes like a refused upgrade). Runtime binding calls report only with the domain on.
       steps.push(send("Runtime.enable", {}, sessionId).then(() => send("Runtime.addBinding", { name: WS_BINDING }, sessionId)).then(() => page

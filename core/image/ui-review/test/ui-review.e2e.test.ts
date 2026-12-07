@@ -194,15 +194,17 @@ describe("signed in and guarded", chrome, () => {
     const beacon = JSON.parse(readFileSync(result, "utf8")) as { error?: string; state?: { cookies: unknown[] } };
     assert.equal(beacon.error, undefined); assert.ok((beacon.state?.cookies.length ?? 0) > 0);
     // A page script that sends the typed password over a WebSocket gets a closed socket, and the sign-in goes on; one that opens
-    // a popup with the password in its address is stopped before the popup's first request: nothing reaches the other origin.
+    // a popup or a worker with the password in its address is stopped before that request leaves: nothing reaches the other origin.
     const sockets = fixture.socketWrites();
     writeFileSync(input, JSON.stringify({ login_url: fx("/login-socket"), username: SIGN_IN.user, password: SIGN_IN.password, totp_secret: SIGN_IN.totp }));
     assert.equal((await login("job", { in: input, result })).code, 0);
     assert.equal((JSON.parse(readFileSync(result, "utf8")) as { error?: string }).error, undefined);
     assert.equal(fixture.socketWrites(), sockets);
-    writeFileSync(input, JSON.stringify({ login_url: fx("/login-popup"), username: SIGN_IN.user, password: SIGN_IN.password, totp_secret: SIGN_IN.totp }));
-    assert.equal((await login("job", { in: input, result })).code, 0);
-    assert.match((JSON.parse(readFileSync(result, "utf8")) as { error?: string }).error ?? "", /in an address/);
+    for (const page of ["/login-popup", "/login-worker"]) {
+      writeFileSync(input, JSON.stringify({ login_url: fx(page), username: SIGN_IN.user, password: SIGN_IN.password, totp_secret: SIGN_IN.totp }));
+      assert.equal((await login("job", { in: input, result })).code, 0);
+      assert.match((JSON.parse(readFileSync(result, "utf8")) as { error?: string }).error ?? "", /in an address/, page);
+    }
     assert.equal(fixture.leaks(), 0);
     // A code field in the password's own form is filled before the form is sent.
     writeFileSync(input, JSON.stringify({ login_url: fx("/login-onestep"), username: SIGN_IN.user, password: SIGN_IN.password, totp_secret: SIGN_IN.totp }));
@@ -419,7 +421,9 @@ test("route kinds keep hash routes apart, a link lands under its query, and a ba
   const { baselineFound, splitPreexisting } = await import("../report.ts");
   assert.notEqual(linkKind("/?theme=dark#/settings"), linkKind("/?theme=dark#/billing"));
   assert.equal(linkKind("/?theme=dark#/settings?tab=a"), linkKind("/?theme=light#/settings?tab=b"));
-  assert.equal(linkKind("/orders?page=2"), "/orders?page");
+  assert.notEqual(linkKind("/?tab=a#/settings"), linkKind("/#/settings?tab=a"));
+  assert.equal(linkKind("/orders?page=2"), linkKind("/orders?page=3"));
+  assert.notEqual(linkKind("/orders?page=2"), linkKind("/orders"));
   assert.ok(lands("/?theme=dark#/settings", "/?theme=dark#/settings?tab=a"));
   assert.ok(!lands("/?theme=dark#/billing", "/?theme=dark#/settings"));
   const broken = "/ Billing: the page is not found";
