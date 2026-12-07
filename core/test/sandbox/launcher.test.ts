@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { z } from "zod";
 import { loadConfig } from "../../launcher/config.ts";
 import { type AppSpec, Hint, LAUNCHER_HEADER, PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
-import { launcherApps } from "../../src/sandbox/index.ts";
+import { sweepJobs } from "../../launcher/api.ts";
+import { launcherApps, launcherClient, launcherJobs } from "../../src/sandbox/index.ts";
 import { until } from "../until.ts";
 
 // Real Docker, runc, the fake box (test/sandbox/fake), the launcher as its own process and a stub kernel. Everything this file
@@ -490,4 +491,53 @@ test("an app image must be pinned by digest", async () => {
   expect(r.status).toBe(400);
   expect(await r.text()).toContain("pinned by digest");
   expect(await apps().status(`${RUN}v`)).toBeNull();
+});
+
+// A job: one program on the fake image, its input a file, its answer a file, run as nobody on a read-only root.
+const jobs = () => launcherJobs(launcherClient({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY }), { pollMs: 200 });
+const JOB_PROBE = `const fs = require("node:fs");
+const input = JSON.parse(fs.readFileSync("/aidenhq-in/input.json", "utf8"));
+const fails = (f) => { try { f(); return false; } catch { return true; } };
+const reach = input.url ? await fetch(input.url).then((r) => r.status, () => 0) : null;
+fs.writeFileSync("/tmp/t", "x");
+fs.writeFileSync("/aidenhq-out/result.json", JSON.stringify({ got: input.a, uid: process.getuid(), rootReadOnly: fails(() => fs.writeFileSync("/etc/x", "")), inputReadOnly: fails(() => fs.writeFileSync("/aidenhq-in/y", "")), reach }));`;
+
+test("a job reads its input and writes its answer as nobody on a read-only root, and is gone after", async () => {
+  const before = new Set(names());
+  const r = await jobs().run({ image: IMAGE, command: ["bun", "-e", JOB_PROBE], input: JSON.stringify({ a: "b" }), timeoutMs: 60_000, network: "boxes", resultMax: 64 * 1024 });
+  expect(r).toMatchObject({ exitCode: 0, timedOut: false });
+  expect(JSON.parse(r.output ?? "null")).toEqual({ got: "b", uid: 65534, rootReadOnly: true, inputReadOnly: true, reach: null });
+  // Purged by the caller: no container and no folder left.
+  expect(names().filter((n) => !before.has(n))).toEqual([]);
+  // An answer larger than the caller's cap is no answer.
+  const big = await jobs().run({ image: IMAGE, command: ["bun", "-e", `require("node:fs").writeFileSync("/aidenhq-out/result.json", "x".repeat(5000))`], input: "{}", timeoutMs: 60_000, network: "boxes", resultMax: 1000 });
+  expect(big.output).toBeNull();
+}, 120_000);
+
+test("a job joins a running app's network and reaches it; an app with no network refuses it", async () => {
+  const name = `${RUN}k`, port = apps();
+  await port.start(name, 1, appSpec(appImage(6)));
+  const address = (await until("an address", async () => (await port.status(name))?.address ?? undefined)) ?? "";
+  await appLog(name, "app up");
+  const r = await jobs().run({ image: IMAGE, command: ["bun", "-e", JOB_PROBE], input: JSON.stringify({ url: `http://${address}/health` }), timeoutMs: 60_000, network: { app: name }, resultMax: 64 * 1024 });
+  expect(JSON.parse(r.output ?? "null")).toMatchObject({ reach: 200 });
+  // Hardened like any box: no capability, no new privileges, a read-only root.
+  const id = `${RUN}jh`;
+  expect((await put(id, { gen: 1, spec: { kind: "job", image: IMAGE, command: ["sleep", "30"], input: "{}", timeoutMs: 60_000, network: { app: name } } })).status).toBe(200);
+  const hc = JSON.parse(sh("docker", ["inspect", "-f", "{{json .HostConfig}}", `aidenhq-sbx-${id}-g1`]));
+  expect([hc.ReadonlyRootfs, hc.CapDrop, hc.SecurityOpt, hc.NetworkMode, hc.Privileged]).toEqual([true, ["ALL"], ["no-new-privileges"], `aidenhq-app-${name}`, false]);
+  await api(`/runs/${id}?gen=1&purge=1`, { method: "DELETE" });
+  await port.stop(name, 1, { remove: true });
+  const gone = await put(`${RUN}jn`, { gen: 1, spec: { kind: "job", image: IMAGE, command: ["true"], input: "{}", timeoutMs: 60_000, network: { app: name } } });
+  expect(gone.status).toBe(409);
+  expect(await gone.text()).toContain("no_app_network");
+}, 180_000);
+
+test("the sweep removes a job long past its deadline and keeps a fresh one", async () => {
+  const box = (id: string, deadline: number) => ({ name: `aidenhq-sbx-${id}-g1`, id, gen: 1, kind: "job", deadline, tag: null, state: "exited" as const, exitCode: 0, oom: false, restarts: 0, startedAt: null, finishedAt: null });
+  const old = `${RUN}js`, fresh = `${RUN}jf`;
+  for (const id of [old, fresh]) mkdirSync(join(state, "runs", id, "in"), { recursive: true });
+  await sweepJobs(state, [box(old, Date.now() - 11 * 60_000), box(fresh, Date.now() - 60_000)], Date.now());
+  expect([existsSync(join(state, "runs", old)), existsSync(join(state, "runs", fresh))]).toEqual([false, true]);
+  rmSync(join(state, "runs", fresh), { recursive: true, force: true });
 });

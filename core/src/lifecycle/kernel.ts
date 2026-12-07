@@ -9,7 +9,7 @@ import { adapterClient, detectSandbox, fileVault, type Registry } from "../modho
 import { keyCheck, markSignedOut, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, createModels, createOpenRouter } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
-import { computersOpts, launcherApps, startCore } from "../runtime/index.ts";
+import { computersOpts, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
 import { migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
 import { adapterAt } from "./adapters.ts";
@@ -145,7 +145,8 @@ export async function runKernel(env: Env): Promise<void> {
   // where an app reaches the caller route.
   const launcherUrl = env.AIDENHQ_LAUNCHER_URL;
   const launcherKey = env.AIDENHQ_LAUNCHER_KEY_FILE;
-  const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), toolsUrl: "http://gate:3131/apps/v1" } : undefined;
+  // Page renders run the computer image as one-shot jobs on the same launcher.
+  const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), toolsUrl: "http://gate:3131/apps/v1", jobs: launcherJobs(launcherClient({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() })), ...(env.AIDENHQ_COMPUTER_IMAGE ? { renderImage: env.AIDENHQ_COMPUTER_IMAGE } : {}) } : undefined;
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
   const computers = computersOpts(env, { vault, models, dataDir, agentsOrgs: () => (env.AIDENHQ_AGENTS_ORGS ?? "").split(",").map((o) => o.trim()).filter(Boolean) });
   // Fetched third-party modules land in `<data>/modules` (its git cache beside it): the Library lists and installs from it and the module host loads each pin from it.
