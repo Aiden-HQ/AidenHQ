@@ -287,3 +287,23 @@ test("a failed post never lets another status reuse its sequence: the same words
   assert.equal(nextSeq({ posts: 1, pending: { seq: 2, text: "a" } }, "a"), 2);
   assert.equal(nextSeq({ posts: 1, pending: { seq: 2, text: "a" } }, "b"), 3, "other words never take a possibly landed sequence");
 });
+
+test("code review pending and checks running at one head read as the same wait: one comment, not one per flip", async () => {
+  const w = world("all");
+  const review = { do: "wait", why: "code review: its verdict on this head is not in yet" } as const;
+  const checks = { do: "wait", why: "checks are still running on its head" } as const;
+  await round(w.deps, w.pr(), review);
+  await round(w.deps, w.pr(), checks);
+  await round(w.deps, w.pr(), review);
+  assert.equal(w.sent.length, 1);
+  assert.match(w.sent[0]!.body, /Waiting for checks to finish\./);
+});
+
+test("the acknowledgement is said once: a later round with nothing of its own to say posts nothing, and the last status stands", async () => {
+  const w = world("all");
+  const last = "Waiting for a required review.";
+  w.state.put({ ...w.state.get("a/b", 7)!, report: 5, posts: 2, said: last } as any);
+  await round(w.deps, w.pr(), { do: "wait", why: "some wait ship has no words for" });
+  assert.equal(w.sent.length, 0);
+  assert.equal(w.state.get("a/b", 7)!.said, last);
+});
