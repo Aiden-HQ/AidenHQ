@@ -2,7 +2,8 @@
 // failed), a failed or skipped suite is judged as the gate script says, and the PR title is the `title` workflow's alone.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
@@ -37,4 +38,20 @@ test("the PR title is judged by the title workflow alone, in this repo and in th
     const title = parse(read(`${dir}/workflows/title.yml`)) as { on: { pull_request: { types: string[] } } };
     assert.deepEqual(title.on.pull_request.types, ["opened", "edited", "synchronize", "reopened"]);
   }
+});
+
+test("core's PR fast tier reads its files from package.json's test script, minus the slow ones", () => {
+  // The fast tier listed its directories by hand, so test/schedule.test.ts (named by the test script, outside them) ran only on
+  // main. It now takes the roots from package.json: one list, so a root the test script adds shows up here too.
+  const step = workflow.jobs["core-pg"]!.steps!.find((s) => s.run?.includes("fast()"))!.run!;
+  const out = execFileSync("bash", ["-c", `${step}\nfast`], {
+    cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LEG: "none", RUNNER_TEMP: mkdtempSync(join(tmpdir(), "ci-fast-")) },
+  });
+  const files = out.split("\n").filter(Boolean);
+  const roots = (JSON.parse(read("core/package.json")).scripts.test as string).split(/\s+/)
+    .filter((t) => t.startsWith("./")).map((t) => t.replace(/^\.\//, "").replace(/\/$/, ""));
+  for (const r of roots) assert.ok(files.some((f) => f === `./${r}` || f.startsWith(`./${r}/`)), `no fast-tier file under ${r}`);
+  const timings = JSON.parse(read("core/test/timings.json")).files as Record<string, number>;
+  const slow = Object.entries(timings).filter(([, ms]) => ms > 3000).map(([f]) => f);
+  for (const f of slow) assert.ok(!files.includes(`./${f}`), `${f} is over 3 s`);
 });

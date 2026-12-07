@@ -190,7 +190,8 @@ jobs:
           # the fast tier: package.json's `test` files (found, as bun would) minus those timings.json measures over 3 s
           fast() {
             jq -r '.files | to_entries[] | select(.value > 3000) | "./" + .key' test/timings.json | sort > "$RUNNER_TEMP/slow"
-            find ./test/flows ./test/updater ./modules -name '*.test.ts' -not -path '*/node_modules/*' -not -path './modules/apps-platform/starter/*' | sort | grep -vxFf "$RUNNER_TEMP/slow" > "$RUNNER_TEMP/fast"
+            # the paths come from package.json's test script, so a file or directory it adds is picked up here too
+            find $(jq -r '.scripts.test' package.json | tr ' ' '\n' | grep '^\./') -name '*.test.ts' -not -path '*/node_modules/*' -not -path './modules/apps-platform/starter/*' | sort | grep -vxFf "$RUNNER_TEMP/slow" > "$RUNNER_TEMP/fast"
             # A file timings.json has not measured runs in the fast tier, whatever it costs: say how many, so a stale list shows up here
             # (59 unmeasured files once hid 800 s of slow tests in the PR tier and left one leg three times longer than the rest).
             jq -r '.files | keys[] | "./" + .' test/timings.json | sort > "$RUNNER_TEMP/known"
