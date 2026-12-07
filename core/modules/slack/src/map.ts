@@ -101,6 +101,8 @@ export function eventWrite(body: unknown, team: Team): Write | null {
 
 // The entry point of messages sent to the instance's own bot: a conversation with it is its own conversation.
 export const BOT_ENTRY = "slack:bot";
+// The entry point of messages sent to an agent's own Slack app: `slack:app:<app id>`.
+export const APP_ENTRY = "slack:app:";
 
 export type Target = { to: string; entry: string };
 // What classification reads of the instance: the owner's command DM, and the bots of ours a message may be addressed to.

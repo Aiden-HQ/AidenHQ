@@ -53,7 +53,7 @@ export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault:
       d.vault.put(`secrets/${module}/${name}`, value);
       for (const [c, decl] of Object.entries(m.manifest.connections ?? {})) {
         const auth = decl.transport.kind === "http" || decl.transport.kind === "mcp" ? decl.transport.auth : "none";
-        if (typeof auth === "object" && (("header" in auth && auth.secret === name) || ("path_token" in auth && auth.path_token === name))) await creds.put(c, "default", { access_token: value });
+        if (typeof auth === "object" && (("secret" in auth && auth.secret === name) || ("path_token" in auth && auth.path_token === name))) await creds.put(c, "default", { access_token: value });
       }
       return { ok: true };
     },

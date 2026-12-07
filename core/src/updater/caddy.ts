@@ -1,7 +1,7 @@
 // The Caddyfile and cloudflared config for each exposure mode (plan p7 Task 4), and the checks nothing a name or an address carries
 // passes without. A leaf both the host's render and the exposure switch use.
 import { isIPv4 } from "node:net";
-import type { Exposure } from "./compose.ts";
+import type { Exposure, Front } from "./compose.ts";
 
 const dashes = (ip: string) => ip.replaceAll(".", "-");
 /** The name a vendor that refuses an IP as its redirect host returns to: `0-signin.<ip-dashes>.sslip.io`. */
@@ -24,6 +24,17 @@ export function publicIPv4Problem(ip: string): string | null {
   if (a === 100 && b >= 64 && b <= 127) return `${ip} is a carrier-grade NAT address`;
   if (a === 127 || a === 0 || (a === 169 && b === 254) || a >= 224) return `${ip} is not a public unicast address`;
   return null;
+}
+
+/** The setting app_front (`<tailnet IPv4>:<port>`, as legacy's edge.front) as a Front, or the reason it is not one. */
+export function parseFront(v: string): Front | { problem: string } {
+  const m = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(v);
+  const o = (m?.[1] ?? "").split(".").map(Number);
+  // A tailnet address only (100.64.0.0/10): the front door reaches it over the tailnet, and nothing listens on a public interface.
+  if (!m || !isIPv4(m[1] ?? "") || o[0] !== 100 || (o[1] ?? 0) < 64 || (o[1] ?? 0) > 127) return { problem: `app_front ${JSON.stringify(v)} must be a tailnet IPv4 address (100.64.0.0/10) and a port, such as 100.64.0.1:8445` };
+  const port = Number(m[2]);
+  if (port < 1024 || port > 65535 || port === 3121 || port === 3130) return { problem: `app_front's port must be 1024-65535 and not 3121 or 3130 (the board's and the gate's own), not ${port}` };
+  return { address: m[1] ?? "", port };
 }
 
 // Nothing a name or an address carries reaches a config file unchecked.
@@ -178,6 +189,23 @@ https://*.${dashes(e.ip)}.sslip.io {
 }
 `;
   }
+}
+
+/** The front door's own Caddy (compose service `front`, only while app_front is set): on the host's network, bound to the tailnet
+ * address alone as legacy's gate was, to the gate through the loopback apps site, with the outside hygiene. Its own container,
+ * so an address it can't bind (the tailnet not up yet) never stops the board: Caddy exits and Docker starts it again. */
+export function renderFrontCaddy(f: Front): string {
+  const p = parseFront(`${f.address}:${f.port}`);
+  if ("problem" in p) throw new Error(p.problem);
+  return `${HEAD}${off(GLOBAL)}http://:${p.port} {
+	bind ${p.address}
+	reverse_proxy 127.0.0.1:3130 {
+		import strip
+		header_up -X-Aidenhq-Probe
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
+`;
 }
 
 /** cloudflared's config for a domain: every public name goes to Caddy. The tunnel id comes from the credentials the owner linked. */

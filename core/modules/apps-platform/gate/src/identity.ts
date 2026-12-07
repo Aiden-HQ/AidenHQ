@@ -7,6 +7,7 @@ import { z } from "zod";
 
 export const IDENTITY_HEADER = "x-aidenhq-identity";
 const TTL_S = 300;
+const LEEWAY_S = 60;
 
 /** A person's stable, opaque id: the same under every sign-in method, from the email that method verified. */
 export const subOf = (email: string) => `u_${createHash("sha256").update(`aidenhq-user:${email.trim().toLowerCase()}`).digest("base64url").slice(0, 22)}`;
@@ -50,12 +51,14 @@ export type FrontDoor = { issuer: string; jwksUrl: string; alg: "RS256" | "ES256
 export async function verifyFront(token: string, aud: string, f: FrontDoor, keys: JWTVerifyGetKey = keysOf(f.jwksUrl)): Promise<string> {
   let payload;
   try {
-    ({ payload } = await jwtVerify(token, keys, { issuer: f.issuer, audience: aud, algorithms: [f.alg], requiredClaims: ["exp"] }));
+    // A minute of leeway for the front door's clock, as legacy allowed: for nbf only; exp stays strict (checked below).
+    ({ payload } = await jwtVerify(token, keys, { issuer: f.issuer, audience: aud, algorithms: [f.alg], requiredClaims: ["exp"], clockTolerance: LEEWAY_S }));
   } catch (e) {
     // A token that is wrong is refused; anything else (the keys unreachable, a JWKS answering an error) is no verdict at all.
     if (e instanceof errors.JOSEError && TOKEN_ERRORS.has(e.code)) throw e;
     throw new KeysUnavailable(String(e));
   }
+  if (typeof payload.exp !== "number" || Date.now() / 1000 >= payload.exp) throw new Error("expired");
   if (f.authMethod && payload.auth_method !== f.authMethod) throw new Error(`auth_method ${String(payload.auth_method)} is not allowed`);
   const email = typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "";
   if (!email.includes("@")) throw new Error("no email in the token");

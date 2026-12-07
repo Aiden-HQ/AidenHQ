@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { AgentId, TaskId } from "../../src/kinds/index.ts";
+import { dirname, join } from "node:path";
+import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
 import { type LoadedModule, type ModuleDirs } from "../../src/modhost/index.ts";
 import { append } from "../../src/events/index.ts";
 import { installCodeTools } from "../../src/sandbox/index.ts";
@@ -189,7 +189,8 @@ test("a recipe run is held to its uses on every route", async () => {
     results[JSON.stringify(a.inputs).includes("look again") ? "other2" : "other1"] = await note(a);
     return {};
   });
-  other = await h.task(peer, { title: "other" });
+  // The recipe agent asked for it, so its comment starts the peer's work.
+  other = await h.task(peer, { title: "other", by: { kind: "agent", agent: bot, attempt: AttemptId.parse("earlier") } });
   await until("the other task's first run", async () => "other1" in results, 30_000);
   h.clock.offsetMs = await pastSlot(h, "kit-recipe.kit-digest");
   await h.core.pass();
@@ -389,3 +390,21 @@ test("a subscribes block that stops parsing keeps its subscriptions and their ch
     await second.close();
   }
 }, 60_000);
+
+test("a local module's agent_skills reach another module's agent, and go when the module no longer lists them", async () => {
+  const lib = mkdtempSync(join(tmpdir(), "ahq-lib-"));
+  const write = (rel: string, text: string) => {
+    mkdirSync(dirname(join(lib, "library", rel)), { recursive: true });
+    writeFileSync(join(lib, "library", rel), text);
+  };
+  const manifest = (listed: boolean) => `protocol: 2\nname: library\ntitle: Library\ndescription: The agents' own skills.\n${listed ? "agent_skills:\n  kit-bot: [library.owner-taste]\n" : ""}`;
+  write("manifest.yaml", manifest(true));
+  write("skills/owner-taste/SKILL.md", "---\nname: owner-taste\ndescription: What the owner likes.\n---\nPrefer calm colours.\n");
+  h = await hostWorld({ dirs: { official: root({ kit }), local: lib } });
+  expect((await h.q("select skills from core.agents where key = 'kit-bot'"))[0]?.skills).toEqual(["kit.kit-howto", "library.owner-taste"]);
+  // The library drops the entry: the agent's list is its module's own again.
+  write("manifest.yaml", manifest(false));
+  const m = h.host.registry.modules.get("library") ?? fail("library did not load");
+  expect(await h.host.publish({ ...m, manifest: { ...m.manifest, agent_skills: undefined } })).toEqual({ ok: true });
+  expect((await h.q("select skills from core.agents where key = 'kit-bot'"))[0]?.skills).toEqual(["kit.kit-howto"]);
+}, 120_000);

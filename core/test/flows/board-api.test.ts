@@ -470,7 +470,7 @@ test("an unknown delivery is resolved from the Board", async () => {
 test("task mutations: create, comment, close, reopen, attach, retry, chat; only the owner", async () => {
   const x = await open();
   const agent = await x.agent("helper");
-  const created = await x.call("POST", "/api/tasks", { input: { title: "Plan the offsite", assignee: agent, labels: ["trip"], priority: "high" } });
+  const created = await x.call("POST", "/api/tasks", { input: { title: "Plan the offsite", body: "Plan it.", assignee: agent, labels: ["trip"], priority: "high" } });
   const id = z.object({ id: z.string(), identifier: z.string() }).parse(created.body);
   expect(id.identifier).toMatch(/^T-\d+$/);
   const mine = z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title: "Book flights", assignee: "me", planOn: "2020-01-01" } })).body).id;

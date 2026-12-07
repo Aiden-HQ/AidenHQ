@@ -1,9 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { EDITED_NOTES as STAGED_NOTES, stageCopy } from "../../../src/cutover/index.ts";
 import { buildLegacyMini } from "../../../test/fixtures/legacy-mini/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
-import { MEETINGS_DB } from "../src/legacy-import.ts";
+import { EDITED_NOTES, MEETINGS_DB } from "../src/legacy-import.ts";
 import { meetingsWorld } from "./world.ts";
 import { legacyInvoke } from "../../../test/legacy-stage.ts";
 
@@ -148,4 +151,61 @@ test("a revision already published keeps no draft, so a re-render keeps the publ
   });
   expect(await legacyInvoke(h, "meetings", mini.root, [MEETINGS_DB])).toMatchObject({ ok: true });
   expect(await store(h, "select draft from mod_meetings.sources")).toEqual([{ draft: null }]);
+});
+
+test("a note the owner edited by hand in the vault is kept as written, and a publish never renders over it", async () => {
+  h = await meetingsWorld();
+  const mini = legacy();
+  const vault = mkdtempSync(join(tmpdir(), "notes-vault-"));
+  const to = mkdtempSync(join(tmpdir(), "notes-staged-"));
+  try {
+    const generated = "# generated\n";
+    const edited = "# Launch\n\nMy own notes, rewritten by hand.\n";
+    // m1's note was edited since it was generated; the legacy row records the generated version's hash.
+    mini.insert(MEETINGS_DB, "meetings", { id: "m5", calendar_provider: "google", calendar_event_id: "evt-5", title: "Plain", start_at: at, end_at: at, attendees_json: "[]", match_status: "matched", created_at: at, updated_at: at, canonical_note_path: "Meetings/plain.md", canonical_note_hash: sha(generated), extraction_json: JSON.stringify(EXTRACTION) });
+    mkdirSync(join(vault, "Meetings"), { recursive: true });
+    writeFileSync(join(vault, "Meetings/launch.md"), edited);
+    writeFileSync(join(vault, "Meetings/plain.md"), generated);
+    // A note legacy adopted from the vault (it recorded no generated hash) is the owner's as well.
+    mini.insert(MEETINGS_DB, "meetings", { id: "m7", calendar_provider: "google", calendar_event_id: "evt-7", title: "Adopted", start_at: at, end_at: at, attendees_json: "[]", match_status: "matched", created_at: at, updated_at: at, canonical_note_path: "Meetings/adopted.md", extraction_json: JSON.stringify(EXTRACTION) });
+    writeFileSync(join(vault, "Meetings/adopted.md"), "Adopted by hand.");
+    // An owner who cleared a generated note on purpose has an empty note, which is still theirs.
+    mini.insert(MEETINGS_DB, "meetings", { id: "m8", calendar_provider: "google", calendar_event_id: "evt-8", title: "Cleared", start_at: at, end_at: at, attendees_json: "[]", match_status: "matched", created_at: at, updated_at: at, canonical_note_path: "Meetings/cleared.md", canonical_note_hash: sha(generated), extraction_json: JSON.stringify(EXTRACTION) });
+    writeFileSync(join(vault, "Meetings/cleared.md"), "");
+    // A hand-edited note whose meeting has no extraction or draft is still the owner's text.
+    mini.insert(MEETINGS_DB, "meetings", { id: "m9", calendar_provider: "google", calendar_event_id: "evt-9", title: "Bare", start_at: at, end_at: at, attendees_json: "[]", match_status: "matched", created_at: at, updated_at: at, canonical_note_path: "Meetings/bare.md", canonical_note_hash: sha(generated) });
+    writeFileSync(join(vault, "Meetings/bare.md"), "Bare note.");
+    rmSync(to, { recursive: true, force: true });
+    const copied = await stageCopy({ from: mini.root, to, now: new Date(), notesFrom: vault });
+    expect(copied.notes).toBe(4);
+    expect(STAGED_NOTES).toBe(EDITED_NOTES);
+    const run2 = await legacyInvoke(h, "meetings", to, [MEETINGS_DB, EDITED_NOTES], { tasks: { "legacy-issue-1": "42" } });
+    expect(run2).toMatchObject({ ok: true, value: { counts: { edited_notes: 4 } } });
+    const rows = await store(h, "select id, note, note_hash, note_edited from mod_meetings.meetings where published_at is not null order by id");
+    expect(rows.find((r) => r.id === "evt-1")).toMatchObject({ note: edited, note_hash: sha(edited), note_edited: true });
+    expect(rows.find((r) => r.id === "evt-9")).toMatchObject({ note: "Bare note.", note_edited: true });
+    expect(rows.find((r) => r.id === "evt-8")).toMatchObject({ note: "", note_hash: sha(""), note_edited: true });
+    expect(rows.find((r) => r.id === "evt-7")).toMatchObject({ note: "Adopted by hand.", note_edited: true });
+    expect(rows.find((r) => r.id === "evt-5")).toMatchObject({ note_edited: false });
+    expect(String(rows.find((r) => r.id === "evt-5")?.note)).toContain("Budget agreed");
+  } finally {
+    rmSync(vault, { recursive: true, force: true });
+    rmSync(to, { recursive: true, force: true });
+  }
+});
+
+test("the stage-copy reads only notes inside the vault, and none when the vault is not given", async () => {
+  const mini = legacy();
+  const vault = mkdtempSync(join(tmpdir(), "notes-vault-"));
+  const outside = mkdtempSync(join(tmpdir(), "notes-outside-"));
+  const to = mkdtempSync(join(tmpdir(), "notes-staged-"));
+  try {
+    writeFileSync(join(outside, "secret.md"), "outside the vault");
+    mini.insert(MEETINGS_DB, "meetings", { id: "m6", calendar_provider: "google", calendar_event_id: "evt-6", title: "Escape", start_at: at, end_at: at, attendees_json: "[]", match_status: "matched", created_at: at, updated_at: at, canonical_note_path: `../${outside.split("/").at(-1)}/secret.md`, canonical_note_hash: "x" });
+    expect((await stageCopy({ from: mini.root, to, now: new Date(), notesFrom: vault })).notes).toBe(0);
+    rmSync(to, { recursive: true, force: true });
+    expect((await stageCopy({ from: mini.root, to, now: new Date() })).notes).toBe(0);
+  } finally {
+    for (const d of [vault, outside, to]) rmSync(d, { recursive: true, force: true });
+  }
 });

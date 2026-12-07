@@ -26,7 +26,8 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   `SECRETS_DIR`. Telegram (TDLib) is the first; its tests run against a scripted TDLib, never the network.
 - `core/modules/apps-platform/gate/` is the apps gate: its own package and image (like an adapter: `bun run test` and
   `bun run typecheck` in its folder; `docker buildx build --file core/modules/apps-platform/gate/Dockerfile core`), the compose
-  service `gate`. Its visitor door (:3130) is Caddy's target for app hosts; its app door (:3131) is the only way an app reaches
+  service `gate`. Its visitor door (:3130) is Caddy's target for app hosts (and for a front door: setting `app_front`
+  publishes `<tailnet IP>:<port>` in every exposure mode through its own host-network Caddy, the compose service `front`); its app door (:3131) is the only way an app reaches
   the kernel (`/apps/v1/*`, with the gate secret). It holds no state: the route table, who a visitor is, handoffs and app
   sessions are the kernel's (`src/modhost/gate.ts`, every route behind the vault's `gate/secret`).
 - Check runs (`src/runtime/checks.ts`): a module that declares `checks:` (a strict schema in `sdk/src/manifest.ts`) gets the host functions `checks.run` (only a recipe's name: its command, folder and hash come from the caller's installed manifest and files, the repo must be in the install's scope), `checks.result` (its own checks only), `checks.verify` (the hash must be its recipe's as installed now) and `checks.kept` (the file a finished `keep: true` recipe left at `/aidenhq-out/keep`, its own checks only, never while the box runs). A recipe's typed `spec:` lands at `$AIDENHQ_SPEC` with each named commit's tree once, under `/aidenhq-out/<field>/` of the first field naming it (a `merge_base` field is resolved against the head; a link or submodule is a file holding its target or commit; `repo` and `head` are the run's own), its folder at `/aidenhq-judge`, and `model: true` gives the box a token that opens only the model routes, billed to the check's own envelope. `check.finished` (id and verdict only) reaches a module subscriber on `core`. `local_repos: true` (product-only) adds `codehost.local_{create,open,read,merge}` over the bare repos of org `local` (`src/sandbox/local-changes.ts`): a merge lands only the head whose named check's receipt the kernel verifies, under the repo's lock (`core/modules/codehost-local/`).
@@ -63,7 +64,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   fleet reads and `fleet_control`, `chat_open`, `app_request_from_owner` (files the owner's words as an in-app access request in the apps platform, `apps.request_owner`; the app builder answers it by id), `task_stale`, and the Researcher's `task_recurring`,
   `task_merge` and `task_pass_on`. A tool that carries the owner's words (`task_pass_on`, `chat_open`, `app_request_from_owner`,
   `fleet_control`'s quote) takes the id of the owner's own comment and copies it as theirs, never text from the agent.
-  `self_change` (every crew agent, a default grant of the tasks module) writes the caller's own rules (a module agent's instance rules, a hand-made agent's handbook) as a plain settings revision with Undo; skills, skill lists and routines have no core home yet.
+  `self_change` (every crew agent, a default grant of the tasks module) writes the caller's own rules (a module agent's instance rules, a hand-made agent's handbook) as a plain settings revision with Undo; skills, skill lists and routines are `code.library_change` (a reviewed commit on the local `library` module, then pinned: `src/sandbox/library.ts`; the module's `agent_skills` reach other modules' agents). `record_decision` is reviewer-tiered, as legacy's profile write was.
   `test/flows/module-tool-names.test.ts` fails when a handbook, skill or routine names a tool its agent isn't offered.
 - Agent teams (the core setting `teams`): each member is an agent copied from its team's template (`core.agents.template`,
   written by `syncTeams` in `src/modhost/declarations.ts` when the template's module publishes and when the setting saves).
@@ -72,6 +73,12 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   tasks stay its own. With no enabled member the task stays on the address, quiet, with a "Blocked: no member of team X can take this task"
   notice, and the requester is told (`tellRequester`); a router-placed task (`core.team_routes`) that never ran and waits on a busy member
   moves to a free member that scores strictly higher (`rebalance` in `src/work/rebalance.ts`, from the scheduler's due pass). The cutover saves instance.yaml `teams` before the agents, so members keep their open tasks.
+- Dispatch rules the loop keeps from the legacy dispatcher (`src/work/decide.ts`, `src/work/tasks.ts`): an agent's comment starts work only for the
+  task's own asker or a fleet overseer (the settler, or the lead nobody manages that others report to; `mayStartWork`), any other agent is told once
+  whom to ask (a notice), and a task handed to its agent with no description and nothing said on it starts nothing: the owner's gets one "what would
+  you like me to do" notice, an agent's tells its asker (`greetEmpty`). Chats, held inputs and explicit inputs are exempt. A core service stopped for
+  5 minutes (the updater's health loop, `composeServices`) reaches the kernel as the `host.alert` event, which the monitoring module files for the
+  fleet's operator like any alert (a core service also tells the owner once).
 - A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` and
   local and third-party ones as `module_services` (`ModuleServiceSpec` and `placement` in `src/kinds`, derived by
   `moduleServices` in `src/modhost/services.ts`); a worker reaches only its own module's service through `services.call`.

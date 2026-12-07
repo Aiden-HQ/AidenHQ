@@ -172,6 +172,11 @@ connections:
       - status: [422]
         error: No commits between|A pull request already exists
         doc: https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request
+      # A review GitHub won't create because a line comment is off the diff ("Path could not be resolved", "Line could not be
+      # resolved") creates nothing: the review is refused whole.
+      - status: [422]
+        error: could not be resolved
+        doc: https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request
       # A GraphQL write GitHub refused whole answers 200 with only errors; a compare-and-delete whose branch moved or is gone
       # answers 200 with a null updateRefs. Either changed nothing.
       - status: [200]

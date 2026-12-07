@@ -256,6 +256,37 @@ test("header-jwt: a front door's ES256 token for the host's audience, with the c
   const ok = await hit({ host: "beta.example.com", headers: { "x-front-identity": await token("sso") } });
   expect(ok.status).toBe(200);
   expect(seen[0]?.headers["x-front-identity"]).toBeUndefined();
+  // The app sees the person the front door named, by the header-jwt sign-in.
+  expect(await verifyIdentity(String(seen[0]?.headers["x-aidenhq-identity"]), "beta")).toMatchObject({ email: "ann@x.test", role: "member", idp: "header-jwt" });
+  expect(kernelSeen.find((k) => k.path === "/v1/gate/who")?.body).toMatchObject({ host: "beta.example.com", idp: "header-jwt", email: "ann@x.test" });
+});
+
+test("header-jwt: a missing, forged, expired or another host's token is refused as legacy refused it, and an unshared host isn't served", async () => {
+  table.login = "header-jwt";
+  table.identity = { header: "x-front-identity", issuer: "https://front.example.com", jwks_url: `http://127.0.0.1:${kernel.port}/certs` };
+  table.hosts["alpha.example.com"] = { app: "alpha", origin: "https://alpha.example.com", aud: "aud-alpha" };
+  const forger = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const token = (o: { aud?: string; key?: typeof front.privateKey; exp?: number | string; iss?: string } = {}) =>
+    new SignJWT({ email: "ann@x.test" }).setProtectedHeader({ alg: "ES256", kid: "f1" }).setIssuer(o.iss ?? "https://front.example.com").setAudience(o.aud ?? "aud-beta").setExpirationTime(o.exp ?? "5m").sign(o.key ?? front.privateKey);
+  const status = async (host: string, headers: Record<string, string>) => (await hit({ host, headers })).status;
+  expect(await status("beta.example.com", {})).toBe(401);
+  expect(await status("beta.example.com", { "x-front-identity": await token({ key: forger.privateKey }) })).toBe(401);
+  expect(await status("beta.example.com", { "x-front-identity": await token({ exp: Math.floor(Date.now() / 1000) - 600 }) })).toBe(401);
+  // Expiry is strict (no leeway), unlike nbf.
+  expect(await status("beta.example.com", { "x-front-identity": await token({ exp: Math.floor(Date.now() / 1000) - 5 }) })).toBe(401);
+  expect(await status("beta.example.com", { "x-front-identity": await token({ iss: "https://elsewhere.example.com" }) })).toBe(401);
+  // App A's token on app B's host.
+  expect(await status("alpha.example.com", { "x-front-identity": await token() })).toBe(401);
+  // Cloudflare Access's header is not the front door's.
+  expect(await status("beta.example.com", { "cf-access-jwt-assertion": await token() })).toBe(401);
+  expect(seen).toEqual([]);
+  expect(kernelSeen.some((k) => k.path === "/v1/gate/who")).toBe(false);
+  // A front door's clock a little ahead: nbf has a minute of leeway.
+  whoAnswer = { status: 200, body: { email: "ann@x.test", name: "", role: "member", app: "beta" } };
+  const ahead = await new SignJWT({ email: "ann@x.test" }).setProtectedHeader({ alg: "ES256", kid: "f1" }).setIssuer("https://front.example.com").setAudience("aud-beta").setNotBefore(Math.floor(Date.now() / 1000) + 30).setExpirationTime("5m").sign(front.privateKey);
+  expect(await status("beta.example.com", { "x-front-identity": ahead })).toBe(200);
+  // A host the route table doesn't share: not found, whatever token it carries.
+  expect(await status("other.example.com", { "x-front-identity": await token() })).toBe(404);
 });
 
 test("an app session reaches one app as one role", async () => {

@@ -8,6 +8,7 @@
     "label": {"type": "string", "minLength": 1, "maxLength": 40, "description": "its row's name on the card (Own Slack app, Email)"},
     "kind": {"enum": ["app", "address"], "description": "app: the agent's own app or bot (its entry reads Connected once the secret map holds its tokens); address: an email address people write to (each entry's `address` is shown)"},
     "setting": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$", "description": "this module's list setting, one entry per agent: [{ agent: <key>, … }]; the card shows a row's state from it"},
+    "status_view": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$", "description": "kind app: a view in this module's schema (agent, state, detail) with the app's real state per agent: state `on` or `needs`, and what the card says; without a row the app is waiting for its first connection"},
     "secret_map": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,63}$", "description": "kind app: this module's named-secret map, keyed by agent key, whose stored keys say which agents' tokens are in"}
   }
 }

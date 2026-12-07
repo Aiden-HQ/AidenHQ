@@ -1,4 +1,4 @@
-import { createHmac, createSign, randomUUID } from "node:crypto";
+import { createHash, createHmac, createSign, randomUUID } from "node:crypto";
 import { createParser } from "eventsource-parser";
 import type pg from "pg";
 import { opParts } from "@aidenhq/core-sdk";
@@ -11,6 +11,7 @@ import { appNeed, appOf, type AppMint } from "./app-account.ts";
 import { reportNeed } from "./status.ts";
 import type { ModDb, Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
+import { entryField } from "./secret-maps.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
 
@@ -42,6 +43,8 @@ type HostDeps = {
 
 // A response body fits one protocol frame with room for JSON escaping.
 const MAX_BODY = 6 * 1024 * 1024;
+const StreamName = z.string().regex(/^[a-z0-9][a-z0-9:_-]{0,63}$/i);
+const MAX_STREAMS = 64;
 // A file answered in bytes: what a staged file holds.
 const FILE_MAX = STAGED_MAX;
 // Headers a credentialed read may carry: content negotiation (OData's `prefer` too: Graph's id type, body format and
@@ -109,6 +112,9 @@ const Fetch = z.strictObject({
   body_base64: z.string().optional(),
   credential: z.literal(true).optional(),
   secret: z.string().optional(),
+  // One entry of a JSON-map secret (an agent's own app tokens): `secret` names the map, these the entry and the field to send.
+  secret_key: z.string().optional(),
+  secret_field: z.string().optional(),
   // `base64`: a 2xx answer's body as bytes (`body_base64`, up to FILE_MAX), for a file; anything else is text.
   answer: z.enum(["text", "base64"]).optional(),
   graphql: z.object({ document: z.string(), variables: z.record(z.string(), z.unknown()).optional() }).optional(),
@@ -118,7 +124,7 @@ type FetchArgs = z.infer<typeof Fetch>;
 // Builds the request a module asked for, with the injection the live invoke allows and nothing more. Credentials come
 // only from the kernel's record of the call (its bound connection and account), never from the worker's arguments;
 // a request carrying one may read (GET, HEAD, a declared read POST or a named query), never write.
-async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ url: URL; method: string; headers: Record<string, string>; body?: Buffer; token?: string; download?: true; app?: { id: string; target: string } }> {
+async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ url: URL; method: string; headers: Record<string, string>; body?: Buffer; token?: string; redact?: string; download?: true; app?: { id: string; target: string } }> {
   const m = call.module.manifest;
   // The module's own connection with its settings resolved: the worker's copy of the manifest still holds placeholders.
   const ownConnection = (name: string) => {
@@ -147,6 +153,8 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
   const headers: Record<string, string> = { ...a.headers };
   const method = a.graphql ? "POST" : (a.method ?? "GET");
   let injected = false;
+  // A value the kernel put in a header for the module's own secret: what a vendor's answer or error echoes of it is cut out.
+  let redact: string | undefined;
   let token: string | undefined;
   let download = false;
   let asApp: { id: string; target: string } | undefined;
@@ -187,15 +195,19 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
       const creds = minted ? { authorization: `Bearer ${minted.token}` } : ((await d.credentials.headers(appOf(bound.account) !== undefined ? { connection: bound.connection, account: "default" } : bound)) ?? missing());
       for (const k of Object.keys(creds)) if (Object.keys(headers).some((h) => h.toLowerCase() === k.toLowerCase())) refuse(`header ${k} is the kernel's to set`);
       Object.assign(headers, creds);
+      // A secret map's entry is cut out of what the vendor echoes, as a named secret is.
+      if (typeof conn.transport.kind === "string" && (conn.transport.kind === "http" || conn.transport.kind === "mcp") && typeof conn.transport.auth === "object" && "secret_map" in conn.transport.auth) redact = creds[conn.transport.auth.header]?.split(" ").at(-1);
     }
     injected = true;
   } else if (a.secret) {
     const name = a.secret.replace(/^secret:/, "");
     const decl = (m.secrets && Object.hasOwn(m.secrets, name) ? m.secrets[name] : undefined) ?? refuse(`secret ${name} is not declared by this module`);
     if (!secureAt(decl.hosts)) refuse(`secret ${name} goes only to its declared hosts, over https`);
-    const value = d.vault.get(`secrets/${call.module.name}/${name}`) ?? refuse(`secret ${name} is not set`);
+    const raw = d.vault.get(`secrets/${call.module.name}/${name}`) ?? refuse(`secret ${name} is not set`);
+    const value = decl.shape?.fields === undefined ? plainSecret(a, name, raw) : mapSecret(a, name, raw, decl.shape.fields.map((f) => f.name));
     if (Object.keys(headers).some((h) => h.toLowerCase() === decl.header.toLowerCase())) refuse(`header ${decl.header} is the kernel's to set`);
     headers[decl.header] = `${decl.prefix ?? ""}${value}`;
+    redact = value;
     injected = true;
   } else {
     const bound = call.bound ? ownConnection(call.bound.connection) : undefined;
@@ -207,7 +219,7 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
     const doc = post?.graphql?.includes(a.graphql.document) ? call.module.graphql.get(a.graphql.document) : undefined;
     if (!doc) refuse(`graphql document ${a.graphql.document} is not declared for ${host}${url.pathname}`);
     if (a.body !== undefined || a.body_base64 !== undefined) refuse("a graphql request's body is built by the kernel");
-    return { url, method, headers: { ...headers, "content-type": "application/json" }, body: Buffer.from(JSON.stringify({ query: doc, variables: a.graphql.variables ?? {} })) };
+    return { url, method, headers: { ...headers, "content-type": "application/json" }, body: Buffer.from(JSON.stringify({ query: doc, variables: a.graphql.variables ?? {} })), ...(redact ? { redact } : {}) };
   }
   if (injected && method !== "GET" && method !== "HEAD") {
     // A declared graphql endpoint takes only named documents; any other declared read POST takes its body.
@@ -220,12 +232,26 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
   if (token) url.pathname = url.pathname.split(TOKEN_SLOT).join(encodeURIComponent(token).replace(/%3A/gi, ":"));
   // A token request answers in bytes only from a file download: any other answer is text, redacted of the token.
   if (token && a.answer === "base64" && !download) refuse("only a file download answers in bytes on a path-token connection");
-  return { url, method, headers, ...(body ? { body } : {}), ...(token ? { token } : {}), ...(download ? { download: true as const } : {}), ...(asApp ? { app: asApp } : {}) };
+  return { url, method, headers, ...(body ? { body } : {}), ...(token ? { token } : {}), ...(redact ? { redact } : {}), ...(download ? { download: true as const } : {}), ...(asApp ? { app: asApp } : {}) };
+}
+
+// The value a secret sends: a plain secret as it is, a map's entry field (named by the request, never guessed).
+function plainSecret(a: FetchArgs, name: string, raw: string): string {
+  if (a.secret_key !== undefined || a.secret_field !== undefined) refuse(`secret ${name} is not a map: it has no entries`);
+  return raw;
+}
+function mapSecret(a: FetchArgs, name: string, raw: string, fields: string[]): string {
+  if (a.secret_key === undefined || a.secret_field === undefined) refuse(`secret ${name} is a map: name its entry (secret_key) and field (secret_field)`);
+  if (!fields.includes(a.secret_field ?? "")) refuse(`secret ${name} has no field ${a.secret_field ?? ""}`);
+  return entryField(raw, a.secret_key ?? "", a.secret_field ?? "") ?? refuse(`secret ${name} has no ${a.secret_field ?? ""} for ${a.secret_key ?? ""}`);
 }
 
 export function hostFns(d: HostDeps): Map<string, HostFn> {
   const txs = new Map<string, { call: LiveCall; client: pg.PoolClient }>();
-  const streams = new Map<LiveCall, { close(): void; send?(text: string): Promise<void> }>();
+  // A call holds up to MAX_STREAMS streams, each under its own name (the unnamed one is the call's default): the frames of a named
+  // stream come back tagged with its name, so one listen can hold several vendor connections (Slack's app-level tokens, one each).
+  const streams = new WeakMap<LiveCall, Map<string, { close(): void; send?(text: string): Promise<void> }>>();
+  const slotsOf = (call: LiveCall) => streams.get(call) ?? streams.set(call, new Map()).get(call) ?? new Map();
   const fns = new Map<string, HostFn>();
   const add = <S extends z.ZodType>(name: string, args: S, declared: (m: LoadedModule) => boolean, run: (call: LiveCall, a: z.infer<S>) => Promise<unknown>) =>
     fns.set(name, { args, declared, run: (call, a) => run(call, args.parse(a)) });
@@ -304,19 +330,20 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     try {
       // A vendor's answer, or a failure, may echo the path, and with it a path token.
       const token = r.token;
-      const clean = (t: string) => (token ? t.split(token).join("<redacted>").split(encodeURIComponent(token)).join("<redacted>") : t);
+      const cut = [token, r.redact].filter((v): v is string => v !== undefined && v !== "");
+      const clean = (t: string) => cut.reduce((x, v) => x.split(v).join("<redacted>").split(encodeURIComponent(v)).join("<redacted>"), t);
       const bytes = a.answer === "base64";
       const res = await d.net.request(r.url, { method: r.method, headers: r.headers, ...(r.body ? { body: r.body } : {}), timeoutMs: remaining(call), maxBytes: bytes ? FILE_MAX : MAX_BODY, signal: e.ctrl.signal }).catch((err: unknown) => {
         throw new Error(clean(err instanceof Error ? err.message : String(err)));
       });
       if (token && res.status === 206) refuse("a token request is answered whole");
       // Bytes can't be redacted: a file answer that carries the token is refused whole.
-      if (bytes && res.status >= 200 && res.status < 300 && token && (res.body.includes(token) || res.body.includes(encodeURIComponent(token)))) refuse("the file answer carries the connection's token");
-      if (bytes && res.status >= 200 && res.status < 300) return { status: res.status, headers: token ? Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, clean(v)])) : res.headers, body: "", body_base64: res.body.toString("base64"), ...(r.app ? { app: r.app.id } : {}) };
+      if (bytes && res.status >= 200 && res.status < 300 && cut.some((v) => res.body.includes(v) || res.body.includes(encodeURIComponent(v)))) refuse("the file answer carries the connection's token");
+      if (bytes && res.status >= 200 && res.status < 300) return { status: res.status, headers: cut.length ? Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, clean(v)])) : res.headers, body: "", body_base64: res.body.toString("base64"), ...(r.app ? { app: r.app.id } : {}) };
       const text = res.body.toString("utf8");
       // A refused App token is dropped, so the next read mints a fresh one; this read is never sent again as the owner.
       if (r.app && (res.status === 401 || res.status === 403)) d.app?.forget(r.app.target);
-      return { status: res.status, headers: token ? Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, clean(v)])) : res.headers, body: clean(text), ...(r.app ? { app: r.app.id } : {}) };
+      return { status: res.status, headers: cut.length ? Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, clean(v)])) : res.headers, body: clean(text), ...(r.app ? { app: r.app.id } : {}) };
     } finally {
       e.done();
     }
@@ -329,13 +356,24 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
   // anything else as JSON), but only on a socket opened without a credential: an authenticated session stays receive-only,
   // since its frames could be vendor writes. The host never reconnects: a vendor's socket address is often single-use, so the worker opens
   // a fresh one (asking the vendor for its address again) when it hears `{ closed }`.
-  add("stream.open", Fetch.extend({ kind: z.enum(["sse", "websocket"]) }), hasHttp, async (call, a) => {
+  add("stream.open", Fetch.extend({ kind: z.enum(["sse", "websocket"]), name: StreamName.optional() }), hasHttp, async (call, a) => {
     if (!call.renewable) refuse("only a renewable call may open a stream");
-    if (streams.has(call)) refuse("this call already holds a stream");
-    const { kind, ...req } = a;
+    const { kind, name, ...req } = a;
+    const held = slotsOf(call);
+    const key = name ?? "";
+    if (held.has(key)) refuse(name === undefined ? "this call already holds a stream" : `this call already holds a stream named ${name}`);
+    if (held.size >= MAX_STREAMS) refuse(`a call holds at most ${MAX_STREAMS} streams`);
+    // What a frame of this stream is told as: the unnamed stream's frames come as they always did.
+    // The secret the kernel sent with this stream is cut out of what the vendor sends back (a frame, a close reason).
+    let hide = (t: string) => t;
+    const tell = (frame: unknown) =>
+      call.data(
+        typeof frame === "string" ? hide(frame) : typeof frame === "object" && frame !== null ? Object.fromEntries(Object.entries(frame).map(([k, v]) => [k, typeof v === "string" ? hide(v) : v])) : frame,
+        name,
+      );
     // The slot is taken before anything is awaited, so a second open on this call is refused, never doubled.
     const slot: { close(): void; send?(text: string): Promise<void> } = { close: () => undefined };
-    streams.set(call, slot);
+    held.set(key, slot);
     let r: Awaited<ReturnType<typeof prepared>>;
     let e: ReturnType<typeof ending>;
     try {
@@ -343,15 +381,17 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       r = await prepared(d, call, { ...req, url: kind === "websocket" ? req.url.replace(/^ws(s?):/i, "http$1:") : req.url, method: "GET" });
       // A stream's frames can't be redacted as they arrive, so a path token never opens one.
       if (r.token) refuse("a path-token connection streams nothing");
+      const secret = r.redact;
+      if (secret) hide = (t) => [secret, encodeURIComponent(secret)].reduce((x, v) => x.split(v).join("<redacted>"), t);
       e = ending(call);
     } catch (err) {
-      streams.delete(call);
+      held.delete(key);
       throw err;
     }
     const ctrl = e.ctrl;
     slot.close = () => ctrl.abort();
     const release = () => {
-      if (streams.get(call) === slot) streams.delete(call);
+      if (held.get(key) === slot) held.delete(key);
       e.done();
     };
     if (kind === "websocket") {
@@ -369,12 +409,12 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
             resolve(null);
           },
           onMessage: (text) => {
-            if (!call.ended && !ctrl.signal.aborted) call.data(text);
+            if (!call.ended && !ctrl.signal.aborted) tell(text);
           },
           onClose: (why) => {
             release();
             if (open) {
-              if (!call.ended) call.data({ closed: why });
+              if (!call.ended) tell({ closed: why });
             } else reject(new HostRefused(`the websocket did not open: ${why}`));
           },
         });
@@ -390,7 +430,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       onEvent: (m) => {
         if (ctrl.signal.aborted) return;
         if (m.data.length > MAX_EVENT) ctrl.abort();
-        else if (m.data) call.data({ data: m.data, ...(m.event ? { event: m.event } : {}), ...(m.id ? { id: m.id } : {}) });
+        else if (m.data) tell({ data: m.data, ...(m.event ? { event: m.event } : {}), ...(m.id ? { id: m.id } : {}) });
       },
       onError: (e) => {
         if (e.type === "max-buffer-size-exceeded") ctrl.abort();
@@ -405,11 +445,11 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
         .then(
           () => {
             release();
-            if (!call.ended) call.data({ closed: "the stream ended" });
+            if (!call.ended) tell({ closed: "the stream ended" });
           },
           (err: unknown) => {
             release();
-            if (!call.ended) call.data({ closed: err instanceof Error ? err.message : String(err) });
+            if (!call.ended) tell({ closed: err instanceof Error ? err.message : String(err) });
             reject(err instanceof Error ? err : new Error(String(err)));
           },
         );
@@ -420,8 +460,13 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     }
     return null;
   });
-  add("stream.send", z.strictObject({ frame: z.unknown() }), hasHttp, async (call, a) => {
-    const slot = streams.get(call) ?? refuse("this call holds no stream");
+  // Ends a stream the call holds: its socket closes, the worker hears `{ closed }`, and the name is free to open again.
+  add("stream.close", z.strictObject({ name: StreamName.optional() }), hasHttp, async (call, a) => {
+    streams.get(call)?.get(a.name ?? "")?.close();
+    return null;
+  });
+  add("stream.send", z.strictObject({ frame: z.unknown(), name: StreamName.optional() }), hasHttp, async (call, a) => {
+    const slot = streams.get(call)?.get(a.name ?? "") ?? refuse(a.name === undefined ? "this call holds no stream" : `this call holds no stream named ${a.name}`);
     if (!slot.send) return refuse("this stream takes no frames back (an SSE stream, or a socket opened with a credential)");
     const text = typeof a.frame === "string" ? a.frame : JSON.stringify(a.frame);
     if (text === undefined || Buffer.byteLength(text) > MAX_EVENT) refuse("a frame is text or JSON, up to 1 MiB");
@@ -433,6 +478,25 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     return null;
   });
 
+  // The key of the agent a call runs as: a module that keeps something per agent (its own Slack app) knows who is asking, never
+  // from the call's arguments. Only the attempt's own agent, and only a module that declares nothing it could not already see.
+  add("agent.key", z.strictObject({}), () => true, async (call) => {
+    const id = call.ref?.agent ?? refuse("only an agent's own call asks who it runs as");
+    const { rows } = await d.store.pool.query("select key from core.agents where workspace_id = $1 and id = $2", [d.ws, id]);
+    return { key: z.string().parse(rows[0]?.key) };
+  });
+  // A short hash of one entry of a map secret (tokens, which are long and random): a module notices that a pasted value changed
+  // without ever holding it. null while there is none.
+  add("secret.fingerprint", z.strictObject({ name: z.string(), key: z.string() }), (m) => Boolean(m.manifest.secrets), async (call, a) => {
+    const declared = call.module.manifest.secrets;
+    if (!declared || !Object.hasOwn(declared, a.name)) refuse(`secret ${a.name} is not declared by this module`);
+    const decl = declared?.[a.name];
+    const raw = d.vault.get(`secrets/${call.module.name}/${a.name}`);
+    const fields = decl?.shape?.fields;
+    if (!fields) refuse(`secret ${a.name} is not a map`);
+    const value = (fields ?? []).map((f) => entryField(raw, a.key, f.name) ?? "").join("\n");
+    return { fingerprint: value.replace(/\n/g, "") === "" ? null : createHash("sha256").update(`${a.name}\n${a.key}\n${value}`).digest("hex").slice(0, 16) };
+  });
   add("secret.header", z.strictObject({ name: z.string() }), (m) => Boolean(m.manifest.secrets), async (call, a) => {
     if (!call.module.manifest.secrets || !Object.hasOwn(call.module.manifest.secrets, a.name)) refuse(`secret ${a.name} is not declared by this module`);
     return { handle: `secret:${a.name}` };

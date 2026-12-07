@@ -53,7 +53,8 @@ async function sent(env: Record<string, string>, args: string[]): Promise<string
 }
 
 const box = ["--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands"];
-const workload = ["--tools", "Bash,Read,Skill", "--strict-mcp-config", "--setting-sources", "user", "--permission-mode", "bypassPermissions"];
+// The Claude harness's own tools and setting sources (core/image/runner/harness-claude.ts): its skills are listed from the config folder.
+const workload = ["--tools", "Task,Bash,Read,Edit,Write,NotebookEdit,Glob,Grep,Skill,ToolSearch,TodoWrite", "--strict-mcp-config", "--setting-sources", "user", "--permission-mode", "bypassPermissions"];
 const plan = { CLAUDE_CODE_OAUTH_TOKEN: "check" }, gateway = { ANTHROPIC_AUTH_TOKEN: "check" };
 // Without the flag the file goes in, in each setup: the check can tell.
 if (!(await sent(plan, box)).includes(FILE)) fail("the claude box attached no @path even without its flag: this check no longer measures anything");
@@ -62,4 +63,6 @@ if ((await sent({ ...plan, CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" }, box)).include
 const work = await sent({ ...gateway, CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1" }, workload);
 if (work.includes(FILE)) fail("CLAUDE_CODE_DISABLE_FILE_MENTIONS no longer keeps an @path out of a call");
 if (!work.includes(SKILL)) fail("CLAUDE_CODE_DISABLE_FILE_MENTIONS drops the skill list");
+// With no setting sources the config folder's skills are not listed: this is what the harness once passed, and why its agent had none.
+if ((await sent({ ...gateway, CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1" }, workload.map((a) => (a === "user" ? "" : a)))).includes(SKILL)) fail("an empty --setting-sources lists skills now: the harness's choice of \"user\" needs revisiting");
 void recorder.stop(true);

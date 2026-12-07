@@ -263,7 +263,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
           if (!j.decl?.added || !r) return [];
           return [{ ...tile(j, users), title: r.label || j.name, def: { label: r.label, kind: r.kind, url: r.url, auth: r.auth, tools: r.tools, guide: r.guide ?? null, reviewAll: r.reviewAll === true, testPath: r.testPath ?? null, revision: r.revision } }];
         }),
-        organisations: orgs.map((o) => ({ id: o.id, name: o.name, connections: [...new Set(o.clients.map((c) => c.module))] })),
+        organisations: orgs.map((o) => ({ id: o.id, name: o.name, domains: o.domains, connections: [...new Set(o.clients.map((c) => c.module))] })),
         organisation: {
           chosen: orgs.some((o) => o.id === picked) ? picked : null,
           // The one the owner's sign-in email is at (a subdomain counts), offered first.

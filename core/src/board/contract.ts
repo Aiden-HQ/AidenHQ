@@ -779,7 +779,7 @@ export const Connections = z.object({
   /** Connections the owner added themself, with what they saved. */
   added: z.array(ConnectionTile.extend({ def: AddedView })),
   /** Organisations that run shared sign-in apps, with the modules each one's apps serve. */
-  organisations: z.array(z.object({ id: z.string(), name: z.string(), connections: z.array(z.string()) })),
+  organisations: z.array(z.object({ id: z.string(), name: z.string(), domains: z.array(z.string()), connections: z.array(z.string()) })),
   /** The one whose apps are in use (null: the owner's own), and the one the owner's email suggests. */
   organisation: z.object({ chosen: z.string().nullable(), suggested: z.string().nullable() }),
   model: z.object({ active: z.string(), providers: z.array(ProviderTile) }),

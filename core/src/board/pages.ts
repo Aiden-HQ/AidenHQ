@@ -84,7 +84,8 @@ function mapKeys(keysFrom: string, settingValue: unknown): string[] {
   let v = settingValue;
   for (const k of path.split(".").slice(1)) v = isMap(v) && Object.hasOwn(v, k) ? v[k] : undefined;
   const keys = (Array.isArray(v) ? v : []).flatMap((e) => {
-    const k = isMap(e) ? e[field] : undefined;
+    // An entry is `{ <field>: key }` or the bare key, as the setting accepts either.
+    const k = typeof e === "string" ? e : isMap(e) ? e[field] : undefined;
     return typeof k === "string" && MAP_KEY.test(k) ? [k] : [];
   });
   return [...new Set(keys)];
