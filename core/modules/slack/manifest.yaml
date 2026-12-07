@@ -9,6 +9,7 @@ requires:
   - board
 connections:
   slack:
+    title: Slack (your account)
     transport:
       kind: mcp
       url: https://mcp.slack.com/mcp
@@ -144,6 +145,8 @@ connections:
       channel_memory:
         none: the agent's own note about its channel, kept in the module's own storage; it reaches no one
   slack_bot:
+    title: Slack (Aiden's bot)
+    why: Lets Aiden post and take messages in Slack as its own bot; paste the bot and app tokens to turn it on.
     transport:
       kind: http
       base: https://slack.com/api

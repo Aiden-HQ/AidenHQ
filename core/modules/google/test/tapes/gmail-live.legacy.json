@@ -1,0 +1,12 @@
+{
+ "tables": {},
+ "events": [
+  "google_workspace:owner@example.com:m1",
+  "google_workspace:owner@example.com:m1:label:102",
+  "google_workspace:owner@example.com:m2",
+  "google_workspace:owner@example.com:m3",
+  "google_workspace:owner@example.com:m4",
+  "google_workspace:owner@example.com:m4:label:new",
+  "google_workspace:owner@example.com:t9:label:seed"
+ ]
+}

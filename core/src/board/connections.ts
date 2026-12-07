@@ -34,6 +34,8 @@ export type ConnectionDecl = {
   /** What the owner should know while it isn't connected. */
   why?: string;
   builtin?: boolean;
+  /** Needs nothing from a person (no sign-in, no pasted credential): the module's own worker or a token the kernel holds. It gets no tile while it works. */
+  internal?: boolean;
   signin?: SigninDecl;
   setup?: { flow: string; done: boolean };
 };
@@ -99,6 +101,9 @@ export function connectionView(s: StatusRow, d: ViewDecl = {}): ConnectionStateV
 }
 
 const dedupe = <T>(rows: T[], by: (r: T) => string) => rows.filter((r, i) => rows.findIndex((x) => by(x) === by(r)) === i);
+
+/** An internal connection shows only while it has a problem the owner should hear of; every other row is listed. */
+export const listed = (decl: Pick<ConnectionDecl, "internal"> | undefined, status: string) => !decl?.internal || status === "problem";
 
 type Joined = { name: string; row: z.infer<typeof Row>; decl: ConnectionDecl | undefined };
 
@@ -235,7 +240,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const rows = await store.tx((tx) => joined(tx, ctx.ws, ds));
       const users = await usedBy(ctx.ws);
       const defs = new Map((await (d.added?.list() ?? Promise.resolve([]))).map((r) => [r.name, r]));
-      const mine = rows.filter((j) => !isProvider(j.name));
+      const mine = rows.filter((j) => !isProvider(j.name) && listed(j.decl, j.row.status));
       const active = await activeProvider(d.settings, ctx.ws);
       const [chosen, email] = await d.settings.read(ctx.ws, [ORGANISATION, { kind: "setting", key: "owner_email" }]);
       const orgs = d.connections.organisations?.(ctx.ws) ?? [];

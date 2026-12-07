@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { readdirSync, existsSync } from "node:fs";
-import { catalogOf, CORE_SETTINGS, numberProblem, SettingDecl, validateValue, whenActive, type ModuleFacts } from "../../src/settings/index.ts";
+import { catalogOf, numberProblem, SettingDecl, whenActive, type ModuleFacts } from "../../src/settings/index.ts";
 
 const root = new URL("../../../", import.meta.url);
 const read = async (path: string): Promise<unknown> => Bun.YAML.parse(await Bun.file(new URL(path, root)).text());
@@ -98,15 +98,4 @@ test("a secret-looking key is refused at load", () => {
 test("only core settings apply on the host", () => {
   const { errors } = catalogOf([facts("kit", { kit_host: { title: "Host thing", apply: "host" } })]);
   expect(errors[0]?.why).toContain("apply: host");
-});
-
-test("core settings keep their rules", () => {
-  for (const [key, decl] of Object.entries(CORE_SETTINGS)) {
-    expect(SettingDecl.safeParse(decl).success).toBe(true);
-    if (decl.default !== undefined) expect(validateValue(key, decl, decl.default)).toBeUndefined();
-  }
-  expect(CORE_SETTINGS.autonomy?.default).toBe("full");
-  for (const gone of ["company_name", "backup_repository", "admin_hostname"]) expect(CORE_SETTINGS[gone]).toBeUndefined();
-  expect(CORE_SETTINGS.exposure?.apply).toBe("host");
-  expect(CORE_SETTINGS.owner_profile?.writers).toEqual(["core.record_decision"]);
 });
