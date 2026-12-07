@@ -3,6 +3,7 @@ import { toSlackMrkdwn } from "./mrkdwn.ts";
 import { argsOf, isMap, Refused, str } from "./args.ts";
 import page from "./page.html" with { type: "text" };
 import { ownerOf, sourceOp } from "./live.ts";
+import legacyImport from "./legacy-import.ts";
 import { listen } from "./socket.ts";
 import { handle } from "./owner.ts";
 import { createApp, updateApp } from "./slack-apps.ts";
@@ -229,6 +230,7 @@ export default defineModule({
     subscriber: (rest, input, ctx) => handle(rest.startsWith("slack.") ? rest.slice("slack.".length) : rest, input, ctx),
     // `source:slack.<op>`: the source's ops (src/live.ts) and Socket Mode's `listen` (src/socket.ts).
     source: (rest, input, ctx) => (rest.slice(rest.indexOf(".") + 1) === "listen" ? listen(z.object({ account: z.string().min(1), position: z.string().nullable().default(null) }).parse(input), ctx) : sourceOp(rest, input, ctx)),
+    legacy_import: legacyImport,
   },
   plans: {
     slack_bot: { slack_post: slackPost, send_notice: sendNotice, add_reaction: addReaction },

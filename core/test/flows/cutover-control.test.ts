@@ -24,6 +24,7 @@ function control(i: Imported, o: { isOpen?: boolean; failing?: string } = {}): C
     ws: i.w.ws, store: i.w.core.store, owner: i.owner, settings: createSettings(i.w.core.store, NO_MODULES), writes: i.w.core.writes, modules: i.deps.modules, vault: i.vault,
     work: { engine: i.w.core.engine, now: () => new Date(), attests: (c) => c === CONN },
     isOpen: () => o.isOpen ?? false,
+    credentials: i.deps.credentials,
     signin: { serves: (c) => c !== "openrouter", check: async (c) => (c === o.failing ? { ok: false as const, problem: "token revoked", fix: "reconnect" } : { ok: true as const }) },
     now: () => new Date(),
   };

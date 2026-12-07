@@ -69,6 +69,18 @@ test("settings import only differences", async () => {
   expect((await x.w.q("select 1 from core.revisions")).length).toBe(2);
 });
 
+test("Slack's events mode is what legacy used: its own slack_events, else legacy's default, Socket Mode", async () => {
+  const slack = () => [moduleFacts("slack", { settings: { slack_events: { title: "Slack events", default: "socket", values: ["socket", "http"] } } })];
+  const hosted = await open({ modulesFacts: slack(), modules: [{ name: "slack", enabled: true }], instance: "settings:\n  slack_events: http\n" });
+  await hosted.run();
+  expect(await hosted.w.value("slack_events")).toBe("http");
+  await w?.close();
+  mini?.close();
+  const socket = await open({ modulesFacts: slack(), modules: [{ name: "slack", enabled: true }] });
+  await socket.run();
+  expect(await socket.w.value("slack_events")).toBe("socket");
+});
+
 test("imported grants never widen", async () => {
   const x = await open();
   const a: AgentIdT = await x.w.agent("scout");

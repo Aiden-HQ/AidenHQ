@@ -11,7 +11,7 @@ import { activeFromSettings, createChatGPT, createClaude, createModels, createOp
 import type { SettingsView } from "../settings/index.ts";
 import { computersOpts, installApp, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
 import { migrate, openStore, type Store } from "../store/index.ts";
-import { controlSocket, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
+import { controlSocket, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
 import { adapterAt } from "./adapters.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
@@ -192,6 +192,7 @@ export async function runKernel(env: Env): Promise<void> {
   const control = host
     ? serveCutover(controlSocket(env), {
         ws, store: core.store, owner: cutoverOwner, settings: core.settings, writes: core.writes, modules: hostImports(host), vault, vaultDir: env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets",
+        credentials: hostCredentials(host),
         signin: { check: (c) => host.signin.check(c), serves: (c) => host.registry.ownerOf(c) !== undefined },
         work: { engine: core.engine, now: () => new Date(), attests: host.registry.attests }, isOpen: () => lifecycle.isOpen(), now: () => new Date(),
       })

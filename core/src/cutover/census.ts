@@ -40,6 +40,8 @@ const OWED: { store: string; state: string; sql: string; table?: string }[] = [
   // obligation of the same state.
   ...["data/modules/telegram/telegram-live/telegram-live.sqlite", "data/modules/whatsapp/whatsapp-live/whatsapp-live.sqlite", "data/modules/linear/linear-sync/linear-sync.sqlite", "data/modules/notion/notion-sync/notion-sync.sqlite"].map((store) => ({ store, state: "outbox", sql: "select count(*) n from outbox where dead = 0" })),
   ...["data/modules/telegram/telegram-live/telegram-live.sqlite", "data/modules/whatsapp/whatsapp-live/whatsapp-live.sqlite"].flatMap((store) => ["sending", "unknown"].map((s) => ({ store, state: `writes.${s}`, sql: `select count(*) n from writes where state = '${s}'` }))),
+  // The Slack source's events not yet in the kernel's log (its `replay:` marks are owed too, under the same event ids).
+  { store: "data/modules/slack/slack-live/slack-live.sqlite", state: "outbox", sql: "select count(*) n from outbox where target = 'kernel' and dead = 0" },
   { store: "data/modules/telegram/telegram-live/telegram-live.sqlite", state: "agent_pending.open", sql: "select count(*) n from agent_pending where final_message_id is null and error is null" },
 ];
 
