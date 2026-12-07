@@ -189,6 +189,8 @@ test("docs: the relations match legacy, plus workspace_id on the tables", async 
     const legacy: Record<string, { type: string; columns: Record<string, string> }> = JSON.parse(readFileSync(join(import.meta.dir, "tapes", "docs-relations.legacy.json"), "utf8"));
     // Legacy's DDL run in a scratch schema is the golden; the only addition is the leading tenant column on tables.
     for (const rel of Object.values(legacy)) if (rel.type === "BASE TABLE") rel.columns.workspace_id = "uuid";
+    // The per-scope cursor table is the kernel's now (`src_meta.scopes`), not a relation of the schema.
+    delete legacy.scope;
     expect(mine).toEqual(legacy);
   } finally {
     await s.close();
