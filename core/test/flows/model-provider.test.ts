@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { providerReadiness } from "../../src/board/index.ts";
+import { markSignedOut, providerReadiness } from "../../src/board/index.ts";
 import { activeFromSettings, createChatGPT, createModels, createOpenRouter, ModelError, type Models, type TurnRequest } from "../../src/models/index.ts";
 import { reportStatus } from "../../src/modhost/index.ts";
 import type { Change } from "../../src/settings/index.ts";
@@ -34,9 +34,7 @@ async function setup() {
     providers: [createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: or.url }), chatgpt],
     active: chosen,
     ready: (id) => (id === "openrouter" ? Promise.resolve(undefined) : providerReadiness(w.core.store, w.ws, { id: "chatgpt", label: "ChatGPT" })),
-    authFailed: async (id) => {
-      if (id !== "openrouter") await w.core.store.tx((tx) => reportStatus(tx, w.ws, id, { status: "needs_connect" }));
-    },
+    authFailed: (id, startedAt) => (id === "openrouter" ? Promise.resolve() : w.core.store.tx((tx) => markSignedOut(tx, w.ws, id, startedAt))),
     log: () => undefined,
   });
   cleanups.push(async () => {
@@ -121,4 +119,19 @@ test("a revoked sign-in marks the connection, so the next call refuses with the 
   const second = await x.turn("gpt-6-luna").catch((e: unknown) => e);
   expect(second).toMatchObject({ kind: "auth", unsent: true, message: "ChatGPT isn't ready: needs reconnecting. The sign-in stopped working." });
   expect(x.codex.requests).toHaveLength(sent);
+});
+
+test("a late auth failure from a call that began before the owner's latest sign-in leaves the new login connected", async () => {
+  const x = await setup();
+  await x.connect("connected");
+  await x.save("model_provider", "chatgpt");
+  await x.follow("model_provider", "chatgpt");
+  await x.models.refresh();
+  x.codex.reply({ status: 401, headersMs: 300, body: JSON.stringify({ error: { code: "auth", message: "token revoked" } }) });
+  const old = x.turn("gpt-6-luna").catch((e: unknown) => e);
+  await until("the old call to reach the backend", async () => x.codex.requests.some((r) => r.path === "/responses"));
+  await x.connect("needs_connect");
+  await x.connect("connected");
+  expect(await old).toMatchObject({ kind: "auth" });
+  expect(await providerReadiness(x.w.core.store, x.w.ws, { id: "chatgpt", label: "ChatGPT" })).toBeUndefined();
 });
