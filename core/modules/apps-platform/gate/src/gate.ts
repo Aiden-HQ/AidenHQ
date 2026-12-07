@@ -129,12 +129,13 @@ const INTAKE_BODY = 64 * 1024;
 async function readJson(req: IncomingMessage): Promise<Record<string, unknown> | undefined> {
   const chunks: Buffer[] = [];
   let size = 0;
+  // The whole body is read even when it is too big (and dropped): stopping early would reset the connection before the 400.
   for await (const c of req) {
     const b = Buffer.isBuffer(c) ? c : Buffer.from(String(c));
     size += b.length;
-    if (size > INTAKE_BODY) return undefined;
-    chunks.push(b);
+    if (size <= INTAKE_BODY) chunks.push(b);
   }
+  if (size > INTAKE_BODY) return undefined;
   try {
     const v: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     return typeof v === "object" && v !== null && !Array.isArray(v) ? Object.fromEntries(Object.entries(v)) : undefined;

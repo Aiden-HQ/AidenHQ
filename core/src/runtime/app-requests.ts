@@ -71,7 +71,12 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
   }
   // The comment is what wakes the owning agent: it is posted last, once the request is stored and names this thread.
   async function post(task: TaskId, viewer: { email: string }, id: string, body: string): Promise<void> {
-    await d.gate.store.tx((tx) => comment({ ...d.work, tx, ws }, task, { body, by: { kind: "connector", connection: "apps", externalId: viewer.email, attestedOwner: false }, effect: { key: `app-request:${id}`, item: id } }));
+    await d.gate.store.tx(async (tx) => {
+      // A thread its agent closed since is not woken by a comment: refused here, so the request is taken back and a retry starts a new one.
+      const open = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and status in ('open', 'waiting_owner') for no key update", [ws, task]);
+      if (!open.rowCount) throw new Error("the viewer's thread was closed");
+      await comment({ ...d.work, tx, ws }, task, { body, by: { kind: "connector", connection: "apps", externalId: viewer.email, attestedOwner: false }, effect: { key: `app-request:${id}`, item: id } });
+    });
   }
 
   http.route("POST", "/v1/gate/app-request/new", async (req) => {
