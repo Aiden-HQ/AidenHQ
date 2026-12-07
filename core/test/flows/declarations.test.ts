@@ -114,6 +114,29 @@ test("a reload never overwrites a save", async () => {
   expect(models["peer-bot"]).toEqual(pick);
 }, 60_000);
 
+test("an instance's title and description override survive a module republish, and reset restores the module's", async () => {
+  h = await world({ local: root({ kit }) });
+  const bot = await agentId(h, "kit-bot");
+  const m = mod(h, "kit");
+  const decl0 = m.manifest.agents?.["kit-bot"] ?? fail("no agent");
+  const text = async () => (await h?.q("select title, description from core.agents where id = $1", [bot]))?.[0];
+  const publish = async (title: string, description: string) => expect(await h?.host.publish({ ...m, manifest: { ...m.manifest, agents: { "kit-bot": { ...decl0, title, description } } } })).toEqual({ ok: true });
+  await publish("Module role", "Module routing text.");
+  expect(await text()).toEqual({ title: "Module role", description: "Module routing text." });
+  const save = (field: "title" | "description", value: unknown) => ownerSave(h as HostWorld, { kind: "agent", agent: bot, field }, value);
+  await save("description", "  Routes the instance's billing mail.  ");
+  await save("title", "Billing triager");
+  expect(await text()).toEqual({ title: "Billing triager", description: "Routes the instance's billing mail." });
+  // A new module revision with new text leaves the overrides alone.
+  await publish("Module role 2", "Module routing text 2.");
+  expect(await text()).toEqual({ title: "Billing triager", description: "Routes the instance's billing mail." });
+  // Refused: blank, several lines, too long.
+  for (const [field, value] of [["description", "  "], ["description", "two\nlines"], ["title", "x".repeat(201)], ["description", "x".repeat(1001)]] as const) await expect(save(field, value)).rejects.toThrow();
+  // Reset (a null save) restores the module's newest text.
+  for (const field of ["title", "description"] as const) await save(field, null);
+  expect(await text()).toEqual({ title: "Module role 2", description: "Module routing text 2." });
+}, 60_000);
+
 test("needs holds a routine until its connection connects, and after_connect runs once", async () => {
   h = await world({ local: root({ kit }) });
   const m = mod(h, "kit");

@@ -95,6 +95,33 @@ test("self_change writes the caller's own rules or handbook, plain, and never an
   expect((await x.q("select handbook from core.agents where id = $1", [made]))[0]?.handbook).toBe("You triage mail.");
 });
 
+test("a rules self-change is the whole file: under half the current text is refused, a blank module clear is not", async () => {
+  const { x } = await open();
+  const mine = await x.agent("scout");
+  const made = await x.agent("made");
+  await x.q("update core.agents set module = 'engineering' where id = $1", [mine]);
+  await x.grantTools(mine, "core", ["self_change"]);
+  await x.grantTools(made, "core", ["self_change"]);
+  const send = async (who: typeof mine, text: string) => {
+    const r = await call(x, who, "self_change", { changes: [{ kind: "rules", text }], why: "evidence" });
+    await x.settled(r.task);
+    return r.results[0];
+  };
+  const full = "x".repeat(100);
+  expect(await send(made, full)).toMatchObject({ kind: "ok" });
+  // A section-only payload would replace the whole handbook: refused, nothing written.
+  expect(await send(made, "## New section")).toMatchObject({ kind: "refused", code: "bad_args" });
+  expect((await x.q("select handbook from core.agents where id = $1", [made]))[0]?.handbook).toBe(full);
+  // Exactly half passes; the whole file with one line changed passes.
+  expect(await send(made, "y".repeat(50))).toMatchObject({ kind: "ok" });
+  expect(await send(made, `${"y".repeat(50)}\nplus a line`)).toMatchObject({ kind: "ok" });
+  // A module agent's instance rules follow the same rule; its blank clear is exempt.
+  expect(await send(mine, full)).toMatchObject({ kind: "ok" });
+  expect(await send(mine, "short")).toMatchObject({ kind: "refused" });
+  expect(await send(mine, "  ")).toMatchObject({ kind: "ok" });
+  expect((await x.q("select rules from core.agents where id = $1", [mine]))[0]?.rules).toBeNull();
+});
+
 test("agent grant widening goes to the AI reviewer, not the owner", async () => {
   const { x, box } = await open();
   const agent = await agentWith(x);

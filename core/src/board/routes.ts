@@ -498,7 +498,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         const page = await store.tx((tx) => agentPageRest(tx, ctx.ws, ctx.params.key ?? "", registry(ctx.ws)));
         if (!page) return notFound("agent");
         const id = page.profile.id;
-        const subjects = (["name", "models", "enabled", "handbook", "rules", "max_parallel"] as const).map((field) => ({ kind: "agent" as const, agent: AgentId.parse(id), field }));
+        const subjects = (["name", "models", "enabled", "handbook", "rules", "max_parallel", "title", "description"] as const).map((field) => ({ kind: "agent" as const, agent: AgentId.parse(id), field }));
         const rows = await settings.read(ctx.ws, subjects);
         // The page's own rows carry no declarations: the agent fields are the revision API's subjects, read as they are.
         const read: SettingRow[] = rows.map((r) => ({ subject: r.subject, key: r.key, value: r.value, ...(r.default !== undefined ? { default: r.default } : {}), rev: r.rev, overridden: r.overridden, active: true }));

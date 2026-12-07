@@ -232,3 +232,19 @@ test("a held chat write the owner approves is sent by its self-task", async () =
   expect(String(inputOf(w.bodies().at(-2)).find((i) => String(i["content"] ?? "").includes("The owner approved the held write"))?.["content"])).toContain('"ok":true');
   expect((await w.comments(chat)).filter((c) => c.kind === "notice" && c.body.includes("Posted after")).length).toBe(1);
 });
+
+test("an owner-key comment as the newest owner input keeps the reply off the channel ", async () => {
+  w = await loopWorld();
+  const { agent, chat } = await chatAgent(w);
+  const channel = { kind: "connector" as const, connection: "attesting", externalId: "owner", attestedOwner: true };
+  const relayed = async () => (await w?.q("select body->>'text' as text from events.log where kind = 'notice.owner' and body->>'kind' = 'reply' and body->>'via' = 'attesting'")) ?? [];
+  w.replyAs(agent, { events: answer("Seen.") }, { events: answer("Relayed.") });
+  // The channel word is held; the owner's own comment follows and starts the run with both as its inputs.
+  await w.tx((x) => comment(x, chat, { body: "Ping me when it is done.", by: channel, hold: true }));
+  await say(w, chat, "Heads-up from the board.");
+  await until("the reply", async () => ((await replies(w as LoopWorld, chat)).length === 1 ? true : undefined));
+  expect(await relayed()).toEqual([]);
+  // Control: the channel word as the newest owner input does relay.
+  await w.tx((x) => comment(x, chat, { body: "And on Telegram?", by: channel }));
+  await until("the relayed reply", async () => ((await relayed()).length === 1 ? true : undefined));
+});

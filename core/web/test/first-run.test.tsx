@@ -52,6 +52,17 @@ const submit = async () => {
   await act(async () => new Promise((r) => setTimeout(r, 5)));
 };
 
+it("starts the Name field with the name given at install, which can still be changed", async () => {
+  const calls = server({ state: { status: 200, body: { step: "account", email: "me@example.com", name: "Mudit Gupta" } } });
+  await mount();
+  const field = () => ([...el.querySelectorAll("label")].find((l) => l.textContent === "Your name")?.control as HTMLInputElement).value;
+  expect(field()).toBe("Mudit Gupta");
+  await type("Your name", "Mudit G.");
+  await type("Password", "correct horse battery");
+  await submit();
+  expect(calls.find((c) => c.path === "/v1/firstrun/account")?.body).toMatchObject({ email: "me@example.com", name: "Mudit G." });
+});
+
 it("walks the account, the authenticator and the model key, with one primary button each", async () => {
   const calls = server();
   await mount();

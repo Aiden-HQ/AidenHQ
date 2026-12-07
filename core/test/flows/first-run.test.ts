@@ -37,7 +37,7 @@ async function setup(o: { after?: FirstRunDeps["after"]; now?: () => Date; verif
     const res = await r.raw(req, { ws, via: "board", params: {}, req });
     return { status: res.status, body: (await res.json()) as Record<string, unknown>, cookie: res.headers.get("set-cookie") };
   };
-  const link = async (extra: { email?: string; now?: Date } = {}) => {
+  const link = async (extra: { email?: string; name?: string; now?: Date } = {}) => {
     const l = await issueSetupLink(db.store, ws, extra);
     return new URL(`http://x${l.path}`).searchParams.get("token") ?? "";
   };
@@ -121,6 +121,16 @@ test("a bound email is shown and refuses any other email", async () => {
   expect((await w.account(token, { email: "other@example.com" })).body.code).toBe("email_bound");
   expect(await w.owners()).toHaveLength(0);
   expect((await w.account(token, { email: "bound@example.com" })).status).toBe(200);
+});
+
+test("the name given at install is carried to the state answer, and the account takes an edited one", async () => {
+  w = await setup();
+  const token = await w.link({ email: "me@example.com", name: "  Mudit Gupta " });
+  expect((await w.call("GET", "/v1/firstrun/state", { token })).body).toMatchObject({ step: "account", email: "me@example.com", name: "Mudit Gupta" });
+  expect((await w.account(token, { email: "me@example.com", name: "Mudit G." })).status).toBe(200);
+  expect((await w.db.owner.pool.query("select name from core.users where role = 'owner'")).rows[0]?.name).toBe("Mudit G.");
+  // A link with no name says so.
+  expect((await w.call("GET", "/v1/firstrun/state", { token: await w.link({}) })).body.name).toBeNull();
 });
 
 test("a repeat of the totp call replaces the pending enrolment, and only the latest verifies", async () => {

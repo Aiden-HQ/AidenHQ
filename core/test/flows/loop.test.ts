@@ -322,3 +322,55 @@ test("a routine run that found nothing is left out of the agent's Activity; a ru
   const shown = [...new Set(page.activity.filter((a) => a.kind === "attempt.done" || a.kind === "task.created").map((a) => a.task?.title))].sort();
   expect(shown).toEqual(["not a routine", "told the owner"]);
 });
+
+test("an engineer run that only posted status messages and ended on a plan line is sent back, then stops with a notice", async () => {
+  w = await loopWorld({ attempts: 1, reads: () => ({ kind: "ok", result: "fine" }) });
+  const eng = await w.agent("engineer");
+  await w.tool(eng, "code", "code_session");
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', 'task_comment'), ($1, $2, 'core', 'task_get')", [w.ws, eng]);
+  // (a) a status comment, then only plan lines: sent back five times, then "Stopped before finishing" instead of the plan line.
+  w.or.reply({ events: calls(fnCall("c1", "core__task_comment", '{"body":"On it."}'), fnCall("c2", "core__task_get", "{}")) }, ...Array.from({ length: 6 }, () => ({ events: answer("Now I'll add the backoff.") })));
+  const a = await w.task(eng, { title: "a" });
+  await w.settled(a);
+  const said = (await w.comments(a)).map((c) => c.body);
+  expect(said).toHaveLength(2);
+  expect(said[1]).toStartWith("**Stopped before finishing:**");
+  expect(said.join("\n")).not.toContain("Now I'll add the backoff.");
+  expect(w.bodies(eng).length).toBe(7);
+
+  // (b) any other tool call is work: a report built from another connection's read is the reply, not retried.
+  await w.tool(eng, "github", "pr_read");
+  const before = w.bodies(eng).length;
+  w.or.reply({ events: calls(fnCall("g1", "github__pr_read", '{"n":1}')) }, { events: answer("PR 1 is green.") });
+  const b = await w.task(eng, { title: "b" });
+  await w.settled(b);
+  expect((await w.comments(b)).map((c) => c.body)).toEqual(["PR 1 is green."]);
+  expect(w.bodies(eng).length - before).toBe(2);
+
+  // (c) a closing call ends a run on purpose, and an agent with no coding tool answers in words as before.
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', 'task_close')", [w.ws, eng]);
+  const closing = w.bodies(eng).length;
+  w.or.reply({ events: calls(fnCall("x1", "core__task_close", '{"status":"done"}')) }, { events: answer("Nothing needed building.") });
+  const done = await w.task(eng, { title: "closing" });
+  await w.settled(done);
+  expect((await w.comments(done)).map((x) => x.body)).toEqual(["Nothing needed building."]);
+  expect(w.bodies(eng).length - closing).toBe(2);
+  w.or.reply({ events: calls(fnCall("k1", "core__task_comment", '{"body":"Waiting."}')) }, { events: answer("Nothing to build here.") });
+  const plain = await w.agent("analyst");
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', 'task_comment')", [w.ws, plain]);
+  const c = await w.task(plain, { title: "c" });
+  await w.settled(c);
+  expect((await w.comments(c)).map((x) => x.body).at(-1)).toBe("Nothing to build here.");
+});
+
+test("two reads of one tool with different arguments are not a repeat", async () => {
+  let ran = 0;
+  w = await loopWorld({ attempts: 1, leaseSeconds: 1_000_000, reads: () => (ran++, { kind: "ok", result: "ok" }) });
+  const agent = await w.agent("identity");
+  await w.tool(agent, "people", "decide");
+  w.or.reply(...Array.from({ length: 25 }, (_, i) => ({ events: calls(fnCall(`d${i}`, "people__decide", JSON.stringify({ person: i }))) })), { events: answer("All decided.") });
+  const t = await w.task(agent);
+  await w.settled(t);
+  expect(ran).toBe(25);
+  expect((await w.comments(t)).map((c) => c.body)).toEqual(["All decided."]);
+});

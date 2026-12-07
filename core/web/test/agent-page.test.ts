@@ -127,6 +127,29 @@ describe("agent page", () => {
     for (const word of ["Fork", "Update", "Diff", "Compiled"]) expect(el.textContent).not.toContain(word);
   });
 
+  it("describes the agent in the instance's words: one Save for what changed, the module's text shown, Reset per field", async () => {
+    const described = [{ ...field("title", "Billing triager", 8), overridden: true, default: "Module role" }, { ...field("description", "Module routing text.", 9), default: "Module routing text." }];
+    const sent = kernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ settings: [...agentPage().settings, ...described] }) : undefined)));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings", onSignIn: () => {} }));
+    expect(el.textContent).toContain("How it is described");
+    expect(el.textContent).toContain("The module says: Module role");
+    expect((el.querySelector("input[aria-label='Title']") as HTMLInputElement).value).toBe("Billing triager");
+    // Nothing to save until a field changes; a blank or over-long text is not sent.
+    expect(button(el, "Save", 2).disabled).toBe(true);
+    await typeInto(el.querySelector("textarea[aria-label='Description']") as HTMLTextAreaElement, "  ");
+    expect(el.textContent).toContain("Write at least a word");
+    expect(button(el, "Save", 2).disabled).toBe(true);
+    await typeInto(el.querySelector("textarea[aria-label='Description']") as HTMLTextAreaElement, "Routes billing mail.");
+    await act(async () => button(el, "Save", 2).click());
+    await settle();
+    expect(posts(sent, "/api/settings")[0]!.body.changes).toEqual([{ subject: { kind: "agent", agent: "id-iris", field: "description" }, value: "Routes billing mail.", base: 9 }]);
+    // Reset is only offered on what the instance overrides, and clears the override on its revision.
+    expect(el.querySelectorAll(".agp-described-note button")).toHaveLength(1);
+    await act(async () => (el.querySelector(".agp-described-note button") as HTMLButtonElement).click());
+    await settle();
+    expect(posts(sent, "/api/settings")[1]!.body.changes).toEqual([{ subject: { kind: "agent", agent: "id-iris", field: "title" }, value: null, base: 8 }]);
+  });
+
   it("saves one grant revision with the tools ticked, and says what a refused tool is above", async () => {
     const grants = [{ id: "github", rev: 7, tools: [{ name: "get_pr", class: "read", granted: true }, { name: "merge_pr", class: "write", granted: false }] }];
     const sent = kernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ grants }) : undefined)));
