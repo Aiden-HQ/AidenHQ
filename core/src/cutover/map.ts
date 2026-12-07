@@ -97,7 +97,9 @@ export const STORES: Record<string, Record<string, Fate>> = {
     scheduled_moves: imp("obligations"),
     views: { fate: "retired", why: "saved boards are dropped (2026-12-06)" },
     ...allOf(["grades", "grade_resubmits"], mod("grading")),
-    ...allOf(["approval_batches", "approvals", "authored", "meta", "repeats", "stale_mentions"], CACHE),
+    ...allOf(["approval_batches", "approvals", "authored", "repeats", "stale_mentions"], CACHE),
+    // Of its keys only `organisation` (the chosen organisation, whose shared clients the vault holds) is carried, as the `organisation` setting.
+    meta: imp("settings"),
   },
   "data/modules/chat-lane/lane/lane.sqlite": { lane_owed: imp("obligations"), lane_wakes: imp("obligations"), lane_turns: HISTORY, kv: CACHE },
   "data/modules/owner-channel/slack-live/lane.sqlite": { lane_owed: imp("obligations"), lane_wakes: imp("obligations"), lane_turns: HISTORY, lane_messages: HISTORY },

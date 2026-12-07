@@ -302,7 +302,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       store,
       settings,
       ...(m ? { signin: m.signin, pairing: m.pairing } : {}),
-      connections: { decls: () => (m ? declsOf(m.registry.modules.values(), https) : []) },
+      connections: { decls: () => (m ? declsOf(m.registry.modules.values(), https) : []), organisations: () => m?.organisations() ?? [] },
       providers: o.providers ?? [],
       ...(o.provider ? { provider: o.provider(store) } : {}),
       ...(m ? { added: m.added, setup: setupPort(m, settings, p.writes), secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value) } } : {}),

@@ -1,0 +1,61 @@
+import { afterEach, expect, test } from "bun:test";
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readOrganisations } from "../../src/modhost/index.ts";
+import { hostWorld, type HostWorld } from "../modhost-world.ts";
+
+// The organisations catalogue as the product ships it (core/modules/organisations.json) against the real modules it names:
+// choosing Polygon through the settings service swaps its shared sign-in clients into the vault, and choosing nothing gives
+// the owner's own back. Nothing here is a fixture of a client value: the catalogue file is the shipped one.
+
+const real = new URL("../../modules/", import.meta.url).pathname;
+let h: HostWorld | undefined;
+afterEach(async () => {
+  await h?.close();
+  h = undefined;
+});
+
+const officialWith = (modules: string[], catalogue?: unknown) => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-org-"));
+  for (const m of modules) cpSync(join(real, m), join(dir, m), { recursive: true, filter: (p) => !p.includes("node_modules") });
+  if (catalogue === undefined) cpSync(join(real, "organisations.json"), join(dir, "organisations.json"));
+  else writeFileSync(join(dir, "organisations.json"), JSON.stringify(catalogue));
+  return dir;
+};
+const POLYGON = { google_client_id: "560856250104-eu75qjclsmf201diqftufei9jhk3iceg.apps.googleusercontent.com", slack_client_id: "301802573169.12659948265169" };
+const choose = async (w: HostWorld, value: string) => {
+  const [cur] = await w.core.settings.read(w.ws, [{ kind: "setting", key: "organisation" }]);
+  return w.core.settings.save(w.ws, { changes: [{ subject: { kind: "setting", key: "organisation" }, value, base: cur?.rev ?? 0 }], by: { kind: "system" }, authority: "owner", via: "import" });
+};
+
+test("the shipped catalogue resolves against the real modules, and choosing Polygon swaps in its clients", async () => {
+  h = await hostWorld({ dirs: { official: officialWith(["google", "slack"]) } });
+  const vault = h.vault.vault;
+  expect(h.host.organisations().map((o) => ({ id: o.id, clients: o.clients.map((c) => `${c.module}/${c.secret}`).sort() }))).toEqual([{ id: "polygon", clients: ["google/google_client_id", "google/google_client_secret", "slack/slack_client_id"] }]);
+  // The owner's own apps before the choice.
+  vault.put("secrets/google/google_client_id", "999-own.apps.googleusercontent.com");
+  vault.put("secrets/slack/slack_client_id", "111111.222222");
+
+  expect(await choose(h, "polygon")).not.toHaveProperty("kind");
+  expect(vault.get("secrets/google/google_client_id")).toBe(POLYGON.google_client_id);
+  expect(vault.get("secrets/slack/slack_client_id")).toBe(POLYGON.slack_client_id);
+  expect(vault.get("secrets/google/google_client_secret")).toMatch(/^GOCSPX-/);
+
+  // An organisation the catalogue lacks is refused and changes nothing.
+  expect(await choose(h, "nobody")).toMatchObject({ kind: "refused", code: "not_found" });
+  expect(vault.get("secrets/slack/slack_client_id")).toBe(POLYGON.slack_client_id);
+
+  // Back to your own apps.
+  expect(await choose(h, "")).not.toHaveProperty("kind");
+  expect(vault.get("secrets/google/google_client_id")).toBe("999-own.apps.googleusercontent.com");
+  expect(vault.get("secrets/slack/slack_client_id")).toBe("111111.222222");
+}, 120_000);
+
+test("a client whose module isn't loaded is left out, a malformed entry hides no other, and only sign-in clients are carried", () => {
+  const file = join(officialWith(["slack"], { organisations: [{ id: "BAD ID", name: "x", clients: { slack_client_id: "1.2" } }, { id: "acme", name: "Acme", domains: ["acme.test"], clients: { slack_client_id: "123456.654321", google_client_id: "g", slack_signing_secret: "s" } }, { id: "none", name: "None", clients: { google_client_id: "g" } }] }), "organisations.json");
+  const slack = { name: "slack", manifest: { connections: { slack: { transport: { kind: "mcp", auth: { oauth: { client: { id_secret: "slack_client_id" } } } } } }, secrets: { slack_signing_secret: {} } } };
+  // @ts-expect-error a partial manifest is all the catalogue reads
+  expect(readOrganisations(file, [slack])).toEqual([{ id: "acme", name: "Acme", domains: ["acme.test"], clients: [{ module: "slack", secret: "slack_client_id", value: "123456.654321" }] }]);
+  expect(readOrganisations(join(tmpdir(), "no-such-catalogue.json"), [])).toEqual([]);
+});

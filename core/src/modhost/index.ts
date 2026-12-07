@@ -16,6 +16,7 @@ import { hostFns, ownSourceRead, localComputeRead, type Credentials } from "./ho
 import { createMcp } from "./mcp.ts";
 import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
+import { readOrganisations, type OrgEntry } from "./organisations.ts";
 import { tooShort } from "./redact.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, rezoneRoutines, type Seed } from "./declarations.ts";
@@ -47,6 +48,7 @@ export { createMcp, type Mcp, type McpOutcome } from "./mcp.ts";
 export type { Vault } from "./moddb.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { ownerAction } from "./setup.ts";
+export { readOrganisations, type OrgEntry } from "./organisations.ts";
 export { ceilingOf, seedGrants, syncTeams, WEB_SEARCH, type DeclOpts, type Seed, type Subject } from "./declarations.ts";
 export { publishModule, treeDigest, type LoadedModule, type ModuleDirs, type PublishOpts, type Registry, type SettingsView } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
@@ -130,6 +132,8 @@ export type ModuleHost = {
   // Writes one of a loaded module's pasteable secrets (`pasteableSecrets`); an empty value clears it. A secret a
   // connection signs with (its header key or path token) goes to the credential store, bound to that connection.
   saveSecret(module: string, name: string, value: string): Promise<{ ok: true } | Refusal>;
+  // The organisations catalogue (`organisations.json` beside the official modules) as the loaded modules resolve it.
+  organisations(): OrgEntry[];
   // An organisation's shared values over the owner's own, all or nothing: `set` keeps the owner's value aside the first
   // time; `unset` puts it back (one the owner pasted since stays). A failed write restores everything it touched.
   shareSecrets(set: { module: string; secret: string; value: string }[], unset: { module: string; secret: string }[]): Promise<{ ok: true } | Refusal>;
@@ -737,6 +741,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       o.vault.remove(asideOf(module, name));
       return writeSecret(module, name, value);
     },
+    organisations: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()),
     async shareSecrets(set, unset) {
       for (const c of [...set, ...unset]) {
         const m = registry.modules.get(c.module);
