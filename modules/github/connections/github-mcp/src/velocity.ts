@@ -1692,8 +1692,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           }
         }
         // A repo still pending here was refused by the batch read itself before any of its pages were recorded; a per-repo refusal
-        // records itself and leaves `pending`, so this is a pass that couldn't finish the batch.
-        if (pending.size) cutPass("a releases/deployments batch was refused");
+        // records itself and leaves `pending`, so this is a pass that couldn't finish the batch. A deadline that ends the loop with
+        // repos still to read is the budget's cut, not a refusal.
+        if (pending.size) { if (over()) overCut(); else cutPass("a releases/deployments batch was refused"); }
       }
       for (const r of batch) {
         const s = states.get(r.full)!;

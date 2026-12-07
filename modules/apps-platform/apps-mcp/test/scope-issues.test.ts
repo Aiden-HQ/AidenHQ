@@ -82,6 +82,13 @@ it("a short scope's row carries its latest pass and cut reason and its last fini
   const gapped = out.short.find((r) => r.scope === "org:gapped")!;
   expect(gapped).toMatchObject({ latest_finished: false, detail: "a releases/deployments batch was refused" });
   expect(hours(gapped.latest_at)).toBe(3);
+  // A failed latest pass carries its error, not a cut detail: the Steward reports the failure it was.
+  await run("org:failed", 30, { total: 10, fetched: 8 });
+  await run("org:failed", 20, { total: 10, fetched: 8 });
+  await run("org:failed", 3, { error: "credentials were rejected", finished: false });
+  const failed = (await scopeIssues(deps)).short.find((r) => r.scope === "org:failed")!;
+  expect(failed).toMatchObject({ latest_finished: false, latest_error: "credentials were rejected" });
+  expect(hours(failed.latest_at)).toBe(3);
 });
 
 it("a re-added scope starts fresh: failures and short passes from before its retirement never reopen its key", async () => {

@@ -413,6 +413,25 @@ it("velocity: a repo's first read lands 365 days as baseline rows, a replay writ
   expect(queries.some((q) => q.includes("pullRequest(number:"))).toBe(false);
 });
 
+it("velocity: a pass whose deadline ends the releases batch records the budget, not a refusal", async () => {
+  const { store } = fake();
+  const g = github({});
+  const base = g.gh.request;
+  let reads = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    // The first page has another one, and the clock is past the deadline by the time the loop asks for it.
+    if (body?.query?.includes("releases(first:") && reads++ === 0) {
+      setSystemTime(NOW + BUDGET);
+      return { data: { r0: { releases: { pageInfo: { hasNextPage: true, endCursor: "rel1" }, nodes: [] } } } };
+    }
+    return base(org, method, path, body, o);
+  };
+  const pass: any = {};
+  setSystemTime(NOW);
+  try { await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW, deadline: NOW + BUDGET, pass }); } finally { setSystemTime(); }
+  expect(pass).toMatchObject({ finished: false, detail: "the pass hit its time budget" });
+});
+
 it("velocity: a malformed pull request is skipped and the rest land", async () => {
   const { store, tables, issues } = fake();
   const { gh } = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), queue: { 8: { number: 8 }, 9: pr(9, "2026-11-21T20:00:00Z") } });

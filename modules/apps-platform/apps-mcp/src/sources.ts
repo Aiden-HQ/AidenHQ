@@ -133,20 +133,20 @@ export async function scopeIssues(d: Pick<WarehouseDeps, "pool">): Promise<{ fai
   );
   // The scope's newest pass (a cut one included), so the completeness key can say what its current state is: when it last
   // ran, whether it finished, and the writer's own reason when it stopped early.
-  const latest = `latest AS (SELECT DISTINCT ON (i.source, i.scope) i.source, i.scope, i.finished_at AS latest_at, i.finished AS latest_finished, left(i.detail, 500) AS detail
+  const latest = `latest AS (SELECT DISTINCT ON (i.source, i.scope) i.source, i.scope, i.finished_at AS latest_at, i.finished AS latest_finished, left(i.detail, 500) AS detail, left(i.error, 500) AS latest_error
           FROM src_meta.ingest_run i LEFT JOIN since s USING (source, scope)
           WHERE i.status IS DISTINCT FROM 'gap' AND i.status IS DISTINCT FROM 'running' AND i.status IS DISTINCT FROM 'retired' AND i.finished_at > COALESCE(s.at, '-infinity')
           ORDER BY i.source, i.scope, i.finished_at DESC)`;
   const sh = await d.pool.query(
     `WITH ${since}, ${pass}, ${latest}
      SELECT t.source, t.scope, (array_agg(t.total ORDER BY t.finished_at DESC))[1] AS total, (array_agg(t.fetched ORDER BY t.finished_at DESC))[1] AS fetched,
-            max(t.finished_at) AS last_finished_at, l.latest_at, l.latest_finished, l.detail
+            max(t.finished_at) AS last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error
      FROM (SELECT i.source, i.scope, i.total, i.fetched, i.finished_at, row_number() OVER (PARTITION BY i.source, i.scope ORDER BY i.finished_at DESC) AS n
            FROM src_meta.ingest_run i JOIN pass p USING (source, scope) LEFT JOIN since s USING (source, scope)
            WHERE i.error IS NULL AND i.finished IS TRUE AND i.total IS NOT NULL AND p.status IS DISTINCT FROM 'retired' AND i.status IS DISTINCT FROM 'gap' AND i.status IS DISTINCT FROM 'running' AND i.finished_at > COALESCE(s.at, '-infinity')) t
      JOIN latest l USING (source, scope)
      WHERE t.n <= 2
-     GROUP BY t.source, t.scope, l.latest_at, l.latest_finished, l.detail
+     GROUP BY t.source, t.scope, l.latest_at, l.latest_finished, l.detail, l.latest_error
      HAVING count(*) = 2 AND bool_and(t.fetched < t.total) AND max(t.finished_at) > now() - interval '8 days'
      ORDER BY t.source, t.scope`,
   );
