@@ -24,6 +24,8 @@ routines:
   topic-watch:
     title: Topic watch
     agent: assistant
+    needs:
+      - apps
     schedules:
       - schedule: every weekday at 8:00
     description: |
