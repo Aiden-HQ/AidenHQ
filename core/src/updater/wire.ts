@@ -290,7 +290,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     if (joined || f.tailscale === false || !f.tsKeyFile) return;
     joined = true;
     if (await probe().tailnet()) return;
-    const r = await exec(["tailscale", "up", `--auth-key=file:${f.tsKeyFile}`]);
+    const r = await exec(["tailscale", "up", `--auth-key=file:${f.tsKeyFile}`], { timeoutMs: 120_000 });
     if (r.code !== 0) say(`joining the tailnet with TS_AUTHKEY failed: ${(r.err || r.out).trim().slice(0, 300)}`);
   };
   const installDeps = (f: { release?: string; openrouterKey?: string; tailscale?: boolean; tsKeyFile?: string }): InstallDeps => ({

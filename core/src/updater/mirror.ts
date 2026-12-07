@@ -56,6 +56,23 @@ export function mirroredManifest(o: { dir: string; release: string; sha256: stri
   return { manifest: m, sha256: got };
 }
 
+/** The tags an image archive carries, from its OCI `index.json` (the containerd store's `docker save`). */
+export function mirrorTags(indexJson: string): string[] {
+  try {
+    const idx: unknown = JSON.parse(indexJson);
+    const manifests = typeof idx === "object" && idx !== null && "manifests" in idx && Array.isArray(idx.manifests) ? idx.manifests : [];
+    const names: string[] = [];
+    for (const m of manifests) {
+      const a: unknown = typeof m === "object" && m !== null && "annotations" in m ? m.annotations : null;
+      const name = typeof a === "object" && a !== null && "io.containerd.image.name" in a ? a["io.containerd.image.name"] : null;
+      if (typeof name === "string") names.push(name);
+    }
+    return names;
+  } catch {
+    return [];
+  }
+}
+
 /** The image archives of a mirror (`<dir>/images/*.tar`, `docker save` output), in name order. */
 export const imageArchives = (dir: string): string[] => {
   const images = join(dir, "images");

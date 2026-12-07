@@ -14,7 +14,7 @@ import { seedSecrets } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
 import computerNetScript from "../../launcher/computer-net.sh" with { type: "text" };
-import { imageArchives } from "./mirror.ts";
+import { imageArchives, mirrorTags } from "./mirror.ts";
 import type { Host } from "./run.ts";
 
 export type Result = { code: number; out: string; err: string };
@@ -68,6 +68,8 @@ export type DockerHostOpts = {
   daemonFile?: string;
   /** An offline install's mirror directory: its `images/*.tar` are loaded and nothing is pulled (mirror.ts). */
   mirror?: string;
+  /** Bytes of free disk a mirror load must leave (default the health loop's reserve); tests set 0. */
+  mirrorReserve?: number;
   now?(): number;
 } & Pick<Host, "verifyRoute" | "exposeLocal" | "selfReplace">;
 
@@ -154,10 +156,23 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     };
     let gone = await missing();
     if (gone.length && o.mirror) {
-      for (const archive of imageArchives(o.mirror)) await ok(["docker", "load", "-i", archive], `loading ${archive}`);
+      const archives = imageArchives(o.mirror);
+      // Room first (a load must not eat the reserve the database needs), and only archives that name nothing but `:mirror` tags: a
+      // load would otherwise move any tag on this host to the archive's image.
+      const need = archives.reduce((n, f) => n + statSync(f).size, 0);
+      mkdirSync(paths.data, { recursive: true });
+      const fs = statfsSync(paths.data);
+      const d = { free: fs.bavail * fs.bsize, total: fs.blocks * fs.bsize };
+      if (d.free < need + (o.mirrorReserve ?? Math.max(15_000_000_000, Math.ceil(d.total / 10)))) throw new Error(`not enough disk to load the mirror's images: ${d.free} bytes free, ${need} needed plus the reserve`);
+      for (const archive of archives) {
+        const listed = await ok(["tar", "-xOf", archive, "index.json"], `reading ${archive}`);
+        const names = mirrorTags(listed.out);
+        if (!names.length || names.some((n) => !n.endsWith(":mirror"))) throw new Error(`${archive} names ${names.join(", ") || "no image"}: a mirror archive may carry only <repository>:mirror tags`);
+        await ok(["docker", "load", "-i", archive], `loading ${archive}`);
+      }
       gone = await missing();
     }
-    if (gone.length) throw new Error(`the mirror ${o.mirror ?? ""} lacks ${gone.length} image${gone.length === 1 ? "" : "s"} (docker save one tagged <repository>:mirror per image into images/): ${gone.join(", ")}`);
+    if (gone.length) throw new Error(`the mirror ${o.mirror ?? ""} lacks ${gone.length} image${gone.length === 1 ? "" : "s"}, or this Docker does not keep digest references after a load (it needs the containerd image store, Docker 29's default on a new install): ${gone.join(", ")}`);
   };
   const inPg = (script: string, what: string, x: Parameters<Exec>[1] = {}) => ok([...compose, "exec", "-T", pgService, "sh", "-c", script], what, x);
 
@@ -364,7 +379,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {});
       await loadProfiles();
       if (s.launcher) await networkUp();
-      await ok([...compose, "up", "-d", "--remove-orphans"], `starting ${release.release}`);
+      await ok([...compose, "up", "-d", ...(o.mirror ? ["--pull", "never"] : []), "--remove-orphans"], `starting ${release.release}`);
     },
 
     /** A clean host (or one whose containers are gone): the compose file written and Postgres running, so the upgrade's preflight can
@@ -375,7 +390,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       // A host that already has its compose file keeps the running release's definition: only Postgres is brought up from it. The
       // target's topology is published by the upgrade itself, at its start phase.
       if (!existsSync(composeFile)) await render(release, s.exposure, [], s.launcher, s.front);
-      await ok([...compose, "up", "-d", pgService], "starting postgres");
+      await ok([...compose, "up", "-d", ...(o.mirror ? ["--pull", "never"] : []), pgService], "starting postgres");
       await poll("postgres to accept connections", 120_000, async () => (await run([...compose, "exec", "-T", pgService, "pg_isready", "-h", "127.0.0.1"])).code === 0);
     },
 
