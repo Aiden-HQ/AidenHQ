@@ -76,13 +76,20 @@ export async function loadBuild(state: string, b: Box): Promise<{ tag: string | 
     rmSync(baseDir(state, b.id), { recursive: true, force: true });
     return { tag: b.tag };
   };
+  const imported = () => {
+    mkdirSync(dirname(marker), { recursive: true });
+    writeFileSync(marker, "");
+    return done();
+  };
   if (existsSync(marker)) return done();
   let fd: number;
   try {
     fd = openConfined(out, "image.tar");
   } catch (e) {
-    if (e instanceof Missing) return { tag: null, why: "the build left no image" };
-    throw e;
+    if (!(e instanceof Missing)) throw e;
+    // Imported before its marker moved here (a launcher upgrade): the tag only this launcher puts into Docker says so.
+    if ((await docker(["image", "inspect", b.tag])).exitCode === 0) return imported();
+    return { tag: null, why: "the build left no image" };
   }
   let l;
   try {
@@ -94,9 +101,7 @@ export async function loadBuild(state: string, b: Box): Promise<{ tag: string | 
   if (l.exitCode !== 0 || !loaded) return { tag: null, why: `the image could not be imported: ${l.stderr.trim() || "docker load named no image"}` };
   if (loaded !== b.tag && (await docker(["tag", loaded, b.tag])).exitCode !== 0) return { tag: null, why: `the image could not be tagged ${b.tag}` };
   // The marker first: a restart between the two loads the tar again (idempotent), never reports a loaded image as lost.
-  mkdirSync(dirname(marker), { recursive: true });
-  writeFileSync(marker, "");
-  return done();
+  return imported();
 }
 
 export function controlServer(cfg: Config, runtime: string) {

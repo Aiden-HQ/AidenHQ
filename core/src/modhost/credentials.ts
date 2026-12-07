@@ -8,6 +8,7 @@ import type { Credentials } from "./host-api.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { refresh, StoredToken } from "./oauth.ts";
+import { tooShort } from "./redact.ts";
 import { hasSettingRef, type Registry } from "./registry.ts";
 import { reportStatus } from "./status.ts";
 
@@ -199,6 +200,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       if (!t) return undefined;
     }
     const kind = "oauth" in auth ? "bearer" : "path_token" in auth ? "path_token" : "header";
+    // A pasted key saved before keys had a floor is not sent: it could not be redacted from the vendor's answers.
+    if (kind !== "bearer" && tooShort(t.access_token)) return undefined;
     return { kind, value: t.access_token, account: name, scopes: t.scope ? t.scope.split(/[\s,]+/).filter(Boolean) : [], ...(t.expires_at ? { expiresAt: new Date(t.expires_at) } : {}) };
   };
 

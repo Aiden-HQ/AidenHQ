@@ -165,7 +165,7 @@ test("an owner-added HTTP API: a pasted key, the built-in get under its address,
   const tools = [{ name: "get", class: "read", on: true }, { name: "request", class: "write", on: true }];
   // A key too short to keep out of the vendor's answers is refused before anything is sent or saved.
   const before = api.seen.length;
-  expect((await call("POST", "/api/connections/added/try", { input: { kind: "http", url: `${api.url}/v1`, auth: { mode: "header", header: "X-Api-Key" }, value: "abc", testPath: "/ping" } })).body).toMatchObject({ ok: false, error: expect.stringContaining("at least 4") });
+  expect((await call("POST", "/api/connections/added/try", { input: { kind: "http", url: `${api.url}/v1`, auth: { mode: "header", header: "X-Api-Key" }, value: "Bearer abc", testPath: "/ping" } })).body).toMatchObject({ ok: false, error: expect.stringContaining("at least 8") });
   expect(await call("POST", "/api/connections/added", { input: { name: "api", label: "API", kind: "http", url: `${api.url}/v1`, auth: { mode: "header", header: "X-Api-Key" }, tools, value: "abc", testPath: "/ping" } })).toMatchObject({ status: 422 });
   expect(api.seen.length).toBe(before);
   expect(await w.q("select name from core.added_connections")).toEqual([]);

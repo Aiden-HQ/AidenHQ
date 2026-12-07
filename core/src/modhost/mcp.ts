@@ -24,20 +24,26 @@ export type McpOutcome =
   | { kind: "session_ended" }
   | { kind: "not_sent"; why: string }
   | { kind: "lost"; why: string };
+// An HTTP error's body is kept whole on the wire and cut to this only once redacted, so a cut never splits a credential.
+const HTTP_BODY_MAX = 2000;
 function redactOutcome(r: McpOutcome, secrets: readonly string[]): McpOutcome {
-  if (!secrets.length) return r;
   switch (r.kind) {
     case "ok":
       return { kind: "ok", result: redactValue(r.result, secrets) };
     case "rpc_error":
       return { ...r, message: redactText(r.message, secrets) };
     case "http":
-      return { ...r, body: redactText(r.body, secrets) };
+      return { ...r, body: redactText(r.body, secrets).slice(0, HTTP_BODY_MAX) };
     case "not_sent":
     case "lost":
       return { ...r, why: redactText(r.why, secrets) };
-    default:
+    case "too_big":
+    case "session_ended":
       return r;
+    default: {
+      const never: never = r;
+      return never;
+    }
   }
 }
 type McpTarget = { url: string; headers: Record<string, string>; credential: boolean; timeoutMs: number };
@@ -171,7 +177,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         .then(
           () => {
             if (mine) {
-              if (!ok(status)) w.http = { status, body: raw.slice(0, 2000) };
+              if (!ok(status)) w.http = { status, body: raw };
               else if (!sse) see(raw);
               if (ok(status) && !w.reply) w.unanswered("the server answered without a reply to the request");
             }
@@ -278,7 +284,8 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
           const opening = (async () => {
             const a = await attempt(undefined, (w) => open(target, w));
             if (a.value) return a.value;
-            throw a.error instanceof Error ? a.error : new Error(String(a.error));
+            // Every caller waiting on this session reads the error: hidden of the credential the opening sent, not theirs.
+            throw new Error(redactText(errText(a.error), secretsOf(a.w.auth)));
           })();
           s = opening;
           sessions.set(key, opening);
