@@ -264,6 +264,11 @@ test("a pass's session signs in through the kernel, which hands its box only the
       { cookies: [{ name: "pw", value: encodeURIComponent(PASSWORD), domain: "acme.example.com", path: "/" }] },
       { cookies: [{ name: "seed", value: SEED, domain: "acme.example.com", path: "/" }] },
       { cookies: [{ name: "auth", value: Buffer.from(JSON.stringify({ u: login.username, p: PASSWORD })).toString("base64"), domain: "acme.example.com", path: "/" }] },
+      // Split across two localStorage entries, two cookies, and a localStorage entry then a cookie: each page keeps the pieces on
+      // its own, but the sequence reassembles the password.
+      { origins: [{ origin: "https://acme.example.com", localStorage: [{ name: "a", value: PASSWORD.slice(0, 4) }, { name: "b", value: PASSWORD.slice(4) }] }] },
+      { cookies: [{ name: "p1", value: PASSWORD.slice(0, 5), domain: "acme.example.com", path: "/" }, { name: "p2", value: PASSWORD.slice(5), domain: "acme.example.com", path: "/" }] },
+      { origins: [{ origin: "https://acme.example.com", localStorage: [{ name: "half", value: PASSWORD.slice(0, 6) }] }], cookies: [{ name: "rest", value: PASSWORD.slice(6), domain: "acme.example.com", path: "/" }] },
     ]) {
       reply = () => ({ output: signedInState(leak) });
       const r = await ask(pass, "acme");

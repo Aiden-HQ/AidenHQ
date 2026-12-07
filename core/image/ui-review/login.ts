@@ -51,21 +51,39 @@ const USER = "input[autocomplete=username], input[autocomplete=email], input[typ
 const CODE = "input[autocomplete=one-time-code], input[name*=otp i], input[name*=totp i], input[name*=code i], input[id*=code i], input[inputmode=numeric]";
 const visible = async (page: PwPage, sel: string) => { const l = page.locator(sel).filter({ visible: true }); return (await l.count()) ? l.first() : null; };
 
+/** A value reaches a field only when the field's document is `own`: the value is inserted in that document after asserting the
+ * field holds focus there, then read back and required to be there and focused. A null handle means the field went away. */
+async function typeInto(field: Locator, value: string, own: string) {
+  const h = await field.elementHandle();
+  if (!h) return null;
+  const at = await h.evaluate(() => location.origin);
+  if (at !== own) fail(`the sign-in page left ${own} for ${at}: the login is filled only on its own address`);
+  const landed = await h.evaluate((el, [origin, text]) => {
+    const f = el as HTMLInputElement | HTMLTextAreaElement;
+    if (location.origin !== origin) return `the sign-in page left ${origin} for ${location.origin}: the login is filled only on its own address`;
+    const set = Object.getOwnPropertyDescriptor(f instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, "value")?.set;
+    if (!set) return "the sign-in field can't take the login";
+    // Focus is what Playwright's typing followed: it must land on this document's field, not a frame that took it in the handler.
+    f.focus();
+    set.call(f, text);
+    f.dispatchEvent(new Event("input", { bubbles: true }));
+    // The value went only into this field (the frame's copy stays empty), and the page's handler did not move focus off it.
+    return f.value === text && document.activeElement === f ? "" : "the sign-in field lost focus while the login was typed";
+  }, [own, value] as const);
+  if (landed) fail(landed);
+  return h;
+}
+
 /** `leaked`: the kernel's sign-in job's guard (guard.ts `loginCheck`), which says when the page tried to send the login away. */
 async function signIn(page: PwPage, url: string, user: string, password: string, code: (() => string) | undefined, leaked?: () => string) {
   // The stored login is filled only on the login URL's own origin: a redirect to another host (another IdP, a hijacked link) gets nothing.
   const own = new URL(url).origin;
   const left = (o: string) => fail(`the sign-in page left ${own} for ${o}: the login is filled only on its own address`);
   const onOwn = () => { if (new URL(page.url()).origin !== own) left(new URL(page.url()).origin); };
-  // Each fill goes to the one element whose own document was checked: a page that navigates after the check detaches the
-  // handle, and the fill fails instead of typing into another origin.
-  const fillOwn = async (field: Locator, value: string) => {
-    const h = (await field.elementHandle()) ?? fail("the sign-in field went away");
-    const at = await h.evaluate(() => location.origin);
-    if (at !== own) left(at);
-    await h.fill(value);
-    return h;
-  };
+  // Each fill goes to the one element whose own document was checked, and the value is proven to have landed there: a page
+  // that moves focus into a cross-origin frame mid-fill would otherwise receive the typing instead (Playwright resolves focus at
+  // each key). The check and the insert are one evaluation in the field's document, so the frame cannot slip in between.
+  const fillOwn = async (field: Locator, value: string) => (await typeInto(field, value, own)) ?? fail("the sign-in field went away");
   await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 });
   await ready(page);
   onOwn();

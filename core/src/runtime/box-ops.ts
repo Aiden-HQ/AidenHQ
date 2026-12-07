@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { AttemptRef, SandboxId } from "../kinds/index.ts";
 import type { ModuleHost, Vault } from "../modhost/index.ts";
 import { authorize, type LimitsOf } from "../policy/index.ts";
+import { hiddenMatcher, spellings } from "../text/index.ts";
 import type { JobPort } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { attach } from "../work/index.ts";
@@ -199,30 +200,9 @@ export function bindBoxOps(host: ModuleHost, vault: Vault, store: Store, limits:
   async function signin({ given, hidden }: Entry): Promise<Reply> {
     if (!d.jobs || !d.image) return no(503, "this install runs no sign-ins: it has no computer image");
     const values = Object.values(given);
-    // Every spelling a page might keep a value in: as typed, JSON-escaped, URL- and form-encoded, Base64 (alone or as Basic
-    // auth's user:password).
-    const b64 = (v: string) => [Buffer.from(v).toString("base64"), Buffer.from(v).toString("base64url")].flatMap((x) => [x, x.replace(/=+$/, "")]);
     const user = typeof given.username === "string" ? given.username : "";
-    const spellings = (v: string) => [v, JSON.stringify(v).slice(1, -1), JSON.stringify(JSON.stringify(v)).slice(2, -2), encodeURIComponent(v), new URLSearchParams({ v }).toString().slice(2), ...b64(v), ...b64(`${user}:${v}`)];
-    // Inside longer text only a spelling of 4+ characters counts (a shorter one is everywhere); a value equal to one always does.
-    const forms = (v: string) => spellings(v).filter((x) => x.length >= 4);
-    const redact = (t: string) => values.flatMap(forms).sort((a, b) => b.length - a.length).reduce((x, v) => x.replaceAll(v, "***"), t);
-    const exact = new Set(hidden.flatMap(spellings));
-    const long = hidden.flatMap(forms);
-    // A stored value as the page kept it, and what it wraps, a few layers down: URL-decoded, each Base64 part of a dotted token
-    // that decodes to text, and every string inside one that parses as JSON. Each piece is compared whole (any length) and searched.
-    const text = (b: string) => (b && !/[\x00-\x08\x0e-\x1f]/.test(b) ? [b] : []);
-    const unwrap = (v: string, depth: number): string[] => {
-      if (depth > 3) return [v];
-      const inner = [
-        ...(() => { try { const u = decodeURIComponent(v); return u === v ? [] : [u]; } catch { return []; } })(),
-        ...v.split(".").filter((p) => /^[A-Za-z0-9+/_-]{2,}={0,2}$/.test(p)).flatMap((p) => text(Buffer.from(p, "base64").toString("utf8"))),
-        ...(() => { try { return strings(JSON.parse(v)); } catch { return []; } })(),
-      ].filter((x) => x !== v);
-      return [v, ...inner.flatMap((x) => unwrap(x, depth + 1))];
-    };
-    const strings = (j: unknown): string[] => (typeof j === "string" ? [j] : Array.isArray(j) ? j.flatMap(strings) : isMap(j) ? Object.values(j).flatMap(strings) : []);
-    const keeps = (v: string) => unwrap(v, 0).some((x) => exact.has(x) || long.some((f) => x.includes(f)));
+    const keeps = hiddenMatcher(hidden, user);
+    const redact = (t: string) => values.flatMap((v) => spellings(v, user).filter((x) => x.length >= 4)).sort((a, b) => b.length - a.length).reduce((x, v) => x.replaceAll(v, "***"), t);
     let out: Awaited<ReturnType<JobPort["run"]>>;
     try {
       out = await d.jobs.run({ image: d.image, command: SIGNIN.command, input: JSON.stringify(given), timeoutMs: SIGNIN.timeoutMs, network: "boxes", resultMax: SIGNIN_RESULT_MAX });
@@ -253,8 +233,12 @@ export function bindBoxOps(host: ModuleHost, vault: Vault, store: Store, limits:
     };
     const state = { cookies: parsed.state.cookies.filter((c) => ours(c.domain)), origins: parsed.state.origins.filter((o) => o.origin === origin.origin) };
     const answer = { state, login: { ...parsed.login, origin: origin.origin } };
-    const stored = [...state.cookies.map((c) => c.value), ...state.origins.flatMap((o) => o.localStorage.flatMap((x) => (isMap(x) && typeof x.value === "string" ? [x.value] : [])))];
-    if (stored.some(keeps) || keeps(JSON.stringify(answer))) return no(403, "the app keeps the login itself in the signed-in session: it is never handed to a box");
+    // The site's storage as the page keeps it: each value, and the sequence of a site's localStorage values, its cookies' values,
+    // and those two joined. A value split across two entries reassembles in one of the sequences, so the session is refused whole.
+    const local = state.origins.flatMap((o) => o.localStorage.flatMap((x) => (isMap(x) && typeof x.value === "string" ? [x.value] : [])));
+    const cookies = state.cookies.map((c) => c.value);
+    const sequences = [local.join(""), cookies.join(""), [...local, ...cookies].join("")];
+    if ([...cookies, ...local, ...sequences].some(keeps) || keeps(JSON.stringify(answer))) return no(403, "the app keeps the login itself in the signed-in session: it is never handed to a box");
     return { status: 200, body: answer };
   }
 }
