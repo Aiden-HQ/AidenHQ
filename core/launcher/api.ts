@@ -306,6 +306,8 @@ export function controlServer(cfg: Config, runtime: string) {
         writeFileSync(file, spec.input, { mode: 0o444 });
         chmodSync(file, 0o444);
         chmodSync(inDir(cfg.state, id), 0o755);
+        // Only the launcher passes through the run folder on the host; the job sees its mounts whatever this mode is.
+        chmodSync(runDir(cfg.state, id), 0o700);
       }
       if (spec.kind === "session") {
         const resume = spec.sessionJson.resumeFrom;

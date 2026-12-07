@@ -17,7 +17,14 @@ function forged(app, real) {
   return body + "." + sign(null, Buffer.from(body), generateKeyPairSync("ed25519").privateKey).toString("base64url");
 }
 // One request, never following a redirect: its status, or 0 when nothing answered within 5 s.
-const ask = (url, o) => fetch(url, { ...o, redirect: "manual", signal: AbortSignal.timeout(5000) }).then(async (res) => ({ status: res.status, body: (await res.text().catch(() => "")).slice(0, 200000) }), () => ({ status: 0, body: "" }));
+// `read`: the body too, at most 200 kB (read as it streams); otherwise the body is dropped unread.
+const ask = (url, o, read) => fetch(url, { ...o, redirect: "manual", signal: AbortSignal.timeout(5000) }).then(async (res) => {
+  if (!read || !res.body) { res.body && res.body.cancel().catch(() => {}); return { status: res.status, body: "" }; }
+  const chunks = []; let size = 0;
+  // ignore: a body cut short keeps what arrived
+  try { for await (const c of res.body) { size += c.length; if (size > 200000) { res.body.cancel().catch(() => {}); return { status: res.status, body: null }; } chunks.push(c); } } catch {}
+  return { status: res.status, body: Buffer.concat(chunks).toString("utf8") };
+}, () => ({ status: 0, body: "" }));
 (async () => {
   try {
     const r = input();
@@ -26,9 +33,12 @@ const ask = (url, o) => fetch(url, { ...o, redirect: "manual", signal: AbortSign
     for (const p of r.probes || []) answers.probes.push({ status: (await ask(r.origin + p.path, { method: p.method, headers: p.forged ? { [header]: fake } : {} })).status });
     if (r.health_path) {
       // The health path answers without an identity; its `checks` (if any) are the app's quality checks.
-      const h = await ask(r.origin + r.health_path, { method: "GET" });
-      // ignore: a body that isn't JSON has no checks
-      if (h.status > 0 && h.status < 400) try { const j = JSON.parse(h.body); answers.quality = j && j.checks !== undefined ? JSON.stringify(j.checks).slice(0, 100000) : null; } catch {}
+      // `quality_error`: the checks couldn't be read, which is never "the app has none".
+      const h = await ask(r.origin + r.health_path, { method: "GET" }, true);
+      if (!h.status || h.status >= 400) answers.quality_error = h.status ? "the health path answered " + h.status : "the health path didn't answer";
+      else if (h.body === null) answers.quality_error = "the health answer is larger than 200 kB";
+      // ignore: the error is said in quality_error
+      else try { const j = JSON.parse(h.body); answers.quality = j && j.checks !== undefined ? JSON.stringify(j.checks).slice(0, 100000) : null; } catch { answers.quality_error = "the health answer isn't JSON"; }
     }
     if (!r.pages || !r.pages.length) return out(answers);
     await ab("open"); // the launch, on about:blank

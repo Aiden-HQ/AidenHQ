@@ -113,7 +113,7 @@ test("app_view renders the app on its own network as a read-only member, and the
 test("a page's answer is capped, and a bad path, width or stopped renderer is refused before any render", async () => {
   const w = await world();
   h = w;
-  w.fake.answer(() => ({ status: 200, url: "http://x/", title: "t".repeat(5000), timed_out: false, snapshot: "s".repeat(50_000), truncated: false, png: "A".repeat(4 * 1024 * 1024) }));
+  w.fake.answer(() => ({ status: 200, url: "http://x/", title: "t".repeat(5000), timed_out: false, snapshot: "s".repeat(50_000), truncated: false, png: "A".repeat(800 * 1024) }));
   const r = await w.ok("app_view", { name: "site" });
   expect(r).toMatchObject({ truncated: true, screenshot_left_out: expect.any(String) });
   const o = r as { untrusted_page_snapshot: string; title: string };
@@ -195,6 +195,10 @@ test("app_check passes an app that refuses a forged or missing identity, and fai
   expect(bad).toMatchObject({ ok: false, summary: expect.stringContaining("answers without the platform's sign-in"), quality: { state: "none" } });
   expect((bad as { checks: { probe: string; ok: boolean; findings: { verdict?: string }[] }[] }).checks.find((c) => c.probe === "identity")?.findings[0]?.verdict).toBe("open");
   expect((bad as { checks: { probe: string; ok: boolean }[] }).checks.find((c) => c.probe === "render")?.ok).toBe(false);
+
+  // Checks that couldn't be read are unknown, never "the app has none".
+  w.fake.answer((_job, input) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 401 })), quality: null, quality_error: "the health path answered 500", pages: [{ path: "/", status: 200 }] }));
+  expect(await w.ok("app_check", { name: "site" })).toMatchObject({ quality: { state: "unknown", why: "the health path answered 500" } });
 
   // A probe that never answered proves nothing: unconfirmed, and hard.
   w.fake.answer(() => undefined);

@@ -224,9 +224,25 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   // identity, and the identity never comes back: it is written only into the job's input and redacted from its answer.
   let renders = 0;
   const waiting: (() => void)[] = [];
+  // A render waits for a slot at most this long, so a backlog never launches browsers for calls that already gave up.
+  const SLOT_WAIT_MS = 30_000;
   const slot = async () => {
     if (renders < RENDERS_MAX) renders++;
-    else await new Promise<void>((ok) => waiting.push(ok));
+    else {
+      let turn: () => void = () => undefined;
+      const got = await new Promise<boolean>((ok) => {
+        turn = () => ok(true);
+        waiting.push(turn);
+        setTimeout(() => ok(false), SLOT_WAIT_MS);
+      });
+      if (!got) {
+        const i = waiting.indexOf(turn);
+        if (i >= 0) waiting.splice(i, 1);
+        // Handed the slot just as the wait ran out: pass it on.
+        else (waiting.shift() ?? (() => void renders--))();
+        throw new HostRefused("the renderer is busy with other pages: try again in a minute");
+      }
+    }
     return () => {
       const next = waiting.shift();
       if (next) next();
@@ -241,7 +257,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   });
   add("apps.render", Render, async (call, a) => {
     if (!d.jobs || !d.renderImage) throw new HostRefused("this install renders no pages: it has no computer image");
-    let at: { url: string; origin: string; network: "boxes" | { app: string }; token?: string };
+    let at: { url: string; origin: string; network: "boxes" | { app: string }; as?: { app: string; key: string } };
     if ("app" in a.target) {
       const path = (() => {
         try {
@@ -253,7 +269,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
       const v = await viewer(call, a.target.app);
       if (!v.address) throw new HostRefused(`app ${a.target.app} isn't running: deploy or restart it first`);
       const origin = `http://${v.address}`;
-      at = { url: `${origin}${path}`, origin, network: { app: a.target.app }, token: agentSigner(d.vault)(a.target.app, v.key, READ_ONLY_MEMBER) };
+      at = { url: `${origin}${path}`, origin, network: { app: a.target.app }, as: { app: a.target.app, key: v.key } };
     } else {
       await callerOf(call);
       let u: URL;
@@ -264,11 +280,12 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
       }
       at = { url: u.href, origin: u.origin, network: "boxes" };
     }
-    const secret = at.token;
+    if (JSON.stringify(a.input).length > JOB_INPUT_MAX - 4096) throw new HostRefused("the render's input is too large");
+    const done = await slot();
+    // Minted once the render has its slot, so its five minutes cover the render, never the wait.
+    const secret = at.as ? agentSigner(d.vault)(at.as.app, at.as.key, READ_ONLY_MEMBER) : undefined;
     const redact = (s: string) => (secret ? s.replaceAll(secret, "***") : s);
     const input = JSON.stringify({ ...a.input, url: at.url, origin: at.origin, ...(secret ? { headers: { [IDENTITY_HEADER]: secret } } : {}) });
-    if (input.length > JOB_INPUT_MAX) throw new HostRefused("the render's input is too large");
-    const done = await slot();
     try {
       const r = await d.jobs.run({ image: d.renderImage, command: ["node", "-e", a.script], input, timeoutMs: a.timeout_s * 1000, network: at.network, resultMax: RENDER_RESULT_MAX });
       const raw = r.output === null ? null : redact(r.output);
