@@ -182,6 +182,11 @@ export async function startCore(
     await installCoreTools(tx);
     await installLocalTools(tx);
   });
+  // The code tools' rows before the modules load, so a default grant naming one (the tasks module's library_change) seeds on the first start.
+  if (deps.sandbox) {
+    const { rows } = await store.pool.query("select id from core.workspaces");
+    for (const r of rows) await store.tx((tx) => installCodeTools(tx, WorkspaceId.parse(r.id)));
+  }
   const view = await startSettingsView(store, settings.catalog);
   const limits: LimitsOf = deps.limits ?? settings.limits;
   const billingDeps = { store, limits, effectKey, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) };
@@ -258,10 +263,6 @@ export async function startCore(
     sb && git && launcher
       ? codeSession({ store, codeHost: sb.codeHost, git, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, limits, launcher, boxUrl: sb.launcher.boxUrl, baseImage: sb.image, now, ...(sb.harness ? { harness: sb.harness } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) })
       : undefined;
-  if (sb) {
-    const { rows } = await store.pool.query("select id from core.workspaces");
-    for (const r of rows) await store.tx((tx) => installCodeTools(tx, WorkspaceId.parse(r.id)));
-  }
   const loop = deps.loop?.({ store, billing, ...(host ? { host: { modules: host.loaded, skills: host.skills, appRequest: ownerAppRequest(host) } } : {}), ...(code ? { code } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
@@ -274,7 +275,7 @@ export async function startCore(
   const hostTools = host?.tools ?? deps.tools;
   const push =
     sb?.publish && git && launcher
-      ? codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? (host ? moduleFacts(host, sb.codeHost) : openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, ...(publish ? { securityPrs: publish.securityPrs } : {}), holderTools } })
+      ? codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? (host ? moduleFacts(host, sb.codeHost) : openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, ...(publish ? { securityPrs: publish.securityPrs } : {}), holderTools }, ...(host && deps.modules ? { pin: pinLocal(store, host, settings, deps.modules.ws, sb.publish.instanceRepo, (repo) => sb.codeHost.remote(repo)) } : {}) })
       : undefined;
   const noCode = { kind: "refused" as const, code: "not_wired", why: "pushes need the computers launcher and the install's publish settings" };
   const tools: ToolPorts = {
@@ -769,6 +770,24 @@ function sourcesApi(d: SourcesDeps, listeners: Listeners) {
 }
 
 // `computers_max` as set, else the host's memory in GB divided by 1.5, within 4 to 64 (the setting's documented default).
+/** Puts the local module `name` at the instance-repository commit `sha`: its pinned source is saved as the owner's own settings save, once the reviewed change that made the commit has landed. */
+function pinLocal(store: Store, host: ModuleHost, settings: Settings, ws: WorkspaceId, repoOf: () => string | undefined, remote: (repo: string) => string) {
+  return async (name: string, sha: string): Promise<string | undefined> => {
+    const repo = repoOf();
+    if (!repo) return "this install has no instance repository";
+    const got = await host.localDigest(name, sha, remote(repo));
+    if ("refused" in got) return got.refused;
+    // An explicit disable stays: the pin only moves the source. A module never installed is made, on.
+    const had = (await store.pool.query("select enabled from core.modules where workspace_id = $1 and name = $2", [ws, name])).rows[0];
+    if (!had) await store.pool.query("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, $2, 'local', $3, 'refused', 'pinned: loading') on conflict do nothing", [ws, name, got.digest]);
+    const subject = { kind: "module" as const, module: name };
+    const [cur] = await settings.read(ws, [subject]);
+    const on = had ? had.enabled === true : true;
+    const saved = await settings.save(ws, { changes: [{ subject, value: { on, source: { repo, path: `modules/${name}`, sha, digest: got.digest } }, base: cur?.rev ?? 0 }], by: { kind: "system" }, authority: "owner", via: "import" });
+    return "why" in saved ? saved.why : undefined;
+  };
+}
+
 function computersMaxOf(v: unknown): number {
   if (typeof v === "number" && Number.isInteger(v) && v >= 1) return Math.min(64, v);
   return Math.max(4, Math.min(64, Math.floor(totalmem() / 1024 ** 3 / 1.5)));

@@ -107,8 +107,11 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
   failing that pass.
   A writer records on every pass the counters it measured (`SourceStore.run`'s `pass.total`/`pass.fetched`; HubSpot first)
   and whether the pass ran from the scope's start to its end (`pass.finished`); a pass that stopped early (budget, a resume
-  inside a bulk edit) still records its counters with `finished` false. The Fleet Steward flags a scope whose last two
-  finished passes both fetched fewer.
+  inside a bulk edit) still records its counters with `finished` false. A cut pass also records why in the row's `detail`
+  (`pass.detail`, the first cut path's own words: the rate reserve, a refused batch, an unrecorded page failure, its time
+  budget), so the cause is readable without the writer's logs; a finished pass carries none. The Fleet Steward flags a scope
+  whose last two finished passes both fetched fewer, and its key's reason names the scope's current state: the latest pass's
+  time and cut reason (fenced, as any ingest text is) and when its last finished pass ran.
 
 ## Reading
 

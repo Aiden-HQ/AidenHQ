@@ -415,8 +415,8 @@ test("connect, ingest and setup are the owner's", async () => {
   const list = await listed_(c);
   expect(list.tiles.find((t) => t.name === "glean")?.bulkIngest).toBe(true);
   expect(list.organisations).toEqual([
-    { id: "acme", name: "Acme", connections: ["glean", "jira"] },
-    { id: "broken", name: "Broken", connections: ["glean", "jira"] },
+    { id: "acme", name: "Acme", domains: ["acme.test"], connections: ["glean", "jira"] },
+    { id: "broken", name: "Broken", domains: [], connections: ["glean", "jira"] },
   ]);
   expect(list.model.providers.map((p) => p.id)).toEqual(["openrouter", "chatgpt", "claude"]);
   expect(list.model.providers[1]?.terms).toMatch(/own plan/);

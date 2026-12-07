@@ -85,6 +85,7 @@ export const HostConfig = z.strictObject({
   exposure: z.enum(["public", "tailscale", "cloudflare", "local", "gateway"]).nullable(),
   domain: z.string().optional(),
   board_hostname: z.string().optional(),
+  app_front: z.string().optional(),
   deadman_url: z.string().optional(),
   // Official modules' foreign runtimes on (the release's `foreign`), by module name.
   foreign_enabled: z.array(z.string()),

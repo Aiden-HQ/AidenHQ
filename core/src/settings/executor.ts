@@ -63,7 +63,7 @@ const CORE_TOOLS = [
     // An agent's own rules come from its own work and the owner's words, never from the call's sender: nothing here widens authority.
     needsOwner: false,
     description:
-      "Change yourself: `changes` is [{ kind: \"rules\", text }], your own rules, whole (an agent from a module: the instance rules added to its module handbook, at most 20,000 characters; an agent of your own making: its whole handbook, at most 120,000), and `why` one line naming the evidence. It applies at once with Undo. A change to another agent, a skill, your skill list or your routines is not a change this tool takes.",
+      "Change yourself: `changes` is [{ kind: \"rules\", text }], your own rules, whole (an agent from a module: the instance rules added to its module handbook, at most 20,000 characters; an agent of your own making: its whole handbook, at most 120,000), and `why` one line naming the evidence. It applies at once with Undo. A change to another agent is not a change this tool takes; skills, skill lists and routines are code.library_change.",
     inputSchema: {
       type: "object",
       required: ["changes", "why"],
@@ -75,10 +75,10 @@ const CORE_TOOLS = [
   },
   {
     tool: "record_decision",
-    access: "write",
-    // A standing owner decision comes from the owner's own request, never from outside input.
-    needsOwner: true,
-    description: "Record one standing owner decision in the owner profile (optionally replacing an earlier line).",
+    // Legacy's profile write was Tier 1: the AI reviewer reads each standing decision, whoever asked, and the owner is not asked.
+    access: "destructive",
+    needsOwner: false,
+    description: "Record one standing owner decision in the owner profile (optionally replacing an earlier line). The AI reviewer reads it first.",
     inputSchema: { type: "object", required: ["decision"], properties: { decision: { type: "string" }, replaces: { type: "string" } } },
   },
 ] as const;

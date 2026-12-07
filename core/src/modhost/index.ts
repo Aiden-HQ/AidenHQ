@@ -16,12 +16,12 @@ import { hostFns, ownSourceRead, localComputeRead, type Credentials } from "./ho
 import { createMcp } from "./mcp.ts";
 import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
-import { readOrganisations, type OrgEntry } from "./organisations.ts";
+import { readOrganisations, sharedApp, type OrgEntry } from "./organisations.ts";
 import { tooShort } from "./redact.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, rezoneRoutines, type Seed } from "./declarations.ts";
 import { codeRefused, KERNEL_DIGEST, loadModules, lockDeclarations, publishOrder, readNamed, refuseModule, publishModule, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
-import { marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type Instance, type Marketplace } from "./fetch.ts";
+import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type Instance, type Marketplace } from "./fetch.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
@@ -39,7 +39,7 @@ import { HostRefused, opNamespaces, OWNER_CALL, startWorkers, type CallBy, type 
 export { adapterClient, adapterKeys, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts, type AdapterPairing } from "./adapter-client.ts";
 export { ADDED_CALLBACK, ADDED_MODULE, ADDED_NAME, propose, type Added, type AddedAuth, type AddedDef, type AddedRow, type AddedSecrets, type AddedTool, type DraftTest } from "./added.ts";
 export { appSchema, appSources, appTokenSecret, mountAppCalls, type AppCaller, type AppCalls, type Apps } from "./apps.ts";
-export { appUrl, appUrls, createGate, gateSecret, gateTable, identityKeys, whoIs, GATE_HEADER, type Gate, type GateDeps, type GateTable } from "./gate.ts";
+export { AppIdentity, appUrl, appUrls, createGate, gateSecret, gateTable, identityKeys, whoIs, GATE_HEADER, type Gate, type GateDeps, type GateTable } from "./gate.ts";
 export { connectionDir, credentialStore, type Credential, type CredentialStore } from "./credentials.ts";
 export type { AppMint } from "./app-account.ts";
 export { canRefresh, StoredToken } from "./oauth.ts";
@@ -119,6 +119,8 @@ export type ModuleHost = {
   executor: Executor;
   // Every connection's tool list into the catalog (tools/list and the workers' hook:tools), with the drift rule.
   refresh(): Promise<void>;
+  // The digest a local module's folder has at `sha` of the instance repository (fetched into the pin store), for its pinned source.
+  localDigest(name: string, sha: string, url: string): Promise<{ digest: string } | { refused: string }>;
   // A module's setting changed: sessions to the old address end and every tool list is asked for again.
   settingsChanged(): Promise<void>;
   // The install's timezone changed: the routines that run in it move to it.
@@ -669,6 +671,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     ...(o.adapter?.pair ? { pair: o.adapter.pair } : {}),
     ...(o.board ? { board: httpsBoard(o.board) } : {}),
     probe: (connection, tool, args) => toolHost.readFor(undefined, { connection, tool, args }),
+    shared: (module, idSecret) => sharedApp({ store, ws: o.ws, vault: o.vault, orgs: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()) }, module, idSecret),
   });
 
   // The connections of a module that sign with one of its secrets (a key header or a path token).
@@ -709,6 +712,11 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     tools: toolHost.ports,
     executor,
     refresh: () => toolHost.refresh(),
+    localDigest: async (name, sha, url) => {
+      if (!o.pins) return { refused: "this install keeps no pin store" };
+      const got = await fetchLocal(o.pins.fetch, o.pins.root, { url }, name, sha);
+      return "refused" in got ? got : { digest: got.digest };
+    },
     settingsChanged: async () => {
       mcp.reset();
       await toolHost.refresh();

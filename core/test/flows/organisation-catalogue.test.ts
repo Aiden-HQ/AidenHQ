@@ -58,6 +58,47 @@ test("a client whose official module isn't loaded is left out, a malformed entry
   // A local module declaring the same secret name does not take it.
   const local = { ...slack, name: "squatter", tier: "local" as const };
   // @ts-expect-error a partial manifest is all the catalogue reads
-  expect(readOrganisations(file, [local, slack])).toEqual([{ id: "acme", name: "Acme", domains: ["acme.test"], clients: [{ module: "slack", secret: "slack_client_id", value: "123456.654321" }] }]);
+  expect(readOrganisations(file, [local, slack])).toEqual([{ id: "acme", name: "Acme", domains: ["acme.test"], clients: [{ module: "slack", secret: "slack_client_id", value: "123456.654321" }], read_only: [], desktop: [] }]);
   expect(readOrganisations(join(tmpdir(), "no-such-catalogue.json"), [])).toEqual([]);
 });
+
+const BOARD = "https://board.example";
+const query = (url: string) => new URL(url).searchParams;
+async function start(w: HostWorld, connection: string, groups?: string[]) {
+  const r = await w.host.signin.start(connection, { host: "board.example", ...(groups ? { groups } : {}) });
+  if (!("url" in r)) throw new Error(`no sign-in url: ${JSON.stringify(r)}`);
+  return r;
+}
+
+test("Polygon's Desktop Google client takes the paste-back path on an https Board, your own client the board's callback", async () => {
+  h = await hostWorld({ board: BOARD, dirs: { official: officialWith(["google", "slack"]) } });
+  const vault = h.vault.vault;
+  vault.put("secrets/google/google_client_id", "999-own.apps.googleusercontent.com");
+  vault.put("secrets/google/google_client_secret", "GOCSPX-own0000000000000000000");
+  const own = await start(h, "google_workspace");
+  expect(own.route.via).toBe("callback");
+  expect(query(own.url).get("redirect_uri")).toStartWith(BOARD);
+
+  expect(await choose(h, "polygon")).not.toHaveProperty("kind");
+  const shared = await start(h, "google_workspace");
+  expect(shared.route.via).toBe("loopback");
+  expect(query(shared.url).get("client_id")).toBe(POLYGON.google_client_id);
+  expect(query(shared.url).get("redirect_uri")).toStartWith("http://localhost:3121");
+
+  // An own app pasted over the organisation's is the owner's again: the board's callback.
+  vault.put("secrets/google/google_client_id", "999-own.apps.googleusercontent.com");
+  expect((await start(h, "google_workspace")).route.via).toBe("callback");
+}, 120_000);
+
+test("Polygon's read-only Slack app offers no write scope group, your own app does", async () => {
+  h = await hostWorld({ board: BOARD, dirs: { official: officialWith(["google", "slack"]) } });
+  const vault = h.vault.vault;
+  vault.put("secrets/slack/slack_client_id", "111111.222222");
+  const scopes = (url: string) => (query(url).get("user_scope") ?? query(url).get("scope") ?? "").split(/[ ,]/);
+  expect(scopes((await start(h, "slack", ["write"])).url)).toContain("chat:write");
+
+  expect(await choose(h, "polygon")).not.toHaveProperty("kind");
+  const shared = scopes((await start(h, "slack", ["write"])).url);
+  expect(shared.length).toBeGreaterThan(1);
+  expect(shared.filter((s) => /:write$/.test(s))).toEqual([]);
+}, 120_000);

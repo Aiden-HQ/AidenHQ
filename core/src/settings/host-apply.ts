@@ -89,7 +89,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     // A module's own service reads only settings the catalog gives that module, as of r.
     const services = await moduleServices(tx, ws, own, async (module, key) => (ctx.catalog.decl(key)?.module === module ? asOf(key) : undefined));
     const opt = (k: string) => (out[k] === null || out[k] === undefined ? {} : { [k]: out[k] });
-    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure ?? null, ...opt("domain"), ...opt("board_hostname"), ...opt("deadman_url"), foreign_enabled: foreign, foreign_env: foreignEnv, module_services: services });
+    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure ?? null, ...opt("domain"), ...opt("board_hostname"), ...opt("app_front"), ...opt("deadman_url"), foreign_enabled: foreign, foreign_env: foreignEnv, module_services: services });
   }
 
   // What the host last ran for a subject: its latest change applied before r, else its value before the first change.

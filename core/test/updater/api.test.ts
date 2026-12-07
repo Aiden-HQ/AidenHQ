@@ -120,7 +120,7 @@ test("the socket is group-writable only and answers HTTP", async () => {
   }
 });
 
-function applier(o: { verifyOk?: (e: Exposure) => boolean } = {}) {
+function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: string) => boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ahq-cfg-"));
   const config = configStore(dir);
   const exposure = exposureStore(dir);
@@ -137,6 +137,10 @@ function applier(o: { verifyOk?: (e: Exposure) => boolean } = {}) {
       throw new Error(`${mode} needs a domain`);
     },
     foreign: async (names, env) => void calls.push(`foreign ${names.join(",")}${Object.keys(env).length ? ` ${JSON.stringify(env)}` : ""}`),
+    front: async (f) => {
+      calls.push(`front ${f ? `${f.address}:${f.port}` : "none"}`);
+      if (f && o.frontUp && !o.frontUp(f.address)) throw new Error(`cannot assign ${f.address}`);
+    },
     alert: async (id, text) => void alerts.push(`${id}: ${text}`),
   });
   const push = (c: Partial<Config> = {}) => apply({ revision: "r1", auto_update: true, timezone: "Asia/Dubai", exposure: "local", foreign_enabled: [], ...c });
@@ -180,6 +184,32 @@ test("foreign modules re-render only when the set changes, gateway is refused an
   expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", 'foreign voice {"voice":{"A":"1"}}']);
   expect((await a.push({ exposure: "gateway" })).detail).toContain("hosted platform");
   expect((await a.push({ exposure: "cloudflare" })).detail).toBe("cloudflare needs a domain");
+});
+
+test("a front door address re-renders only when it changes, is a tailnet address, and a failed bring-up puts the old one back", async () => {
+  const a = applier({ frontUp: (address) => address !== "100.64.0.9" });
+  expect(await a.push({ app_front: "100.83.83.30:8445" })).toEqual({ revision: "r1", state: "applied" });
+  expect(a.config.read().front).toEqual({ address: "100.83.83.30", port: 8445 });
+  await a.push({ revision: "r2", app_front: "100.83.83.30:8445", timezone: "UTC" });
+  expect(a.calls.filter((c) => c.startsWith("front"))).toEqual(["front 100.83.83.30:8445"]);
+  for (const bad of ["95.216.21.102:8445", "100.83.83.30:80", "100.83.83.30:3130", "100.83.83.30", "host:8445", "100.200.1.1:8445"]) expect([bad, (await a.push({ revision: "r3", app_front: bad })).state]).toEqual([bad, "failed"]);
+  const down = await a.push({ revision: "r4", app_front: "100.64.0.9:8445" });
+  expect(down.state).toBe("failed");
+  expect(down.detail).toContain("100.64.0.9:8445");
+  expect(a.calls.filter((c) => c.startsWith("front")).slice(-2)).toEqual(["front 100.64.0.9:8445", "front 100.83.83.30:8445"]);
+  expect(a.config.read()).toMatchObject({ revision: "r2", front: { address: "100.83.83.30", port: 8445 } });
+  // Unset: the listener goes.
+  expect((await a.push({ revision: "r5" })).state).toBe("applied");
+  expect(a.config.read().front).toBeNull();
+  expect(a.calls.at(-1)).toBe("front none");
+});
+
+test("a revision whose exposure fails puts the old front door back too", async () => {
+  const a = applier({ verifyOk: (e) => e.mode !== "public" });
+  const r = await a.push({ exposure: "public", app_front: "100.83.83.30:8445" });
+  expect(r.state).toBe("failed");
+  expect(a.calls.filter((c) => c.startsWith("front"))).toEqual(["front 100.83.83.30:8445", "front none"]);
+  expect(a.config.read().front).toBeNull();
 });
 
 test("a settings push waits for an update: the lock is shared, and busy leaves the revision for the next pass", async () => {

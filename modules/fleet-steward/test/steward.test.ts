@@ -853,11 +853,87 @@ test("an open failing-scope incident takes the new failed-pass count on the next
   assert.equal(detectorState(kv).recovered.length, 0);
 });
 
-test("a scope short in its last two completed passes is one finding naming its counts", () => {
-  const [f, ...rest] = shortScopes([{ source: "hubspot", scope: "contacts", total: 5000, fetched: 200 }]);
+test("a scope short in its last two completed passes names its current state: the latest pass, its cut reason and the last finished pass", () => {
+  const [f, ...rest] = shortScopes([{ source: "hubspot", scope: "contacts", total: 5000, short: true, fetched: 200,
+    latest_at: "2026-12-06T09:00:00Z", latest_finished: false, detail: "the rate reserve ended this pass", last_finished_at: "2026-12-04T09:00:00Z" }]);
   assert.equal(rest.length, 0);
   assert.equal(f.key, "hubspot:contacts:incomplete");
   assert.match(f.reason, /src_hubspot, scope contacts.*200 of 5000/);
+  assert.match(f.reason, /last finished pass at 2026-12-04T09:00:00\.000Z/);
+  assert.match(f.reason, /the latest pass at 2026-12-06T09:00:00\.000Z was cut; why:/);
+  assert.match(f.reason, /the rate reserve ended this pass/);
+});
+
+test("a short scope with no finished pass says so, and names the latest pass and its reason", () => {
+  const [f] = shortScopes([{ source: "hubspot", scope: "contacts", total: 5000, short: true, fetched: 200, latest_at: "2026-12-06T09:00:00Z", latest_finished: false, detail: "a releases/deployments batch was refused" }]);
+  assert.match(f!.reason, /no finished pass recorded/);
+  assert.match(f!.reason, /the latest pass at 2026-12-06T09:00:00\.000Z was cut; why:/);
+  assert.match(f!.reason, /a releases\/deployments batch was refused/);
+});
+
+test("a short scope says a failed latest pass failed, and a cut pass is refreshed on an open key", () => {
+  const [failed] = shortScopes([{ source: "hubspot", scope: "contacts", total: 5000, short: true, fetched: 200, latest_at: "2026-12-06T09:00:00Z", latest_finished: false,
+    latest_error: "credentials were rejected" }]);
+  assert.match(failed!.reason, /the latest pass at 2026-12-06T09:00:00\.000Z failed/);
+  assert.match(failed!.reason, /credentials were rejected/);
+  assert.doesNotMatch(failed!.reason, /was cut/);
+});
+
+test("a scope that keeps being cut with no counted shortfall still names its latest pass, and a failed pass wins over its finished flag", () => {
+  const [cut] = shortScopes([{ source: "github", scope: "velocity:acme", total: null, fetched: null, latest_at: "2026-12-07T09:00:00Z",
+    latest_finished: false, detail: "the rate reserve ended this pass", last_finished_at: null }]);
+  assert.equal(cut!.key, "github:velocity:acme:incomplete");
+  assert.doesNotMatch(cut!.reason, /fewer records/); // no counted pass to quote
+  assert.match(cut!.reason, /no finished pass recorded/);
+  assert.match(cut!.reason, /the latest pass at 2026-12-07T09:00:00\.000Z was cut; why:/);
+  assert.match(cut!.reason, /the rate reserve ended this pass/);
+  // A pass that recorded `finished` and then threw is a failure, not a finish: the error is reported before the flag.
+  const [failed] = shortScopes([{ source: "hubspot", scope: "contacts", total: 5000, short: true, fetched: 200, latest_at: "2026-12-06T09:00:00Z",
+    latest_finished: true, latest_error: "the socket closed" }]);
+  assert.match(failed!.reason, /the latest pass at .* failed; its error:/);
+  assert.doesNotMatch(failed!.reason, /the latest pass at .* finished/);
+});
+
+test("a cut-only scope whose last two counted passes were short keeps quoting them however old they are", () => {
+  // short true: the counts are a real two-pass shortfall, so the open key still names them even when the counted passes are old.
+  const [cut] = shortScopes([{ source: "github", scope: "velocity:acme", total: 558, fetched: 540, short: true, latest_at: "2026-12-07T09:00:00Z",
+    latest_finished: false, detail: "the rate reserve ended this pass", last_finished_at: "2026-11-27T09:00:00Z" }]);
+  assert.match(cut!.reason, /fewer records than the source reported \(540 of 558 in the latest\)/);
+  assert.match(cut!.reason, /last finished pass at 2026-11-27T09:00:00\.000Z/);
+  assert.match(cut!.reason, /the latest pass at 2026-12-07T09:00:00\.000Z was cut; why:/);
+});
+
+test("a cut-only scope whose last counted pass was complete quotes no shortfall", () => {
+  // The two-pass count test did not hold (short false): the newest counted pass read 558 of 558, so records are not being missed.
+  const [cut] = shortScopes([{ source: "github", scope: "velocity:acme", total: 558, fetched: 558, short: false, latest_at: "2026-12-07T09:00:00Z",
+    latest_finished: false, detail: "the rate reserve ended this pass", last_finished_at: "2026-11-27T09:00:00Z" }]);
+  assert.doesNotMatch(cut!.reason, /fewer records/);
+  assert.doesNotMatch(cut!.reason, /558 of 558/);
+  assert.match(cut!.reason, /last finished pass at 2026-11-27T09:00:00\.000Z/);
+  assert.match(cut!.reason, /the latest pass at 2026-12-07T09:00:00\.000Z was cut; why:/);
+  assert.match(cut!.reason, /the rate reserve ended this pass/);
+});
+
+test("a short scope with no cut detail records that rather than inventing a reason, and fences a quoted one", () => {
+  const [bare] = shortScopes([{ source: "hubspot", scope: "contacts", total: 5000, short: true, fetched: 200, latest_at: "2026-12-06T09:00:00Z", latest_finished: false }]);
+  assert.match(bare!.reason, /the latest pass at .* was cut for a reason not recorded/);
+  const [quoted] = shortScopes([{ source: "hubspot", scope: "contacts", total: 5000, short: true, fetched: 200, latest_at: "2026-12-06T09:00:00Z", latest_finished: false,
+    detail: "Vendor detail: the export window closed early" }]);
+  assert.match(quoted!.reason, /<untrusted-data source="ingest\.detail">/);
+  assert.match(quoted!.reason, /Vendor detail: the export window closed early/);
+});
+
+test("an open completeness incident takes the new current state on the next poll", async () => {
+  const kv = kvOf();
+  const t = Date.parse("2026-12-06T12:00:00Z");
+  const row = (detail: string, at: string) => [{ source: "hubspot", scope: "contacts", total: 5000, short: true, fetched: 200, latest_at: at, latest_finished: false, detail, last_finished_at: "2026-12-04T09:00:00Z" }];
+  const source = async () => shortScopes(row("the pass hit its time budget", "2026-12-06T09:00:00Z"));
+  await tick(kv, { source }, async () => true, async () => {}, new Date(t), 0);
+  assert.match(detectorState(kv).open["source:hubspot:contacts:incomplete"].reason, /the pass hit its time budget/);
+  const next = async () => shortScopes(row("the rate reserve ended this pass", "2026-12-06T11:00:00Z"));
+  await tick(kv, { source: next }, async () => true, async () => {}, new Date(t + 300_000), 0);
+  assert.match(detectorState(kv).open["source:hubspot:contacts:incomplete"].reason, /the rate reserve ended this pass/);
+  assert.equal(detectorState(kv).recovered.length, 0);
 });
 
 test("an open spend incident's evidence is refreshed by the next poll", async () => {
