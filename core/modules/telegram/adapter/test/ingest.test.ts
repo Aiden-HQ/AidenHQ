@@ -17,10 +17,11 @@ function world(excluded: number[] = []) {
   const td = new FakeTd().on("getChat", (r: { chat_id: number }) => chat(r.chat_id)).on("getMessageLocally", { id: 1, is_outgoing: true }).on("getScopeNotificationSettings", { mute_for: 0 });
   const store = openStore(tmp("t.sqlite"));
   const feed = updateFeed(store.db);
+  const ex = new Set(excluded);
   const agentSends = new Set<string>();
-  const ingest = createIngest({ td, store, feed, me: () => ME, excluded: new Set(excluded), agentSends, log });
+  const ingest = createIngest({ td, store, feed, me: () => ME, excluded: ex, agentSends, log });
   const updates = (after = 0): Update[] => feed.page(after, 100).updates as Update[]; // as: the page holds what ingest pushed
-  return { td, store, feed, agentSends, ingest, updates, emit: (u: object) => ingest.handle({ _: "x", ...u }) };
+  return { ex, td, store, feed, agentSends, ingest, updates, emit: (u: object) => ingest.handle({ _: "x", ...u }) };
 }
 
 test("a message becomes an update with the facts only TDLib knows", async () => {
@@ -101,4 +102,19 @@ test("a flood wait is answered as data, with its length", async () => {
   const w = world();
   w.td.on("loadChats", () => { throw new TdError(429, "Too Many Requests: retry after 31"); });
   expect(await historyPage({ td: w.td, ingest: w.ingest, excluded: new Set(), args: { since: new Date(0).toISOString(), until: new Date(T0 * 1000).toISOString() } })).toEqual({ updates: [], rate_limited_ms: 31_000 });
+});
+
+test("an exclusion added after a message was seen covers its later edits, and an empty history page is asked again", async () => {
+  const w = world();
+  const content = { _: "messageText", text: { _: "formattedText", text: "later words", entities: [] } };
+  await w.emit({ _: "updateNewMessage", message: msg(5) });
+  w.ex.add(7);
+  await w.emit({ _: "updateMessageContent", chat_id: 7, message_id: 5, new_content: content });
+  expect(w.updates().map((u) => u.kind)).toEqual(["message"]);
+  w.ex.delete(7);
+  w.td.on("getChat", chat(7, undefined, { last_message: { id: 8, date: T0 + 8 } }));
+  let asks = 0;
+  w.td.on("getChatHistory", () => ({ messages: ++asks === 1 ? [msg(8)] : asks === 2 ? [msg(8)] : [msg(7), msg(5)] }));
+  await w.ingest.reconcile();
+  expect(w.updates(1).map((u) => (u.kind === "message" ? u.message_id : u.kind))).toEqual(["8", "7"].sort());
 });

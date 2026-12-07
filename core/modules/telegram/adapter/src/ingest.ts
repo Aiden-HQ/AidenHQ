@@ -79,6 +79,8 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
   }
   const stored = (c: ChatState) => chatKind(c.type) !== "secret" && !o.excluded.has(c.id);
   const member = (c: ChatState) => c.lists.length > 0;
+  /** A message seen before, in a chat that is still stored: an exclusion added since covers its edits, deletes and reactions too. */
+  const kept = async (chat: number, message: number) => known(chat, message) !== undefined && stored(await chatOf(chat));
   const known = (chat: number, message: number) => q.msg.get(chat, message) as { root_id: number; outgoing: number } | undefined; // as: the columns selected
 
   /** One message as an update, or none: a pending send, a secret or excluded chat, the login-code service. */
@@ -132,25 +134,25 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
       }
       case "updateMessageContent": {
         const c = (x as unknown as Td.updateMessageContent); // as: the case names the update's TDLib type
-        if (!known(c.chat_id, c.message_id)) return;
+        if (!(await kept(c.chat_id, c.message_id))) return;
         const content = await fullContent(td, { chat_id: c.chat_id, id: c.message_id }, c.new_content);
         feed.push({ kind: "edit", chat: await facts(await chatOf(c.chat_id)), message_id: String(c.message_id), text: formatted(content)?.text ?? null, media: mediaOf(content) });
         return;
       }
       case "updateMessageEdited": {
         const e = x as unknown as Td.updateMessageEdited; // as: the case names the update's TDLib type
-        if (known(e.chat_id, e.message_id)) feed.push({ kind: "edited", chat: await facts(await chatOf(e.chat_id)), message_id: String(e.message_id), at: iso(e.edit_date) });
+        if (await kept(e.chat_id, e.message_id)) feed.push({ kind: "edited", chat: await facts(await chatOf(e.chat_id)), message_id: String(e.message_id), at: iso(e.edit_date) });
         return;
       }
       case "updateDeleteMessages": {
         const d = x as unknown as Td.updateDeleteMessages; // as: the case names the update's TDLib type
-        const ids = d.message_ids.filter((id) => known(d.chat_id, id));
+        const ids = stored(await chatOf(d.chat_id)) ? d.message_ids.filter((id) => known(d.chat_id, id)) : [];
         if (d.is_permanent && !d.from_cache && ids.length) feed.push({ kind: "delete", chat: await facts(await chatOf(d.chat_id)), message_ids: ids.map(String) });
         return;
       }
       case "updateMessageInteractionInfo": {
         const i = x as unknown as Td.updateMessageInteractionInfo; // as: the case names the update's TDLib type
-        if (!known(i.chat_id, i.message_id)) return;
+        if (!(await kept(i.chat_id, i.message_id))) return;
         const list = (i.interaction_info?.reactions?.reactions ?? []).map((r) => ({ reaction: r.type._ === "reactionTypeEmoji" ? r.type.emoji : r.type._ === "reactionTypeCustomEmoji" ? `custom:${r.type.custom_emoji_id}` : "paid", count: r.total_count, mine: r.is_chosen }));
         // View and forward counts change constantly in channels: only a change of reactions is an update.
         const key = `${i.chat_id}:${i.message_id}`;
@@ -214,9 +216,15 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
         chats.set(c.id, c);
         if (!c.last || c.last.id <= last) continue;
         const missed: Td.message[] = [];
-        for (let from = 0; ; ) {
+        // TDLib answers a page from its local copy first, often only the newest message: an empty page is asked once more before it counts as the end.
+        for (let from = 0, stalled = false; ; ) {
           const page = (await td.invoke<Td.messages>({ _: "getChatHistory", chat_id, from_message_id: from, offset: 0, limit: 100, only_local: false })).messages.filter((m): m is Td.message => !!m && (from === 0 || m.id < from));
-          if (!page.length) break;
+          if (!page.length) {
+            if (stalled) break;
+            stalled = true;
+            continue;
+          }
+          stalled = false;
           missed.push(...page.filter((m) => m.id > last && m.date >= floor));
           from = Math.min(...page.map((m) => m.id));
           if (from <= last || page.some((m) => m.date < floor)) break;

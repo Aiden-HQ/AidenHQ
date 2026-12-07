@@ -78,9 +78,29 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
         if (storesChat(jid, excluded, canon)) continue;
         db.prepare(`DELETE FROM message WHERE chat = ?`).run(jid);
         db.prepare(`DELETE FROM chat WHERE jid = ?`).run(jid);
-        db.prepare(`DELETE FROM updates WHERE json_extract(body, '$.chat.jid') = ?`).run(jid);
+        // Queued updates too, under the address they were queued under (a LID, before its pair with this number was known).
+        for (const j of [jid, ...aliases.lidsOf(jid)]) db.prepare(`DELETE FROM updates WHERE json_extract(body, '$.chat.jid') = ?`).run(j);
       }
     });
+
+  type Kept = { id: string; sender: string | null; from_me: boolean; ts: number; text: string | null; quoted: string | null; media_kind: string | null; mentions: string[]; forwarded: boolean };
+  /** A stored message as an update, inside the transaction that stored it. */
+  function queue(chat: string, m: Kept, history: boolean, agentSent: boolean): void {
+    // The reply chain's root: the quoted message's own quoted message, and so on up to a message that quotes none.
+    let root = m.quoted;
+    for (let n = 0; root && n < 50; n++) {
+      const up = (q.parent.get(chat, root) as { quoted_id: string | null } | undefined)?.quoted_id; // as: the columns selected
+      if (!up) break;
+      root = up;
+    }
+    const me = o.me();
+    const owner = new Set([me?.jid, me?.lid].filter((j): j is string => !!j).flatMap((j) => [canon(j), stripDevice(j)]));
+    feed.push({
+      kind: "message", chat: facts(chat), message_id: m.id, at: new Date(m.ts * 1000).toISOString(), sender: m.sender, sender_name: contactName(m.sender), outgoing: m.from_me, from_owner: m.from_me && !m.forwarded, text: m.text, media_kind: m.media_kind,
+      reply_to_message_id: m.quoted, thread_root_id: root, mentions_me: m.mentions.some((j) => owner.has(canon(j))),
+      replies_to_me: m.quoted !== null && (q.parent.get(chat, m.quoted) as { from_me: number } | undefined)?.from_me === 1, history, agent_sent: agentSent, // as: the columns selected
+    });
+  }
 
   function message(d: Msg, history = false): boolean {
     if (dropped(stripDevice(d.chat)) || !d.id) return false;
@@ -118,28 +138,19 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     const kept = store.tx(() => {
       if (!q.msg.run(chat, d.id, sender, d.from_me ? 1 : 0, secs(d.ts), text, quoted, d.media_kind || null).changes) return false;
       q.upChat.run(chat, null, kind);
-      // The reply chain's root: the quoted message's own quoted message, and so on up to a message that quotes none.
-      let root = quoted;
-      for (let n = 0; root && n < 50; n++) {
-        const up = (q.parent.get(chat, root) as { quoted_id: string | null } | undefined)?.quoted_id; // as: the columns selected
-        if (!up) break;
-        root = up;
-      }
-      const me = o.me();
-      const owner = new Set([me?.jid, me?.lid].filter((j): j is string => !!j).flatMap((j) => [canon(j), stripDevice(j)]));
-      feed.push({
-        kind: "message", chat: facts(chat), message_id: d.id, at: new Date(secs(d.ts) * 1000).toISOString(), sender, sender_name: contactName(sender), outgoing: d.from_me, from_owner: d.from_me && !d.forwarded, text, media_kind: d.media_kind || null,
-        reply_to_message_id: quoted, thread_root_id: root, mentions_me: (d.mentions ?? []).some((j) => owner.has(canon(j))),
-        replies_to_me: quoted !== null && (q.parent.get(chat, quoted) as { from_me: number } | undefined)?.from_me === 1, history, agent_sent: o.agentSends?.delete(`${chat}:${d.id}`) ?? false, // as: the columns selected
-      });
+      queue(chat, { id: d.id, sender, from_me: d.from_me, ts: secs(d.ts), text, quoted, media_kind: d.media_kind || null, mentions: d.mentions ?? [], forwarded: !!d.forwarded }, history, o.agentSends?.delete(`${chat}:${d.id}`) ?? false);
       return true;
     });
     if (kept && kind === "group") fetchGroup(chat);
     return kept;
   }
 
+  /** An agent's own send, which the sender has just stored: queued once (its echo then finds it stored), as a row and never an event. */
+  const sent = (chat: string, m: { id: string; sender: string | null; ts: number; text: string | null; quoted: string | null }) =>
+    store.tx(() => queue(chat, { ...m, from_me: true, media_kind: null, mentions: [], forwarded: false }, false, true));
+
   /** Applies one event; the return value is whether a live message was kept. */
-  return function handle(e: WaEvent): boolean {
+  function handle(e: WaEvent): boolean {
     const d = e.data ?? {};
     switch (e.event) {
       case "message":
@@ -183,5 +194,6 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
       }
     }
     return false;
-  };
+  }
+  return Object.assign(handle, { sent });
 }

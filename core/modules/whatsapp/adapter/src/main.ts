@@ -78,7 +78,7 @@ const handle = createEvents({ store, feed, agentSends, aliases: names, excluded,
 void auth.resume();
 // An account's actions keep a pace (30 an hour, one per chat per 10 s): a chat service limits an account that sends too fast.
 const pacer = sendPacer(join(dataDir, "pacing.sqlite"), { capPerHour: 30, gapMs: 10_000 });
-const send = sender({ agentSends, wa: auth.wa, store, aliases: names, excluded, me: auth.me, pacer });
+const send = sender({ agentSends, onSent: handle.sent, wa: auth.wa, store, aliases: names, excluded, me: auth.me, pacer });
 
 const http = createServer(async (req, res) => {
   if (req.url === "/healthz") return void res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}'); // liveness only: link state is behind the bearer (whatsapp_owner)
