@@ -15,9 +15,13 @@ const setup = readFileSync(join(repo, "ops/vm/setup.sh"), "utf8");
 const service = readFileSync(join(repo, "ops/units/aidenhq-kernel-updates.service"), "utf8");
 const timer = readFileSync(join(repo, "ops/units/aidenhq-kernel-updates.timer"), "utf8");
 
-// The script with a stub apt-get that logs its argv (one call per line) and exits what `fails` names, so the run's steps,
-// its order and its failure semantics are all observable without root.
-function run(fails: string[] = []) {
+// The script with stub apt-get, dpkg-query and apt-mark: apt-get logs its argv (one call per line) and exits what `fails`
+// names; `installed` is the host's linux* packages and `held` the ones apt-mark reports held. So the run's steps, its order,
+// its targets and its failure semantics are all observable without root or a real dpkg database.
+function run(opts: { fails?: string[]; installed?: string[]; held?: string[] } = {}) {
+  const fails = opts.fails ?? [];
+  const installed = opts.installed ?? ["linux-image-test", "linux-meta", "linux-tools-common"];
+  const held = opts.held ?? [];
   const dir = mkdtempSync(join(tmpdir(), "kernel-updates-"));
   const bin = join(dir, "bin");
   mkdirSync(bin);
@@ -36,6 +40,8 @@ exit 0
 `,
     { mode: 0o755 },
   );
+  writeFileSync(join(bin, "dpkg-query"), `#!/usr/bin/env bash\nprintf '%s\\n' ${installed.map((p) => `'${p}'`).join(" ") || "''"}\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "apt-mark"), `#!/usr/bin/env bash\nprintf '%s\\n' ${held.map((p) => `'${p}'`).join(" ") || "''"}\n`, { mode: 0o755 });
   const r = spawnSync("bash", [join(repo, "ops/vm/kernel-updates.sh")], {
     encoding: "utf8",
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
@@ -48,7 +54,7 @@ test("one run refreshes the lists, upgrades the installed linux* packages only, 
   assert.equal(r.status, 0, r.out);
   assert.deepEqual(r.calls, [
     "-o DPkg::Lock::Timeout=600 update --error-on=any",
-    "-o DPkg::Lock::Timeout=600 -y --no-remove -o Dpkg::Options::=--force-confold install --only-upgrade ^linux",
+    "-o DPkg::Lock::Timeout=600 -y --no-remove -o Dpkg::Options::=--force-confold install --only-upgrade linux-image-test linux-meta linux-tools-common",
     "-o DPkg::Lock::Timeout=600 -y autoremove --purge",
   ]);
   // A package-changing apt call waits out a concurrent run rather than failing the day's work, and a conffile prompt
@@ -60,23 +66,41 @@ test("one run refreshes the lists, upgrades the installed linux* packages only, 
 
 test("a failed list refresh skips the install but still prunes, and a failing step fails the run", () => {
   // Stale lists are no basis for an install, but retired kernels are still pruned: the prune is the second half of the job.
-  let r = run(["update"]);
+  let r = run({ fails: ["update"] });
   assert.equal(r.status, 1, r.out);
   assert.deepEqual(r.calls, ["-o DPkg::Lock::Timeout=600 update --error-on=any", "-o DPkg::Lock::Timeout=600 -y autoremove --purge"]);
 
   // A failed install still prunes, and the unit fails so the failure is visible.
-  r = run(["install"]);
+  r = run({ fails: ["install"] });
   assert.equal(r.status, 1, r.out);
   assert.deepEqual(r.calls, [
     "-o DPkg::Lock::Timeout=600 update --error-on=any",
-    "-o DPkg::Lock::Timeout=600 -y --no-remove -o Dpkg::Options::=--force-confold install --only-upgrade ^linux",
+    "-o DPkg::Lock::Timeout=600 -y --no-remove -o Dpkg::Options::=--force-confold install --only-upgrade linux-image-test linux-meta linux-tools-common",
     "-o DPkg::Lock::Timeout=600 -y autoremove --purge",
   ]);
 
   // A failed prune fails the unit too, and the install before it has already run.
-  r = run(["autoremove"]);
+  r = run({ fails: ["autoremove"] });
   assert.equal(r.status, 1, r.out);
   assert.match(r.out, /kernel-updates: .*autoremove/);
+});
+
+test("a held linux* package is left out of the upgrade, so it never fails the whole day's kernel", () => {
+  // apt-get refuses the whole `-y` transaction when one requested package is held ("held packages were changed"), so an
+  // operator's hold on one linux-* would stop the unrelated kernel update. The held name is dropped from the targets; it keeps
+  // its version (hold is never lifted) and the rest of the day's kernel still installs.
+  const r = run({ held: ["linux-firmware"], installed: ["linux-firmware", "linux-image-test", "linux-meta"] });
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(r.calls, [
+    "-o DPkg::Lock::Timeout=600 update --error-on=any",
+    "-o DPkg::Lock::Timeout=600 -y --no-remove -o Dpkg::Options::=--force-confold install --only-upgrade linux-image-test linux-meta",
+    "-o DPkg::Lock::Timeout=600 -y autoremove --purge",
+  ]);
+  // Nothing to upgrade is not an error: an apt-get install with no targets would change no kernel and could fail the unit.
+  const all = run({ held: ["linux-image-test", "linux-meta", "linux-tools-common"] });
+  assert.equal(all.status, 0, all.out);
+  assert.deepEqual(all.calls, ["-o DPkg::Lock::Timeout=600 update --error-on=any", "-o DPkg::Lock::Timeout=600 -y autoremove --purge"]);
+  assert.match(all.out, /no linux\* packages to upgrade/);
 });
 
 test("setup installs the script and both units, enables the timer, and keeps the manual reboot", () => {
@@ -96,8 +120,8 @@ test("setup installs the script and both units, enables the timer, and keeps the
   // -security must still win, so a `-updates`-only pin is a security regression and the test refuses it.
   assert.match(setup, /^cat >\/etc\/apt\/preferences\.d\/52aidenhq-kernel-updates <<CONF$/m);
   assert.match(setup, /^Package: linux\*$/m);
-  assert.match(setup, /^Pin: release o=\$\{distro\}$/m);
-  assert.doesNotMatch(setup, /^Pin: release .*\ba=\$\{codename\}-updates$/m, "a -updates-only pin would hold back a newer -security kernel");
+  assert.match(setup, /^Pin: release o=\$\{distro\},n=\$\{codename\}$/m, "the host's own release: -updates and -security, not another release of the same Origin");
+  assert.doesNotMatch(setup, /^Pin: release .*\ba=\$\{codename\}-(updates|security)$/m, "a -updates-only pin would hold back a newer -security kernel");
   assert.match(setup, /^Pin-Priority: 990$/m);
   assert.doesNotMatch(setup, /^Pin-Priority: 10\d\d$/m, "at 1000+ apt would downgrade a newer installed kernel");
   assert.match(timer, /^OnCalendar=\*-\*-\* 04:30$/m);

@@ -307,13 +307,14 @@ CONF
 # Kernel packages published to the distro's -updates pocket install without a manual apt run, and the kernels a new one
 # supersedes are pruned: unattended-upgrades cannot scope a -updates admission to linux* only (its origin lists merge with the
 # distro's and its package whitelist is global), so a root timer runs that one transaction (ops/vm/kernel-updates.sh). This pin
-# is what keeps each linux* candidate on the distro: its pockets (500 each) outrank a third-party repo's linux-* (500) at 990,
-# yet stay below 1000, so a newer installed kernel is never downgraded. It names the Origin, not the -updates Archive alone, so
-# a kernel published to -security still wins; every other package stays on the default policy. The unit is root's. Reboots stay
-# manual: 52aidenhq-unattended keeps Automatic-Reboot "false".
+# is what keeps each linux* candidate on the host's own distro release: its pockets (500 each) outrank a third-party repo's
+# linux-* (500) at 990, yet stay below 1000, so a newer installed kernel is never downgraded. It matches the release by
+# Codename, so it covers -updates and -security alike (a kernel published only to -security still wins) and not another
+# release of the same Origin, such as a testing repo a Debian host opts into. Every other package stays on the default policy.
+# The unit is root's. Reboots stay manual: 52aidenhq-unattended keeps Automatic-Reboot "false".
 cat >/etc/apt/preferences.d/52aidenhq-kernel-updates <<CONF
 Package: linux*
-Pin: release o=${distro}
+Pin: release o=${distro},n=${codename}
 Pin-Priority: 990
 CONF
 install -m 0755 "$src/kernel-updates.sh" /usr/local/sbin/aidenhq-kernel-updates
