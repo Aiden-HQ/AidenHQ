@@ -24,7 +24,7 @@ const MESSAGE = {
   edited: "edited_at",
   requiredBy: ["intake"],
 };
-const CHANNEL = { name: "channel", key: ["team_id", "channel_id"], cols: { team_id: "text", channel_id: "text", name: "text", channel_type: "text" }, tracked: [], requiredBy: ["intake"] };
+const CHANNEL = { name: "channel", key: ["team_id", "channel_id"], cols: { team_id: "text", channel_id: "text", name: "text", channel_type: "text" }, tracked: [], scope: "channel_id", requiredBy: ["intake"] };
 const USERS = {
   name: "users", key: ["team_id", "user_id"], tracked: ["tz", "title", "deleted"], requiredBy: ["intake"],
   cols: { team_id: "text", user_id: "text", handle: "text", display_name: "text", email: "text", is_bot: "boolean", tz: "text", tz_offset: "integer", title: "text", deleted: "boolean" },
@@ -83,11 +83,12 @@ export class RateLimited extends Error {
 }
 
 // What the source needs of its host: the Web API as the owner, the source's own read SQL, the bot workspace and the
-// owner's identity, and the clock.
+// owner's identity, and the clock. A scope is `users`, `week:<conversation>` or the bare conversation id: the id is the
+// value of `message.channel_id`, which the runner compares with the scope name when it purges a retired scope.
 export type Env = {
   api(method: string, params?: Record<string, string>): Promise<Obj>;
   read(name: string, params: unknown[]): Promise<Obj[]>;
-  // The account's team, its address and the owner's user id there.
+  // The account's Slack team (vendor identity, the rows' `team_id`), its address and the owner's user id there.
   identity(): Promise<{ team: string; domain: string; user: string }>;
   // The team the bot is installed in (the one with the live feed), if there is a bot.
   home(): Promise<string | undefined>;
@@ -96,6 +97,12 @@ export type Env = {
 
 // A conversation the owner is in that Intake needs to see (a DM or group DM) stays on with bulk ingest off.
 const needs = (type: string): string[] | undefined => (type === "im" || type === "mpim" ? ["intake"] : undefined);
+
+// A conversation as Slack describes it: how a scope learns a group DM from a channel, once, then keeps it in its state.
+async function conversation(env: Env, channel: string): Promise<Obj> {
+  const c = (await env.api("conversations.info", { channel })).channel;
+  return isObj(c) ? c : {};
+}
 
 async function* pages(env: Env, method: string, params: Record<string, string>, key: string): AsyncGenerator<Obj> {
   let cursor = "";
@@ -107,11 +114,13 @@ async function* pages(env: Env, method: string, params: Record<string, string>, 
 }
 
 export async function scopes(env: Env) {
+  // The sign-in's team is learned here, as soon as the account connects, so its live events find their account.
+  await env.identity();
   const out: { scope: string; retire: "purge"; historyDays?: number; everyMs?: number; requiredBy?: string[] }[] = [{ scope: "users", retire: "purge", historyDays: 0, everyMs: DAY, requiredBy: ["intake"] }];
   for await (const c of pages(env, "users.conversations", { types: "public_channel,private_channel,mpim,im", exclude_archived: "true" }, "channels")) {
     const id = String(c.id);
     const requiredBy = needs(conversationType(c));
-    out.push({ scope: `channel:${id}`, retire: "purge", ...(requiredBy ? { requiredBy } : {}) }, { scope: `week:${id}`, retire: "purge", historyDays: 0, everyMs: WEEK_DAYS * DAY, ...(requiredBy ? { requiredBy } : {}) });
+    out.push({ scope: id, retire: "purge", ...(requiredBy ? { requiredBy } : {}) }, { scope: `week:${id}`, retire: "purge", historyDays: 0, everyMs: WEEK_DAYS * DAY, ...(requiredBy ? { requiredBy } : {}) });
   }
   return out;
 }
@@ -128,19 +137,19 @@ const GONE_THREAD = /thread_not_found/;
 type State = Record<string, unknown>;
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
-async function who(env: Env, account: string): Promise<{ team: Team; extra: Extra | undefined; owner: string }> {
+async function who(env: Env): Promise<{ team: Team; extra: Extra | undefined; owner: string }> {
   const [me, home] = await Promise.all([env.identity(), env.home()]);
-  const team = { team: account, domain: me.domain };
+  const team = { team: me.team, domain: me.domain };
   // A workspace without the bot is polled only: namespaced events, DMs and mentions.
-  const extra = home === account ? undefined : { team: account, domain: me.domain, owner: me.user };
+  const extra = home === me.team ? undefined : { team: me.team, domain: me.domain, owner: me.user };
   return { team, extra, owner: me.user };
 }
 
 // One page of a conversation's history and the replies of the threads it names. The weekly scope reads the last week
 // whole and tombstones what Slack no longer returns; its pages carry what they have seen in the scope's module state.
-async function channelPage(env: Env, account: string, channel: string, from: From, state: State, week: boolean) {
-  const { team, extra, owner } = await who(env, account);
-  const type = guessType(channel);
+async function channelPage(env: Env, channel: string, from: From, state: State, week: boolean) {
+  const { team, extra, owner } = await who(env);
+  const type = strings(state.type)[0] ?? guessType(channel) ?? conversationType(await conversation(env, channel));
   const first = from.page === undefined;
   const now = env.now();
   const since = Date.parse(from.since);
@@ -165,7 +174,7 @@ async function channelPage(env: Env, account: string, channel: string, from: Fro
   };
   const readThread = async (ts: string) => {
     try {
-      for await (const m of pages(env, "conversations.replies", { channel, ts, ...(week ? {} : { oldest }) }, "messages")) {
+      for await (const m of pages(env, "conversations.replies", { channel, ts, ...(week ? {} : { oldest }), ...(latest ? { latest } : {}) }, "messages")) {
         if (m.ts === ts) continue; // the parent comes back with every page
         add(m);
       }
@@ -182,14 +191,14 @@ async function channelPage(env: Env, account: string, channel: string, from: Fro
   }
   // A first reply to a parent older than the window never names a thread in the history: threads we hold with recent
   // activity are read too.
-  if (first) for (const row of await env.read("active_threads", [account, channel, week ? "7 days" : "1 day"])) if (typeof row.thread_ts === "string") named.add(row.thread_ts);
+  if (first) for (const row of await env.read("active_threads", [team.team, channel, week ? "7 days" : "1 day"])) if (typeof row.thread_ts === "string") named.add(row.thread_ts);
   for (const ts of named) await readThread(ts);
 
   const more = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
-  const out: Record<string, Json> = { newest: [String(newest)], readFrom: [readFrom], ...(week ? { seen: [...seen], threads: [...threads] } : {}) };
+  const out: Record<string, Json> = { type: [type], newest: [String(newest)], readFrom: [readFrom], ...(week ? { seen: [...seen], threads: [...threads] } : {}) };
   if (more) return { items, done: false as const, cursor: more, state: { set: out }, newest };
   if (week) {
-    const stored = await env.read("week_messages", [account, channel, tsAt(now - WEEK_DAYS * DAY), readFrom]);
+    const stored = await env.read("week_messages", [team.team, channel, tsAt(now - WEEK_DAYS * DAY), readFrom]);
     for (const row of stored) {
       const ts = String(row.ts);
       const parent = typeof row.thread_ts === "string" ? row.thread_ts : undefined;
@@ -202,8 +211,9 @@ async function channelPage(env: Env, account: string, channel: string, from: Fro
 
 // The workspace's people, then its conversations (names and types), then the names of channels we hold messages of but
 // the owner is not in.
-async function directoryPage(env: Env, account: string, from: From) {
+async function directoryPage(env: Env, from: From) {
   const items: Item[] = [];
+  const { team } = await env.identity();
   const at = iso(env.now());
   const page = from.page ?? "u:";
   const cursor = page.slice(2);
@@ -211,24 +221,23 @@ async function directoryPage(env: Env, account: string, from: From) {
     const r = await env.api("users.list", { limit: "200", ...(cursor ? { cursor } : {}) });
     for (const u of objs(r.members)) {
       const p = isObj(u.profile) ? u.profile : {};
-      items.push({ at, table: "users", row: { team_id: account, user_id: String(u.id), handle: str(u.name) ?? null, display_name: str(p.display_name) || str(u.real_name) || null, email: str(p.email) ?? null, is_bot: Boolean(u.is_bot), tz: str(u.tz) ?? null, tz_offset: Number.isInteger(u.tz_offset) ? Number(u.tz_offset) : null, title: str(p.title) ?? null, deleted: Boolean(u.deleted) } });
+      items.push({ at, table: "users", row: { team_id: team, user_id: String(u.id), handle: str(u.name) ?? null, display_name: str(p.display_name) || str(u.real_name) || null, email: str(p.email) ?? null, is_bot: Boolean(u.is_bot), tz: str(u.tz) ?? null, tz_offset: Number.isInteger(u.tz_offset) ? Number(u.tz_offset) : null, title: str(p.title) ?? null, deleted: Boolean(u.deleted) } });
     }
     const more = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
     return { items, next: more ? `u:${more}` : "c:" };
   }
   const r = await env.api("users.conversations", { types: "public_channel,private_channel,mpim,im", exclude_archived: "true", limit: "200", ...(cursor ? { cursor } : {}) });
-  for (const c of objs(r.channels)) items.push({ at, table: "channel", row: { team_id: account, channel_id: String(c.id), name: str(c.name) ?? str(c.user) ?? null, channel_type: conversationType(c) } });
+  for (const c of objs(r.channels)) items.push({ at, table: "channel", row: { team_id: team, channel_id: String(c.id), name: str(c.name) ?? str(c.user) ?? null, channel_type: conversationType(c) } });
   const more = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
   if (more) return { items, next: `c:${more}` };
-  for (const o of await env.read("orphans", [account])) {
+  for (const o of await env.read("orphans", [team])) {
     const id = String(o.channel_id);
     try {
-      const c = (await env.api("conversations.info", { channel: id })).channel;
-      const info = isObj(c) ? c : {};
-      items.push({ at, table: "channel", row: { team_id: account, channel_id: id, name: str(info.name) ?? str(info.user) ?? null, channel_type: conversationType(info) } });
+      const info = await conversation(env, id);
+      items.push({ at, table: "channel", row: { team_id: team, channel_id: id, name: str(info.name) ?? str(info.user) ?? null, channel_type: conversationType(info) } });
     } catch (err) {
       // A channel Slack won't describe gets a nameless row, so it isn't asked again; a transient error retries.
-      if (err instanceof SlackError && PERMANENT.test(err.code)) items.push({ at, table: "channel", row: { team_id: account, channel_id: id, name: null, channel_type: null } });
+      if (err instanceof SlackError && PERMANENT.test(err.code)) items.push({ at, table: "channel", row: { team_id: team, channel_id: id, name: null, channel_type: null } });
       else throw err;
     }
   }
@@ -237,19 +246,20 @@ async function directoryPage(env: Env, account: string, from: From) {
 
 const liveCursor = (high: string): Cursor => ({ kind: "time", high });
 
-export async function fetchScope(env: Env, account: string, scope: string, from: From, state: State): Promise<FetchResult> {
+export async function fetchScope(env: Env, scope: string, from: From, state: State): Promise<FetchResult> {
   const nowIso = iso(env.now());
   const held: Cursor = { kind: "time", high: iso(Date.parse(from.since) + OVERLAP_MS) };
   try {
     if (scope === "users") {
-      const d = await directoryPage(env, account, from);
+      const d = await directoryPage(env, from);
       return { page: { items: d.items, done: d.next === undefined, next: d.next === undefined ? { kind: "time", high: nowIso } : { ...held, page: d.next } } };
     }
-    const [kind, channel = ""] = [scope.slice(0, scope.indexOf(":")), scope.slice(scope.indexOf(":") + 1)];
-    if ((kind !== "channel" && kind !== "week") || !channel) throw new Error(`slack has no scope ${scope}`);
-    const p = await channelPage(env, account, channel, from, state, kind === "week");
+    const week = scope.startsWith("week:");
+    const channel = week ? scope.slice("week:".length) : scope;
+    if (!channel) throw new Error(`slack has no scope ${scope}`);
+    const p = await channelPage(env, channel, from, state, week);
     if (!p.done) return { page: { items: p.items, done: false, next: { ...held, page: p.cursor }, state: p.state } };
-    const high = kind === "week" ? nowIso : iso(Math.max(Date.parse(held.high), p.newest * 1000));
+    const high = week ? nowIso : iso(Math.max(Date.parse(held.high), p.newest * 1000));
     return { page: { items: p.items, done: true, ...(from.until !== undefined ? {} : { next: liveCursor(high) }), state: p.state } };
   } catch (err) {
     if (err instanceof RateLimited) return { rateLimited: { retryAfterMs: err.retryAfterMs } };
@@ -265,25 +275,32 @@ export async function fetchScope(env: Env, account: string, scope: string, from:
 export type Push = {
   // The team the bot is installed in; a payload for any other is not this instance's.
   home(): Promise<string | undefined>;
+  // The source account whose sign-in belongs to a Slack team, if one is signed in.
+  account(team: string): Promise<string | undefined>;
   // The paired owner's user id and command DM, when paired.
   owner(): Promise<{ user?: string; channel?: string }>;
-  // A pairing code the user sent the bot in a DM, given to the kernel to redeem.
-  redeem(code: string, user: string): Promise<void>;
+  // A pairing code the user sent the bot in a DM (`channel`), given to the kernel to redeem; the DM becomes their command DM.
+  redeem(code: string, user: string, channel: string): Promise<void>;
   // A command's or button's response_url, kept out of the event log.
   saveResponse(trigger: string, url: string): Promise<void>;
   now(): number;
 };
 
+const fail = (why: string): never => {
+  throw new Error(why);
+};
 const teamOf = (type: string, p: Obj): string | undefined => (type === "interactive" ? str(isObj(p.team) ? p.team.id : undefined) : str(p.team_id));
 
 export async function webhook(push: Push, envelope: { type: string; payload: unknown }): Promise<WebhookResult> {
   const p = isObj(envelope.payload) ? envelope.payload : {};
   const [team, home] = [teamOf(envelope.type, p), await push.home()];
   if (!team || team !== home) return { reject: "foreign_installation" };
+  // The runner binds a delivery to a source account (the sign-in's name); the team is Slack's identity for it.
+  const account = (await push.account(team)) ?? fail(`slack: team ${team} has no signed-in account to take its events`);
   const owner = await push.owner();
   const at = iso(push.now());
   const mine = (user: string | undefined) => user !== undefined && user === owner.user;
-  const nothing = { account: team, scope: "-", items: [] };
+  const nothing = { account, scope: "-", items: [] };
 
   if (envelope.type === "events_api") {
     const ev = isObj(p.event) ? p.event : {};
@@ -292,15 +309,15 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
     // carrying one pairs them as the owner.
     if (ev.channel_type !== "channel" && ev.channel_type !== "group" && carriesCode(ev)) {
       const user = str(ev.user);
-      if (ev.type === "message" && ev.channel_type === "im" && !str(ev.subtype) && !str(ev.bot_id) && user) await push.redeem(String(ev.text).trim(), user);
+      if (ev.type === "message" && ev.channel_type === "im" && !str(ev.subtype) && !str(ev.bot_id) && user) await push.redeem(String(ev.text).trim(), user, channel);
       return { ...nothing, scope: channel };
     }
     const route: Route = owner.channel ? { ownerChannel: owner.channel } : {};
     const e = toSourceEvent(p, owner.user, route);
     const w = eventWrite(p, { team, domain: "" });
-    if (!w) return { account: team, scope: channel, items: e ? [{ at: reactionAt(ev) ?? at, events: [e] }] : [] };
+    if (!w) return { account, scope: channel, items: e ? [{ at: reactionAt(ev) ?? at, events: [e] }] : [] };
     // Without the workspace address the permalink is Slack's bare form, which resolves for the signed-in owner.
-    return { account: team, scope: channel, items: [{ at: tsDate(String(w.row.ts)) ?? at, table: "message", row: w.row, ...(w.tombstone ? { tombstone: true as const } : {}), ...(e && !w.tombstone ? { events: [e] } : {}) }] };
+    return { account, scope: channel, items: [{ at: tsDate(String(w.row.ts)) ?? at, table: "message", row: w.row, ...(w.tombstone ? { tombstone: true as const } : {}), ...(e && !w.tombstone ? { events: [e] } : {}) }] };
   }
 
   const trigger = str(p.trigger_id);
@@ -314,7 +331,7 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
       connection: "slack", resource: channel, id: `command:${trigger}`, kind: "slack.command", ...(user ? { author: user } : {}), text: str(p.text) ?? "", from_owner: mine(user),
       data: { command: str(p.command) ?? "", channel, trigger },
     };
-    return { account: team, scope: channel, items: [{ at, events: [e] }] };
+    return { account, scope: channel, items: [{ at, events: [e] }] };
   }
 
   if (envelope.type === "interactive" && p.type === "block_actions") {
@@ -330,7 +347,7 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
       ...(message ? { message } : {}),
     };
     const e: SourceEvent = { connection: "slack", resource: channel, id: `action:${trigger}`, kind: "slack.action", ...(user ? { author: user } : {}), from_owner: mine(user), data };
-    return { account: team, scope: channel, items: [{ at, events: [e] }] };
+    return { account, scope: channel, items: [{ at, events: [e] }] };
   }
   return nothing;
 }

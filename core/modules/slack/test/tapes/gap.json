@@ -4,6 +4,7 @@
   "cursors": { "D1": "1701000050.000000", "C1": "1701000050.000000" },
   "responses": [
     { "method": "auth.test", "response": { "ok": true, "url": "https://acme.slack.com/", "user_id": "UOWNER", "team_id": "T1" } },
+    { "method": "conversations.info", "params": { "channel": "C1" }, "response": { "ok": true, "channel": { "id": "C1", "is_channel": true, "name": "general" } } },
     { "method": "users.list", "response": { "ok": true, "members": [
       { "id": "UOWNER", "name": "owner", "real_name": "Olive Owner", "tz": "Asia/Dubai", "tz_offset": 14400, "profile": { "display_name": "olive", "email": "olive@acme.test", "title": "CTO" } },
       { "id": "U2", "name": "uma", "real_name": "Uma Two", "is_bot": false, "profile": { "display_name": "", "title": "" } },

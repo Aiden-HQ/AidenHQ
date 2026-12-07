@@ -196,9 +196,9 @@ sources:
 settings:
   slack_events:
     title: Slack events
-    default: socket
+    doc: "Live Slack events (messages, button presses, slash commands) arrive at the Events API request URL, https://<your public address>/slack/events, so they need a public address for this instance. Socket Mode, which needs no public address, is coming. Without either, Slack is still read by the history sync every 15 minutes."
+    default: http
     values:
-      - socket
       - http
     install: true
   slack_post_channels:
@@ -232,9 +232,10 @@ setup_flows:
       - id: slack_live_bot_token
         kind: paste
         secret: slack_live_bot_token
-      - id: slack_live_app_token
+      # The Signing Secret of the Slack app (Basic Information): the webhook route verifies every delivery with it.
+      - id: slack_signing_secret
         kind: paste
-        secret: slack_live_app_token
+        secret: slack_signing_secret
       - id: pair
         kind: wait
 prompts:
@@ -263,10 +264,3 @@ secrets:
       - slack.com
     shape:
       pattern: ^xoxb-[A-Za-z0-9-]{20,300}$
-  slack_live_app_token:
-    header: authorization
-    prefix: "Bearer "
-    hosts:
-      - slack.com
-    shape:
-      pattern: ^xapp-[A-Za-z0-9-]{20,300}$

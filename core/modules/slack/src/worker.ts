@@ -3,6 +3,9 @@ import { isObj, str, type Obj } from "./map.ts";
 import { handle } from "./owner.ts";
 import { decl, fetchScope, RateLimited, scopes, SlackError, start, summonCheck, webhook, type Env, type Push } from "./source.ts";
 
+// What the Slack calls use of the host.
+export type Host = { http: Pick<HostApi["http"], "fetch">; db: Pick<HostApi["db"], "query">; host: HostApi["host"] };
+
 const API = "https://slack.com/api/";
 const BOT_SECRET = "slack_live_bot_token";
 const HOME_TTL_MS = 10 * 60_000;
@@ -18,7 +21,7 @@ const parse = (body: string): Obj => {
 
 // The Web API as the invoke's bound account (the owner's sign-in), or with the bot's token. Slack's rate limits and
 // refusals are the source's own error types; the kernel decides the backoff.
-async function call(ctx: HostApi, method: string, params: Record<string, string>, as: { secret: string } | { credential: true }): Promise<Obj> {
+async function call(ctx: Host, method: string, params: Record<string, string>, as: { secret: string } | { credential: true }): Promise<Obj> {
   const res = await ctx.http.fetch({ url: `${API}${method}?${new URLSearchParams(params)}`, method: "GET", ...as });
   if (res.status === 429) throw new RateLimited((Number(res.headers["retry-after"]) || 30) * 1000);
   const json = parse(res.body);
@@ -26,15 +29,21 @@ async function call(ctx: HostApi, method: string, params: Record<string, string>
   return json;
 }
 
+// Forgets the bot workspace the module remembers (a test starts without it).
+export const forgetBot = (): void => {
+  homeCache = undefined;
+};
 let homeCache: { team: string | undefined; expires: number } | undefined;
-const bot = async (ctx: HostApi): Promise<string | undefined> => {
+export const bot = async (ctx: Host): Promise<string | undefined> => {
   if (homeCache && homeCache.expires > Date.now()) return homeCache.team;
   let team: string | undefined;
   try {
     team = str((await call(ctx, "auth.test", {}, { secret: BOT_SECRET })).team_id);
   } catch (err) {
-    // No bot installed (or its token is refused): there is no live workspace, and every payload is a foreign one.
-    if (!(err instanceof SlackError)) throw err;
+    // No bot installed (the host refuses the unset secret) or its token is refused: there is no live workspace, and every
+    // payload is a foreign one. Any other failure is a real one.
+    const unset = err instanceof Error && err.message === `secret ${BOT_SECRET} is not set`;
+    if (!unset && !(err instanceof SlackError)) throw err;
   }
   homeCache = { team, expires: Date.now() + HOME_TTL_MS };
   return team;
@@ -42,7 +51,7 @@ const bot = async (ctx: HostApi): Promise<string | undefined> => {
 
 const identities = new Map<string, { team: string; domain: string; user: string }>();
 
-function envFor(ctx: HostApi, account: string): Env {
+function envFor(ctx: Host, account: string): Env {
   return {
     api: (method, params = {}) => call(ctx, method, params, { credential: true }),
     async read(name, params) {
@@ -55,7 +64,10 @@ function envFor(ctx: HostApi, account: string): Env {
       const me = await call(ctx, "auth.test", {}, { credential: true });
       const domain = /^https:\/\/([a-z0-9.-]+)\.slack\.com\/?$/i.exec(str(me.url) ?? "")?.[1];
       if (!domain) throw new Error(`slack: workspace ${account} has no known address yet`);
-      const id = { team: account, domain, user: str(me.user_id) ?? "" };
+      const team = str(me.team_id) ?? fail(`slack: workspace ${account} has no team id`);
+      const id = { team, domain, user: str(me.user_id) ?? "" };
+      // The webhook maps a verified team back to the account that signed in to it.
+      await ctx.db.query("insert into mod_slack.teams (account, team) values ($1, $2) on conflict (account) do update set team = excluded.team", [account, team]);
       identities.set(account, id);
       return id;
     },
@@ -64,24 +76,26 @@ function envFor(ctx: HostApi, account: string): Env {
   };
 }
 
-// The paired owner is the kernel's (pairing.owner on `slack`); their command DM is the bot's DM with them.
-const ownerDm = new Map<string, string>();
-const pushFor = (ctx: HostApi): Push => ({
+// The paired owner is the kernel's (pairing.owner on `slack`); their command DM is the one they paired in.
+export const pushFor = (ctx: Host): Push => ({
   home: () => bot(ctx),
+  async account(team) {
+    return str((await ctx.db.query("select account from mod_slack.teams where team = $1 order by account limit 1", [team])).rows[0]?.account);
+  },
   async owner() {
     const r = await ctx.host("pairing.owner", { connection: "slack" });
     const user = str(field(r, "identity"));
     if (!user) return {};
-    let channel = ownerDm.get(user);
-    if (!channel) {
-      channel = str(field((await call(ctx, "conversations.open", { users: user }, { secret: BOT_SECRET })).channel, "id"));
-      if (channel) ownerDm.set(user, channel);
-    }
+    const channel = str((await ctx.db.query("select channel from mod_slack.owner_dm where owner = $1", [user])).rows[0]?.channel);
     return { user, ...(channel ? { channel } : {}) };
   },
-  async redeem(code, user) {
+  async redeem(code, user, channel) {
     const r = await ctx.host("pairing.redeem", { connection: "slack", code, identity: user });
-    if (field(r, "paired") !== true) console.error(`slack: a pairing code from ${user} was refused (${String(field(r, "why"))})`);
+    if (field(r, "paired") !== true) {
+      console.error(`slack: a pairing code from ${user} was refused (${String(field(r, "why"))})`);
+      return;
+    }
+    await ctx.db.query("insert into mod_slack.owner_dm (owner, channel) values ($1, $2) on conflict (owner) do update set channel = excluded.channel", [user, channel]);
   },
   async saveResponse(trigger, url) {
     await ctx.db.query("insert into mod_slack.responses (trigger, url) values ($1, $2) on conflict do nothing", [trigger, url]);
@@ -89,7 +103,10 @@ const pushFor = (ctx: HostApi): Push => ({
   now: () => Date.now(),
 });
 
-const FetchInput = z.object({ scope: z.string(), from: z.object({ since: z.string(), expires: z.string().optional(), page: z.string().optional() }), state: z.record(z.string(), z.unknown()).default({}) });
+const fail = (why: string): never => {
+  throw new Error(why);
+};
+const FetchInput = z.object({ scope: z.string(), from: z.object({ since: z.string(), until: z.string().optional(), page: z.string().optional() }), state: z.record(z.string(), z.unknown()).default({}) });
 const field = (o: unknown, k: string): unknown => (isObj(o) ? o[k] : undefined);
 
 export default defineModule({
@@ -104,7 +121,7 @@ export default defineModule({
       if (op === "start") return start(field(input, "since") === "now" ? "now" : new Date(String(field(input, "since"))), Date.now());
       if (op === "fetch") {
         const a = FetchInput.parse(input);
-        return fetchScope(envFor(ctx, account), account, a.scope, a.from, a.state);
+        return fetchScope(envFor(ctx, account), a.scope, a.from, a.state);
       }
       if (op === "webhook") return webhook(pushFor(ctx), Envelope.parse(field(input, "envelope")));
       if (op === "summon_check") return summonCheck(envFor(ctx, account), String(field(input, "conversation")));

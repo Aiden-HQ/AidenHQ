@@ -12,6 +12,8 @@ import envelopes from "./tapes/envelopes.json" with { type: "json" };
 // real Slack module in its worker: the events it logs, and where each response_url ends up.
 const SIGNING = "slack-signing-secret";
 const TEAM = "T1";
+// The sign-in's name in the kernel (the default account), not Slack's team id.
+const ACCOUNT = "default";
 const RESPONSE_URLS = ["https://hooks.slack.com/actions/T1/2/secret", "https://hooks.slack.com/commands/T1/1/secret"];
 
 let h: HostWorld | undefined;
@@ -34,18 +36,21 @@ test("a signed button press and slash command become slack.action and slack.comm
   const net = {
     ...netPolicy(),
     request: async (url: URL, o: { headers: Record<string, string> }) => {
-      if (url.pathname === "/api/auth.test") return reply(o.headers["authorization"] === "Bearer xoxb-bot-token" ? { ok: true, team_id: TEAM } : { ok: false, error: "invalid_auth" });
+      // The bot's token and the signed-in account's both name the workspace (team T1).
+      if (url.pathname === "/api/auth.test") return reply(["Bearer xoxb-bot-token", "Bearer user-token"].includes(o.headers["authorization"] ?? "") ? { ok: true, team_id: TEAM, url: "https://acme.slack.com/", user_id: "UOWNER" } : { ok: false, error: "invalid_auth" });
       // The scope list the account's reconcile asks for: no conversations.
       return reply({ ok: true, channels: [], response_metadata: { next_cursor: "" } });
     },
   };
-  h = await hostWorld({ dirs: { official }, net, http: true, credentials: { [`slack/${TEAM}`]: { authorization: "Bearer user-token" } } });
+  h = await hostWorld({ dirs: { official }, net, http: true, credentials: { [`slack/${ACCOUNT}`]: { authorization: "Bearer user-token" } } });
   h.vault.put("secrets/slack/slack_signing_secret", SIGNING);
   h.vault.put("secrets/slack/slack_live_bot_token", "xoxb-bot-token");
   expect((await h.q("select state, why from core.modules where name = 'slack'"))[0]).toMatchObject({ state: "loaded" });
-  // The workspace is signed in (its sign-in saved, as a completed one leaves it), so the kernel's account sync keeps it.
-  await h.db.owner.pool.query("insert into core.connection_accounts (workspace_id, connection, account, is_default) values ($1, 'slack', $2, true) on conflict do nothing", [h.ws, TEAM]);
-  await h.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'slack', $2, '2020-01-01')", [h.ws, TEAM]);
+  // The account is signed in (its sign-in saved, as a completed one leaves it), so the kernel's account sync keeps it; its
+  // first reconcile makes the worker learn which Slack team it is.
+  await h.db.owner.pool.query("insert into core.connection_accounts (workspace_id, connection, account, is_default) values ($1, 'slack', $2, true) on conflict do nothing", [h.ws, ACCOUNT]);
+  await h.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'slack', $2, '2020-01-01') on conflict do nothing", [h.ws, ACCOUNT]);
+  await until("the worker learns the account's team", async () => (await h?.db.owner.pool.query("select 1 from mod_slack.teams where account = $1 and team = $2", [ACCOUNT, TEAM]))?.rowCount === 1);
   const url = h.core.http?.url;
   if (!url) throw new Error("the webhook listener did not start");
 
