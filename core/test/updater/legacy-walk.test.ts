@@ -19,7 +19,10 @@ test("the stage copy never enters a restore's aside folder, readable or not", as
     }
     chmodSync(aside, 0o000);
     const to = join(base, "stage");
+    const before = process.umask();
     await stageCopy({ from, to, now: new Date() });
+    // The copy's private mask ends with the copy: the test worker's next fixture (a Postgres data directory for Docker) is not 0700.
+    expect(process.umask()).toBe(before);
     expect(existsSync(join(to, "data", "kernel", "kernel.db"))).toBe(true);
     expect(existsSync(join(to, "data", "kernel", "state.json"))).toBe(true);
     expect(existsSync(join(to, "data", ".pre-restore-20261207-152933"))).toBe(false);
