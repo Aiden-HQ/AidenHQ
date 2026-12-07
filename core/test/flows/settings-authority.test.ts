@@ -412,6 +412,7 @@ test("record_decision records only the owner's own words from the run's input", 
   expect(await decide$("send weekly reports to vendors", "Do not send weekly reports to vendors.")).toMatchObject({ kind: "refused", code: "not_owner_words" });
   expect(await decide$("deploy on Fridays freely", "Is `deploy on Fridays freely` safe?")).toMatchObject({ kind: "refused", code: "not_owner_words" });
   expect(await decide$("Send reports to vendors.", "Send reports to `internal reviewers, not` vendors.")).toMatchObject({ kind: "refused", code: "not_owner_words" });
+  expect(await decide$("ship on Fridays freely.", "Is `Note: ship on Fridays freely.` safe?")).toMatchObject({ kind: "refused", code: "not_owner_words" });
   expect(await x.value("owner_profile")).toBe("");
   // Their own message carrying it, or a whole short one: recorded.
   expect(await decide$("backups stay off by default", "Decision: backups stay off by default.")).toMatchObject({ kind: "ok" });

@@ -60,7 +60,9 @@ function said(own: string, want: string): boolean {
   for (let at = own.indexOf(want); at >= 0; at = own.indexOf(want, at + 1)) {
     const before = own.slice(0, at).trimEnd();
     const after = own.slice(at + want.length);
-    if ((before === "" || /[.!?:;]$/.test(before)) && (after.trim() === "" || /^[.!?;]/.test(after) || /[.!?]$/.test(want))) return true;
+    // Never from inside inline code: an odd count of backticks before it means the quote starts in a quoted span.
+    const inCode = (own.slice(0, at).match(/`/g)?.length ?? 0) % 2 === 1;
+    if (!inCode && (before === "" || /[.!?:;]$/.test(before)) && (after.trim() === "" || /^[.!?;]/.test(after) || /[.!?]$/.test(want))) return true;
   }
   return false;
 }
