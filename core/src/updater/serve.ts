@@ -22,12 +22,16 @@ export async function serve(): Promise<void> {
   await w.host.networkUp().catch(async (e: unknown) => {
     console.error("updater: the computers network did not come up", e);
     await w.ops.run([...w.compose, "stop", "launcher"]);
-    // CI runners outlive the launcher (Docker's live restore keeps them): none runs without its firewall rule.
-    const ps = await w.ops.run(["docker", "ps", "-q", "--filter", "label=aidenhq.kind=runner"]);
-    const ids = ps.out.split("\n").filter(Boolean);
-    const rm = ids.length ? await w.ops.run(["docker", "rm", "-f", ...ids]) : { code: 0, err: "" };
-    if (ps.code !== 0 || rm.code !== 0) console.error("updater: the CI runners could not be removed", ps.err, rm.err);
-    await w.store.alert(`firewall:${Date.now()}`, `The firewall rules that keep agent computers off the host and your network could not be loaded (${errText(e)}), so the launcher and the CI runners are stopped. Agent computers and self-hosted CI pause until this is fixed: check \`journalctl -u aidenhq-updater\`.`);
+    // The launcher's containers outlive it (Docker's live restore keeps them): none runs without its firewall rule. CI runners go;
+    // agent computers, jobs and checks stop; apps keep running on their own networks.
+    const ps = await w.ops.run(["docker", "ps", "--filter", "label=aidenhq.sandbox", "--format", '{{.ID}} {{.Label "aidenhq.kind"}}']);
+    const boxes = ps.out.split("\n").filter(Boolean).map((line) => line.split(" "));
+    const runners = boxes.filter(([, kind]) => kind === "runner").map(([id]) => id ?? "");
+    const others = boxes.filter(([, kind]) => kind !== "runner" && kind !== "app").map(([id]) => id ?? "");
+    const rm = runners.length ? await w.ops.run(["docker", "rm", "-f", ...runners]) : { code: 0, err: "" };
+    const stop = others.length ? await w.ops.run(["docker", "stop", ...others]) : { code: 0, err: "" };
+    if (ps.code !== 0 || rm.code !== 0 || stop.code !== 0) console.error("updater: the launcher's containers could not all be stopped", ps.err, rm.err, stop.err);
+    await w.store.alert(`firewall:${Date.now()}`, `The firewall rules that keep agent computers off the host and your network could not be loaded (${errText(e)}), so the launcher, its agent computers and the CI runners are stopped. Agent computers and self-hosted CI pause until this is fixed: check \`journalctl -u aidenhq-updater\`.`);
   });
   // Under the updater lock: a switch the root installer is making now is not an interrupted one.
   const undone = await withLock(w.dir, () => recoverExposure(w.ops, w.verifyExposure, w.expo)).catch((e: unknown) => {

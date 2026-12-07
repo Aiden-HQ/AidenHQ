@@ -1,4 +1,4 @@
-import { nextSlot, validCron, validZone } from "../schedule/index.ts";
+import { cronProblem, nextSlot, validZone } from "../schedule/index.ts";
 import { z } from "zod";
 import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { AppIdentity, MyApps, TestUser } from "../modhost/index.ts";
@@ -218,7 +218,7 @@ const grant: SubjectKind = {
 };
 
 const SCHEDULE_SCHEMA = {
-  cron: z.string().max(200).refine(validCron, "not a cron expression"),
+  cron: z.string().max(200).refine((c) => cronProblem(c) === undefined, "not a cron line that runs (minute hour day month weekday)"),
   tz: z.string().max(64).refine(validZone, "not a time zone"),
   paused: z.boolean(),
 };

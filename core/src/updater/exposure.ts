@@ -159,10 +159,14 @@ async function firewall(ops: ExposureOps, paths: Paths, e: Exposure): Promise<vo
     return;
   }
   if (existsSync(marker)) {
-    if (active) {
+    // ufw keeps its rules while it is disabled, so the rule is deleted either way. The marker stays until the rule is gone (or was
+    // never there), so a failed delete is tried again at the next switch.
+    if (status.code === 0) {
       const r = await ops.run(["ufw", "delete", "allow", "443/tcp"]);
-      // The marker stays until the rule is gone (or was never there), so a failed delete is tried again at the next switch.
-      if (r.code !== 0 && /^443(\/tcp)?\s+ALLOW/m.test((await ops.run(["ufw", "status"])).out)) throw failed("removing the 443 rule from ufw", r);
+      if (r.code !== 0) {
+        if (!active) return;
+        if (/^443(\/tcp)?\s+ALLOW/m.test((await ops.run(["ufw", "status"])).out)) throw failed("removing the 443 rule from ufw", r);
+      }
     }
     rmSync(marker, { force: true });
   }

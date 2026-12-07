@@ -178,6 +178,16 @@ test("a failed ufw delete keeps the marker, so the next switch tries again", asy
   expect(existsSync(join(w.opt, "ufw-443-added"))).toBe(false);
 });
 
+test("leaving public while ufw is disabled still deletes the rule ufw keeps, or keeps the marker", async () => {
+  const w = world({ ufw: "Status: active\n22/tcp ALLOW Anywhere" });
+  await applyExposure(w.ops, modes.public!);
+  const disabled = (deleteCode: number): ExposureOps => ({ ...w.ops, run: async (argv) => (argv[1] === "delete" ? { code: deleteCode, out: "", err: "boom" } : argv[0] === "ufw" ? { code: 0, out: "Status: inactive", err: "" } : { code: 0, out: "", err: "" }) });
+  await applyExposure(disabled(1), modes.local!);
+  expect(existsSync(join(w.opt, "ufw-443-added"))).toBe(true);
+  await applyExposure(disabled(0), modes.local!);
+  expect(existsSync(join(w.opt, "ufw-443-added"))).toBe(false);
+});
+
 test("a host with no ufw and no tailscale reads as inactive, not as a crash", async () => {
   const { exec } = await import("../../src/updater/index.ts");
   const r = await exec(["/nonexistent/aidenhq-test-binary"]);
