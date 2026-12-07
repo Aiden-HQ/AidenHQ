@@ -5,7 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
-import { AgentState, Bucket, DecisionState, Explanation, Lane, Priority, SettingsSave, WriteState } from "./contract.ts";
+import { AgentState, Bucket, DecisionState, Explanation, Lane, Priority, SettingsSave, Teammates as TeammatesOut, WriteState } from "./contract.ts";
 import { refuse, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { FENCE_CLOSE, FENCE_OPEN } from "../loop/index.ts";
 import { scheduleProblem, Subject, type Settings } from "../settings/index.ts";
@@ -35,12 +35,6 @@ export type ModulesPort = { list(ws: WorkspaceId): Promise<ModuleRow[]>; browse?
 export type ConnectRow = { module: string; connection: string; title: string; status: "connected" | "needs_connect" | "problem" | "disabled"; problem?: string };
 /** Task 9's connection tiles (`GET /api/connections`) over 3a's `core.connections`. */
 export type ConnectPort = { tiles(ws: WorkspaceId): Promise<ConnectRow[]> };
-export type TeammateRow = { ref: string; name: string; job: string; module: string; onTeam: boolean; connections: string[] };
-/** Teammates from manifests' `teammate:` (Task 7), and starting one (the agents door's teammate start). */
-export type TeammatesPort = {
-  list(ws: WorkspaceId): Promise<{ rows: TeammateRow[]; first: string | null }>;
-  start(ws: WorkspaceId, ref: string, by: Actor): Promise<{ ok: true } | Refusal>;
-};
 /** Phase 7's updater: Update now. */
 export type UpdaterPort = { update(ws: WorkspaceId, to: string, by: Actor): Promise<{ said: string } | Refusal> };
 export type McpPage = { id: string; module: string; title: string; view: string; tools: string[] };
@@ -52,7 +46,7 @@ export type McpPagesPort = {
   html(ws: WorkspaceId, page: string): Promise<string>;
   call(ws: WorkspaceId, user: UserId, page: string, tool: string, args: Record<string, unknown>): Promise<PageAnswer | Refusal>;
 };
-export type McpPorts = { modules?: ModulesPort; connect?: ConnectPort; teammates?: TeammatesPort; updater?: UpdaterPort; pages?: McpPagesPort };
+export type McpPorts = { modules?: ModulesPort; connect?: ConnectPort; updater?: UpdaterPort; pages?: McpPagesPort };
 
 export type OwnerMcpDeps = {
   store: Store;
@@ -636,22 +630,20 @@ function boardTools(): OwnerTool[] {
       input: z.object({}),
       access: "read",
       async run(c) {
-        const port = c.ports.teammates;
-        if (!port) return unwired("teammates");
-        const r = await port.list(c.ws);
-        return { text: `${r.rows.length} teammates.`, data: { teammates: r.rows, first: r.first } };
+        const r = await c.call("GET", "/api/teammates");
+        if (fail(r)) return r;
+        const t = TeammatesOut.parse(r);
+        return { text: `${t.rows.length} teammates.`, data: { teammates: t.rows, first: t.first } };
       },
     }),
     ownerTool({
       name: "set_up_teammate",
-      description: "Start a teammate once its module is on and its connections are ready (or skipped). Safe to call again.",
+      description: "Start a teammate once its module is on and its connections are ready (or skipped). Safe to call again: its paused routines, and its staff's, resume.",
       input: z.object({ ref: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}(?:@[a-z0-9-]{1,63})?:[a-z0-9][a-z0-9-]{0,62}$/).describe("From teammates") }),
       access: "write",
       async run(c, a) {
-        const port = c.ports.teammates;
-        if (!port) return unwired("teammates");
-        const r = await port.start(c.ws, a.ref, c.by);
-        return fail(r) ? r : { text: `Started ${a.ref}.`, data: r };
+        const r = await c.call("POST", "/api/teammates/:ref/start", { params: { ref: a.ref } });
+        return fail(r) ? r : { text: `Started ${a.ref}.`, data: Obj.parse(r) };
       },
     }),
     ownerTool({
@@ -697,6 +689,7 @@ const NEEDS = [
   "POST /api/tasks/:id/reopen", "POST /api/tasks/:id/plan", "POST /api/tasks/:id/assign", "POST /api/tasks/:id/merge", "POST /api/tasks/:id/recurring",
   "POST /api/tasks/:id/retry", "POST /api/tasks/:id/read", "GET /api/writes", "GET /api/writes/:id", "POST /api/decisions/:id/decide", "GET /api/agents",
   "GET /api/agents/:key", "POST /api/agents/:key/chat", "GET /api/settings", "POST /api/settings", "POST /api/get-started", "GET /api/costs",
+  "GET /api/teammates", "POST /api/teammates/:ref/start",
 ];
 
 /** The owner's MCP: its `/mcp` routes for the kernel's listener, and `registerOwnerTool` for later phases' tools. */

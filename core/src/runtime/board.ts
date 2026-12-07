@@ -171,6 +171,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
           },
         },
         ...(p.sources ? { sources: { resync: p.sources.resync } } : {}),
+        ...(m ? { modules: { registry: (ws: WorkspaceId) => (ws === m.registry.ws ? m.registry : undefined) } } : {}),
         ...(o.models ? { models: o.models } : {}),
       },
     }),
