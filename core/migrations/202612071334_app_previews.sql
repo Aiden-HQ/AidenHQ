@@ -2,7 +2,7 @@
 -- like any app but never one of core.apps. The kernel runs and routes each; the apps platform says which should run. `secrets`
 -- holds the random placeholders the preview gets for its parent's declared secrets (never a real value).
 create table core.app_previews (
-  workspace_id uuid not null,
+  workspace_id uuid not null references core.workspaces,
   name text not null check (name ~ '^[a-z][a-z0-9-]*-pr-[1-9][0-9]*$' and length(name) <= 40),
   app text not null,
   pr integer not null check (pr > 0),

@@ -124,7 +124,7 @@ export async function gateTable(d: GateDeps): Promise<GateTable> {
     for (const p of z.array(z.object({ name: z.string(), app: z.string(), pr: z.number(), address: z.string().nullable() })).parse(previews.rows)) {
       const parent = parents.get(p.app);
       const host = parent?.host ? `pr-${p.pr}.${parent.host}` : undefined;
-      if (!parent || !host || Object.hasOwn(hosts, host)) continue;
+      if (!parent || !host || Object.hasOwn(hosts, host) || host === mine?.host) continue;
       apps[p.name] = { address: p.address };
       hosts[host] = { app: p.name, origin: `https://${host}`, parent: p.app, ...(parent.aud ? { aud: parent.aud } : {}) };
     }

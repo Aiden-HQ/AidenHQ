@@ -140,7 +140,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   app_previews: {
     title: "Pull request previews",
-    doc: "Each open pull request into a shared app's deploy branch (its code in a repository of the agents org, from the same repository) also runs, at its head, at https://pr-<n>.<the app's host> with exactly the app's access: its own empty database, placeholder secrets, no calls; the newest 3 per app, removed when the PR closes. The PR gets one comment with the address, edited as it changes. Nothing waits on a preview. Exposure cloudflare: the tunnel routes *.<host> of each shared app; give that name a DNS record (and, with Cloudflare Access, add it to the app's Access application).",
+    doc: "Each open pull request into a shared app's deploy branch (its code in a repository of the agents org, from the same repository) also runs, at its head, at https://pr-<n>.<the app's host> with exactly the app's access: its own empty database, placeholder secrets, no calls; the newest 3 per app, removed when the PR closes. The repository must be one the change feed watches (github_repos). The PR gets one comment with the address, edited as it changes. Nothing waits on a preview. Exposure cloudflare: the tunnel routes *.<host> of each shared app; give that name a DNS record (and, with Cloudflare Access, add it to the app's Access application).",
     type: "boolean",
     default: false,
     writers: ["owner"],

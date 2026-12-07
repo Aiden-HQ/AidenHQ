@@ -90,6 +90,8 @@ async function previewWorld() {
   // A change-feed event on example-org/dash, as the github module emits it.
   const event = (kind: string, number: number, head: string, more: Record<string, unknown> = {}) => ({ position: String(++n), kind, body: { resource: "example-org/dash", data: { number, head, base_ref: "main", fork: false, ...more } } });
   const pr = (kind: string, number: number, head: string, more: Record<string, unknown> = {}) => invoke("on_github", [event(kind, number, head, more)]);
+  // The feed's baseline for example-org/dash: until it is seen, the repository's open PRs are unknown.
+  const resync = (open: { number: number; head: string }[] = []) => invoke("on_github", [{ position: String(++n), kind: "github.resync", body: { resource: "Example-Org/dash", data: { open: open.map((o) => ({ ...o, author: "zed", draft: false, base_ref: "main", fork: false })) } } }]);
   const tick = () => invoke("on_previews", [{ position: String(++n), kind: "apps-platform.tick", body: { name: "previews" } }]);
   const rows = async () => (await w.q("select name, sha, state, reason, address from core.app_previews where workspace_id = $1 order by name", [w.ws])).map((r) => ({ ...r }));
   const upNow = (names: string[]) => until(`previews ${names.join(", ")} upNow`, async () => {
@@ -97,7 +99,7 @@ async function previewWorld() {
     return names.every((x) => r.some((p) => p.name === x && (p.state === "healthy" || p.state === "failed"))) && r;
   });
   const gate = (settings: Record<string, unknown>): GateDeps => ({ store: w.core.store, ws: w.ws, vault: w.vault.vault, signin: () => "https://board.example.com", setting: (k) => settings[k], session: async () => undefined });
-  return { ...w, fake, built, held, setting, share, event, pr, tick, take, invoke, rows, upNow, gate };
+  return { ...w, fake, built, held, setting, share, event, pr, resync, tick, take, invoke, rows, upNow, gate };
 }
 
 test("a shared app's newest three same-repository PRs into its branch preview at their heads, as the parent with the overrides", async () => {
@@ -108,6 +110,10 @@ test("a shared app's newest three same-repository PRs into its branch preview at
   expect(await a.rows()).toEqual([]);
   await a.share("dash", "dash.example.com", "aud-dash");
   await a.setting("app_previews", true);
+  // Before the feed's baseline the repository's PRs are unknown: nothing starts.
+  await a.tick();
+  expect(await a.rows()).toEqual([]);
+  await a.resync([{ number: 1, head: sha("1") }]);
   await until("previews on", async () => (await a.tick(), (await a.rows()).length > 0));
   await a.upNow(["dash-pr-1"]);
 
@@ -182,6 +188,7 @@ test("the gate opens a preview with its parent's role, never lists it on My apps
   h = a;
   await a.share("dash", "dash.example.com");
   await a.setting("app_previews", true);
+  await a.resync();
   await a.pr("pull_request.opened", 9, sha("9"));
   await a.upNow(["dash-pr-9"]);
   await a.q("insert into core.app_roles (workspace_id, app, email, role) values ($1, 'dash', 'ann@example.test', 'member')", [a.ws]);
@@ -200,6 +207,7 @@ test("a preview that fails says why on its PR and never holds up a production de
   h = a;
   await a.share("dash", "dash.example.com");
   await a.setting("app_previews", true);
+  await a.resync();
   // A build that never comes back while the app deploys: the deploy goes through.
   a.held.set(sha("c"), () => undefined);
   await a.pr("pull_request.opened", 11, sha("c"));

@@ -51,6 +51,7 @@ async function record(q: Query, kind: string, body: unknown): Promise<void> {
   if (kind === "github.resync") {
     // The feed's baseline: exactly these PRs are open now.
     const open = d.open ?? [];
+    await q("insert into prs_known (repo) values ($1) on conflict do nothing", [repo]);
     await q("delete from prs where repo = $1 and not (number = any($2::int[]))", [repo, open.map((p) => p.number)]);
     for (const p of open) await put(p);
     return;
@@ -66,7 +67,11 @@ async function pass(q: Query, ctx: HostApi, position: string): Promise<Effect[]>
   const { apps } = Previewable.parse(await ctx.host("apps.previewable", {}));
   const { previews: live } = Live.parse(await ctx.host("apps.previews", {}));
   const want = new Map<string, { app: string; pr: number; sha: string; repo: string }>();
+  // An app whose repository's open PRs aren't known yet keeps what it has, and starts nothing.
+  const known = new Set((await q("select repo from prs_known")).rows.map((r) => String(r.repo)));
+  const kept = new Set(apps.filter((a) => !known.has(a.repo.toLowerCase())).map((a) => a.app));
   for (const a of apps) {
+    if (kept.has(a.app)) continue;
     const { rows } = await q("select number, head from prs where repo = $1 and base_ref = $2 and not fork and head is not null order by number desc limit $3", [a.repo.toLowerCase(), a.branch, PER_APP]);
     for (const r of rows) want.set(name(a.app, Number(r.number)), { app: a.app, pr: Number(r.number), sha: String(r.head), repo: a.repo });
   }
@@ -76,9 +81,9 @@ async function pass(q: Query, ctx: HostApi, position: string): Promise<Effect[]>
     out.push({ position, kind: "call", ...NOTE, args: { repo: n.repo, number: n.pr, marker: marker(n.app), body: `<!-- ${marker(n.app)} -->\n${body}`, ...(typeof n.comment === "string" || typeof n.comment === "number" ? { comment: Number(n.comment) } : {}) }, ...(ref ? { ref } : {}) });
 
   // Gone: its PR closed or merged, fell out of the newest, or its app no longer gets previews. Its note says so once.
-  for (const p of live) if (!want.has(p.name) && p.state !== "removing") await ctx.host("apps.preview_remove", { app: p.app, pr: p.pr });
+  for (const p of live) if (!want.has(p.name) && !kept.has(p.app) && p.state !== "removing") await ctx.host("apps.preview_remove", { app: p.app, pr: p.pr });
   for (const [n, row] of notes) {
-    if (want.has(n)) continue;
+    if (want.has(n) || kept.has(String(row.app))) continue;
     const repo = typeof row.repo === "string" ? row.repo : apps.find((a) => a.app === row.app)?.repo;
     const sha = live.find((p) => p.name === n)?.sha ?? (typeof row.said === "string" ? row.said.split(":")[0] : undefined);
     if (repo && sha && (row.said !== null || row.comment !== null)) say({ app: String(row.app), pr: Number(row.pr), repo, comment: row.comment }, noteBody({ app: String(row.app), sha, state: "removed" }));
@@ -94,7 +99,8 @@ async function pass(q: Query, ctx: HostApi, position: string): Promise<Effect[]>
     }
     // The note follows what the kernel last reported for this head: its address once healthy, or why it failed.
     const p = live.find((x) => x.name === n && x.sha === w.sha && (x.state === "healthy" || x.state === "failed"));
-    const key = p ? `${w.sha}:${p.state}` : undefined;
+    // Its address is part of what was said: a host the owner moved is said again.
+    const key = p ? `${w.sha}:${p.state}:${p.url ?? ""}` : undefined;
     const note = notes.get(n);
     if (!p || !key || note?.said === key) continue;
     say({ ...w, comment: note?.comment }, noteBody({ app: w.app, sha: w.sha, state: p.state === "healthy" ? "healthy" : "failed", url: p.url, reason: p.reason }), `preview:${n}:${key}`);
@@ -140,7 +146,7 @@ export const onPreviews = (input: unknown, ctx: HostApi) =>
   once(ctx, input, async (q, events) => {
     for (const e of events) {
       const o = e.kind === "call.outcome" ? Outcome.safeParse(e.body) : undefined;
-      const m = o?.success && o.data.outcome === "failed" ? /^preview:(.+):([0-9a-f]{40}:\w+)$/.exec(o.data.ref) : null;
+      const m = o?.success && o.data.outcome === "failed" ? /^preview:([a-z][a-z0-9-]*-pr-[0-9]+):([0-9a-f]{40}:.+)$/.exec(o.data.ref) : null;
       if (m) await q("update previews set said = null where name = $1 and said = $2", [m[1], m[2]]);
     }
     const tick = events.findLast((e) => e.kind.endsWith(".tick"));

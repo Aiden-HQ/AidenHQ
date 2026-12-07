@@ -24,11 +24,12 @@ const NOTE_PAGES = 10;
  * connection's that opens with the marker (written as the App when the read went as it, else as its sign-in); none: post.
  */
 async function ownNote(gh: GitHub, { owner, name, n, marker, hint }: { owner: string; name: string; n: number; marker: string; hint?: number | undefined }): Promise<number | undefined> {
+  // Only a comment the edit's own identity wrote: a read that went as the App means the write goes as it too (the same route).
   let me: string | undefined;
   const mine = async (c: z.infer<typeof NoteRow>, app: string | undefined) => {
-    if (app !== undefined && String(c.performed_via_github_app?.id ?? "") === app) return true;
+    if (app !== undefined) return String(c.performed_via_github_app?.id ?? "") === app;
     me ??= z.looseObject({ login: z.string() }).parse(await gh.get("/user")).login.toLowerCase();
-    return c.user?.login.toLowerCase() === me;
+    return !c.performed_via_github_app && c.user?.login.toLowerCase() === me;
   };
   if (hint) {
     const got = await gh.raw(`/repos/${owner}/${name}/issues/comments/${hint}`);
