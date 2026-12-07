@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   allowedKeysOf,
+  type AnyRoute,
   boardRoutes,
   buildIdOf,
   connectionRoutes,
@@ -56,6 +57,8 @@ export type BoardOpts = {
   // The models' catalog (`models.catalog`) for the role picker; absent, its route refuses `not_wired`.
   models?: ModelsPort;
   pingMs?: number;
+  // More routes on the Board's gate (first run, today), beside sign-in's and the live streams.
+  routes?: (p: Parts & { ws: WorkspaceId }) => AnyRoute[];
 };
 
 type Parts = {
@@ -190,6 +193,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       providers: o.providers ?? [],
       ...(o.provider ? { provider: o.provider } : {}),
     }),
+    ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws) }, fetch: o.library.fetch, root: o.library.root }) : []),
   ];
   const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: mcpPorts(store, m, o.library) });
