@@ -161,9 +161,14 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
   const pruned = new Set<string>();
   const prunePushRefs = async (repo: string) => {
     if (pruned.has(repo)) return;
-    const refs = (await git(repo, ["for-each-ref", "--format=%(refname)", "refs/aidenhq/push/"])).out.toString("utf8").split("\n").filter(Boolean);
-    for (const ref of refs) if (!held.get(repo)?.has(ref.slice("refs/aidenhq/push/".length))) await git(repo, ["update-ref", "-d", ref]);
-    pruned.add(repo);
+    const listed = await git(repo, ["for-each-ref", "--format=%(refname)", "refs/aidenhq/push/"]);
+    if (listed.code !== 0) return;
+    let clean = true;
+    for (const ref of listed.out.toString("utf8").split("\n").filter(Boolean)) {
+      if (!held.get(repo)?.has(ref.slice("refs/aidenhq/push/".length)) && (await git(repo, ["update-ref", "-d", ref])).code !== 0) clean = false;
+    }
+    // A ref git could not delete is tried again on the next fetch.
+    if (clean) pruned.add(repo);
   };
 
   const fetchRepo = (repo: string, want?: string) =>

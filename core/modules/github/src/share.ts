@@ -29,7 +29,8 @@ const input = z.object({
   // Set by the write's own check: never sent in by a caller.
   base_tree: z.string().regex(SHA).optional().describe("set by the code host"),
   listing: z.string().optional().describe("set by the code host: marketplace.json with the module listed"),
-  remove: z.array(z.string()).optional().describe("set by the code host: files under the module's folder the share drops"),
+  remove: z.array(z.object({ path: z.string(), mode: z.string(), type: z.string() })).optional().describe("set by the code host: entries under the module's folder the share drops"),
+  repo_id: z.string().optional().describe("set by the code host"),
 });
 
 /** marketplace.json with `module` listed from `./<module>`: added when absent, kept when present. Undefined text: a new file. Throws when the file isn't a marketplace or lists the module from another source (someone else's entry is never overwritten). */
@@ -45,10 +46,13 @@ export function upsertMarketplace(text: string | undefined, module: string): str
   return `${JSON.stringify(parsed.data, null, 2)}\n`;
 }
 
-const Repo = z.looseObject({ default_branch: z.string().optional() });
+const Repo = z.looseObject({ node_id: z.string().min(1) });
+// The compare-and-swap: GitHub moves the ref only while it is still at `beforeOid`, so a branch that moved since the preview
+// (even back onto an ancestor) is never rewritten. One ref, from scalar variables.
+const UPDATE_REFS = "mutation($repo: ID!, $ref: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) { updateRefs(input: { repositoryId: $repo, refUpdates: [{ name: $ref, beforeOid: $before, afterOid: $after }] }) { clientMutationId } }";
 const RefAnswer = z.looseObject({ object: z.looseObject({ sha: z.string() }) });
 const CommitAnswer = z.looseObject({ tree: z.looseObject({ sha: z.string() }) });
-const TreeAnswer = z.looseObject({ truncated: z.boolean().optional(), tree: z.array(z.looseObject({ path: z.string(), type: z.string() })) });
+const TreeAnswer = z.looseObject({ truncated: z.boolean().optional(), tree: z.array(z.looseObject({ path: z.string(), type: z.string(), mode: z.string().optional() })) });
 const Contents = z.looseObject({ content: z.string(), encoding: z.string() });
 const Value = <S extends z.ZodType>(v: S) => z.object({ value: v.optional().catch(undefined) }).optional().catch(undefined);
 const HostRefusal = z.object({ kind: z.literal("refused"), why: z.string() });
@@ -63,7 +67,7 @@ async function optional<T>(f: () => Promise<T>): Promise<T | undefined> {
 }
 
 /** The destination as GitHub has it at the previewed tip, and the commit's pieces; refused when anything isn't as the owner previewed it. */
-async function destination(a: z.infer<typeof input>, gh: GitHub, ctx: HostApi): Promise<{ base_tree: string; listing: string | undefined; remove: string[] }> {
+async function destination(a: z.infer<typeof input>, gh: GitHub, ctx: HostApi): Promise<{ base_tree: string; listing: string | undefined; remove: { path: string; mode: string; type: string }[]; repo_id: string }> {
   const { owner, name } = splitRepo(a.repo);
   const slug = `${owner}/${name}`;
   const product = z.object({ github_product_repo: Value(z.string()) }).parse(await ctx.host("settings.read", { keys: ["github_product_repo"] })).github_product_repo?.value;
@@ -72,15 +76,18 @@ async function destination(a: z.infer<typeof input>, gh: GitHub, ctx: HostApi): 
   if (instance.success) throw new Refused(`${slug} is the instance repository: a module is shared to a repository of its own`);
   if (slug.toLowerCase().startsWith("local/")) throw new Refused(`${slug} is on this server: a shared module goes to a public repository`);
   if (Buffer.byteLength(JSON.stringify(a.files)) > BYTES_MAX) throw new Refused(`a shared module is at most ${BYTES_MAX} bytes in all`);
-  if (!(await optional(() => gh.get(`/repos/${slug}`).then((r) => Repo.parse(r))))) throw new Refused(`${slug} isn't on GitHub (or your account can't see it)`);
+  const found = await optional(() => gh.get(`/repos/${slug}`).then((r) => Repo.parse(r)));
+  if (!found) throw new Refused(`${slug} isn't on GitHub (or your account can't see it)`);
   const tip = (await optional(() => gh.get(`/repos/${slug}/git/ref/heads/${encodeRef(a.ref)}`).then((r) => RefAnswer.parse(r).object.sha)));
   if (tip === undefined) throw new Refused(`${slug} has no branch \`${a.ref}\``);
   if (tip !== a.base) throw new Refused(`${slug} \`${a.ref}\` moved since the preview: preview again`);
   const base_tree = CommitAnswer.parse(await gh.get(`/repos/${slug}/git/commits/${a.base}`)).tree.sha;
   const listed = TreeAnswer.parse(await gh.get(`/repos/${slug}/git/trees/${base_tree}`, { recursive: 1 }));
   if (listed.truncated) throw new Refused(`${slug}'s tree is too big to read whole: nothing was shared`);
-  const had = listed.tree.filter((e) => e.type === "blob" && e.path.startsWith(`${a.module}/`)).map((e) => e.path);
-  if (had.some((p) => /[\n\r]/.test(p))) throw new Refused(`${slug} has a file under ${a.module}/ whose name holds a line break: rename it there first`);
+  // Whatever else sits at the module's own path is not this module's folder; files and submodules inside it are replaced.
+  if (listed.tree.some((e) => e.path === a.module && e.type !== "tree")) throw new Refused(`${slug} has a file or submodule named ${a.module} where the module's folder goes: nothing was shared`);
+  const had = listed.tree.filter((e) => e.type !== "tree" && e.path.startsWith(`${a.module}/`)).map((e) => ({ path: e.path, mode: e.mode ?? "100644", type: e.type }));
+  if (had.some((e) => /[\n\r]/.test(e.path))) throw new Refused(`${slug} has a file under ${a.module}/ whose name holds a line break: rename it there first`);
   const file = listed.tree.some((e) => e.type === "blob" && e.path === "marketplace.json")
     ? Contents.parse(await gh.get(`/repos/${slug}/contents/marketplace.json`, { ref: a.base }))
     : undefined;
@@ -95,7 +102,7 @@ async function destination(a: z.infer<typeof input>, gh: GitHub, ctx: HostApi): 
   // A folder of that name the marketplace doesn't list as this module is someone else's.
   if (!listed2 && had.length) throw new Refused(`${slug} already has a ${a.module}/ folder its marketplace.json doesn't list as this module`);
   const mine = new Set(a.files.map((f) => `${a.module}/${f.path}`));
-  return { base_tree, listing: listing === current ? undefined : listing, remove: had.filter((p) => !mine.has(p)) };
+  return { base_tree, listing: listing === current ? undefined : listing, remove: had.filter((e) => !mine.has(e.path)), repo_id: found.node_id };
 }
 
 export const shareWrites: Record<string, Write> = {
@@ -104,18 +111,18 @@ export const shareWrites: Record<string, Write> = {
     input,
     async (a) => {
       const { owner, name } = splitRepo(a.repo);
-      if (!a.base_tree || a.remove === undefined) throw new Refused("the share was not checked: preview it again");
+      if (!a.base_tree || a.remove === undefined || !a.repo_id) throw new Refused("the share was not checked: preview it again");
       const at = `/repos/${owner}/${name}/git`;
       const tree = [
         ...a.files.map((f) => ({ path: `${a.module}/${f.path}`, mode: "100644", type: "blob", content: f.text })),
-        ...a.remove.map((path) => ({ path, mode: "100644", type: "blob", sha: null })),
+        ...a.remove.map((e) => ({ path: e.path, mode: e.mode, type: e.type, sha: null })),
         ...(a.listing === undefined ? [] : [{ path: "marketplace.json", mode: "100644", type: "blob", content: a.listing }]),
       ];
       return {
         requests: [
           request("POST", `${at}/trees`, { base_tree: a.base_tree, tree }),
           request("POST", `${at}/commits`, { message: `feat: publish the ${a.module} module\n\nThe owner's previewed share of instance commit ${a.source.slice(0, 12)}.`, tree: { $ref: "0#/sha" }, parents: [a.base] }),
-          request("PATCH", `${at}/refs/heads/${encodeRef(a.ref)}`, { sha: { $ref: "1#/sha" }, force: false }),
+          request("POST", "/graphql", { query: UPDATE_REFS, variables: { repo: a.repo_id, ref: `refs/heads/${a.ref}`, before: a.base, after: { $ref: "1#/sha" } } }),
         ],
       };
     },

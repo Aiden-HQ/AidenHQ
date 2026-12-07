@@ -27,7 +27,7 @@ async function world(d: Dest = {}) {
   await w.setting("github_product_repo", "acme/product");
   w.vendor.state.answer = (r) => {
     const p = path(r);
-    if (r.method === "GET" && p === "/repos/me/market") return { status: 200, body: { private: false } };
+    if (r.method === "GET" && p === "/repos/me/market") return { status: 200, body: { private: false, node_id: "R_1" } };
     if (r.method === "GET" && p === "/repos/me/market/git/ref/heads/main") return { status: 200, body: { object: { sha: d.tip ?? TIP } } };
     if (r.method === "GET" && p === `/repos/me/market/git/commits/${TIP}`) return { status: 200, body: { tree: { sha: TREE } } };
     if (r.method === "GET" && p === `/repos/me/market/git/trees/${TREE}`) return { status: 200, body: { tree: d.tree ?? [] } };
@@ -55,7 +55,7 @@ test("the previewed files and a marketplace entry become one commit on the previ
   g = await world({ tree: [{ path: "notes/old.md", type: "blob" }, { path: "notes/manifest.yaml", type: "blob" }, { path: "other/x.md", type: "blob" }, { path: "marketplace.json", type: "blob" }], market: JSON.stringify({ plugins: [{ name: "notes", source: "./notes" }] }) });
   expect(await share(g)).toMatchObject({ kind: "ok" });
   const out = sent(g);
-  expect(out.map((r) => `${r.method} ${path(r)}`)).toEqual(["POST /repos/me/market/git/trees", "POST /repos/me/market/git/commits", "PATCH /repos/me/market/git/refs/heads/main"]);
+  expect(out.map((r) => `${r.method} ${path(r)}`)).toEqual(["POST /repos/me/market/git/trees", "POST /repos/me/market/git/commits", "POST /graphql"]);
   expect(json(out[0]).base_tree).toBe(TREE);
   expect(json(out[0]).tree).toEqual([
     { path: "notes/manifest.yaml", mode: "100644", type: "blob", content: "protocol: 2\n" },
@@ -63,7 +63,8 @@ test("the previewed files and a marketplace entry become one commit on the previ
     { path: "notes/old.md", mode: "100644", type: "blob", sha: null },
   ]);
   expect(json(out[1])).toMatchObject({ tree: "1".repeat(40), parents: [TIP] });
-  expect(json(out[2])).toEqual({ sha: "2".repeat(40), force: false });
+  // Compare-and-swap: the branch moves only while it is still at the previewed tip.
+  expect(json(out[2]).variables).toEqual({ repo: "R_1", ref: "refs/heads/main", before: TIP, after: "2".repeat(40) });
 }, 90_000);
 
 test("a repository with no marketplace.json gets one listing the module", async () => {
@@ -84,6 +85,9 @@ test("nothing is shared over a moved branch, someone else's folder or entry, a m
   await g.close();
   g = await world({ tree: [{ path: "notes/a.md", type: "blob" }, { path: "marketplace.json", type: "blob" }], market: JSON.stringify({ plugins: [{ name: "other", source: "./other" }] }) });
   await refused({}, "doesn't list as this module");
+  await g.close();
+  g = await world({ tree: [{ path: "notes", type: "commit" }] });
+  await refused({}, "named notes where the module's folder goes");
   await g.close();
   g = await world({ tree: [{ path: "marketplace.json", type: "blob" }], market: JSON.stringify({ plugins: [{ name: "notes", source: "./elsewhere" }] }) });
   await refused({}, "from another source");

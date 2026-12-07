@@ -48,8 +48,11 @@ export const repoWrites: Record<string, Write> = {
     async (a, { ctx }) => {
       const { owner, name } = splitRepo(a.repo);
       const slug = `${owner}/${name}`;
-      const requests = [request("POST", `/orgs/${owner}/repos`, { name, private: true, auto_init: true }), request("PATCH", `/repos/${slug}`, { delete_branch_on_merge: true })];
-      if (!a.seed) return { requests };
+      const create = request("POST", `/orgs/${owner}/repos`, { name, private: true, auto_init: true });
+      // The opt-in goes last: a sign-in that may create and write but not change settings still gets its repository seeded.
+      const optIn = request("PATCH", `/repos/${slug}`, { delete_branch_on_merge: true });
+      if (!a.seed) return { requests: [create, optIn] };
+      const requests = [create];
       const got = await ctx.host("codehost.seed_files", {});
       const no = HostRefusal.safeParse(got);
       if (no.success) throw new Refused(no.data.why);
@@ -57,8 +60,9 @@ export const repoWrites: Record<string, Write> = {
       const at = `/repos/${slug}/git`;
       requests.push(
         request("POST", `${at}/trees`, { tree: seed.files.map((f) => ({ path: f.path, mode: f.mode, type: "blob", content: f.text })) }),
-        request("POST", `${at}/commits`, { message: `chore: start from the app starter${seed.ci ? " and CI" : ""}\n\nWritten by the code host when it created this repository; no agent wrote it.`, tree: { $ref: "2#/sha" }, parents: [] }),
-        request("PATCH", [`${at}/refs/heads/`, { $ref: "0#/default_branch" }], { sha: { $ref: "3#/sha" }, force: true }),
+        request("POST", `${at}/commits`, { message: `chore: start from the app starter${seed.ci ? " and CI" : ""}\n\nWritten by the code host when it created this repository; no agent wrote it.`, tree: { $ref: "1#/sha" }, parents: [] }),
+        request("PATCH", [`${at}/refs/heads/`, { $ref: "0#/default_branch" }], { sha: { $ref: "2#/sha" }, force: true }),
+        optIn,
       );
       return { requests };
     },

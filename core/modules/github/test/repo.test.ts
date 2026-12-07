@@ -46,21 +46,21 @@ test("a fleet repository starts with the app starter and CI as its own first com
   const out = sent(g);
   expect(out.map((r) => `${r.method} ${path(r)}`)).toEqual([
     "POST /orgs/acme-agents/repos",
-    "PATCH /repos/acme-agents/tracker",
     "POST /repos/acme-agents/tracker/git/trees",
     "POST /repos/acme-agents/tracker/git/commits",
     "PATCH /repos/acme-agents/tracker/git/refs/heads/trunk",
+    "PATCH /repos/acme-agents/tracker",
   ]);
   expect(json(out[0])).toEqual({ name: "tracker", private: true, auto_init: true });
-  expect(json(out[1])).toEqual({ delete_branch_on_merge: true });
-  const files = (json(out[2]).tree as { path: string }[]).map((f) => f.path);
+  expect(json(out[4])).toEqual({ delete_branch_on_merge: true });
+  const files = (json(out[1]).tree as { path: string }[]).map((f) => f.path);
   expect(files).toContain("README.md");
   expect(files).toContain(".github/workflows/ci.yml");
   // What `.gitattributes` export-ignore leaves out stays out.
   expect(files).not.toContain("catalog.html");
   expect(files.some((p) => p.startsWith("src/catalog"))).toBe(false);
-  expect(json(out[3])).toMatchObject({ parents: [], tree: "1".repeat(40), message: expect.stringContaining("app starter and CI") });
-  expect(json(out[4])).toEqual({ sha: "2".repeat(40), force: true });
+  expect(json(out[2])).toMatchObject({ parents: [], tree: "1".repeat(40), message: expect.stringContaining("app starter and CI") });
+  expect(json(out[3])).toEqual({ sha: "2".repeat(40), force: true });
 }, 90_000);
 
 test("a repository in another listed org, or a bare name, is created without a seed where it is not the fleet's", async () => {

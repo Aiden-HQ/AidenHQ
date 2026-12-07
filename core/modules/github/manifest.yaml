@@ -353,12 +353,14 @@ connections:
           routes:
             - POST /repos/[^/]+/[^/]+/git/trees
             - POST /repos/[^/]+/[^/]+/git/commits
-            - PATCH /repos/[^/]+/[^/]+/git/refs/heads/.+
-          only: { body: [base_tree, tree, message, parents, sha, force] }
+            - POST /graphql
+          only: { body: [base_tree, tree, message, parents, query, variables] }
           allowed:
             /parents: ["[0-9a-f]{40}"]
             /base_tree: ["[0-9a-f]{40}"]
-            /force: ["false"]
+            /query: ["mutation\\(\\$repo: ID!, \\$ref: GitRefname!, \\$before: GitObjectID!, \\$after: GitObjectID!\\) \\{ updateRefs\\(input: \\{ repositoryId: \\$repo, refUpdates: \\[\\{ name: \\$ref, beforeOid: \\$before, afterOid: \\$after \\}\\] \\}\\) \\{ clientMutationId \\} \\}"]
+            /variables/before: ["[0-9a-f]{40}"]
+            /variables/ref: ["refs/heads/.+"]
       repo_create:
         none: creates a private repository with the app starter as its first commit, and turns on deleting merged head branches; its commit message is fixed words
         verify:
