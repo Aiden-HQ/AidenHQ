@@ -4,6 +4,7 @@ import type { Identity } from "../identity/index.ts";
 import type { Store } from "../store/index.ts";
 import { repoScope, type CodeHost } from "./codehost.ts";
 import { forwardModel, modelList, type GatewayDeps, type ModelRoute } from "./gateway.ts";
+import { CheckSpec } from "./check.ts";
 import { SHA, type GitCache } from "./git.ts";
 import { verifySandboxToken, type SandboxCaller } from "./token.ts";
 import { serveMcp, type ReadTools, type RenderResult } from "./tools.ts";
@@ -53,6 +54,12 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     return store.tx(async (tx) => {
       const c = await verifySandboxToken(tx, token, d.read);
       if (!c) return undefined;
+      if (c.kind === "check") {
+        // A check speaks only for a model recipe's calls, on its own envelope.
+        const { rows } = await tx.query("select spec from core.sandboxes where workspace_id = $1 and id = $2", [c.ws, c.sandbox]);
+        const spec = CheckSpec.safeParse(rows[0]?.spec);
+        return { c, spec: undefined, model: spec.success && spec.data.recipe.model === true };
+      }
       if (c.kind !== "session") return { c, spec: undefined };
       const { rows } = await tx.query("select spec, provider from core.sandboxes where workspace_id = $1 and id = $2", [c.ws, c.sandbox]);
       const spec = SessionSpec.safeParse(rows[0]?.spec);
@@ -60,7 +67,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       return spec.success ? { c, spec: spec.data, provider: String(rows[0]?.provider) } : undefined;
     });
   };
-  type Who = { c: SandboxCaller; spec: SessionSpec | undefined; provider?: string };
+  type Who = { c: SandboxCaller; spec: SessionSpec | undefined; provider?: string; model?: boolean };
   const box = (h: (who: Who, req: Request, params: Record<string, string>) => Promise<Response>) => async (req: Request, params: Record<string, string>) => {
     if (!fromLauncher(req)) return status(403, "forbidden");
     const who = await caller(req);
@@ -75,6 +82,8 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     maxBody: BOX_BODY_MAX,
     stream: true,
     handler: box(async (who, req) => {
+      // A model check calls any model the install's list prices (legacy's `check` token), billed to the check's envelope.
+      if (who.c.kind === "check") return who.model && who.c.envelope ? forwardModel({ env: { ws: who.c.ws, id: who.c.envelope }, models: null, route, req }, { ...d.gateway, store }) : status(403, "forbidden");
       const s = session(who);
       if (!s || !s.c.envelope) return status(403, "forbidden");
       // The provider the session was launched on. Only OpenRouter's arm is built: a plan provider's arm lands once its

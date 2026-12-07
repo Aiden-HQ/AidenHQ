@@ -253,7 +253,7 @@ contributes:
     expect(get(m, "routines", "hook", "webhook")).toContain(PORT_TODO);
     expect(get(m, "prompts", 0)).toEqual({ id: "p1", file: "prompts/p1.md", when: { tools: [expect.stringContaining(PORT_TODO)] } });
     expect(get(m, "subscribes", "vendor?")).toEqual({ handler: "on_vendor", filter: { kind: ["vendor.event"], resource: { setting: "repos", path: "repos[].repo" } } });
-    expect(get(m, "checks", "gate")).toEqual({ recipe: "checks", argv: ["bash", "/aidenhq-out/recipe/gate.sh"], timeout_min: 10, title: "the gate" });
+    expect(get(m, "checks", "gate")).toEqual({ recipe: "checks", argv: ["bash", "/aidenhq-judge/gate.sh"], timeout_min: 10, title: "the gate" });
     expect(get(m, "journeys", 0, "name")).toBe("pr");
     expect(get(m, "signins", 0)).toEqual({ id: "vendor", label: "Vendor", connection: "vendor", route: { https_only: true }, secrets: ["vendor_key"], missing: "m", stopped: "s" });
     expect(get(m, "pages", "demo")).toEqual({ title: "Demo", icon: "rocket", connection: "own", view: "ui://demo/page", tools: ["look"], order: 10 });

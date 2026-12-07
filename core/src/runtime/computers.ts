@@ -14,6 +14,8 @@ type Env = Record<string, string | undefined>;
 export type SandboxOpts = {
   launcher: { url: string; key(): string; boxUrl: string };
   codeHost: CodeHost;
+  // The bare repos of org `local` (the local code host's), whose change requests a module declaring `local_repos` serves.
+  localRepos?: string;
   // The kernel's git cache lives here.
   dataDir: string;
   // The repos sessions may reach (the agents orgs, the product repo, the Maintainer's and Ship's listed repos, `local/*`;
@@ -46,6 +48,7 @@ export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>
   return {
     launcher: { url, boxUrl, key: () => readFileSync(keyFile, "utf8").trim() },
     codeHost: codeHostFor({ local: localCodeHost(join(o.dataDir, "codehost-local")), github: githubCodeHost((name) => o.vault.get(name)) }),
+    localRepos: join(o.dataDir, "codehost-local"),
     dataDir: o.dataDir,
     scope: { listed: (repo) => repo.startsWith("local/") || o.agentsOrgs().some((org) => repo.startsWith(`${org}/`)), agentsOrgs: o.agentsOrgs },
     price: (model) => {
