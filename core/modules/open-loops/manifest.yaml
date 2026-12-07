@@ -17,7 +17,7 @@ agents:
       - tasks.delegate-work
       - tasks.owner-triage
     connections:
-      apps:
+      apps?:
         - web_view
         - app_view
         - warehouse_query

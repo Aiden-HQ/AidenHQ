@@ -10,7 +10,7 @@ import { refuse, WorkspaceId, type Actor, type AttemptRef, type Refusal, type Sa
 import { appSources, mountAppCalls, mountSetup, mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
-import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
+import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, reviewWrapper, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { importBody } from "../cutover/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
@@ -19,6 +19,7 @@ import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
+import type { SandboxOpts } from "./computers.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
@@ -28,32 +29,6 @@ export { workerSourceCalls } from "./sources.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined> };
-// The coding computers: the launcher, the code host the install has, and legacy's repo scope. The box routes mount on the
-// kernel listener (`http`), and the reconciler starts with the engine.
-type SandboxOpts = {
-  launcher: { url: string; key(): string; boxUrl: string };
-  codeHost: CodeHost;
-  // The kernel's git cache lives here.
-  dataDir: string;
-  // The repos sessions may reach (the agents orgs, the product repo, the Maintainer's and Ship's listed repos, `local/*`;
-  // never the instance repo) and the agents orgs. Default deny.
-  scope: Pick<PushScope, "listed" | "agentsOrgs">;
-  // The publish rules' facts: the product and instance repos, the platform role and where security fixes open PRs.
-  // Absent, sessions run and nothing is pushed: pushes need the install's protected repos named.
-  publish?: Omit<PushScope, "listed" | "agentsOrgs">;
-  // Who owns a branch's open PRs (3b's code host and Ship); absent, any open PR refuses the push.
-  facts?: PublishFacts;
-  price: GatewayDeps["price"];
-  openrouterKey(): string | undefined;
-  image(): string;
-  skillDir?(ws: WorkspaceId, id: string): string | undefined;
-  harness?(agent: { models: unknown }): SessionHarness;
-  // Phase 5's live `computers_max`; absent, the settings view's value, else the host's memory in GB / 1.5 within 4..64.
-  computersMax?(ws: WorkspaceId): number;
-  upstream?: string;
-  backstopMs?: number;
-  prebuildEveryMs?: number;
-};
 // Check runs, for module workers through the host API (phase 3b): run a recipe, read its record, verify a receipt.
 type Checks = {
   run(b: CheckRequest): Promise<SandboxId>;
@@ -341,7 +316,7 @@ export async function startCore(
         },
         body,
       );
-      const summon = settleSummon({ ...work, store, summonOf, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x) });
+      const summon = settleSummon({ ...work, store, summonOf, summonsOn, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x) });
       if (!runSources) return { attempt, summon };
       const s: SourcesDeps = { store, engine, calls: runSources.calls, needs: deps.sourceNeeds ?? loadedModules, now: base.now, attests, source: (n) => sourceList.get(n), loaded: () => [...sourceList.values()] };
       sourcesDeps = s;
@@ -466,6 +441,7 @@ export async function startCore(
     ...work,
     store,
     summonOf,
+    summonsOn,
     signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE),
     ...(sd ? { accountsChanged: async (tx: Tx, ws: WorkspaceId, connection: string, position: bigint) => void (sd.loaded().some((l) => l.connection === connection) && (await spawnAccountsSync(started.engine, tx, ws, connection, position.toString()))) } : {}),
   });
@@ -692,3 +668,4 @@ function computersMaxOf(v: unknown): number {
   if (typeof v === "number" && Number.isInteger(v) && v >= 1) return Math.min(64, v);
   return Math.max(4, Math.min(64, Math.floor(totalmem() / 1024 ** 3 / 1.5)));
 }
+export { computersOpts, type SandboxOpts } from "./computers.ts";

@@ -69,7 +69,8 @@ const Auth = z.union([
       endpoints: z.strictObject({ authorize: z.url({ protocol: /^https$/ }), token: z.url({ protocol: /^https$/ }), device: z.url({ protocol: /^https$/ }).optional(), revoke: z.url({ protocol: /^https$/ }).optional() }).optional(),
     }),
   }),
-  z.strictObject({ header: text, secret: text, prefix: z.string().optional() }),
+  // The prefix ends with a space, so the key is the header's last word and is redacted on its own when a vendor echoes it.
+  z.strictObject({ header: text, secret: text, prefix: z.string().regex(/ $/, "a prefix ends with a space, like \"Bearer \"").optional() }),
   // `reads`: the methods module code may read with the token (`<base>/bot<token>/<method>`, e.g. getUpdates); every other
   // call is a planned write, since a token API may act on a plain GET.
   z.strictObject({ path_token: text, reads: z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/)).optional() }),

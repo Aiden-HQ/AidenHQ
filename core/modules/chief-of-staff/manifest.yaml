@@ -54,7 +54,7 @@ agents:
         - github_product_issue_status
       github_report_link?:
         - github_issue_link
-      apps:
+      apps?:
         - app_list
         - app_status
         - app_view
@@ -105,7 +105,7 @@ agents:
       - tasks.look-first
       - tasks.owner-triage
     connections:
-      apps:
+      apps?:
         - app_list
         - web_view
         - app_view
