@@ -272,8 +272,9 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
   // the branch-write guard: an open repair record there reads as "still writing" and would otherwise return "nothing" every pass.
   const stalled = async (): Promise<"acted" | undefined> => {
     // Only a repair the PR still needs is timed: a filing left from before the base moved, or a record whose conflict cleared, is
-    // not a repair to give up on, so its stamp is dropped and the round decides afresh.
-    if (!(v.do === "repair" && f.dirty)) {
+    // not a repair to give up on, so its stamp is dropped and the round decides afresh. The branch's own conflict is the test, not
+    // the decision: review changes can be requested while it is still dirty, when the gate says fix_review instead of repair.
+    if (!f.dirty) {
       if (a!.repairFile?.head === pr.head) { a = { ...a!, repairFile: undefined }; d.state.put(a); }
       return undefined;
     }

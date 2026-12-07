@@ -160,7 +160,8 @@ test("a conflict repair record still open past the bound holds the PR loudly, ev
   assert.equal(w.sent.length, 0, "a repair still running says nothing new");
   // Past the bound: the same round holds instead of returning "nothing" for hours.
   w.state.put({ ...w.state.get("a/b", 7)!, repair: { head: H1, record: "r1", filedAt: new Date(Date.now() - 6 * MIN).toISOString() }, counters: { head: H1, wakes: 1, rounds: 1, ci: 0, review: 0, red: {} } } as any);
-  assert.equal(await round(w.deps, w.pr(), { do: "repair", why: "it conflicts with `main`" }, { dirty: true }), "acted");
+  // Review changes were requested while it was still dirty: the gate says fix_review, but the stuck repair is still the cause.
+  assert.equal(await round(w.deps, w.pr(), { do: "fix_review", why: "changes are requested on it" }, { dirty: true }), "acted");
   assert.equal(w.state.get("a/b", 7)!.hold?.kind, "stalled");
   assert.match(String(w.state.get("a/b", 7)!.hold?.reason), /made no progress .* for 5 minutes/);
   const body = w.sent.at(-1)!.body;
