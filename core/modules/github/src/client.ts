@@ -97,7 +97,8 @@ export function client(ctx: HostApi, api: Api, rates: Rates): GitHub {
   const fetch = async (req: HttpRequest, path: string, graphql: boolean): Promise<HttpResponse> => {
     const now = Date.now();
     if (now >= ctx.call.deadline()) throw new Error("the call's deadline passed before this GitHub read was sent");
-    const resetAt = rates.heldTo(rates.keyOf(path, graphql), "call", now);
+    const key = rates.keyOf(path, graphql);
+    const resetAt = key ? rates.heldTo(key, "call", now) : undefined;
     if (resetAt !== undefined) throw new RateLimitedRead(resetAt, `GitHub's budget for this read is used up`);
     const r = await watch(req);
     rates.note(path, graphql, r);

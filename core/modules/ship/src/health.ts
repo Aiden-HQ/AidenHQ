@@ -11,7 +11,7 @@ const DEGRADED_MS = 15 * 60_000;
 /** A key with no failure this long is no longer being tried (its PR closed, its events stopped): it is dropped. */
 const STALE_MS = 60 * 60_000;
 type Failing = { since: number; last: number; count: number; err: string };
-type State = { state: "ok" } | { state: "degraded"; detail: string };
+type State = { state: "ok" } | { state: "degraded"; detail: string; what: string };
 
 export class Health {
   private readonly failing = new Map<string, Failing>();
@@ -32,16 +32,17 @@ export class Health {
     const stuck = [...this.failing].filter(([, f]) => f.last - f.since >= DEGRADED_MS).sort(([, a], [, b]) => a.since - b.since);
     const [what, f] = stuck[0] ?? [];
     if (!what || !f) return { state: "ok" };
-    return { state: "degraded", detail: `${stuck.length} failing for 15+ min; ${what}: ${f.count} passes failed since ${new Date(f.since).toISOString()}, the latest: ${f.err}`.slice(0, 300) };
+    return { state: "degraded", what, detail: `${stuck.length} failing for 15+ min; ${what}: ${f.count} passes failed since ${new Date(f.since).toISOString()}, the latest: ${f.err}`.slice(0, 300) };
   }
 
-  /** Tells the kernel when the state changed (and once after a start). Never fails the pass it follows. */
+  /** Tells the kernel when the state, or the pass it names, changed (and once after a start). Never fails the pass it follows. */
   async report(ctx: HostApi, now = Date.now()): Promise<void> {
     const s = this.state(now);
-    if (s.state === this.told) return;
+    const said = s.state === "ok" ? "ok" : `degraded ${s.what}`;
+    if (said === this.told) return;
     try {
-      await ctx.host("module.health", s);
-      this.told = s.state;
+      await ctx.host("module.health", s.state === "ok" ? s : { state: s.state, detail: s.detail });
+      this.told = said;
     } catch (err) {
       console.error(`ship: its health could not be reported: ${err instanceof Error ? err.message : String(err)}`);
     }

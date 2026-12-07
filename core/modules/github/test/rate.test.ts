@@ -84,3 +84,12 @@ test("a bulk walk stops at half the budget while Ship's decision still reads", a
   expect(String(await decision(ctx, rates).catch((e: unknown) => e))).toMatch(/not found/);
   expect(sent).toHaveLength(1);
 });
+
+test("a repository read is never refused from a budget it may not spend: the kernel picks its credential", async () => {
+  const rates = new Rates();
+  // The App's installation on acme is spent; another repo's read may go as the owner, so it is sent.
+  rates.note("/repos/acme/api/pulls/7/files", false, { app: "1", headers: { ...budget(0), "x-ratelimit-resource": "core" } });
+  const { sent, ctx } = toolCtx(async () => ({ status: 200, headers: {}, body: "[]" }), Date.now() + 50_000);
+  await toolClient(ctx, GITHUB, rates).get("/repos/acme/web/pulls/1/files");
+  expect(sent).toHaveLength(1);
+});

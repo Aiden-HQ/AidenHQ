@@ -2,9 +2,9 @@ import type { HttpResponse } from "@aidenhq/core-sdk";
 
 // GitHub's rate limits as this worker last saw them, one record per identity and resource (the owner's sign-in, or the
 // App's installation on one account; core, graphql, search), shared by every read the module makes: the warehouse walks
-// (api.ts) and the tools Ship and the agents call (client.ts). The kernel picks the credential per request, so a request's
-// identity is the one its kind last answered with: GraphQL and non-repository reads go as the owner, a repository's REST
-// reads as whatever last answered for that account (the App where it is installed).
+// (api.ts) and the tools Ship and the agents call (client.ts). The kernel picks the credential per request: GraphQL, search
+// and non-repository reads go as the owner, so their budget is known before sending; a repository's REST read may go as the
+// App, so it is checked only after GitHub answered (its headers name the budget it spent).
 //   bulk  the warehouse walks (org and velocity scopes) yield at half of a limit, so a backfill never
 //         eats the headroom Ship's merge decisions and the agents' tools read from (in legacy a backfill that spent 97%
 //         of the owner's budget held every merge decision to the hourly reset).
@@ -18,22 +18,17 @@ const REPO = /^\/repos\/([^/]+)\/[^/]+(?:[/?#]|$)/;
 
 export class Rates {
   private readonly budgets = new Map<string, Budget>();
-  // A repository owner's account -> the identity its repository reads last went as.
-  private readonly via = new Map<string, string>();
-
-  /** The budget a request to `path` (from the API root) will most likely spend. */
-  keyOf(path: string, graphql: boolean): string {
+  /** The budget a request to `path` (from the API root) spends, when it is known before sending (undefined: the kernel picks). */
+  keyOf(path: string, graphql: boolean): string | undefined {
     if (graphql) return "owner/graphql";
     if (path.startsWith("/search/")) return "owner/search";
-    const account = REPO.exec(path)?.[1]?.toLowerCase();
-    return `${(account && this.via.get(account)) ?? "owner"}/core`;
+    return REPO.test(path) ? undefined : "owner/core";
   }
 
   /** Records what GitHub's answer says of its budget; returns the key it was recorded under (undefined without the headers). */
   note(path: string, graphql: boolean, r: Pick<HttpResponse, "headers" | "app">): string | undefined {
     const account = REPO.exec(path)?.[1]?.toLowerCase();
     const who = r.app ? `app:${r.app}:${account ?? ""}` : "owner";
-    if (account && !graphql) this.via.set(account, who);
     const limit = Number(r.headers["x-ratelimit-limit"]);
     const remaining = Number(r.headers["x-ratelimit-remaining"]);
     const reset = Number(r.headers["x-ratelimit-reset"]);

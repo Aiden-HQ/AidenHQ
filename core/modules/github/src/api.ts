@@ -163,9 +163,9 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
   };
   const send = (req: HttpRequest, path: string, graphql: boolean): Promise<HttpResponse> => {
     const key = rates.keyOf(path, graphql);
-    touched.add(key);
+    if (key) touched.add(key);
     // Once a page has begun it is read to its end (a page thrown away would be read again); it pauses after.
-    const resetAt = sent ? undefined : rates.heldTo(key, tier, deps.now());
+    const resetAt = sent || !key ? undefined : rates.heldTo(key, tier, deps.now());
     if (resetAt !== undefined) throw new Yield(resetAt);
     sent = true;
     return readAgain(() => deps.http(req));
