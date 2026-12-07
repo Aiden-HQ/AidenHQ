@@ -8,13 +8,14 @@ import { ownerTickets, type AppCode } from "../../src/sandbox/index.ts";
 const MANIFEST = "protocol: 2\nname: tracker\ntitle: T\ndescription: D.\napps:\n  - { name: tracker, description: d, owner: bot, own_repo: acme-agents/tracker }\n";
 const prop = { name: "tracker", base: "a".repeat(40), files: { "manifest.yaml": MANIFEST }, plan: "A plan." };
 
-function rig(o: { head?: string; changes?: Awaited<ReturnType<AppCode["changes"]>>; destination?: ReturnType<AppCode["destination"]>; answer?: (tool: string, n: number) => Awaited<ReturnType<OwnerWrite>> } = {}) {
+function rig(o: { head?: string; changes?: Awaited<ReturnType<AppCode["changes"]>>; destination?: ReturnType<AppCode["destination"]>; invalid?: ReturnType<AppCode["validate"]>; answer?: (tool: string, n: number) => Awaited<ReturnType<OwnerWrite>> } = {}) {
   const asked: { tool: string; key: string; args: unknown }[] = [];
   const tickets = ownerTickets();
   const code: AppCode = {
     starter: () => refuse("no_app_starter", "none"),
     head: async () => o.head,
     destination: () => o.destination,
+    validate: () => o.invalid,
     start: async () => refuse("x", "x"),
     changes: async () => o.changes ?? { files: [["a.ts", "a\n"]], delete: [], seed: "5".repeat(40) },
   };
@@ -34,7 +35,7 @@ test("a new app: its repository is made and given its settings, then the change 
   expect(r.tickets.take({ ...(publish?.args as object), repo: "acme-agents/other" })).toBe(false);
   expect(r.tickets.take(publish?.args)).toBe(true);
   expect(r.tickets.take(publish?.args)).toBe(false);
-  expect(publish?.args).toMatchObject({ repo: "acme-agents/tracker", seed: "5".repeat(40), files: [{ path: "a.ts", text: "a\n" }] });
+  expect(publish?.args).toMatchObject({ repo: "acme-agents/tracker", deploy: "main", seed: "5".repeat(40), files: [{ path: "a.ts", text: "a\n" }] });
   expect(String((publish?.args as { branch: string }).branch)).toMatch(/^build\/[0-9a-f]{12}$/);
 });
 
@@ -51,6 +52,10 @@ test("every refusal comes before the first write", async () => {
   const stale = rig({ changes: refuse("base_moved", "moved") });
   expect(await stale.run()).toMatchObject({ kind: "refused", code: "base_moved" });
   expect(stale.asked).toEqual([]);
+  // A file the publication would refuse never leaves a repository behind.
+  const invalid = rig({ invalid: refuse("bad_proposal", "app/.env: a file that holds secrets is never proposed") });
+  expect(await invalid.run()).toMatchObject({ kind: "refused", code: "bad_proposal" });
+  expect(invalid.asked).toEqual([]);
   const nameless = rig();
   expect(await publishAppCode({ code: { ...({} as AppCode) }, tickets: nameless.tickets, write: async () => ({ kind: "ok", result: {} }) }, { ...prop, files: { "manifest.yaml": "protocol: 2\nname: tracker\n" } }, { base: "5".repeat(40), files: {} })).toMatchObject({ kind: "refused", code: "bad_proposal" });
 });

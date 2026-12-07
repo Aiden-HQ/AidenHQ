@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { refuse, type Refusal } from "../kinds/index.ts";
-import { ownRepo, type AppCode, type OwnerTickets } from "../sandbox/index.ts";
+import { ownApp, type AppCode, type OwnerTickets } from "../sandbox/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 
 // An app's code (propose_module's `app/` folder) to the app's own repository, as the owner's own writes: the repository is made
@@ -18,14 +18,28 @@ export async function publishAppCode(
   prop: { name: string; base: string; files: Record<string, string>; plan: string },
   sent: { base: string; files: Record<string, string> },
 ): Promise<AppPublication | Refusal> {
-  const repo = ownRepo(prop.files["manifest.yaml"]);
-  if (!repo) return refuse("bad_proposal", "app/: the module's apps entry names the repository its code goes to (own_repo: <org>/<name>)");
+  const app = ownApp(prop.files["manifest.yaml"]);
+  if (!app) return refuse("bad_proposal", "app/: the module's apps entry names the repository its code goes to (own_repo: <org>/<name>)");
+  const repo = app.repo;
   // Where the code may go is settled before anything is made there.
   const where = d.code.destination(repo);
   if (where) return where;
   const set = await d.code.changes(repo, sent.base, sent.files);
   if ("kind" in set) return set;
   const hash = createHash("sha256").update(JSON.stringify([prop.name, prop.base, prop.plan, byPath(prop.files), sent.base, byPath(sent.files)])).digest("hex");
+  const args = {
+    repo,
+    deploy: app.branch,
+    branch: `build/${hash.slice(0, 12)}`,
+    title: `feat: ${prop.name} app`,
+    body: `The app's code, proposed by the owner's own Claude (propose_module) with the module ${prop.name}.\n\n${prop.plan.slice(0, 6000)}`,
+    files: set.files.map(([path, text]) => ({ path, text })),
+    ...(set.delete.length ? { delete: set.delete } : {}),
+    ...(set.seed ? { seed: set.seed } : { base: sent.base }),
+  };
+  // The publication's own checks come before anything is created: a refused file never leaves an unused repository behind.
+  const invalid = d.code.validate(args);
+  if (invalid) return invalid;
   // One owner action: a refusal or failure is the owner's Claude's to read and fix.
   const owned = async (w: Parameters<OwnerWrite>[0]): Promise<{ result: unknown } | Refusal> => {
     const r = await d.write(w);
@@ -51,15 +65,6 @@ export async function publishAppCode(
     // ignore: the branch sweep's opt-in is best effort; the repository stands without it
     await owned({ connection: "github", tool: "repo_settings", args: { repo }, key: `mcp:repo_settings:${hash}` });
   }
-  const args = {
-    repo,
-    branch: `build/${hash.slice(0, 12)}`,
-    title: `feat: ${prop.name} app`,
-    body: `The app's code, proposed by the owner's own Claude (propose_module) with the module ${prop.name}.\n\n${prop.plan.slice(0, 6000)}`,
-    files: set.files.map(([path, text]) => ({ path, text })),
-    ...(set.delete.length ? { delete: set.delete } : {}),
-    ...(set.seed ? { seed: set.seed } : { base: sent.base }),
-  };
   const done = await once({ connection: "code", tool: "publish_app", args, key: `mcp:publish_app:${hash}` }, args);
   if ("kind" in done) return done;
   const out = Published.safeParse(done.result);

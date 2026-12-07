@@ -154,6 +154,7 @@ export function buildKit(d: BuildKitDeps): { tools: OwnerTool[]; routes: RawRout
         let base: string | undefined;
         let appBase: string | undefined;
         let appRepo: string | undefined;
+        let skipped: string | undefined;
         // A module's app: its own repository named by its manifest, or for a new app the starter.
         const withApp = async (repo: string | undefined) => {
           if (!d.app) return refuse("no_app_code", "this instance cannot hand down an app's code (the apps platform is off)");
@@ -177,7 +178,9 @@ export function buildKit(d: BuildKitDeps): { tools: OwnerTool[]; routes: RawRout
           const repo = d.app?.ownRepo(manifest);
           if (repo) {
             const bad = await withApp(repo);
-            if (bad) return bad;
+            // An app whose repository is outside the agents org is changed in its own repository: the module comes down without it.
+            if (bad && bad.code === "app_out_of_scope") skipped = bad.why;
+            else if (bad) return bad;
           }
         } else {
           if (!a.kind || !a.name) return refuse("invalid_input", "pass `kind` and `name` for a new module, or `module` for an existing one");
@@ -198,6 +201,7 @@ export function buildKit(d: BuildKitDeps): { tools: OwnerTool[]; routes: RawRout
           "It answers the `upload` id propose_module takes.",
           base ? `Propose with base ${base}: the instance's commit these files are from.` : "",
           appBase ? `Send app_base ${appBase} with it: the commit app/ came from.` : "",
+          skipped ? `The app's code is not carried (${skipped}): change it in its own repository.` : "",
         ].filter(Boolean).join(" ");
         return { text, data: { download: at(c, r.download), upload: at(c, r.upload), files: files.length, ...(base ? { base } : {}), ...(appBase ? { app_base: appBase } : {}) } };
       },

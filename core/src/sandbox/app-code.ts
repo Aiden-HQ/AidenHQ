@@ -51,18 +51,20 @@ export const digestOf = (files: AppFiles): string => createHash("sha256").update
 
 const list = (m: AppFiles) => [...m].map(([path, text]) => ({ path, text })).sort((a, b) => (a.path < b.path ? -1 : 1));
 
-const Manifest = z.looseObject({ apps: z.array(z.looseObject({ own_repo: z.unknown() })).optional() }).nullable();
-/** The app's repository named by a module's manifest: its first app's `own_repo`. */
-export function ownRepo(manifest: string | undefined): string | undefined {
+const Manifest = z.looseObject({ apps: z.array(z.looseObject({ own_repo: z.unknown().optional(), branch: z.unknown().optional() })).optional() }).nullable();
+/** The first app of a module's manifest that names its own repository: that repository and the branch the app deploys (`main` unless it names one). */
+export function ownApp(manifest: string | undefined): { repo: string; branch: string } | undefined {
   if (manifest === undefined) return undefined;
   try {
     const parsed = Manifest.safeParse(Bun.YAML.parse(manifest));
-    for (const a of parsed.success ? (parsed.data?.apps ?? []) : []) if (typeof a.own_repo === "string") return a.own_repo;
+    for (const a of parsed.success ? (parsed.data?.apps ?? []) : []) if (typeof a.own_repo === "string") return { repo: a.own_repo, branch: typeof a.branch === "string" ? a.branch : "main" };
   } catch {
     // A manifest that does not parse names no repository; the proposal's own check says so.
   }
   return undefined;
 }
+/** The app's repository named by a module's manifest. */
+export const ownRepo = (manifest: string | undefined): string | undefined => ownApp(manifest)?.repo;
 
 type AppCodeDeps = {
   git: GitCache;
@@ -72,6 +74,8 @@ type AppCodeDeps = {
   head(repo: string): Promise<string | undefined>;
   /** Why an app's code may not go to this repository (where it is made and written), or nothing. */
   destination(repo: string): Refusal | undefined;
+  /** The publication's own checks, made before anything is created: why these arguments would be refused, or nothing. */
+  validate(args: unknown): Refusal | undefined;
 };
 
 export type AppChanges = { files: [string, string][]; delete: string[]; seed?: string };
@@ -114,8 +118,12 @@ export function appCode(d: AppCodeDeps) {
     starter,
     head: d.head,
     destination: d.destination,
+    validate: d.validate,
     /** The `app/` folder and the commit it came from (`base`): the repository at its head when it exists, else the starter at its digest. */
     async start(repo?: string): Promise<{ base: string; files: { path: string; text: string }[] } | Refusal> {
+      // Only a repository the install's agents may publish to is read for a download (the App reaching a repository grants nothing by itself).
+      const outside = repo ? d.destination(repo) : undefined;
+      if (outside) return refuse("app_out_of_scope", outside.why);
       const head = repo ? await d.head(repo) : undefined;
       if (repo && head) {
         await d.git.fetch(repo, head);

@@ -15,7 +15,7 @@ import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { validZone } from "../schedule/index.ts";
 import { importBody } from "../cutover/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
-import { appCode, checkResult, CODE, codePush, githubPulls, ownerTickets, repoRefusal, codeSession, gitCache, localChanges, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type GitCache, type SessionHarness } from "../sandbox/index.ts";
+import { appCode, checkResult, CODE, codePush, githubPulls, ownerTickets, PublishArgs, publishRefusal, repoRefusal, codeSession, gitCache, localChanges, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type GitCache, type SessionHarness } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
@@ -274,13 +274,18 @@ export async function startCore(
   const git = sb ? gitCache(sb.dataDir, sb.codeHost) : undefined;
   // An app's code (the owner's Claude's `app/` folder): the app starter and the ci template a new app's repository is seeded with, read from the
   // applied product's modules, and an existing app's repository at its head.
+  const publishScope = { agentsOrgs: sb?.scope.agentsOrgs ?? (() => []), productRepo: sb?.publish?.productRepo ?? (() => undefined), instanceRepo: sb?.publish?.instanceRepo ?? (() => undefined) };
   const appCodeApi =
     sb && git && host
       ? appCode({
           git,
           folders: () => [join(host.registry.modules.get("apps-platform")?.dir ?? "/nonexistent", "starter"), ...(host.registry.modules.has("ci") ? [join(host.registry.modules.get("ci")?.dir ?? "/nonexistent", "template")] : [])],
           head: async (repo) => ((await sb.codeHost.reach(repo, { fresh: true }).catch(() => false)) ? (await git.fetch(repo)).head : undefined),
-          destination: (repo) => repoRefusal(repo, { agentsOrgs: sb.scope.agentsOrgs, productRepo: sb.publish?.productRepo ?? (() => undefined), instanceRepo: sb.publish?.instanceRepo ?? (() => undefined) }),
+          destination: (repo) => repoRefusal(repo, publishScope),
+          validate: (args) => {
+            const a = PublishArgs.safeParse(args);
+            return a.success ? publishRefusal(a.data, publishScope) : refuse("bad_args", "pass { repo, branch, title, body, files, base | seed }");
+          },
         })
       : undefined;
   const appTickets = ownerTickets();

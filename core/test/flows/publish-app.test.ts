@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { refuse } from "../../src/kinds/index.ts";
-import { appCode, githubPulls, gitCache, ownerTickets, publishApp, publishRefusal, repoRefusal, type CodeHost, type PullApi } from "../../src/sandbox/index.ts";
+import { appCode, githubPulls, gitCache, ownerTickets, PublishArgs, publishApp, publishRefusal, repoRefusal, type CodeHost, type PullApi } from "../../src/sandbox/index.ts";
 
 // An app's code from the owner's Claude (`code.publish_app`, with `appCode`) on real git: the remotes are local bare repos, the
 // pull request side a recorder. The repository is `acme-agents/<name>`, as an agents-org repository is on GitHub.
@@ -68,7 +68,7 @@ async function rig(o: { starter?: Record<string, string> } = {}) {
   };
   const git = gitCache(join(dir, "cache"), codeHost);
   const scope = { agentsOrgs: () => ["acme-agents"], productRepo: () => "Aiden-HQ/AidenHQ", instanceRepo: () => "acme-alpha/instance" };
-  const code = appCode({ git, folders: () => [starterDir], head: async (r) => ((await codeHost.reach(r)) ? (await git.fetch(r)).head : undefined), destination: (r) => repoRefusal(r, scope) });
+  const code = appCode({ git, folders: () => [starterDir], head: async (r) => ((await codeHost.reach(r)) ? (await git.fetch(r)).head : undefined), destination: (r) => repoRefusal(r, scope), validate: (a) => { const p = PublishArgs.safeParse(a); return p.success ? publishRefusal(p.data, scope) : undefined; } });
   const tickets = ownerTickets();
   const deps = { git, codeHost, pulls, ...scope, starter: code.starter, tickets };
   const publish = publishApp(deps);
@@ -301,4 +301,23 @@ test("a ticket is spent by one asking, and a branch that holds other work is lef
   await sh(work, "git", "commit", "-q", "-m", "other");
   await sh(work, "git", "push", "-q", "-f", "origin", "HEAD:build/0123456789ab");
   expect(await r.publish.execute(a.args)).toMatchObject({ outcome: "failed", error: expect.stringContaining("already holds other work") });
+});
+
+test("the app deploys the branch the repository publishes to, and a repository outside the agents org is not read for a download", async () => {
+  const r = await rig();
+  await r.create("tracker");
+  const fresh = await r.code.start(undefined);
+  if ("kind" in fresh) throw new Error(fresh.why);
+  const args = await argsFor(r, "acme-agents/tracker", fresh.base, { ...Object.fromEntries(fresh.files.map((f) => [f.path, f.text])), "x.ts": "x\n" });
+  // The repository's default branch is main; an entry that deploys another branch could never build what lands.
+  const a = await r.prepare({ ...args, deploy: "master" });
+  if ("kind" in a) throw new Error(a.why);
+  expect(await r.publish.execute(a.args)).toMatchObject({ outcome: "failed", error: expect.stringContaining("deploys master") });
+  const b = await r.prepare({ ...args, deploy: "main" });
+  if ("kind" in b) throw new Error(b.why);
+  expect(await r.publish.execute(b.args)).toMatchObject({ outcome: "delivered" });
+  // Another organization's repository is never read for the owner's Claude, whatever the App can reach.
+  await r.create("elsewhere");
+  r.deps.codeHost.reach = async () => true;
+  expect(await r.code.start("other-org/elsewhere")).toMatchObject({ kind: "refused", code: "app_out_of_scope" });
 });

@@ -37,6 +37,8 @@ export const PublishArgs = z
     delete: z.array(z.string()).max(LIMITS.files).optional(),
     base: z.string().regex(SHA).optional(),
     seed: z.string().regex(SHA).optional(),
+    // The branch the app deploys (its entry's `branch`): the repository's default branch must be it, or the app could never be built from what lands.
+    deploy: z.string().min(1).max(255).optional(),
   })
   .strict();
 export type PublishArgs = z.infer<typeof PublishArgs>;
@@ -188,6 +190,7 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
       try {
         const got = await d.git.fetch(a.repo);
         def = got.defaultBranch;
+        if (a.deploy !== undefined && a.deploy !== def) return { outcome: "failed", error: `${a.repo}'s default branch is ${def}, but the app deploys ${a.deploy}: set \`branch: ${def}\` in its entry in the module (or make ${a.deploy} the repository's default branch), then propose again` };
         const base = await baseOf(a, got.head, def);
         if (typeof base !== "string") return "unknown" in base ? { outcome: "unknown", why: `the starter's push to ${a.repo} had no answer: ${base.unknown}` } : { outcome: "failed", error: base.why };
         const changed = edits(a);

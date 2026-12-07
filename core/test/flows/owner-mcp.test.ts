@@ -839,3 +839,13 @@ test("build_kit with a module that names an app repository hands the repository'
   const moved = JSON.parse((await sh(commands(fresh.content[0]?.text ?? "", folder).up)).out);
   expect((await x.tool("propose_module", { name: "mine", base, upload: moved.upload, app_base: "9".repeat(40), plan: "p" })).structuredContent?.code).toBe("bad_proposal");
 });
+
+test("build_kit with a module whose app is outside the agents org comes down without app/, and says so", async () => {
+  const manifest = "protocol: 2\nname: mine\ntitle: M\ndescription: D.\napps:\n  - { name: mine, description: d, owner: bot, own_repo: elsewhere/mine }\n";
+  const x = await setup({ register: kitTools({ existing: { mine: [{ path: "manifest.yaml", data: Buffer.from(manifest) }] }, appStart: async () => refuse("app_out_of_scope", "elsewhere/mine is outside the agents org") }) });
+  const r = await x.tool("build_kit", { module: "mine" });
+  expect(r.isError ?? false).toBe(false);
+  expect(r.structuredContent).not.toHaveProperty("app_base");
+  expect(r.content[0]?.text).toContain("The app's code is not carried");
+  expect(commands(r.content[0]?.text ?? "", "/tmp/x").up).not.toContain("module app");
+});
