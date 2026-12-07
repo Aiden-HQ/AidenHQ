@@ -276,9 +276,9 @@ function latestNear(list: readonly StoreRead[] | undefined, at: number, tool: st
   const near = (list ?? []).filter((s) => {
     if (s.at > at || s.at < at - FRESH_MS) return false;
     const theirs = pick(JSON.parse(s.args));
-    if (typeof mine === "string") return theirs === mine;
-    const inter = [...mine].filter((w) => (theirs as Set<string>).has(w)).length;
-    return inter / new Set([...mine, ...(theirs as Set<string>)]).size >= 0.5;
+    if (typeof mine === "string" || typeof theirs === "string") return theirs === mine;
+    const inter = [...mine].filter((w) => theirs.has(w)).length;
+    return inter / new Set([...mine, ...theirs]).size >= 0.5;
   });
   return near.reduce<StoreRead | undefined>((best, s) => (!best || s.at > best.at ? s : best), undefined)?.result;
 }
