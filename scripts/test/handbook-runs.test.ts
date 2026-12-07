@@ -82,3 +82,23 @@ test("every handbook that names the Fleet issues log resolves it by the system-e
   assert.equal(titleOnlyLookups('Log on the "Fleet issues" task (`task_search` "Fleet issues"; your log task)').length, 1);
   assert.match(read("modules/chief-of-staff/prompts/heartbeat.md"), /\{\{fleet_issues\}\}/, "the shared Heartbeats section stays unambiguous through the grants id");
 });
+
+// The rule that a claim of "already logged" cites its record reaches every agent: the shared untrusted section is in every
+// crew, engineer and session handbook and the chat lane, so a `profile: crew` agent's compiled book must carry it.
+test("every compiled handbook carries the already-logged citation rule", () => {
+  const untrusted = section("untrusted");
+  const line = "When you say something is already logged or tracked, link the record that holds it";
+  assert.ok(untrusted.includes(line), "the shared section carries the rule");
+  const dir = mkdtempSync(join(tmpdir(), "handbooks-cite-"));
+  after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "agents"), { recursive: true });
+  const market = JSON.parse(read("modules/marketplace.json"));
+  writeFileSync(join(dir, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: market.bundle, settings: { timezone: "Europe/London", owner_name: "Sam", owner_email: "me@example.com", product_repo: "acme/aidenhq" } }));
+  const cfg = compile(product, dir).paperclip;
+  const crew = Object.keys(cfg.agents).filter((k) => cfg.agents[k].profile === "crew");
+  assert.ok(crew.length, "the bundle has a crew agent");
+  for (const key of crew) {
+    const text = handbookParts(cfg, key, cfg.agents[key], { repo: product, instanceDir: dir, fleetIssues: "WOR-0" }).map(([, t]) => t).join("");
+    assert.ok(text.includes(line), `${key}'s handbook carries the rule`);
+  }
+});
