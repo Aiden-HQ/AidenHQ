@@ -208,6 +208,23 @@ export async function sideCall(e: Pick<ToolEnv, "a" | "store" | "models" | "bill
 
 const agentTask = async (store: Store, ws: string, task: TaskId) =>
   ((await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id is not null", [ws, task]))).rowCount ?? 0) > 0;
+// A fleet read stays whole JSON inside one tool reply: the longest list gives up its last rows (marked `more`) until it fits.
+const FLEET_REPLY_MAX = 14_000;
+function fitted(v: unknown): string {
+  let text = JSON.stringify(v);
+  const lists = z.record(z.string(), z.object({ items: z.array(z.unknown()), more: z.boolean() })).safeParse(v);
+  if (!lists.success) return text;
+  const out = lists.data;
+  while (text.length > FLEET_REPLY_MAX) {
+    const longest = Object.values(out).reduce((a, b) => (b.items.length > a.items.length ? b : a));
+    if (!longest.items.length) break;
+    longest.items.pop();
+    longest.more = true;
+    text = JSON.stringify(out);
+  }
+  return text;
+}
+
 const isSettler = async (store: Store, ws: string, agent: AgentId) =>
   ((await store.tx((tx) => tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, agent]))).rowCount ?? 0) > 0;
 
@@ -318,7 +335,7 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
            where t.workspace_id = $1 and t.status not in ('done', 'cancelled')
              and ($2::boolean is not true or t.assignee_agent_id = $3)
              and ($4::boolean is not true or (t.assignee_agent_id = $3 and ((pe.due_at > $5 and pe.revision > pe.acked) or k.due_at is not null)))
-           order by t.number limit ${LIST_MAX}`,
+           order by t.number desc limit ${LIST_MAX}`,
           [ws, p.mine === true || due, a.agent, due, e.now()],
         );
         return rows.map((r) => ({ number: Number(r.number), title: String(r.title), status: String(r.status), due: r.due_at instanceof Date ? r.due_at.toISOString() : null }));
@@ -343,7 +360,8 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
         (
           await tx.query(
             `select t.number, t.title, t.status from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-             where m.workspace_id = $1 and m.marker = $2 and ($3::boolean or t.status not in ('done', 'cancelled')) order by t.number limit ${LIST_MAX}`,
+             where m.workspace_id = $1 and m.marker = $2 and ($3::boolean or t.status not in ('done', 'cancelled'))
+             order by t.status in ('done', 'cancelled'), case when t.status in ('done', 'cancelled') then -t.number else t.number end limit ${LIST_MAX}`,
             [ws, p.marker, p.closed === true],
           )
         ).rows.map((r) => `#${Number(r.number)} [${String(r.status)}] ${String(r.title)}`),
@@ -424,7 +442,7 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       const r = z.object({ refused: z.literal(true).optional(), status: z.unknown().optional(), agent: z.unknown().optional() }).parse(out);
       if (r.refused) return error("not_the_settler", "only the agent of the module providing fleet_ops reads the fleet's status");
       if (p.agent !== undefined && r.agent === null) return error("unknown_agent", `no agent with key ${p.agent.slice(0, 60)}; core__team lists them`);
-      return ok(JSON.stringify(p.agent === undefined ? r.status : r.agent));
+      return ok(fitted(p.agent === undefined ? r.status : r.agent));
     }
     case "fanout_map": {
       const p = Schemas.fanout_map.parse(raw);

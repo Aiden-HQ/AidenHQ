@@ -136,8 +136,8 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date): Promise<FleetS
 const Profile = z.object({ id: z.string(), key: z.string(), name: z.string(), enabled: z.boolean(), handbook: z.string(), skills: z.array(z.string()), description: z.string() });
 const Run = z.object({ number: z.coerce.number(), state: z.string(), why: z.string().nullable(), ended_at: z.date().nullable() });
 /** The review read stays well inside one tool reply: the handbook and memory are cut, and say so. */
-const HANDBOOK_MAX = 7_000;
-const MEMORY_MAX = 3_000;
+const HANDBOOK_MAX = 6_000;
+const MEMORY_MAX = 2_000;
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n[cut: ${s.length - n} more characters]` : s);
 
 /** One agent as the settler reviews it: its definition, grants, latest runs and memory; undefined for an unknown key. */
@@ -147,7 +147,7 @@ export async function agentReview(tx: Tx, ws: string, key: string, memory: (agen
   const a = Profile.parse(row);
   const grants = (await tx.query("select connection || '.' || tool as t from core.grants where workspace_id = $1 and agent_id = $2 order by 1", [ws, a.id])).rows.map((r) => String(r.t));
   const runs = await tx.query(
-    `select t.number, x.state, left(x.why, 200) as why, x.ended_at from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
+    `select t.number, x.state, left(x.why, 120) as why, x.ended_at from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
      where x.workspace_id = $1 and x.agent_id = $2 order by x.started_at desc limit 20`,
     [ws, a.id],
   );

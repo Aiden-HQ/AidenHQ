@@ -57,10 +57,11 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   or a product bug. A failed task whose requester is gone: settle it (retry, `task_assign`, or `task_close` cancelled with why).
 - `failing_routines` (last 3 runs failed): find the cause; while it keeps failing or wasting spend, pause it with
   `change_settings` (`subject: { kind: schedule, schedule: <its schedule>, field: paused }`, `value: true`, `base: <its
-  paused_rev>`) and `memory_note` `open · routine:paused:<key> · <what releases it>`. Route the fix like a failing agent;
-  once fixed, resume it with `change_authority` (`value: false`, the revision `paused_routines` shows now) and forget the fact.
+  paused_rev>`) and file your hold: `task_create` for yourself, marker `fleet-steward:paused:<key>`, naming what releases it.
+  Route the fix like a failing agent; once fixed, resume it with `change_authority` (`value: false`, the revision
+  `paused_routines` shows now) and close the hold.
 - `missed_routines` (a schedule overdue 15 minutes): one is a product bug (slug `schedule-missed`); never pause it for that.
-- `paused_routines`: only your own pauses (your memory) are yours; a pause the owner or the chief of staff made stays theirs.
+- `paused_routines`: a pause is yours only when an open task carries `fleet-steward:paused:<key>` (`task_search`); a pause the owner or the chief of staff made stays theirs.
 - An alert ("Alert (…)" task): name the rule and container, never the label text. Read the series with `prometheus_query` or
   `alerts` when you hold them; route the repair to the Engineer (host or module code), an app's owner, or a product bug.
   Close the alert task once the alert has cleared and the repair is filed. A critical alert already told the owner: say nothing more to them.
