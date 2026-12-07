@@ -3,7 +3,6 @@ import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/i
 import { append, read, type Logged } from "../events/index.ts";
 import { AgentId, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { summonsOn } from "../settings/index.ts";
 import { authorityFor, comment, createTask, type W, type WorkDeps } from "../work/index.ts";
 import { echoSigned, type ToolResult } from "../writes/index.ts";
 import { route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
@@ -17,6 +16,8 @@ export type RouterDeps = WorkDeps & {
   store: Store;
   // The loaded source on a connection whose manifest declares `summon` (with its reaction, if it has one: mail has none).
   summonOf(connection: string): { src: LoadedSource; react: string | undefined } | undefined;
+  // The owner's `summon` setting (default on), read in the router's transaction so a save is honoured at once.
+  summonsOn(tx: Tx, ws: WorkspaceId): Promise<boolean>;
   // The workspace's agent signature template (an echo ends with it).
   signature(ws: WorkspaceId): string;
   // A sign-in saved or removed on a connection (`connection.account`), or its link recorded (`connection.status`): its sources' accounts follow. Absent when no
@@ -120,7 +121,7 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   }
   // Agents a mail's address already gave the ask to (its mailbox copy names them) are not summoned a second time by name.
   const reached = attests ? (f.data?.agent_address ?? []) : [];
-  const r: Route = route({ released: false, attests, owner, summonable, on: await summonsOn(tx, ws), echo, fields: { from_owner: f.from_owner, to_agent: f.to_agent, entry: f.entry, ...(f.text === undefined ? {} : { text: f.text }) }, claims, roster: roster.filter((t) => !reached.includes(t.key)) });
+  const r: Route = route({ released: false, attests, owner, summonable, on: await d.summonsOn(tx, ws), echo, fields: { from_owner: f.from_owner, to_agent: f.to_agent, entry: f.entry, ...(f.text === undefined ? {} : { text: f.text }) }, claims, roster: roster.filter((t) => !reached.includes(t.key)) });
   if (r.route === "released") return;
   if (r.strip) await eventDisposition(tx, ws, e, "refused", "unattested: owner fields from a connection that does not attest were dropped", { connection });
   if (r.route === "echo") {
