@@ -15,19 +15,17 @@ const setup = readFileSync(join(repo, "ops/vm/setup.sh"), "utf8");
 const service = readFileSync(join(repo, "ops/units/aidenhq-kernel-updates.service"), "utf8");
 const timer = readFileSync(join(repo, "ops/units/aidenhq-kernel-updates.timer"), "utf8");
 
-// The script with stub apt-get, dpkg-query and apt-mark: apt-get logs its argv (one call per line) and exits what `fails`
-// names; `installed` is the host's linux* packages (a bare name is an installed `ii ` package; `rc:name` emulates a kernel
-// `apt remove` left configured only) and `held` the ones apt-mark reports held. So the run's steps, its order, its targets and
-// its failure semantics are all observable without root or a real dpkg database.
-function run(opts: { fails?: string[]; installed?: string[]; held?: string[] } = {}) {
+// The script with stub apt-get and dpkg-query: apt-get logs its argv (one call per line) and exits what `fails` names;
+// `installed` is the host's linux* packages, each `status:name` or a bare name for an installed `ii ` one: `rc:name` is a
+// kernel `apt remove` left configured only, `hi:name` one held with `apt-mark hold`. So the run's steps, its order, its
+// targets and its failure semantics are all observable without root or a real dpkg database.
+function run(opts: { fails?: string[]; installed?: string[] } = {}) {
   const fails = opts.fails ?? [];
   const installed = opts.installed ?? ["linux-image-test", "linux-meta", "linux-tools-common"];
-  const held = opts.held ?? [];
-  // dpkg-query's ${db:Status-Abbrev} is three chars; the script reads the status (second) char.
+  // dpkg-query's ${db:Status-Abbrev} is three chars (desired, status, error): `ii `, `hi `, `rc `.
   const dpkgLines = installed.map((e) => {
     const [s, name] = e.includes(":") ? e.split(":") : ["ii", e];
-    const abbrev = s === "rc" ? "rc " : `${s.slice(0, 2)} `;
-    return `${abbrev}\t${name}`;
+    return `${s} \t${name}`;
   });
   const dir = mkdtempSync(join(tmpdir(), "kernel-updates-"));
   const bin = join(dir, "bin");
@@ -48,7 +46,6 @@ exit 0
     { mode: 0o755 },
   );
   writeFileSync(join(bin, "dpkg-query"), `#!/usr/bin/env bash\nprintf '%s\\n' ${dpkgLines.map((l) => `'${l}'`).join(" ") || "''"}\n`, { mode: 0o755 });
-  writeFileSync(join(bin, "apt-mark"), `#!/usr/bin/env bash\nprintf '%s\\n' ${held.map((p) => `'${p}'`).join(" ") || "''"}\n`, { mode: 0o755 });
   const r = spawnSync("bash", [join(repo, "ops/vm/kernel-updates.sh")], {
     encoding: "utf8",
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
@@ -96,7 +93,7 @@ test("a held linux* package is left out of the upgrade, so it never fails the wh
   // apt-get refuses the whole `-y` transaction when one requested package is held ("held packages were changed"), so an
   // operator's hold on one linux-* would stop the unrelated kernel update. The held name is dropped from the targets; it keeps
   // its version (hold is never lifted) and the rest of the day's kernel still installs.
-  const r = run({ held: ["linux-firmware"], installed: ["linux-firmware", "linux-image-test", "linux-meta"] });
+  const r = run({ installed: ["hi:linux-firmware", "linux-image-test", "linux-meta"] });
   assert.equal(r.status, 0, r.out);
   assert.deepEqual(r.calls, [
     "-o DPkg::Lock::Timeout=600 update --error-on=any",
@@ -104,22 +101,23 @@ test("a held linux* package is left out of the upgrade, so it never fails the wh
     "-o DPkg::Lock::Timeout=600 -y autoremove --purge",
   ]);
   // Nothing to upgrade is not an error: an apt-get install with no targets would change no kernel and could fail the unit.
-  const all = run({ held: ["linux-image-test", "linux-meta", "linux-tools-common"] });
+  const all = run({ installed: ["hi:linux-image-test", "hi:linux-meta", "hi:linux-tools-common"] });
   assert.equal(all.status, 0, all.out);
   assert.deepEqual(all.calls, ["-o DPkg::Lock::Timeout=600 update --error-on=any", "-o DPkg::Lock::Timeout=600 -y autoremove --purge"]);
   assert.match(all.out, /no linux\* packages to upgrade/);
 });
 
-test("a kernel left configured-only (apt remove) is not asked of apt-get, and a held-but-installed one still is", () => {
+test("a configured-only kernel and a Multi-Arch hold are both read from dpkg status, not asked of apt-get", () => {
   // A removed-but-configured kernel (`rc `) is no longer a target: apt-get rejects the whole install with "has no
   // installation candidate" before --only-upgrade can skip it, so it must be filtered out of the query's names.
   const r = run({ installed: ["linux-image-test", "linux-meta", "rc:linux-image-7.0.0-40-generic"] });
   assert.equal(r.status, 0, r.out);
   assert.ok(!r.calls[1].includes("linux-image-7.0.0-40-generic"), r.calls[1]);
   assert.match(r.calls[1], / install --only-upgrade linux-image-test linux-meta$/);
-  // A held package that is installed (`hi `) is still a target candidate (it is dropped by the hold filter, not the status
-  // filter); the test's apt-mark stub reports it held, so it does not reach apt-get.
-  const held = run({ installed: ["linux-image-test", "hi:linux-firmware"], held: ["linux-firmware"] });
+  // A Multi-Arch hold is read from dpkg's own status, not matched by name against apt-mark: dpkg lists the held package as
+  // `linux-libc-dev:amd64` with `hi `, apt-mark would name the bare `linux-libc-dev`, and an exact name match would miss it
+  // and ask apt-get to change it (which refuses the whole transaction). The status filter drops it by the `h`.
+  const held = run({ installed: ["linux-image-test", "hi:linux-libc-dev:amd64"] });
   assert.equal(held.status, 0, held.out);
   assert.match(held.calls[1], / install --only-upgrade linux-image-test$/);
 });

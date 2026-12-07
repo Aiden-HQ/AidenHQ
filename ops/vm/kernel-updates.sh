@@ -26,24 +26,18 @@ run() {
 # A mirror's transient error or another apt run's lock is waited out instead of failing the day's run.
 apt_get() { apt-get -o DPkg::Lock::Timeout=600 "$@"; }
 
-# The installed packages whose name starts with "linux". dpkg-query's `${db:Status-Abbrev}` is three chars (desired, status,
-# error); the status char is the second, and only `i` is installed (`hi` is a held package that is still installed, `rc` one
-# whose conffiles remain after `apt remove`). A config-only name must never reach apt-get: it fails the whole install with "has
-# no installation candidate" before --only-upgrade can skip it, so a host with a removed kernel would never take a new one.
-linux_pkgs() {
-  dpkg-query -W -f='${db:Status-Abbrev}\t${binary:Package}\n' 'linux*' 2>/dev/null |
-    awk -F'\t' 'substr($1, 2, 1) == "i" { print $2 }' | sort -u
-}
-# A held package is taken out of the explicit targets: apt-get refuses the WHOLE transaction (`held packages were changed and -y
-# was used`) when one requested package is on hold, so an operator's `apt-mark hold linux-firmware` would stop that day's
-# kernel too. Hold stays on (`--allow-change-held-packages` is never passed), so a held package simply keeps its version.
+# The upgrade targets: the installed packages whose name starts with "linux", less the held ones. dpkg-query's
+# `${db:Status-Abbrev}` is three chars (desired, status, error), and both facts come from it, so no two tools' names have to
+# agree: `ii ` is installed, `hi ` is installed and held, `rc ` has only its conffiles left after `apt remove`.
+#  - A `rc ` name must never reach apt-get: it fails the whole install with "has no installation candidate" before
+#    --only-upgrade can skip it, so a host with a removed kernel would never take a new one.
+#  - A held name must never be an explicit target: apt-get refuses the WHOLE transaction ("held packages were changed and -y
+#    was used") when one requested package is held, so an operator's hold on one linux-* would stop the day's kernel too. Hold
+#    stays on (--allow-change-held-packages is never passed), so a held package simply keeps its version. Matching the status,
+#    not apt-mark's names, also covers a Multi-Arch hold: dpkg lists `linux-libc-dev:amd64` held, apt-mark the bare name.
 targets() {
-  local held; held="$(apt-mark showhold 2>/dev/null || true)"
-  local p
-  while IFS= read -r p; do
-    [ -n "$p" ] || continue
-    grep -qxF -- "$p" <<<"$held" || printf '%s\n' "$p"
-  done < <(linux_pkgs)
+  dpkg-query -W -f='${db:Status-Abbrev}\t${binary:Package}\n' 'linux*' 2>/dev/null |
+    awk -F'\t' 'substr($1, 2, 1) == "i" && substr($1, 1, 1) != "h" { print $2 }' | sort -u
 }
 
 # Fresh package lists, or there is nothing to upgrade: a failed refresh skips the install (stale lists are no basis for one)
