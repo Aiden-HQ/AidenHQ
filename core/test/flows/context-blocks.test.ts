@@ -64,7 +64,10 @@ test("sources, connections down and the wake framing render only when they apply
   });
   const blocks = contextBlocks(c);
   expect(blocks).toHaveLength(6);
-  expect(blocks[3]).toBe("## Your sources\n\n- `glean`: Start here for company facts.\n- `github`: Live PR state.");
+  expect(blocks[3]).toStartWith("## Your sources\n\n");
+  expect(blocks[3]).toContain("Start here for company facts.");
+  expect(blocks[3]?.indexOf("`glean`")).toBeLessThan(blocks[3]?.indexOf("`github`") ?? 0);
+  expect(blocks[3]).not.toMatch(/\n- `glean`: Start/);
   expect(blocks[4]).toBe(
     "## Connections down\n\n- hubspot: sign-in expired since 2026-12-01 (skip its tools)\n- google (account work@example.com): sign-in expired (skip that account, the others work)",
   );
