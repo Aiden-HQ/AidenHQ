@@ -8,7 +8,12 @@ import { Banner, Button, Field, Input, Stepper } from "./ui";
 
 // The only thing kept across a reload: that this tab got past the authenticator (never the password or the code), under a key of its own link.
 const reachedKey = (token: string) => `aidenhq.setup.model-key.${token.slice(0, 16)}`;
-const reached = (token: string) => sessionStorage.getItem(reachedKey(token)) === "1";
+// Best effort: a browser that blocks storage resumes at the server's step, and never blocks the page.
+const store = {
+  reached: (token: string) => { try { return sessionStorage.getItem(reachedKey(token)) === "1"; } catch { return false; } },
+  mark: (token: string) => { try { sessionStorage.setItem(reachedKey(token), "1"); } catch { /* resumes at the server's step */ } },
+  clear: (token: string) => { try { sessionStorage.removeItem(reachedKey(token)); } catch { /* nothing kept */ } },
+};
 
 const STEPS = ["Your account", "Your authenticator", "A model key", "Say hello"];
 type Step = 0 | 1 | 2;
@@ -87,7 +92,7 @@ export function FirstRun({ token }: { token: string }) {
           }
           // The name given at install starts the field; the owner can change it.
           if (body.name) setName(body.name);
-          setStep(body.step === "account" ? 0 : reached(token) ? 2 : 1);
+          setStep(body.step === "account" ? 0 : store.reached(token) ? 2 : 1);
         });
     void ask(5).catch(() => setStep("gone"));
   }, [token]);
@@ -122,7 +127,7 @@ export function FirstRun({ token }: { token: string }) {
     if (!uri) return authenticator();
     if (!/^\d{6}$/.test(code)) return setError("Enter the 6 digits your authenticator shows.");
     setHaveCode(true);
-    sessionStorage.setItem(reachedKey(token), "1");
+    store.mark(token);
     setStep(2);
   });
   const finish = run(async () => {
@@ -136,7 +141,7 @@ export function FirstRun({ token }: { token: string }) {
       }
       return setError(f.status === 401 ? "That code or password was not right. Try the next code from your app." : why(f));
     }
-    sessionStorage.removeItem(reachedKey(token));
+    store.clear(token);
     location.assign("/#/");
   });
 
@@ -199,6 +204,8 @@ export function FirstRun({ token }: { token: string }) {
             <Field label="6-digit code">{(id) => <Input id={id} inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" required value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} />}</Field>
           )}
           <Button type="submit" variant="primary" disabled={busy}>Say hello to Aiden</Button>
+          {/* A code typed from the wrong authenticator entry: back to the QR code, which asks for the password again. */}
+          <Button variant="quiet" size="sm" onClick={() => (store.clear(token), setUri(""), setHaveCode(false), setError(""), setStep(1))}>Back to the authenticator</Button>
         </form>
       )}
     </main>

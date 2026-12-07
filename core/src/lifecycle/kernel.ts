@@ -117,7 +117,7 @@ export async function runKernel(env: Env): Promise<void> {
     active: () => (view ? chosen() : undefined),
     // OpenRouter is the default and fails loudly at the vendor without its key; a plan provider must be signed in.
     ready: (id) => (id === "openrouter" ? Promise.resolve(undefined) : providerReadiness(lcStore, ws, { id: id === "chatgpt" ? "chatgpt" : "claude", label: id === "chatgpt" ? "ChatGPT" : "Claude" })),
-    // A revoked or expired login or key reads as needing a reconnect, as a failed Test does (Home's banner stays until it is reconnected).
+    // A revoked or expired login or key reads as needing a reconnect, as a failed Test does (Get started asks for the model again until it is).
     // A failure from a call that began before the owner's latest sign-in says nothing about the new login.
     authFailed: (id, startedAt) => lcStore.tx((tx) => markSignedOut(tx, ws, id, startedAt)),
     log: (m, f) => console.error(m, f ?? ""),

@@ -72,8 +72,9 @@ export function matches(card: Card, q: string): boolean {
 
 /** "Oct 15" for a YYYY-MM-DD date (as written) or an instant (local). */
 export function shortDate(d: string): string {
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(d) ? new Date(`${d}T12:00:00`) : new Date(d);
-  return date.toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: displayZone() });
+  // A date as written has no zone to convert (noon, read back in the browser's own); an instant is on the install's calendar.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(d)) return new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return new Date(d).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: displayZone() });
 }
 
 /** "Today", "Yesterday" or "Monday, Dec 7" for an instant, on the install's calendar (never the browser's). */
@@ -81,7 +82,7 @@ export function dayWords(iso: string, now = new Date()): string {
   const zone = displayZone();
   const day = todayIn(zone, new Date(iso));
   if (day === todayIn(zone, now)) return "Today";
-  if (day === todayIn(zone, new Date(now.getTime() - 86_400_000))) return "Yesterday";
+  if (day === addDays(todayIn(zone, now), -1)) return "Yesterday";
   return new Date(iso).toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric", timeZone: zone });
 }
 

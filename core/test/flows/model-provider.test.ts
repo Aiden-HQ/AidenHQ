@@ -34,7 +34,7 @@ async function setup() {
     providers: [createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: or.url }), chatgpt],
     active: chosen,
     ready: (id) => (id === "openrouter" ? Promise.resolve(undefined) : providerReadiness(w.core.store, w.ws, { id: "chatgpt", label: "ChatGPT" })),
-    authFailed: (id, startedAt) => (id === "openrouter" ? Promise.resolve() : w.core.store.tx((tx) => markSignedOut(tx, w.ws, id, startedAt))),
+    authFailed: (id, startedAt) => w.core.store.tx((tx) => markSignedOut(tx, w.ws, id, startedAt)),
     log: () => undefined,
   });
   cleanups.push(async () => {
@@ -119,6 +119,19 @@ test("a revoked sign-in marks the connection, so the next call refuses with the 
   const second = await x.turn("gpt-6-luna").catch((e: unknown) => e);
   expect(second).toMatchObject({ kind: "auth", unsent: true, message: "ChatGPT isn't ready: needs reconnecting. The sign-in stopped working." });
   expect(x.codex.requests).toHaveLength(sent);
+});
+
+test("a rejected OpenRouter key marks its connection, and a failure older than the latest check (a replaced key) does not", async () => {
+  const x = await setup();
+  const status = async () => (await x.w.q("select status from core.connections where workspace_id = $1 and name = 'openrouter'", [x.w.ws]))[0]?.status;
+  const ok = () => x.w.core.store.tx((tx) => reportStatus(tx, x.w.ws, "openrouter", { status: "connected" }));
+  await ok();
+  // The key was saved again while it stayed connected: a call that began before that save and was refused changes nothing.
+  await ok();
+  await x.w.core.store.tx((tx) => markSignedOut(tx, x.w.ws, "openrouter", Date.now() - 60_000));
+  expect(await status()).toBe("connected");
+  await x.w.core.store.tx((tx) => markSignedOut(tx, x.w.ws, "openrouter", Date.now() + 60_000));
+  expect(await status()).toBe("needs_connect");
 });
 
 test("a late auth failure from a call that began before the owner's latest sign-in leaves the new login connected", async () => {

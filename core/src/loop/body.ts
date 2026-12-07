@@ -217,18 +217,22 @@ export function createBody(d: BodyDeps): AttemptBody {
           );
           if ("turn" in out) return out.turn;
           if (out.paused === "auth") {
-            // Said once an hour on Home (the connection's own banner stays until it is reconnected), and logged for whoever reads the kernel.
-            d.log("loop: a model call was refused for its key or sign-in; the run ends", { agent: a.agent, task: a.task, attempt: a.attempt, provider_said: out.message.slice(0, 200) });
-            const hour = d.now().toISOString().slice(0, 13);
-            await store.tx((tx) =>
-              recordNotice(tx, a.ws, {
-                source: "core",
-                key: `quota:auth:${hour}`,
-                actor: { kind: "agent", agent: a.agent, attempt: a.attempt },
-                task: a.task,
-                notice: { kind: "alert", text: "Model calls are stopped: the model provider didn't accept its key or sign-in. Reconnect it in Settings > Model and provider." },
-              }),
-            );
+            // Said once an hour on Home (and Get started asks for the model again), and logged for whoever reads the kernel. Journaled, so a replay
+            // of this attempt neither logs nor tells twice.
+            await a.step(`auth-notice:${label}`, async () => {
+              d.log("loop: a model call was refused for its key or sign-in; the run ends", { agent: a.agent, task: a.task, attempt: a.attempt, provider_said: out.message.slice(0, 200) });
+              const hour = d.now().toISOString().slice(0, 13);
+              await store.tx((tx) =>
+                recordNotice(tx, a.ws, {
+                  source: "core",
+                  key: `quota:auth:${hour}`,
+                  actor: { kind: "agent", agent: a.agent, attempt: a.attempt },
+                  task: a.task,
+                  notice: { kind: "alert", text: "Model calls are stopped: the model provider didn't accept its key or sign-in. Reconnect it in Settings > Model and provider." },
+                }),
+              );
+              return true;
+            });
             throw new AuthEnd(out.message);
           }
           // A plan or key limit: the owner hears once an hour per kind, and this same call runs again in 5 minutes.
