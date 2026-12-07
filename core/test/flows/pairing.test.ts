@@ -26,11 +26,12 @@ function pairModule(): string {
 const decl = { name: "paired", tables: [{ name: "item", key: ["id"], cols: { id: "text" }, requiredBy: ["pairvendor"] }], cursor: "time", overlapMs: 0, historyDays: 0, everyMs: 60_000 };
 export default defineModule({
   ops: {
-    source: (rest, _input) => {
+    source: async (rest, _input, ctx) => {
       const op = rest.slice(rest.indexOf(".") + 1);
       if (op === "decl") return { decl };
       if (op === "scopes") return [{ scope: "all", retire: "keep", requiredBy: ["pairvendor"] }];
       if (op === "start") return { kind: "time", high: new Date().toISOString() };
+      if (op === "fetch") await ctx.notify("The session ended.", { key: "session:1", kind: "alert" });
       if (op === "fetch") return { page: { items: [], done: true, next: { kind: "time", high: new Date().toISOString() } } };
       throw new Error("no op " + op);
     },
@@ -275,6 +276,9 @@ test("a link starts the chat source's account and an unlink stops it", async () 
     return a.length ? a : undefined;
   });
   expect(await accounts()).toEqual([{ account: "telegram:42", on: true }]);
+  // The source run told the owner, once under its key however many passes ran, with no attempt to tell it on.
+  await until("the notice was recorded", async () => ((await w.q("select actor, body from events.log where workspace_id = $1 and kind = 'notice.owner' and source = 'pairvendor'", [w.ws])).length ? true : undefined));
+  expect(await w.q("select source_id, body->>'text' as text from events.log where workspace_id = $1 and kind = 'notice.owner'", [w.ws])).toEqual([{ source_id: "source-notice:session:1", text: "The session ended." }]);
   await call("POST", "/api/connections/:id/disconnect", { id: "pair_tg" });
   await until("the unlinked account's source is stopped", async () => {
     await w.core.pass();

@@ -84,8 +84,8 @@ const BUILTIN_ACCOUNT = "local";
 
 // A source whose connection is the module's own worker connection has nothing to sign in to: it is connected under
 // `local` when its module loads, once. A row already there (connected, or disconnected by the owner) is left as it is.
-export async function connectBuiltinSources(host: ModuleHost, d: SourcesDeps, ws: WorkspaceId): Promise<void> {
-  for (const src of d.loaded()) {
+export async function connectBuiltinSources(host: ModuleHost, d: SourcesDeps, ws: WorkspaceId, only: LoadedSource[] = d.loaded()): Promise<void> {
+  for (const src of only) {
     const kind = host.registry.modules.get(src.module)?.manifest.connections?.[src.connection]?.transport.kind;
     if (kind !== "worker") continue;
     const held = await d.store.pool.query("select 1 from core.source_accounts where workspace_id = $1 and source = $2 and account = $3", [ws, src.decl.name, BUILTIN_ACCOUNT]);
