@@ -206,11 +206,23 @@ export const STORE_PREFIXES: { prefix: string; fate: Fate }[] = [
   { prefix: "data/apps-edge/", fate: drop("the tailnet sidecar's serve config and its own Tailscale state: the new core's exposure makes its own") },
   { prefix: "data/previews/", fate: drop("the running previews and their door ports, rebuilt from the apps the new core runs") },
   { prefix: "data/modules/github/cache/", fate: drop("the legacy GitHub service's caches: feed snapshots (the new feed's first read is a baseline; its outbox of events not yet logged is empty while legacy keeps up), merges asked, heads pushed, askers, backfill and churn cursors") },
+  // Design's evidence files beside its store (its importer carries the runs, not the files).
+  { prefix: "data/modules/design/evidence/evidence/", fate: drop("each design run's evidence files: the stage copy carries the runs and their reports, not the files") },
   { prefix: "data/modules/security/sbom/", fate: drop("the scanner's SBOMs, made again at its next scan") },
   { prefix: "data/modules/tasks/catalog/", fate: drop("the generated agent catalog, rebuilt from the modules") },
   { prefix: "data/modules/voice/whisper/", fate: drop("the speech model's download cache") },
   { prefix: "data/modules/security/cache/", fate: drop("the vulnerability database is fetched again; its outbox of events not yet logged is empty while legacy keeps up") },
 ];
+
+/**
+ * Legacy queues of events not yet in the kernel's log, dropped because legacy empties them while it keeps up: each returns how many
+ * events it still holds, and one that holds any stops the census until legacy has delivered them.
+ */
+export const DRAINED: Record<string, (v: unknown) => number> = {
+  "data/apps-mcp/event-outbox.json": (v) => (Array.isArray(v) ? v.length : 0),
+  "data/modules/security/cache/event-outbox.json": (v) => (Array.isArray(v) ? v.length : 0),
+  "data/modules/github/cache/feed.json": (v) => (typeof v === "object" && v !== null && Array.isArray(Reflect.get(v, "outbox")) ? Reflect.get(v, "outbox").length : 0),
+};
 
 /** Legacy record requester kinds (`records.requester.kind`); a kind not named here fails the census (Decision 6). */
 export const REQUESTER_KINDS = ["run", "module", "runner", "kernel", "app"] as const;

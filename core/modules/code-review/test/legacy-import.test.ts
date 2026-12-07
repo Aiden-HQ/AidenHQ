@@ -32,12 +32,15 @@ function legacy(): LegacyMini {
   m.insert(CODE_REVIEW_DB, "prs", { repo: REPO, number: 7, head: A, base: BASE, updated: "2026-12-01T10:00:00.000Z", author: "dev", open: 1, title: "Add a thing", tier: "standard", rule: 0, why: "every change", cls: cls(A) });
   m.insert(CODE_REVIEW_DB, "prs", { repo: REPO, number: 8, head: C, base: BASE, updated: "2026-12-01T10:00:00.000Z", open: 0, merged: 1 });
   const run = (id: string, over: Record<string, unknown>) =>
-    m.insert(CODE_REVIEW_DB, "runs", { id, repo: REPO, number: 7, base: BASE, kind: "auto", due: 0, batch: "b", mandatory: 1, ...over });
+    m.insert(CODE_REVIEW_DB, "runs", { id, repo: REPO, number: 7, base: BASE, kind: "auto", due: 0, batch: id, mandatory: 1, ...over });
   run("cr-open", { head: B, engine: OPEN!.engine, model: OPEN!.model, effort: OPEN!.effort, status: "done", posted: "posted", moment: "open", created: 1, complete: 1 });
   run("cr-push", { head: A, engine: PUSH!.engine, model: PUSH!.model, effort: PUSH!.effort, status: "done", posted: "posted", moment: "push", created: 2, complete: 0 });
   m.insert(CODE_REVIEW_DB, "reviews", { run: "cr-push", json: JSON.stringify({ findings: [], coverage: { incomplete: "two files were too large" } }) });
   run("cr-skip", { head: A, engine: OPEN!.engine, model: OPEN!.model, effort: "high", status: "skipped", why: "draft", created: 3 });
-  run("cr-old", { head: B, engine: PUSH!.engine, model: PUSH!.model, effort: "high", status: "queued", moment: "push", created: 4 });
+  // A push batch legacy never finished (a sibling still queued): its finished run spent no round.
+  run("cr-old", { head: B, engine: PUSH!.engine, model: PUSH!.model, effort: "high", status: "queued", moment: "push", created: 4, batch: "b-old" });
+  run("cr-half", { head: B, engine: PUSH!.engine, model: PUSH!.model, effort: PUSH!.effort, status: "done", posted: "posted", moment: "push", created: 5, batch: "b-old" });
+  m.insert(CODE_REVIEW_DB, "reviews", { run: "cr-half", json: JSON.stringify({ findings: [] }) });
   run("cr-8", { number: 8, head: C, engine: OPEN!.engine, model: OPEN!.model, effort: OPEN!.effort, status: "done", posted: "posted", moment: "open", created: 1 });
   const finding = (run: string, id: string, over: Record<string, unknown> = {}) =>
     m.insert(CODE_REVIEW_DB, "findings", { run, id, repo: REPO, number: 7, severity: "important", path: "src/a.ts", line: 3, title: `bug ${id}`, ...over });
@@ -61,13 +64,14 @@ test("an open PR keeps its tier, its reviews, its push rounds and every finding'
   h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   mini = legacy();
   const run = () => legacyInvoke(h!, "code-review", mini!.root, [CODE_REVIEW_DB], { agents: { [AGENT_LEGACY]: AGENT_NEW } });
-  expect(await run()).toMatchObject({ ok: true, value: { counts: { prs: 1, runs: 2, findings: 3 } } });
+  expect(await run()).toMatchObject({ ok: true, value: { counts: { prs: 1, runs: 3, findings: 3 } } });
   expect(await rows(h, `select repo, number, head, base_ref, tier, tier_head, tier_config, base_sha, intent from ${T}.prs`)).toEqual([
     { repo: REPO, number: 7, head: A, base_ref: "main", tier: "standard", tier_head: A, tier_config: ENTRY.hash, base_sha: BASE, intent: "Add a thing" },
   ]);
   expect(await rows(h, `select id, moment, kind, status, posted, partial from ${T}.runs order by created_at`)).toEqual([
     { id: "cr-open", moment: "open", kind: "auto", status: "done", posted: "posted", partial: null },
     { id: "cr-push", moment: "push", kind: "auto", status: "done", posted: "posted", partial: "two files were too large" },
+    { id: "cr-half", moment: "push", kind: "carried", status: "done", posted: "posted", partial: null },
   ]);
   expect(await rows(h, `select id, run, outcome, outcome_reason, outcome_by from ${T}.findings order by id`)).toEqual([
     { id: "f1", run: "cr-open", outcome: null, outcome_reason: null, outcome_by: null },

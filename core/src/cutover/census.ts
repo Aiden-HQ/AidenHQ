@@ -1,9 +1,12 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
-import { declares as covers, EVENT_RELEASES, importStop, JSON_STATE, moduleOwners, READER, REQUESTER_KINDS, STORE_PREFIXES, STORES, WAREHOUSE_IGNORED, WAREHOUSE_SCHEMAS } from "./map.ts";
+import { declares as covers, DRAINED, EVENT_RELEASES, importStop, JSON_STATE, moduleOwners, READER, REQUESTER_KINDS, STORE_PREFIXES, STORES, WAREHOUSE_IGNORED, WAREHOUSE_SCHEMAS } from "./map.ts";
 import { JOB_STATES } from "./runs.ts";
 import { openSqlite, readOnlyPg, jsonFiles, sqliteFiles, type LegacySources, type Sqlite } from "./legacy.ts";
 
-export type Unclassified = { store: string; table: string };
+/** A store or table the map does not name; `why`, when the map names it but its contents stop the cutover. */
+export type Unclassified = { store: string; table: string; why?: string };
 export type Owed = { store: string; state: string; count: number };
 export type Census = { unclassified: Unclassified[]; obligations: Owed[] };
 
@@ -96,7 +99,14 @@ function undeclared(dbs: Map<string, Sqlite>, declares?: (module: string) => rea
 function jsonCensus(root: string, declares?: (module: string) => readonly string[] | undefined): Unclassified[] {
   const files = jsonFiles(root);
   const named = files.filter((f) => f in JSON_STATE);
+  const undrained = files.flatMap((store) => {
+    const count = DRAINED[store];
+    if (!count) return [];
+    const n = count(JSON.parse(readFileSync(join(root, store), "utf8")));
+    return n ? [{ store, table: "*", why: `holds ${n} event(s) legacy has not delivered yet: let it deliver them, then check again` }] : [];
+  });
   return [
+    ...undrained,
     ...files.filter((f) => !(f in JSON_STATE) && !STORE_PREFIXES.some((p) => f.startsWith(p.prefix))).map((store) => ({ store, table: "*" })),
     ...(declares ? named.flatMap((store) => moduleOwners(store).filter((o) => !covers(declares(o.module), store)).map((o) => ({ store, table: importStop(o.module) }))) : []),
   ];

@@ -3,8 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { storeCensus } from "../../src/cutover/index.ts";
-import { JSON_STATE, STORE_PREFIXES, STORES } from "../../src/cutover/map.ts";
+import { JSON_STATE, STORE_PREFIXES, STORES, storeCensus } from "../../src/cutover/index.ts";
 import { buildLegacyMini, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
 
 // Every legacy store our instance holds, by path and table only (no data): the SQLite stores and their tables are legacy-mini's
@@ -50,4 +49,14 @@ test("every module the map hands a legacy store to is a core module", () => {
   const fates = [...Object.values(STORES).flatMap((t) => Object.values(t)), ...Object.values(JSON_STATE), ...STORE_PREFIXES.map((p) => p.fate)];
   const owners = new Set(fates.flatMap((f) => (f.fate === "module" ? [f.module] : [])));
   expect([...owners].filter((m) => !declared.has(m))).toEqual([]);
+});
+
+test("a queue of events legacy has not delivered stops the census until it is empty", () => {
+  mini = buildLegacyMini({ stores: [] });
+  const outbox = "data/apps-mcp/event-outbox.json";
+  mkdirSync(dirname(join(mini.root, outbox)), { recursive: true });
+  writeFileSync(join(mini.root, outbox), JSON.stringify([{ kind: "app.deployed" }]));
+  expect(storeCensus(mini.root).unclassified).toEqual([{ store: outbox, table: "*", why: expect.stringContaining("holds 1 event(s)") }]);
+  writeFileSync(join(mini.root, outbox), "[]");
+  expect(storeCensus(mini.root).unclassified).toEqual([]);
 });

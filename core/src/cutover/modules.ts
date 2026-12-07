@@ -86,7 +86,7 @@ function snapshot(from: string, to: string, tables: string[] | "all"): void {
   }
 }
 
-async function idmaps(ctx: StepCtx): Promise<{ tasks: Record<string, string>; numbers: Record<string, string>; agents: Record<string, string>; markers: Record<string, string>; keys: Record<string, string> }> {
+async function idmaps(ctx: StepCtx): Promise<{ tasks: Record<string, string>; numbers: Record<string, string>; agents: Record<string, string>; markers: Record<string, string>; keys: Record<string, string>; identifiers: Record<string, string> }> {
   const { rows } = await ctx.owner.pool.query("select kind, legacy_id, new_id from cutover.idmap where workspace_id = $1 and kind in ($2, $3)", [ctx.ws, KIND.task, KIND.agent]);
   const of = (kind: string) => Object.fromEntries(rows.filter((r) => r.kind === kind).map((r) => [String(r.legacy_id), String(r.new_id)]));
   const tasks = of(KIND.task);
@@ -98,7 +98,14 @@ async function idmaps(ctx: StepCtx): Promise<{ tasks: Record<string, string>; nu
   const m = await ctx.owner.pool.query("select k.marker, t.number::text from core.task_markers k join core.tasks t on t.workspace_id = k.workspace_id and t.id = k.task_id where k.workspace_id = $1 and k.task_id = any($2::uuid[])", [ctx.ws, Object.values(tasks)]);
   // Every agent's new id by its key: legacy module stores named agents by key.
   const k = await ctx.owner.pool.query("select key, id::text from core.agents where workspace_id = $1", [ctx.ws]);
-  return { tasks, numbers, agents: of(KIND.agent), markers: Object.fromEntries(m.rows.map((r) => [String(r.marker), String(r.number)])), keys: Object.fromEntries(k.rows.map((r) => [String(r.key), String(r.id)])) };
+  // Each carried task's legacy identifier (Paperclip's, or its company prefix and number), as legacy module files named tasks.
+  if (!/^[a-z_][a-z0-9_]*$/.test(ctx.src.pcSchema)) throw new Error(`not a schema name: ${ctx.src.pcSchema}`);
+  const pc = `"${ctx.src.pcSchema}"`;
+  const ids = Object.keys(tasks).length
+    ? await ctx.owner.pool.query(`select i.id::text, coalesce(i.identifier, c.issue_prefix || '-' || i.issue_number) as identifier from ${pc}.issues i join ${pc}.companies c on c.id = i.company_id where i.id::text = any($1::text[])`, [Object.keys(tasks)])
+    : { rows: [] };
+  const identifiers = Object.fromEntries(ids.rows.flatMap((r) => (tasks[String(r.id)] ? [[String(r.identifier), tasks[String(r.id)] ?? ""]] : [])));
+  return { tasks, numbers, agents: of(KIND.agent), markers: Object.fromEntries(m.rows.map((r) => [String(r.marker), String(r.number)])), keys: Object.fromEntries(k.rows.map((r) => [String(r.key), String(r.id)])), identifiers };
 }
 
 /** Runs every loaded module's `legacy_import` over snapshots of the legacy tables it owns. */

@@ -14,7 +14,7 @@ afterEach(async () => {
 
 const TASK = "6f1d2c3a-0000-4000-8000-000000000007";
 
-test("which task opened each PR carries as pr_tasks, by the task's number", async () => {
+test("which task opened each PR carries as pr_tasks, by the task's legacy identifier", async () => {
   h = await githubWorld();
   const root = mkdtempSync(join(tmpdir(), "legacy-gh-"));
   mkdirSync(dirname(join(root, PR_TASKS)), { recursive: true });
@@ -22,7 +22,7 @@ test("which task opened each PR carries as pr_tasks, by the task's number", asyn
     "https://github.com/Acme/App/pull/12": { task: "WOR-42", branch: "agent/WOR-42/fix", held: true },
     "https://github.com/acme/app/pull/13": { task: "WOR-99", branch: "agent/WOR-99/x" },
   }));
-  const run = () => legacyInvoke(h!.h, "github", root, [PR_TASKS], { tasks: { "pc-42": TASK }, numbers: { "pc-42": "42" } });
+  const run = () => legacyInvoke(h!.h, "github", root, [PR_TASKS], { identifiers: { "WOR-42": TASK } });
   const first = await run();
   expect(first).toMatchObject({ ok: true, value: { counts: { pr_tasks: 1 } } });
   expect((first as { value: { dropped: { why: string }[] } }).value.dropped.map((d) => d.why)).toEqual(expect.arrayContaining([expect.stringContaining("1 PR(s) whose ship:stop"), expect.stringContaining("1 PR(s) whose task")]));

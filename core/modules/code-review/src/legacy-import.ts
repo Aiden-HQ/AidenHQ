@@ -69,8 +69,16 @@ export default legacyImport("code-review", async (run) => {
       );
       counts.prs += added.rowCount;
       const carried = new Set<string>();
+      // Legacy spent a push round only on an automatic push batch whose runs all finished, one with a review stored. Its other push
+      // runs are carried as `carried` (standing reviews that spent no round), so the core's round count stays legacy's.
+      const spent = new Set(src.rows(
+        `select r.id from runs r join reviews v on v.run = r.id where r.repo = ? and r.number = ? and r.kind = 'auto' and r.moment = 'push' and r.status in ('done', 'failed')
+         and not exists (select 1 from runs q where q.repo = r.repo and q.number = r.number and q.batch = r.batch and q.status not in ('done', 'failed'))`,
+        str(p.repo), number,
+      ).map((r) => str(r.id)));
       for (const r of src.rows("select * from runs where repo = ? and number = ? and target = 'pr' order by created", str(p.repo), number)) {
-        const m = runOf(r, head);
+        const ran = runOf(r, head);
+        const m = "skip" in ran || ran.kind !== "auto" || str(r.moment) !== "push" || ran.status === "queued" || spent.has(ran.id) ? ran : { ...ran, kind: "carried" };
         if ("skip" in m) {
           skipped[m.skip] = (skipped[m.skip] ?? 0) + 1;
           continue;

@@ -7,21 +7,18 @@ export const PR_TASKS = "data/modules/github/cache/pr-tasks.json";
 
 const Entry = z.object({ task: z.string(), branch: z.string(), held: z.boolean().optional() });
 const URL_ = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/i;
-// Legacy named a task by its identifier (prefix, dash, number); the cutover keeps each task's number.
-const NUMBER = /-(\d+)$/;
 
 export default legacyImport("github", async (run) => {
   const text = run.file(PR_TASKS);
   if (text === undefined) return { counts: {} };
   const entries = z.record(z.string(), z.unknown()).parse(JSON.parse(text));
-  // A carried task by its number: the legacy id each number came from, then that id's new task.
-  const byNumber = new Map(Object.entries(run.idmap.numbers).flatMap(([legacy, n]) => (run.idmap.tasks[legacy] ? [[n, run.idmap.tasks[legacy]] as const] : [])));
   let pr_tasks = 0, unmapped = 0, held = 0;
   await run.db.tx(async (q) => {
     for (const [url, raw] of Object.entries(entries)) {
       const e = Entry.safeParse(raw);
       const at = URL_.exec(url);
-      const task = e.success ? byNumber.get(NUMBER.exec(e.data.task)?.[1] ?? "") : undefined;
+      // Legacy named the task by its identifier: only a task the import carried under that exact identifier owns the PR.
+      const task = e.success ? run.idmap.identifiers[e.data.task] : undefined;
       if (!e.success || !at?.[1] || !task) {
         unmapped++;
         continue;
