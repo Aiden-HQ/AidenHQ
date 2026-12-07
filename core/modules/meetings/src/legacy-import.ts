@@ -29,7 +29,8 @@ const SourceMeta = z.object({
   start_hint: z.string().optional(),
   user_note: z.string().optional(),
   drive: z.object({ web_link: z.string().optional(), version: z.string().optional(), account: z.string().optional() }).optional(),
-  pending_extraction: Extraction.optional(),
+  // The draft is kept with the hash of the note it was made for, its extraction an object or a JSON string.
+  pending_extraction: z.object({ extraction: z.union([Extraction, z.string().transform((t) => Extraction.parse(JSON.parse(t)))]) }).optional(),
 });
 const STATUS = new Set(["pending", "matched", "needs_review", "unmatched", "processed", "failed", "superseded", "ignored"]);
 // A source the scan still lists for work (tools.ts WORK): a failed or unmatched revision is given up after three tries.
@@ -77,7 +78,7 @@ export default legacyImport("meetings", async (run) => {
         [id, fileId, md.drive?.version ?? String(r.modified_at), md.drive?.account ?? null, title, r.modified_at ?? r.first_seen_at, md.drive?.web_link ?? null, doc, r.content_hash, JSON.stringify(hints), status, r.status_detail ?? null, r.attempts, md.user_note ?? null, r.first_seen_at],
       );
       n("sources", rowCount);
-      sources.set(String(r.id), { id, file_id: fileId, title, ...(md.drive?.web_link ? { web_link: md.drive.web_link } : {}), status, ...(md.pending_extraction ? { draft: md.pending_extraction } : {}) });
+      sources.set(String(r.id), { id, file_id: fileId, title, ...(md.drive?.web_link ? { web_link: md.drive.web_link } : {}), status, ...(md.pending_extraction ? { draft: md.pending_extraction.extraction } : {}) });
       if (owed(status, Number(r.attempts)) && r.status_detail !== "no usable content") owe(String(r.id), `source:${id}`, `source.${String(r.status)}`);
     }
 

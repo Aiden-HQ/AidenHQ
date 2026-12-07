@@ -38,12 +38,13 @@ export { translateOffset, type SeqMap } from "./decide.ts";
 // The import steps, in order within each stage: identity and agents before the tasks that name them, history before
 // the obligations that act on it.
 export const identityStep: ImportStep = { name: "identity", stage: "final", run: importIdentity };
+export const pairingsStep: ImportStep = { name: "pairings", stage: "final", run: importPairings };
 // In order within each stage: the owner and projects before the agents and tasks that name them; settings, grants and
 // spend after them (they read agents and tasks through the idmap); markers, memory and Board state on imported tasks.
 const STEPS: ImportStep[] = [
   { name: "warehouse", stage: "pre", run: (ctx) => warehousePre(ctx, ctx.dumpSchema) },
   identityStep,
-  { name: "pairings", stage: "final", run: importPairings },
+  pairingsStep,
   { name: "projects", stage: "final", run: importProjects },
   ...TASK_STEPS,
   { name: "settings", stage: "final", run: settingsFinal },

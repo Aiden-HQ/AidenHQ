@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { pgDumpSchema, type StepCtx } from "../../src/cutover/index.ts";
-import { importPairings } from "../../src/cutover/pairings.ts";
+import { pairingsStep, pgDumpSchema, type StepCtx } from "../../src/cutover/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { buildLegacyMini, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
@@ -29,17 +28,17 @@ test("the owner's Telegram and Slack pairings are carried, once", async () => {
   mini.insert(TELEGRAM, "kv", { k: "owner_chat", v: "5550001" });
   mini.insert(TELEGRAM, "kv", { k: "paired_at", v: "2026-11-01T10:00:00.000Z" });
   mini.insert(SLACK, "pair_owner", { id: 1, user_id: "U0OWNER", channel: "D1", paired_at: Date.parse("2026-11-02T10:00:00Z") });
-  expect(await importPairings(ctx())).toEqual({ legacy: 2, imported: 2, dropped: {} });
+  expect(await pairingsStep.run(ctx())).toEqual({ legacy: 2, imported: 2, dropped: {} });
   const first = await owners();
   expect(first.map((r) => [r.connection, r.identity, (r.paired_at as Date).toISOString()])).toEqual([
     ["slack", "U0OWNER", "2026-11-02T10:00:00.000Z"],
     ["telegram_bot", "5550001", "2026-11-01T10:00:00.000Z"],
   ]);
-  await importPairings(ctx());
+  await pairingsStep.run(ctx());
   expect(await owners()).toEqual(first);
 });
 
 test("an install that never paired carries nothing", async () => {
-  expect(await importPairings(ctx())).toEqual({ legacy: 0, imported: 0, dropped: {} });
+  expect(await pairingsStep.run(ctx())).toEqual({ legacy: 0, imported: 0, dropped: {} });
   expect(await owners()).toEqual([]);
 });
