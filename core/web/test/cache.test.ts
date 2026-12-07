@@ -144,4 +144,40 @@ describe("device cache", () => {
     await tick();
     expect(seen.at(-1)!.data).toEqual({ read: 2 });
   });
+
+  it("a clear reaches the views that are showing the data", async () => {
+    setAccount("a");
+    const seen = await mount("board", async () => ({ who: "a" }));
+    expect(seen.at(-1)!.data).toEqual({ who: "a" });
+    clearCache();
+    await tick();
+    expect(seen.at(-1)!.data).toBeUndefined();
+  });
+
+  it("a 401 on a view with no sign-in handler clears the cache", async () => {
+    setAccount("a");
+    await load("board", async () => ({ who: "a" }));
+    await mount("reach", () => Promise.reject(new Error("sign in")));
+    await tick(50);
+    expect(peek("board")).toBeUndefined();
+  });
+
+  it("another tab's sign-out is not undone by this tab's queued write", async () => {
+    setAccount("a");
+    await load("board", async () => ({ who: "a" }));
+    localStorage.removeItem("aidenhq.cache.account");
+    await tick(1200);
+    expect(localStorage.getItem("aidenhq.cache.data")).toBeNull();
+  });
+
+  it("refreshes that arrive together share one follow-up read", async () => {
+    let n = 0;
+    const seen = await mount("conv", async () => (await new Promise((r) => setTimeout(r, 20)), { read: ++n }));
+    await tick(60);
+    const first = seen.at(-1)!.reload();
+    const second = seen.at(-1)!.reload();
+    const third = seen.at(-1)!.reload();
+    await act(async () => void (await Promise.all([first, second, third])));
+    expect(n).toBe(3);
+  });
 });
