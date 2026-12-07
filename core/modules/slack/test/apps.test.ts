@@ -29,6 +29,13 @@ test("an update lays our manifest on the app's own and keeps what the owner set"
   expect(m.oauth_config.scopes.bot).toContain("chat:write");
 });
 
+test("an update keeps how the app receives events", async () => {
+  const mine = { display_information: { name: "My bot" }, settings: { socket_mode_enabled: false, event_subscriptions: { request_url: "https://mine.example/events" } } };
+  const m = JSON.parse(body(await updateApp({ app_id: "A0123456789", part: "advanced" }, exporting({ ok: true, manifest: mine }))).manifest ?? "{}");
+  expect(m.settings.socket_mode_enabled).toBe(false);
+  expect(m.settings.event_subscriptions.request_url).toBe("https://mine.example/events");
+});
+
 test("an update says why when Slack won't share the app's manifest, and refuses a bad id", async () => {
   await expect(updateApp({ app_id: "A0123456789", part: "basic" }, exporting({ ok: false, error: "invalid_auth" }))).rejects.toThrow("invalid_auth");
   await expect(updateApp({ app_id: "nope", part: "basic" }, exporting({}))).rejects.toThrow("app_id");
