@@ -78,6 +78,7 @@ agents:
         - primer_apply_ops
       ops_mcp?:
         - obsidian_search
+        - obsidian_list
         - obsidian_read
         - obsidian_read_document_map
         - voice_note_read
