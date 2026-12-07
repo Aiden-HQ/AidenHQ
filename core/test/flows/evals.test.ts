@@ -812,6 +812,20 @@ test("a search is answered by the nearest earlier recording of the repo whose wo
   expect(ask("flaky ci")).toBeUndefined();
 });
 
+test("a deploy wait with no recorded deploy at the case is unrecorded, never promised", async () => {
+  const c: EvalCase = { ...syntheticCase(), id: "syn-wait-none", inputs: [{ kind: "owner", text: "Wait for the deploy." }], refs: [], tape: [] };
+  const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 ? { events: calls(call("a", "github__github_wait", { repo: "o/r", sha: "abcdef1", until: "deployed" })) } : { events: answer("Could not arm.") }) });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "wait-none");
+  try {
+    const r = await replayAiden({ ...replayDeps(m), tools: new Map<string, unknown[]>([["github.github_wait", [{ repo: "o/r", number: 1 }]]]) }, c);
+    expect(r.failed).toBeUndefined();
+    expect(r.unanswered.map((u) => u.tool)).toEqual(["github.github_wait"]);
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
 test("a warehouse SQL is answered by the newest recording that reads the same tables", () => {
   expect(tablesOf('SELECT a FROM src_github.Issues i JOIN "src_github"."pulls" p ON 1=1 WHERE x')).toEqual(["src_github.issues", "src_github.pulls"]);
   const rec = (at: number, sql: string, result: string) => ({ at, args: JSON.stringify({ sql }), result });

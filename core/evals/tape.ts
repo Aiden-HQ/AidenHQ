@@ -411,6 +411,11 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
       }
       current.writes.push({ connection: w.connection, tool: w.tool, args: w.args });
       const hit = served(w.connection, w.tool, w.args, false);
+      // A deploy wait with no recorded deploy at the case can't be answered as the module would (it refuses with none known).
+      if (!hit && GITHUB_CONNECTIONS.has(w.connection) && w.tool === "github_wait" && WAIT_ARGS.catch({}).parse(w.args).until === "deployed" && !running()) {
+        await unanswered(`${w.connection}.${w.tool}`, "not_recorded");
+        return { outcome: "failed", error: "not_recorded" };
+      }
       // A wait is the agent's own arming: what the tape did not record is answered as the github module answers.
       return { outcome: "delivered", result: hit?.result ?? (GITHUB_CONNECTIONS.has(w.connection) && w.tool === "github_wait" ? waited(w.args) : "recorded") };
     },
