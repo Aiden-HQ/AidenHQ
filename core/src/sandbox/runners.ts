@@ -97,6 +97,21 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
     }
   };
 
+  // One alert per org per outage (its slots fail together), filed again until the append lands; cleared when the org's runners are healthy.
+  const alerts = new Map<string, { id: string; filed: boolean }>();
+  const alertOrg = async (org: string, since: number, detail: string) => {
+    const key = org.toLowerCase();
+    const a = alerts.get(key) ?? { id: `ci-runners-${key}-${since}`, filed: false };
+    alerts.set(key, a);
+    if (a.filed) return;
+    try {
+      await d.alert(a.id, `CI runners for ${org} are down or cannot register: ${detail}.`);
+      a.filed = true;
+    } catch (e) {
+      console.error("runners: filing the alert failed", e instanceof Error ? e.message : e);
+    }
+  };
+
   /** A start that failed: no token, the launcher refused, or the runner ended within a few seconds of starting (GitHub refused its
    * registration). The org waits 1 s, doubling to a minute; a missing permission is the owner's to fix at once, anything else is
    * told after ten minutes of failures (an outage passes). */
@@ -109,11 +124,9 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
     const b = { delay, next: now + delay, since: fresh ? now : was.since, told: fresh ? false : was.told, last: now };
     backoff.set(key, b);
     console.error(`runners: ${slot}: ${why}; the next attempt waits ${delay / 1000}s`);
+    if (kind === "scope" || now - b.since >= TELL_AFTER_MS) await alertOrg(org, b.since, kind === "scope" ? `the owner's GitHub sign-in cannot manage ${org}'s runners (admin:org)` : why.slice(0, 150));
     if (kind === "scope" || (!b.told && now - b.since >= TELL_AFTER_MS)) {
-      const first = !b.told;
       b.told = true;
-      const detail = kind === "scope" ? `the owner's GitHub sign-in cannot manage ${org}'s runners (admin:org)` : why.slice(0, 150);
-      if (first) await d.alert(`ci-runners-${org.toLowerCase()}-${b.since}`, `CI runners for ${org} are down or cannot register: ${detail}.`).catch((e: unknown) => console.error("runners: filing the alert failed", e instanceof Error ? e.message : e));
       await raise(org, kind === "scope" ? { label: `CI runners for ${org}`, value: `Reconnect GitHub and allow it to manage ${org}'s runners (admin:org); you must be an owner of ${org}.` } : { label: `CI runners for ${org}`, value: `No runner has stayed up for ten minutes: ${why.slice(0, 150)}` });
     }
   }
@@ -155,7 +168,10 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
           started.delete(w.id);
           backoff.delete(w.id);
           // The org's line goes once none of its slots is failing.
-          if (!want.some((x) => x.org === w.org && backoff.has(x.id))) await raise(w.org, null);
+          if (!want.some((x) => x.org === w.org && backoff.has(x.id))) {
+            alerts.delete(w.org.toLowerCase());
+            await raise(w.org, null);
+          }
         }
         continue;
       }

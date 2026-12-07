@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { append } from "../events/index.ts";
+import { fileHostAlert } from "../lifecycle/updates.ts";
 import { reportNeed, type ModuleHost } from "../modhost/index.ts";
 import { mintRunnerToken, RunnerPlan, startRunners, type LauncherClient } from "../sandbox/index.ts";
 import type { SettingsView } from "../settings/index.ts";
@@ -55,9 +55,7 @@ export function startCiRunners(d: { store: Store; host: ModuleHost; ws: Workspac
       const r = await d.store.tx((tx) => reportNeed(tx, d.ws, "github", `${NEED_KEY}${org.toLowerCase()}`, need));
       if ("kind" in r) throw new Error(r.why);
     },
-    async alert(id, text) {
-      await d.store.tx((tx) => append(tx, d.ws, { source: "core", sourceId: `host.alert:${id}`, kind: "host.alert", actor: { kind: "system" }, body: { id, text, severity: "warning", at: new Date().toISOString() } }));
-    },
+    alert: (id, text) => fileHostAlert(d.store, d.ws, { id, text, severity: "warning", at: new Date() }),
     async raisedOrgs() {
       const { rows } = await d.store.pool.query("select lines from core.connections where workspace_id = $1 and name = 'github'", [d.ws]);
       return (Lines.parse(rows[0]?.lines ?? null) ?? []).flatMap((l) => (l.key?.startsWith(NEED_KEY) ? [l.key.slice(NEED_KEY.length)] : []));
