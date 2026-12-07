@@ -11,9 +11,10 @@ const MCP = "https://mcp.acme.example/mcp";
 const REDIRECT = "http://localhost:3121/acme/callback";
 
 /** A vendor whose metadata a test may bend: PRM at the MCP origin, AS metadata and a token endpoint on auth.acme.example.
- *  `failFirst` makes the next N token calls answer 502 before a token; `alwaysDown` answers every token call 502. */
-function vendor(bend: { issuer?: string | null; authorize?: string; resource?: string; refresh?: Record<string, unknown>; begin?: { failFirst?: number; alwaysDown?: boolean } } = {}) {
+ *  `failFirst` makes the next N token calls answer 502 before a token; `alwaysDown` answers every token call 502; `failThenRefuse` makes the first 502 and then invalid_grant. */
+function vendor(bend: { issuer?: string | null; authorize?: string; resource?: string; refresh?: Record<string, unknown>; begin?: { failFirst?: number; alwaysDown?: boolean; failThenRefuse?: boolean } } = {}) {
   let failing = bend.begin?.failFirst ?? 0;
+  let refuse = bend.begin?.failThenRefuse ?? false;
   return (async (url: string) => {
     if (url === MCP) return new Response("", { status: 401 });
     if (url.startsWith("https://mcp.acme.example/.well-known/oauth-protected-resource")) return Response.json({ resource: bend.resource ?? MCP, authorization_servers: ["https://auth.acme.example"] });
@@ -22,10 +23,15 @@ function vendor(bend: { issuer?: string | null; authorize?: string; resource?: s
     if (url === "https://auth.acme.example/register") return Response.json({ client_id: "c-1" });
     if (url === "https://auth.acme.example/token") {
       if (bend.begin?.alwaysDown) return new Response("bad gateway", { status: 502 });
+      if (refuse) {
+        refuse = false;
+        return new Response("bad gateway", { status: 502 });
+      }
       if (failing > 0) {
         failing -= 1;
         return new Response("bad gateway", { status: 502 });
       }
+      if (bend.begin?.failThenRefuse) return Response.json({ error: "invalid_grant", error_description: "Token has been expired or revoked" }, { status: 400 });
       return Response.json({ access_token: "at-1", refresh_token: "rt-1", expires_in: 3600, ...bend.refresh });
     }
     return new Response("", { status: 404 });
@@ -48,6 +54,15 @@ describe("oauth binding", () => {
     const unavailable = oauth({ name: "Acme", mcpUrl: MCP, stateDir: down, fetchImpl: vendor({ begin: { alwaysDown: true } }), wait: async () => {} });
     await expect(unavailable.headers()).rejects.toThrow("Acme is unavailable: its token endpoint answered 502 after 3 tries");
     expect(unavailable.status().state).not.toBe("expired");
+  });
+
+  it("a refusal after an ambiguous 502 is not an expiry", async () => {
+    const dir = tmp();
+    writeFileSync(join(dir, "token.json"), JSON.stringify({ access_token: "old", refresh_token: "rt-1", expires_at: Date.now() - 1, client_id: "c-1", token_endpoint: "https://auth.acme.example/token", endpoint: MCP, resource: MCP }));
+    const down = oauth({ name: "Acme", mcpUrl: MCP, stateDir: dir, fetchImpl: vendor({ begin: { failThenRefuse: true } }), wait: async () => {} });
+    await expect(down.headers()).rejects.toThrow("invalid_grant");
+    // A single-use refresh token may have rotated on the attempt that 502'd, so the refused retry is not proof of expiry.
+    expect(down.status().state).not.toBe("expired");
   });
 
   it("a token is bound to its resource and tenant", async () => {

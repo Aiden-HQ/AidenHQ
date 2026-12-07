@@ -173,7 +173,11 @@ export function createExecutor(d: Deps): Executor {
   // write whose account was removed (or replaced by another under the name `default`) is not sent as another.
   const accountGone = async (r: Row): Promise<string | undefined> => {
     if (!r.account) return undefined;
-    const cred = await d.creds.get(r.connection, r.account).catch(() => undefined);
+    // An outage here is the answer: throw it so the write stops after this one refresh sequence, not a second one.
+    const cred = await d.creds.get(r.connection, r.account).catch((err: unknown) => {
+      if (err instanceof SignInUnavailable) throw err;
+      return undefined;
+    });
     return cred && cred.account !== r.account ? `${r.connection} no longer holds the account ${r.account} this write was filed under` : undefined;
   };
 
@@ -486,7 +490,13 @@ export function createExecutor(d: Deps): Executor {
       if (!o) return failed(`no loaded module serves ${r.connection}`);
       // A setup action runs only as the owner's own press (an owner write), whoever else filed it.
       if (ownerOnly(o.m, r.connection, r.tool) && r.origin?.kind !== "owner") return failed(`${r.connection}.${r.tool} is the owner's own setup action`);
-      const bad = unsound(r) ?? (await accountGone(r));
+      let bad: string | undefined;
+      try {
+        bad = unsound(r) ?? (await accountGone(r));
+      } catch (err) {
+        if (err instanceof SignInUnavailable) return failed(err.message);
+        throw err;
+      }
       if (bad) return failed(bad);
       const call = { ws: w.ws, writeId: w.writeId, connection: r.connection, tool: r.tool, ...(r.account ? { account: r.account } : {}), args: r.args, ...(r.rendered !== null ? { rendered: r.rendered } : {}), effectKey: r.effect_key };
       switch (o.c.transport.kind) {

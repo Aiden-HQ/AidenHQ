@@ -20,8 +20,8 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
   // `clientSecret`: the code exchange must carry exactly this secret (in the body or as Basic auth), else invalid_client.
   // `tokenBody`: the token endpoint answers 200 with this raw text instead of a token.
   // `failRefresh`: the next N refresh calls answer `failStatus` (a token endpoint outage), then a refresh succeeds.
-  // `rateLimit`: every refresh answers 429.
-  const cfg: { expiresIn: number; revoked: boolean; redirect: boolean; revokeStatus: number; clientSecret?: string; tokenBody?: string; hold?: Promise<void>; failRefresh: number; failStatus: number; rateLimit: boolean } = { expiresIn: o.expiresIn ?? 3600, revoked: false, redirect: false, revokeStatus: 200, failRefresh: 0, failStatus: 502, rateLimit: false };
+  // `rateLimit`: every refresh answers 429. `failThenRefuse`: the first refresh answers `failStatus`, the next invalid_grant.
+  const cfg: { expiresIn: number; revoked: boolean; redirect: boolean; revokeStatus: number; clientSecret?: string; tokenBody?: string; hold?: Promise<void>; failRefresh: number; failStatus: number; rateLimit: boolean; failThenRefuse: boolean } = { expiresIn: o.expiresIn ?? 3600, revoked: false, redirect: false, revokeStatus: 200, failRefresh: 0, failStatus: 502, rateLimit: false, failThenRefuse: false };
   let n = 0;
   const pair = (client: string) => {
     n += 1;
@@ -105,6 +105,10 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
           if (grant === "refresh_token") {
             stats.refresh += 1;
             if (cfg.rateLimit) return json({ error: "slow_down" }, 429);
+            if (cfg.failThenRefuse) {
+              cfg.failThenRefuse = false;
+              return new Response("bad gateway", { status: cfg.failStatus });
+            }
             if (cfg.failRefresh > 0) {
               cfg.failRefresh -= 1;
               return new Response("bad gateway", { status: cfg.failStatus });

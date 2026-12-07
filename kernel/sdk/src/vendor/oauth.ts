@@ -173,6 +173,7 @@ interface Endpoints {
 const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/[\w/-]*$/;
 const VENDOR_DOWN = new Set([502, 503, 504]);
 const RETRY_WAITS = [300, 900];
+const RETRY_BUDGET_MS = 15_000;
 export function redirectAllowed(redirectUri: string, boardUrl = process.env.BOARD_URL ?? ""): boolean {
   if (LOOPBACK.test(redirectUri)) return true;
   const board = URL.canParse(boardUrl) ? new URL(boardUrl) : undefined;
@@ -335,14 +336,24 @@ export function oauth(o: OAuthOptions): Auth {
     const secret = t.client_secret ?? o.client?.()?.secret;
     if (secret) body.set("client_secret", secret);
     if (t.resource) body.set("resource", t.resource);
-    // A token endpoint that is down (502, 503, 504 or no answer) is retried a few times, then named as unavailable.
-    const res = await (async (): Promise<Response> => {
+    // A token endpoint that is down (502, 503, 504 or no answer) is retried a few times, then named as unavailable. One
+    // budget bounds the whole sequence, so a hung endpoint costs one timeout and the caller still gets our sentence.
+    // `tried`: an answer after an ambiguous attempt (a 502, 504 or timeout may have been acted on) is not proof a
+    // refusal of the grant is final.
+    const { res, tried } = await (async (): Promise<{ res: Response; tried: number }> => {
+      const deadline = Date.now() + RETRY_BUDGET_MS;
+      const unanswered = (n: number) => new AuthError(`${o.name} is unavailable: its token endpoint did not answer after ${n} tries`);
       for (let tries = 1; ; tries++) {
-        const r = await fetchImpl(endpoint, { method: "POST", body, redirect: "error", headers: { accept: "application/json" }, signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
-        if (r && !VENDOR_DOWN.has(r.status)) return r;
+        // One budget split across the tries still to come, minus the waits between them: a hung endpoint uses all
+        // three tries inside ~15 s and still leaves the caller our answer, rather than 15 s per try.
+        const waitsLeft = RETRY_WAITS.slice(tries - 1).reduce((sum, ms) => sum + ms, 0);
+        const left = Math.floor((deadline - Date.now() - waitsLeft) / (RETRY_WAITS.length + 2 - tries));
+        if (left <= 0) throw unanswered(tries - 1);
+        const r = await fetchImpl(endpoint, { method: "POST", body, redirect: "error", headers: { accept: "application/json" }, signal: AbortSignal.timeout(Math.max(1, left)) }).catch(() => undefined);
+        if (r && !VENDOR_DOWN.has(r.status)) return { res: r, tried: tries };
         const delay = RETRY_WAITS[tries - 1];
         if (delay === undefined) throw new AuthError(`${o.name} is unavailable: its token endpoint ${r ? `answered ${r.status}` : "did not answer"} after ${tries} tries`);
-        await wait(delay);
+        await wait(Math.min(delay, Math.max(0, deadline - Date.now())));
       }
     })();
     const answer = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -353,8 +364,8 @@ export function oauth(o: OAuthOptions): Auth {
       if (!res.ok && typeof answer.error !== "string") throw new AuthError(`${o.name} token endpoint answered ${res.status}`);
       next = parse(answer);
     } catch (err) {
-      // A refusal (invalid_grant) needs the owner; a 5xx is the vendor's and may pass. A refused refresh on a token the vendor still answers (rotated refresh token reused after a restart) is not an expiry.
-      if (res.status < 500) {
+      // A refusal (invalid_grant) needs the owner; a 5xx is the vendor's and may pass. A refused refresh on a token the vendor still answers (rotated refresh token reused after a restart) is not an expiry, and one after an ambiguous retry proves nothing about the grant.
+      if (res.status < 500 && tried === 1) {
         const gone = await refused();
         // A reconnect saved a newer grant while the probe was in flight: its verdict is on the old token.
         if (token() !== t) return token()!;

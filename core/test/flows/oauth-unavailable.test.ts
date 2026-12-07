@@ -5,7 +5,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkspaceId } from "../../src/kinds/index.ts";
-import { canRefresh, createExecutor, createMcp, credentialStore, fileVault, netPolicy, refresh, SignInError, SignInUnavailable, type NetPolicy, type StoredToken } from "../../src/modhost/index.ts";
+import { canRefresh, createExecutor, createMcp, credentialStore, fileVault, netPolicy, refresh, signins, SignInError, SignInUnavailable, type NetPolicy, type StoredToken } from "../../src/modhost/index.ts";
 import type { Registry } from "../../src/modhost/index.ts";
 import { oauthServer } from "../fakes/oauth-server.ts";
 
@@ -76,6 +76,37 @@ test("a 400 invalid_grant is { refused } unchanged, after one attempt", async ()
   expect(await attempt()).toEqual({ refused: "invalid_grant: Token has been expired or revoked" });
   expect(v.stats.refresh).toBe(1);
   expect(canRefresh(token)).toBe(true);
+});
+
+test("a refusal after an ambiguous 502 is not a dead grant: it throws, and the store keeps an unexpired token", async () => {
+  const { v, token, attempt } = setup();
+  v.cfg.failThenRefuse = true;
+  v.cfg.revoked = true;
+  const got = await attempt();
+  // Not `{ refused }`: a single-use refresh token may have rotated on the attempt that 502'd, so this is not proof.
+  expect("refused" in (got as object)).toBe(false);
+  expect(got).toBeInstanceOf(SignInError);
+  expect(v.stats.refresh).toBe(2);
+  // The grant is still refreshable, and a token that has not run out keeps serving.
+  expect(canRefresh(token)).toBe(true);
+  const { net, v: vendor } = setup();
+  vendor.cfg.failThenRefuse = true;
+  vendor.cfg.revoked = true;
+  const ws = WorkspaceId.parse(randomUUID());
+  const vault = fileVault(mkdtempSync(join(tmpdir(), "ahq-oauth-vault-")));
+  const issued = vendor.seed();
+  const store_token = (expires_at: number) =>
+    vault.put(`connections/${ws}/lightdash/default.json`, JSON.stringify({ access_token: issued.access_token, refresh_token: issued.refresh_token, client_id: "client-test", token_endpoint: `${vendor.base}/token`, expires_at, endpoint: `${vendor.base}/mcp`, resource: `${vendor.base}/mcp`, auth: "oauth" }));
+  const decl = { title: "Lightdash Cloud", transport: { kind: "mcp", url: `${vendor.base}/mcp`, auth: { oauth: {} } } };
+  const ownerOf = () => ({ name: "lightdash", manifest: { title: "Lightdash", connections: { lightdash: decl } } });
+  const query = async () => ({ rows: [{ account: "default", is_default: true }] });
+  const store = { query, tx: async (fn: (tx: unknown) => Promise<unknown>) => fn({ query }), pool: { query } };
+  const creds = credentialStore({ store: store as never, ws, vault, registry: { ownerOf, modules: new Map() } as unknown as Registry, net, wait: noWait });
+  // Not yet run out: the refusal after the retry leaves the stored token serving, and nothing lapses it.
+  store_token(Date.now() + 30_000);
+  expect(await creds.get("lightdash")).toMatchObject({ value: issued.access_token });
+  expect(vendor.stats.refresh).toBe(2);
+  vendor.stop();
 });
 
 // A connection's title names the vendor; a refresh's outage reaches the caller instead of reading as a missing sign-in.
@@ -153,4 +184,19 @@ test("a write fails with the outage sentence, not the connect hint", async () =>
   });
   const out = await executor.execute({ ws, writeId: "w1" as never, connection: "lightdash", tool: "list_projects", args, rendered, effectKey: "e1" });
   expect(out).toEqual({ outcome: "failed", error: "Lightdash Cloud is unavailable: its token endpoint answered 502 after 3 tries" });
+});
+
+// The live check (the owner's Test) reads the outage, never marks the sign-in expired, and names no reconnect.
+test("a connection check shows the outage and never marks the sign-in needs_connect", async () => {
+  const decl = { title: "Lightdash Cloud", transport: { kind: "mcp", url: "https://lightdash.example/mcp", auth: { oauth: {} } } };
+  const ownerOf = () => ({ name: "lightdash", manifest: { title: "Lightdash", signins: [{ id: "lightdash", connection: "lightdash" }], connections: { lightdash: decl } } });
+  const marked: string[] = [];
+  const creds = { get: async () => { throw new SignInUnavailable("Lightdash Cloud is unavailable: its token endpoint answered 503 after 3 tries"); }, setStatus: async (c: string) => void marked.push(c) };
+  const signin = signins({
+    store: {} as never, ws: WorkspaceId.parse(randomUUID()), vault: {} as never,
+    registry: { ownerOf, modules: new Map([["lightdash", { name: "lightdash", manifest: ownerOf().manifest }]]) } as unknown as Registry,
+    net: netPolicy({ allow: [], allowHttp: true }), creds: creds as never, probe: async () => ({ kind: "ok", result: {} }),
+  });
+  expect(await signin.check("lightdash")).toEqual({ ok: false, problem: "Lightdash Cloud is unavailable: its token endpoint answered 503 after 3 tries", fix: "try again when the vendor is back; no need to reconnect" });
+  expect(marked).toEqual([]);
 });
