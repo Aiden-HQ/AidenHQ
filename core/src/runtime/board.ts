@@ -258,7 +258,6 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
             const page = pageOf(ws, id);
             return page ? allowedKeysOf(page, settings.catalog(ws), p.ports.modules(ws)) : undefined;
           },
-          claimed: (ws) => [...new Set(pages.pages(ws).flatMap((x) => x.settings ?? []))],
         },
         sources: {
           resync: p.sources?.resync ?? (async () => refuse("not_wired", "this kernel runs no source runner")),

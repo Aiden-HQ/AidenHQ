@@ -144,7 +144,7 @@
     cap.addEventListener("input", () => later(typing, 200));
     cap.addEventListener("change", () => { unlater(typing); const x = capOk(); if (x !== undefined) return edit(n, { day_cap_usd: x }); cap.value = String(a.day_cap_usd ?? 5); say("The cap is dollars, from 0 to 100.", true); });
     return [h("div", { className: "sec last" },
-      srow("Schedule", ["When a pass starts by itself. On request waits for Run now. After deploy runs once the app has a new deploy."], seg(n, "schedule", schedFor(a), a.schedule ?? "on-request", (v) => edit(n, { schedule: v }))),
+      srow("Schedule", ["When a pass starts by itself. On request waits for Run now. After deploy runs when the app has a new deploy or its repo gets a push."], seg(n, "schedule", schedFor(a), a.schedule ?? "on-request", (v) => edit(n, { schedule: v }))),
       srow("Depth", ["Scan reads pages signed out. Standard also tests as the signed-in account and renders the top fixes. Thorough goes further, on the advisor model."], seg(n, "spend", SPEND, a.spend ?? "standard", (v) => edit(n, { spend: v }))),
       srow("What a pass may do", [own ? "An app on this AidenHQ is always read only." : "Read only loads pages. Test data lets the test account change its own data: deletes, payments, sends and invites stay blocked. Anything allows everything."], own ? h("span", { className: "soft", textContent: "Read only, always" }) : seg(n, "live_mode", MODE, a.live_mode ?? "read", (v) => edit(n, { live_mode: v }))),
       srow("Daily cap", ["The most a day of passes on this app may cost. Run now is refused once it is spent."], h("label", { className: "usd" }, "$", cap, "a day")),
@@ -182,9 +182,12 @@
     }
     return { data, type };
   }
+  // Each screenshot is fetched once: a redraw (a pass being followed) reuses the one in flight or finished.
+  const images = new Map();
+  const imageOf = (run, name) => (images.has(`${run}/${name}`) ? images : images.set(`${run}/${name}`, fetchImage(run, name))).get(`${run}/${name}`);
   function shot(run, name) {
     const box = h("div", { className: "shot" }, h("span", { textContent: "Loading…" }));
-    fetchImage(run, name).then((f) => box.replaceChildren(h("img", { src: `data:${f.type};base64,${f.data}`, alt: name.replace(/\.\w+$/, "").replace(/[-_]/g, " "), loading: "lazy" })), (e) => (box.firstChild.textContent = e.message === "too large" ? "Too large to show here" : "Not kept"));
+    imageOf(run, name).then((f) => box.replaceChildren(h("img", { src: `data:${f.type};base64,${f.data}`, alt: name.replace(/\.\w+$/, "").replace(/[-_]/g, " "), loading: "lazy" })), (e) => (box.firstChild.textContent = e.message === "too large" ? "Too large to show here" : "Not kept"));
     return box;
   }
   function detail(r) {
@@ -265,7 +268,7 @@
   }
   // A pass under way is followed while the page is open; an edit or an open run is never redrawn under the owner.
   let ticks = 0;
-  setInterval(() => { ticks++; if (ov && !draft && !document.activeElement?.matches?.("input") && (starting.size || (ticks % 3 === 0 && ov.apps.some((a) => a.active)))) refresh().catch(() => {}); }, 3000);
+  setInterval(() => { ticks++; if (ov && !document.activeElement?.matches?.("input") && (starting.size || (ticks % 3 === 0 && ov.apps.some((a) => a.active)))) refresh().catch(() => {}); }, 3000);
   start("ui-testing", load);
 </script>
 </body>
