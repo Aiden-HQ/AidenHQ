@@ -32,6 +32,7 @@ import { HostRefused, opNamespaces, startWorkers, type CallBy, type HostFn, type
 export { adapterClient, adapterKeys, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts, type AdapterPairing } from "./adapter-client.ts";
 export { ADDED_CALLBACK, ADDED_MODULE, ADDED_NAME, propose, type Added, type AddedAuth, type AddedDef, type AddedRow, type AddedSecrets, type AddedTool, type DraftTest } from "./added.ts";
 export { appSchema, appSources, appTokenSecret, mountAppCalls, type AppCaller, type AppCalls, type Apps } from "./apps.ts";
+export { appUrl, createGate, gateSecret, gateTable, identityKeys, whoIs, GATE_HEADER, type Gate, type GateDeps, type GateTable } from "./gate.ts";
 export { connectionDir, type Credential, type CredentialStore } from "./credentials.ts";
 export { canRefresh, StoredToken } from "./oauth.ts";
 export { hostMatches, type Credentials } from "./host-api.ts";

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
-import { appSchema, appSources, appTokenSecret } from "../../src/modhost/index.ts";
+import { appSchema, appSources, appTokenSecret, GATE_HEADER, gateSecret } from "../../src/modhost/index.ts";
 import { loginPool } from "../../src/store/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
@@ -45,14 +45,14 @@ async function appsWorld(executor?: Executor) {
   const call = async (app: string, tool: string, args: Record<string, unknown> = {}, request?: string, as = token(app)) => {
     const res = await fetch(`${http.url}/apps/v1/c/notes/mcp`, {
       method: "POST",
-      headers: { authorization: `Bearer ${as}`, "content-type": "application/json" },
+      headers: { authorization: `Bearer ${as}`, "content-type": "application/json", [GATE_HEADER]: gateSecret(w.vault.vault) },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: args, ...(request ? { _meta: { idempotency_key: request } } : {}) } }),
     });
     const body: { result?: unknown; error?: { message: string } } = await res.json();
     return { status: res.status, record: res.headers.get("x-aidenhq-record"), ...body };
   };
   const status = async (app: string, record: string) => {
-    const res = await fetch(`${http.url}/apps/v1/records/${record}`, { headers: { authorization: `Bearer ${token(app)}` } });
+    const res = await fetch(`${http.url}/apps/v1/records/${record}`, { headers: { authorization: `Bearer ${token(app)}`, [GATE_HEADER]: gateSecret(w.vault.vault) } });
     return { status: res.status, body: await res.json() };
   };
   const republish = async (module: string, edit: (apps: Record<string, unknown>[]) => Record<string, unknown>[]) => {
