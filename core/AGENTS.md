@@ -133,6 +133,15 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   private address allowed). An official module's services are the release's `foreign.<module>.services` in `release-pins.json`
   (`src/updater/module-services.ts`: images, vault files, read-only host mounts, loopback ports, volume owners, and what a cutover
   carries from legacy, `src/updater/services-carry.ts`); `test/updater/module-services.test.ts` keeps them in step with the manifests.
+- The cutover's census (`src/cutover/census.ts` over the map in `src/cutover/map.ts`) refuses only real hazards: a store handed to a module
+  with no `legacy_import`, a value the import cannot map, an undelivered event queue. Legacy data no official module owns (a local or
+  third-party module's folder, a store, table or file the map does not name) is copied untouched into `<data>/legacy-archive/` (local
+  modules under `local-modules/<name>/`) by `import --archive` as root once legacy is stopped (`src/cutover/archive.ts`), kept there,
+  listed in the import report and reported once by the chief of staff; a module's `legacy_import` may read it from there later.
+  What of the warehouse the import cannot carry (a schema neither `src_*` nor `app_*`, a keyless `src_*` table) is dumped whole
+  (custom format) into `legacy-archive/warehouse/` the same way. Live data is carried, never archived: the local code host's bare
+  repositories go whole into the kernel's (`carryLocalRepos`), the server manager's state folder into its service's volume.
+  `test/flows/cutover-census.test.ts` checks the map names every store, table and file legacy's official modules and kernel can create.
 - The release image and the kernel's lifecycle (phase 7): `Dockerfile` (build context: the repository root; `bun run build:image`) holds the
   kernel, the module host, the Board web and the launcher entry behind `ENTRYPOINT aidenhq` (`bin/aidenhq.ts`: `kernel`, `migrate`,
   `schema --packaged`, `prepared`, `open --release <r>`, `ready`, `sandbox-args`, `launcher`). `src/lifecycle/` is the reopen gate (a kernel

@@ -120,6 +120,8 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     retireServe: async () => undefined,
     warehouseAccess: async () => ({ network: "app-warehouse", url: "postgres://u:p@wh:5432/d" }),
     dumpAppSchemas: () => call("legacy.dumpAppSchemas", () => undefined),
+    archiveWarehouse: () => call("legacy.archiveWarehouse", () => []),
+    localRepos: () => call("legacy.localRepos", () => []),
     exposureMode: async () => "tailscale",
     archiveVault: () => call("legacy.archiveVault", () => undefined),
     lockApply: () => call("legacy.lockApply", () => void (L.locked = true)),
@@ -221,6 +223,8 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     appsPlan: () => call("core.appsPlan", () => C.apps),
     copyAppVolume: (_r, app) => call(`core.copyAppVolume ${app}`, () => void C.copied.push(app)),
     carryServices: (_r, data) => call(`core.carryServices ${data}`, () => []),
+    legacyArchive: () => call("core.legacyArchive", () => []),
+    carryLocalRepos: () => call("core.carryLocalRepos", () => []),
     restorePaperclip: () => call("core.restorePaperclip", () => undefined),
     prepared: () => call("core.prepared", () => undefined),
     stop: () => call("core.stop", () => C.running.clear()),
@@ -343,13 +347,13 @@ describe("cutover", () => {
   test("each stage reads a fresh staged copy; the DDL comes before pre, legacy's vault before tail, and good drops the copies", async () => {
     const t = setup();
     await cutover(t.deps(), ROOT, { ...opts, connections: { slack: { source: "slack", account: "T1" } } });
-    const steps = t.w.log.filter((l) => /^(core\.(stage|legacyVault|unstage|connections|carryServices)|legacy\.(dumpAppSchemas|archiveVault)|kernel import)/.test(l));
+    const steps = t.w.log.filter((l) => /^(core\.(stage|legacyVault|unstage|connections|carryServices|carryLocalRepos|legacyArchive)|legacy\.(dumpAppSchemas|archiveVault|archiveWarehouse)|kernel import)/.test(l));
     expect(steps).toEqual([
       "core.connections", "kernel import --check --owner owner@example.com",
       "core.connections", "legacy.dumpAppSchemas", "core.stage", "kernel import --stage pre --owner owner@example.com",
       "core.connections", "core.stage", "kernel import --stage final --owner owner@example.com",
-      // Legacy's own services' data goes over after its vault is unpacked and before the tail reads it.
-      "core.connections", "core.stage", "legacy.archiveVault", "core.legacyVault", `core.carryServices ${ROOT}/data`, "kernel import --stage tail --owner owner@example.com",
+      // Legacy's own services' data goes over after its vault is unpacked, and what no official module owns is archived, before the tail reads it.
+      "core.connections", "core.stage", "legacy.archiveVault", "core.legacyVault", `core.carryServices ${ROOT}/data`, "core.carryLocalRepos", "legacy.archiveWarehouse", "core.legacyArchive", "kernel import --stage tail --owner owner@example.com",
       "core.unstage", "kernel import --report --post",
     ]);
     expect((await t.read()).connections).toEqual({ slack: { source: "slack", account: "T1" } });

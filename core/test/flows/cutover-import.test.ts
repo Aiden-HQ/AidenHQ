@@ -18,25 +18,25 @@ describe("census", () => {
 
   const run = async (mini: LegacyMini) => census({ root: mini.root, pcSchema: "cutover_pc", warehouseUrl: wh.url });
 
-  test("every legacy table is classified", async () => {
+  test("every legacy table is classified, and one the map does not name is archived, never refused", async () => {
     const mini = buildLegacyMini();
     try {
-      expect((await run(mini)).unclassified).toEqual([]);
+      expect(await run(mini)).toMatchObject({ unclassified: [], archive: [] });
       mini.exec("data/kernel/kernel.db", "create table brand_new (id text)");
-      expect((await run(mini)).unclassified).toEqual([{ store: "data/kernel/kernel.db", table: "brand_new" }]);
+      expect(await run(mini)).toMatchObject({ unclassified: [], archive: [{ rel: "data/kernel/kernel.db", tables: ["brand_new"] }] });
     } finally {
       mini.close();
     }
   });
 
-  test("a store the map does not name is unclassified whole", async () => {
+  test("a module folder the map names nothing in is archived whole", async () => {
     const mini = buildLegacyMini({ stores: ["data/kernel/kernel.db"] });
     try {
       const { DatabaseSync } = await import("node:sqlite");
       const { mkdirSync } = await import("node:fs");
       mkdirSync(`${mini.root}/data/modules/novel/svc`, { recursive: true });
       new DatabaseSync(`${mini.root}/data/modules/novel/svc/novel.sqlite`).exec("create table t (id text)");
-      expect((await run(mini)).unclassified).toEqual([{ store: "data/modules/novel/svc/novel.sqlite", table: "*" }]);
+      expect(await run(mini)).toMatchObject({ unclassified: [], archive: [{ rel: "data/modules/novel/" }] });
     } finally {
       mini.close();
     }
@@ -61,15 +61,13 @@ describe("census", () => {
     }
   });
 
-  test("a warehouse schema outside src_/app_ or a keyless copied table fails the census", async () => {
+  // The cutover verb dumps them into the archive instead (warehouse-quiesce.test.ts).
+  test("a warehouse schema outside src_/app_ or a keyless copied table no longer stops the census", async () => {
     const mini = buildLegacyMini({ stores: [] });
     try {
       await wh.store.tx((tx) => tx.query("create schema odd; create table src_slack.keyless (seq bigint)"));
       const { unclassified } = await run(mini);
-      expect(unclassified).toEqual([
-        { store: "warehouse", table: "schema:odd" },
-        { store: "warehouse", table: "no-primary-key:src_slack.keyless" },
-      ]);
+      expect(unclassified).toEqual([]);
     } finally {
       await wh.store.tx((tx) => tx.query("drop schema odd; drop table src_slack.keyless"));
       mini.close();

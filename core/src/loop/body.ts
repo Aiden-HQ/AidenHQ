@@ -16,7 +16,7 @@ import { cap, fence } from "./fence.ts";
 import { parse, type ParseTurn } from "./parse.ts";
 import { suspends, type Item, type ToolView } from "./render.ts";
 import type { CodeSession } from "../sandbox/index.ts";
-import type { AppRequestPort, DeployPort, PageFetch, SetupGuidePort } from "./core-kit.ts";
+import type { AppRequestPort, DeployPort, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
 import type { StreamBus } from "./stream.ts";
 import { billedTurn } from "./billing.ts";
 import { coreToolOf, refOf, runCore, sideCall, type BilledCall, type Status, type ToolEnv } from "./tools.ts";
@@ -64,6 +64,7 @@ type BodyDeps = ContextDeps & {
   appRequest?: AppRequestPort;
   setupGuide?: SetupGuidePort;
   fetchPage?: PageFetch;
+  searchTasks?: TaskSearch;
   deploy?: DeployPort;
 };
 
@@ -190,6 +191,7 @@ export function createBody(d: BodyDeps): AttemptBody {
         ...(d.appRequest ? { appRequest: d.appRequest } : {}),
         ...(d.setupGuide ? { setupGuide: d.setupGuide } : {}),
         ...(d.fetchPage ? { fetchPage: d.fetchPage } : {}),
+        ...(d.searchTasks ? { searchTasks: d.searchTasks } : {}),
         ...(d.deploy ? { deploy: d.deploy } : {}),
         counters: { created: 0 },
       };

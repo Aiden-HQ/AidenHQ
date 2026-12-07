@@ -335,7 +335,7 @@ type SearchRow = { id: TaskId; identifier: string; title: string; status: string
 // The query: every typed term ANDed, each term's words as a phrase and the last term's as prefixes (so `kernel/src/jo`
 // and `dispat` match as typed), OR cosine ≥ the threshold over embedded rows. Each side brings its best 50 and the
 // union is ranked by reciprocal-rank fusion. A task whose identifier is the query ranks first and meaning adds nothing.
-export async function search(tx: Tx, ws: WorkspaceId, q: string, o: { limit: number; vector?: number[] | null; model: string }): Promise<{ rows: SearchRow[]; semantic: boolean }> {
+export async function search(tx: Tx, ws: WorkspaceId, q: string, o: { limit: number; vector?: number[] | null; model: string; open?: boolean }): Promise<{ rows: SearchRow[]; semantic: boolean }> {
   const terms = q.replace(/\\/g, " ").split(/\s+/).filter(Boolean).slice(0, 32);
   const v = o.vector ?? null;
   if (!terms.length) return { rows: [], semantic: v !== null };
@@ -354,13 +354,13 @@ export async function search(tx: Tx, ws: WorkspaceId, q: string, o: { limit: num
          case when q.tq is not null and s.tsv @@ q.tq then ts_rank_cd(s.tsv, q.tq) end as lex,
          case when q.v is not null and s.embedding is not null and s.model = $4 then 1 - (s.embedding <=> q.v) end as cos
        from core.task_search s join core.tasks t on t.workspace_id = s.workspace_id and t.id = s.task_id, q
-       where s.workspace_id = $1 and ((q.tq is not null and s.tsv @@ q.tq) or (q.v is not null and s.embedding is not null and s.model = $4 and 1 - (s.embedding <=> q.v) >= $5))),
+       where s.workspace_id = $1 and ($8::boolean is not true or t.status not in ('done', 'cancelled')) and ((q.tq is not null and s.tsv @@ q.tq) or (q.v is not null and s.embedding is not null and s.model = $4 and 1 - (s.embedding <=> q.v) >= $5))),
      r as (
        select *, row_number() over (order by own desc, lex desc nulls last, id) as lr, row_number() over (order by cos desc nulls last, id) as cr, bool_or(own) over () as found
        from m)
      select id, 'T-' || number as identifier, title, status, own, lex, cos from r
      where (lex is not null and lr <= $7) or (cos >= $5 and not found and cr <= $7)`,
-    [ws, terms.map((t) => t.toLowerCase()), vec(v), o.model, THRESHOLD, q.trim().toLowerCase(), PER_SIDE],
+    [ws, terms.map((t) => t.toLowerCase()), vec(v), o.model, THRESHOLD, q.trim().toLowerCase(), PER_SIDE, o.open === true],
   );
   const hits = rows.map((r) => Hit.parse(r));
   const rank = (key: "lex" | "cos") => new Map(hits.filter((h) => h[key] !== null).sort((a, b) => (b[key] ?? 0) - (a[key] ?? 0) || (a.id < b.id ? -1 : 1)).map((h, i) => [h.id, i + 1]));
