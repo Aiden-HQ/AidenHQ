@@ -13,4 +13,6 @@ test("removed whole, even when removing one exposes another; refused when left",
   };
   expect(() => noInstanceDetails("at 10.0.0.9", "review", refuse)).toThrow("instance details in a GitHub review: 10.0.0.9");
   expect(noInstanceDetails("clean", "review", refuse)).toBe("clean");
+  // A host that Markdown or HTML formatting splits in the source still shows whole on GitHub.
+  expect(() => noInstanceDetails("on box.<b>tail1</b>.ts.net", "review", refuse)).toThrow("box.tail1.ts.net");
 });

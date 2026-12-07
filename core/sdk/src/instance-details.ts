@@ -40,8 +40,23 @@ export function withoutInstanceDetails(text: string): string {
   return out;
 }
 
-/** Refuses text that still names the instance (the backstop after `withoutInstanceDetails`); returns the text unchanged. */
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+
+/** The text as GitHub displays it: entities decoded, comments and tags dropped, Markdown escapes and emphasis removed, so a name split by formatting still reads whole. */
+function rendered(text: string): string {
+  let t = text;
+  for (let i = 0; i < 3; i++) t = t.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{2,8}));?/gi, (m, d, h, n) => (d ? String.fromCodePoint(Math.min(+d, 0x10ffff)) : h ? String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)) : (ENTITIES[n.toLowerCase()] ?? m)));
+  return t
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, "")
+    .replace(/<\/?[a-z][^>]*>/gi, "")
+    .normalize("NFKC")
+    .replace(/\\(?=[!-/:-@[-`{-~])/g, "")
+    .replace(/[*_~`]/g, "");
+}
+
+/** Refuses text that still names the instance, as written or as GitHub displays it (the backstop after `withoutInstanceDetails`); returns the text unchanged. */
 export function noInstanceDetails(text: string, what: string, refuse: (why: string) => never): string {
-  const left = instanceDetailsIn(normal(text));
+  const written = normal(text);
+  const left = [...new Set([...instanceDetailsIn(written), ...instanceDetailsIn(rendered(written))])];
   return left.length ? refuse(`instance details in a GitHub ${what}: ${left.slice(0, 8).join(", ")}. A GitHub thread is outside the instance; leave out its hosts, addresses and paths.`) : text;
 }

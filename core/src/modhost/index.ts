@@ -486,7 +486,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     // The per-task brake on an agent's notices applies here as it does to the agent's own `notify` tool.
     const recorded = await store.tx(async (tx) => {
       if (!(await holds(tx, ref))) return undefined;
-      const limit = await notifyBrake(tx, ref.ws, { agent: ref.agent, task: ref.task, kind: n.notice.kind, now: (o.now ?? (() => new Date()))(), timezone: o.timezone ?? "UTC" });
+      const limit = await notifyBrake(tx, ref.ws, { agent: ref.agent, task: ref.task, kind: n.notice.kind, now: (o.now ?? (() => new Date()))(), timezone: o.timezone ?? "UTC", key: { source: n.module, id: `notice:${ref.task}:${n.key}` } });
       if (limit) return { limit };
       await recordNotice(tx, ref.ws, { source: n.module, key: `notice:${ref.task}:${n.key}`, actor: { kind: "agent", agent: ref.agent, attempt: ref.attempt }, task: ref.task, notice: n.notice });
       return {};

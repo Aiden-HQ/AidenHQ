@@ -150,7 +150,7 @@ const QUIET_RUN_EVENT = `exists (
   select 1 from core.attempts q join core.tasks qt on qt.workspace_id = q.workspace_id and qt.id = q.task_id
   where q.workspace_id = l.workspace_id and q.id::text = l.actor->>'attempt' and q.state = 'done'
     and (qt.schedule_id is not null or exists (select 1 from core.subscriptions s where s.workspace_id = qt.workspace_id and s.task_id = qt.id and s.routine is not null))
-    and not exists (select 1 from events.log e where e.workspace_id = q.workspace_id and e.actor->>'attempt' = q.id::text and e.kind not in ('attempt.started', 'attempt.done', 'task.done', 'task.cancelled'))
+    and not exists (select 1 from events.log e where e.workspace_id = q.workspace_id and e.actor->>'attempt' = q.id::text and not (e.kind in ('attempt.started', 'attempt.done') or (e.kind in ('task.done', 'task.cancelled') and e.task_id = q.task_id)))
     and not exists (select 1 from core.comments c where c.workspace_id = q.workspace_id and c.author->>'attempt' = q.id::text)
     and not exists (select 1 from core.writes x where x.workspace_id = q.workspace_id and x.attempt_id = q.id))`;
 

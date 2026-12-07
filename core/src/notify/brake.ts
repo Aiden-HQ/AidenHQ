@@ -9,10 +9,11 @@ import { startOfDay } from "./day.ts";
 export const NOTIFY_LIMIT = 5;
 
 /** The refusal that tells the agent what to do instead, or undefined when the notice may go. */
-export async function notifyBrake(tx: Tx, ws: WorkspaceId, o: { agent: AgentId; task: TaskId; kind: string; now: Date; timezone: string }): Promise<string | undefined> {
+export async function notifyBrake(tx: Tx, ws: WorkspaceId, o: { agent: AgentId; task: TaskId; kind: string; now: Date; timezone: string; /** The notice's own event key: a retry of one already recorded is not counted against itself. */ key: { source: string; id: string } }): Promise<string | undefined> {
   if (o.kind === "decision") return undefined;
   // One writer per agent and task at a time, so the count below is the count at the moment this notice is recorded.
   await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`core.notify_brake:${ws}:${o.agent}:${o.task}`]);
+  if ((await tx.query("select 1 from events.log where workspace_id = $1 and source = $2 and source_id = $3", [ws, o.key.source, o.key.id])).rowCount) return undefined;
   const { rows } = await tx.query(
     `select count(*)::int as n from events.log l
       where l.workspace_id = $1 and l.kind = 'notice.owner' and l.task_id = $2 and l.actor->>'agent' = $3::text

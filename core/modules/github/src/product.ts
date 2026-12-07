@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
-import { z, type HostApi } from "@aidenhq/core-sdk";
+import { noInstanceDetails, withoutInstanceDetails, z, type HostApi } from "@aidenhq/core-sdk";
 import { NAME, Refused, request, type GitHub } from "./client.ts";
 import { ownerTerms, scrubProblems, scrubText } from "./scrub.ts";
 import { read, write, type Read, type Write } from "./tool.ts";
@@ -147,6 +147,10 @@ export const productWrites: Record<string, Write> = {
       const { repo, terms } = await product(ctx);
       const [owner, name] = repo;
       signedClean(a.body, terms, "issue");
+      const deny = (why: string): never => {
+        throw new Refused(why);
+      };
+      noInstanceDetails(`${a.title}\n${a.body}`, "issue", deny);
       if (a.comments_on !== undefined) {
         const number = commentsOnTarget(owner, name, a.comments_on);
         const t = await gh.get<{ state?: string; pull_request?: unknown }>(`/repos/${owner}/${name}/issues/${number}`);
@@ -165,7 +169,8 @@ export const productWrites: Record<string, Write> = {
       const hits = scrubProblems([a.fingerprint, a.title, body].join("\n"), terms);
       if (hits.length) throw new Refused(`owner data can't go into a public issue; redact these and file again: ${hits.join("; ")}`);
       if (a.comments_on !== undefined) commentsOnTarget(repo[0], repo[1], a.comments_on);
-      return { ...a, body };
+      // The product repo's threads are public: the instance's hosts and home paths in a log are taken out.
+      return { ...a, title: withoutInstanceDetails(a.title), body: withoutInstanceDetails(body) };
     },
   ),
 };

@@ -248,7 +248,6 @@ test("a run that makes no progress is stopped with its reason, while a write or 
   w = await loopWorld({ attempts: 1, leaseSeconds: 1_000_000, reads: () => (onRead(), { kind: "ok", result: "same" }) });
   const agent = await w.agent("looper");
   await w.tool(agent, "slack", "read");
-  await w.tool(agent, "slack", "post", { access: "write" });
   const loops = Array.from({ length: 20 }, (_, i) => ({ events: calls(fnCall(`r${i}`, "slack__read", '{"q":"x"}')) }));
   w.or.reply(...loops);
   const a = await w.task(agent, { title: "a" });
@@ -261,7 +260,7 @@ test("a run that makes no progress is stopped with its reason, while a write or 
   ran = 0;
   const mixed = [
     ...Array.from({ length: 15 }, (_, i) => ({ events: calls(fnCall(`s${i}`, "slack__read", '{"q":"x"}')) })),
-    { events: calls(fnCall("w", "slack__post", '{"q":"y"}')) },
+    { events: calls(fnCall("w", "core__memory_note", '{"fact":"checked","src":"https://example.test"}')) },
     ...Array.from({ length: 15 }, (_, i) => ({ events: calls(fnCall(`t${i}`, "slack__read", '{"q":"x"}')) })),
     { events: answer("Done.") },
   ];
@@ -269,6 +268,12 @@ test("a run that makes no progress is stopped with its reason, while a write or 
   const b = await w.task(agent, { title: "b" });
   await w.settled(b);
   expect((await w.comments(b)).map((c) => c.body)).toEqual(["Done."]);
+
+  // (b2) a write later in the same batch cannot erase a limit the batch's reads already reached.
+  w.or.reply({ events: calls(...Array.from({ length: 20 }, (_, i) => fnCall(`q${i}`, "slack__read", '{"q":"x"}')), fnCall("qw", "core__memory_note", '{"fact":"checked","src":"https://example.test"}')) });
+  const bb = await w.task(agent, { title: "batch" });
+  await until("the attempt fails", async () => (await w?.attempts(bb))?.[0]?.state === "failed" || undefined);
+  expect((await w.attempts(bb))[0]?.why).toStartWith("the same read repeated 20 times with no write");
 
   // (c) no write for 35 minutes (each read takes 12): stopped on the 3rd read's turn; 
   let clock = 0;

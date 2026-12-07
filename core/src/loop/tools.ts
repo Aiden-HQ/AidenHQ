@@ -281,7 +281,7 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       const held = await a.step(name, () =>
         store.tx(async (tx) => {
           if (!(await holds(tx, refOf(a)))) throw stale();
-          const limit = await notifyBrake(tx, ws, { agent: a.agent, task: a.task, kind: p.kind, now: e.now(), timezone: e.facts().timezone });
+          const limit = await notifyBrake(tx, ws, { agent: a.agent, task: a.task, kind: p.kind, now: e.now(), timezone: e.facts().timezone, key: { source: "core", id: a.effectKey(name) } });
           if (limit) return limit;
           await recordNotice(tx, ws, { source: "core", key: a.effectKey(name), actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, task: a.task, notice: p });
           return null;
