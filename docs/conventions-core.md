@@ -171,13 +171,37 @@ cite them) for any change under `core/`.
   or running, and, for a session, while its work item is live. It never names an attempt, so it survives lease
   reclaims, retries and contract successors and dies with a relaunch. No vendor credential ever enters a box. Enforced
   by: `core/test/flows/identity.test.ts`, `core/test/flows/sandbox-gateway.test.ts`.
+- **[R:core.box-no-credentials]** No vendor credential ever enters a box: repos arrive as kernel-made bundles, reads go
+  through granted read tools, and writes go through write tools (`code.push`), where the kernel pushes what the session
+  left. An untrusted session (its task's code came from outside the repository) gets no read tools and is never pushed.
+  Enforced by: `core/test/flows/sandbox-gateway.test.ts`, `core/test/flows/code-push.test.ts`. See ADR 0022.
 - **[R:core.repo-declares-computer]** A repo's coding environment and evidence are declared in its own
   `.aidenhq/computer.yaml`, read at launch from the default-branch head; the core assumes no repo, toolchain or host.
   Enforced by: `core/test/flows/sandbox-decide.test.ts`, `core/test/sandbox/code-session.test.ts`.
 - **[R:core.evidence-bound]** A coding session is `done` only when every check its repo declares ran at the final head
   on a clean tree and passed; missing evidence never passes, and the caller cannot narrow the declared set. Enforced by:
   `core/test/flows/sandbox-decide.test.ts`.
+- **[R:core.board-contract]** Every Board API route is one `Route` in `core/src/board`, with a Zod input and output in
+  `core/src/board/contract.ts`; the gate parses both and returns a refusal whole (`{ code, why, subject?, value?, rev? }`)
+  at its status. Each credential keeps its own check: the session cookie (plus the JSON and same-origin check on
+  mutations), the owner MCP's bearer for `/mcp` only, the paired device key, or a route's own single-use state. Reads are
+  SQL over the core tables; every write goes through its owning entry (`work`, `writes`, `settings`, `identity`). The
+  owner MCP's tools are adapters over those routes (`via: "mcp"`), and every string they return that the kernel can't
+  prove its own is fenced. The web imports only the contract, type-only (dependency-cruiser `web-contract-only`).
+  Enforced by: `core/test/flows/board-auth.test.ts`, `core/test/flows/board-api.test.ts`,
+  `core/test/flows/owner-mcp.test.ts`.
+- **[R:core.live-updates]** The Board's live view is one SSE stream per tab relaying `events.log` positions as view
+  names (ids only), from one `LISTEN events` per process. A reconnect resumes from `Last-Event-ID`; a pruned gap or an id
+  past the head sends `reset` and the client refetches. A stream ends when its session does. Live chat text is a second,
+  per-task stream; the journaled reply is the final rendering. Enforced by: `core/test/flows/board-sse.test.ts`.
+- **[R:core.page-sandbox]** A module page is served only in the sandboxed frame with the exact CSP in
+  `core/src/board/pages.ts`, and calls only the tools its page declares, never a destructive one; a page's write tool is
+  an owner write with a receipt, and a page's settings proposal is inert until the owner saves it, limited to the page's
+  own keys. Enforced by: `core/test/flows/board-pages.test.ts`.
 - **[R:core.connection-status]** A connection's status lives in one row of `core.connections`, written only by
   `reportStatus` (which appends `connection.status`), and "what to do" is derived once by the pure `connectionView`. Every
   surface (Connections, the banner, Get started, the owner MCP) reads that row. Enforced by:
   `core/test/flows/connection-status.test.ts`.
+- **[R:core.migration-order]** The migrator applies every unapplied migration in number order, even one numbered below the
+  newest applied (lanes merge in parallel), and refuses one whose applied file was edited; numbers are unique. Enforced by:
+  `core/test/flows/store.test.ts`, `core/test/flows/migrations.test.ts`.

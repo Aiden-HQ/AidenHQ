@@ -1,0 +1,181 @@
+import { afterEach, expect, test } from "bun:test";
+import type { Seen } from "../fakes/http-vendor.ts";
+import { CONN, githubWorld, type GithubWorld } from "../github-world.ts";
+
+// The github module on the new core, through its real worker code against a fake GitHub: reads use the connection's
+// credential, and each write reaches GitHub exactly as signed and checked. Synthetic data only.
+
+let g: GithubWorld | undefined;
+afterEach(async () => {
+  await g?.close();
+  g = undefined;
+}, 30_000);
+
+const SIGNATURE = "Sent by assistant from [AidenHQ](https://aidenhq.ai)";
+const SHA = "a".repeat(40);
+const path = (r: Seen) => r.path.split("?")[0] ?? "";
+const json = (r: Seen | undefined): Record<string, unknown> => JSON.parse(r?.body.toString("utf8") || "null") as Record<string, unknown>;
+const writes = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET" && !(path(r) === "/graphql" && String(json(r).query).startsWith("query")));
+
+test("every tool is described, every write declares a checked send, and a Maintainer tool refuses until its port", async () => {
+  g = await githubWorld();
+  const rows = await g.h.q("select tool, access, sends from core.tools where connection = $1", [CONN]);
+  expect(rows).toHaveLength(24);
+  for (const r of rows) if (r.access !== "read") expect((r.sends as { verify?: unknown }).verify).toBeDefined();
+  expect(await g.call("github_repo_file", { repo: "acme/api", path: "README.md" })).toMatchObject({ kind: expect.stringMatching(/failed|refused/) });
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 1, action: "add" })).toMatchObject({ kind: "refused", why: expect.stringContaining("Maintainer's port") });
+  expect(g.vendor.seen).toHaveLength(0);
+}, 60_000);
+
+test("a pull request reads with its checks and a cursor, with the connection's credential", async () => {
+  g = await githubWorld();
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/issues/7") return { status: 200, body: { number: 7, html_url: "https://github.com/acme/api/pull/7", repository_url: "x", title: "Fix", state: "open", labels: [{ name: "bug" }], created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-02T10:00:00Z", comments: 1, pull_request: {} } };
+    if (p === "/repos/acme/api/issues/7/comments") return { status: 200, body: [{ id: 11, html_url: "u", user: { login: "ann" }, created_at: "2026-12-01T11:00:00Z", body: "looks good" }] };
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: { head: { ref: "fix", sha: SHA }, base: { ref: "main" } } };
+    if (p === "/repos/acme/api/pulls/7/reviews") return { status: 200, body: [] };
+    if (p.endsWith("/check-runs")) return { status: 200, body: { check_runs: [{ id: 99, name: "test", status: "completed", conclusion: "failure", details_url: "https://github.com/acme/api/actions/runs/55/job/99" }] } };
+    return { status: 200, body: { statuses: [] } };
+  };
+  const r = await g.call("github_issue_read", { url: "acme/api#7" });
+  expect(r).toMatchObject({ kind: "ok", result: { kind: "pull_request", labels: ["bug"], pull_request: { check_runs: [{ name: "test", run_id: 55, job_id: 99 }] }, comments: [{ id: 11, body: "looks good" }], next_since: expect.stringContaining("#11") } });
+  expect(g.vendor.seen[0]?.headers.authorization).toBe("Bearer token-gh");
+}, 60_000);
+
+test("a failed job's log comes through its download redirect, the failing step's tail", async () => {
+  g = await githubWorld();
+  const log = "##[group]Setup\nok\n##[group]Run tests\nFAIL one\n##[error]Process completed with exit code 1.\n";
+  const w = g;
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/actions/jobs/99/logs") return { status: 302, headers: { location: `${w.vendor.url}/blob/log.txt` } };
+    if (p === "/blob/log.txt") return r.headers.authorization ? { status: 403 } : r.headers.range === "bytes=0-0" ? { status: 206, body: log.slice(0, 1), headers: { "content-range": `bytes 0-0/${log.length}` } } : { status: 200, body: log };
+    return { status: 200, body: { steps: [{ name: "Setup", conclusion: "success" }, { name: "Run tests", conclusion: "failure" }] } };
+  };
+  expect(await g.call("github_job_log", { repo: "acme/api", job_id: 99 })).toMatchObject({ kind: "ok", result: { failing_step: "Run tests", log: expect.stringContaining("FAIL one") } });
+}, 60_000);
+
+test("a new issue opens signed with the repository's own label names, then goes on the project with its status", async () => {
+  g = await githubWorld();
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/labels") return { status: 200, body: [{ name: "Bug" }, { name: "docs" }] };
+    if (p === "/repos/acme/api/issues" && r.method === "POST") return { status: 201, body: { number: 5, node_id: "I_5", html_url: "https://github.com/acme/api/issues/5", labels: [] } };
+    if (p === "/graphql") {
+      const q = String(json(r).query);
+      if (q.includes("projectV2(number")) return { status: 200, body: { data: { organization: { projectV2: { id: "P_1", title: "Roadmap", url: "u", closed: false, field: { id: "F_1", options: [{ id: "O_1", name: "🔍 Triage" }] }, items: { nodes: [{ content: { repository: { nameWithOwner: "acme/api" } } }] } } } } } };
+      if (q.includes("addProjectV2ItemById")) return { status: 200, body: { data: { addProjectV2ItemById: { item: { id: "PVTI_9" } } } } };
+      return { status: 200, body: { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: "PVTI_9" } } } } };
+    }
+    return { status: 404 };
+  };
+  const r = await g.call("github_issue_create", { title: "Docs gap", body: "The setup page skips a step.", labels: ["bug"], project: "https://github.com/orgs/acme/projects/3", status: "triage" });
+  expect(r).toMatchObject({ kind: "ok" });
+  const [issue, add, status] = writes(g);
+  expect(path(issue!)).toBe("/repos/acme/api/issues");
+  expect(json(issue)).toEqual({ title: "Docs gap", body: `The setup page skips a step.\n\n${SIGNATURE}`, labels: ["Bug"] });
+  expect(json(add).variables).toEqual({ project: "P_1", content: "I_5" });
+  expect(json(status).variables).toEqual({ project: "P_1", item: "PVTI_9", field: "F_1", option: "O_1" });
+  // GitHub refuses a request with no User-Agent: every read, GraphQL call and write carries one.
+  expect(g.vendor.seen.every((s) => typeof s.headers["user-agent"] === "string" && s.headers["user-agent"].length > 0)).toBe(true);
+}, 60_000);
+
+test("a review is a comment, signed and pinned to the head commit read before review; a moved head is refused", async () => {
+  g = await githubWorld();
+  g.vendor.state.answer = (r) => (r.method === "GET" ? { status: 200, body: { state: "open", head: { sha: SHA } } } : { status: 200, body: { id: 1, html_url: "u", state: "COMMENTED" } });
+  expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: "Old view.", commit_id: "b".repeat(40) })).toMatchObject({ kind: "refused", why: expect.stringContaining("moved") });
+  expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: "One nit.", comments: [{ path: "a.ts", line: 3, body: "rename" }] })).toMatchObject({ kind: "ok" });
+  const [review] = writes(g);
+  expect(path(review!)).toBe("/repos/acme/api/pulls/7/reviews");
+  expect(json(review)).toEqual({ event: "COMMENT", commit_id: SHA, body: `One nit.\n\n${SIGNATURE}`, comments: [{ path: "a.ts", line: 3, side: "RIGHT", body: "rename" }] });
+}, 60_000);
+
+test("an issue's body is replaced only on an AidenHQ issue with its marker; labels and state go in the same write", async () => {
+  g = await githubWorld();
+  let body = "<!-- digest -->\nold text\n\nby a person";
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/labels") return { status: 200, body: [{ name: "stale" }] };
+    if (p === "/user") return { status: 200, body: { login: "aiden-bot" } };
+    if (r.method === "GET") return { status: 200, body: { number: 3, html_url: "u", state: "open", body, user: { login: "aiden-bot" }, labels: [] } };
+    return { status: 200, body: {} };
+  };
+  expect(await g.call("github_issue_update", { url: "acme/api#3", body: "<!-- digest -->\nnew text" })).toMatchObject({ kind: "refused" });
+  expect(writes(g)).toHaveLength(0);
+  body = `<!-- digest -->\nold text\n\n${SIGNATURE}`;
+  expect(await g.call("github_issue_update", { url: "acme/api#3", body: "<!-- digest -->\nnew text", state: "closed", add_labels: ["STALE"] })).toMatchObject({ kind: "ok" });
+  const [patch, labels] = writes(g);
+  expect(json(patch)).toEqual({ body: `<!-- digest -->\nnew text\n\n${SIGNATURE}`, state: "closed", state_reason: "completed" });
+  expect(json(labels)).toEqual({ labels: ["stale"] });
+}, 60_000);
+
+test("a product bug refuses owner data before anything is sent, and a known fingerprint becomes a comment on its issue", async () => {
+  g = await githubWorld();
+  await g.setting("github_product_repo", "acme/product");
+  await g.setting("github_owner_terms", ["acme-internal.example"]);
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/search/issues") return { status: 200, body: { items: [{ number: 40, html_url: "u", state: "open", body: `report\n\n🤖 Generated by aiden with [AidenHQ](https://aidenhq.ai)\n\nproduct-bug:boot-loop` }] } };
+    return { status: 201, body: { id: 77, html_url: "u" } };
+  };
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Seen on acme-internal.example after update.", evidence })).toMatchObject({ kind: "refused", why: expect.stringContaining("owner data") });
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "The box at fe80::1c2 restarts.", evidence })).toMatchObject({ kind: "refused", why: expect.stringContaining("IPv6") });
+  expect(g.vendor.seen).toHaveLength(0);
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "The kernel restarts in a loop after update.", evidence })).toMatchObject({ kind: "ok" });
+  const [comment] = writes(g);
+  expect(path(comment!)).toBe("/repos/acme/product/issues/40/comments");
+  const text = String(json(comment).body);
+  expect(text.startsWith("The kernel restarts in a loop after update.\n\n**Module:** kernel@abc1234")).toBe(true);
+  expect(text).toMatch(/Origin: instance=[0-9a-f]{12} agent=[0-9a-f]{12}\n\nproduct-bug:boot-loop\n\nSent by assistant/);
+  // The report as posted carries its fingerprint; a person's issue that only mentions it, then goes on, does not.
+  g.vendor.state.answer = (r) =>
+    path(r) === "/search/issues"
+      ? { status: 200, body: { items: [{ number: 41, html_url: "u41", state: "open", body: text }, { number: 42, html_url: "u42", state: "open", body: "See this:\n\nproduct-bug:boot-loop\n\nIt happens daily." }] } }
+      : { status: 200, body: [] };
+  expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] })).toMatchObject({ kind: "ok", result: { issues: [{ number: 41 }] } });
+  const status = await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] });
+  expect(status.kind === "ok" ? (status.result as { issues: unknown[] }).issues : []).toHaveLength(1);
+}, 60_000);
+
+test("a thread is resolved by its GraphQL id, found from the comment the agent named", async () => {
+  g = await githubWorld();
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: { url: "https://api.github.com/repos/acme/api/pulls/7" } };
+    if (p === "/repos/acme/api/pulls/comments/500") return { status: 200, body: { id: 500, pull_request_url: "https://api.github.com/repos/acme/api/pulls/7" } };
+    if (String(json(r).query).startsWith("query")) return { status: 200, body: { data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ id: "PRRT_1", isResolved: false, isOutdated: false, path: "a.ts", line: 3, comments: { nodes: [{ fullDatabaseId: "500", url: "u", body: "nit", author: { login: "bo" } }] } }] } } } } } };
+    return { status: 200, body: { data: { resolveReviewThread: { thread: { id: "PRRT_1", isResolved: true } } } } };
+  };
+  expect(await g.call("github_pr_thread_resolve", { url: "acme/api#7", comment: 500 })).toMatchObject({ kind: "ok" });
+  const [resolve] = writes(g);
+  expect(json(resolve).variables).toEqual({ thread: "PRRT_1" });
+}, 60_000);
+
+test("the issue link works with GitHub signed out, and a large board reads page by page by its cursor", async () => {
+  g = await githubWorld();
+  await g.setting("github_product_repo", "acme/product");
+  await g.h.q("update core.connections set status = 'needs_connect' where name = 'github'");
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+  const link = await g.call("github_issue_link", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Restarts in a loop.", evidence }, "github_report_link");
+  expect(link).toMatchObject({ kind: "ok", result: { url: expect.stringContaining("https://github.com/acme/product/issues/new?title=Boot%20loop") } });
+  await g.h.q("update core.connections set status = 'connected' where name = 'github'");
+  const edge = (i: number) => ({ cursor: `c${i}`, node: { content: { __typename: "Issue", title: `Item ${i} ${"x".repeat(400)}`, url: "u", state: "OPEN", repository: { nameWithOwner: "acme/api" } }, fieldValues: { nodes: [] } } });
+  g.vendor.state.answer = () => ({ status: 200, body: { data: { organization: { projectV2: { title: "Roadmap", url: "u", closed: false, fields: { nodes: [] }, items: { totalCount: 100, pageInfo: { hasNextPage: false, endCursor: "c99" }, edges: Array.from({ length: 100 }, (_, i) => edge(i)) } } } } } });
+  const r = await g.call("github_project_read", { org: "acme", number: 3 });
+  const page = r.kind === "ok" ? (r.result as { items: unknown[]; next_cursor: string | null }) : undefined;
+  expect(JSON.stringify(page).length).toBeLessThan(13_000);
+  expect(page?.next_cursor).toBe(`c${(page?.items.length ?? 0) - 1}`);
+}, 60_000);
+
+test("a product bug whose signature would carry owner data is refused before anything is sent", async () => {
+  g = await githubWorld();
+  await g.setting("github_product_repo", "acme/product");
+  await g.setting("github_owner_terms", ["Signy McOwner"]);
+  await g.setting("agent_signature", "Sent by {agent} for Signy McOwner");
+  g.vendor.state.answer = () => ({ status: 200, body: { items: [] } });
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Restarts in a loop.", evidence })).toMatchObject({ kind: "refused", why: expect.stringContaining("signature") });
+  expect(writes(g)).toHaveLength(0);
+}, 60_000);

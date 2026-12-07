@@ -38,6 +38,7 @@ export const CoreManifest = z
     images: z.record(z.string(), z.string().regex(REF, "an image is not a name@sha256:<digest> reference")),
     foreign: z.record(z.string(), z.unknown()),
     updater: UpdaterDigests,
+    /** How many migrations the release packages (applied out of number order, so a count rather than the highest id). */
     schema: z.number().int().nonnegative(),
     min_from: z.string().regex(CORE_NAME).nullable(),
     upgrade: z.enum(["auto", "manual"]),

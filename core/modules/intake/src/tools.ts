@@ -217,7 +217,8 @@ async function day0(a: Record<string, unknown>, ctx: HostApi) {
     }
     const more = Math.max(0, found - (list.length - history.length) - newest.length);
     await q("update day0 set done = now() where connection = $1", [connection]);
-    if (more) await ctx.notify(`Intake's first look at ${connection} found ${found} open conversations from the last 7 days; it took the newest ${newest.length} (${queued} to judge) and left the other ${more} in the source.`, { urgency: "low" });
+    // Keyed per connection so a retried day 0 tells the owner once; the digest is informational, never an alert.
+    if (more) await ctx.notify(`Intake's first look at ${connection} found ${found} open conversations from the last 7 days; it took the newest ${newest.length} (${queued} to judge) and left the other ${more} in the source.`, { key: `day0:${connection}`, kind: "info" });
     return { queued, set_aside: newest.length - queued, more };
   });
 }

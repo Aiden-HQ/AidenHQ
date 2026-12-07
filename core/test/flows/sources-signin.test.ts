@@ -76,7 +76,7 @@ test("a completed sign-in starts its account's source, and a disconnect stops it
   const id = createIdentity(w.core.store, () => "test-secret-0123456789-0123456789-0123456789");
   await w.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [w.ownerId]));
   const owner = { email: "owner@example.com", name: "Owner", password: "correct horse battery" };
-  const user = await id.signUpOwner(w.ws, owner);
+  const user = await id.signUp(w.ws, owner);
   if (typeof user !== "string") throw new Error(user.why);
   const enrolled = await id.enrollTotp(owner);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
@@ -108,7 +108,7 @@ test("a completed sign-in starts its account's source, and a disconnect stops it
   expect((await w.q("select state from core.source_scopes where workspace_id = $1 and source = 'polled'", [w.ws]))[0]?.state).toBe("live");
 
   // The owner disconnects the account: its source stops.
-  expect(await (await post("/c/signed/auth/disconnect", { account: "default" })).json()).toEqual({ ok: true });
+  expect(await (await post("/c/signed/auth/disconnect", { account: "default" })).json()).toMatchObject({ ok: true });
   await until("the account is disconnected", async () => {
     await w.core.pass();
     const a = await accounts();

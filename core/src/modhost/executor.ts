@@ -1,5 +1,4 @@
-import { canonicalJson, endsSigned, fieldAt, type Connection } from "@aidenhq/core-sdk";
-import { createHash } from "node:crypto";
+import { endsSigned, fieldAt, writeDigest, type Connection } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { AgentId, AttemptId, Authority, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
@@ -78,7 +77,6 @@ function encodeBody(req: PlanRequest, headers: Record<string, string>, fill: (v:
   return Buffer.from(JSON.stringify(f.value));
 }
 
-const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const failed = (error: string): Outcome => ({ outcome: "failed", error });
 const ToolAnswer = z.object({ content: z.array(z.unknown()) }).loose();
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -89,8 +87,7 @@ const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object
 function unsound(r: Row): string | undefined {
   if (!r.offered) return `${r.connection}.${r.tool} is no longer offered`;
   if (r.drift) return r.drift;
-  const digest = sha256(canonicalJson({ connection: r.connection, tool: r.tool, account: r.account ?? undefined, args: r.args, rendered: r.rendered ?? undefined }));
-  if (digest !== r.digest) return "the stored request no longer matches what was authorized";
+  if (writeDigest(r) !== r.digest) return "the stored request no longer matches what was authorized";
   const field = r.origin?.kind === "owner" ? null : (r.signs ?? r.signed?.field ?? null);
   if (field === null) return undefined;
   // Left out, the field is not sent, so it carries no signature; set, it must end with the one recorded at intent.
@@ -332,7 +329,7 @@ export function createExecutor(d: Deps): Executor {
       if (!o) return failed(`no loaded module serves ${r.connection}`);
       const bad = unsound(r) ?? (await accountGone(r));
       if (bad) return failed(bad);
-      const call = { writeId: w.writeId, connection: r.connection, tool: r.tool, ...(r.account ? { account: r.account } : {}), args: r.args, ...(r.rendered !== null ? { rendered: r.rendered } : {}), effectKey: r.effect_key };
+      const call = { ws: w.ws, writeId: w.writeId, connection: r.connection, tool: r.tool, ...(r.account ? { account: r.account } : {}), args: r.args, ...(r.rendered !== null ? { rendered: r.rendered } : {}), effectKey: r.effect_key };
       switch (o.c.transport.kind) {
         case "mcp":
         {

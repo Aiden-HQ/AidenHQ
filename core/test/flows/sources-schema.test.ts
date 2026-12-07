@@ -108,7 +108,7 @@ test("src tables carry workspace_id and the legacy columns", () =>
     expect(cols.rows.map((r) => r.column_name)).toEqual(["workspace_id", "channel_id", "ts", "user_id", "text", "sent_at", "edited_at", "deleted", "labels", "permalink", "tsv", "baseline", "first_seen_at", "ingested_at", "seq"]);
     const key = await w.db.owner.pool.query("select a.attname from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey) where i.indrelid = 'src_test.message'::regclass and i.indisprimary");
     expect(key.rows.map((r) => r.attname).sort()).toEqual(["channel_id", "ts", "workspace_id"]);
-    expect(await relations(w, "src_test")).toEqual(["change", "message", "messages", "scope", "users"]);
+    expect(await relations(w, "src_test")).toEqual(["change", "message", "messages", "users"]);
     const comment = await w.db.owner.pool.query("select obj_description('src_test.messages'::regclass) as c");
     expect(comment.rows[0].c).toBe("Every message; it's untrusted.");
   }));
