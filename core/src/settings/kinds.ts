@@ -1,9 +1,10 @@
 import { nextSlot, validCron, validZone } from "../schedule/index.ts";
 import { z } from "zod";
-import { agentTextProblem, refuse, type AgentId, type AgentTextField, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { AppIdentity, MyApps } from "../modhost/index.ts";
 import { AgentModels } from "../models/index.ts";
 import type { Tx } from "../store/index.ts";
+import { agentTextProblem, type AgentTextField } from "../text/index.ts";
 import { resumeRoutineSubscriptions, teamsProblems } from "../work/index.ts";
 import type { Catalog, ModuleFacts } from "./catalog.ts";
 import { MarketplaceValue, ModuleValue, validateValue, type Subject } from "./decide.ts";

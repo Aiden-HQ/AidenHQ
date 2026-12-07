@@ -271,6 +271,10 @@ test("aidenhq setup-link prints a path that opens first run, binds an email, and
   const bound = await cli(w.db, ["setup-link", "--email", "Me@Example.com"]);
   const t2 = new URL(`http://x${bound.out}`).searchParams.get("token") ?? "";
   expect((await w.account(t2, { email: "other@example.com" })).body.code).toBe("email_bound");
+  // The install-given name rides the link to the state answer.
+  const named = await cli(w.db, ["setup-link", "--email", "me@example.com", "--name", "Mudit Gupta"]);
+  const t3 = new URL(`http://x${named.out}`).searchParams.get("token") ?? "";
+  expect((await w.call("GET", "/v1/firstrun/state", { token: t3 })).body.name).toBe("Mudit Gupta");
   const raw = "one-click-raw-token-0123456789";
   const hashed = await cli(w.db, ["setup-link", "--hash", hashToken(raw)]);
   expect([hashed.code, hashed.out]).toEqual([0, "stored"]);

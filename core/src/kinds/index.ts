@@ -167,5 +167,3 @@ export function toolUnavailable(connection: string, tool: string, schema: unknow
 /** The staged-file key (under the asking module) a check's uploaded input is kept under: its sha256, which an `input` spec field names. */
 export const CHECK_INPUT_PREFIX = "check-input:";
 export const checkInputKey = (sha256: string) => `${CHECK_INPUT_PREFIX}${sha256}`;
-export { MASK, maskSecrets, maskSecretsCut } from "./mask.ts";
-export { agentTextProblem, type AgentTextField } from "./agent-text.ts";

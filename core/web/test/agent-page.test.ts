@@ -150,6 +150,14 @@ describe("agent page", () => {
     expect(posts(sent, "/api/settings")[1]!.body.changes).toEqual([{ subject: { kind: "agent", agent: "id-iris", field: "title" }, value: null, base: 8 }]);
   });
 
+  it("offers no Reset for text with no module default (an agent made by hand)", async () => {
+    const mine = [{ ...field("title", "My triager", 8), overridden: true }, { ...field("description", "Mine.", 9), overridden: true }];
+    kernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ settings: [...agentPage().settings, ...mine] }) : undefined)));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings", onSignIn: () => {} }));
+    expect(el.textContent).toContain("How it is described");
+    expect(el.querySelectorAll(".agp-described-note button")).toHaveLength(0);
+  });
+
   it("saves one grant revision with the tools ticked, and says what a refused tool is above", async () => {
     const grants = [{ id: "github", rev: 7, tools: [{ name: "get_pr", class: "read", granted: true }, { name: "merge_pr", class: "write", granted: false }] }];
     const sent = kernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ grants }) : undefined)));

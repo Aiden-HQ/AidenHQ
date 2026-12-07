@@ -39,15 +39,3 @@ export function maskSecrets(text: string): string {
     return `${name}${q}${MASK}${q}`;
   });
 }
-
-/**
- * Mask, then cut to `max` characters. The whole text is scanned first so a key straddling the limit is masked rather than cut
- * in half and posted; a cut that lands inside a mask marker drops that marker instead of leaving half of it.
- */
-export function maskSecretsCut(text: string, max: number): string {
-  const masked = maskSecrets(text);
-  if (masked.length <= max) return masked;
-  const cut = masked.slice(0, max);
-  for (let n = Math.min(MASK.length - 1, cut.length); n > 0; n--) if (cut.endsWith(MASK.slice(0, n))) return cut.slice(0, cut.length - n);
-  return cut;
-}

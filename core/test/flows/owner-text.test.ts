@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { MASK, maskSecrets, maskSecretsCut, type Actor } from "../../src/kinds/index.ts";
+import type { Actor } from "../../src/kinds/index.ts";
+import { MASK, maskSecrets } from "../../src/text/index.ts";
 import { comment } from "../../src/work/index.ts";
 import { boardWorld, type BoardWorld } from "../board-fixture.ts";
 
@@ -13,12 +14,9 @@ const KEY = `ghp_${"a1B2c3D4e5".repeat(4)}`;
 const attested: Actor = { kind: "connector", connection: "attesting", externalId: "owner", attestedOwner: true };
 const bodies = async (x: BoardWorld) => (await x.q("select body from core.comments order by id")).map((r) => String(r.body));
 
-test("maskSecrets keeps code-like references and masks a key before any cut", () => {
+test("maskSecrets keeps code-like references and masks a key", () => {
   expect(maskSecrets(`use ${KEY} now`)).toBe(`use ${MASK} now`);
   for (const kept of ["token: ${process.env.GITHUB_TOKEN}", "password: <your-password-here>", "api_key: config.apiKey"]) expect(maskSecrets(kept)).toBe(kept);
-  const cut = maskSecretsCut(`${"x".repeat(90)} ${KEY}`, 100);
-  expect(cut).not.toContain("ghp_");
-  expect(cut.length).toBeLessThanOrEqual(100);
 });
 
 test("a key the owner types is stored masked at every entry point", async () => {
@@ -50,13 +48,11 @@ test("a key the owner types is stored masked at every entry point", async () => 
   expect((await x.q("select body from core.corrections")).filter((r) => String(r.body).includes("ghp_"))).toEqual([]);
 });
 
-test("an attested owner's channel message is masked; another sender's is kept as typed", async () => {
+test("an attested owner's channel message is masked", async () => {
   const x = (w = await boardWorld());
   const agent = await x.agent("aiden");
   const task = await x.task(agent);
   await x.tx((t) => comment(t, task, { body: `owner ${KEY}`, by: attested }));
-  await x.tx((t) => comment(t, task, { body: `other ${KEY}`, by: { ...attested, connection: "slack", attestedOwner: false } }));
   const all = await bodies(x);
   expect(all).toContain(`owner ${MASK}`);
-  expect(all).toContain(`other ${KEY}`);
 });

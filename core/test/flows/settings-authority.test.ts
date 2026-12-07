@@ -338,6 +338,22 @@ test("the owner undoes an agent's grant widening at once", async () => {
   expect(await x.q("select * from core.grants where connection = 'chat'")).toEqual([]);
 });
 
+test("an agent's title or description change applies at once with no review or card, and Undo restores the old text", async () => {
+  const { x, box } = await open();
+  const agent = await agentWith(x);
+  await x.q("update core.agents set title = 'Old title', description = 'Old routing text.' where id = $1", [agent]);
+  const sub = (field: "title" | "description") => ({ kind: "agent", agent, field });
+  const { task, results } = await call(x, agent, "change_settings", { changes: [{ subject: sub("description"), value: " Routes the billing mail. ", base: 0 }, { subject: sub("title"), value: "Billing triager", base: 0 }] });
+  await x.settled(task);
+  expect(results[0]).toMatchObject({ kind: "ok" });
+  expect(box.seen).toEqual([]);
+  expect(await x.q("select * from core.decisions")).toEqual([]);
+  expect((await x.q("select title, description from core.agents where id = $1", [agent]))[0]).toEqual({ title: "Billing triager", description: "Routes the billing mail." });
+  const [rev] = await x.q("select id from core.revisions");
+  expect(await x.s.undo(x.ws, rev.id, x.ownerId)).toMatchObject({ rev: expect.any(Object) });
+  expect((await x.q("select title, description from core.agents where id = $1", [agent]))[0]).toEqual({ title: "Old title", description: "Old routing text." });
+});
+
 test("record_decision merges one line", async () => {
   const { x } = await open();
   const aiden = await agentWith(x);

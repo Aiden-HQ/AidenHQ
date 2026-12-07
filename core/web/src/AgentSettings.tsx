@@ -102,7 +102,8 @@ function Described({ page, live }: { page: AgentPage; live: ReturnType<typeof us
     <Section title="How it is described" hint="Teammates read this to decide who gets a task. Your wording replaces the module's until you reset it.">
       <div className="agp-described">
         {rows.map(({ field: name, label, hint, row }) => {
-          const def = typeof row?.default === "string" ? row.default : "";
+          // Reset needs a module default to go back to: an agent made by hand has none.
+          const def = typeof row?.default === "string" ? row.default : undefined;
           return (
             <div key={name} className="agp-described-row">
               <label>
@@ -115,7 +116,7 @@ function Described({ page, live }: { page: AgentPage; live: ReturnType<typeof us
               </label>
               <div className="agp-described-note">
                 <span>{row?.overridden ? (def ? `The module says: ${def}` : "Your wording") : hint}</span>
-                {row?.overridden && (
+                {row?.overridden && def !== undefined && (
                   <Button variant="quiet" disabled={live.busy} onClick={() => row && void send([{ subject: row.subject, value: null, base: row.rev }])}>Reset</Button>
                 )}
               </div>

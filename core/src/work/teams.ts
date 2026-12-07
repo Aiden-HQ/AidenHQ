@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { agentTextProblem, AgentId, type TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, type TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
+import { agentTextProblem } from "../text/index.ts";
 
 // Agent teams (the `teams` setting): a team is one address, its template agent (`<module>.<agent>`), over named members,
 // each a real agent copied from the template (modhost `syncTeams`). Work given to the address goes to one member, picked

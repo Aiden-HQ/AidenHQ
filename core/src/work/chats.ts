@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { AgentId, maskSecrets, refuse, TaskId, type Actor, type Refusal } from "../kinds/index.ts";
+import { AgentId, refuse, TaskId, type Actor, type Refusal } from "../kinds/index.ts";
+import { maskSecrets } from "../text/index.ts";
 import { authorityFor, comment, createTask, emit, type W } from "./tasks.ts";
 
 // The owner's chats: a chat is a task that names the agent it is with (`chat_agent`), and an agent has as many as the owner

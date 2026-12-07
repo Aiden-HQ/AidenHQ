@@ -31,7 +31,7 @@ export const PAUSE_MS = 5 * 60_000;
 const isCodeSession = (t: Pick<ToolView, "connection" | "tool">) => t.connection === "code" && t.tool === "code_session";
 // An engineer run (one granted code_session) whose only tool calls were these status calls made no work: this list,
 // so a report built from any other read (GitHub, Glean) is work. Its retries are legacy's six tries less the first.
-const STATUS_CALLS = new Set(["task_comment", "report", "task_get", "task_files", "task_file_read", "task_approvals"]);
+const STATUS_CALLS = new Set(["task_comment", "task_get", "task_files", "task_file_read", "task_approvals"]);
 const NO_WORK_RETRIES = 5;
 const NO_WORK_CONTINUE = "You wrote a message and stopped, but nothing is done: do the work now (run code_session), or close, block or hand off the task, and then report what you did.";
 const NO_WORK_STOPPED = "**Stopped before finishing:** the run stopped after only writing a message, with no code change. Say continue to try again.";
