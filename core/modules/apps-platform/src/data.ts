@@ -2,7 +2,7 @@ import { objectSchema, type HostApi } from "@aidenhq/core-sdk";
 import { buildUpdate } from "./builds.ts";
 import { decideIdentity } from "./people.ts";
 import { appApi, appQuery } from "./query.ts";
-import { appRequests, appRoles, appRoleSet, requestDrop, requestMine, requestNew, requestOne, requestReply } from "./requests.ts";
+import { appRequests, appRoles, appRoleSet, requestDrop, requestMine, requestNew, requestOne, requestOwner, requestReply } from "./requests.ts";
 import { runRequest } from "./run.ts";
 import { sourceAck, sourceNew, warehouseQuery } from "./warehouse.ts";
 
@@ -35,6 +35,7 @@ export const dataTools: Record<string, Handler> = {
   // The kernel's own calls (the gate forwards a person's request): no agent is granted these, and the manifest does not list them.
   request_new: requestNew,
   request_drop: requestDrop,
+  request_owner: requestOwner,
   request_one: requestOne,
   request_mine: requestMine,
 };

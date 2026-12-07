@@ -69,6 +69,41 @@ test("settings import only differences", async () => {
   expect((await x.w.q("select 1 from core.revisions")).length).toBe(2);
 });
 
+test("Slack's events mode is what legacy used: its own slack_events, else legacy's default, Socket Mode", async () => {
+  const slack = () => [moduleFacts("slack", { settings: { slack_events: { title: "Slack events", default: "socket", values: ["socket", "http"] } } })];
+  const hosted = await open({ modulesFacts: slack(), modules: [{ name: "slack", enabled: true }], instance: "settings:\n  slack_events: http\n" });
+  await hosted.run();
+  expect(await hosted.w.value("slack_events")).toBe("http");
+  await w?.close();
+  mini?.close();
+  const socket = await open({ modulesFacts: slack(), modules: [{ name: "slack", enabled: true }] });
+  await socket.run();
+  expect(await socket.w.value("slack_events")).toBe("socket");
+});
+
+test("legacy's front door for shared apps becomes the new core's three settings; what has no home is listed", async () => {
+  const identity = { header: "x-front-identity", issuer: "https://auth.example.test", jwks_url: "https://auth.example.test/jwks", auth_method: "okta" };
+  const x = await open({
+    instance: `settings:\n  edge:\n    identity: ${JSON.stringify(identity)}\n    team_domain: team.cloudflareaccess.com\n    front: { address: 100.64.0.1, port: 8443 }\n    previews: true\n`,
+  });
+  const report = await x.run();
+  // Legacy's sign-in for shared apps was Cloudflare Access when app_login was unset.
+  expect(await x.w.value("app_login")).toBe("access");
+  expect(await x.w.value("app_identity")).toEqual(identity);
+  expect(await x.w.value("access_team")).toBe("team.cloudflareaccess.com");
+  expect(report.listed.filter((l) => l.ref.startsWith("edge.")).map((l) => l.ref)).toEqual(["edge.front", "edge.previews"]);
+  expect(report.listed.some((l) => l.ref === "edge")).toBe(false);
+  await x.run();
+  expect((await x.w.q("select 1 from core.revisions")).length).toBe(3);
+});
+
+test("an app_login legacy set is carried as it is, with no edge", async () => {
+  const x = await open({ instance: "settings:\n  app_login: password\n" });
+  await x.run();
+  expect(await x.w.value("app_login")).toBe("password");
+  expect((await x.w.q("select 1 from core.revisions")).length).toBe(0);
+});
+
 test("imported grants never widen", async () => {
   const x = await open();
   const a: AgentIdT = await x.w.agent("scout");

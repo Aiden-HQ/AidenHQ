@@ -4,10 +4,10 @@
 
 /**
  * The one legacy release the importer reads (Decision 11): the product sha our instance runs at cutover (an install pinned by
- * sha records no release name, so `name` is optional). It is set in the `core-*` candidate that cuts our instance over;
- * until then every import refuses.
+ * sha records no release name, so `name` is optional). The `core-*` candidate that cuts our instance over names it when it is
+ * cut (release-core's `legacy_sha`, baked into the image as AIDENHQ_LEGACY_SHA); an image cut without one refuses every import.
  */
-export const LEGACY_RELEASE: { name?: string; sha: string } = { sha: "" };
+export const LEGACY_RELEASE: { name?: string; sha: string } = { sha: /^[0-9a-f]{40}$/.test(process.env.AIDENHQ_LEGACY_SHA ?? "") ? (process.env.AIDENHQ_LEGACY_SHA ?? "") : "" };
 
 /**
  * Legacy vault files the new core reads under a known name (legacy file → new vault name), copied by the tail stage. Only a
@@ -109,8 +109,9 @@ export const STORES: Record<string, Record<string, Fate>> = {
   // `kv` holds the notifier's bookkeeping and its unread digest entries: those are carried as notices (importObligations), the rest dropped.
   "data/modules/owner-channel/notify/notify.sqlite": { told: HISTORY, kv: imp("obligations"), waiting: imp("obligations") },
   "data/modules/dispatch/dispatch/dispatch.sqlite": allOf(["delivered", "escalated", "greeted", "seen", "stopped", "summarized", "turns"], mod("dispatch")),
-  // The owner's pairing is the core's (`pairings`); the rest is the Slack module's, owed by its port (OWED_BY_PORT).
-  "data/modules/slack/slack-live/slack-live.sqlite": { pair_owner: imp("identity"), ...allOf(["events", "kv", "notify_sent", "outbox", "pair_codes", "pair_events", "pair_wrong", "thread", "urgent_dms"], mod("slack")) },
+  // The Slack module's whole store: the owner's pairing is read by the core's own step (`pairings`) too, and the module
+  // carries the command DM it was made in.
+  "data/modules/slack/slack-live/slack-live.sqlite": allOf(["events", "kv", "notify_sent", "outbox", "pair_codes", "pair_events", "pair_owner", "pair_wrong", "thread", "urgent_dms"], mod("slack")),
   "data/modules/owner-channel/slack-live/slack-live.sqlite": {
     events: drop("the old Slack bot's inbound queue; its events were forwarded to the kernel's event log, which the cutover carries"),
     kv: drop("the old bot's socket and offset bookkeeping; the new source starts its own"),
@@ -159,11 +160,14 @@ export const JSON_STATE: Record<string, Fate> = {
 
 /**
  * Whole stores no table-level row names: Paperclip's runtime homes (Paperclip is read from its dump, Decision 5), app
- * volumes (the apps platform carries them, 3b Handoff to p8), Grafana's own database and the scanner's cache.
+ * volumes (the cutover verb copies them), Grafana's own database and the scanner's cache.
  */
 export const STORE_PREFIXES: { prefix: string; fate: Fate }[] = [
   { prefix: "data/paperclip/", fate: drop("Paperclip's runtime homes; Paperclip itself is read from its dump") },
-  { prefix: "data/apps/", fate: mod("apps-platform") },
+  // A kube install's app volumes: the cutover verb copies each into its app's new one (cutover/apps.ts). Any other store under
+  // `data/apps/` is unclassified, so the census stops on it by name.
+  { prefix: "data/apps/.volumes/", fate: drop("app volumes: the cutover verb copies each into its app's new volume") },
+  { prefix: "data/apps/.platform/", fate: drop("the platform's checkouts of each app's repository: the new core builds from the repository") },
   { prefix: "data/modules/monitoring/", fate: mod("monitoring") },
   { prefix: "data/modules/security/cache/", fate: drop("the vulnerability database is fetched again") },
 ];
@@ -192,7 +196,6 @@ export const TOOL_RENAMES: Record<string, string> = {};
  * such store as a named stop and the import lists it instead of failing. The cutover does not run until every one is ported.
  */
 export const OWED_BY_PORT: Record<string, string> = {
-  slack: "the Slack port, #3089",
 };
 
 /** The text a census stop names a module's un-imported store by. */

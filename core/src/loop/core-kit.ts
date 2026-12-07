@@ -8,10 +8,13 @@ import type { Prompts } from "./prompts.ts";
 import type { Facts } from "./render.ts";
 import type { SkillIndex } from "./skills.ts";
 
+import type { IsolatedRun } from "./pdf.ts";
 // What every core tool's handler shares: its environment, its result and the task lookups by number.
 
 export type BilledCall = <T>(ref: AttemptRef, step: string, o: BilledOpts<T>) => Promise<T>;
 export type Status = "done" | "cancelled";
+// Files the owner's own words as an in-app access request in the apps platform's store; throws when none is loaded.
+export type AppRequestPort = (a: { id: string; app: string; email: string; text: string }) => Promise<{ id: string }>;
 export type ToolEnv = {
   a: AttemptCtx;
   store: Store;
@@ -26,6 +29,8 @@ export type ToolEnv = {
   standing: boolean;
   scope: string[] | null;
   taskSince?: Date;
+  isolated?: IsolatedRun;
+  appRequest?: AppRequestPort;
   // Rebuilt in the same order on every replay, so they count what the journal holds.
   counters: { created: number };
 };

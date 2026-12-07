@@ -30,7 +30,7 @@ const calls = (out: Out[], tool: string) => out.filter((e) => e.kind === "call" 
 const tasks = (out: Out[]) => out.filter((e) => e.kind === "create_task");
 const without = (out: Out[], ...tools: string[]) => out.filter((e) => !(e.kind === "call" && tools.includes(String(e.tool))));
 // Ship's own merge at one head: the code host's gated write, as a call effect.
-const merge = (n: number, head: string) => expect.objectContaining({ kind: "call", connection: "github", tool: "pr_merge", args: { repo: REPO, number: n, head, ask: expect.stringMatching(/^ship:/) } });
+const merge = (n: number, head: string) => expect.objectContaining({ kind: "call", connection: "github", tool: "pr_merge", args: { repo: REPO, number: n, head, ask: expect.stringMatching(/^ship:/) }, ref: `merge:${REPO.toLowerCase()}#${n}@${head}` });
 // The re-run asked at a head, moved past its grace so the head's red is judged again.
 const pastGrace = (x: ShipWorld) => x.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes' where kind = 'rerun'");
 
@@ -282,7 +282,7 @@ test("a resync and the tick round the PRs waiting on time: a refused merge is as
 });
 
 const outcome = (x: ShipWorld, tool: string, args: Out, result: string, why: string) =>
-  op(x, "subscriber:ship.on_ship", { events: [{ position: String(pos++), source: "ship", kind: "call.outcome", actor: { kind: "system" }, body: { position: "1", connection: "github", tool, args, outcome: result, why } }] }) as Promise<Out[]>;
+  op(x, "subscriber:ship.on_ship", { events: [{ position: String(pos++), source: "ship", kind: "call.outcome", actor: { kind: "system" }, body: { position: "1", ref: `merge:${String(args.repo).toLowerCase()}#${String(args.number)}@${String(args.head)}`, connection: "github", tool, outcome: result, why: why.replace(/^(failed|refused): /, "") } }] }) as Promise<Out[]>;
 
 test("a merge GitHub refused holds the PR at once, said on the PR; nothing wakes the PR's task or its agent", async () => {
   h = await shipWorld();

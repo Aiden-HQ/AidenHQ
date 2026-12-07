@@ -7,7 +7,7 @@ migrations: true
 worker: { entry: src/worker.ts }
 # The accounts database's app tables, the platform's own store and every SQLite file of an app's volume.
 legacy_import:
-  files: [data/kernel/auth/auth.db, data/apps-mcp/apps-mcp.sqlite, data/apps/]
+  files: [data/kernel/auth/auth.db, data/apps-mcp/apps-mcp.sqlite]
 connections:
   apps:
     transport: { kind: worker }

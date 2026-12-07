@@ -184,8 +184,10 @@ cite them) for any change under `core/`.
   kernel's record of the attempt holding it and its task, each op authorized as that attempt's `code.code_session` call
   (Design's app login for its own running pass, owner 2026-12-07; shipped off until the box gets only cookies); the answer
   is never logged, stored or a tool result. An untrusted session (its task's code came from outside the repository) gets no
-  read tools and is never pushed. Enforced by: `core/test/flows/sandbox-gateway.test.ts`, `core/test/flows/code-push.test.ts`,
-  `core/test/sandbox/tools.test.ts`, `core/modules/design/test/design.test.ts`. See ADR 0022.
+  read tools and is never pushed. The owner's Claude plan login is mounted only in the launcher's tool-less claude box; a
+  Claude-harness session calls the gateway with its sandbox token. Enforced by: `core/test/flows/sandbox-gateway.test.ts`,
+  `core/test/flows/code-push.test.ts`, `core/test/sandbox/tools.test.ts`, `core/test/flows/claude-argv.test.ts`,
+  `core/test/sandbox/launcher.test.ts`, `core/modules/design/test/design.test.ts`. See ADR 0022.
 - **[R:core.repo-declares-computer]** A repo's coding environment and evidence are declared in its own
   `.aidenhq/computer.yaml`, read at launch from the default-branch head; the core assumes no repo, toolchain or host.
   Enforced by: `core/test/flows/sandbox-decide.test.ts`, `core/test/sandbox/code-session.test.ts`.

@@ -9,6 +9,7 @@ import { end } from "./attempt.ts";
 import { serialPass } from "./loop.ts";
 import { TICK } from "./subscribe.ts";
 import { plan } from "./board.ts";
+import { rebalance } from "./rebalance.ts";
 import { applyPending, authorityFor, createTask, emit, fireWake, type W, type WorkDeps } from "./tasks.ts";
 
 const DAY = 86_400_000;
@@ -169,6 +170,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
       [now],
     );
     for (const r of rows.map((x) => Key.parse(x))) await inWs(r.workspace_id, (w) => applyPending(w, { agent: r.agent_id, task: r.task_id }, { kind: "due", now }));
+    // A never-started task on a busy team member goes to a free one.
+    await rebalance(store, deps);
     // A run killed on its last engine try never reaches its handler's catch: settle it as failed (A6, P4) here.
     const orphans = await store.pool.query(
       `select p.workspace_id, p.agent_id, p.task_id, p.live_run from core.pending p

@@ -1,0 +1,62 @@
+import { parseManifest, type Manifest } from "@aidenhq/core-sdk";
+import type { CredentialsPort } from "../src/cutover/index.ts";
+import type { WorkspaceId } from "../src/kinds/index.ts";
+import { credentialStore, pasteableSecrets, type NetPolicy, type Registry } from "../src/modhost/index.ts";
+import type { Store } from "../src/store/index.ts";
+
+// The module host as the cutover's credentials step sees it, for the cutover world: the real credential store (its binding,
+// account rows and status) over a registry of the given manifests, the module host's own secret writer, and a probe that
+// answers from a table.
+
+type TestVault = { get(k: string): string | undefined; put(k: string, v: string): void; remove(k: string): void; list(): string[]; all: Map<string, string> };
+export function fullVault(): TestVault {
+  const all = new Map<string, string>();
+  return { all, get: (k) => all.get(k), put: (k, v) => void all.set(k, v), remove: (k) => void all.delete(k), list: () => [...all.keys()] };
+}
+
+export function manifestOf(yaml: string): Manifest {
+  const p = parseManifest(Bun.YAML.parse(yaml), "official");
+  if (!p.ok) throw new Error(p.errors.join("; "));
+  return p.manifest;
+}
+
+export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault: TestVault; manifests: Manifest[]; settings?: Map<string, unknown>; held?: () => boolean; net?: NetPolicy; probe?: (connection: string) => { kind: "ok" | "skipped" | "failed"; why?: string } }): Promise<CredentialsPort & { probes: string[]; get(connection: string): Promise<unknown> }> {
+  const modules = new Map(d.manifests.map((m) => [m.name, { manifest: m }]));
+  // The registry's view: an MCP address's `${settings.x}` replaced by the setting's value, as the kernel's loader does.
+  const sub = (m: Manifest): Manifest => ({
+    ...m,
+    connections: Object.fromEntries(
+      Object.entries(m.connections ?? {}).map(([n, c]) => [n, c.transport.kind === "mcp" ? { ...c, transport: { ...c.transport, url: c.transport.url.replace(/\$\{settings\.([A-Za-z0-9_.-]+)\}/g, (all, k: string) => String(d.settings?.get(k) ?? all)) } } : c]),
+    ),
+  });
+  const ownerOf = (c: string) => [...modules.values()].map((m) => ({ manifest: sub(m.manifest) })).find((m) => m.manifest.connections?.[c]);
+  // as: the credential store reads only `ownerOf` of the registry, and the network only for a refresh (a test hands its own).
+  const creds = credentialStore({ store: d.store, ws: d.ws, vault: d.vault, registry: { ownerOf, modules } as unknown as Registry, net: d.net ?? ({} as NetPolicy), ...(d.held ? { held: d.held } : {}) });
+  for (const m of d.manifests) {
+    await d.store.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'd', 'loaded') on conflict do nothing", [d.ws, m.name]);
+    for (const c of Object.keys(m.connections ?? {})) await d.store.pool.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $3, '{}', 'needs_connect') on conflict do nothing", [d.ws, c, m.name]);
+  }
+  const probes: string[] = [];
+  return {
+    probes,
+    get: (c) => creds.get(c),
+    manifests: () => new Map(d.manifests.map((m) => [m.name, m])),
+    official: () => new Map(d.manifests.map((m) => [m.name, m])),
+    decl: (c) => ownerOf(c)?.manifest.connections?.[c],
+    binding: (c) => creds.binding(c),
+    destination: (c) => creds.destination(c),
+    put: (c, a, t) => creds.put(c, a, t),
+    // The module host's writer: the file, and the sign-in of a connection that signs with it.
+    async saveSecret(module, name, value) {
+      const m = modules.get(module);
+      if (!m || !pasteableSecrets(m).includes(name)) return { kind: "refused", why: `${module} declares no secret ${name}` };
+      d.vault.put(`secrets/${module}/${name}`, value);
+      for (const [c, decl] of Object.entries(m.manifest.connections ?? {})) {
+        const auth = decl.transport.kind === "http" || decl.transport.kind === "mcp" ? decl.transport.auth : "none";
+        if (typeof auth === "object" && (("header" in auth && auth.secret === name) || ("path_token" in auth && auth.path_token === name))) await creds.put(c, "default", { access_token: value });
+      }
+      return { ok: true };
+    },
+    probe: async (c) => (probes.push(c), d.probe?.(c) ?? { kind: "ok" }),
+  };
+}

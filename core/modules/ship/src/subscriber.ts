@@ -26,14 +26,14 @@ const CLOSED_MARKER = "aidenhq-ship-closed";
 
 export type Effect =
   | { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] }
-  | { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown> }
+  | { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown>; ref?: string }
   | { position: string; kind: "comment"; task: string; body: string };
 const Stored = z.array(z.union([
   z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string(), title: z.string(), body: z.string(), markers: z.array(z.string()) }),
   z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()) }),
   z.object({ position: z.string(), kind: z.literal("comment"), task: z.string(), body: z.string() }),
 ]));
-export const call = (position: string, t: { connection: string; tool: string }, args: Record<string, unknown>): Effect => ({ position, kind: "call", connection: t.connection, tool: t.tool, args });
+export const call = (position: string, t: { connection: string; tool: string }, args: Record<string, unknown>, ref?: string): Effect => ({ position, kind: "call", connection: t.connection, tool: t.tool, args, ...(ref ? { ref } : {}) });
 
 const Value = z.object({ value: z.unknown(), rev: z.number().optional() }).optional();
 /** Ship's settings from one read: the values, and the revisions they are at (a change computed from them is pinned to those). */
@@ -278,7 +278,8 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     // The code host's merge, bound to this head: its own merge rule (the gate this verdict came from) is checked again at
     // intent and right before sending, so Ship makes it as a module write with no agent and no review (`tools.gated`).
     await q("update adoptions set merge_asks = case when merge_asked = $3 then merge_asks + 1 else 1 end, merge_asked = $3, merge_asked_at = now() where repo = $1 and number = $2", [repo, n, f.head]);
-    out.push(call(e.position, MERGE, { repo: e.repo, number: n, head: f.head, ask: `ship:${e.position}` }));
+    // `ref` names the merge, so how it ended comes back to Ship as its own `call.outcome`.
+    out.push(call(e.position, MERGE, { repo: e.repo, number: n, head: f.head, ask: `ship:${e.position}` }, mergeRef(e.repo, n, f.head)));
   }
   // A retarget or title edit asked again (the first did not land) refreshes its ask; the others are asked once per head.
   if (d.kind === "ask" && (await q("insert into asks (repo, number, head, kind) values ($1, $2, $3, $4) on conflict (repo, number, head, kind) do update set at = now(), tries = asks.tries + 1 where asks.kind in ('retarget', 'title') returning kind", [repo, n, f.head, d.ask])).rowCount) out.push(askEffect(e, n, f.head, d));
@@ -362,19 +363,23 @@ export async function again(q: Query, ctx: HostApi, position: string, pr: { repo
   return round(q, ctx, e, pr.number, s, cfg, row);
 }
 
+const mergeRef = (repo: string, n: number, head: string) => `merge:${repo.toLowerCase()}#${n}@${head}`;
+const MergeRef = /^merge:([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
 const Outcome = z.object({
   position: z.string(),
   kind: z.literal("call.outcome"),
-  body: z.object({ tool: z.string(), outcome: z.string(), why: z.string(), args: z.object({ repo: z.string(), number: z.number(), head: z.string() }).loose() }).loose(),
+  body: z.object({ ref: z.string(), tool: z.string(), outcome: z.string(), why: z.string().default("") }).loose(),
 });
 /** One of Ship's own writes that did not deliver (the kernel's `call.outcome`): a merge GitHub refused at the head it was
  *  asked at holds the PR for a person, loudly. Nothing else wakes on it; one stopped before sending is asked again, a few times. */
 export async function onOutcome(q: Query, raw: unknown): Promise<Effect[]> {
   const o = Outcome.safeParse(raw);
   // GitHub's own answer to the merge request; a recheck that stopped it before sending is asked again on the next round.
-  const refused = /^failed: the vendor refused the write: /;
+  const refused = /^the vendor refused the write(?: \(-?\d+\))?: /;
   if (!o.success || o.data.body.tool !== MERGE.tool || o.data.body.outcome !== "failed" || !refused.test(o.data.body.why)) return [];
-  const { repo, number: n, head } = o.data.body.args;
+  const m = MergeRef.exec(o.data.body.ref);
+  if (!m) return [];
+  const [repo, n, head] = [m[1]!, Number(m[2]), m[3]!];
   const row = await adoption(q, repo.toLowerCase(), n);
   if (row?.state !== "active" || row.head !== head || row.merge_asked !== head) return [];
   const e: Ev = { position: o.data.position, kind: "call.outcome", repo, author: "", text: "", bot: false, data: {} };

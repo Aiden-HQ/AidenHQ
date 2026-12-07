@@ -8,6 +8,7 @@ import type { AttemptBody, AttemptCtx } from "../work/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 import { startOfDay } from "../notify/index.ts";
 import { ACK, CONTINUE, CONTINUE_TRIES, deferred, PROMISE } from "./chat.ts";
+import type { IsolatedRun } from "./pdf.ts";
 import { contextStep, readContext, type ContextDeps } from "./context.ts";
 import { next, type LoopState } from "./decide.ts";
 import { createProgress } from "./progress.ts";
@@ -15,6 +16,7 @@ import { cap, fence } from "./fence.ts";
 import { parse, type ParseTurn } from "./parse.ts";
 import type { Item, ToolView } from "./render.ts";
 import type { CodeSession } from "../sandbox/index.ts";
+import type { AppRequestPort } from "./core-kit.ts";
 import type { StreamBus } from "./stream.ts";
 import { billingPorts, isLocalCore, refOf, runCore, sideCall, type BilledCall, type Status, type ToolEnv } from "./tools.ts";
 
@@ -39,6 +41,9 @@ type BodyDeps = ContextDeps & {
   pauseMs?: number;
   // The coding tool, when the core runs a launcher: a granted tool whose call spans journal steps and a wait.
   code?: CodeSession;
+  isolated?: IsolatedRun;
+  // Files the owner's access request for an app in the apps platform, when one is loaded.
+  appRequest?: AppRequestPort;
 };
 
 const AgentRow = z.object({ chat: z.boolean(), models: z.unknown(), skills: z.array(z.string()), standing: z.boolean() });
@@ -138,6 +143,8 @@ export function createBody(d: BodyDeps): AttemptBody {
         standing,
         scope,
         ...(taskSince ? { taskSince } : {}),
+        ...(d.isolated ? { isolated: d.isolated } : {}),
+        ...(d.appRequest ? { appRequest: d.appRequest } : {}),
         counters: { created: 0 },
       };
 

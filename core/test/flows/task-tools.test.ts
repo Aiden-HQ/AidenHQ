@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
 import { AttemptId, TaskId, type Actor, type AgentId, type Authority } from "../../src/kinds/index.ts";
+import { isolatedRunner } from "../../src/modhost/index.ts";
 import { block, close, comment, createTask } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
 import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -116,6 +117,40 @@ test("task_file_read shows an image to the model as an image part, and refuses a
   const parts = inputOf(body).flatMap((i) => (Array.isArray(i["content"]) ? i["content"] : []));
   expect(parts.filter((p) => p.type === "input_image")).toEqual([{ type: "input_image", image_url: `data:image/png;base64,${png.toString("base64")}` }]);
   expect(JSON.stringify(r.out)).not.toContain(png.toString("base64"));
+}, 30_000);
+
+// A one-page PDF saying "Quarterly numbers", with no external tools.
+function tinyPdf(text: string): Buffer {
+  const objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"];
+  const stream = `BT /F1 12 Tf 20 50 Td (${text}) Tj ET`;
+  objs[3] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
+  let out = "%PDF-1.4\n";
+  const at: number[] = [];
+  objs.forEach((o, i) => {
+    at.push(out.length);
+    out += `${i + 1} 0 obj\n${o}\nendobj\n`;
+  });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${at.map((n) => `${String(n).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, "latin1");
+}
+
+test("task_file_read reads a PDF through its extracted text, and says so when there is none", async () => {
+  const real = isolatedRunner();
+  const tools: string[] = [];
+  w = await loopWorld({ isolated: real && ((tool, args) => (tools.push(tool), real(tool, args))) });
+  const l = w;
+  const eng = await l.agent("eng");
+  const task = await agentTask(l, eng);
+  await l.settled(task);
+  const add = async (name: string, mime: string, bytes: Buffer) => String((await l.q("insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256) values ($1, $2, $3, $4, $5, md5($3)) returning id", [l.ws, task, name, mime, bytes]))[0]?.id);
+  const [good, bad] = [await add("q.pdf", "application/pdf", tinyPdf("Quarterly numbers")), await add("broken.pdf", "application/pdf", Buffer.from("not a pdf"))];
+  const n = await numberOf(l, task);
+  const r = await run(l, eng, () => agentTask(l, eng), ["task_file_read", { task: n, file: good }], ["task_file_read", { task: n, file: bad }]);
+  expect(r.out[0]).toContain("Quarterly numbers");
+  // Poppler ran through the module sandbox, never as the kernel's own child.
+  expect(tools).toEqual(["pdftotext", "pdftotext"]);
+  expect(r.out[1]).toContain("broken.pdf (application/pdf) can't be read here: ask the user for a PDF, text or image version");
 }, 30_000);
 
 test("task_block waits on tasks and resumes by itself once the last one closes; a cycle is refused", async () => {
@@ -308,7 +343,8 @@ test("task_pass_on carries the owner's own words to another agent once, and refu
 }, 30_000);
 
 test("the chief of staff's fleet tools: costs, catalog, running a routine on the owner's quoted words, a chat opened on their message, an app request filed", async () => {
-  w = await loopWorld();
+  const filed: { id: string; app: string; email: string; text: string }[] = [];
+  w = await loopWorld({ appRequest: async (a) => (filed.push(a), { id: a.id }) });
   const l = w;
   const aiden = await l.agent("chief-of-staff");
   const architect = await l.agent("architect");
@@ -319,7 +355,8 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
     aiden,
     { title: "Prepare daily brief", body: "Brief." },
   ]);
-  await l.q("insert into core.apps (workspace_id, name, module, owner, decl) values ($1, 'roadmap', 'apps-platform', 'app-maintainer', '{}')", [l.ws]);
+  await l.q("insert into core.apps (workspace_id, name, module, owner, decl) values ($1, 'roadmap', 'apps-platform', 'app-maintainer', '{}'), ($1, 'ledger', 'apps-platform', 'app-maintainer', '{}')", [l.ws]);
+  await l.q("insert into core.app_access (workspace_id, app, host, default_role) values ($1, 'roadmap', 'roadmap.team.example.com', 'member')", [l.ws]);
   const chat = await agentTask(l, aiden, { title: "chat" });
   await l.settled(chat);
   await l.q("update core.agents set chat_task = $2 where id = $1", [aiden, chat]);
@@ -333,6 +370,9 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
   const build = await say("build me an agent that watches our status page");
   const access = await say("make ann@x.test an editor of roadmap");
   await say("Don't trigger the daily brief tonight");
+  const longer = await say("make bob@x.test an editor of roadmap.example.com");
+  const emailed = await say("give roadmap@x.test member access to the ledger app");
+  const huge = await say(`make bob@x.test an editor of roadmap ${"x".repeat(8_001)}`);
   const r = await run(
     l,
     aiden,
@@ -348,6 +388,10 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
     ["fleet_status", {}],
     ["fleet_control", { action: "run_routine", routine: "daily brief", quote: "the daily brief, as usual" }],
     ["fleet_control", { action: "run_routine", routine: "daily brief", quote: "trigger the daily brief tonight" }],
+    ["app_request_from_owner", { comment: longer, app: "roadmap" }],
+    ["app_request_from_owner", { comment: huge, app: "roadmap" }],
+    ["app_request_from_owner", { comment: emailed, app: "roadmap" }],
+    ["app_request_from_owner", { comment: emailed, app: "ledger" }],
   );
   expect(r.out[0]).toContain('"agent":"chief-of-staff"');
   expect(r.out[1]).toContain("chief-of-staff.daily-brief");
@@ -360,14 +404,24 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
   const archChat = TaskId.parse((await l.q("select chat_task from core.agents where id = $1", [architect]))[0]?.chat_task);
   expect((await l.q("select author, authority from core.comments where task_id = $1", [archChat]))[0]).toEqual({ author: l.owner, authority: "owner" });
   expect(r.out[5]).toContain("unknown_agent");
-  expect(r.out[6]).toContain("for app-maintainer");
-  const req = TaskId.parse((await l.q("select id from core.tasks where assignee_agent_id = $1", [maint]))[0]?.id);
-  expect(String((await l.q("select body from core.comments where task_id = $1", [req]))[0]?.body)).toStartWith("make ann@x.test an editor of roadmap");
+  // The request lands in the apps platform's store (the port), as the owner's own words from the owner's email; no task is made.
+  expect(r.out[6]).toContain(`filed as request ${filed[0]?.id}`);
+  expect(filed).toHaveLength(1);
+  expect(filed[0]).toMatchObject({ app: "roadmap", email: String((await l.q("select email from core.users where role = 'owner'"))[0]?.email).toLowerCase(), text: "make ann@x.test an editor of roadmap" });
+  expect(filed[0]?.id).toMatch(/^req_[0-9a-f]{12}$/);
+  expect(await l.q("select id from core.tasks where assignee_agent_id = $1", [maint])).toHaveLength(0);
   expect(r.out[7]).toContain("stuck");
   // A refusal or a mention is no request to run it.
   expect(r.out[8]).toContain("not_a_request");
   // Nor is a request cut out of the owner's refusal.
   expect(r.out[9]).toContain("not_quoted");
+  // A longer host that only starts with the app's name is another app; a message too long to file whole is never cut.
+  expect(r.out[10]).toContain("app_not_named");
+  expect(r.out[11]).toContain("too_long");
+  // An email's local part is no mention of an app; an app that is not shared has no roles to change.
+  expect(r.out[12]).toContain("app_not_named");
+  expect(r.out[13]).toContain("not_shared");
+  expect(filed).toHaveLength(1);
 }, 60_000);
 
 test("words older than two hours never act now", async () => {

@@ -15,6 +15,12 @@ export const KIND = {
   task: "task",
   comment: "comment",
   attachment: "attachment",
+  // A carried sign-in: the legacy file and account → `<connection>/<account>` (credentials.ts).
+  credential: "credential",
+  // A carried app secret (apps.ts): `apps/<app>/<KEY>` in both vaults.
+  app_secret: "app_secret",
+  // A carried shared host: the app → its host (apps.ts).
+  app_share: "app_share",
 } as const;
 
 export async function mapped(tx: Tx, ws: WorkspaceId, kind: string, legacy: string): Promise<string | undefined> {

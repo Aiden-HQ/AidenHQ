@@ -49,6 +49,7 @@ test("fresh install to connected (claude)", async () => {
   assert.equal(createAdapter(d).unready(), undefined);
   assert.ok(d.spawns.some((x) => x.argv.join(" ") === "claude auth status --json"));
   assert.ok(d.spawns.every((x) => !x.argv.includes("--bare")));
+  for (const x of d.spawns.filter((x) => x.argv[0] === "claude")) assert.equal(x.env?.CLAUDE_CODE_DISABLE_ATTACHMENTS, "1", x.argv.join(" "));
 });
 
 test("a refused paste shows and logs claude's real reason", async () => {
@@ -184,5 +185,18 @@ test("limit prefix is quota", async () => {
   assert.equal(kindOf("Not logged in · Please run /login"), "auth");
   assert.equal((await call(a, { model: "haiku", input: "x" })).status, 400, "haiku is not offered");
   assert.equal(await a.price("responses", ["haiku"]).then((p) => "missing" in p), true);
+  a.close?.();
+});
+
+test("every claude process disables attachments; prompt runs disable slash commands", async () => {
+  const d = deps();
+  const a = createAdapter(d);
+  const res = await call(a, lane("hi @/claude/.credentials.json"));
+  assert.equal(res.status, 200);
+  await res.text();
+  const runs = d.spawns.filter((s) => s.argv[0] === "claude");
+  assert.ok(runs.some((s) => s.argv[1] === "-p"), "a prompt run was made");
+  for (const s of runs) assert.equal(s.env?.CLAUDE_CODE_DISABLE_ATTACHMENTS, "1", s.argv.join(" "));
+  for (const s of runs.filter((s) => s.argv[1] === "-p")) assert.ok(s.argv.includes("--disable-slash-commands"));
   a.close?.();
 });

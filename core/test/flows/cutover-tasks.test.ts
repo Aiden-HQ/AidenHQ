@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { pgDumpSchema, TASK_STEPS, teamsFinal, type StepCtx } from "../../src/cutover/index.ts";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { comment } from "../../src/work/index.ts";
+import { close, comment } from "../../src/work/index.ts";
 import { buildLegacyMini, paperclipSnapshot, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -216,6 +216,46 @@ describe("cutover tasks", () => {
     expect(s.w.calls.get(s.core.eng)).toBe(2);
     const input = await s.w.q("select authority from core.inputs where task_id = $1 and comment_id = $2", [task, reply]);
     expect(input).toEqual([{ authority: "owner" }]);
+  });
+
+  test("a task's legacy blockers come over while their blockers are open, and the last close wakes it", async () => {
+    const s = await setup();
+    const waits = await issue(s, { n: 30, status: "todo", agent: s.pc.eng });
+    const first = await issue(s, { n: 31, status: "todo", agent: s.pc.chief });
+    const second = await issue(s, { n: 32, status: "todo", agent: s.pc.chief });
+    const closed = await issue(s, { n: 33, status: "done", agent: s.pc.chief });
+    const loopA = await issue(s, { n: 34, status: "todo", agent: s.pc.eng });
+    const loopB = await issue(s, { n: 35, status: "todo", agent: s.pc.eng });
+    const cleared = await issue(s, { n: 36, status: "todo", agent: s.pc.eng });
+    let seq = 0;
+    const blocked = (task: string, by: string[], when: number) =>
+      s.mini.insert(KERNEL, "facts", { id: `b${++seq}`, type: "task.blocked_changed", subject: `task:${task}`, version: `v${seq}`, task, at: new Date(Date.now() - when).toISOString(), seen_at: new Date().toISOString(), actor: "agent:engineer", data: JSON.stringify({ blocked_by: by }) });
+    blocked(waits, [first, closed, second, waits], 60_000);
+    blocked(loopA, [loopB], 60_000);
+    blocked(loopB, [loopA], 60_000);
+    // Only the newest fact of a task counts: this one was unblocked since.
+    blocked(cleared, [first], 120_000);
+    blocked(cleared, [], 60_000);
+    await run(s);
+    const edges = async () => (await s.w.q("select t.number as task, b.number as blocker, k.authority from core.task_blockers k join core.tasks t on t.id = k.task_id join core.tasks b on b.id = k.blocker_id order by t.number, b.number")).map((r) => ({ task: Number(r.task), blocker: Number(r.blocker), authority: String(r.authority) }));
+    const got = await edges();
+    expect(got.filter((e) => e.task === 30)).toEqual([{ task: 30, blocker: 31, authority: "external" }, { task: 30, blocker: 32, authority: "external" }]);
+    // A cycle keeps its first edge only; a cleared list and a closed blocker leave no row.
+    expect(got.filter((e) => e.task === 34 || e.task === 35)).toHaveLength(1);
+    expect(got.some((e) => e.task === 36)).toBe(false);
+    expect(await s.w.q("select ref, why from cutover.report where kind = 'task.blocker' order by ref")).toEqual(
+      expect.arrayContaining([expect.objectContaining({ why: expect.stringContaining("cannot wait on itself") }), expect.objectContaining({ why: expect.stringContaining("already waits on this one") })]),
+    );
+    // Importing again changes nothing.
+    await run(s);
+    expect(await edges()).toEqual(got);
+    // The new core's own rule then holds: closing one blocker keeps the wait, closing the last one wakes the task.
+    const [one, two, task] = [31, 32, 30].map((n) => taskByNumber(s, n));
+    const ids = await Promise.all([one, two, task]);
+    await s.w.tx((x) => close(x, TaskId.parse(ids[0]?.id), "done", s.w.owner));
+    expect(await s.w.q("select 1 from core.inputs where task_id = $1", [ids[2]?.id])).toHaveLength(0);
+    await s.w.tx((x) => close(x, TaskId.parse(ids[1]?.id), "done", s.w.owner));
+    expect(await s.w.q("select 1 from core.inputs where task_id = $1", [ids[2]?.id])).toHaveLength(1);
   });
 
   test("retired agent keeps history", async () => {

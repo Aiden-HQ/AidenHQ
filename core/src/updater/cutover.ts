@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 
 import { dirname, join } from "node:path";
 import { type CoreManifest } from "./decide.ts";
 import { Paths } from "./compose.ts";
-import { Connections, type CutoverResult, type CutoverState, checkedProblems, cutoverResume, cutoverSettled, cutoverStep } from "./decide-cutover.ts";
+import { APP_HOST_ENV, Connections, type CutoverResult, type CutoverState, checkedProblems, cutoverResume, cutoverSettled, cutoverStep } from "./decide-cutover.ts";
 import { type CoreSide, type CutoverPaths, cutoverCore } from "./cutover-core.ts";
 import { exec } from "./host.ts";
 import { archKey, replaceBinary } from "./run.ts";
@@ -40,7 +40,7 @@ const recOf = (s: CutoverState): LegacyRecord => s.legacy ?? { units: [], contai
 // The release's own Postgres image runs psql and pg_dump against legacy's databases.
 const pgImage = (s: CutoverState) => s.to.images.postgres ?? "";
 
-type FactsDeps = { legacy: LegacyHost; core: Pick<CoreSide, "disk" | "installed" | "layoutMark"> };
+type FactsDeps = { legacy: LegacyHost; core: Pick<CoreSide, "disk" | "dockerDisk" | "installed" | "layoutMark"> };
 /** The core on this host is this verb's: its vault names the attempt (`coreLeft`) that laid it out. */
 const ours = async (core: Pick<CoreSide, "layoutMark">, ids: (string | null)[]) => {
   const mark = await core.layoutMark();
@@ -51,6 +51,7 @@ async function facts(d: FactsDeps, coreLeft: string | null) {
   return {
     units: await d.legacy.unitNames(),
     disk: await d.core.disk(),
+    dockerDisk: await d.core.dockerDisk(),
     sizes: await d.legacy.sizes(),
     coreInstalled: (await d.core.installed()) && !(await ours(d.core, [coreLeft])),
     dataElsewhere: await d.legacy.dataElsewhere(),
@@ -132,9 +133,13 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         // Restaged from the stopped state; the vault copy goes into the new (encrypted) vault, which the tail stage empties.
         await core.connections(s.connections);
         await core.stage(s.to);
+        // Each app's volume, with its app stopped, into the app the held kernel loaded; the tail carries its host and secrets. The
+        // vault copy is unpacked only then, so a failed copy leaves none behind.
+        const facts = await legacy.appHost();
+        for (const a of await core.appsPlan(s.to, facts, true)) if (a.copy) await core.copyAppVolume(s.to, a.app, a.copy);
         await legacy.archiveVault(P.archive);
         await core.legacyVault(P.archive);
-        await core.kernel([...importArgs(s, P, "tail"), "--legacy-vault", P.vault], s.to);
+        await core.kernel([...importArgs(s, P, "tail"), "--legacy-vault", P.vault], s.to, { [APP_HOST_ENV]: JSON.stringify(facts) });
         return { ok: true, interrupted: [...new Set([...s.interrupted, ...killed])].sort() };
       }
       case "verified":
@@ -246,18 +251,32 @@ export async function cutover(d: CutoverDeps, root: string, o: CutoverOpts): Pro
   return drive(d, start);
 }
 
-/** What `checked` would find, read only: no lock, no image, no write. Returns the reasons it would stop (none: it would go on). */
-export async function cutoverDryRun(d: FactsDeps & { store: CutoverStore; say(line: string): void }, root: string, release: CoreManifest): Promise<string[]> {
+/**
+ * What `checked` would find, and each legacy app with what carries into it. Read only: no lock and no write; the release's kernel
+ * image is pulled to read the apps (a one-shot with legacy mounted read-only). Returns the reasons it would stop (none: it would go on).
+ */
+export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsPlan">; store: CutoverStore; say(line: string): void }, root: string, release: CoreManifest): Promise<string[]> {
   const cur = await d.store.read();
   const problems = checkedProblems(await facts(d, cur?.coreLeft ?? null));
   d.say(cur ? `dry run: a cutover of ${cur.legacyRoot} is recorded at ${cur.phase}` : `dry run: would cut ${root} over to ${release.release}`);
   d.say(problems.length ? `dry run: checked would stop: ${problems.join("; ")}` : "dry run: the host checks pass; the importer checks the legacy release and the owner at checked");
+  try {
+    const apps = await d.core.appsPlan(release, await d.legacy.appHost(), false);
+    d.say(apps.length ? `dry run: ${apps.length} legacy apps (as the release's own modules declare them)` : "dry run: legacy has no apps");
+    for (const a of apps) d.say(`dry run: app ${a.line}`);
+  } catch (e) {
+    // The cutover reads the same plan, so a dry run that cannot is a failed one.
+    const p = `the apps could not be read: ${why(e)}`;
+    d.say(`dry run: ${p}`);
+    problems.push(p);
+  }
   return problems;
 }
 
 /**
  * The root verb. The release is named (core releases are not `latest` until our instance has soaked) and verified like any
- * explicit update. A real run needs the operator's connections map (`--connections <file>`): legacy events name no account.
+ * explicit update. The importer derives each legacy event connection's source and account from the release's manifests;
+ * `--connections <file>` overrides an entry.
  */
 export async function cutoverCli(o: { root: string; release: string; owner?: string; connections?: string; rollback: boolean; dryRun: boolean }): Promise<number> {
   const say = (line: string) => console.log(line);
@@ -324,9 +343,8 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
         if (!cur) throw new Refused("no cutover is recorded: there is nothing to roll back");
         return cutover(deps, root, { release: cur.to, manifestSha256: cur.manifestSha256, rollback: o.rollback });
       }
-      // Only a new attempt reads the file: a resume or a rollback never needs it (it may be gone by then).
-      if (!o.connections) throw new Refused("a new cutover needs --connections <file>: each legacy event connection's new source and account");
-      const connections = Connections.parse(JSON.parse(readFileSync(o.connections, "utf8")));
+      // Only a new attempt reads the override: a resume or a rollback never needs it (it may be gone by then).
+      const connections = o.connections ? Connections.parse(JSON.parse(readFileSync(o.connections, "utf8"))) : {};
       const v = await verified();
       return cutover(deps, root, { release: v.manifest, manifestSha256: v.sha256, ...(o.owner ? { owner: o.owner } : {}), connections, rollback: false });
     });

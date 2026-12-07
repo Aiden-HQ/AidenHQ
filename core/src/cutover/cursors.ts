@@ -8,6 +8,7 @@ import { eventScopes, loadSeqMap } from "./events.ts";
 import { listed, upsertMapped } from "./idmap.ts";
 import { openSqlite } from "./legacy.ts";
 import { READER } from "./map.ts";
+import { ADAPTER_ACCOUNT } from "./connections.ts";
 import type { Counts, StepCtx } from "./step.ts";
 
 // Consumer offsets and source state (plan Task 5). Every legacy reader becomes its subscription's position by the offset
@@ -129,6 +130,13 @@ export async function sourceScopes(ctx: StepCtx): Promise<Counts> {
   for (const r of rows) {
     const c = have[r.connection];
     if (!c) continue;
+    // An adapter's account is only known once it links again: its approval can't be bound to it now, and a placeholder account
+    // would go live with nothing to read. The owner approves its chats again when it links.
+    if (c.account === ADAPTER_ACCOUNT) {
+      counts.dropped["not carried"] = (counts.dropped["not carried"] ?? 0) + 1;
+      await store.tx((tx) => listed(tx, ws, "tail", { kind: "scope", ref: r.connection, why: "its approved chats belong to the account the adapter reports once it links again: approve them again then" }));
+      continue;
+    }
     await store.tx((tx) => importSourceState(tx, ws, { source: c.source, account: c.account, ...(r.resources === "*" ? {} : { approved: r.resources }), liveSince: r.at }, ctx.now()));
     counts.imported++;
   }

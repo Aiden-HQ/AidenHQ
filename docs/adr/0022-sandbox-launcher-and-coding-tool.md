@@ -63,7 +63,8 @@ truth for each unit of work (spec 4.4). Phase 6 builds the launcher, the compute
   - Not measured yet: today's recorded jobs as an arm and the "matches today" cost gate, the frozen-kernel dependency,
     and the restart trials. Phase 6 does not close on this result alone.
 - **Plan providers.** Each session records the provider it runs on, and the model route picks its upstream by it. Only
-  OpenRouter's arm exists until spike S8 measures a plan provider's harness.
+  OpenRouter's arm exists until spike S8 measures a plan provider's harness. Whatever that arm is, the box keeps only its
+  sandbox token: no plan login or vendor key is mounted or set in a session box ([R:core.box-no-credentials]).
 
 ## Consequences
 

@@ -56,10 +56,9 @@ export const Effect = z.discriminatedUnion("kind", [
   // (`{ position, task, outcome: "stopped" | "idle" | "refused", why? }`).
   z.strictObject({ kind: z.literal("stop"), position, agent: z.string().min(1) }),
   z.strictObject({ kind: z.literal("emit"), position, event: z.string().min(1).max(200), body: z.unknown() }),
-  // A module's own write, as its `calls.as` agent: one that does not deliver comes back to the module alone, as its own
-  // `call.outcome` event (`{ position, connection, tool, args, outcome: "refused" | "failed" | "unknown", why }`). It is
-  // recorded with no task, so it wakes no agent: the module decides what a refusal means.
-  z.strictObject({ kind: z.literal("call"), position, connection: z.string().min(1), tool: z.string().min(1), args: z.unknown() }),
+  // With `ref`, how the call ended comes back to the module alone, as its own `call.outcome` event (`{ position, ref, connection,
+  // tool, outcome: "delivered" | "failed" | "refused" | "unknown", why? }`), so the module records the outcome of that call.
+  z.strictObject({ kind: z.literal("call"), position, connection: z.string().min(1), tool: z.string().min(1), args: z.unknown(), ref: z.string().min(1).max(200).optional() }),
 ]);
 export type Effect = z.infer<typeof Effect>;
 
@@ -709,13 +708,15 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
       case "emit":
         await append(w.tx, w.ws, { source: s.module, sourceId: k, kind: e.event, actor: { kind: "system" }, body: e.body ?? null });
         break;
-      case "call": {
-        if (!result || result.kind === "ok") break;
-        const why = result.kind === "refused" ? `refused (${result.code}): ${result.why}` : result.kind === "failed" ? `failed: ${result.error}` : "delivery unknown";
-        await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: ${e.connection} ${e.tool} ${why}`, position: BigInt(e.position) });
-        await append(w.tx, w.ws, { source: s.module, sourceId: `${k}:outcome`, kind: CALL_RECEIPT, actor: { kind: "system" }, body: { position: e.position, connection: e.connection, tool: e.tool, args: e.args, outcome: result.kind, why: why.slice(0, 2_000) } });
+      case "call":
+        if (result && result.kind !== "ok") await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: ${e.connection} ${e.tool} ${result.kind === "refused" ? `refused (${result.code}): ${result.why}` : result.kind === "failed" ? `failed: ${result.error}` : "delivery unknown"}`, position: BigInt(e.position) });
+        // The module hears how a call it named (`ref`) ended: its own emitted event, once per effect.
+        if (result && e.ref !== undefined) {
+          const outcome = result.kind === "ok" ? "delivered" : result.kind;
+          const why = result.kind === "refused" ? result.why : result.kind === "failed" ? result.error : undefined;
+          await append(w.tx, w.ws, { source: s.module, sourceId: `${k}:call.outcome`, kind: CALL_RECEIPT, actor: { kind: "system" }, body: { position: e.position, ref: e.ref, connection: e.connection, tool: e.tool, outcome, ...(why ? { why: why.slice(0, 500) } : {}) } });
+        }
         break;
-      }
       default: {
         const never: never = e;
         return never;

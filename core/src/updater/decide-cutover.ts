@@ -16,8 +16,19 @@ export type LegacyUnit = z.infer<typeof LegacyUnit>;
 export const LegacyContainer = z.object({ id: z.string(), name: z.string(), project: z.string(), service: z.string(), running: z.boolean(), restart: z.string() });
 export type LegacyContainer = z.infer<typeof LegacyContainer>;
 
-/** The operator's map of each legacy event connection to the new core's source and account (`--connections <file>`): legacy events
- * carry no account, and the importer refuses a connection it lacks. Names only, no secret. */
+/** The operator's override of the importer's derived map of legacy event connections to the new core's source and account
+ * (`--connections <file>`, optional). Names only, no secret. */
+/** What the host tells the importer about legacy's apps, names only (the importer's `AppHost`, passed in AIDENHQ_LEGACY_APP_HOST). */
+export const AppHostFacts = z.object({
+  secrets: z.array(z.string()),
+  volumes: z.array(z.object({ app: z.string(), name: z.string(), kind: z.enum(["volume", "dir"]), target: z.string().nullable() })),
+});
+export type AppHostFacts = z.infer<typeof AppHostFacts>;
+/** `aidenhq import --apps`: each legacy app's line, and the one volume the verb copies into the app's new one. */
+export const AppsPlanOut = z.object({ apps: z.array(z.object({ app: z.string(), line: z.string(), copy: z.object({ name: z.string(), kind: z.enum(["volume", "dir"]) }).loose().nullable() }).loose()) });
+export type AppsPlanOut = z.infer<typeof AppsPlanOut>;
+export const APP_HOST_ENV = "AIDENHQ_LEGACY_APP_HOST";
+
 export const Connections = z.record(z.string().min(1), z.strictObject({ source: z.string().min(1), account: z.string().min(1) }));
 export type Connections = z.infer<typeof Connections>;
 
@@ -184,9 +195,11 @@ export function unknownUnits(found: readonly string[]): string[] {
 type CheckedFacts = {
   /** Unit names found on the host in either scope (unit files and loaded instances). */
   units: string[];
-  disk: { free: number; total: number };
+  disk: { free: number; total: number; dev: number };
+  /** Docker's data root, where the apps' volumes are copied to (`dev` tells whether it is the same filesystem as `disk`). */
+  dockerDisk: { free: number; total: number; dev: number };
   /** Bytes the import copies: the warehouse, Paperclip's database, legacy `data/` and the runner logs. */
-  sizes: { warehouse: number; paperclip: number; data: number; logs: number };
+  sizes: { warehouse: number; paperclip: number; data: number; logs: number; volumes: number };
   /** New-core data on this host that no attempt of this cutover made. */
   coreInstalled: boolean;
   /** Legacy keeps its data outside the checkout (`AIDENHQ_DATA_DIR`): the importer reads `<checkout>/data`. */
@@ -205,9 +218,13 @@ export function checkedProblems(f: CheckedFacts): string[] {
   if (unknown.length) out.push(`legacy units this cutover does not know: ${unknown.join(", ")}`);
   // `data/` twice: imported into the new database, and staged as the copy the held kernel reads (its stores and files, at most
   // `data/` itself); the runner logs are staged once.
-  const copy = f.sizes.warehouse + f.sizes.paperclip + 2 * f.sizes.data + f.sizes.logs;
+  // The apps' volumes are copied onto Docker's filesystem: counted with the rest only when that is the same one.
+  const together = f.dockerDisk.dev === f.disk.dev;
+  const copy = f.sizes.warehouse + f.sizes.paperclip + 2 * f.sizes.data + f.sizes.logs + (together ? f.sizes.volumes : 0);
   const need = Math.ceil((copy * 13) / 10) + reserveBytes(f.disk.total);
   if (f.disk.free < need) out.push(`not enough disk: ${f.disk.free} bytes free, ${need} needed (1.3 x ${copy} copied + reserve ${reserveBytes(f.disk.total)})`);
+  const volumesNeed = Math.ceil((f.sizes.volumes * 13) / 10) + reserveBytes(f.dockerDisk.total);
+  if (!together && f.sizes.volumes > 0 && f.dockerDisk.free < volumesNeed) out.push(`not enough disk for the apps' volumes on Docker's filesystem: ${f.dockerDisk.free} bytes free, ${volumesNeed} needed`);
   if (f.coreInstalled) out.push("a new-core install already runs on this host");
   if (f.dataElsewhere) out.push(`legacy keeps its data at ${f.dataElsewhere}, outside the checkout: the importer reads <checkout>/data`);
   if (f.frozen) out.push("legacy is already frozen: run aidenhq-freeze off first");

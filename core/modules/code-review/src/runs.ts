@@ -7,11 +7,11 @@ import { text, type HostApi } from "@aidenhq/core-sdk";
 import { LENSES } from "../recipe/catalog.ts";
 import { readConfig } from "./config.ts";
 import { readSetting } from "./settings.ts";
-import { statusCall, type CallEffect } from "./status.ts";
+import { postOf } from "./post.ts";
+import { isCall, statusCall, type CallEffect } from "./status.ts";
 import { failRun, recordReview, type Tx } from "./state.ts";
 
 const CHECK = "code-review";
-const AGENT = "reviewer-manager";
 // A run claimed but never given its check (the worker stopped between the two) is claimed again after this long.
 const STRANDED = "15 minutes";
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -76,8 +76,8 @@ export async function statusFor(ctx: HostApi, heads: Head[], position: string | 
 
 /** Starts every queued run as its check: claimed first, so two workers never start one twice; a run the kernel refuses fails with
  *  why, and one whose check already ended (its `check.finished` came before the link, so it found no run) is settled here.
- *  Returns the heads whose status changed, and the post tasks owed at `position` (an event's, when the caller has one). */
-export async function startQueued(ctx: HostApi, position?: string): Promise<{ heads: Head[]; posts: PostTask[] }> {
+ *  Returns the heads whose status changed, and the review posts owed at `position` (an event's, when the caller has one). */
+export async function startQueued(ctx: HostApi, position?: string): Promise<{ heads: Head[]; posts: CallEffect[] }> {
   const claimed = await ctx.db.tx(async (tx) =>
     (
       await tx.query(
@@ -89,7 +89,7 @@ export async function startQueued(ctx: HostApi, position?: string): Promise<{ he
       )
     ).rows.map((x): RunRow => ({ id: text(x.id), repo: text(x.repo), number: Number(x.number), head: text(x.head), kind: text(x.kind), engine: text(x.engine), model: text(x.model), effort: text(x.effort), mandatory: x.mandatory === true, why: typeof x.why === "string" ? x.why : null, base_sha: typeof x.base_sha === "string" ? x.base_sha : null, intent: typeof x.intent === "string" ? x.intent : "" })),
   );
-  const heads: Head[] = [], posts: PostTask[] = [];
+  const heads: Head[] = [], posts: CallEffect[] = [];
   for (const r of claimed) {
     let check: { id: string; hash: string };
     try {
@@ -112,10 +112,8 @@ export async function startQueued(ctx: HostApi, position?: string): Promise<{ he
   return { heads, posts };
 }
 
-type PostTask = { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] };
-
-/** One finished check: the run's verified result is recorded (or the run fails with why), and a PR's review is handed to the PR reviewer to post. */
-async function settle(ctx: HostApi, run: { id: string; repo: string; number: number; head: string; check: string; hash: string }, position = ""): Promise<PostTask[]> {
+/** One finished check: the run's verified result is recorded (or the run fails with why), and a PR's review is posted by one call effect rendered from its findings. */
+async function settle(ctx: HostApi, run: { id: string; repo: string; number: number; head: string; check: string; hash: string }, position = ""): Promise<CallEffect[]> {
   const view = await ctx.host("checks.result", { id: run.check });
   const receipt = isMap(view) ? view.receipt : undefined;
   const result = isMap(view) && isMap(view.result) && typeof view.result.result === "string" ? view.result.result : undefined;
@@ -144,36 +142,38 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
     // A review that withheld important findings did not finish (recordReview fails it): there is nothing to post.
     return (await tx.query("select status from runs where id = $1", [run.id])).rows[0]?.status === "done";
   });
-  return done ? postTask(run, position) : [];
+  return done ? owedPost(ctx, run.id, position) : [];
 }
 
-/** A PR review recorded and waiting for its post: the PR reviewer posts it (an audit posts nothing). */
-const postTask = (run: { id: string; repo: string; number: number; head: string }, position: string): PostTask[] =>
-  run.number === 0
-    ? []
-    : [{
-        position, kind: "create_task", agent: AGENT, markers: [`post:${run.id}`],
-        title: `Post the code review: ${run.repo}#${run.number}`.slice(0, 200),
-        body: `The review run ${run.id} of ${run.repo}#${run.number} at ${run.head} finished and its findings are recorded. Read them with code_review_findings (repo, number and run ${run.id}), post them to the pull request as your handbook says, then record the post with code_review_posted.`,
-      }];
+/** The run's one post, owed to the first event that settles it (the claim); a later event, or a start with no event, owes none. */
+async function owedPost(ctx: HostApi, run: string, position: string): Promise<CallEffect[]> {
+  if (!position) return [];
+  const claim = await ctx.db.tx(async (tx) => (await tx.query("update runs set post_position = coalesce(post_position, $2) where id = $1 returning post_position", [run, position])).rows[0]?.post_position);
+  const post = claim === position ? await postOf(ctx, run, position) : undefined;
+  return post ? [post] : [];
+}
 
 /** `check.finished` (the kernel's, a trigger only): each of this module's runs whose check it names is settled from the kernel's record. */
-export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(PostTask | CallEffect)[]> {
+export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<CallEffect[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isMap) : [];
-  const out: (PostTask | CallEffect)[] = [];
+  const out: CallEffect[] = [];
   for (const e of events) {
     const position = text(e.position);
     const check = isMap(e.body) ? text(e.body.sandbox) : "";
     if (!position || !check) continue;
     const prior = await ctx.db.tx(async (tx) => (await tx.query("select effects from deliveries where position = $1", [position])).rows[0]);
     if (prior) {
-      out.push(...(Array.isArray(prior.effects) ? prior.effects.filter((x): x is PostTask | CallEffect => isMap(x) && (x.kind === "create_task" || x.kind === "call")) : []));
+      // A replay returns what the first delivery did, but never a post whose outcome is already recorded (no second review).
+      for (const x of Array.isArray(prior.effects) ? prior.effects.filter(isCall) : []) {
+        const settled = x.tool === "github_pr_review" && typeof x.ref === "string" && (await ctx.db.tx(async (tx) => (await tx.query("select 1 from runs where id = $1 and posted = 'pending'", [x.ref])).rowCount === 0));
+        if (!settled) out.push(x);
+      }
       continue;
     }
     const r = await ctx.db.tx(async (tx) => (await tx.query("select id, repo, number, head, check_hash, status, posted, receipt from runs where check_id = $1", [check])).rows[0]);
     const run = r ? { id: text(r.id), repo: text(r.repo), number: Number(r.number), head: text(r.head), check, hash: text(r.check_hash) } : undefined;
-    // A run already settled from this check (a delivery replayed after its record) only owes its post task again.
-    const posts = !run ? [] : r?.status === "running" ? await settle(ctx, run, position) : r?.status === "done" && r.posted === "pending" && r.receipt ? postTask(run, position) : [];
+    // A run already settled from this check (a delivery replayed after its record) only owes its post again.
+    const posts = !run ? [] : r?.status === "running" ? await settle(ctx, run, position) : r?.status === "done" && r.posted === "pending" && r.receipt ? await owedPost(ctx, run.id, position) : [];
     // The head's status follows what the run came to.
     const mine = [...posts, ...(run ? await statusFor(ctx, [run], position) : [])];
     await ctx.db.tx((tx) => tx.query("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [position, JSON.stringify(mine)]));

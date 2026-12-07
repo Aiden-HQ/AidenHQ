@@ -13,11 +13,13 @@
 //   verify --from <legacy root> [--pc-schema s] [--warehouse-url u]   check the imported core against the frozen legacy stores
 //                               (the warehouse URL defaults to AIDENHQ_LEGACY_WAREHOUSE_URL); prints the report JSON,
 //                               writes it to cutover.report, exits 0 only when every check passes
-//   import --check --from <legacy root> --connections <file> [--owner e]   the importer's verdict on a legacy install, read only
+//   import --check --from <legacy root> [--connections <file>] [--owner e]   the importer's verdict on a legacy install, read only
 //   import --stage-copy --from <legacy root> --to <dir> [--runner-logs <dir> --logs-to <dir>]   copy what the import reads
 //                               (run as legacy's own user)
 //   import --stage pre|final|tail --from <staged root> [--pc-schema s] [--ddl d] [--runner-logs d] [--connections f]
 //          [--owner e] [--legacy-vault d]   one import stage, run by the held kernel (asked over its cutover socket)
+//   import --apps [--held] --from <legacy root>   each legacy app and what carries into it, as JSON (read only: the release's
+//                               own manifests, or with --held the held kernel's loaded apps; the host's facts in AIDENHQ_LEGACY_APP_HOST)
 //   import --report --post      the import report to the owner channel, once
 //   accounts --live             every imported source account live (the cutover's commit point)
 //   signin-check                each connection's live sign-in check, run by the kernel; failures are named to the owner
@@ -25,12 +27,12 @@
 //   launcher                    the sandbox launcher (the compose service `launcher`)
 import { loadConfig } from "../src/config/index.ts";
 import { migrationsDir, packagedSchema, probeReady, recordOpen, runKernel, runMigrate, runProvision, runReset, runSetupLink } from "../src/lifecycle/index.ts";
-import { accountsLive, askKernel, checkLegacy, controlSocket, ImportRequest, postReport, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
+import { accountsLive, appHostOf, appsPlan, askKernel, bundledManifests, AppsAnswer, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, modulesDir, postReport, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
 import { bwrapSandbox, fileVault } from "../src/modhost/index.ts";
 import { openStore } from "../src/store/index.ts";
 
 const [cmd, ...args] = process.argv.slice(2);
-const usage = "usage: aidenhq kernel | migrate | schema --packaged | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u] | import (--check | --stage-copy | --stage <s> | --report --post) … | accounts --live | signin-check | launcher";
+const usage = "usage: aidenhq kernel | migrate | schema --packaged | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u] | import (--check | --apps | --stage-copy | --stage <s> | --report --post) … | accounts --live | signin-check | launcher";
 const flag = (name: string) => {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : undefined;
@@ -104,7 +106,9 @@ switch (cmd) {
     if (!root || !warehouseUrl) throw new Error(`verify needs --from and a warehouse URL (--warehouse-url or AIDENHQ_LEGACY_WAREHOUSE_URL)\n${usage}`);
     const owner = openStore(loadConfig(process.env), { role: "owner" });
     try {
-      const report = await verifyImport(owner, { root, pcSchema: flag("--pc-schema") ?? "cutover_pc", warehouseUrl }, { vault: fileVault(process.env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets") });
+      // The carried sign-ins are checked by the held kernel, which holds the module host they are bound through.
+      const carried = async () => CarriedStates.parse(await askKernel(controlSocket(process.env), "/credentials", {})).carried;
+      const report = await verifyImport(owner, { root, pcSchema: flag("--pc-schema") ?? "cutover_pc", warehouseUrl }, { vault: fileVault(process.env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets"), carried });
       await writeVerifyReport(owner, report);
       console.log(JSON.stringify(report));
       process.exitCode = report.ok ? 0 : 1;
@@ -124,11 +128,22 @@ switch (cmd) {
       } finally {
         await owner.close();
       }
+    } else if (args.includes("--apps")) {
+      if (!from) throw new Error(`import --apps needs --from\n${usage}`);
+      // `--held`: the held kernel's own apps (the ones the tail writes to); else the release's own manifests (the dry run).
+      const plans = args.includes("--held")
+        ? AppsAnswer.parse(await askKernel(controlSocket(process.env), "/apps", { from, appHost: appHostOf(process.env) })).apps
+        : appsPlan(manifestApps(bundledManifests(modulesDir(process.env)).manifests.values()), legacyApps(from), appHostOf(process.env));
+      console.log(JSON.stringify({ apps: plans.map((p) => ({ ...p, line: planLine(p) })) }));
     } else if (args.includes("--check")) {
       const connections = flag("--connections");
-      if (!from || !warehouseUrl || !connections) throw new Error(`import --check needs --from, --connections and AIDENHQ_LEGACY_WAREHOUSE_URL\n${usage}`);
+      if (!from || !warehouseUrl) throw new Error(`import --check needs --from and AIDENHQ_LEGACY_WAREHOUSE_URL\n${usage}`);
       const owner = flag("--owner");
-      const problems = await checkLegacy({ root: from, pcSchema: "cutover_pc", warehouseUrl }, { connections: readConnections(connections), now: new Date(), ...(owner ? { owner } : {}) });
+      const bundled = bundledManifests(modulesDir(process.env));
+      const problems = [
+        ...bundled.refused.map((r) => `manifest: ${r}`),
+        ...(await checkLegacy({ root: from, pcSchema: "cutover_pc", warehouseUrl }, { manifests: bundled.manifests, now: new Date(), ...(connections ? { connections: readConnections(connections) } : {}), ...(owner ? { owner } : {}) })),
+      ];
       for (const p of problems) console.error(p);
       console.log(JSON.stringify({ ok: problems.length === 0, problems }));
       process.exitCode = problems.length ? 1 : 0;
@@ -144,6 +159,7 @@ switch (cmd) {
       const req = ImportRequest.parse({
         stage: flag("--stage"), from, warehouseUrl, pcSchema: opt("--pc-schema") ?? "cutover_pc",
         ddl: opt("--ddl"), runnerLogs: opt("--runner-logs"), connections: opt("--connections"), legacyVault: opt("--legacy-vault"), owner: opt("--owner"),
+        appHost: appHostOf(process.env),
       });
       const out = await askKernel(controlSocket(process.env), "/import", req);
       console.log(JSON.stringify(out));

@@ -130,6 +130,32 @@ test("a subscriber's call is authorized like an agent's", () =>
     expect(s.sent).toHaveLength(2);
   }));
 
+test("a call that names a ref comes back to its module as one call.outcome receipt", () =>
+  run(async (s) => {
+    const bot = await s.w.agent("sub-bot", false, "watcher");
+    await s.w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, $2, 'post', 'write'), ($1, $2, 'nogrant', 'write')", [s.w.ws, CONN]);
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post')", [s.w.ws, bot, CONN]);
+    s.ref.calls = { as: "sub-bot", tools: { [CONN]: ["post", "nogrant"] } };
+    const sub = await s.sub();
+    s.ref.handle = async (events) =>
+      events.flatMap((e) => [
+        { kind: "call", position: e.position, connection: CONN, tool: "post", args: {}, ref: "run-1" },
+        { kind: "call", position: e.position, connection: CONN, tool: "nogrant", args: {}, ref: "run-2" },
+        { kind: "call", position: e.position, connection: CONN, tool: "post", args: { n: 2 } },
+      ]);
+    await s.post({ id: "o1", owner: true });
+    await drained(s, sub);
+    const receipts = async () => (await s.w.q("select source, body from events.log where kind = 'call.outcome' order by position")).map((r) => ({ source: r.source, ...r.body }));
+    expect(await receipts()).toEqual([
+      { source: "watcher", position: expect.any(String), ref: "run-1", connection: CONN, tool: "post", outcome: "delivered" },
+      { source: "watcher", position: expect.any(String), ref: "run-2", connection: CONN, tool: "nogrant", outcome: "refused", why: expect.any(String) },
+    ]);
+    // A re-run batch adds no second receipt.
+    await s.w.q("update core.subscriptions set position = 0 where id = $1", [sub]);
+    await drained(s, sub);
+    expect(await receipts()).toHaveLength(2);
+  }));
+
 test("poison event is isolated and skipped visibly", () =>
   run(async (s) => {
     const sub = await s.sub();

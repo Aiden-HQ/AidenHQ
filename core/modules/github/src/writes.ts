@@ -263,7 +263,7 @@ export const writes: Record<string, Write> = {
     async (a, { ctx }) => ({ ...a, body: publicText(cleaned(a.body), (await publicTerms(ctx)).terms, "reply") }),
   ),
   github_pr_thread_resolve: write(
-    "Resolve a pull request's review thread (`comment`: the thread's first comment id, from github_pr_threads): a repo may require resolved threads to merge. Only for a thread whose change was made and pushed; a declined one stays open for its reviewer.",
+    "Resolve a pull request's review thread (`comment`: the thread's first comment id, from github_pr_threads): a repo may require resolved threads to merge. For a thread whose change was made and pushed, or one answered with a reason (declined, by design) where the repo requires resolved threads to merge; otherwise a declined one stays open for its reviewer.",
     z.object({ ...ref, comment: z.number().int().min(1) }),
     async (a, { gh }) => {
       const r = parseRef(a);

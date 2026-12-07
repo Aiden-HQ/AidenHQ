@@ -43,7 +43,11 @@ const headersOf = (h: http.IncomingHttpHeaders): Record<string, string> => {
   return out;
 };
 
-export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<LookupAddress[]>; allowHttp?: boolean } = {}): NetPolicy {
+// A held socket is pinged this often, and ended when nothing (a pong, a frame) came back in a whole interval: a peer that
+// vanished without a close would otherwise hold its lease for ever.
+const HEARTBEAT_MS = 30_000;
+
+export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<LookupAddress[]>; allowHttp?: boolean; heartbeatMs?: number } = {}): NetPolicy {
   const base = new BlockList();
   for (const [net, prefix] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16], ["224.0.0.0", 4], ["240.0.0.0", 4]] as const) base.addSubnet(net, prefix, "ipv4");
   for (const [net, prefix] of [["::", 128], ["::1", 128], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8]] as const) base.addSubnet(net, prefix, "ipv6");
@@ -78,9 +82,12 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
       const port = Number(url.port || (url.protocol === "https:" || url.protocol === "wss:" ? 443 : 80));
       const literal = url.hostname.replace(/^\[|\]$/g, "");
       let closed = false;
+      let beat: ReturnType<typeof setInterval> | undefined;
       const end = (why: string) => {
         if (closed) return;
         closed = true;
+        // Every terminal path stops the heartbeat, a refused upgrade (which `ws` never reports as a close) included.
+        clearInterval(beat);
         r.onClose(why);
       };
       // An address literal never goes through `lookup`, so it is checked here.
@@ -95,8 +102,18 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
         queueMicrotask(() => end(err instanceof Error ? err.message : String(err)));
         return { send: () => Promise.reject(new Error("the socket is not open")), close: () => undefined };
       }
+      let heard = true;
+      beat = setInterval(() => {
+        if (sock.readyState !== WebSocket.OPEN) return;
+        if (!heard) return sock.terminate();
+        heard = false;
+        sock.ping();
+      }, o.heartbeatMs ?? HEARTBEAT_MS);
+      beat.unref();
+      sock.on("pong", () => (heard = true));
       sock.on("open", r.onOpen);
       sock.on("message", (data, isBinary) => {
+        heard = true;
         if (isBinary) return sock.close(1003, "text frames only");
         r.onMessage(data.toString("utf8"));
       });
