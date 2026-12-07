@@ -623,6 +623,7 @@ const routing = createRouting({
   file: (args, task, requester) => writes.fileKernel("kernel.apply", { args, task, requester }),
   grants: () => (grantsTable().agents ?? {}) as never,
   timezone: () => modulesFile().owner?.timezone,
+  contains: applyHost.contains,
 });
 // The job settings as configured here (jobs run in their agents' computers; no repo code runs on the host).
 const sandbox = sandboxConfig(env);
