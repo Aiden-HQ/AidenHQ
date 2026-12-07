@@ -78,7 +78,7 @@ test("the pairing link opens the bot's DM without the code, and a stalled code s
   await h.db.owner.pool.query("update mod_slack.pair_watch set event_at = null");
 
   // With the app-level token saved, that line goes; a socket flag whose holder went quiet is not "connected".
-  h.vault.put("secrets/slack/slack_live_app_token", "xapp-1-test-app-level-token");
+  h.vault.put("secrets/slack/slack_live_app_token", "the-app-level-value");
   await h.db.owner.pool.query("update mod_slack.pair_watch set socket_up = true");
   expect(await stalled()).toEqual(["Slack accepts the bot token (@aiden, workspace T1)", "The socket to Slack is not connected", "No Slack event has reached the bot since the code was shown"]);
   await h.db.owner.pool.query("insert into mod_slack.socket_holder (team, account, beat_at) values ('T1', 'default', now())");
