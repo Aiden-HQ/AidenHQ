@@ -116,11 +116,11 @@ connections:
       - status: [422]
         error: No commits between|A pull request already exists
         doc: https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request
-      # A GraphQL write GitHub refused (a compare-and-delete whose branch moved or is gone) answers 200 with top-level errors
-      # and changes nothing.
+      # A GraphQL write GitHub refused whole answers 200 with only errors; a compare-and-delete whose branch moved or is gone
+      # answers 200 with a null updateRefs. Either changed nothing.
       - status: [200]
-        error: '"errors"\s*:\s*\['
-        doc: https://docs.github.com/en/graphql/guides/forming-calls-with-graphql#the-graphql-endpoint
+        error: '^\s*\{\s*"errors"\s*:|"updateRefs"\s*:\s*null'
+        doc: https://docs.github.com/en/graphql/reference/mutations#updaterefs
     sends:
       pr_open:
         recheck: true
