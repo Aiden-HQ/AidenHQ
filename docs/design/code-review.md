@@ -17,8 +17,10 @@ Rules that bind (owner and design):
 **New core (phase 3b):** `core/modules/code-review/` has no state service. Its subscriber queues each owed run and starts it as
 the module's `code-review` check through the kernel's `checks.run` (the PR's merge base laid at `/aidenhq-out/base`, a model token
 for that check alone). On `check.finished` the module reads the check from the kernel, verifies its receipt against its recipe,
-the head and the result's bytes, then records the review; the PR reviewer is filed one task to post it, and `code_review_posted`
-settles only a review recorded that way, and posts the findings that run reported. The PR's title and description go to the
+the head and the result's bytes, then records the review and returns one `github_pr_review` call effect (`src/post.ts`: the run's own stored findings rendered
+in code, important ones as line comments on changed lines, the rest in the body; no agent run and no AI review). The kernel
+answers with a `call.outcome` receipt (the effect's `ref` is the run), and only that receipt settles the run `posted` or
+`refused` with why. The PR's title and description go to the
 reviewer as `intent` (data); a review that left part of the change unread passes the head as "code review passed, with partial
 coverage" (legacy). Incremental reviews, check inputs and kept files (deepsec's records) are not ported yet, so an audit refuses
 the engines that need them.
@@ -28,7 +30,7 @@ the engines that need them.
 |---|---|
 | State service (`service/`, port 8098) | Watches the listed repos' PRs and comments through github-mcp's internal read (as this module, never `/mcp`), decides which head gets which combos, runs each review as a check job, files posts, records flow facts |
 | Check job `code-review` (`recipe/`) | The review run itself: credential-free box, read-only repo tools, a model token (`check_jobs:` in `module.yaml`, 45 min timeout) |
-| Poster (`modules/github/connections/github-mcp/src/review-post.ts`, `review-render.ts`) | Turns findings into GitHub text; code, never the model |
+| Poster (new core: `core/modules/code-review/src/post.ts`; legacy: `modules/github/connections/github-mcp/src/review-render.ts`) | Turns findings into GitHub text; code, never the model |
 | Reviewer Manager agent (`agents/reviewer-manager/`) | Conversation only: sets up and edits config when the owner asks Aiden, starts one-off reviews, answers `aiden` questions on reviews. Holds no code tools and no delegation |
 | Reviews page (`service/src/page.html`, a module view: `board.pages` in `module.yaml`, docs/design/board-ui.md "Modules") | Repos first (tabs Repos, Pull requests, Whole-repo checks; needs you only when something waits; a sheet per repo for reviewers, sorting rules and options); reads and acts through the module's own `code_review_*` tools on the owner's calls |
 

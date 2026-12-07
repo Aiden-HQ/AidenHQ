@@ -7,9 +7,9 @@ import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange
 import { readConfig, tierOf, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
 import { capped } from "./rubric.ts";
 import { readSetting } from "./settings.ts";
-import { isCall, statusCall, type CallEffect } from "./status.ts";
+import { headOf, isCall, statusCall, type CallEffect } from "./status.ts";
 import { startQueued, statusFor } from "./runs.ts";
-import { reservedRounds, runId, type Tx } from "./state.ts";
+import { reservedRounds, runHead, runId, settlePost, type Tx } from "./state.ts";
 
 const AGENT = "reviewer-manager";
 const OPENS = new Set(["pull_request.opened", "pull_request.ready_for_review", "pull_request.reopened"]);
@@ -253,6 +253,28 @@ async function queueOwedOpening(tx: Tx, entry: Entry | undefined, at: { repo: st
   if (!found || (r?.draft === true && !entry.drafts) || (r?.fork === true && entry.forks === "manual")) return;
   const pr = { ...at, base: null, base_ref: "", draft: false, fork: false, author: "", association: "", own: false, open: true, merged: false };
   await queueRuns(tx, pr, (await owed(tx, found.cfg, pr, "open")).filter((o) => o.combo.mandatory), "auto");
+}
+
+/** The kernel's word on a review post (`call.outcome`, ref = the run): a delivered post marks the run posted, anything else marks it refused with why; the head's status follows. */
+export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<CallEffect[]> {
+  const events = isMap(input) && Array.isArray(input.events) ? input.events : [];
+  const out: CallEffect[] = [];
+  for (const e of events) {
+    const b = isMap(e) && e.kind === "call.outcome" && isMap(e.body) ? e.body : undefined;
+    if (!isMap(e) || !b || b.tool !== "github_pr_review" || typeof b.ref !== "string") continue;
+    const ref = b.ref;
+    const posted = b.outcome === "delivered";
+    const why = posted ? undefined : b.outcome === "unknown" ? "GitHub did not confirm the post" : text(b.why) || "GitHub refused the review";
+    const at = await ctx.db.tx(async (tx) => {
+      await settlePost(tx, ref, posted ? "posted" : "refused", why);
+      return runHead(tx, ref);
+    });
+    // A refused post holds the head as not posted: its status follows what the run came to.
+    // The PR's current head too: the settled run may have been what its status waited on.
+    const current = at && at.number > 0 ? await ctx.db.tx((tx) => headOf(tx, at)) : undefined;
+    if (at && at.number > 0 && text(e.position)) out.push(...(await statusFor(ctx, current && current !== at.head ? [at, { ...at, head: current }] : [at], text(e.position))));
+  }
+  return out;
 }
 
 export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect)[]> {
