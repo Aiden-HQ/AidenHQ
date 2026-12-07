@@ -89,6 +89,13 @@ it("a short scope's row carries its latest pass and cut reason and its last fini
   const failed = (await scopeIssues(deps)).short.find((r) => r.scope === "org:failed")!;
   expect(failed).toMatchObject({ latest_finished: false, latest_error: "credentials were rejected" });
   expect(hours(failed.latest_at)).toBe(3);
+  // A finished pass that reported no total is not counted in the two, but it still finished: the last finished time is its own.
+  await run("org:late", 30, { total: 10, fetched: 8 });
+  await run("org:late", 20, { total: 10, fetched: 8 });
+  await run("org:late", 3, { finished: true });
+  const late = (await scopeIssues(deps)).short.find((r) => r.scope === "org:late")!;
+  expect(late).toMatchObject({ total: 10, fetched: 8, latest_finished: true, detail: null });
+  expect(hours(late.last_finished_at)).toBe(3);
 });
 
 it("a re-added scope starts fresh: failures and short passes from before its retirement never reopen its key", async () => {

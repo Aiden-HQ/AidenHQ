@@ -413,6 +413,19 @@ it("velocity: a repo's first read lands 365 days as baseline rows, a replay writ
   expect(queries.some((q) => q.includes("pullRequest(number:"))).toBe(false);
 });
 
+it("velocity: a named repo the coverage listing can't read keeps the pass unfinished, naming it", async () => {
+  const { store } = fake();
+  const g = github({});
+  const base = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (path === "/repos/o/gone") throw Object.assign(new Error("GitHub answered 502"), { status: 502 });
+    return base(org, method, path, body, o);
+  };
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a", "o/gone"], now: NOW, pass });
+  expect(pass).toMatchObject({ total: 1, fetched: 1, finished: false, detail: "a named repo could not be read when the pass listed its coverage" });
+});
+
 it("velocity: a pass whose deadline ends the releases batch records the budget, not a refusal", async () => {
   const { store } = fake();
   const g = github({});

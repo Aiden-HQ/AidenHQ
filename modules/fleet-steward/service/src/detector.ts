@@ -123,7 +123,7 @@ type ShortScope = { source: string; scope: string; total: number; fetched: numbe
 export function shortScopes(rows: ShortScope[]): { key: string; reason: string }[] {
   const at = (t: string | Date | null | undefined) => (t ? new Date(t).toISOString() : "an unrecorded time");
   return rows.map((x) => {
-    const since = x.last_finished_at ? `no finished pass since ${at(x.last_finished_at)}` : "no finished pass recorded";
+    const since = x.last_finished_at ? `last finished pass at ${at(x.last_finished_at)}` : "no finished pass recorded";
     const detail = String(x.detail ?? "").trim();
     // A latest pass that failed is reported as the failure it was: only a pass that ran without an error is a cut.
     const failure = String(x.latest_error ?? "").trim();

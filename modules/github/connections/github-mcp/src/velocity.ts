@@ -650,6 +650,8 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
   const cutPass = (why: string) => { cut = true; cutWhy ??= why; };
   const budgetCut = () => cutPass("the pass hit its time budget");
   const overCut = () => (aborted ? cutPass("the GitHub sign-in changed and this pass stopped") : budgetCut());
+  // A named repo the discovery couldn't read is unread work: the pass must not report itself finished over the repos it did read.
+  if (!found.complete) cutPass("a named repo could not be read when the pass listed its coverage");
   /** Pull requests the issue queue left due this pass (a request-level refusal still standing at a batch of one): the baseline walk
    *  must not read them again in the same pass, or a second refusal would cut the pass after the first already deferred them. */
   const refusedThisPass = new Set<string>();

@@ -137,16 +137,22 @@ export async function scopeIssues(d: Pick<WarehouseDeps, "pool">): Promise<{ fai
           FROM src_meta.ingest_run i LEFT JOIN since s USING (source, scope)
           WHERE i.status IS DISTINCT FROM 'gap' AND i.status IS DISTINCT FROM 'running' AND i.status IS DISTINCT FROM 'retired' AND i.finished_at > COALESCE(s.at, '-infinity')
           ORDER BY i.source, i.scope, i.finished_at DESC)`;
+  // The last finished pass is any finished pass, not only the ones with a total: a finished pass that reported no total still
+  // finished, so it is the time the key says the scope last read whole.
+  const done = `done AS (SELECT i.source, i.scope, max(i.finished_at) AS last_finished_at
+          FROM src_meta.ingest_run i LEFT JOIN since s USING (source, scope)
+          WHERE i.error IS NULL AND i.finished IS TRUE AND i.status IS DISTINCT FROM 'gap' AND i.status IS DISTINCT FROM 'running' AND i.status IS DISTINCT FROM 'retired' AND i.finished_at > COALESCE(s.at, '-infinity')
+          GROUP BY i.source, i.scope)`;
   const sh = await d.pool.query(
-    `WITH ${since}, ${pass}, ${latest}
+    `WITH ${since}, ${pass}, ${latest}, ${done}
      SELECT t.source, t.scope, (array_agg(t.total ORDER BY t.finished_at DESC))[1] AS total, (array_agg(t.fetched ORDER BY t.finished_at DESC))[1] AS fetched,
-            max(t.finished_at) AS last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error
+            max(t.finished_at) AS last_counted_at, d.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error
      FROM (SELECT i.source, i.scope, i.total, i.fetched, i.finished_at, row_number() OVER (PARTITION BY i.source, i.scope ORDER BY i.finished_at DESC) AS n
            FROM src_meta.ingest_run i JOIN pass p USING (source, scope) LEFT JOIN since s USING (source, scope)
            WHERE i.error IS NULL AND i.finished IS TRUE AND i.total IS NOT NULL AND p.status IS DISTINCT FROM 'retired' AND i.status IS DISTINCT FROM 'gap' AND i.status IS DISTINCT FROM 'running' AND i.finished_at > COALESCE(s.at, '-infinity')) t
-     JOIN latest l USING (source, scope)
+     JOIN latest l USING (source, scope) JOIN done d USING (source, scope)
      WHERE t.n <= 2
-     GROUP BY t.source, t.scope, l.latest_at, l.latest_finished, l.detail, l.latest_error
+     GROUP BY t.source, t.scope, d.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error
      HAVING count(*) = 2 AND bool_and(t.fetched < t.total) AND max(t.finished_at) > now() - interval '8 days'
      ORDER BY t.source, t.scope`,
   );

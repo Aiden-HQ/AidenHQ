@@ -859,7 +859,7 @@ test("a scope short in its last two completed passes names its current state: th
   assert.equal(rest.length, 0);
   assert.equal(f.key, "hubspot:contacts:incomplete");
   assert.match(f.reason, /src_hubspot, scope contacts.*200 of 5000/);
-  assert.match(f.reason, /no finished pass since 2026-12-04T09:00:00\.000Z/);
+  assert.match(f.reason, /last finished pass at 2026-12-04T09:00:00\.000Z/);
   assert.match(f.reason, /the latest pass at 2026-12-06T09:00:00\.000Z was cut; why:/);
   assert.match(f.reason, /the rate reserve ended this pass/);
 });
