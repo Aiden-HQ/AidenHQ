@@ -4,6 +4,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import type { AdapterDeps } from "../../../kernel/src/gateway/providers.ts";
 import type { ProviderError } from "../../../kernel/sdk/src/provider.ts";
 import { CLAUDE_BOX, createRunner, MANAGE_URL, PICKS, startClaudeBox } from "./adapter.ts";
+import { claudeCliEnv } from "./warm.ts";
 
 import type { Signin, SigninResult } from "../../../kernel/src/gateway/providers.ts";
 
@@ -27,7 +28,7 @@ export function createSignin(deps: AdapterDeps & { probe?(): Promise<true | Prov
   const exited = (p: { child: ChildProcessWithoutNullStreams; exited: boolean }, ms: number) =>
     p.exited ? Promise.resolve() : new Promise<void>((ok) => { p.child.once("exit", () => ok()); setTimeout(ok, ms).unref(); });
   const command = (argv: string[]) => new Promise<{ code: number | null; out: string }>((ok) => {
-    const c = deps.boxSpawn(CLAUDE_BOX, argv);
+    const c = deps.boxSpawn(CLAUDE_BOX, argv, claudeCliEnv);
     let out = "";
     c.stdout.on("data", (d) => { out += d; });
     c.stderr.on("data", (d) => { out += d; });
@@ -47,7 +48,7 @@ export function createSignin(deps: AdapterDeps & { probe?(): Promise<true | Prov
       await startBox();
       pending.get(account)?.child.kill("SIGKILL");
       pending.delete(account);
-      const child = deps.boxSpawn(CLAUDE_BOX, ["claude", "auth", "login", "--claudeai"]);
+      const child = deps.boxSpawn(CLAUDE_BOX, ["claude", "auth", "login", "--claudeai"], claudeCliEnv);
       const p = { child, out: "", at: deps.now(), exited: false, code: null as number | null };
       pending.set(account, p);
       child.stdin.on("error", () => {});
