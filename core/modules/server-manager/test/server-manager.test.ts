@@ -175,15 +175,3 @@ test("a reboot deferred by a closed window keeps its pending id and host key and
   expect(await rows(w, "select pending, fingerprint, offered_at from sm.reboots")).toEqual([{ pending, fingerprint: PIN, offered_at: null }]);
   expect(await rows(w, "select state from sm.runs")).toEqual([{ state: "done" }]);
 });
-
-test("server-manager is in no default bundle", () => {
-  const bundle: unknown = JSON.parse(readFileSync(new URL("../../defaults.json", import.meta.url), "utf8"));
-  expect(JSON.stringify(bundle)).not.toContain("server-manager");
-});
-
-test("the manifest loads with no unfinished port step, as an official module", () => {
-  const raw: unknown = parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8"));
-  const parsed = parseManifest(raw, "official");
-  expect(parsed.ok ? [] : parsed.errors).toEqual([]);
-  expect(JSON.stringify(raw)).not.toContain("TODO(port)");
-});

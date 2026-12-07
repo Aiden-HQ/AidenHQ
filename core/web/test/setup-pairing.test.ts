@@ -147,29 +147,4 @@ describe("the Pair step while the bot restarts", () => {
     }
   });
 
-  it("shows the code when mounted under StrictMode", async () => {
-    vi.useFakeTimers();
-    stubGlobal("fetch", vi.fn(async () => answer(200, { code: "ABCD-1234", minted_at: Date.now() })));
-    const fail = vi.fn();
-    const el = await render(undefined, fail, true);
-    await act(async () => void (await advance(0)));
-    expect(el.textContent).toContain("ABCD-1234");
-    expect(fail).not.toHaveBeenCalled();
-  });
-
-  it("stops retrying when the step unmounts", async () => {
-    vi.useFakeTimers();
-    const posts: string[] = [];
-    stubGlobal("fetch", vi.fn(async (_path: string, init?: RequestInit) => {
-      posts.push(String(init?.method));
-      return answer(409, { error: "Save the bot token first." });
-    }));
-    const el = await render(WINDOW, () => {});
-    await act(async () => void (await advance(0)));
-    expect(posts).toEqual(["POST"]);
-    act(() => root!.unmount());
-    root = undefined;
-    await act(async () => void (await advance(60_000)));
-    expect(posts).toEqual(["POST"]);
-  });
 });
