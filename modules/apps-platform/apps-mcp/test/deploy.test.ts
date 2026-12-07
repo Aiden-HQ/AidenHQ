@@ -211,7 +211,7 @@ describe("deploy engine", () => {
     r0.st.running = "";
     calls = 0; // the platform's probe fails again for this rollback
     const back = await r0.engine.rollback(app(), { by: "t" });
-    expect(back.status).toBe("failed");
+    expect(back.status).toBe("unknown"); // not failed: healthy history must not make the health loop probe a deliberate stop
     expect(back.stopped).toBeUndefined(); // the stop confirmed; `stopped` carries only a failed teardown
     expect(r0.store.running("demo")).toBeUndefined(); // the unverified target is not left serving
     expect(r0.store.goodDeploys("demo").find((g) => g.sha === "v1")?.disqualified).toBeFalsy();

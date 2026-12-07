@@ -357,14 +357,23 @@ export function createEngine(d: Deps) {
         // rebuild just started (a floating base image can change). Only a fresh pass is served; otherwise everything stays
         // stopped and the routes withheld. Either way the attempt is recorded `unknown`: the platform's fault, not the
         // commit's, so no incident — and a failed teardown is carried, so the reconcile opens one for what may still run.
+        // Withhold and stop the unverified revision *before* rebuilding (a rebuild takes minutes): until something verified
+        // runs again, nothing is served and nothing unverified is reachable on the shared network.
+        if (d.store.withhold(app.name, GATE_PENDING)) await d.expose?.(app).catch(() => {});
+        const down = await halt(app);
         const back = prev ? await apply(app, prev.sha).catch(() => undefined) : undefined;
-        const backId = back?.built && back.ok ? await identity(app) : undefined;
+        let backId: ProbeResult | undefined;
+        if (back?.built && back.ok) {
+          backId = await identity(app);
+          // A restore that answers without sign-in (or only with errors) is unsafe: stop it, and never target it again.
+          const unsafe = await stopUnsafeTarget(app, backId, d.store.goodDeploys(app.name), prev!.sha, ` (found when ${next.sha.slice(0, 8)}'s probe faulted)`);
+          if (unsafe) backId = undefined;
+        }
         const restored = !!backId && !identityFault(backId) && !hardIdentity(backId).length;
         const r: Result = { sha: next.sha, status: "unknown", images: next.images, checks, ...(restored ? { previous: prev!.sha } : {}) };
         if (!restored) {
-          const left = await halt(app);
+          const left = down ?? (await halt(app));
           if (left) r.stopped = left;
-          if (d.store.withhold(app.name, GATE_PENDING)) await d.expose?.(app).catch(() => {});
         } else {
           // The restored revision just passed a fresh probe: record it healthy for what runs, so `running` names it, the hold
           // an earlier fault left lifts, and the edge serves it again.
@@ -497,9 +506,10 @@ export function createEngine(d: Deps) {
       const faulting = !!faulted && back.ok && !stopped;
       const faultLeft = faulting ? await halt(app) : undefined;
       if (faulting && d.store.withhold(app.name, GATE_PENDING)) await d.expose?.(app).catch(() => {});
-      // The target could not be verified: `unknown` while it is still running (its teardown failed; the teardown failure is
-      // carried so the reconcile pages it), `failed` once it is confirmed stopped, `healthy` when the probe actually passed.
-      const status: Result["status"] = back.ok && !unconfirmed ? (faulted ? (faultLeft ? "unknown" : "failed") : stopped ? "failed" : "healthy") : "failed";
+      // The target could not be verified: it is stopped, and recorded `unknown` — never `failed` for a fault, since healthy
+      // history behind it would make the health loop probe an app this code deliberately stopped. The teardown failure, when
+      // the stop itself failed, is carried so the reconcile pages it.
+      const status: Result["status"] = back.ok && !unconfirmed ? (faulted ? "unknown" : stopped ? "failed" : "healthy") : "failed";
       const note = stopped ?? (faulting ? faultLeft : undefined);
       const r: Result = { sha: back.sha, status, images: back.images, previous: good[0]!.sha, checks, ...(note ? { stopped: note } : {}) };
       await record(app, r, o.by, `rollback; ${[summary(checks), ...(stopped ? [stopped] : []), ...(faulted ? [`platform fault: ${faulted.what}; the target could not be verified and was ${faulting ? (faultLeft ? `left running (${faultLeft})` : "stopped") : "left running, its routes withheld"}`] : []), NOTE].filter(Boolean).join("; ")}`);
