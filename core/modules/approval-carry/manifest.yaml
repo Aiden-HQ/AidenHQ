@@ -125,7 +125,7 @@ agents:
       # The github source's designated read: the kernel hands this module the feed's events only while its agent holds it.
       github:
         - github_issue_read
-      # The github module's App-only connection, backed by the checker App.
+      # Optional (`?`): the github module's App-only connection is granted while it is loaded.
       github_checker:
         - checker_pr
         - checker_base_at

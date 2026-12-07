@@ -144,7 +144,11 @@ services:
       AIDENHQ_MODULE: apps-platform
       AIDENHQ_KERNEL_URL: "${AIDENHQ_KERNEL_URL:-http://10.231.0.1:3130}"
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      # The proxy's directory, never the daemon's socket file: a file bind keeps the dead inode when the daemon replaces
+      # /var/run/docker.sock, and /var/run carries the host's other sockets (systemd's, tailscaled's). aidenhq-docker-proxy.socket
+      # listens here ($HOME/.local/state/aidenhq/docker-proxy) and proxies each connection to the daemon's current socket; the
+      # image's /var/run/docker.sock is a link into this mount.
+      - ${HOME}/.local/state/aidenhq/docker-proxy:/run/docker-host:ro
       # The apps node's serve config (apps-edge reads it); never the host's tailscaled.
       - ${AIDENHQ_DATA_DIR:-./data}/apps-edge/serve:/edge
       # Which shared apps' PR previews run, for the gate (modules/apps-platform/apps-mcp/src/previews.ts; scripts/edge.ts).
