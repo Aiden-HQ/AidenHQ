@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { BOX_BODY_MAX, Hint, LAUNCHER_HEADER, SessionSpec } from "../../launcher/protocol.ts";
 import type { Identity } from "../identity/index.ts";
 import type { Store } from "../store/index.ts";
-import { repoScope, type CodeHost } from "./codehost.ts";
+import { repoParts, repoScope, type CodeHost } from "./codehost.ts";
 import { forwardModel, modelList, type GatewayDeps, type ModelRoute } from "./gateway.ts";
 import { CheckSpec } from "./check.ts";
 import { SHA, type GitCache } from "./git.ts";
@@ -139,6 +139,33 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     return new Response(body, { headers: { "content-type": "application/octet-stream" } });
   });
 
+  // The box's `gh` (image/bin/gh) asks for a read token on the one repo it is about to read: the code host's, narrowed to that
+  // repo and to contents and pull requests read, one hour at most. A box never gets a write token: pushes and every other write
+  // go through the agent's tools. Refused for a caller that holds code from outside the repository (`untrusted`, read again after
+  // the mint), a repo outside the scope, and org `local` (no GitHub). The answer is never logged.
+  const gitToken = box(async (who, req) => {
+    const s = session(who);
+    if (!s || who.c.untrusted) return status(403, "forbidden");
+    const body: unknown = await req.json().catch(() => undefined);
+    const repo = typeof body === "object" && body !== null && "repo" in body && typeof body.repo === "string" ? body.repo.trim() : "";
+    try {
+      if (repoParts(repo)[0] === "local") return status(404, "a local repository has no GitHub");
+    } catch {
+      return status(400, "give the repository as org/name");
+    }
+    if (!(await repoScope(repo, d))) return status(403, `${repo} is not a repository this session may reach`);
+    let minted: { token: string; expiresAt: Date };
+    try {
+      minted = await d.codeHost.token(repo, "pulls");
+    } catch (e) {
+      console.error(`sandbox: no GitHub token for ${repo}:`, e instanceof Error ? e.message : "failed");
+      return status(502, `the GitHub App could not give a token for ${repo}`);
+    }
+    const again = await caller(req);
+    if (!again || again.c.untrusted) return status(403, "forbidden");
+    return Response.json({ token: minted.token, expiresAt: minted.expiresAt.toISOString() }, { headers: { "cache-control": "no-store" } });
+  });
+
   const mcp = box(async (who, req) =>
     serveMcp(who.c, req, {
       tools: d.tools,
@@ -165,6 +192,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     // A stateless server has no stream to offer: 405 tells a client not to reconnect for one.
     { method: "GET", pattern: "/sandbox/mcp", handler: box(async () => new Response("this server answers POST only", { status: 405, headers: { allow: "POST" } })) },
     { method: "GET", pattern: "/sandbox/git/:owner/:repo/bundle", stream: true, handler: bundle },
+    { method: "POST", pattern: "/sandbox/git-token", maxBody: 4096, handler: gitToken },
     {
       method: "POST",
       pattern: "/sandbox/hint",

@@ -1,0 +1,55 @@
+#!/bin/sh
+# gh wrapper ahead of the real gh on PATH (/opt/aidenhq/bin): hands the real gh a read token for the one repo the call names, asked of
+# the kernel per call (POST /git-token with the box's sandbox token), and only in that child's environment: never exported to the
+# shell, written to a file or printed. The repo is -R/--repo, a GitHub URL, `api repos/<org>/<repo>/...`, `repo <verb> <org/repo>`,
+# GH_REPO (the runner sets it to the session's repo), else a github origin. The token is the code host's, narrowed to that repo and
+# to contents and pull requests, read only: a write from here is refused by GitHub, and writes go through the agent's github tools.
+# Repo-less calls and `auth`, `config` and the like run without a token, so nothing here can print one.
+real="${AIDENHQ_REAL_GH:-/usr/bin/gh}"
+export GH_PROMPT_DISABLED=1
+case "${1:-}" in ""|help|--version|version|completion|auth|config|alias|extension|ssh-key|gpg-key) exec "$real" "$@";; esac
+named=; found=; prev=; n=0; rest=
+for a in "$@"; do
+  n=$((n + 1))
+  # A flag's value is never a repo or help flag; after `--` nothing is a flag.
+  if [ -z "$rest" ]; then
+    case "$prev" in -R|--repo) named="$a";; esac
+    case "$prev" in -b|--body|-t|--title|-m|--message|-F|-f|--field|--raw-field|-q|--jq|--template|-H|--header|--comment|--body-file|--json|-R|--repo) prev=; continue;; esac
+    case "$a" in
+      --) rest=1; continue;;
+      -h|--help) exec "$real" "$@";;
+      --repo=*) named="${a#--repo=}";;
+      -R?*) named="${a#-R}";;
+    esac
+  fi
+  case "$a" in
+    https://github.com/*/*|repos/*/*|/repos/*/*)
+      [ -n "$found" ] || found=$(printf '%s' "$a" | sed -n 's|^https://github.com/\([^/]*/[^/?#]*\).*|\1|p; s|^/\{0,1\}repos/\([^/{]*/[^/?#{]*\).*|\1|p');;
+    # `gh repo <verb> <org/repo>` names its repo as a word.
+    git@github.com:*/*) [ "${1:-}" = repo ] && [ -z "$found" ] && found="${a#git@github.com:}";;
+    -*|*/*/*|*:*) ;;
+    # Not after a flag: it may be that flag's value.
+    ?*/?*) case "$prev" in -*) ;; *) [ "${1:-}" = repo ] && [ "$n" -ge 3 ] && [ -z "$found" ] && found="$a";; esac;;
+  esac
+  prev="$a"
+done
+repo="${named:-${found:-${GH_REPO:-}}}"
+repo="${repo#github.com/}"; repo="${repo%.git}"
+if [ -z "$repo" ]; then
+  url=$(git remote get-url origin 2>/dev/null || true)
+  repo=$(printf '%s' "$url" | sed -n 's#^https://github.com/\([^/]*/[^/]*\)$#\1#p; s#^git@github.com:\(.*\)$#\1#p' | sed 's#\.git$##')
+  [ -n "$repo" ] && export GH_REPO="$repo"
+fi
+if [ -n "$repo" ] && [ -z "${GH_TOKEN:-}" ]; then
+  [ -n "${AIDENHQ_SANDBOX_TOKEN:-}" ] && [ -n "${AIDENHQ_GATEWAY_URL:-}" ] || { echo "gh: this box has no kernel address or sandbox token" >&2; exit 1; }
+  out=$(curl -sS --max-time 30 -X POST -H "authorization: Bearer $AIDENHQ_SANDBOX_TOKEN" -H "content-type: application/json" \
+    --data "$(jq -nc --arg r "$repo" '{repo: $r}')" -w '\n%{http_code}' "$AIDENHQ_GATEWAY_URL/git-token") \
+    || { echo "gh: the kernel didn't answer a token request" >&2; exit 1; }
+  code=$(printf '%s' "$out" | tail -n 1); body=$(printf '%s' "$out" | sed '$d')
+  [ "$code" = 200 ] || { echo "gh: no GitHub token for $repo ($code): $(printf '%s' "$body" | head -c 300)" >&2; exit 1; }
+  token=$(printf '%s' "$body" | jq -r '.token // empty')
+  [ -n "$token" ] || { echo "gh: no GitHub token for $repo" >&2; exit 1; }
+  # Only the real gh's environment holds it.
+  GH_TOKEN="$token" exec "$real" "$@"
+fi
+exec "$real" "$@"
