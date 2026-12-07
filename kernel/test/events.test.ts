@@ -184,6 +184,42 @@ test("a skipped range is not reported as an acknowledgement: its cursor moves, t
   } finally { await r.done(); }
 });
 
+test("a skip is still counted after a later page is acknowledged, but it is no longer open; a second skip is", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    // Three cancelled runs skip the range: nothing of it was acknowledged.
+    await r.post("slack", ...Array.from({ length: 4 }, (_, i) => ev(`s${i}`)));
+    for (let i = 0; i < 3; i++) {
+      await r.events.wake();
+      r.issues.set(`task-${r.runs.at(-1)!.key}`, "cancelled");
+      await r.events.sweep();
+    }
+    const before = await r.store.call<{ skipped: number; skipped_acked: number }>("reader.get", { reader: "routine:slack-triage" });
+    assert.deepEqual([before.skipped, before.skipped_acked], [1, 0], "the skip is counted, with no acknowledgement behind it yet");
+    // A later page is read and acknowledged: `skipped` keeps the audit count, `skipped_acked` baselines it.
+    await r.post("slack", ev("s4"));
+    const job = { task: "t-ack", agent: "a1", routine: "slack-triage" };
+    const p = await r.events.range(job) as { next: number };
+    await r.events.ack(job, p.next);
+    const row = await r.store.call<{ acked: number; skipped: number; skipped_acked: number; read_at: number | null }>("reader.get", { reader: "routine:slack-triage" });
+    assert.deepEqual([row.skipped, row.skipped_acked], [1, 1], "the acknowledged skip is behind the reader, but still counted");
+    const info = (await r.events.readers()).find((x) => x.reader === "routine:slack-triage")!;
+    assert.deepEqual([info.skipped, info.skipped_acked], [1, 1], "the listing reports both");
+    // A further skip after the acknowledgement opens again: the total grows past the baseline.
+    r.issues.set("t-ack", "done");
+    await r.events.sweep();
+    await r.post("slack", ...Array.from({ length: 4 }, (_, i) => ev(`n${i}`)));
+    for (let i = 0; i < 3; i++) {
+      await r.events.wake();
+      r.issues.set(`task-${r.runs.at(-1)!.key}`, "cancelled");
+      await r.events.sweep();
+    }
+    const later = await r.store.call<{ skipped: number; skipped_acked: number }>("reader.get", { reader: "routine:slack-triage" });
+    assert.deepEqual([later.skipped, later.skipped_acked], [2, 1], "the second skip is past the acknowledged baseline");
+  } finally { await r.done(); }
+});
+
 test("a routine that never read and fell past retention still records the gap: its first run consumes the backlog", async () => {
   const r = await rig();
   try {

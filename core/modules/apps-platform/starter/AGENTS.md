@@ -72,7 +72,7 @@ these commands in the same PR, as it does `feature-map.json`.
   - Virtualise a list that can pass 50 rows.
 - **"Powered by AidenHQ".** Every shell renders `PoweredBy` (`src/components/powered-by.tsx`) at the foot of the
   page by default. It is not required: the app's owner may move or remove it.
-- **Theme:** keep the default palette, pick a preset (`src/styles/presets/`: import it after `shadcn.css` and set
+- **Theme:** keep the default palette, pick a preset (`src/styles/presets.json`; Vite generates `src/styles/presets/<name>.css`: import it after `shadcn.css` and set
   `<html data-palette="<name>">`), or adapt one in a `theme.css`. Presets are starting points, not rules.
 - **The catalog is dev-only:** `bun run catalog` (`catalog.html`, `src/catalog/`) shows every block, component,
   variant, shell and preset. It is never an app route or part of a build; leave it out of the app's repo.

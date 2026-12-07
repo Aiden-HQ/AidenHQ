@@ -45,7 +45,6 @@ const ModulePage = lazy(() => VIEW_CHUNKS.modulePage().then((m) => ({ default: m
 const RunPage = lazy(() => VIEW_CHUNKS.run().then((m) => ({ default: m.RunPage })));
 const ModuleView = lazy(() => VIEW_CHUNKS.moduleView().then((m) => ({ default: m.ModuleView })));
 const AppsPage = lazy(() => VIEW_CHUNKS.appsPage().then((m) => ({ default: m.AppsPage })));
-const DesignView = lazy(() => VIEW_CHUNKS.design().then((m) => ({ default: m.DesignView })));
 const TeamView = lazy(() => VIEW_CHUNKS.teammates().then((m) => ({ default: m.TeamView })));
 const TeammateView = lazy(() => VIEW_CHUNKS.teammate().then((m) => ({ default: m.TeammateView })));
 const HireView = lazy(() => VIEW_CHUNKS.hire().then((m) => ({ default: m.Hire })));
@@ -73,7 +72,6 @@ export type Route =
   | { kind: "page"; id: string; sub?: string }
   | { kind: "connections"; add?: true }
   | { kind: "settings"; cat: Category | null }
-  | { kind: "design" }
   | { kind: "sign-in" }
   | { kind: "consent" }
   | { kind: "invite"; code: string }
@@ -206,17 +204,16 @@ export function parseRoute(): Route {
   if (invite) return { kind: "invite", code: invite[1]! };
   if (path === "brief") return { kind: "brief" };
   if (path === "help") return { kind: "help" };
-  if (path === "design") return { kind: "design" };
   return { kind: "home" };
 }
 const go = (hash: string) => {
   if (location.hash !== hash) location.hash = hash;
 };
 
-/** The page a route shows; "page" is a module's page (under Agents); "design" (#/design, the kit's catalogue) has no door. */
-export type View = NavView | "page" | "design";
+/** The page a route shows; "page" is a module's page (under Agents). */
+export type View = NavView | "page";
 /** The phone's top bar title for each page. */
-const TITLES: Record<View, string> = { home: "Home", tasks: "Tasks", scheduled: "Scheduled", teammates: "Agents", agents: "All agents", hire: "Hire", modules: "Modules", library: "Library", costs: "Costs", flow: "Flow", decisions: "Decisions", page: "Agents", connections: "Connections", settings: "Settings", design: "Design" };
+const TITLES: Record<View, string> = { home: "Home", tasks: "Tasks", scheduled: "Scheduled", teammates: "Agents", agents: "All agents", hire: "Hire", modules: "Modules", library: "Library", costs: "Costs", flow: "Flow", decisions: "Decisions", page: "Agents", connections: "Connections", settings: "Settings" };
 /** The page under a route; null for an overlay (a task, a run, help, a setup flow), which keeps the page under it. */
 export function viewOf(r: Route): View | null {
   switch (r.kind) {
@@ -234,7 +231,6 @@ export function viewOf(r: Route): View | null {
     case "page":
     case "connections":
     case "settings":
-    case "design":
       return r.kind;
     case "teammate":
       return "teammates";
@@ -512,7 +508,6 @@ export function App() {
       {view === "connections" && <ConnectionsView add={page.kind === "connections" ? page.add : undefined} onSignIn={signInNeeded} />}
       {view === "modules" && page.kind !== "module" && <Suspense fallback={<PageLoading />}><ModulesView onSignIn={signInNeeded} /></Suspense>}
       {view === "modules" && page.kind === "module" && <Suspense fallback={<PageLoading />}><ModulePage key={page.name} name={page.name} tab={page.tab} go={go} onSignIn={signInNeeded} /></Suspense>}
-      {view === "design" && <Suspense fallback={<PageLoading />}><DesignView /></Suspense>}
       {/* A page the Board draws itself (modules/): its module serves no frame. A module turned off takes its page away either way. */}
       {view === "page" && page.kind === "page" && (NATIVE_PAGES.has(page.id) && pages.some((p) => p.id === page.id) ? (
         <Suspense fallback={<PageLoading />}><AppsPage key={page.id} sub={page.sub} onSignIn={signInNeeded} mobile={mobile} go={go} toast={toast} /></Suspense>
