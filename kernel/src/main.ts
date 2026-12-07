@@ -710,6 +710,8 @@ const jobs = createJobs({
 const plugin = createPluginPost({ controlUrl, agentKey: (id) => secret(`paperclip-agents/${id}`), postKey: () => secret("paperclip_post_key") });
 const latency = createLatency(records.db, log, facts);
 const outcomes = createOutcomes({ db: records.db, latency, facts, agentKey, plugin, once: onceOnly, log, relay: createReplyRelay({ owner: ownerApi, queue: notify.queue, log }), delegates: (id) => delegateIds(grantsTable().agents, id, appOwners), sawn: (id) => jobs.sawn(id), finish: (task, before) => checks.finish(task, before), snapshot: (task) => checks.snapshot(task), listed: (id, task) => grantsTable().agents?.[id]?.chat_task === task || Object.values((grantsTable().apps ?? {}) as Record<string, { owner?: string; task?: string } | undefined>).some((a) => a?.owner === id && a.task === task),
+  // A reply a job posts after its own `task_finish` still goes out: that close is the run's answer, not someone else's close.
+  selfFinished: (id) => jobs.selfFinishedOf(id),
   // A reply on a closed task is not posted or relayed (outcomes.ts): one read of the task, as the owner reads it.
   task: async (id) => { const r = await cpApi(`/api/issues/${encodeURIComponent(id)}`); if (r.status === 404) return undefined; if (r.status !== 200) throw Object.assign(new Error(`control plane GET task ${id} → ${r.status}`), { status: r.status }); return (await r.json()) as { status?: string }; } });
 const KNOWN_REPOS = ["@agents/*", "@product", "@instance", "@orgs", "@listed"];
