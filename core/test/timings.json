@@ -2,7 +2,7 @@
  "version": 1,
  "files": {
   "test/restart/gate.test.ts": 86420,
-  "test/flows/phase5-signin.test.ts": 63000,
+  "test/flows/phase5-signin.test.ts": 10500,
   "test/restart/reopen.test.ts": 31281,
   "modules/jira/test/source.test.ts": 29865,
   "test/flows/sources-route.test.ts": 28191,

@@ -69,7 +69,7 @@ function realModule(name: string, base: string): { root: string; connections: st
     }
     connections[c] = { transport: { kind: "mcp", url: `${base}/mcp`, auth }, accounts: obj(def).accounts ?? "one", tools: { read: ["ping"] } };
   }
-  const manifest = { protocol: 2, name, title: name, description: `The real ${name} sign-in declaration.`, connections, signins: real.signins, settings: real.settings };
+  const manifest = { protocol: 2, name, title: name, description: `The real ${name} sign-in declaration.`, connections, signins: real.signins, settings: real.settings, setup_flows: real.setup_flows };
   const root = mkdtempSync(join(tmpdir(), "ahq-p5signin-"));
   mkdirSync(join(root, name));
   writeFileSync(join(root, name, "manifest.yaml"), stringify(manifest));
@@ -90,7 +90,7 @@ async function ownerCookie(w: HostWorld): Promise<string> {
   return signedIn.cookie;
 }
 
-async function setup(p: (typeof providers)[number], o: { expiresIn?: number } = {}) {
+async function setup(p: (typeof providers)[number], o: { expiresIn?: number; seed?: boolean } = {}) {
   vendor = oauthServer({ ...(o.expiresIn ? { expiresIn: o.expiresIn } : {}), ...(p.nested ? { nested: true } : {}) });
   const v = vendor;
   const mod = realModule(p.module, v.base);
@@ -100,7 +100,7 @@ async function setup(p: (typeof providers)[number], o: { expiresIn?: number } = 
     net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true, lookup: async () => [{ address: "127.0.0.1", family: 4 }] }),
   });
   const w = h;
-  for (const s of mod.secrets) w.vault.put(`secrets/${p.module}/${s}`, `${s}-value`);
+  if (o.seed !== false) for (const s of mod.secrets) w.vault.put(`secrets/${p.module}/${s}`, `${s}-value`);
   const http = w.core.http;
   if (!http) throw new Error("no http listener");
   const cookie = await ownerCookie(w);
@@ -209,32 +209,34 @@ test("github_official borrows github's one device sign-in", async () => {
 });
 
 test("a paste step's value is stored through the setup step route and reaches its connection", async () => {
-  h = await hostWorld({ withBoard: true, dirs: { official: modules } });
-  const w = h;
-  const http = w.core.http;
-  if (!http) throw new Error("no http listener");
-  const cookie = await ownerCookie(w);
-  const bot = `xoxb-${"a".repeat(30)}`;
-  const step = (input: unknown) =>
-    fetch(`${http.url}/api/connections/setup/slack`, { method: "POST", headers: { cookie, origin: http.url, "content-type": "application/json" }, body: JSON.stringify({ flow: "slack-bot", step: "slack_live_bot_token", input }) });
-  // The kernel checks the value's declared shape and stores nothing for a wrong one.
-  expect((await step({ value: "not-a-bot-token" })).status).toBeGreaterThanOrEqual(400);
-  expect(w.vault.vault.get("secrets/slack/slack_live_bot_token")).toBeUndefined();
-  const ok = await step({ value: bot });
-  expect(ok.status).toBe(200);
-  const body = await ok.text();
-  expect(JSON.parse(body)).toEqual({ result: { saved: "slack_live_bot_token" } });
-  expect(body).not.toContain(bot);
-  // The vault holds it, and the connection that names the secret resolves it as its bearer header.
-  expect(w.vault.vault.get("secrets/slack/slack_live_bot_token")).toBe(bot);
-  expect(await w.host.credentials.headers({ connection: "slack_bot", account: "default" })).toEqual({ authorization: `Bearer ${bot}` });
+  // HubSpot's own client id and secret are pasted by its setup flow, not seeded into the vault.
+  const s = await setup({ module: "hubspot" }, { seed: false });
+  const { w } = s;
+  const step = (stepId: string, value: string) => s.post("/api/connections/setup/hubspot", { flow: "hubspot", step: stepId, input: { value } });
+  const secret = (name: string) => w.vault.vault.get(`secrets/hubspot/${name}`);
+  expect(secret("hubspot_client_id")).toBeUndefined();
+  for (const [name, value] of [["hubspot_client_id", "pasted-client-id"], ["hubspot_client_secret", "pasted-client-secret"]] as const) {
+    const r = await step(name, value);
+    expect(r.status).toBe(200);
+    const body = await r.text();
+    expect(JSON.parse(body)).toEqual({ result: { saved: name } });
+    expect(body).not.toContain(value);
+    expect(secret(name)).toBe(value);
+  }
+  // The connection's sign-in uses what was pasted: the vendor is asked with that client id, and the code redeems.
+  const started = await s.authorize("hubspot");
+  expect(started.start.searchParams.get("client_id")).toBe("pasted-client-id");
+  expect((await s.land("hubspot", started)).status).toBe(200);
+  expect((await s.status("hubspot"))?.status).toBe("connected");
+  // A step the module does not declare stores nothing.
+  expect((await step("not_a_step", "x")).status).toBeGreaterThanOrEqual(400);
 });
 
 test("POST /api/secrets takes no secret without an owner session", async () => {
-  h = await hostWorld({ withBoard: true, dirs: { official: modules } });
-  const http = h.core.http;
+  const s = await setup({ module: "hubspot" }, { seed: false });
+  const http = s.w.core.http;
   if (!http) throw new Error("no http listener");
-  const r = await fetch(`${http.url}/api/secrets`, { method: "POST", headers: { origin: http.url, "content-type": "application/json" }, body: JSON.stringify({ module: "slack", secret: "slack_live_bot_token", value: `xoxb-${"a".repeat(30)}` }) });
+  const r = await fetch(`${http.url}/api/secrets`, { method: "POST", headers: { origin: http.url, "content-type": "application/json" }, body: JSON.stringify({ module: "hubspot", secret: "hubspot_client_secret", value: "nope" }) });
   expect(r.status).toBe(401);
-  expect(h.vault.vault.get("secrets/slack/slack_live_bot_token")).toBeUndefined();
+  expect(s.w.vault.vault.get("secrets/hubspot/hubspot_client_secret")).toBeUndefined();
 });
