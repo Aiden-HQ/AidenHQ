@@ -35,20 +35,35 @@ test("a branch update is sent bound to its head, never after the PR moved, and n
   fork = true;
   expect(await v.call("pr_update_branch", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("fork") });
   expect(sent(v)).toHaveLength(1);
-}, 90_000);
+  await g.close();
+  // A fork that lets maintainers push gets the merge commit itself: its repository must be in the publish scope too.
+  g = await githubWorld({ publish: { listed: (repo) => repo.toLowerCase() === "acme/api" } });
+  const u = g;
+  u.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" ? { status: 200, body: pull({ fork: true, canModify: true }) } : { status: 202, body: {} });
+  expect(await u.call("pr_update_branch", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused" });
+  expect(sent(u)).toHaveLength(0);
+}, 120_000);
 
 test("a re-run asks only the newest red run of each workflow at the head, and nothing once those runs changed", async () => {
+  const pr = { event: "pull_request", pull_requests: [] };
   let runs = [
-    { id: 11, workflow_id: 1, status: "completed", conclusion: "failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD },
-    { id: 12, workflow_id: 1, status: "completed", conclusion: "failure", created_at: "2026-12-07T10:05:00Z", head_sha: HEAD },
-    { id: 21, workflow_id: 2, status: "completed", conclusion: "success", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD },
-    { id: 31, workflow_id: 3, status: "completed", conclusion: "startup_failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD },
+    { id: 11, workflow_id: 1, ...pr, status: "completed", conclusion: "failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD },
+    { id: 12, workflow_id: 1, ...pr, status: "completed", conclusion: "failure", created_at: "2026-12-07T10:05:00Z", head_sha: HEAD },
+    { id: 21, workflow_id: 2, ...pr, status: "completed", conclusion: "success", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD },
+    { id: 31, workflow_id: 3, ...pr, status: "completed", conclusion: "startup_failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD },
+    // The PR's own run of a workflow that also runs on push: a newer green push run of its branch does not hide it.
+    { id: 41, workflow_id: 4, ...pr, status: "completed", conclusion: "failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD },
+    { id: 42, workflow_id: 4, event: "push", pull_requests: [{ number: 7 }], status: "completed", conclusion: "success", created_at: "2026-12-07T10:06:00Z", head_sha: HEAD },
+    // A push of another branch at the same commit (a deploy of main) is not this PR's.
+    { id: 51, workflow_id: 5, event: "push", pull_requests: [], status: "completed", conclusion: "failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD },
+    // Another PR at the same commit: its red run is not this PR's.
+    { id: 61, workflow_id: 6, event: "pull_request", pull_requests: [{ number: 8 }], status: "completed", conclusion: "failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD },
   ];
   g = await githubWorld({ publish: {} });
   const w = g;
   w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" ? { status: 200, body: pull() } : path(r) === "/repos/acme/api/actions/runs" ? { status: 200, body: { workflow_runs: runs } } : path(r).endsWith("/check-runs") ? { status: 200, body: { check_runs: [] } } : { status: 201, body: {} });
   expect(await w.call("pr_rerun", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok" });
-  expect(sent(w).map((r) => path(r))).toEqual(["/repos/acme/api/actions/runs/12/rerun-failed-jobs", "/repos/acme/api/actions/runs/31/rerun-failed-jobs"]);
+  expect(sent(w).map((r) => path(r))).toEqual(["/repos/acme/api/actions/runs/12/rerun-failed-jobs", "/repos/acme/api/actions/runs/31/rerun-failed-jobs", "/repos/acme/api/actions/runs/41/rerun-failed-jobs"]);
   await g.close();
   g = await githubWorld({ publish: {}, review: async () => void (runs = runs.map((r) => (r.id === 12 ? { ...r, status: "in_progress", conclusion: "" } : r))) });
   const v = g;

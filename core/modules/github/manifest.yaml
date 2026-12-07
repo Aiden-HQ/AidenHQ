@@ -53,7 +53,7 @@ connections:
     app:
       target: /repos/([^/]+/[^/]+)(?:/.*)?
       routes:
-        - { path: "/repos/[^/]+/[^/]+/pulls/\\d+/merge(?:-async(?:/[^/]+)?)?", permission: contents }
+        - { path: "/repos/[^/]+/[^/]+/pulls/\\d+/merge", permission: contents }
         - { path: "/repos/[^/]+/[^/]+/pulls/\\d+/update-branch", permission: [contents, pull_requests] }
         - { path: "/repos/[^/]+/[^/]+/pulls(?:/.*)?", permission: pull_requests }
         - { path: "/repos/[^/]+/[^/]+/(?:issues|labels|milestones)(?:/.*)?", permission: issues }
@@ -205,23 +205,25 @@ connections:
           only: { body: [title, body, base] }
       pr_merge:
         recheck: true
-        none: merges a pull request at the head it names, or puts it in its branch's merge queue at that head; a direct merge's commit message is the write's own mark, no text
+        none: merges a pull request at the head it names, or puts it in its branch's merge queue at that head (GraphQL enqueuePullRequest, bound by expectedHeadOid); a direct merge's commit message is the write's own mark, no text
         verify:
           format: json
           routes:
             - PUT /repos/[^/]+/[^/]+/pulls/\d+/merge
-            - PUT /repos/[^/]+/[^/]+/pulls/\d+/merge-async
+            - POST /graphql
           member:
-            - { arg: head, at: /sha, required: true }
+            - { arg: head, at: /sha, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge" }
             - { arg: method, at: /merge_method, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge" }
             - { arg: mark, at: /commit_message, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge" }
-            - { arg: merge_action, at: /merge_action, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge-async" }
-          only: { body: [sha, merge_method, commit_message, merge_action] }
+            - { arg: head, at: /variables/head, required: true, route: "POST /graphql" }
+            - { arg: pr_id, at: /variables/pr, required: true, route: "POST /graphql" }
+          only: { body: [sha, merge_method, commit_message, query, variables] }
           allowed:
             /sha: ["[0-9a-f]{40}"]
             /merge_method: [squash, merge, rebase]
             /commit_message: ["AidenHQ-Merge: [0-9a-f-]{36}"]
-            /merge_action: [merge_queue]
+            /query: ["mutation\\(\\$pr: ID!, \\$head: GitObjectID!\\) \\{ enqueuePullRequest\\(input: \\{ pullRequestId: \\$pr, expectedHeadOid: \\$head \\}\\) \\{ mergeQueueEntry \\{ id \\} \\} \\}"]
+            /variables/head: ["[0-9a-f]{40}"]
       pr_apply_repair:
         recheck: true
         none: writes a merge of a pull request's base into its branch, with the generated files and lockfiles Ship's repair regenerated; its commit message is fixed words

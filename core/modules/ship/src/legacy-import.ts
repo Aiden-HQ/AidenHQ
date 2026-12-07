@@ -96,7 +96,7 @@ export default legacyImport("ship", async (run) => {
     { table: "records.merge.record", why: "the legacy merge request's record id: a merge asked at the head is waited for ten minutes, then asked again (the merge is bound to the head, so a repeat does nothing once it landed)" },
     { table: "records.counters.red", why: "the per-check red heads of the legacy same-check cap, which the new Ship does not read" },
     { table: "loop.json", why: "transient re-run bookkeeping, not staged by the cutover" },
-    { table: "contributor-prs.json", why: "quiet-PR nudges (the `watched` table): not staged by the cutover, and the quiet duty starts watching a person's PR at its next event" },
+    { table: "contributor-prs.json", why: "quiet-PR nudges (the `watched` table): not staged by the cutover; the feed's first read of each repo starts a quiet watch for every person's PR open then, from the cutover, so a PR legacy already reminded is reminded again after a full quiet period before it can close" },
   ];
   if (titleFixes) dropped.push({ table: "records.counters.acted", why: `${titleFixes} title-only wake(s): the new Ship files no title fixes` });
   if (handedBack) dropped.push({ table: "records.hold", why: `${handedBack} hand-back(s): a person took the PR; Ship adopts it again only on a fresh hand-off` });

@@ -20,9 +20,11 @@ export type Book = {
   /** How long ago (ms) each code-made write was asked at this head, and how many times it was asked. */
   asked: Partial<Record<Ask, number>>;
   tries: Partial<Record<Ask, number>>;
+  /** The code-made writes GitHub took (their call delivered), by kind: only a re-run that happened starts a wait on it. */
+  landed: Partial<Record<Ask, boolean>>;
   /** How many times the merge was asked at this head. */
   mergeAsks: number;
-  /** The PR was moved onto the default branch: its base is brought in once before it merges. */
+  /** The PR was moved onto the default branch: its base is brought in before it merges (until a new head shows it in). */
   retargeted: boolean;
   /** The fix asked at this head: whether its task has ended (then it ended with nothing pushed). */
   fixAsked: { fix: Fix; ended: boolean } | null;
@@ -103,7 +105,9 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   // A branch update asked at this head that still leaves it behind after a while did not land: a person looks.
   const behind = (): Decision =>
     b.asked.update === undefined ? update("it is behind its base") : b.asked.update >= LAND_MS ? { kind: "hold", hold: "stall", why: "GitHub's branch update did not bring the base in" } : { kind: "idle", why: "the branch is being updated" };
-  if (b.retargeted && b.asked.update === undefined) return update("it must take the default branch in");
+  // Nothing moves on the head it was retargeted at: the update's new head (or GitHub's word that there is nothing to bring in,
+  // subscriber.ts `onOutcome`) ends the wait.
+  if (b.retargeted) return b.asked.update === undefined ? update("it must take the default branch in") : behind();
   const fix = wanted(s, f);
   // A fix already asked at this head is waited for; one whose task ended with nothing pushed needs a person.
   if (fix && b.fixAsked?.fix === fix) return b.fixAsked.ended ? { kind: "hold", hold: "stall", why: `the ${fix} fix ended without a new commit` } : { kind: "idle", why: `waiting for the ${fix} fix` };
@@ -123,8 +127,11 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
     return { kind: "fix", fix };
   }
   if (f.checks.state === "pending") {
-    if (b.asked.unwedge !== undefined && b.asked.unwedge >= WEDGE_MS) return { kind: "hold", hold: "stall", why: "its checks still had not finished 20 minutes after their stuck jobs were re-run" };
-    return b.headAgeMs >= WEDGE_MS && b.asked.unwedge === undefined ? { kind: "ask", ask: "unwedge" } : { kind: "idle", why: "checks are still running" };
+    // Only a re-run GitHub took starts the wait for a hold; one refused (no stuck job yet: checks still really running) is
+    // asked again after as long, and the PR merges as usual once its checks pass.
+    const asked = b.asked.unwedge;
+    if (asked !== undefined && b.landed.unwedge && asked >= WEDGE_MS) return { kind: "hold", hold: "stall", why: "its checks still had not finished 20 minutes after their stuck jobs were re-run" };
+    return b.headAgeMs >= WEDGE_MS && (asked === undefined || (!b.landed.unwedge && asked >= WEDGE_MS)) ? { kind: "ask", ask: "unwedge" } : { kind: "idle", why: "checks are still running" };
   }
   if (f.checks.state !== "green") return { kind: "idle", why: "a check is red and this repo's fixes don't cover it" };
   // Behind a branch that requires up-to-date PRs, or a repo that keeps every PR current: GitHub's update branch, once per head.

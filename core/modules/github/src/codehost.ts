@@ -128,30 +128,6 @@ async function baseInUse(gh: GitHub, owner: string, name: string, branch: string
   return z.array(z.unknown()).parse(await gh.get(`/repos/${owner}/${name}/pulls`, { state: "open", per_page: 1, base: branch })).length > 0;
 }
 
-const AsyncMerge = z.looseObject({ status: z.string() });
-
-/**
- * The merge-queue request GitHub still holds for this head, read on its own GET: why the PR waits, or undefined when there
- * is none to wait on (never asked, refused, or no longer held), so it may be asked again.
- */
-async function queueRequest(gh: GitHub, ctx: HostApi, owner: string, name: string, number: number, head: string): Promise<string | undefined> {
-  const repo = `${owner}/${name}`.toLowerCase();
-  const { rows } = await ctx.db.query("select uuid from queue_requests where repo = $1 and number = $2 and head = $3", [repo, number, head]);
-  const uuid = typeof rows[0]?.uuid === "string" ? rows[0].uuid : undefined;
-  if (!uuid) return undefined;
-  const r = await gh.raw(`/repos/${owner}/${name}/pulls/${number}/merge-async/${encodeURIComponent(uuid)}`);
-  // Only the request read here is retired: one asked since (a new uuid) stays.
-  const settled = async () => void (await ctx.db.query("delete from queue_requests where repo = $1 and number = $2 and head = $3 and uuid = $4", [repo, number, head, uuid]));
-  if (r.status === 404) return void (await settled());
-  if (r.status >= 300) throw new Error(`GitHub ${r.status} reading the merge-queue request for ${repo}#${number}`);
-  const status = AsyncMerge.parse(JSON.parse(r.body)).status;
-  if (status === "pending") return `GitHub is still putting it in the merge queue (request ${uuid})`;
-  // Settled: the PR's own state says the rest from the next read on, so a PR taken out of the queue may enter again. A
-  // request that got in is still a wait now: the PR read before it may not show it yet.
-  await settled();
-  return status === "failed" ? undefined : `GitHub ${status === "merged" ? "merged it" : "put it in the merge queue"} (request ${uuid}); read it again for its state`;
-}
-
 const NoteRow = z.looseObject({ body: z.string().nullish(), created_at: z.string(), user: z.looseObject({ login: z.string() }).nullish(), performed_via_github_app: z.looseObject({ id: z.number() }).nullish() });
 const NOTE_PAGES = 10;
 /** Whether this connection posted a note opening with `<!-- marker -->` on the PR between `since` and `by`: as its sign-in, or as the App when the read went as it. */
@@ -230,6 +206,7 @@ const updateInput = z.object({
   title: z.string().min(1).max(256).optional(),
   body: z.string().min(1).max(60_000).optional().describe("The PR's whole new description: it replaces the old one"),
   base: branchArg.optional(),
+  if_title: z.string().max(1024).optional().describe("The title the change was decided on: nothing is sent once the PR's title differs"),
 });
 const mergeInput = z.object({
   repo: repoArg,
@@ -237,7 +214,7 @@ const mergeInput = z.object({
   head: z.string().regex(SHA).describe("The head commit the merge is for (40 hex): it merges only while the PR is still at it"),
   method: z.enum(["squash", "merge", "rebase"]).optional().describe("Set by the code host from what the repository allows"),
   mark: z.string().regex(MARK).optional().describe("Set by the code host"),
-  merge_action: z.literal("merge_queue").optional().describe("Set by the code host when the branch's merge queue is the way in"),
+  pr_id: z.string().min(1).max(100).optional().describe("Set by the code host when the branch's merge queue is the way in"),
   ask: z.string().min(1).max(100).optional().describe("A module's own name for this ask (its event position): its merge's mark is its own"),
 });
 const closeInput = z.object({
@@ -266,6 +243,9 @@ const branchInput = z.object({
 // The compare-and-delete: GitHub deletes the ref only while it is still at `beforeOid`.
 // One ref, from scalar variables: the request can name no other ref than the one checked.
 const UPDATE_REFS = 'mutation($repo: ID!, $ref: GitRefname!, $before: GitObjectID!) { updateRefs(input: { repositoryId: $repo, refUpdates: [{ name: $ref, beforeOid: $before, afterOid: "0000000000000000000000000000000000000000" }] }) { clientMutationId } }';
+
+// Entering the merge queue at one head: GitHub refuses it once the PR moved past `expectedHeadOid`.
+const ENQUEUE = "mutation($pr: ID!, $head: GitObjectID!) { enqueuePullRequest(input: { pullRequestId: $pr, expectedHeadOid: $head }) { mergeQueueEntry { id } } }";
 
 const SWEEP_BYTES = 8_000;
 
@@ -308,7 +288,7 @@ export const codehostReads: Record<string, Read> = {
     },
   ),
   pr_state: read(
-    "A pull request as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, the task that opened it (`task`, null for a PR no task opened), GitHub's merge state, its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
+    "A pull request as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, the task that opened it (`task`, null for a PR no task opened), GitHub's merge state, its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
     z.object({ repo: repoArg, number, comments: commentsArg.optional() }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
@@ -320,7 +300,6 @@ export const codehostReads: Record<string, Read> = {
       const path = open ? await pathOf(gh, owner, name, state) : { queue: false };
       const comments = a.comments ? await openMemberComments(gh, ctx, owner, name, a.number, a.comments) : undefined;
       const decided = decide(state, pr.headRefOid, Date.now(), seen.review, path);
-      const held = decided.do === "merge" && decided.via === "queue" ? await queueRequest(gh, ctx, owner, name, a.number, pr.headRefOid) : undefined;
       // The task that opened it (the code host's own record, written only once GitHub confirmed the open): null for any other PR.
       const opened = (await ctx.db.query("select task_id::text as task from pr_tasks where repo = $1 and number = $2", [`${owner}/${name}`.toLowerCase(), a.number])).rows[0];
       return {
@@ -338,11 +317,13 @@ export const codehostReads: Record<string, Read> = {
         can_modify: pr.maintainerCanModify ?? false,
         labels: (pr.labels?.nodes ?? []).map((l) => l.name),
         merge_state: pr.mergeStateStatus ?? null,
+        review_requested: (pr.reviewRequests?.totalCount ?? 0) > 0,
+        changes_requested: pr.reviewDecision === "CHANGES_REQUESTED" || (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "CHANGES_REQUESTED"),
         checks: checksOf(pr),
         open_findings: seen.findings,
         tier: seen.tier,
         ...(comments ? { member_comments: comments.length, open_comments: comments.slice(0, 50) } : {}),
-        merge: held ? { do: "wait", why: held } : decided,
+        merge: decided,
       };
     },
   ),
@@ -384,11 +365,16 @@ export const codehostWrites: Record<string, Write> = {
       await checkText(ctx, `${owner}/${name}`, a);
       return { requests: [request("PATCH", `/repos/${owner}/${name}/pulls/${a.number}`, { ...(a.title === undefined ? {} : { title: a.title }), ...(a.body === undefined ? {} : { body: a.body }), ...(a.base === undefined ? {} : { base: a.base }) })] };
     },
-    async (a, { ctx }, recheck) => {
+    async (a, { gh, ctx }, recheck) => {
       const { owner, name } = splitRepo(a.repo);
       const repo = `${owner}/${name}`;
       await publishable(ctx, repo);
-      // Right before sending only the scope is asked again: ownership and text were settled at intent.
+      // A change decided on the PR's title (a module's own title fix) waits on nobody's edit: once a person changed it, it stays.
+      if (a.if_title !== undefined) {
+        const now = z.looseObject({ title: z.string() }).parse(await gh.get(`/repos/${owner}/${name}/pulls/${a.number}`)).title;
+        if (now !== a.if_title) throw new Refused(`${repo}#${a.number}'s title changed since this edit was decided: nothing was sent`);
+      }
+      // Right before sending the scope and the title are asked again: ownership and text were settled at intent.
       if (recheck) return a;
       // A task changes only a PR it opened (recorded when GitHub confirmed it), never someone else's.
       const task = ctx.call.ref?.task;
@@ -404,8 +390,9 @@ export const codehostWrites: Record<string, Write> = {
     mergeInput,
     async (a) => {
       const { owner, name } = splitRepo(a.repo);
-      // The queue is entered through GitHub's async merge API, bound to the head; its commit is the queue's, so it carries no mark.
-      if (a.merge_action) return { requests: [request("PUT", `/repos/${owner}/${name}/pulls/${a.number}/merge-async`, { sha: a.head, merge_action: a.merge_action })] };
+      // The queue is entered through GitHub's `enqueuePullRequest`, bound to the head (`expectedHeadOid`); its commit is the
+      // queue's, so it carries no mark. GitHub refuses an App on its async merge API, and GraphQL goes as the owner's sign-in.
+      if (a.pr_id) return { requests: [request("POST", "/graphql", { query: ENQUEUE, variables: { pr: a.pr_id, head: a.head } })] };
       if (!a.method || !a.mark) throw new Refused("the merge was not checked: ask for it again");
       return { requests: [request("PUT", `/repos/${owner}/${name}/pulls/${a.number}/merge`, { sha: a.head, merge_method: a.method, commit_message: a.mark })] };
     },
@@ -418,12 +405,12 @@ export const codehostWrites: Record<string, Write> = {
       const pre = decide(state, a.head, Date.now(), "unchecked", path);
       const d = pre.do === "wait" && pre.why === UNCHECKED ? decide(state, a.head, Date.now(), (await reviewOf(ctx, `${owner}/${name}`, a.number, a.head)).review, path) : pre;
       if (d.do !== "merge") throw new Refused(`${d.do === "done" ? "done" : d.do}: ${owner}/${name}#${a.number} ${d.why}`);
-      const { mark: kept, merge_action: _action, ...rest } = a;
+      const { mark: kept, pr_id: _id, ...rest } = a;
       if (d.via === "queue") {
-        // A request GitHub still holds for this head is followed, never asked again (its answer arrives on its own GET).
-        const held = await queueRequest(gh, ctx, owner, name, a.number, a.head);
-        if (held) throw new Refused(`wait: ${owner}/${name}#${a.number} ${held}`);
-        return { ...rest, repo: `${owner}/${name}`, method: d.method, merge_action: "merge_queue" as const };
+        // Once in, the PR's own state says so (`isInMergeQueue`), so it is never asked again while queued.
+        const id = state.repository?.pullRequest?.id;
+        if (!id) throw new Refused(`${owner}/${name}#${a.number}'s id could not be read: nothing was queued`);
+        return { ...rest, repo: `${owner}/${name}`, method: d.method, pr_id: id };
       }
       // The mark is how a lost answer is proved this task's merge, never another actor's. The recheck before sending keeps
       // the decided mark, whoever sends it (a chat's self-task resuming the owner's decision).
@@ -547,8 +534,6 @@ export async function proveWrite(tool: string, args: unknown, c: Ctx): Promise<P
 }
 
 const Opened = z.object({ repo: z.string(), head: z.string(), body: z.string() });
-const QueueAsk = z.object({ repo: z.string(), number: z.number().int(), head: z.string(), merge_action: z.literal("merge_queue") });
-const Accepted = z.looseObject({ details: z.looseObject({ uuid: z.string().min(1).max(100) }) });
 const Merged = z.looseObject({ sha: z.string(), merged: z.literal(true) });
 const Changed = z.object({ repo: z.string(), number: z.number().int(), head: z.string().optional(), base: z.string().optional() });
 const PR_CHANGED = "codehost.pr_changed";
@@ -583,9 +568,6 @@ const Created = z.looseObject({ number: z.number().int().positive() });
  *  never the attempt that happened to send it, such as a chat's self-task resuming an owner's decision). */
 export async function recordDelivered(tool: string, args: unknown, result: unknown, task: string | null, ctx: HostApi): Promise<void> {
   await announce(tool, args, result, ctx);
-  const queued = tool === "pr_merge" ? QueueAsk.safeParse(args) : undefined;
-  const uuid = Accepted.safeParse(result).data?.details.uuid;
-  if (queued?.success && uuid) await ctx.db.query("insert into queue_requests (repo, number, head, uuid) values ($1, $2, $3, $4) on conflict (repo, number, head) do update set uuid = excluded.uuid, asked_at = now()", [queued.data.repo.toLowerCase(), queued.data.number, queued.data.head, uuid]);
   if (tool !== "pr_open") return;
   const a = Opened.safeParse(args);
   const pr = Created.safeParse(result);

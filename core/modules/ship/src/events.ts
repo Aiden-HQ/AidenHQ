@@ -17,6 +17,8 @@ const Data = z
     merged: z.boolean().optional(),
     // The code host's own `codehost.pr_changed`: merged, closed or retargeted.
     change: z.string().optional(),
+    // A resync's baseline: the PRs open when the feed first read the repo (none of them announced as opened).
+    open: z.array(z.object({ number: z.number().int(), author: z.string(), draft: z.boolean() }).loose()).optional(),
   })
   .loose();
 const Body = z.object({ resource: z.string(), author: z.string().optional(), text: z.string().optional(), bot: z.boolean().optional(), data: Data.optional() }).loose();

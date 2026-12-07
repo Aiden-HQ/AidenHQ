@@ -1,8 +1,10 @@
 // Ship's duties on its tick, all in code (no agent run, no review), each a Ship call through the code host's gated writes:
-//   quiet    a person's PR quiet for the repo's quiet_pr_days (a draft twice as long) gets one nudge in fixed words; quiet as
-//            long again after it, it is closed, bound to the head the reminder was given at, the author's last activity and
-//            the reminder being on the PR; the closing words follow the confirmed close (subscriber.ts). Author activity or new
-//            commits start the quiet spell over; a close that never landed sends the reminder again.
+//   quiet    a person's PR waiting on its author (a draft, or red checks, requested changes or a conflict, and no review asked
+//            of anyone), quiet for the repo's quiet_pr_days (a draft twice as long), gets one nudge in fixed words naming the
+//            date it closes; past that date (a later setting never moves it), it is closed, bound to the head the reminder was
+//            given at, the author's last activity and the reminder being on the PR; the closing words follow the confirmed
+//            close (subscriber.ts). Author activity or new commits start the quiet spell over; a close that never landed sends
+//            the reminder again.
 //   sweep    once a day, the merged or closed PRs' head branches of the repos Ship works, each deleted at its tip.
 //   waiting  PRs whose next step waits on time, not an event: a merge asked long enough ago to ask again, a re-run past its
 //            grace, a repair still under way past its five minutes (it holds), a PR not rounded for a while (checks pending
@@ -56,13 +58,15 @@ const Watched = z.object({
   nudged_ms: z.number().nullable(),
   nudge_head: z.string().nullable(),
   closing_ms: z.number().nullable(),
+  /** How long past the close date the reminder promised (negative before it). */
+  overdue_ms: z.number().nullable(),
 });
 
 async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg): Promise<Effect[]> {
   const { rows } = await q(
     `select repo, number, author, draft, to_json(activity) #>> '{}' as activity, (extract(epoch from now() - activity) * 1000)::float8 as quiet_ms,
        to_json(nudged_at) #>> '{}' as nudged_at, (extract(epoch from now() - nudged_at) * 1000)::float8 as nudged_ms, nudge_head,
-       (extract(epoch from now() - closing_at) * 1000)::float8 as closing_ms
+       (extract(epoch from now() - closing_at) * 1000)::float8 as closing_ms, (extract(epoch from now() - close_by) * 1000)::float8 as overdue_ms
      from watched order by activity`,
   );
   let full = false;
@@ -77,24 +81,27 @@ async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg): Promis
     // A close asked for on an earlier day that never landed (refused, or the reminder never reached GitHub): remind again.
     if (w.closing_ms !== null) {
       if (w.closing_ms < DAILY_MS) return out;
-      await q("update watched set nudged_at = null, nudge_head = null, closing_at = null where repo = $1 and number = $2", where);
-      w = { ...w, nudged_at: null, nudged_ms: null, nudge_head: null };
+      await q("update watched set nudged_at = null, nudge_head = null, closing_at = null, close_by = null where repo = $1 and number = $2", where);
+      w = { ...w, nudged_at: null, nudged_ms: null, nudge_head: null, overdue_ms: null };
     }
     const remind = w.nudged_ms === null && w.quiet_ms >= window;
-    const close = w.nudged_ms !== null && w.nudged_ms >= window;
+    const close = w.nudged_ms !== null && w.overdue_ms !== null && w.overdue_ms >= 0;
     if (!remind && !close) return out;
     if (full) return out;
     const f = await readFacts(ctx, w.repo, w.number);
-    if (f.state !== "open") {
+    // A closed PR, or a fleet task's (a watch the resync's baseline started), is not watched.
+    if (f.state !== "open" || f.task !== null) {
       await q("delete from watched where repo = $1 and number = $2", where);
       return out;
     }
+    // A PR waiting on a reviewer, or a ready one with nothing left to its author, is the maintainers' to move: no nudge, no close.
+    if (f.reviewRequested || !(f.draft || f.checks.state === "red" || f.changesRequested || f.dirty)) return out;
     if (remind) {
       out.push(call(position, NOTE, { ...pr, marker: QUIET_MARKER, body: nudgeWords(Math.floor(w.quiet_ms / 86_400_000), days.quiet_pr_days * (w.draft ? 2 : 1), w.author) }));
-      await q("update watched set nudged_at = now(), nudge_head = $3 where repo = $1 and number = $2", [...where, f.head]);
+      await q("update watched set nudged_at = now(), nudge_head = $3, close_by = now() + $4 * interval '1 millisecond' where repo = $1 and number = $2", [...where, f.head, window]);
     } else if (f.head !== w.nudge_head) {
       // New commits since the reminder: the PR is active, and its quiet spell starts over.
-      await q("update watched set activity = now(), nudged_at = null, nudge_head = null where repo = $1 and number = $2", where);
+      await q("update watched set activity = now(), nudged_at = null, nudge_head = null, close_by = null where repo = $1 and number = $2", where);
     } else {
       // The row stays until the code host confirms the close (then its closing note is posted). The close is bound to the
       // head the reminder was given at, the author's quiet spell, and the reminder itself being on the PR in time.

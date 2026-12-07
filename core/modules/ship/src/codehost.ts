@@ -38,6 +38,8 @@ const State = z.object({
   can_modify: z.boolean().default(false),
   labels: z.array(z.string()).default([]),
   merge_state: z.string().nullish().transform((v) => v ?? ""),
+  review_requested: z.boolean().default(false),
+  changes_requested: z.boolean().default(false),
   // The task that opened the PR (the code host's pr_tasks record), when an agent's task did: a fleet task PR.
   task: z.string().nullable().default(null),
   checks: z.array(z.object({ name: z.string(), status: z.string() })).default([]),
@@ -70,6 +72,9 @@ export type Facts = {
   dirty: boolean;
   /** GitHub says the branch must take its base first (a branch that requires up-to-date PRs). */
   behind: boolean;
+  /** A review is asked of someone, and a reviewer's latest verdict asks for changes. */
+  reviewRequested: boolean;
+  changesRequested: boolean;
   checks: { state: "green" | "red" | "pending"; failing: string[] };
   tier: (typeof TIERS)[number] | null;
   open_findings: number;
@@ -98,6 +103,8 @@ function factsOf(s: z.infer<typeof State>): Facts {
     retarget: s.merge.do === "wait" && s.merge.retarget ? s.merge.retarget : null,
     dirty: s.merge_state.toUpperCase() === "DIRTY",
     behind: s.merge_state.toUpperCase() === "BEHIND",
+    reviewRequested: s.review_requested,
+    changesRequested: s.changes_requested,
     checks: { state: failing.length ? "red" : pending ? "pending" : "green", failing },
     tier: s.tier,
     open_findings: s.open_findings,

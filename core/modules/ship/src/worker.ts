@@ -33,7 +33,7 @@ export default defineModule({
     },
     // `subscriber:ship.<handler>`, the handler the `subscribes` entry names.
     // Each batch counts toward Ship's health (health.ts): a pass failing for 15 minutes reaches the fleet's settler.
-    subscriber: (rest, input, ctx) => tracked(rest, input, ctx, () => handle(rest.startsWith("ship.") ? rest.slice("ship.".length) : rest, input, ctx, { on_ship: (q, ctx, raw, cfg) => (z.object({ kind: z.string() }).loose().safeParse(raw).data?.kind === "call.outcome" ? onOutcome(q, raw) : onTick(q, ctx, raw, cfg)) })),
+    subscriber: (rest, input, ctx) => tracked(rest, input, ctx, () => handle(rest.startsWith("ship.") ? rest.slice("ship.".length) : rest, input, ctx, { on_ship: (q, ctx, raw, cfg) => (z.object({ kind: z.string() }).loose().safeParse(raw).data?.kind === "call.outcome" ? onOutcome(q, ctx, raw, cfg) : onTick(q, ctx, raw, cfg)) })),
     // The push gate's question (`codehost:facts`, kernel-routed to every module providing publish_facts): the adoption on
     // this branch as the code host's Ship type, or nothing when Ship does not hold it.
     "codehost": async (rest, input, ctx) => {

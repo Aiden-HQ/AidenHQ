@@ -28,12 +28,15 @@ create table asks (
   at timestamptz not null default now(),
   -- A retarget or title edit not yet visible is asked again a few times, then the PR is held.
   tries integer not null default 1,
+  -- GitHub took it (the call delivered): only a re-run of stuck jobs that happened starts the wait for a hold.
+  landed boolean not null default false,
   primary key (repo, number, head, kind)
 );
 
--- A quiet PR's reminder is bound to the head it was given at; a close the duty asked for waits for the confirmed close
--- for its closing words, and one that never landed sends the reminder again.
-alter table watched add column nudge_head text, add column closing_at timestamptz;
+-- A quiet PR's reminder is bound to the head it was given at and names the date it closes (`close_by`: a later setting never
+-- moves it); a close the duty asked for waits for the confirmed close for its closing words, and one that never landed sends
+-- the reminder again.
+alter table watched add column nudge_head text, add column closing_at timestamptz, add column close_by timestamptz;
 
 -- The daily duties (quiet PRs, the branch sweep): when each last ran.
 create table duties (
