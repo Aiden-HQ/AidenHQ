@@ -38,7 +38,7 @@ function invitees(list: unknown[]) {
   };
 }
 // A long description pages: an agent that replaces it must have read all of it first.
-const DESCRIPTION_MAX = 4000;
+export const DESCRIPTION_MAX = 4000;
 function description(all: string, offset: number) {
   const part = all.slice(offset, offset + DESCRIPTION_MAX);
   return { description: part, ...(offset + part.length < all.length ? { next_description_offset: offset + part.length } : {}) };
@@ -172,11 +172,11 @@ export const reads: Record<string, Read> = {
     (a, g) => list(g, "calendar_list_events", /^\/v1\.0\/me\/calendarView$/, `/me/calendarView?startDateTime=${encodeURIComponent(a.start)}&endDateTime=${encodeURIComponent(a.end)}&$top=${a.max_results}&$orderby=start/dateTime&$select=${EVENT}`, a.cursor, (e) => event(e)),
   ),
   calendar_get_event: read(
-    "One Outlook calendar event by id, with its description and etag (what calendar_update_event's etag takes). A long description says next_description_offset: pass it as description_offset for the rest, and read all of it before replacing it.",
+    "One Outlook calendar event by id, with its description and etag (what calendar_update_event's etag takes). A long description says next_description_offset: pass it as description_offset for the rest (a description that long can't be replaced through calendar_update_event).",
     z.object({ id, description_offset: z.number().int().min(0).optional() }),
     async (a, g) => {
       const e = await g.get(Item, `/me/events/${encodeURIComponent(a.id)}?$select=${EVENT},body`);
-      return a.description_offset ? { id: e.id, etag: e["@odata.etag"], ...description(text(at(e, "body", "content")), a.description_offset) } : event(e, true);
+      return a.description_offset ? { id: e.id, ...description(text(at(e, "body", "content")), a.description_offset) } : event(e, true);
     },
   ),
   onedrive_search: read(

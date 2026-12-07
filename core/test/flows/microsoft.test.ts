@@ -117,7 +117,7 @@ test("a calendar change is bound to the etag given, an online meeting's descript
   expect(writes(m)[1]).toMatchObject({ method: "PATCH", headers: { "if-match": 'W/"e-9"' } });
   // A version changed meanwhile is Graph's 412: nothing applied, a definite failure rather than an unknown send.
   m.vendor.state.answer = (r) => (r.method === "GET" ? { status: 200, body: { isOnlineMeeting: false, "@odata.etag": 'W/"e-9"' } } : { status: 412, body: { error: { code: "ErrorIrresolvableConflict" } } });
-  expect(await m.call("calendar_update_event", { id: "ev1", description: "Newer agenda" })).not.toMatchObject({ kind: "ok" });
+  expect(await m.call("calendar_update_event", { id: "ev1", description: "Newer agenda" })).toMatchObject({ kind: "failed" });
 }, 60_000);
 
 test("an event read keeps rooms as their own list and pages a long description; an invitee change keeps the room a room", async () => {
@@ -129,7 +129,9 @@ test("an event read keeps rooms as their own list and pages a long description; 
       : { status: 200, body: { id: "ev1" } };
   const first = await m.call("calendar_get_event", { id: "ev1" });
   expect(first).toMatchObject({ kind: "ok", result: { attendees: ["ann@example.test"], optional_attendees: ["bo@example.test"], rooms: ["room-4@example.test"], next_description_offset: 4000 } });
-  expect(await m.call("calendar_get_event", { id: "ev1", description_offset: 4000 })).toMatchObject({ kind: "ok", result: { description: "TAIL", etag: 'W/"e-1"' } });
+  expect(await m.call("calendar_get_event", { id: "ev1", description_offset: 4000 })).toMatchObject({ kind: "ok", result: { description: "TAIL" } });
+  // A description longer than a read page can't be replaced here: whatever the agent didn't read would be lost.
+  expect(await m.call("calendar_update_event", { id: "ev1", etag: 'W/"e-1"', description: "Short agenda" })).toMatchObject({ kind: "refused" });
   expect(await m.call("calendar_update_event", { id: "ev1", attendees: ["ann@example.test", "cy@example.test"], optional_attendees: ["bo@example.test"] })).toMatchObject({ kind: "refused" });
   expect(await m.call("calendar_update_event", { id: "ev1", etag: 'W/"e-1"', attendees: ["ann@example.test", "cy@example.test"], optional_attendees: ["bo@example.test"], rooms: ["room-4@example.test"] })).toMatchObject({ kind: "ok" });
   const [patch] = writes(m);

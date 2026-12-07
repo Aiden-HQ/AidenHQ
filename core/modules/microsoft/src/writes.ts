@@ -1,5 +1,6 @@
 import { z, type PlanResult } from "@aidenhq/core-sdk";
 import { Refused, request, type Graph } from "./graph.ts";
+import { DESCRIPTION_MAX } from "./reads.ts";
 
 // The microsoft_365 writes as plans: each decides here, at intent time, the Graph requests the kernel checks against the
 // signed arguments (the manifest's `verify`) and then sends itself. Ported from the legacy service's tools.ts.
@@ -39,7 +40,7 @@ const message = (a: Compose, header: boolean) => ({
 export type Write = { description: string; input: z.ZodType; plan(a: unknown, g: Graph): Promise<PlanResult> };
 const write = <S extends z.ZodType>(description: string, input: S, plan: (a: z.infer<S>, g: Graph) => Promise<PlanResult> | PlanResult): Write => ({ description, input, plan: async (a, g) => plan(input.parse(a), g) });
 
-const Online = z.object({ isOnlineMeeting: z.boolean().optional(), "@odata.etag": z.string().optional() }).loose();
+const Online = z.object({ isOnlineMeeting: z.boolean().optional(), "@odata.etag": z.string().optional(), body: z.object({ content: z.string().optional() }).loose().optional() }).loose();
 
 export const writes: Record<string, Write> = {
   outlook_send: write(
@@ -85,12 +86,13 @@ export const writes: Record<string, Write> = {
     async (a, g) => {
       const lists = [a.attendees, a.optional_attendees, a.rooms].filter((l) => l !== undefined).length;
       if (lists !== 0 && lists !== 3) throw new Refused("attendees, optional_attendees and rooms replace the invitees together: pass all three (an empty list for none)");
-      // The description of an online meeting holds the join details. The change is bound to the version checked here, so an
-      // event made a meeting meanwhile is refused rather than overwritten.
+      // The description of an online meeting holds the join details, and one longer than a read page can't have been read
+      // whole. The change is bound to the version checked here, so an event changed meanwhile is refused, not overwritten.
       let etag = a.etag;
       if (a.description !== undefined) {
-        const now = await g.get(Online, `/me/events/${encodeURIComponent(a.id)}?$select=isOnlineMeeting`);
+        const now = await g.get(Online, `/me/events/${encodeURIComponent(a.id)}?$select=isOnlineMeeting,body`);
         if (now.isOnlineMeeting) throw new Refused("the description of an online meeting can't be changed here: it holds the join details");
+        if ((now.body?.content ?? "").length > DESCRIPTION_MAX) throw new Refused(`this event's description is longer than ${DESCRIPTION_MAX} characters, so it can't be replaced here without losing text: the owner edits it in Outlook`);
         etag ??= now["@odata.etag"];
       }
       const body = {

@@ -43,7 +43,7 @@ test("a notice goes to the paired chat, as plain text with its questions numbere
 
   const first = await notice({ kind: "info", text: "Build finished" });
   expect(first).not.toMatchObject({ kind: "ok" });
-  expect(v.seen).toHaveLength(0);
+  expect(v.seen.filter((r) => r.path.endsWith("/sendMessage"))).toHaveLength(0);
 
   // The owner pairs: a Board-minted code sent as `/start <code>` from their private chat, through the bot's own updates.
   const code = await w.host.pairing.mint("telegram_bot");
@@ -54,7 +54,8 @@ test("a notice goes to the paired chat, as plain text with its questions numbere
   expect(await w.q("select identity from core.connection_owners where connection = 'telegram_bot'")).toEqual([{ identity: "4242" }]);
   v.state.answer = () => ({ status: 200, body: { ok: true, result: { message_id: 7 } } });
   expect(await notice({ kind: "alert", text: "The deploy is stuck", questions: ["Retry it?", "Roll back?"] })).toMatchObject({ kind: "ok" });
-  const [sent] = v.seen;
+  // The bot's own update polling may reach the fake too: the notice is the sendMessage.
+  const sent = v.seen.find((r) => r.path.endsWith("/sendMessage"));
   expect(sent?.method).toBe("POST");
   expect(sent?.path).toBe(`/bot${TOKEN}/sendMessage`);
   expect(JSON.parse(sent?.body.toString("utf8") ?? "null")).toEqual({ chat_id: "4242", text: "🚨 Needs you now\nThe deploy is stuck\n1. Retry it?\n2. Roll back?", disable_web_page_preview: true });
