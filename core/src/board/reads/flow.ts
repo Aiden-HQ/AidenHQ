@@ -25,7 +25,7 @@ const Row = z.object({
  * event kind to another. A step or wait with `where` takes only start events whose body holds those values at those dotted paths (`run: code-review`);
  * with `by` (a body path) its end pairs with the start that has the same value there, so overlapping ones stay apart. `subjects` names where a kind
  * that does not carry its subject in its id finds it: a template over the event body (`{resource}#{data.number}`; a `[]` fans out over a list), or
- * the subject of an earlier event of another kind that has the same value at `by`. `author_kind` is the body path that says an author is an agent.
+ * the subject of an earlier event of another kind that has the same value at `by`. `reopen` lists the kinds that bring a finished item back to in progress. `author_kind` is the body path that says an author is an agent.
  */
 export type JourneyDecl = {
   module: string;
@@ -33,6 +33,7 @@ export type JourneyDecl = {
   label: string;
   start: string;
   end: string;
+  reopen: string[];
   sources: string[];
   phases: { name: string; label: string; from: string[]; until: string[]; where: Record<string, string>; by: string | null }[];
   waits: { reason: string; label: string; from: string[]; to: string[]; where: Record<string, string>; endWhere: Record<string, string>; by: string | null }[];
@@ -47,6 +48,7 @@ const Decl = z.record(
     label: z.string(),
     start: z.string(),
     end: z.string(),
+    reopen: z.array(z.string()).default([]),
     phases: z.array(z.object({ name: z.string(), label: z.string(), from: kinds, until: z.array(z.string()).default([]), where, by: z.string().nullable().default(null) })).default([]),
     waits: z.array(z.object({ reason: z.string(), label: z.string(), from: kinds, to: z.array(z.string()).default([]), where, end_where: where, by: z.string().nullable().default(null) })).default([]),
     subjects: z.record(z.string(), z.union([z.string(), z.object({ from: z.string(), by: z.string() })])).default({}),
@@ -58,7 +60,7 @@ export function declaredJourneys(modules: Iterable<{ name: string; manifest: { j
   const out = new Map<string, JourneyDecl>();
   for (const { name: module, manifest: m } of modules) {
     const d = Decl.safeParse(m.journeys);
-    if (d.success) for (const [name, j] of Object.entries(d.data)) out.set(`${module}\0${name}`, { module, name, label: j.label, start: j.start, end: j.end, sources: [module, ...Object.keys(m.connections ?? {})], phases: j.phases, waits: j.waits.map(({ end_where, ...w }) => ({ ...w, endWhere: end_where })), subjects: j.subjects, authorKind: j.author_kind ?? null });
+    if (d.success) for (const [name, j] of Object.entries(d.data)) out.set(`${module}\0${name}`, { module, name, label: j.label, start: j.start, end: j.end, reopen: j.reopen, sources: [module, ...Object.keys(m.connections ?? {})], phases: j.phases, waits: j.waits.map(({ end_where, ...w }) => ({ ...w, endWhere: end_where })), subjects: j.subjects, authorKind: j.author_kind ?? null });
   }
   return [...out.values()];
 }
@@ -98,12 +100,14 @@ const median = (xs: number[]) => {
 };
 
 // A value starting with `!` must not be the one at that path (`data.state: "!pending"`).
-const fits = (where: Record<string, string>, e: Seen) => Object.entries(where).every(([path, v]) => pick(e.body, path.split(".")).includes(v.startsWith("!") ? v.slice(1) : v) === !v.startsWith("!"));
+const fits = (where: Record<string, string>, e: Seen) => Object.entries(where).every(([path, v]) => pick(e.body, path.split(".")).some((x) => (typeof x === "string" || typeof x === "number" || typeof x === "boolean") && String(x) === (v.startsWith("!") ? v.slice(1) : v)) === !v.startsWith("!"));
 /** One item's steps and waits from its events in order: a step ends where the next begins (or at its `until`, or the item's end), a wait runs from a `from` event to the next `to` (of the same `by` value, where it has one). */
 function shape(d: JourneyDecl, it: Item) {
   const phases: { name: string; label: string; id?: string; startedAt: Date; endedAt: Date | null; rounds: number }[] = [];
   const waits: { reason: string; label: string; id?: string; startedAt: Date; endedAt: Date | null }[] = [];
   for (const e of it.events) {
+    // A close ends whatever is open (a reopen starts it again).
+    if (e.kind === d.end) for (const x of [...phases, ...waits]) x.endedAt ??= e.at;
     for (const x of d.phases) {
       const ending = x.until.includes(e.kind) ? phases.findLast((b) => b.name === x.name && !b.endedAt && (x.by === null || b.id === valueAt(e.body, x.by))) : undefined;
       if (ending) ending.endedAt = e.at;
@@ -137,7 +141,7 @@ export async function lifecycles(tx: Tx, ws: WorkspaceId, decls: JourneyDecl[], 
     if (!d.sources.length) continue;
     const ends = [d.start, d.end];
     const rules = Object.entries(d.subjects).flatMap(([kind, r]) => (typeof r === "string" ? [] : [{ kind, from: r.from, by: r.by }]));
-    const between = [...new Set([...d.phases.flatMap((p) => [...p.from, ...p.until]), ...d.waits.flatMap((w) => [...w.from, ...w.to]), ...rules.flatMap((r) => [r.kind, r.from])])].filter((k) => !ends.includes(k));
+    const between = [...new Set([...d.reopen, ...d.phases.flatMap((p) => [...p.from, ...p.until]), ...d.waits.flatMap((w) => [...w.from, ...w.to]), ...rules.flatMap((r) => [r.kind, r.from])])].filter((k) => !ends.includes(k));
     // The start and the end are the declaring module's own; the steps and waits between may be any module's events about the same subject.
     const { rows } = await tx.query("select source, source_id, kind, at, body from events.log where workspace_id = $1 and at >= $2 and ((kind = any($3) and source = any($4)) or kind = any($5)) order by position", [ws, since, ends, d.sources, between]);
     const items = new Map<string, Item>();
@@ -159,12 +163,15 @@ export async function lifecycles(tx: Tx, ws: WorkspaceId, decls: JourneyDecl[], 
           items.set(it.id, it);
           bySubject.set(subject, [...(bySubject.get(subject) ?? []), it]);
         }
-        // The start and end are one source's and account's own; any other event joins the items of its subject that it does not contradict by account.
+        // The start, end and reopen are one source's and account's own; any other event joins the items of its subject that it does not contradict by account.
         for (const it of bySubject.get(subject) ?? []) {
-          if (it.endedAt || (account !== "" && it.account !== account)) continue;
-          if ((e.kind === d.start || e.kind === d.end) && !(own && it.source === e.source && it.account === account)) continue;
+          if (account !== "" && it.account !== account) continue;
+          const ownItem = own && it.source === e.source && it.account === account;
+          if (d.reopen.includes(e.kind) && ownItem && it.endedAt) it.endedAt = null;
+          else if (it.endedAt) continue;
+          if ((e.kind === d.start || e.kind === d.end) && !ownItem) continue;
           if (e.kind === d.end) it.endedAt = e.at;
-          else it.events.push({ at: e.at, kind: e.kind, body });
+          it.events.push({ at: e.at, kind: e.kind, body });
         }
       }
     }
