@@ -86,6 +86,11 @@ routines:
     schedules:
       - { schedule: "20 7 * * *", timezone: "${settings.timezone}", label: daily }
 subscribes:
+  # The core's own task events: a fix task's id is learned from its marker (the push gate's `filedOn`).
+  core:
+    handler: on_task
+    filter:
+      kind: [task.created]
   github:
     handler: on_github
     filter:

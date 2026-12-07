@@ -198,7 +198,23 @@ async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Settings, cfg:
   return [];
 }
 
+const Created = z.object({ events: z.array(z.object({ kind: z.string(), taskId: z.string().optional(), body: z.object({ markers: z.array(z.string()).default([]) }).loose() })) });
+
+/** The core's `task.created`: a task carrying one of Ship's fix markers is that fix's task (what the push gate reads as the adoption's own work). */
+async function onTask(input: unknown, ctx: HostApi): Promise<Effect[]> {
+  const parsed = Created.safeParse(input);
+  if (!parsed.success) return [];
+  await ctx.db.tx(async ({ query: q }) => {
+    for (const e of parsed.data.events) {
+      if (e.kind !== "task.created" || !e.taskId) continue;
+      for (const m of e.body.markers) if (m.startsWith("ship:fix:")) await q("update fixes set task = $2 where marker = $1 and task is null", [m, e.taskId]);
+    }
+  });
+  return [];
+}
+
 export async function handle(handler: string, input: unknown, ctx: HostApi): Promise<Effect[]> {
+  if (handler === "on_task") return onTask(input, ctx);
   if (handler !== "on_github") throw new Error(`ship has no subscriber ${handler}`);
   const raw = z.object({ events: z.array(z.unknown()) }).safeParse(input);
   const events = (raw.success ? raw.data.events : []).flatMap((v) => parseEvent(v) ?? []);

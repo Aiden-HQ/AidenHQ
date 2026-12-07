@@ -33,6 +33,8 @@ create table fixes (
   number integer not null,
   head text not null,
   generation integer not null default 1,
+  -- The core task filed under this marker, learned from its `task.created` event: the only tasks that may push to the PR.
+  task text,
   at timestamptz not null default now()
 );
 

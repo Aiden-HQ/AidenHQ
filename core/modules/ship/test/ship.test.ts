@@ -213,7 +213,12 @@ test("the push gate asks codehost:facts: an adopted branch answers as Ship's ado
   // C1 registers the `codehost` namespace in the kernel; the test host stands in for it.
   h.host.registerOpNamespace("codehost", z.string());
   const ask = (branch: string) => op(h as ShipWorld, "codehost:facts", { repo: REPO, branch, task: "t1" });
-  expect(await ask("agent/1/x")).toEqual({ ship: { number: 7, generation: 1, expected: "h1", head: "h1", headRef: "agent/1/x", branch: "agent/1/x", current: 1 } });
+  // Until the fix task's own `task.created` is seen, no task is the adoption's: every push is refused by the gate (filedOn is empty).
+  expect(await ask("agent/1/x")).toEqual({ ship: { task: "t1", filedOn: [], number: 7, generation: 1, expected: "h1", head: "h1", headRef: "agent/1/x", branch: "agent/1/x", current: 1 } });
+  const marker = String((await rows(h, "select marker from mod_ship.fixes"))[0]?.marker);
+  await op(h, "subscriber:ship.on_task", { events: [{ position: "1", kind: "task.created", taskId: "t1", body: { number: 5, markers: [marker, "unrelated"] } }] });
+  expect(await ask("agent/1/x")).toMatchObject({ ship: { task: "t1", filedOn: ["t1"] } });
+  expect(await op(h, "codehost:facts", { repo: REPO, branch: "agent/1/x" })).toMatchObject({ ship: { hold: { kind: "no-task" } } });
   expect(await ask("agent/9/other")).toEqual({});
   await feed(h, event("pull_request.labeled", { number: 7, label: "ship:stop", actor: "maya" }));
   expect(await ask("agent/1/x")).toMatchObject({ ship: { hold: { kind: "stopped" } } });
