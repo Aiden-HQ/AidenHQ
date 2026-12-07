@@ -562,7 +562,7 @@ export type CheckSpecKind = (typeof CHECK_SPEC_KINDS)[number];
 // $AIDENHQ_SPEC (every field always given, beside the run's own `repo` and `head`). `model`: a model credential for this check alone, billed to its own envelope;
 // `result`: the recipe writes one JSON object to $AIDENHQ_RESULT, whose sha256 the receipt binds; `cwd_from`: the `dir` field
 // naming the folder it runs in; `images` (product-only): the box also reads an SBOM of every running image; `keep`: one file
-// the recipe leaves for its module (not served yet).
+// the recipe leaves at /aidenhq-out/keep, served once the run finished to its own module only (`checks.kept`).
 export const CheckRecipe = z.strictObject({
   recipe: z.string().regex(/^[\w.-]+(\/[\w.-]+)*$/, "a folder inside the module").refine((d) => !d.split("/").includes(".."), "a folder inside the module"),
   argv: z.array(text).min(1),
