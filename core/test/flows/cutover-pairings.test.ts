@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { pairingsStep, pgDumpSchema, type StepCtx } from "../../src/cutover/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
@@ -50,4 +51,20 @@ test("enrolled phones are carried as push subscriptions, once", async () => {
   await pairingsStep.run(ctx());
   const rows = (await db.owner.tx((tx) => tx.query("select id, endpoint, p256dh, auth, label, last_ok from core.push_subscriptions where workspace_id = $1", [ws]))).rows;
   expect(rows).toEqual([{ id: "d1", endpoint: "https://push.example/1", p256dh: "k1", auth: "a1", label: "Phone", last_ok: new Date("2026-12-01T08:00:00.000Z") }]);
+});
+
+// Every connection a module's pairing step names (`pairs:`) is one the cutover carries, so no owner imported from legacy finishes pairing again.
+const PAIRED_ON_LEGACY = ["slack", "telegram_bot"];
+
+test("every pairing step in the shipped modules reads paired once the legacy pairings are imported", async () => {
+  const named = new Set<string>();
+  for (const m of ["slack", "channel-telegram", "telegram", "whatsapp", "channel-push", "voice"]) {
+    const manifest = Bun.YAML.parse(readFileSync(new URL(`../../modules/${m}/manifest.yaml`, import.meta.url), "utf8")) as { setup_flows?: { steps?: { pairs?: string }[] }[] };
+    for (const f of manifest.setup_flows ?? []) for (const st of f.steps ?? []) if (st.pairs) named.add(st.pairs);
+  }
+  expect([...named].sort()).toEqual(PAIRED_ON_LEGACY);
+  mini.insert(TELEGRAM, "kv", { k: "owner_chat", v: "5550001" });
+  mini.insert(SLACK, "pair_owner", { id: 1, user_id: "U0OWNER", channel: "D1", paired_at: Date.parse("2026-11-02T10:00:00Z") });
+  await pairingsStep.run(ctx());
+  expect((await owners()).map((r) => r.connection)).toEqual(PAIRED_ON_LEGACY);
 });
