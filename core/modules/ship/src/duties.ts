@@ -16,6 +16,19 @@ const WAITING_PER_TICK = 20;
 const SWEEP_PER_TICK = 100;
 const nudgeWords = (days: number, closeIn: number, author: string) => `This pull request has been quiet for ${days} days. It will be closed in ${closeIn} more days unless there is new activity from @${author}.`;
 
+/** One item's part of the tick: a vendor read that fails is logged and that item skipped, never the tick (the next one tries again). */
+async function each<T>(what: string, items: T[], fn: (item: T) => Promise<Effect[]>): Promise<Effect[]> {
+  const out: Effect[] = [];
+  for (const item of items) {
+    try {
+      out.push(...(await fn(item)));
+    } catch (err) {
+      console.error(`ship: the tick skipped ${what} ${JSON.stringify(item)}: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
+    }
+  }
+  return out;
+}
+
 /** Whether a daily duty is due, claiming it when it is. */
 async function due(q: Query, name: string): Promise<boolean> {
   return (await q(`insert into duties (name, at) values ($1, now()) on conflict (name) do update set at = now() where duties.at < now() - interval '${DAILY}' returning name`, [name])).rowCount > 0;
@@ -28,10 +41,10 @@ async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg): Promis
     `select repo, number, author, draft, to_json(activity) #>> '{}' as activity, (extract(epoch from now() - activity) * 1000)::float8 as quiet_ms,
        (extract(epoch from now() - nudged_at) * 1000)::float8 as nudged_ms from watched order by activity`,
   );
-  const out: Effect[] = [];
-  for (const w of rows.map((r) => Watched.parse(r))) {
+  return each("quiet PR", rows.map((r) => Watched.parse(r)), async (w) => {
+    const out: Effect[] = [];
     const days = effective(cfg.raw, w.repo, cfg.fleet);
-    if (!days?.enabled || days.quiet_pr_days === null) continue;
+    if (!days?.enabled || days.quiet_pr_days === null) return out;
     const window = days.quiet_pr_days * 86_400_000 * (w.draft ? 2 : 1);
     const pr = { repo: w.repo, number: w.number };
     if (w.nudged_ms === null && w.quiet_ms >= window) {
@@ -46,8 +59,8 @@ async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg): Promis
         out.push(call(position, CLOSE, { ...pr, head: f.head, quiet_since: new Date(w.activity).toISOString() }));
       }
     }
-  }
-  return out;
+    return out;
+  });
 }
 
 async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg): Promise<Effect[]> {
@@ -55,16 +68,18 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg): Promis
   const listed = z.object({ repos: z.record(z.string(), z.unknown()).optional() }).loose().catch({}).parse(cfg.raw).repos ?? {};
   const adopted = (await q("select distinct repo from adoptions")).rows.map((r) => String(r.repo));
   const repos = [...new Set([...Object.keys(listed), ...adopted].map((r) => r.toLowerCase()))].filter((r) => effective(cfg.raw, r, cfg.fleet)?.enabled).sort();
-  const out: Effect[] = [];
-  for (const repo of repos) {
+  let left = SWEEP_PER_TICK;
+  return each("the branch sweep of", repos, async (repo) => {
+    const out: Effect[] = [];
     let after: string | undefined;
     do {
       const page = await sweepPage(ctx, repo, after);
-      for (const b of page.branches) if (out.length < SWEEP_PER_TICK) out.push(call(position, DELETE_BRANCH, { repo, branch: b.branch, tip: b.tip }));
+      for (const b of page.branches) if (out.length < left) out.push(call(position, DELETE_BRANCH, { repo, branch: b.branch, tip: b.tip }));
       after = page.next;
-    } while (after && out.length < SWEEP_PER_TICK);
-  }
-  return out;
+    } while (after && out.length < left);
+    left -= out.length;
+    return out;
+  });
 }
 
 async function waiting(q: Query, ctx: HostApi, position: string, cfg: Cfg): Promise<Effect[]> {
@@ -74,9 +89,7 @@ async function waiting(q: Query, ctx: HostApi, position: string, cfg: Cfg): Prom
             or exists (select 1 from asks k where k.repo = a.repo and k.number = a.number and k.head = a.head and k.kind = 'rerun' and k.at < now() - interval '3 minutes' and (a.rounded_at is null or a.rounded_at < k.at + interval '3 minutes')))
      order by a.rounded_at nulls first limit ${WAITING_PER_TICK}`,
   );
-  const out: Effect[] = [];
-  for (const r of rows) out.push(...(await again(q, ctx, position, { repo: String(r.repo), number: Number(r.number) }, cfg)));
-  return out;
+  return each("the round of", rows.map((r) => ({ repo: String(r.repo), number: Number(r.number) })), (pr) => again(q, ctx, position, pr, cfg));
 }
 
 /** The tick's handler: nothing runs while Ship is paused. */
