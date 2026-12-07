@@ -39,7 +39,8 @@ export async function publishAppCode(
   const once = async (w: Parameters<OwnerWrite>[0], ticket?: unknown) => {
     if (ticket) d.tickets.issue(ticket);
     const first = await owned(w);
-    if (!("kind" in first)) return first;
+    // One still being sent is not sent again: the owner's Claude asks again once it is done.
+    if (!("kind" in first) || first.code === "in_flight") return first;
     if (ticket) d.tickets.issue(ticket);
     return owned({ ...w, key: `${w.key}:${crypto.randomUUID()}` });
   };

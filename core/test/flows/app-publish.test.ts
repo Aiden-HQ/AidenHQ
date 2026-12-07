@@ -66,3 +66,9 @@ test("a repository that could not be made stops the proposal, and a publication 
   expect(lost.asked).toHaveLength(2);
   expect(lost.asked[1]?.key.startsWith(`${lost.asked[0]?.key}:`)).toBe(true);
 });
+
+test("a write still being sent is not sent again under a fresh key", async () => {
+  const busy = rig({ head: "7".repeat(40), changes: { files: [["a.ts", "a\n"]], delete: [] }, answer: () => ({ kind: "refused", code: "in_flight", why: "this write is being sent right now" }) });
+  expect(await busy.run()).toMatchObject({ kind: "refused", code: "in_flight" });
+  expect(busy.asked).toHaveLength(1);
+});

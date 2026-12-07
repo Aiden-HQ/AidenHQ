@@ -463,19 +463,20 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       // The same proposal is the same write: a delivered one is reused. One that did not deliver (a failure, an answer that was lost) is sent again as a new write.
       const send = (k: string) => p.writes.ownerWrite(ws, { connection: "code", tool: "propose_module", args: a, user, key: k });
       const sent = await send(`mcp:propose_module:${key}`);
-      const r = sent.kind === "ok" ? sent : await send(`mcp:propose_module:${key}:${crypto.randomUUID()}`);
+      // A write still being sent is not sent again.
+      const r = sent.kind === "ok" || (sent.kind === "refused" && sent.code === "in_flight") ? sent : await send(`mcp:propose_module:${key}:${crypto.randomUUID()}`);
       if (r.kind === "refused") return refuse(r.code, r.why);
       if (r.kind === "failed") return refuse("tool_failed", r.error.slice(0, 300));
       if (r.kind === "unknown") return refuse("delivery_unknown", "the instance repository may or may not hold the proposal: propose again");
       const landed = Landed.safeParse(r.result);
       if (!landed.success) return refuse("tool_failed", "the proposal landed but the write named no commit");
-      // The module runs once pinned at the commit that landed (the owner's own save of the module's source), and only while that
-      // commit is still the instance's main: a retry of an older proposal must not put the module back.
+      // The module runs once pinned at the commit that landed (the owner's own save of the module's source), and only while the
+      // instance's main still holds this module as proposed (another module's commit after it changes nothing here): a retry of an older proposal must not put the module back.
       const tip = await p.instanceBase?.().catch(() => null);
       const notActivated = !p.pin
         ? "this install pins no local modules"
-        : tip !== landed.data.commit
-          ? "the instance repository's main is not this proposal's commit (it moved on, or could not be read): propose again on its new base"
+        : tip !== landed.data.commit && !(await landedAlready(a))
+          ? "the instance repository's main no longer holds this proposal's module (it moved on, or could not be read): propose again on its new base"
           : await p.pin(a.name, landed.data.commit).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed"));
       return { commit: landed.data.commit, ...(notActivated ? { notActivated } : {}), ...(app ? { app } : {}) };
     },
