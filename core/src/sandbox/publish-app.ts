@@ -48,6 +48,8 @@ export type PublishArgs = z.infer<typeof PublishArgs>;
 export type PullApi = {
   /** Opens the pull request from the branch (the open one from this repository's own branch is the answer). */
   open(repo: string, o: { branch: string; base: string; title: string; body: string }): Promise<{ number: number; url: string }>;
+  /** The number of this repository's own open pull request from the branch, as the publication's credential reads it (the App's, else the owner's sign-in), or none. */
+  find(repo: string, branch: string): Promise<number | undefined>;
   /** Closes every older open `build/` pull request from this repository's own branches, each with a note naming `keep` (a newer one is another proposal's). */
   supersede(repo: string, keep: number): Promise<void>;
   /** Whether `branch` must hold signed commits (a ruleset's `required_signatures`, or classic protection's setting); throws when GitHub does not say, never a guess. */
@@ -257,11 +259,10 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
     },
     /** Delivered once a pull request into this repository is open from the branch. */
     async status(a: PublishArgs): Promise<{ state: "delivered"; result: unknown } | "unknown"> {
-      const open = (await d.codeHost.openPulls(a.repo, a.branch).catch(() => [])).filter((p) => same(p.repo, a.repo));
-      if (!open.length) return "unknown";
+      const number = await d.pulls.find(a.repo, a.branch).catch(() => undefined);
+      if (number === undefined) return "unknown";
       // An open pull request whose number was never recorded (a lost answer after it opened) is recorded now.
-      const number = open[0]?.number;
-      return number !== undefined && (await d.published(a.repo, a.branch, { number }).then(() => true, () => false)) ? { state: "delivered", result: { repo: a.repo, branch: a.branch, number: open[0]?.number } } : "unknown";
+      return (await d.published(a.repo, a.branch, { number }).then(() => true, () => false)) ? { state: "delivered", result: { repo: a.repo, branch: a.branch, number } } : "unknown";
     },
   };
 }
@@ -306,6 +307,10 @@ export function githubPulls(d: { codeHost: Pick<CodeHost, "as">; fetchImpl?: typ
     return out;
   };
   return {
+    async find(repo, branch) {
+      const [owner] = repoParts(repo);
+      return (await ours(repo, `&head=${encodeURIComponent(`${owner}:${branch}`)}`)).find((p) => p.head.ref === branch)?.number;
+    },
     async open(repo, o) {
       const [owner, name] = repoParts(repo);
       const had = (await ours(repo, `&head=${encodeURIComponent(`${owner}:${o.branch}`)}`)).find((p) => p.head.ref === o.branch && p.base.ref === o.base);

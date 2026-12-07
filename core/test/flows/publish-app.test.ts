@@ -65,6 +65,9 @@ async function rig(o: { starter?: Record<string, string>; signed?: "refused" | "
   const tokens: string[] = [];
   const commits: string[] = [];
   const pulls: PullApi = {
+    async find(repo, branch) {
+      return opened.find((p) => p.repo === repo && p.branch === branch && !p.closed)?.number;
+    },
     async open(repo, o) {
       const had = opened.find((p) => p.repo === repo && p.branch === o.branch && !p.closed);
       const pr = had ?? { repo, branch: o.branch, number: opened.length + 1, title: o.title };
@@ -296,6 +299,9 @@ test("an app's pull request is the repository's own: a fork's branch of the same
   calls.length = 0;
   await pulls.supersede("acme-agents/tracker", 4);
   expect(calls.filter((c) => c.method === "PATCH")).toEqual([]);
+  // The pull request found from a branch is the repository's own, never a fork's of that name.
+  expect(await pulls.find("acme-agents/tracker", "build/aaaaaaaaaaaa")).toBe(5);
+  expect(await pulls.find("acme-agents/tracker", "build/0123456789ab")).toBeUndefined();
 });
 
 test("a ticket is spent by one asking, and a branch that holds other work is left alone", async () => {
