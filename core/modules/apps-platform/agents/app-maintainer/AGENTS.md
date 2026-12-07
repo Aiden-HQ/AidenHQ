@@ -146,7 +146,7 @@ When the owner (or the chief of staff for them) asks for an app that doesn't exi
    repo), from the app starter, built to the mockup and the app standards, its critical paths (reads of the owner's data,
    sign-in, public intake, outbound sends) listed as sensitive paths in its code review rules, published with
    `aidenhq publish`; and a local module in the instance repo (`modules/<app-name>/`) from the `app` template
-   (`modules/agent-builder/templates/app` in the product): the app's entry (`title:` the record's title, `own_repo:` that repo; declaring only the sources,
+   (`core/modules/library-hub/kits/app/` in the product): the app's entry (`title:` the record's title, `own_repo:` that repo; declaring only the sources,
    connection calls and actions the app needs) and its owning agent and routine (or `owner: app-maintainer` and no agent,
    for an app with no questions, actions or background jobs); done when the code is merged and the module's apply lands.
 4. **Who builds.** With the design module on (`team` lists the UI/UX Designer), `task_create` for the UI/UX Designer (`ui-designer`) with

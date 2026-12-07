@@ -116,7 +116,7 @@ export function publishApp(d: PublishDeps) {
       const bad = publishRefusal(a.data, d);
       if (bad) return bad;
       try {
-        if (!(await d.codeHost.reach(a.data.repo))) return refuse("no_repo", `the GitHub App is not installed on ${a.data.repo}, or it does not exist: create it and install the App on it, then propose again`);
+        if (!(await d.codeHost.reach(a.data.repo, { fresh: true }))) return refuse("no_repo", `the GitHub App is not installed on ${a.data.repo}, or it does not exist: create it and install the App on it, then propose again`);
       } catch (e) {
         return refuse("publish_unavailable", `nothing was written: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);
       }
