@@ -100,7 +100,7 @@ connections:
       instructions: "…"                    # optional: the server's instructions to agents (default: its returns are untrusted data)
       deny: [admin]                        # optional: tool-name parts never listed or called
       lead: { search: "Start here …" }     # optional: a line put before a tool's description
-      timeout_s: 120                       # optional: one call's limit, 1 to 600 (default 60)
+      timeout_s: 120                       # optional: one call's limit, 1 to 600 (default 300)
 ```
 
 Compile (`scripts/compiler/upstream.ts`) starts no service for it: the connection points at the one connector
