@@ -21,8 +21,8 @@ const op = async (x: ShipWorld, name: string, input: unknown) => {
 const feed = async (x: ShipWorld, ...events: unknown[]) => (await op(x, "subscriber:ship.on_github", { events })) as Record<string, unknown>[];
 const rows = async (x: ShipWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
 const ship = { defaults: "cautious", repos: { [REPO]: "cautious" } };
-// The merge Ship files for its own agent at one head.
-const merge = (n: number, head: string) => expect.objectContaining({ kind: "create_task", agent: "ship", title: `Ship: merge ${REPO}#${n}`, body: expect.stringContaining(`head ${head}`) });
+// Ship's own merge at one head: the code host's gated write, as a call effect.
+const merge = (n: number, head: string) => expect.objectContaining({ kind: "call", connection: "github", tool: "pr_merge", args: { repo: REPO, number: n, head } });
 
 test("an adopted PR merges once green and its fixes go through code_session", async () => {
   h = await shipWorld();

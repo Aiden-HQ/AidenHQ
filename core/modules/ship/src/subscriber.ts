@@ -49,7 +49,7 @@ const WORDS: Record<Fix, string> = {
   review: "members' review comments or code review's findings are unanswered: address each and reply",
 };
 
-function fixTask(e: Ev, n: number, at: { head: string; generation: number }, fix: Fix, s: Settings): Effect {
+function fixTask(e: Ev, n: number, at: { head: string; generation: number }, fix: Fix, s: Settings): Extract<Effect, { kind: "create_task" }> {
   const { head, generation } = at;
   const guard = s.protected.length ? ` Do not change these paths: ${s.protected.join(", ")}.` : "";
   return {
