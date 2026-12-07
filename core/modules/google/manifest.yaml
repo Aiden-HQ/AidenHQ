@@ -501,7 +501,8 @@ signins:
   - id: google
     label: Google
     connection: google_workspace
-    route: {}
+    route:
+      named_host: true
     missing: The agents can't reach your Google account until it is connected.
     stopped: The agents can't reach your Google account.
 sources:
