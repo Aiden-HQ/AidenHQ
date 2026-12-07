@@ -5,6 +5,7 @@ import { TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 export { NOTIFY_LIMIT, notifyBrake } from "./brake.ts";
 export { startOfDay } from "./day.ts";
+import { shownTexts } from "./tap.ts";
 export { tapDecision, tapFromChannel, type ChannelTap, type Tap, type TapDeps } from "./tap.ts";
 import { decisionText } from "./text.ts";
 export { decisionText };
@@ -289,7 +290,8 @@ export function createNotices(d: Deps) {
            where x.workspace_id = $1 and x.state = 'pending' and x.expires_at > now() and x.id <> $2`,
           [d.ws, id, connection],
         );
-        for (const o of others.rows) if (await d.phoneDecides(tx, { connection: String(o.connection), tool: String(o.tool) })) pending++;
+        // Only what a button here can decide: covered by Phone approvals and shown whole in its own notification.
+        for (const o of others.rows) if ((await d.phoneDecides(tx, { connection: String(o.connection), tool: String(o.tool) })) && (await shownTexts(tx, d.ws, String(o.id))).some((v) => v.whole)) pending++;
       }
       return { text: view.text, decision: { write: r.data.write_id, ...(answerable ? { id, digest: r.data.digest, ...(pending > 1 ? { pending, before: Date.now() } : {}) } : {}) } };
     });

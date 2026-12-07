@@ -32,7 +32,7 @@ export type Tap = {
 };
 
 // The text each of a decision's notifications shows now: the kernel's summary and the request, whole or a pointer to the Board.
-async function shownTexts(tx: Tx, ws: WorkspaceId, id: string): Promise<{ text: string; whole: boolean }[]> {
+export async function shownTexts(tx: Tx, ws: WorkspaceId, id: string): Promise<{ text: string; whole: boolean }[]> {
   const { rows } = await tx.query(
     `select w.args, w.rendered, w.account, n.text,
      (select e.body->>'reason' from events.log e where e.workspace_id = x.workspace_id and e.source = 'core' and e.source_id = 'decision.opened:' || x.id::text) as reason from core.decisions x join core.writes w on w.workspace_id = x.workspace_id and w.id = x.write_id
