@@ -41,19 +41,10 @@ function writeAtomic(file: string, text: string): void {
 
 export type AppsEvent = { connection: "apps"; kind: "app.deployed" | "app.incident"; resource: string; id: string; data: Record<string, string> };
 
-/** A docker CLI failure that means the daemon itself is unreachable: a platform fault, not an app's. */
-const DAEMON_UNREACHABLE = /cannot connect to the docker daemon|is the docker daemon running|\/docker\.sock|permission denied while trying to connect|connect: no such file or directory/i;
-const field = (e: object, key: string): unknown => (key in e ? Reflect.get(e, key) : undefined);
-/** The platform-fault reason for a failed probe, or undefined when the app itself answered (a probe exit, not a docker failure). */
-const faultOf = (err: unknown): string | undefined => {
-  const text = String(err instanceof Error ? err.message : err).trim();
-  const marked = typeof err === "object" && err !== null && field(err, "daemonUnreachable") === true;
-  return marked || DAEMON_UNREACHABLE.test(text) ? `probe could not run: ${text.slice(0, 200)}` : undefined;
-};
-/** The probe's own signal in a caught failure: its stdout (a `PROBE <class>` or `HTTP <status>` line), exit code, and timeout. */
+/** A probe failure's own fields: the helper's stdout (a `PROBE <class>` or `HTTP <status>` line), its exit code, and whether it timed out. */
 const probeSignal = (err: unknown) => {
-  const e = typeof err === "object" && err !== null ? err : {};
-  const stdout = field(e, "stdout"), code = field(e, "code"), killed = field(e, "killed");
+  const field = (key: string): unknown => (typeof err === "object" && err !== null && key in err ? Reflect.get(err, key) : undefined);
+  const stdout = field("stdout"), code = field("code"), killed = field("killed");
   return { stdout: typeof stdout === "string" ? stdout : "", code: typeof code === "number" ? code : undefined, killed: killed === true };
 };
 
@@ -117,10 +108,8 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
       const r = await p;
       return o?.both ? `${r.stdout}${r.stderr}` : r.stdout;
     } catch (err: any) {
-      const detail = String(err.stderr || err.message).trim();
-      const e = new Error(`docker ${args.slice(0, 3).join(" ")} failed${err.killed ? " (timed out)" : ""}: ${detail.slice(-600)}`);
-      // The Docker client couldn't reach the daemon at all: the platform's fault, never an app's.
-      throw Object.assign(e, { stdout: String(err.stdout ?? ""), killed: Boolean(err.killed), code: typeof err.code === "number" ? err.code : undefined, ...(DAEMON_UNREACHABLE.test(detail) ? { daemonUnreachable: true } : {}) });
+      const e = new Error(`docker ${args.slice(0, 3).join(" ")} failed${err.killed ? " (timed out)" : ""}: ${String(err.stderr || err.message).trim().slice(-600)}`);
+      throw Object.assign(e, { stdout: String(err.stdout ?? ""), killed: Boolean(err.killed), code: typeof err.code === "number" ? err.code : undefined });
     }
   });
 
@@ -154,6 +143,18 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     log,
   });
 
+  /** Could the platform's Docker client reach the daemon just now? Asked only when a failed probe printed no class of its own. */
+  const daemonAnswers = (): Promise<boolean> => exec(["version", "--format", "{{.Server.Version}}"], { timeout: 5000 }).then(() => true, () => false);
+  /**
+   * A docker call the probe needed failed. The probe printed its own class when it ran (a refused connection, no status in
+   * time); nothing printed and no daemon answering means the platform's Docker client is broken: a platform fault, never
+   * the app's. Wording-free on purpose: what decides is the probe's own output and whether the daemon answers.
+   */
+  const couldNotRun = async (err: unknown): Promise<string | undefined> => {
+    const said = /^PROBE (\S+)$/m.test(probeSignal(err).stdout);
+    return said || (await daemonAnswers()) ? undefined : `probe could not run: ${String(err instanceof Error ? err.message : err).trim().slice(0, 200)}`;
+  };
+
   /**
    * One health probe: healthy or not, and how long it took. A failed probe always records why, as a class from the closed set
    * (quality.ts probeFailure): a refused connection, a DNS failure, a helper that never started and a timeout no longer read
@@ -170,19 +171,18 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
         const run = cfg.kube ? (async () => { const u = new URL(app.health.url!); u.hostname = await cfg.kube!.address(app); return local(PROBE, [u.href, "manual"]); })() : exec(["run", "--rm", "--pull", "never", "--network", `app-${app.name}`, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "64m", cfg.healthImage, "node", "-e", PROBE, app.health.url]);
         const out = await run.then(
           (o) => (failures.delete(app.name), o),
-          (err: unknown) => {
-            // A failed Docker call is a platform fault until proven the app answered: it records no `ok = false`.
-            const f = faultOf(err);
-            if (f) {
-              fault = f;
-              failures.set(app.name, { why: f, appSide: false });
-              return undefined;
-            }
+          async (err: unknown) => {
             const { stdout, code, killed } = probeSignal(err);
             // The probe's own exit 2 with `HTTP <status>`: the app answered with an error (never app text: a status code only).
             const status = code === 2 ? /^HTTP ([45]\d\d)$/.exec(stdout.trim())?.[1] : undefined;
             if (status) failures.set(app.name, { why: `health answered HTTP ${status}`, appSide: true });
             else {
+              const f = await couldNotRun(err);
+              if (f) {
+                fault = f; // a failed Docker call, not an app answer: records no `ok = false`
+                failures.set(app.name, { why: f, appSide: false });
+                return undefined;
+              }
               // A refused connection names the port it tried: an app listening elsewhere inside its container is the usual cause.
               const why = probeFailure({ stdout, exit: code, killed });
               failures.set(app.name, { why: why.endsWith("connection-refused") ? `${why} on port ${new URL(app.health.url!).port || 80}: nothing listens there inside the app's container (health.url names the container's port, not \`port:\`)` : why, appSide: false });
@@ -204,10 +204,13 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
         ok = await engine.containersHealthy(app);
       }
     } catch (err) {
-      // The probe couldn't run at all: a platform fault, never the app's, so `healthy` keeps its last reading and status reads unknown.
-      fault = faultOf(err) ?? `probe could not run: ${String(err instanceof Error ? err.message : err).trim().slice(0, 200)}`;
-      failures.set(app.name, { why: fault, appSide: false });
-      if (app.health.url) quality.set(app.name, { state: "unknown", why: fault });
+      // The platform's own Docker call failed: a platform fault, never the app's, so `healthy` keeps its last reading and
+      // status reads unknown. A call that failed with the daemon answering is an older failure, kept as it was.
+      fault = await couldNotRun(err);
+      if (fault && app.health.url) {
+        failures.set(app.name, { why: fault, appSide: false });
+        quality.set(app.name, { state: "unknown", why: fault });
+      } else failures.set(app.name, { why: probeFailure({}), appSide: false });
       log.warn({ app: app.name, err: String(err) }, "health probe failed");
     }
     if (fault) {

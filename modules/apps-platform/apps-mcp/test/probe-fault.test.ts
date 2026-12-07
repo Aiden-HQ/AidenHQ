@@ -60,6 +60,26 @@ describe("a probe that couldn't run", () => {
   });
 });
 
+describe("the daemon check doesn't depend on how the failure reads", () => {
+  it("counts a Docker failure whose text names no socket, when the daemon doesn't answer, as a platform fault", async () => {
+    // A DOCKER_HOST TCP daemon refusing connections: the CLI says `dial tcp ... connect: connection refused`, not a socket.
+    const refused = () => Promise.reject(Object.assign(new Error("docker run --rm --pull never failed: dial tcp 127.0.0.1:2375: connect: connection refused"), { stdout: "", killed: false }));
+    const p = setup((args) => (args[0] === "version" ? Promise.reject(new Error("daemon down")) : refused()));
+    await healthTick(p, quiet);
+    expect(p.store.openIncident("notes")).toBeUndefined();
+    expect(await p.status(p.find("notes"))).toMatchObject({ state: "unknown", state_reason: expect.stringMatching(/^probe could not run: .*connection refused/) });
+  });
+
+  it("keeps an app-side class when the probe printed one, even if the daemon is down by the time it is asked", async () => {
+    const p = setup(async (args) => {
+      if (args[0] === "run") throw Object.assign(new Error("docker run failed"), { stdout: "PROBE connection-refused\n", code: 1, killed: false });
+      throw new Error("daemon down");
+    });
+    await healthTick(p, quiet);
+    expect(p.store.openIncident("notes")).toMatchObject({ kind: "unhealthy", detail: expect.stringMatching(/^health probe failed: connection-refused/) });
+  });
+});
+
 describe("app-side failures still raise their incidents", () => {
   it("an HTTP error from the app raises unhealthy", async () => {
     const p = setup(async (args) => {
