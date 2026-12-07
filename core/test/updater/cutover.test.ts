@@ -24,7 +24,7 @@ type World = {
     units: Unit[]; extraUnits: string[]; containers: Box[]; frozen: boolean; locked: boolean;
     warehouseRO: boolean; warehouseOthers: number; claimed: number; paperclipRO: boolean; vault: Map<string, string>; jobs: { id: string; running: boolean }[]; killed: string[];
   };
-  core: { installed: boolean; running: Set<string>; vault: Map<string, string>; live: boolean; routed: number; opened: Set<string>; adopted: string | null; started: number; layouts: number; discards: number };
+  core: { mark: string | null; installed: boolean; running: Set<string>; vault: Map<string, string>; live: boolean; routed: number; opened: Set<string>; adopted: string | null; started: number; layouts: number; discards: number };
   /** What the warehouse looked like when `import --stage tail` was called. */
   tailSaw: { ro: boolean; others: number; running: boolean } | null;
   verifySaw: { warehouseRunning: boolean } | null;
@@ -44,7 +44,7 @@ function world(): World {
       containers: [box("c-board", "aidenhq", "board"), box("c-pc", "aidenhq", "paperclip"), box("c-slack", "aidenhq", "slack-live"), box("c-intake", "aidenhq", "intake-intake"), box("c-gate", "aidenhq", "gate"), box("c-wh", "app-warehouse", "postgres"), box("c-old", "aidenhq", "notion-sync", false)],
       frozen: false, locked: false, warehouseRO: false, warehouseOthers: 3, claimed: 0, paperclipRO: false, vault: new Map([["slack_bot_token", "xoxb"]]), jobs: [], killed: [],
     },
-    core: { installed: false, running: new Set(), vault: new Map(), live: false, routed: 0, opened: new Set(), adopted: null, started: 0, layouts: 0, discards: 0 },
+    core: { mark: null, installed: false, running: new Set(), vault: new Map(), live: false, routed: 0, opened: new Set(), adopted: null, started: 0, layouts: 0, discards: 0 },
     tailSaw: null, verifySaw: null,
   };
 }
@@ -135,7 +135,9 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     installed: () => call("core.installed", () => C.installed),
     vaultRead: (n) => call(`core.vaultRead ${n}`, () => C.vault.get(n) ?? null),
     vaultWrite: (n, t) => call(`core.vaultWrite ${n}`, () => void C.vault.set(n, t)),
-    layout: () => call("core.layout", () => {
+    layoutMark: () => call("core.layoutMark", () => C.mark),
+    layout: (_m, mark) => call("core.layout", () => {
+      C.mark = mark;
       C.installed = true;
       C.layouts += 1;
       C.running.add("postgres");
@@ -156,6 +158,7 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     discard: () => call("core.discard", () => {
       C.discards += 1;
       C.installed = false;
+      C.mark = null;
       C.running.clear();
       C.vault.clear();
     }),
@@ -191,7 +194,7 @@ function setup(w = world()) {
 }
 const opts = { release: TARGET, manifestSha256: h("9"), owner: "owner@example.com" };
 // The calls `checked` and the dry run make that only read.
-const READS = /^(legacy\.(containers|unitNames|sizes|status|warehouseReadOnly)|core\.(disk|installed|vaultRead cutover_layout))$/;
+const READS = /^(legacy\.(containers|unitNames|sizes|status|warehouseReadOnly)|core\.(disk|installed|layoutMark))$/;
 const PHASES_BEFORE = ["installed", "precopied", "frozen", "imported", "ingress_stopped", "verified"] as const;
 // The call each phase makes that a test fails to force a rollback from that phase.
 const FAIL_IN: Record<(typeof PHASES_BEFORE)[number], string> = {
@@ -262,7 +265,8 @@ describe("cutover", () => {
       expect(t.w.core.live).toBe(false);
       expect(t.w.log).not.toContain("legacy.disable");
       expect(t.w.log).not.toContain("legacy.delete");
-      expect(t.w.log.slice(-5)).toEqual(["core.stop", "legacy.resetWarehouse", "legacy.resetPaperclip", "legacy.freeze off", "legacy.restore"]);
+      const resets = [...(["ingress_stopped", "verified"].includes(phase) ? ["legacy.resetWarehouse"] : []), ...(["frozen", "imported", "ingress_stopped", "verified"].includes(phase) ? ["legacy.resetPaperclip"] : [])];
+      expect(t.w.log.slice(-3 - resets.length)).toEqual(["core.stop", ...resets, "legacy.freeze off", "legacy.restore"]);
       expect(await t.alerts()).toEqual(["rolled_back"]);
     });
   }
@@ -308,7 +312,7 @@ describe("cutover", () => {
     // The new vault already holds an auth_secret once the release is laid out.
     const withVault = (t: ReturnType<typeof setup>, v: string): CutoverDeps => {
       const d = t.deps();
-      return { ...d, core: { ...d.core, layout: async (m) => (await d.core.layout(m), void t.w.core.vault.set("auth_secret", v)) } };
+      return { ...d, core: { ...d.core, layout: async (m, mark) => (await d.core.layout(m, mark), void t.w.core.vault.set("auth_secret", v)) } };
     };
     const same = setup();
     expect(await cutover(withVault(same, SECRET), ROOT, opts)).toMatchObject({ phase: "good" });
@@ -462,7 +466,7 @@ describe("cutover", () => {
     await cutover(t.deps(), ROOT, opts);
     delete t.w.fail["core.prepared"];
     // After the rollback someone replaced the leftover with an install of their own.
-    t.w.core.vault.set("cutover_layout", "someone else");
+    t.w.core.mark = "someone else";
     const s = await cutover(t.deps(), ROOT, opts);
     expect(s.phase).toBe("failed");
     expect(s.why).toContain("a new-core install already runs");

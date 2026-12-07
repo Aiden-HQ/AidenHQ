@@ -24,8 +24,11 @@ export interface CoreSide {
   /** Written in place, 0600. */
   vaultWrite(name: string, text: string): Promise<void>;
   /** Phase 7's install steps up to the release, without Caddy and without a published port: host packages, directories, the
-   * vault, env files, images, Postgres up and `migrate`. The kernel is not started. */
-  layout(release: CoreManifest): Promise<void>;
+   * vault, env files, images, Postgres up and `migrate`. The kernel is not started. `mark` is written durably to the core's
+   * data directory before anything that makes `installed()` true, so an interrupted layout is still recognisably this verb's. */
+  layout(release: CoreManifest, mark: string): Promise<void>;
+  /** The mark the layout that made this host's core data wrote, or null. */
+  layoutMark(): Promise<string | null>;
   /** The kernel started held (it opens only at `open`). */
   startHeld(release: CoreManifest): Promise<void>;
   /** `aidenhq <args>` on the release image beside the held kernel, with legacy's checkout and vault mounted read-only and its
@@ -74,14 +77,15 @@ function importArgs(s: CutoverState, stage: "pre" | "final" | "tail"): string[] 
 const recOf = (s: CutoverState): LegacyRecord => s.legacy ?? { units: [], containers: [] };
 // The release's own Postgres image runs psql and pg_dump against legacy's databases.
 const pgImage = (s: CutoverState) => s.to.images.postgres ?? "";
+/** The file in the core's data directory that names the cutover attempt that laid it out. */
+const LAYOUT_MARK = "cutover-layout";
 
-type FactsDeps = { legacy: LegacyHost; core: Pick<CoreSide, "disk" | "installed" | "vaultRead"> };
+type FactsDeps = { legacy: LegacyHost; core: Pick<CoreSide, "disk" | "installed" | "layoutMark"> };
 /** The core on this host is this verb's: its vault names the attempt (`coreLeft`) that laid it out. */
-const ours = async (core: Pick<CoreSide, "vaultRead">, ids: (string | null)[]) => {
-  const mark = (await core.vaultRead(LAYOUT).catch(() => null))?.trim();
-  return mark !== undefined && ids.includes(mark);
+const ours = async (core: Pick<CoreSide, "layoutMark">, ids: (string | null)[]) => {
+  const mark = await core.layoutMark();
+  return mark !== null && ids.includes(mark);
 };
-const LAYOUT = "cutover_layout";
 async function facts(d: FactsDeps, coreLeft: string | null) {
   const containers = await d.legacy.containers();
   return {
@@ -119,8 +123,7 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
           if (!(await ours(core, [s.coreLeft, s.attempt]))) return { ok: false, why: "the new-core data on this host was not laid out by this cutover: it is left as it is" };
           await core.discard();
         }
-        await core.layout(s.to);
-        await core.vaultWrite(LAYOUT, s.attempt);
+        await core.layout(s.to, s.attempt);
         // Board auth's key, before the kernel's first start (it signs cookies and decrypts the imported TOTP secrets).
         const secret = await legacy.authSecret();
         const have = await core.vaultRead("auth_secret");
@@ -182,8 +185,9 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         break;
       case "rolled_back":
         await core.stop();
-        await legacy.resetWarehouse(recOf(s));
-        await legacy.resetPaperclip(recOf(s), pgImage(s));
+        // Only what this attempt may have changed is undone: a reset needs the database up, which an untouched one need not be.
+        if (s.last === "ingress_stopped" || s.last === "verified") await legacy.resetWarehouse(recOf(s));
+        if (s.last === "frozen" || s.last === "imported" || s.last === "ingress_stopped" || s.last === "verified") await legacy.resetPaperclip(recOf(s), pgImage(s));
         await legacy.freeze(false);
         await legacy.restore(recOf(s));
         break;
@@ -287,7 +291,7 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
       },
       // Any new-core data on the host counts, not only a finished install's state.json.
       installed: async () => existsSync(join(STATE_DIR, "state.json")) || existsSync(join(Paths.data, "postgres")),
-      vaultRead: async (name: string) => (existsSync(join(Paths.secrets, name)) ? readFileSync(join(Paths.secrets, name), "utf8") : null),
+      layoutMark: async () => (existsSync(join(Paths.data, LAYOUT_MARK)) ? readFileSync(join(Paths.data, LAYOUT_MARK), "utf8").trim() : null),
     };
     const store = cutoverStore(STATE_DIR);
     if (o.dryRun) return (await cutoverDryRun({ legacy: legacyHost({ root }), core, store, say }, root, m)).length ? 1 : 0;

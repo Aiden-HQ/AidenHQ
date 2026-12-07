@@ -148,8 +148,13 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       if (ours) out.push({ id, name: cname, project, service, running: state === "running", restart: "" });
     }
     if (!out.length) return out;
-    const policies = await ok(["docker", "inspect", "--format", "{{.Id}}\t{{.HostConfig.RestartPolicy.Name}}", ...out.map((c) => c.id)], "reading restart policies");
-    const policy = new Map(policies.out.split("\n").filter(Boolean).map((l) => l.split("\t") as [string, string]));
+    const policies = await ok(["docker", "inspect", "--format", "{{.Id}}\t{{.HostConfig.RestartPolicy.Name}}\t{{.HostConfig.RestartPolicy.MaximumRetryCount}}", ...out.map((c) => c.id)], "reading restart policies");
+    const policy = new Map<string, string>();
+    for (const line of policies.out.split("\n")) {
+      const [id, name, retries] = line.split("\t");
+      // `--restart` takes on-failure's retry limit after a colon; the other policies have none.
+      if (id && name) policy.set(id, name === "on-failure" && retries && retries !== "0" ? `${name}:${retries}` : name);
+    }
     return out.map((c) => ({ ...c, restart: policy.get(c.id) ?? "" }));
   }
 
@@ -258,7 +263,10 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     },
     async resetPaperclip(rec, image) {
       if (!rec.containers.some(isPaperclip)) return;
-      await inPaperclip(await paperclipUp(rec, image), image, RESET_SQL, "resetting Paperclip's read-only default", WRITABLE_SESSION);
+      const pc = await paperclipUp(rec, image);
+      await inPaperclip(pc, image, RESET_SQL, "resetting Paperclip's read-only default", WRITABLE_SESSION);
+      // Started only for the reset: left as `checked` found it.
+      if (!pc.running) await stop([pc.id]);
     },
     async dumpPaperclip(rec, image, file) {
       const pc = await paperclipUp(rec, image);
