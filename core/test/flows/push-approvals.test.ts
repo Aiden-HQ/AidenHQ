@@ -282,3 +282,19 @@ test("an owner channel's Approve all decides every decision it delivered, each o
   expect((await state(two.id))?.state).toBe("pending");
   expect((await state(four.id))?.state).toBe("pending");
 }, 240_000);
+
+test("quoting a notification stands for its text: a request shown whole is decided, a Board-only one is not, and the digest still binds", async () => {
+  const b = await setup();
+  await b.phone("pixel");
+  const dec = await b.ask("hello");
+  const long = await b.ask("x".repeat(3_000));
+  await b.pushed(dec);
+  await b.pushed(long);
+  const deps: TapDeps = { decide: b.h.core.writes.decide, covers: async () => true };
+  const tap = (d: { id: string; digest: string }, answer: "approve" | "reject") => b.h.tx((t) => tapFromChannel(t.tx, t.ws, deps, "push", { answer, decision: d.id, digest: d.digest, quoted: true }));
+  expect(await tap(long, "approve")).toContain("too long");
+  expect((await b.h.q("select state from core.decisions where id = $1", [long.id]))[0]?.state).toBe("pending");
+  expect(await tap({ id: dec.id, digest: "00".repeat(32) }, "approve")).toContain("changed since it was shown");
+  expect(await tap(dec, "reject")).toStartWith("Rejected");
+  expect((await b.h.q("select state, via from core.decisions where id = $1", [dec.id]))[0]).toEqual({ state: "rejected", via: "channel" });
+}, 240_000);

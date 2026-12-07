@@ -6,6 +6,7 @@ const Chat = z.object({ jid: z.string(), type: z.enum(["dm", "group"]), name: z.
 const seq = { seq: z.number().int() };
 export const Update = z.discriminatedUnion("kind", [
   z.object({ ...seq, kind: z.literal("message"), chat: Chat, message_id: z.string(), at: z.iso.datetime({ offset: true }), sender: z.string().nullable(), sender_name: z.string().nullable(), outgoing: z.boolean(), from_owner: z.boolean(), text: z.string().nullable(), media_kind: z.string().nullable(), reply_to_message_id: z.string().nullable(), thread_root_id: z.string().nullable(), mentions_me: z.boolean(), replies_to_me: z.boolean(), history: z.boolean(), agent_sent: z.boolean().default(false) }),
+  z.object({ ...seq, kind: z.literal("owner_message"), chat: z.string(), message_id: z.string(), at: z.iso.datetime({ offset: true }), text: z.string(), reply_to_message_id: z.string().nullable() }),
   z.object({ ...seq, kind: z.literal("edit"), chat: Chat, message_id: z.string(), text: z.string().nullable(), at: z.iso.datetime({ offset: true }) }),
   z.object({ ...seq, kind: z.literal("revoke"), chat: Chat, message_id: z.string(), lids: z.array(z.string()) }),
   z.object({ ...seq, kind: z.literal("reaction"), chat: Chat, message_id: z.string(), reactor: z.string(), emoji: z.string() }),
@@ -20,6 +21,10 @@ const chatRow = (c: ChatFacts): Row => ({ chat_jid: c.jid, type: c.type, name: c
 /** What one update becomes. `at` is the time of an update that carries none: the pass's own. */
 export function items(u: Update, o: { at: string }): Item[] {
   if (u.kind === "user") return [{ at: o.at, table: "users", row: { user_id: u.jid, handle: u.jid.endsWith("@s.whatsapp.net") ? (u.jid.split("@")[0] ?? null) : null, display_name: u.name || u.push_name || null, email: null, is_bot: false } }];
+  // What the owner wrote in their Aiden group: an event for the module's own subscriber, never a row (the group is not a source).
+  if (u.kind === "owner_message") {
+    return [{ at: u.at, events: [{ resource: u.chat, id: `${u.chat}:${u.message_id}`, kind: "owner_message", author: "owner", ...clipTruncated(u.text, 4000), from_owner: true, data: { ...(u.reply_to_message_id ? { reply_to_message_id: u.reply_to_message_id } : {}) } }] }];
+  }
   const c = u.chat;
   const chat: Item = { at: o.at, table: "chat", row: chatRow(c) };
   const key = (id: string, chat_jid = c.jid): Row => ({ chat_jid, message_id: id });

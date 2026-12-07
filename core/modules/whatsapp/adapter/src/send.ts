@@ -101,6 +101,8 @@ export function sender(d: { wa: () => WaClient | undefined; store: Store; aliase
           if (slowNotice) return failed(slowNotice);
         }
         try {
+          // Its echo comes back as a message the owner's account wrote: recorded so the feed never takes it for the owner's own words.
+          d.store.setKv(`notice:${mid}`, "1");
           await wa.call("send", { chat: target.chat, id: mid, text: `${PREFIX}${renderWhatsapp(a.text ?? "")}` });
           return { outcome: "delivered", result: { message_id: mid } };
         } catch (e) {
