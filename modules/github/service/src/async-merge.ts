@@ -10,9 +10,9 @@ export const ASYNC_POLL_MS = 5_000;
 /** A direct merge is read this many times inside the queue's serial pass (30 s): a request still pending then is the next pass's to read from the PR. */
 export const DIRECT_POLLS = 6;
 
-export const asyncPath = (repo: string, number: number) => `/repos/${repo}/pulls/${number}/merge-async`;
+const asyncPath = (repo: string, number: number) => `/repos/${repo}/pulls/${number}/merge-async`;
 
-export async function readAsync(gh: Gh, repo: string, number: number, uuid: string): Promise<{ got: number; status: string; details: any; message: string }> {
+async function readAsync(gh: Gh, repo: string, number: number, uuid: string): Promise<{ got: number; status: string; details: Record<string, unknown>; message: string }> {
   // An identity that can't read it any more (its App or installation gone: app_refused) is GitHub no longer holding it for us (404).
   const r = await gh("GET", `${asyncPath(repo, number)}/${uuid}`).catch((e: Error & { need?: { cause?: string } }) => ({ status: e.need?.cause === "app_refused" ? 404 : 0, body: { message: String(e.message).slice(0, 200) } }));
   return { got: r.status, status: String(r.body?.status ?? ""), details: r.body?.details ?? {}, message: String(r.body?.message ?? "") };
