@@ -1,6 +1,7 @@
-import { z, type HostApi, type HttpResponse, type PlanRequest } from "@aidenhq/core-sdk";
+import { z, type HostApi, type HttpRequest, type HttpResponse, type PlanRequest } from "@aidenhq/core-sdk";
 import { readAgain } from "./api.ts";
 import { watched } from "./needs.ts";
+import { RateLimitedRead, type Rates } from "./rate.ts";
 
 // GitHub as module code reaches it: reads through the kernel's `http.fetch` with the connection's credential (the kernel
 // picks the token: the install's GitHub App where it covers a repository read, else the owner's sign-in), GraphQL reads as
@@ -79,12 +80,36 @@ export type GitHub = {
 const GraphqlAnswer = z.object({ data: z.unknown().optional(), errors: z.array(z.object({ message: z.string().optional(), type: z.string().optional() }).loose()).optional() }).loose();
 const HEADERS = { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" };
 
-export function client(ctx: HostApi, api: Api): GitHub {
-  const fetch = watched(ctx);
+/** GitHub's answer refusing a read for its rate limit (a 429, or a 403 that says so): the reset it names, else in a minute. */
+function rateRefusalReset(r: HttpResponse, now: number): number | undefined {
+  const limited = r.status === 429 || (r.status === 403 && (r.headers["x-ratelimit-remaining"] === "0" || r.headers["retry-after"] !== undefined || /rate limit/i.test(r.body.slice(0, 500))));
+  if (!limited) return undefined;
+  const retry = Number(r.headers["retry-after"]);
+  const reset = Number(r.headers["x-ratelimit-reset"]);
+  return Number.isFinite(retry) ? now + retry * 1000 : Number.isFinite(reset) && reset * 1000 > now ? reset * 1000 : now + 60_000;
+}
+
+// Every read is bound to the call's deadline (`ctx.call.deadline()`, a module's own nested call inherits its caller's): none
+// is sent at or past it, and a budget GitHub said is used up refuses the read at once as `rate_limited` with its reset,
+// rather than spending a request GitHub would refuse (rate.ts; in legacy Ship's merge decision waited out the reset).
+export function client(ctx: HostApi, api: Api, rates: Rates): GitHub {
+  const watch = watched(ctx);
+  const fetch = async (req: HttpRequest, path: string, graphql: boolean): Promise<HttpResponse> => {
+    const now = Date.now();
+    if (now >= ctx.call.deadline()) throw new Error("the call's deadline passed before this GitHub read was sent");
+    const key = rates.keyOf(path, graphql);
+    const resetAt = key ? rates.heldTo(key, "call", now) : undefined;
+    if (resetAt !== undefined) throw new RateLimitedRead(resetAt, `GitHub's budget for this read is used up`);
+    const r = await watch(req);
+    rates.note(path, graphql, r);
+    const refused = rateRefusalReset(r, Date.now());
+    if (refused !== undefined) throw new RateLimitedRead(refused, `GitHub refused the read for its rate limit (${r.status})`);
+    return r;
+  };
   const raw = async (path: string, query: Record<string, string | number> = {}) => {
     const url = new URL(`${api.rest}${path}`);
     for (const [k, v] of Object.entries(query)) url.searchParams.set(k, String(v));
-    return readAgain(() => fetch({ url: url.toString(), credential: true, headers: HEADERS }));
+    return readAgain(() => fetch({ url: url.toString(), credential: true, headers: HEADERS }, path, false));
   };
   return {
     api,
@@ -98,10 +123,11 @@ export function client(ctx: HostApi, api: Api): GitHub {
     raw: (path, query) => raw(path, query),
     async graphql(document, variables) {
       // Every document is a query (writes are plans the kernel sends), so a request-level 5xx is read again.
-      const r = await readAgain(() => fetch({ url: `${api.rest}/graphql`, method: "POST", credential: true, headers: HEADERS, graphql: { document, variables } }));
+      const r = await readAgain(() => fetch({ url: `${api.rest}/graphql`, method: "POST", credential: true, headers: HEADERS, graphql: { document, variables } }, "/graphql", true));
       const body = GraphqlAnswer.safeParse(parse(r.body));
       const data = body.success ? body.data.data : undefined;
       const errors = body.success ? (body.data.errors ?? []) : [];
+      if (errors.some((e) => e.type === "RATE_LIMITED")) throw new RateLimitedRead(rates.heldTo("owner/graphql", "call", Date.now()) ?? Date.now() + 60_000, "GitHub refused the query for its rate limit");
       // A pull request, issue or repository GitHub says isn't there (deleted, or never was) is a permanent answer, never retried.
       if (r.status < 300 && errors.length && errors.every((e) => e.type === "NOT_FOUND")) throw new Refused(`not found on GitHub: ${errors.map((e) => e.message).join("; ").slice(0, 200)}`);
       if (r.status >= 300 || !data || errors.length) throw new Error(`GitHub GraphQL (${document}): ${r.status >= 300 ? `${r.status} ` : ""}${errors.map((e) => e.message).join("; ").slice(0, 300) || "no data"}`);

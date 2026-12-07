@@ -73,6 +73,10 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   `last_error`: a refused or expired credential, or `needs_resync` (the owner's Resync on the Board's Sources page restarts
   it), goes to the chief of staff once, naming the source and account, since reconnecting is the owner's; a vendor outage
   gets a `remind_at` check; anything else is a product bug.
+- `degraded_modules` (a module that is up but whose own work keeps failing, e.g. every PR pass of Ship failing for 15
+  minutes; `detail` names the latest error): one incident, key `module:<name>`. It explains that module's stale items (Ship's
+  unmerged PRs), so settle those under it. Find the failing call in `detail` and route the fix to the Engineer (module code)
+  or a product bug; it recovers once the module reports a pass that works (the row leaves the list).
 - An alert ("Alert (…)" task): name the rule and container, never the label text. Read the series with `prometheus_query` or
   `alerts` when you hold them; route the repair to the Engineer (host or module code), an app's owner, or a product bug.
   Close the alert task once the alert has cleared and the repair is filed. A critical alert already told the owner: say nothing more to them.

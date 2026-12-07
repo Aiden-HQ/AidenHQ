@@ -44,6 +44,9 @@ const Source = z.object({
   auth: z.object({ cause: z.string(), message: z.string(), url: z.string().optional(), fails: z.coerce.number() }).nullable(),
 });
 
+// A module that reports its own work failing while it stays up (`module.health`): its words, fenced by the tool.
+const Degraded = z.object({ module: z.string(), detail: z.string(), since: z.date() });
+
 type List<T> = { items: T[]; more: boolean };
 export type FleetStatus = {
   stuck: List<z.infer<typeof Task>>;
@@ -55,6 +58,7 @@ export type FleetStatus = {
   missed_routines: List<z.infer<typeof Missed>>;
   paused_routines: List<z.infer<typeof Routine>>;
   failing_sources: List<z.infer<typeof Source>>;
+  degraded_modules: List<z.infer<typeof Degraded>>;
 };
 
 async function list<T>(tx: Tx, schema: z.ZodType<T>, sql: string, params: unknown[]): Promise<List<T>> {
@@ -154,6 +158,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
        order by s.source, s.account, s.scope`,
       [ws],
     ),
+    degraded_modules: await list(tx, Degraded, "select module, left(detail, 300) as detail, since from core.module_health where workspace_id = $1 order by since", [ws]),
   };
 }
 

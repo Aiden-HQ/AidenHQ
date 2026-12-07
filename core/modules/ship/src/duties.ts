@@ -9,6 +9,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
 import { CLOSE, DELETE_BRANCH, NOTE, readFacts, sweepPage } from "./codehost.ts";
+import { health, passKey } from "./health.ts";
 import { effective } from "./settings.ts";
 import { again, call, MERGE_WAIT, QUIET_MARKER, type Cfg, type Effect, type Query } from "./subscriber.ts";
 
@@ -27,7 +28,9 @@ async function each<T>(what: string, items: T[], fn: (item: T) => Promise<Effect
   for (const item of items) {
     try {
       out.push(...(await fn(item)));
+      health.passed(`${what} ${passKey(item)}`);
     } catch (err) {
+      health.failed(`${what} ${passKey(item)}`, err);
       console.error(`ship: the tick skipped ${what} ${JSON.stringify(item)}: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
     }
   }
