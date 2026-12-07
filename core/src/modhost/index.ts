@@ -253,7 +253,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // The install's timezone as saved now: routines that name none (or `${settings.timezone}`) run in it.
   const decl = { seed: o.seed, ...(o.instance ? { instance: o.instance } : {}), timezone: await o.timezone(), now: o.now ?? (() => new Date()) };
   // A module's own setting only: as saved (`o.settings`), else its declared default.
-  const declared: SettingsView = {
+  const declaredSetting: SettingsView = {
     get(module, key) {
       const d = modules?.get(module)?.manifest.settings?.[key];
       if (!d) return undefined;
@@ -261,6 +261,19 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
   };
   let modules: Map<string, LoadedModule> | undefined;
+  // A destructive tool's `review: ${settings.x}` as the owner's setting reads now: owner or on (a "needs the owner" switch)
+  // is the owner's, none goes unreviewed, ai or off the AI reviewer's. Undefined for a fixed review (the tool row holds it)
+  // or a value it can't read, which keeps the row's strictest.
+  const liveReview = (connection: string, tool: string): "ai" | "owner" | "none" | undefined => {
+    for (const m of modules?.values() ?? []) {
+      const declared = m.manifest.connections?.[connection]?.tools.review?.[tool];
+      const key = declared === undefined ? undefined : /^\$\{settings\.([A-Za-z0-9_.-]+)\}$/.exec(declared)?.[1];
+      if (!key) continue;
+      const v = declaredSetting.get(m.name, key);
+      return v === "owner" || v === "on" ? "owner" : v === "none" ? "none" : v === "ai" || v === "off" ? "ai" : undefined;
+    }
+    return undefined;
+  };
   // A saved pin decides its module: it loads from its pinned source or is refused, ahead of any folder of the same name.
   // A third-party pin whose folder is gone is fetched again through its saved marketplace.
   const marketplaces = async (): Promise<Marketplace[]> => {
@@ -292,7 +305,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   );
   if (addedTaken) console.error(`modhost: ${addedTaken}`);
   const registry = await loadModules(store, o.ws, await dirsNow(), {
-    settings: declared,
+    settings: declaredSetting,
     bundles,
     sandbox,
     decl,
@@ -763,7 +776,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         "select t.review from core.writes w join core.tools t on t.workspace_id = w.workspace_id and t.connection = w.connection and t.tool = w.tool where w.workspace_id = $1 and w.id = $2",
         [o.ws, r.write.id],
       );
-      const review = z.enum(["ai", "owner", "none"]).catch("owner").parse(rows[0]?.review);
+      const review = liveReview(r.write.connection, r.write.tool) ?? z.enum(["ai", "owner", "none"]).catch("owner").parse(rows[0]?.review);
       if (review === "owner") return { decision: "escalate", reason: "this tool always goes to the owner" };
       if (review === "none") return { decision: "approve", reason: "this tool is declared to need no review" };
       return inner(r);

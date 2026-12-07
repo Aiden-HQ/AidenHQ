@@ -87,18 +87,14 @@ services:
     limits:
       memory: 256m
       cpus: 1
-routines:
-  server-check:
-    title: Server upkeep
-    agent: server-manager
-    description: |
-      Today is {{date}}. Call server_manager_due. For each item in `due`, call maintenance_run with exactly that item's `run` (the owner approves
-      it first only when they chose to); tell the owner each of `notes` in one plain line. When nothing is due and there are no notes, finish silently with one line.
-    concurrency: skip_if_active
-    schedules:
-      - schedule: "*/15 * * * *"
-        timezone: ${settings.timezone}
-        label: every 15 minutes
+# Upkeep runs in code, as legacy's service did (src/upkeep.ts): the `due` source asks the schedule every 15 minutes, and only a
+# pass with a run due or a note for the owner files a task, so the model runs only when there is something to do.
+sources:
+  due: { connection: server_manager, reads: [server_manager_status] }
+subscribes:
+  server_manager:
+    handler: on_due
+    filter: { kind: [server_manager.due] }
 agents:
   server-manager:
     name: Rolf

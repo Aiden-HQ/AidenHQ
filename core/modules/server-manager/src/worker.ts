@@ -1,6 +1,7 @@
 import { defineModule, objectSchema } from "@aidenhq/core-sdk";
 import { listProblems } from "../service/src/config.ts";
 import { serverManagerTools } from "./tools.ts";
+import { onDue, source } from "./upkeep.ts";
 import { isMap } from "./store.ts";
 
 const NAME = { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,31}$" };
@@ -37,6 +38,13 @@ const zoneOk = (zone: string): boolean => {
 
 export default defineModule({
   tools: { server_manager: serverManagerTools },
+  ops: {
+    source,
+    subscriber: (rest, input, ctx) => {
+      if (rest !== "server-manager.on_due") throw new Error(`server-manager has no subscriber ${rest}`);
+      return onDue(input, ctx);
+    },
+  },
   hooks: {
     tools: () => DECLARED,
     // The module's own check of its settings before they save: every server entry, and the clock's zone.
