@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { TaskId, refuse, type Actor, type Refusal } from "../kinds/index.ts";
+import { TaskId, refuse, type Actor, type Authority, type Refusal } from "../kinds/index.ts";
 import { emit, type W } from "./tasks.ts";
 
 // First-class blockers: a task waits on other open tasks and resumes by itself once the last of them closes. A row lives
@@ -8,10 +8,12 @@ import { emit, type W } from "./tasks.ts";
 const MAX_BLOCKERS = 10;
 
 /** Blocks `task` on `blockers` (open tasks, none of them waiting on `task` in turn). Its agent runs again once all close. */
-export async function block(w: W, task: TaskId, blockers: TaskId[], by: Actor): Promise<{ ok: true } | Refusal> {
+export async function block(w: W, task: TaskId, blockers: TaskId[], by: { actor: Actor; authority: Authority }): Promise<{ ok: true } | Refusal> {
   const want = [...new Set(blockers)];
   if (!want.length || want.length > MAX_BLOCKERS) return refuse("bad_blockers", `block on 1 to ${MAX_BLOCKERS} tasks`);
   if (want.includes(task)) return refuse("self_block", "a task cannot wait on itself");
+  // One graph change at a time per workspace: two blocks on disjoint tasks could otherwise each pass the cycle check.
+  await w.tx.query("select pg_advisory_xact_lock(hashtext('core.task_blockers:' || $1))", [w.ws]);
   // Every task touched is locked in id order, the order close takes, so two blocks or a block and a close never deadlock.
   const { rows } = await w.tx.query("select id, number, status from core.tasks where workspace_id = $1 and id = any($2::uuid[]) order by id for no key update", [w.ws, [task, ...want]]);
   const found = rows.map((r) => z.object({ id: TaskId, number: z.coerce.number(), status: z.string() }).parse(r));
@@ -29,7 +31,11 @@ export async function block(w: W, task: TaskId, blockers: TaskId[], by: Actor): 
     [w.ws, want, task],
   );
   if (cycle.rowCount) return refuse("cycle", "one of those tasks already waits on this one");
-  for (const id of want) await w.tx.query("insert into core.task_blockers (workspace_id, task_id, blocker_id) values ($1, $2, $3) on conflict do nothing", [w.ws, task, id]);
-  await emit(w, "task.blocked", { actor: by, task, body: { blockers: found.filter((r) => r.id !== task).map((r) => r.number) } });
+  for (const id of want)
+    await w.tx.query(
+      "insert into core.task_blockers (workspace_id, task_id, blocker_id, authority) values ($1, $2, $3, $4) on conflict (workspace_id, task_id, blocker_id) do update set authority = case when excluded.authority = 'external' then 'external' else core.task_blockers.authority end",
+      [w.ws, task, id, by.authority],
+    );
+  await emit(w, "task.blocked", { actor: by.actor, task, body: { blockers: found.filter((r) => r.id !== task).map((r) => r.number) } });
   return { ok: true };
 }

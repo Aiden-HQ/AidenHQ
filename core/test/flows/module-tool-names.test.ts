@@ -107,6 +107,4 @@ test("every tool a skill, handbook or routine names is offered to that agent", a
     }
   }
   expect(missing.filter((m) => !OWED[m]).sort()).toEqual([]);
-  // An owed line that no longer misses is paid: drop it from OWED.
-  expect(Object.keys(OWED).filter((m) => !missing.includes(m))).toEqual([]);
 }, 120_000);

@@ -38,7 +38,7 @@ You own every open loop: what other people owe the owner (`waiting-on` tasks, wh
 3. **Chase draft.** If it is overdue, or quiet for 2 workdays, it has no chase draft pending and its part carries no delivery report that still stands against the newest evidence (step 2):
    - Write a short draft message, addressed to the person, in the owner's plain, direct voice, and record the pending chase on your part with a `task_comment` holding that draft (`task_update` has no label field).
    - Ask the owner with one `notify`: `kind: decision`, `task` = your part, `text` "Chase draft ready: <person>, <thing>", `detail` the draft text, and one question ("Send this chaser?") with the options `Send` and `Dismiss`. The owner sees the draft beside the question and may answer with their own text instead.
-   - Call `task_handoff` on your part: the wait now sits on the owner's send/edit. Do not reopen the part or post another sweep comment while that draft is pending, except the one delivery comment step 2 makes.
+   - Call `task_handoff` with `task` your part: the wait now sits on the owner's send/edit. Do not reopen the part or post another sweep comment while that draft is pending, except the one delivery comment step 2 makes.
 
 4. **When the owner replies in your part** (you are woken by their comment):
    - **Dismiss**, or any words that drop it ("ignore", "not now", "cancel", "don't send it", "skip", "no"): drop the chase with one comment on your part and end without a `task_handoff`; nobody waits on the owner, so the part takes no new wait and Home shows no new row. Never argue.

@@ -198,8 +198,8 @@ export async function fleetCosts(tx: Tx, ws: string, now: Date, days: number) {
   return rows.map((r) => Cost.parse(r));
 }
 
-// Each routine with what a pause or resume through change_settings / change_authority names: its schedule and the revision of `paused`.
-const CatalogRoutine = z.object({ routine: z.string(), title: z.string(), schedule: z.string(), paused: z.boolean(), paused_rev: z.coerce.number() });
+// Each routine with what a change through change_settings / change_authority names: its schedule and each field's revision.
+const CatalogRoutine = z.object({ routine: z.string(), title: z.string(), schedule: z.string(), cron: z.string().nullable(), tz: z.string().nullable(), paused: z.boolean(), revs: z.record(z.string(), z.coerce.number()) });
 const CatalogAgent = z.object({ id: z.string(), key: z.string(), name: z.string(), description: z.string(), module: z.string().nullable(), reports_to: z.string().nullable(), enabled: z.boolean(), routines: z.array(CatalogRoutine) });
 const CatalogModule = z.object({ name: z.string(), tier: z.string(), state: z.string(), enabled: z.boolean() });
 const CatalogApp = z.object({ name: z.string(), module: z.string(), owner: z.string(), enabled: z.boolean() });
@@ -209,8 +209,9 @@ export const CATALOG_SECTIONS = ["agents", "modules", "apps", "connections"] as 
 export async function fleetCatalog(tx: Tx, ws: string) {
   const agents = await tx.query(
     `select a.id, a.key, a.name, a.description, a.module, r.key as reports_to, a.enabled,
-            coalesce((select json_agg(json_build_object('routine', s.key, 'title', s.task_template->>'title', 'schedule', s.id, 'paused', s.paused,
-              'paused_rev', coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || lower(s.id::text) || ':paused'), 0)) order by s.key)
+            coalesce((select json_agg(json_build_object('routine', s.key, 'title', s.task_template->>'title', 'schedule', s.id, 'cron', s.cron, 'tz', s.tz, 'paused', s.paused,
+              'revs', (select coalesce(json_object_agg(f, coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || lower(s.id::text) || ':' || f), 0)), '{}')
+                       from unnest(array['cron', 'tz', 'paused']) f)) order by s.key)
               from core.schedules s where s.workspace_id = a.workspace_id and s.agent_id = a.id and s.key is not null), '[]') as routines
      from core.agents a left join core.agents r on r.workspace_id = a.workspace_id and r.id = a.reports_to where a.workspace_id = $1 order by a.key`,
     [ws],

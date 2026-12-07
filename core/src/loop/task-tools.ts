@@ -38,7 +38,8 @@ const AgentKey = z.string().min(1).max(100);
 // An owner's message acts now only while it is fresh: an older one may no longer be what they meant.
 const FRESH_MS = 2 * 3_600_000;
 const FILE_MAX = 10 * 1024 * 1024;
-const READ_CHUNK = 20_000;
+// A page and its heading stay inside one fenced tool result (TOOL_RESULT_MAX).
+const READ_CHUNK = 12_000;
 const LIST_MAX = 50;
 
 export const TASK_SCHEMAS = {
@@ -48,21 +49,21 @@ export const TASK_SCHEMAS = {
     body: z.string().max(20_000).optional(),
     priority: z.enum(PRIORITIES).optional(),
     project: z.string().min(1).max(100).nullable().optional(),
-    labels: z.array(z.string().min(1).max(60)).max(20).optional(),
+    labels: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
   }),
   task_schedule: z.object({ task: Num, column: z.enum(BUCKETS).optional(), date: Day.optional(), reason: z.string().max(300).optional(), clear: z.boolean().optional() }),
   task_files: z.object({ task: Num.optional() }),
   task_file_read: z.object({ task: Num.optional(), file: z.uuid(), offset: z.number().int().min(0).optional() }),
   task_file_upload: z.object({ task: Num.optional(), name: z.string().min(1).max(200), mime: z.string().min(3).max(100).optional(), data: z.string().optional(), text: z.string().optional() }),
   task_block: z.object({ blocked_by: z.array(Num).min(1).max(10), comment: z.string().max(4_000).optional() }),
-  task_handoff: z.object({ comment: z.string().min(1).max(20_000) }),
+  task_handoff: z.object({ comment: z.string().min(1).max(20_000), task: Num.optional() }),
   task_join: z.object({ parent: Num, title: z.string().min(1).max(200), body: z.string().max(20_000) }),
   task_approvals: z.object({ task: Num.optional() }),
   task_stale: z.object({}),
   task_snooze: z.object({ task: Num, days: z.number().int().min(1).max(30).optional(), clear: z.boolean().optional() }),
   task_recurring: z.object({ task: Num, action: z.enum(["set", "run_now"]), cron: z.string().min(9).max(100).optional(), tz: z.string().min(1).max(64).optional() }),
   task_merge: z.object({ task: Num, into: Num }),
-  task_pass_on: z.object({ comment: CommentId, to: AgentKey.optional(), task: Num.optional() }).refine((p) => (p.to === undefined) !== (p.task === undefined), "name exactly one of `to` (an agent) or `task`"),
+  task_pass_on: z.object({ comment: CommentId, to: AgentKey.optional(), task: Num.optional() }),
   fleet_costs: z.object({ days: z.number().int().min(1).max(31).optional() }),
   fleet_catalog: z.object({ section: z.enum(CATALOG_SECTIONS).optional(), query: z.string().max(100).optional() }),
   fleet_control: z.object({ action: z.literal("run_routine"), routine: z.string().min(1).max(200), quote: z.string().min(12).max(2_000) }),
@@ -82,7 +83,7 @@ export const TASK_DESCRIPTIONS: Record<TaskToolName, Desc> = {
   task_schedule: {
     access: "write",
     fenced: false,
-    text: "Move one of the owner's tasks to a board column (today, tomorrow, later, backlog, triage; default today) and optionally a date (YYYY-MM-DD) it comes back on, with a one-line `reason` the task shows. Allowed while the task is still unsorted, on a task you filed, or when the owner asked you to. `clear: true` removes its column and date.",
+    text: "Move one of the owner's tasks to the top of a board column (today, tomorrow, later, backlog, triage; default today), or with a `date` (YYYY-MM-DD) bring it back to Today that day (it waits in `column`, default later, until then), with a one-line `reason` the task shows. Allowed while the task is still unsorted, on a task you filed, or when the owner asked you to. `clear: true` removes its column and date.",
   },
   task_files: { access: "read", fenced: true, text: "The files attached to a task (this task by default): id, name, type and size. Read one with task_file_read." },
   task_file_read: {
@@ -103,12 +104,12 @@ export const TASK_DESCRIPTIONS: Record<TaskToolName, Desc> = {
   task_handoff: {
     access: "write",
     fenced: false,
-    text: "Hand this task back with a comment saying what you did or need. An owner's task goes back to the owner; your part of an owner's task stays yours and waits for their reply, which wakes you. A task an agent gave you is not handed back: `ask` its delegator instead.",
+    text: "Hand this task back with a comment saying what you did or need. An owner's task goes back to the owner; your part of an owner's task (this task, or with `task` another part of yours) stays yours and waits for their reply, which wakes you. A task an agent gave you is not handed back: `ask` its delegator instead.",
   },
   task_join: {
     access: "write",
     fenced: false,
-    text: "Join one of the owner's open tasks as your own part (a task under it, assigned to you), so the owner's comments there reach you. Returns the same part every time; say in the title and body what you track.",
+    text: "Join one of the owner's open tasks as your own part (a task under it, assigned to you): the owner's comments on your part reach you. Returns the same part every time; say in the title and body what you track.",
   },
   task_approvals: { access: "read", fenced: true, text: "The writes filed on a task (this task by default) with their decision and outcome, newest first: each write's tool, state, the decision on it and what it returned." },
   task_stale: {
@@ -124,7 +125,7 @@ export const TASK_DESCRIPTIONS: Record<TaskToolName, Desc> = {
   task_recurring: {
     access: "write",
     fenced: false,
-    text: "On the owner's request: make a task recurring (`set`, with a five-field `cron` and an IANA `tz`), or run its recurring work now (`run_now`). Each run follows the task's body as its instructions; an owner's task runs as yours. A change to a recurring task's time, a pause or a resume is change_settings on its schedule (the result names it).",
+    text: "On the owner's request: make a task recurring (`set`, with a five-field `cron` and an IANA `tz`), or run its recurring work now (`run_now`). Each run follows the task's body as its instructions; an owner's task runs as yours. A change to a recurring task's time, a pause or a resume is change_settings on its schedule (task_get shows the schedule and its revisions).",
   },
   task_merge: {
     access: "write",
@@ -137,11 +138,11 @@ export const TASK_DESCRIPTIONS: Record<TaskToolName, Desc> = {
     text: "Pass one of the owner's own comments (its id from task_get) on, word for word, as the owner's: `to` an agent (it lands on that agent's part of the owner's task, made if needed), or `task` an open task another agent holds (the owner's go-ahead or answer it waits on; the comment must be under 2 hours old). You choose the comment and where, never the words. Once per comment and place.",
   },
   fleet_costs: { access: "read", fenced: true, text: "Model spend per agent per day (UTC) over the last `days` (default 7, at most 31): calls, dollars and tokens. A call priced at nothing adds nothing, so rely on calls and tokens for volume." },
-  fleet_catalog: { access: "read", fenced: true, text: "What the fleet can do and who owns what: its agents (id, key, description, module, who they report to, their routines with each schedule id and `paused` revision), modules, apps and connections. `section` picks one; `query` filters rows by text." },
+  fleet_catalog: { access: "read", fenced: true, text: "What the fleet can do and who owns what: its agents (id, key, description, module, who they report to, their routines with each schedule id, cron, tz, paused and the revision of each), modules, apps and connections. `section` picks one; `query` filters rows by text." },
   fleet_control: {
     access: "write",
     fenced: false,
-    text: "Run a routine now (`run_routine`, by its key or title), only on the owner's explicit request: `quote` is their exact words (12+ characters), copied from their own message on this task or your chat in the last 2 hours. A pause or resume is change_settings on its schedule.",
+    text: "Run a routine now (`run_routine`), only on the owner's explicit request: `routine` is the routine as they named it (its key, or words from its title), and `quote` their exact words (12+ characters, naming it), copied from their own message on this task or your chat in the last 2 hours. One message runs it once. A pause or resume is change_settings on its schedule.",
   },
   chat_open: {
     access: "write",
@@ -189,7 +190,7 @@ const isRefusal = (v: unknown): v is Refusal => z.object({ kind: z.literal("refu
 const Done = z.object({ text: z.string() });
 const Out = z.union([z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() }), Done]);
 // A step's answer, journaled whole: a refusal or the reply text, so a replay answers the same.
-const answer = async (p: Promise<Refusal | { text: string }>): Promise<CoreResult> => {
+const answer = async (p: Promise<unknown>): Promise<CoreResult> => {
   const r = Out.parse(await p);
   return "code" in r ? fail({ kind: "refused", code: r.code, why: r.why }) : ok(r.text);
 };
@@ -264,10 +265,14 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
           if (!t.owner_held || closed(t)) return refused("owner_task_only", "only an open task the owner holds goes on their board");
           // The owner's own moves win: an agent places a task only while it is unsorted, when it filed it, or on their word.
           if (!(t.bucket === null || t.bucket === "triage" || filedBy(t, a.agent) || by.authority === "owner")) return refused("owner_placed", "the owner placed this task; move it only when they ask");
-          const r = await plan(w, t.id, p.clear ? { bucket: null, planOn: null } : { bucket: p.column ?? "today", ...(p.date ? { planOn: p.date } : {}) }, by.actor);
+          // A date brings it back to Today that day (the Board reads an elapsed planned day as Today); meanwhile it waits in
+          // `column` (Later by default). It goes on top of its column.
+          const bucket = p.column ?? (p.date ? "later" : "today");
+          const top = z.number().parse((await w.tx.query("select coalesce(min(bucket_rank), 1) - 1 as rank from core.tasks where workspace_id = $1 and assignee_user_id = $2 and bucket = $3", [ws, t.assignee_user_id, bucket])).rows[0]?.rank);
+          const r = await plan(w, t.id, p.clear ? { bucket: null, planOn: null } : { bucket, rank: top, planOn: p.date ?? null }, by.actor);
           if (isRefusal(r)) return r;
           if (p.reason) await comment(w, t.id, { body: p.reason, by: by.actor });
-          return { text: p.clear ? `task #${t.number} is unscheduled` : `task #${t.number} is in ${p.column ?? "today"}${p.date ? ` for ${p.date}` : ""}` };
+          return { text: p.clear ? `task #${t.number} is unscheduled` : `task #${t.number} is at the top of ${bucket}${p.date ? ` and comes back to Today on ${p.date}` : ""}` };
         }),
       );
     }
@@ -291,7 +296,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
         const { rows } = await tx.query("select name, mime, bytes from core.attachments where workspace_id = $1 and task_id = $2 and id = $3", [ws, t.id, p.file]);
         const f = z.object({ name: z.string(), mime: z.string(), bytes: z.instanceof(Buffer) }).optional().parse(rows[0]);
         if (!f) return { refused: "no such file on that task (task_files lists them)" };
-        if (!TEXTUAL.test(f.mime) && !/\.(txt|md|csv|json|ya?ml|log|xml|html?)$/i.test(f.name)) return { refused: `${f.name} (${f.mime}) can't be read as text here; ask for a text version` };
+        if (!TEXTUAL.test(f.mime) && !/\.(txt|md|csv|json|ya?ml|log|xml|html?)$/i.test(f.name)) return { refused: "that file isn't text, so it can't be read here; ask for a text version" };
         const all = f.bytes.toString("utf8");
         const from = p.offset ?? 0;
         const chunk = all.slice(from, from + READ_CHUNK);
@@ -324,7 +329,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
             if (!t) return refused("unknown_task", `no task #${n}`);
             ids.push(t.id);
           }
-          const r = await block(w, a.task, ids, by.actor);
+          const r = await block(w, a.task, ids, by);
           if (isRefusal(r)) return r;
           if (p.comment) await comment(w, a.task, { body: p.comment, by: by.actor });
           return { text: `this task waits on ${p.blocked_by.map((n) => `#${n}`).join(", ")}: end your turn; you run again once they are all closed` };
@@ -333,15 +338,17 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
     }
     case "task_handoff": {
       const p = TASK_SCHEMAS.task_handoff.parse(raw);
-      if (e.standing) return error("standing_task", "a chat or a feed is never handed back: reply instead");
+      if (e.standing && p.task === undefined) return error("standing_task", "a chat or a feed is never handed back: reply instead");
       return answer(
         a.act(name, async (w, by) => {
-          const t = await infoById(w.tx, ws, a.task);
-          if (!t) return refused("unknown_task", "this task is gone");
+          const t = await target(w.tx, p.task);
+          if (!t || closed(t)) return refused("unknown_task", "no such open task");
+          // Another task than this run's is only a part of yours: a run hands back no one else's work.
+          if (t.id !== a.task && t.assignee_agent_id !== a.agent) return refused("not_yours", "you hand back this task or a part of yours");
           const parent = t.parent_id ? await infoById(w.tx, ws, t.parent_id) : undefined;
           const ownerFiled = t.created_by.kind === "user" || (t.created_by.kind === "connector" && t.created_by.attestedOwner);
           // The owner's own task goes back to them.
-          if (ownerFiled && !parent?.owner_held) {
+          if (ownerFiled && !parent?.owner_held && t.id === a.task) {
             const owner = z.string().optional().parse((await w.tx.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null order by id limit 1", [ws])).rows[0]?.id);
             if (!owner) return refused("no_owner", "this install has no owner to hand it to");
             await comment(w, t.id, { body: p.comment, by: by.actor });
@@ -371,8 +378,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
           );
           if (rows[0]) return { text: `your part is task #${Number(rows[0].number)} (already there)` };
           if (closed(parent)) return refused("closed", `task #${parent.number} is ${parent.status}`);
-          // Held: the part's first input runs with the owner's next comment, not at once.
-          const id = await createTask(w, { title: p.title, body: p.body, assignee: { agent: a.agent }, parent: parent.id, by: by.actor, authority: by.authority, effect: by.effect, hold: true });
+          const id = await createTask(w, { title: p.title, body: p.body, assignee: { agent: a.agent }, parent: parent.id, by: by.actor, authority: by.authority, effect: by.effect });
           const made = await infoById(w.tx, ws, id);
           return { text: `your part is task #${made?.number ?? "?"} (new)` };
         }),
@@ -432,6 +438,8 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
           const t = await infoByNumber(w.tx, ws, p.task);
           if (!t) return refused("unknown_task", `no task #${p.task}`);
           if (!t.owner_held && t.assignee_agent_id !== a.agent && t.parent_id !== a.task) return refused("not_yours", "you make recurring only one of the owner's tasks or your own work");
+          // Each run carries the authority the task was made with, so only the owner's own word sets it repeating.
+          if (by.authority !== "owner") return refused("owner_word", "a task repeats only on the owner's own request");
           if (p.action === "run_now") {
             if (!t.schedule_id) return refused("not_recurring", `task #${t.number} doesn't repeat`);
             const run = await runNow(w, t.schedule_id, { request: by.effect.key, by: by.actor });
@@ -465,6 +473,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
           const into = await infoByNumber(w.tx, ws, p.into);
           if (!from || !into) return refused("unknown_task", "no such task");
           if (!from.owner_held || !into.owner_held) return refused("owner_task_only", "you merge only the owner's tasks");
+          if (by.authority !== "owner") return refused("owner_word", "tasks merge only on the owner's own request");
           if (closed(from) || closed(into)) return refused("closed", "both tasks must be open");
           if (from.schedule_id) return refused("recurring", `task #${from.number} repeats; stop its schedule first`);
           const working = await w.tx.query("select 1 from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_agent_id is not null and status not in ('done', 'cancelled')", [ws, from.id]);
@@ -477,6 +486,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
     }
     case "task_pass_on": {
       const p = TASK_SCHEMAS.task_pass_on.parse(raw);
+      if ((p.to === undefined) === (p.task === undefined)) return error("bad_args", "name exactly one of `to` (an agent) or `task` (a task number)");
       return answer(
         a.act(name, async (w, by) => {
           const here = await infoById(w.tx, ws, a.task);
@@ -497,7 +507,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
           const { rows } = await w.tx.query("select id from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_agent_id = $3 and status not in ('done', 'cancelled') order by number limit 1", [ws, owners.id, to]);
           const part =
             z.string().optional().parse(rows[0]?.id) ??
-            (await createTask(w, { title: `${owners.title.slice(0, 180)} (passed on)`, body: `Your part of the owner's task #${owners.number}.`, assignee: { agent: AgentId.parse(to) }, parent: owners.id, by: by.actor, authority: by.authority, effect: by.effect, hold: true }));
+            (await createTask(w, { title: `${owners.title.slice(0, 180)} (passed on)`, body: `Your part of the owner's task #${owners.number}.`, assignee: { agent: AgentId.parse(to) }, parent: owners.id, by: by.actor, authority: by.authority, effect: by.effect }));
           const r = await deliver(w, words, { to: TaskId.parse(part), note: "Passed on from the owner's task.", item: by.effect.item });
           return r ?? { text: `passed on to ${p.to}` };
         }),
@@ -521,23 +531,27 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
       const p = TASK_SCHEMAS.fleet_control.parse(raw);
       return answer(
         a.act(name, async (w, by) => {
+          const { rows: found } = await w.tx.query(
+            "select id, key, task_template->>'title' as title from core.schedules where workspace_id = $1 and (key = $2 or id::text = $2 or lower(task_template->>'title') like '%' || lower($2) || '%') order by key limit 2",
+            [ws, p.routine],
+          );
+          if (found.length !== 1) return refused("unknown_routine", found.length ? `more than one routine matches ${p.routine.slice(0, 60)}: name its key` : `no routine ${p.routine.slice(0, 60)}; fleet_catalog lists them`);
+          const schedule = String(found[0]?.id);
+          // The owner's exact words, in their own fresh message here, naming the routine as they did: an agent never runs one on
+          // its own say-so, and one message runs it once.
+          if (!p.quote.toLowerCase().includes(p.routine.toLowerCase())) return refused("not_named", "`quote` must name the routine as the owner did (`routine` is their words for it)");
           const on = [a.task, ...(await myChat(w.tx, ws, a.agent))];
-          // The owner's exact words, in their own fresh message here: an agent never runs a routine on its own say-so.
-          const { rows } = await w.tx.query("select id from core.comments where workspace_id = $1 and task_id = any($2::uuid[]) and kind = 'comment' and authority = 'owner' and at > $3 and position($4 in body) > 0", [
+          const { rows } = await w.tx.query("select id from core.comments where workspace_id = $1 and task_id = any($2::uuid[]) and kind = 'comment' and authority = 'owner' and at > $3 and position($4 in body) > 0 order by at desc", [
             ws,
             on,
             new Date(w.now().getTime() - FRESH_MS),
             p.quote,
           ]);
-          let quoted = false;
-          for (const r of rows) if (!isRefusal(await ownerWords(w, String(r.id), on, true))) quoted = true;
+          let quoted: string | undefined;
+          for (const r of rows) if (!quoted && !isRefusal(await ownerWords(w, String(r.id), on, true))) quoted = String(r.id);
           if (!quoted) return refused("not_quoted", "`quote` must be the owner's exact words from their own message here in the last 2 hours");
-          const { rows: found } = await w.tx.query(
-            "select id, key, task_template->>'title' as title from core.schedules where workspace_id = $1 and (key = $2 or id::text = $2 or lower(task_template->>'title') = lower($2)) order by key limit 2",
-            [ws, p.routine],
-          );
-          if (found.length !== 1) return refused("unknown_routine", found.length ? `more than one routine is called ${p.routine.slice(0, 60)}: name its key` : `no routine ${p.routine.slice(0, 60)}; fleet_catalog lists them`);
-          const run = await runNow(w, String(found[0]?.id), { request: by.effect.key, by: by.actor });
+          if (!(await claimOnce(w, `fleet_control:${quoted}:${schedule}`, by.effect.item, "fleet_control"))) return refused("already", "that message already ran this routine");
+          const run = await runNow(w, schedule, { request: by.effect.key, by: by.actor });
           if (!run) return refused("unknown_routine", "that routine is gone");
           const n = await infoById(w.tx, ws, run);
           return { text: `${String(found[0]?.title)} runs now as task #${n?.number ?? "?"}` };
@@ -572,7 +586,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
           const owner = z.object({ id: AgentId, key: z.string() }).optional().parse(rows[0]);
           if (!owner) return refused("unknown_app", `no app ${p.app} with an enabled agent`);
           if (!(await claimOnce(w, `owner-words:${words.id}:app:${p.app}`, by.effect.item, "owner_words"))) return refused("already", "that message was already filed as a request");
-          const task = await createTask(w, { title: `Access request for ${p.app}`, body: "The owner's request is the comment below, in their own words: change the app's access exactly as it says.", assignee: { agent: owner.id }, by: by.actor, authority: by.authority, effect: by.effect, hold: true });
+          const task = await createTask(w, { title: `Access request for ${p.app}`, body: "The owner's request is the comment below, in their own words: change the app's access exactly as it says.", assignee: { agent: owner.id }, by: by.actor, authority: by.authority, effect: by.effect });
           const r = await deliver(w, words, { to: task, note: "The owner's request, filed by the chief of staff.", item: by.effect.item });
           if (r) return r;
           const n = await infoById(w.tx, ws, task);

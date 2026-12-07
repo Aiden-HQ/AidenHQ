@@ -63,7 +63,8 @@ export type AttemptCtx = {
   assign(name: string, task: TaskId, to: AgentId): Promise<void>;
   // One journaled local action in a transaction that still holds this attempt's task: a replay returns its first result.
   // `by` is who acts and with what authority, and `effect` the step's own effect key, for an op that claims one.
-  act<T>(name: string, fn: (w: W, by: { actor: Actor; authority: Authority; effect: { key: string; item: string } }) => Promise<T>): Promise<T>;
+  // The answer comes back as the journal holds it (unknown): the caller parses it.
+  act(name: string, fn: (w: W, by: { actor: Actor; authority: Authority; effect: { key: string; item: string } }) => Promise<unknown>): Promise<unknown>;
   ask(name: string, question: string): Promise<{ reply: string } | "expired">;
   sleepUntil(name: string, at: Date): Promise<void>;
   // The work item's wait-name prefix: a wait `<origKey>:<kind>:<key>` is found by every retry and successor of the item.
@@ -287,7 +288,17 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
                 await recordEffect(w, k.key, task);
               }
             })),
-          act: (name, fn) => local(`act:${name}`, (w) => fn(w, { actor, authority: ref.authority, effect: key(`act:${name}`) })),
+          // The step's effect is claimed and its answer recorded in the transaction that acts, so a re-run after a commit the
+          // journal missed returns the first answer; the ops inside take a key of their own under it.
+          act: (name, fn) =>
+            local(`act:${name}`, async (w) => {
+              const k = key(`act:${name}`);
+              const claim = await claimEffect(w, k.key, k.item, "act");
+              if (!claim.fresh) return claim.result;
+              const out = await fn(w, { actor, authority: ref.authority, effect: { key: `${k.key}:op`, item: k.item } });
+              await recordEffect(w, k.key, "act", out);
+              return out;
+            }),
           async notice(name, text, on) {
             await tx(async (w) => {
               // A superseded attempt posts nothing.

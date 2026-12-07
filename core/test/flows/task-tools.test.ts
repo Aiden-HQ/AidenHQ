@@ -64,13 +64,14 @@ test("task_schedule places an unsorted owner task, and leaves one the owner plac
     ["task_schedule", { task: await numberOf(l, unsorted), column: "tomorrow", date: "2026-12-20", reason: "Dana waits on it" }],
     ["task_schedule", { task: await numberOf(l, placed), column: "today" }],
   );
-  expect(out[0]).toContain("tomorrow");
+  expect(out[0]).toContain("top of tomorrow");
   expect(out[1]).toContain("owner_placed");
   expect(await l.q("select bucket, plan_on::text from core.tasks where id = $1", [unsorted])).toEqual([{ bucket: "tomorrow", plan_on: "2026-12-20" }]);
   expect((await l.comments(unsorted)).map((c) => c.body)).toContain("Dana waits on it");
-  // On the owner's word (an owner-authority run) it moves.
-  const again = await run(l, rhea, () => agentTask(l, rhea), ["task_schedule", { task: await numberOf(l, placed), column: "today" }]);
-  expect(again.out[0]).toContain("today");
+  // On the owner's word (an owner-authority run) it moves; with a date it waits in Later and comes back to Today that day.
+  const again = await run(l, rhea, () => agentTask(l, rhea), ["task_schedule", { task: await numberOf(l, placed), date: "2027-01-15" }]);
+  expect(again.out[0]).toContain("comes back to Today on 2027-01-15");
+  expect(await l.q("select bucket, plan_on::text from core.tasks where id = $1", [placed])).toEqual([{ bucket: "later", plan_on: "2027-01-15" }]);
 }, 30_000);
 
 test("files: an agent attaches a deliverable to its task, lists and reads it, and never writes to another's task", async () => {
@@ -110,7 +111,7 @@ test("task_block waits on tasks and resumes by itself once the last one closes; 
   expect(out[0]).toContain("waits on");
   expect((await l.q("select count(*)::int as n from core.task_blockers where task_id = $1", [task]))[0]?.n).toBe(2);
   // A blocker can't wait on the task it blocks.
-  expect(await l.tx((x) => block(x, a, [task], l.owner))).toMatchObject({ code: "cycle" });
+  expect(await l.tx((x) => block(x, a, [task], { actor: l.owner, authority: "owner" }))).toMatchObject({ code: "cycle" });
 
   const runs = (await l.attempts(task)).length;
   await l.tx((x) => close(x, a, "done", l.owner));
@@ -150,7 +151,7 @@ test("task_handoff: an owner's task goes back to them, the agent's part waits fo
   expect(delegated.out[0]).toContain("not_owners");
 }, 30_000);
 
-test("task_join makes the agent's part of an owner task once, held until the owner writes there", async () => {
+test("task_join makes the agent's part of an owner task once", async () => {
   w = await loopWorld();
   const l = w;
   const loops = await l.agent("open-loops");
@@ -161,8 +162,7 @@ test("task_join makes the agent's part of an owner task once, held until the own
   expect(out[1]).toContain("(already there)");
   const parts = await l.q("select id, assignee_agent_id from core.tasks where parent_id = $1", [owners]);
   expect(parts).toHaveLength(1);
-  // Held: nothing runs on the part until input arrives.
-  expect(await l.attempts(TaskId.parse(parts[0]?.id))).toEqual([]);
+  expect(parts[0]?.assignee_agent_id).toBe(loops);
   const refused = await run(l, loops, () => agentTask(l, loops), ["task_join", { parent: await numberOf(l, (await l.q("select id from core.tasks where title = 'sweep'"))[0]?.id), title: "x", body: "x" }]);
   expect(refused.out[0]).toContain("owner_task_only");
 }, 30_000);
@@ -279,8 +279,9 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
     () => l.tx((x) => comment(x, chat, { body: "go", by: l.owner })).then(() => chat),
     ["fleet_costs", { days: 3 }],
     ["fleet_catalog", { section: "agents", query: "chief" }],
-    ["fleet_control", { action: "run_routine", routine: "chief-of-staff.daily-brief", quote: "run the daily brief now" }],
-    ["fleet_control", { action: "run_routine", routine: "chief-of-staff.daily-brief", quote: "the owner never said this" }],
+    ["fleet_control", { action: "run_routine", routine: "daily brief", quote: "run the daily brief now" }],
+    ["fleet_control", { action: "run_routine", routine: "daily brief", quote: "run the daily brief now" }],
+    ["fleet_control", { action: "run_routine", routine: "daily brief", quote: "the owner never said the daily brief" }],
     ["chat_open", { comment: build, agent: "architect" }],
     ["chat_open", { comment: brief, agent: "chief-of-staff" }],
     ["app_request_from_owner", { comment: access, app: "roadmap" }],
@@ -289,7 +290,10 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
   expect(r.out[0]).toContain('"agent":"chief-of-staff"');
   expect(r.out[1]).toContain("chief-of-staff.daily-brief");
   expect(r.out[2]).toContain("runs now as task #");
-  expect(r.out[3]).toContain("not_quoted");
+  // One message runs it once; words the owner never wrote run nothing.
+  expect(r.out[3]).toContain("already");
+  expect(r.out[4]).toContain("not_quoted");
+  r.out.splice(3, 1);
   expect(r.out[4]).toContain("opened architect's chat");
   const archChat = TaskId.parse((await l.q("select chat_task from core.agents where id = $1", [architect]))[0]?.chat_task);
   expect((await l.q("select author, authority from core.comments where task_id = $1", [archChat]))[0]).toEqual({ author: l.owner, authority: "owner" });
@@ -331,4 +335,48 @@ test("the daily brief's Still open: fleet_status lists the owner's idle tasks, t
   expect(await l.q("select ref from core.snoozes where user_id = $1", [l.ownerId])).toEqual([{ ref: `task:${idle}` }]);
   expect(r.out[2]).not.toContain("Reply to the auditor");
   expect(r.out[3]).toContain("owner_task_only");
+}, 30_000);
+
+test("Open Loops' sweep: it joins the owner's task, drafts on its part, hands the part back, and the owner's reply there wakes it", async () => {
+  w = await loopWorld();
+  const l = w;
+  const loops = await l.agent("open-loops");
+  const owners = await ownerTask(l, "Waiting on Dana's numbers");
+  const n = await numberOf(l, owners);
+  const sweep = await run(l, loops, () => agentTask(l, loops, { title: "sweep" }), ["task_join", { parent: n, title: "Chasing: Dana, numbers", body: "I track Dana's reply." }]);
+  const part = TaskId.parse((await l.q("select id from core.tasks where parent_id = $1", [owners]))[0]?.id);
+  expect(sweep.out[0]).toContain(`#${await numberOf(l, part)}`);
+  const next = await run(
+    l,
+    loops,
+    () => agentTask(l, loops, { title: "sweep 2" }),
+    ["task_comment", { task: await numberOf(l, part), body: "Draft: Hi Dana, any update on the numbers?" }],
+    ["task_handoff", { task: await numberOf(l, part), comment: "A chase to Dana is drafted: send or edit it." }],
+    ["task_handoff", { task: n, comment: "not mine" }],
+  );
+  expect(next.out[1]).toContain("waits for the owner's reply");
+  expect(next.out[2]).toContain("not_yours");
+  expect((await l.q("select status from core.tasks where id = $1", [part]))[0]?.status).toBe("waiting_owner");
+  l.replyAs(loops, { events: answer("Sending it.") });
+  await l.tx((x) => comment(x, part, { body: "send", by: l.owner }));
+  await l.settled(part, 1);
+}, 30_000);
+
+test("a recurring task and a merge need the owner's own word", async () => {
+  w = await loopWorld();
+  const l = w;
+  const rhea = await l.agent("rhea");
+  await grantCore(l, rhea, "task_recurring", "task_merge");
+  const a = await ownerTask(l, "Weekly update");
+  const b = await ownerTask(l, "Weekly update too");
+  const r = await run(
+    l,
+    rhea,
+    () => agentTask(l, rhea, { by: external, authority: "external" }),
+    ["task_recurring", { task: await numberOf(l, a), action: "set", cron: "0 9 * * 1", tz: "UTC" }],
+    ["task_merge", { task: await numberOf(l, b), into: await numberOf(l, a) }],
+  );
+  expect(r.out[0]).toContain("owner_word");
+  expect(r.out[1]).toContain("owner_word");
+  expect(await l.q("select count(*)::int as n from core.schedules")).toEqual([{ n: 0 }]);
 }, 30_000);

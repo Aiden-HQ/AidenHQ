@@ -546,20 +546,21 @@ export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
  * an `unblocked` input). Called inside close's transaction, so a close and the wake it owes commit together.
  */
 async function releaseBlocked(w: W, closed: TaskId, by: Actor): Promise<void> {
+  // Its own waits go with it; the tasks it blocked are taken one by one, each woken once its last blocker is closed.
   await w.tx.query("delete from core.task_blockers where workspace_id = $1 and task_id = $2", [w.ws, closed]);
-  const freed = await w.tx.query("delete from core.task_blockers where workspace_id = $1 and blocker_id = $2 returning task_id", [w.ws, closed]);
+  const freed = await w.tx.query("delete from core.task_blockers where workspace_id = $1 and blocker_id = $2 returning task_id, authority, since", [w.ws, closed]);
   if (!freed.rowCount) return;
   const number = z.coerce.number().parse((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, closed])).rows[0]?.number);
-  for (const id of [...new Set(freed.rows.map((r) => TaskId.parse(r.task_id)))].sort()) {
+  for (const f of freed.rows.map((r) => z.object({ task_id: TaskId, authority: Authority, since: z.date() }).parse(r)).sort((a, b) => a.task_id.localeCompare(b.task_id))) {
     const { rows } = await w.tx.query(
-      `select t.assignee_agent_id, t.status, t.created_authority, exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id) as still
+      `select t.assignee_agent_id, t.status, exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id) as still
        from core.tasks t where t.workspace_id = $1 and t.id = $2`,
-      [w.ws, id],
+      [w.ws, f.task_id],
     );
-    const t = z.object({ assignee_agent_id: z.string().nullable(), status: z.string(), created_authority: z.enum(["owner", "external"]), still: z.boolean() }).parse(rows[0]);
+    const t = z.object({ assignee_agent_id: AgentId.nullable(), status: z.string(), still: z.boolean() }).parse(rows[0]);
     if (t.still || !t.assignee_agent_id || t.status === "done" || t.status === "cancelled") continue;
-    // The wake carries the blocked task's own authority: a blocker closing never raises what the waiting work may do.
-    await enqueue(w, { agent: AgentId.parse(t.assignee_agent_id), task: id, key: `unblocked:${id}:${closed}`, input: { sender: by, authority: t.created_authority, body: { kind: "unblocked", last: number } } });
+    // The wake carries the authority of the run that parked the task, and is keyed to this block, so a later one wakes again.
+    await enqueue(w, { agent: t.assignee_agent_id, task: f.task_id, key: `unblocked:${f.task_id}:${closed}:${f.since.toISOString()}`, input: { sender: by, authority: f.authority, body: { kind: "unblocked", last: number } } });
   }
 }
 
