@@ -4,24 +4,23 @@
 // (the queue of issues whose changelog was not read at their current `updated`), `user_emails`, `reconcile` (weekly: issues Jira no longer
 // returns), `confluence`, and one-time `history:<project>` walks. No LLM: ingest is code. Confluence page summaries are not ingest; their
 // columns are declared and left to the summaries routine.
-import { capText, readOwn, readSetting, readTool, USERS, type FetchFrom, type HostApi, type Item, type Json, type Page, type Row, type ScopeDecl, type SourceDecl, type SourceImpl, type Table, z } from "@aidenhq/core-sdk";
-import { ChangelogPage, changeRows, confluencePage, DAY, fieldsFor, iso, siteCloudId, fieldsKey, issueRow, learnFields, listOf, MINUTE, pageRow, peopleOf, searchKeys, searchPage, toolData, type FieldIds, type Issue } from "./map.ts";
+import { capText, readOwn, readSetting, readTool, USERS, z, HOUR_MS, DAY_MS, type FetchFrom, type HostApi, type Item, type Json, type Page, type Row, type ScopeDecl, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
+import { ChangelogPage, changeRows, confluencePage, fieldsFor, iso, siteCloudId, fieldsKey, issueRow, learnFields, listOf, MINUTE, pageRow, peopleOf, searchKeys, searchPage, toolData, type FieldIds, type Issue } from "./map.ts";
 
 const CONNECTION = "jira";
-const HOUR = 3_600_000;
-const OVERLAP_MS = 2 * HOUR;
+const OVERLAP_MS = 2 * HOUR_MS;
 const PAGE = 50;
 const EPOCH = "1970-01-01T00:00:00.000Z";
-const FIELD_TTL_MS = DAY;
+const FIELD_TTL_MS = DAY_MS;
 // A pass lasts at most this long (the runner's own budget).
 const PASS_MS = 10 * MINUTE;
-const EMAIL_RETRY_MS = 7 * DAY;
-const EMAIL_REFRESH_MS = 30 * DAY;
+const EMAIL_RETRY_MS = 7 * DAY_MS;
+const EMAIL_REFRESH_MS = 30 * DAY_MS;
 const EMAILS_PER_PASS = 50;
 const CHANGELOG_BATCH = 50;
 const CHANGELOG_PAGE = 50;
 const HISTORY_DAYS = 365;
-const EVERY = { issues: 15 * MINUTE, confluence: 15 * MINUTE, boards: HOUR, changelog: 15 * MINUTE, user_emails: 15 * MINUTE, reconcile: 7 * DAY };
+const EVERY = { issues: 15 * MINUTE, confluence: 15 * MINUTE, boards: HOUR_MS, changelog: 15 * MINUTE, user_emails: 15 * MINUTE, reconcile: 7 * DAY_MS };
 
 const ISSUE: Table = {
   name: "issue", key: ["key"],
@@ -347,7 +346,7 @@ export function jira(o: JiraOptions = {}): SourceImpl {
   // Issues updated in the last 30 days that Jira no longer returns are marked deleted (no delete signal). Deletes are rare: an empty or short answer (paging not followed, a permission change) must not tombstone the site.
   async function reconcile(ctx: HostApi): Promise<Page> {
     // The rows we hold are read before Jira's keys are listed: an issue the issues scope adds meanwhile is not a candidate.
-    const ours = (await readOwn(ctx, "recent_issues", [new Date(now().getTime() - 28 * DAY).toISOString()])).map((r) => String(r.key));
+    const ours = (await readOwn(ctx, "recent_issues", [new Date(now().getTime() - 28 * DAY_MS).toISOString()])).map((r) => String(r.key));
     const live = new Set<string>();
     for (let next: string | undefined; ; ) {
       const p = searchKeys(await call(ctx, "searchJiraIssuesUsingJql", { jql: "updated >= -30d ORDER BY updated ASC", fields: ["updated"], maxResults: PAGE, view: "compact", ...(next ? { nextPageToken: next } : {}) }));

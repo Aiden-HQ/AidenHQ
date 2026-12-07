@@ -1,7 +1,7 @@
 // Keeps the `aidenhq/review` commit status of each head in step with its verdict. A state change (a review recorded, posted or
 // failed, a finding answered, a push) announces the head with a module event; this subscriber turns each announced head into
 // one `github_commit_status` call effect.
-import type { HostApi } from "@aidenhq/core-sdk";
+import { text, type HostApi } from "@aidenhq/core-sdk";
 import { gatesAny, readConfig, type Entry } from "./config.ts";
 import { statusOf, verdict } from "./rubric.ts";
 import { readSetting } from "./settings.ts";
@@ -11,7 +11,6 @@ const HEAD_CHANGED = "code_review.head_changed";
 const CONTEXT = "aidenhq/review";
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-const text = (v: unknown): string => (typeof v === "string" ? v : "");
 
 export type CallEffect = { position: string; kind: "call"; connection: "github"; tool: "github_commit_status"; args: { repo: string; sha: string; context: string; state: string; description: string } };
 

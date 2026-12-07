@@ -2,7 +2,7 @@ import { totalmem } from "node:os";
 import { dirname } from "node:path";
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
-import { boardListen } from "../board/index.ts";
+import { boardListen, taskIdentifier } from "../board/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import { resultText, type HostPorts } from "../loop/index.ts";
@@ -253,7 +253,8 @@ export async function startCore(
       : (vendor.status?.(w) ?? Promise.resolve("unknown")),
   };
   const attests = host ? host.registry.attests : (deps.attests ?? (() => false));
-  const base = { now: deps.now ?? (() => new Date()), attests, ...(failedReply ? { failedReply } : {}) };
+  const origin = deps.board?.origin;
+  const base = { now: deps.now ?? (() => new Date()), attests, ...(failedReply ? { failedReply } : {}), ...(origin ? { taskLink: (n: number) => `${origin}/#/t/${taskIdentifier(n)}` } : {}) };
   const sourceList = new Map<string, LoadedSource>();
   if (host) registerSourceOps(host);
   // The apps gate's view of the install (its route table, who a visitor is): the deployed apps' keys and addresses come from it too.
