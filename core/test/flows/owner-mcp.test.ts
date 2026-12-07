@@ -636,6 +636,7 @@ test("build_guide serves the product's files in pages, then the instance's facts
 });
 
 // build_kit: the kit as files over one-time addresses, the built folder back, and propose_module on what was sent.
+const BOUNDS = { files: 200, file: 400_000, total: 800_000, isText: (s: string) => !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(s) };
 const HUB = new URL("../../modules/library-hub", import.meta.url).pathname;
 type Proposed = { name: string; base: string; files: Record<string, string>; plan: string };
 function kitTools(o: { existing?: Record<string, { path: string; data?: Buffer }[]>; owner?: () => boolean; proposed?: Proposed[]; propose?: () => ReturnType<typeof refuse> | undefined; notActivated?: string } = {}) {
@@ -645,6 +646,7 @@ function kitTools(o: { existing?: Record<string, { path: string; data?: Buffer }
       return known ? kitFiles(HUB, known, name) : { refused: "no such kit" };
     },
     kinds: KIT_KINDS,
+    bounds: BOUNDS,
     existing: async (name) => {
       const files = o.existing?.[name];
       return files ? { base: "c".repeat(40), files } : refuse("no_module", `no local module ${name}`);
@@ -746,11 +748,14 @@ test("build_kit refuses what has no kit, and an address serves no browser page, 
 
 test("build_kit with a module hands down the instance's files at its commit, leaving out its plan", async () => {
   const files = Object.entries({ "manifest.yaml": "protocol: 2\nname: mine\ntitle: M\ndescription: D.\n", "PLAN.md": "plan", "src/main.ts": "x", "agents/bot/AGENTS.md": "bot" }).map(([path, text]) => ({ path, data: Buffer.from(text) }));
-  const x = await setup({ register: kitTools({ existing: { mine: files, huge: [{ path: "manifest.yaml" }, { path: "src/big.js" }], bundled: [{ path: "dist/app.js" }, { path: "manifest.yaml", data: Buffer.from("m") }], keyed: [{ path: ".env", data: Buffer.from("S=1") }, { path: "manifest.yaml", data: Buffer.from("m") }] }, notActivated: "pinning is off" }) });
+  const x = await setup({ register: kitTools({ existing: { mine: files, huge: [{ path: "manifest.yaml" }, { path: "src/big.js" }], bundled: [{ path: "dist/app.js" }, { path: "manifest.yaml", data: Buffer.from("m") }], keyed: [{ path: ".env", data: Buffer.from("S=1") }, { path: "manifest.yaml", data: Buffer.from("m") }], binary: [{ path: "logo.png", data: Buffer.from([0, 159, 146, 150]) }], many: Array.from({ length: 201 }, (_, i) => ({ path: `f${i}.md`, data: Buffer.from("x") })) }, notActivated: "pinning is off" }) });
   // A file too large to read, or one a folder never carries (the proposal would delete it), refuses the download.
   expect((await x.tool("build_kit", { module: "huge" })).structuredContent?.code).toBe("too_large");
   expect((await x.tool("build_kit", { module: "bundled" })).structuredContent?.code).toBe("not_movable");
   expect((await x.tool("build_kit", { module: "keyed" })).structuredContent?.code).toBe("not_movable");
+  // What the proposal would refuse on the way back (binary, more files than it carries) refuses the download too.
+  expect((await x.tool("build_kit", { module: "binary" })).structuredContent?.code).toBe("not_movable");
+  expect((await x.tool("build_kit", { module: "many" })).structuredContent?.code).toBe("too_large");
   const r = await x.tool("build_kit", { module: "mine" });
   expect(r.isError ?? false).toBe(false);
   expect(r.structuredContent?.files).toBe(3);

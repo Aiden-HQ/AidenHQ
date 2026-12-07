@@ -92,7 +92,7 @@ function createTransfers(now: () => number = Date.now) {
 }
 
 /** An existing module's files as `module/<path>` entries: its plan left out; a file a folder never carries, or past the bounds, refuses the download. */
-function downloadable(files: { path: string; mode?: string; data?: Buffer }[]): Entry[] | Refusal {
+function downloadable(files: { path: string; mode?: string; data?: Buffer }[], bounds: ModuleBounds): Entry[] | Refusal {
   let bytes = 0;
   const out: Entry[] = [];
   for (const f of [...files].sort((x, y) => (x.path < y.path ? -1 : 1))) {
@@ -103,14 +103,20 @@ function downloadable(files: { path: string; mode?: string; data?: Buffer }[]): 
     if (SKIP.test(f.path)) return refuse("not_movable", `${f.path.slice(0, 120)} is a file a build folder never carries (secrets, build output): change this module in the instance repository`);
     // A file the instance repository's listing did not read (too large) is no part of a folder that moves whole.
     if (!f.data) return refuse("too_large", `${f.path.slice(0, 120)} is more than a build folder moves`);
-    bytes += f.data.length;
-    if (out.length >= UPLOAD_LIMITS.files || bytes > UPLOAD_LIMITS.bytes) return refuse("too_large", "this module is larger than a build folder moves");
+    // What the proposal would refuse on the way back: a download that cannot be proposed again would strand the owner.
+    const text = f.data.toString("utf8");
+    if (Buffer.byteLength(text) !== f.data.length || text.includes("\uFFFD") || !bounds.isText(text)) return refuse("not_movable", `${f.path.slice(0, 120)} is not a text file: a proposal carries text only, so change this module in the instance repository`);
+    bytes += text.length;
+    if (out.length >= bounds.files || text.length > bounds.file || bytes > bounds.total) return refuse("too_large", `this module is larger than a proposal carries (${bounds.files} files, ${bounds.total} characters): change it in the instance repository`);
     out.push({ path: `module/${f.path}`, data: f.data });
   }
   return out;
 }
 
+/** What a module proposal may hold (the sandbox's proposal checks): a download past it could not be proposed again. */
+type ModuleBounds = { files: number; file: number; total: number; isText(s: string): boolean };
 type BuildKitDeps = {
+  bounds: ModuleBounds;
   /** The archetypes' kits (the library hub's `kits/<kind>/`), the starting files of a new module named `name`, or why there is none. */
   kit(kind: string, name: string): { files: { path: string; text: string }[] } | { refused: string };
   kinds: readonly [string, ...string[]];
@@ -144,7 +150,7 @@ export function buildKit(d: BuildKitDeps): { tools: OwnerTool[]; routes: RawRout
         if (a.module) {
           const had = await d.existing(a.module);
           if ("kind" in had) return had;
-          const got = downloadable(had.files);
+          const got = downloadable(had.files, d.bounds);
           if ("kind" in got) return got;
           files = got;
           base = had.base;

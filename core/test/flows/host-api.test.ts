@@ -126,7 +126,7 @@ description: A path-token connection.
 worker: { entry: src/main.ts }
 connections:
   tokened:
-    transport: { kind: http, base: "https://vendor.test", auth: { path_token: tok_token, reads: [getMe] } }
+    transport: { kind: http, base: "https://vendor.test", auth: { path_token: tok_token, reads: [getMe, answerCallbackQuery], read_queries: { answerCallbackQuery: [callback_query_id] } } }
     tools: { read: [get] }
 `);
   writeFileSync(join(local, "tok", "src", "main.ts"), `export default { tools: { tokened: { get: async (a, ctx) => { try { return { ok: await ctx.http.fetch({ url: a.url, credential: true }) }; } catch (e) { return { error: String(e?.message ?? e) }; } } } } };`);
@@ -143,6 +143,12 @@ connections:
   expect(await get(at("/getMe"))).toEqual({ error: expect.stringContaining("names its token once") });
   expect(await get(at("/bot<token>/sendMessage?text=hi"))).toEqual({ error: expect.stringContaining("declares no read /sendMessage") });
   expect(seen.length).toBe(1);
+  // A read that lists its query parameters sends no others: a bare acknowledgement carries no text for anyone.
+  expect(await get(at("/bot<token>/answerCallbackQuery?callback_query_id=abc&text=hello"))).toEqual({ error: expect.stringContaining("sends only callback_query_id") });
+  expect(seen.length).toBe(1);
+  expect(await get(at("/bot<token>/answerCallbackQuery?callback_query_id=abc"))).toMatchObject({ ok: { status: 200 } });
+  expect(seen.length).toBe(2);
+  seen.length = 1;
   // A third-party module's declared read isn't trusted with the token (its code runs only in the Linux sandbox).
   if (linux) {
     await h.close();

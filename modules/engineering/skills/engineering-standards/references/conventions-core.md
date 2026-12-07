@@ -160,7 +160,7 @@ cite them) for any change under `core/`.
   order and checks its base before its first write; undo is a new revision, and undoing a change to an inherited value
   makes it inherit again. Defaults are never stored, and the loader writes manifest values only through `seedDefault`.
   An agent's change is rated from the effective change read under those locks, the rating is bound into the write's
-  digest and rechecked at execute; no agent tool refuses a request for its sender, except `record_decision`. Reads that gate money or authority (spend limits, autonomy) read the row in their own
+  digest and rechecked at execute; no agent tool refuses a request for its sender, except `record_decision`, which records only the owner's own words from a message in the run's input. Reads that gate money or authority (spend limits, autonomy) read the row in their own
   transaction, never the in-memory view. Enforced by: `core/test/flows/settings-revisions.test.ts`,
   `core/test/flows/settings-authority.test.ts`, `core/test/flows/settings-live.test.ts`, `core/test/flows/autonomy.test.ts`.
 - **[R:core.sandbox-one-record]** A sandbox's state lives only in `core.sandboxes`. The launcher keeps none: container

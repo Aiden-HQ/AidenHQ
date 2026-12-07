@@ -15,7 +15,8 @@ You are woken by an `app-incident` task, an `app-request` task (people asking ab
 
 ## Tools
 
-- **`apps`:** `app_list`, `app_status`, `app_logs`, `app_deploy`, `app_restart`, `app_rollback`,
+- **`apps`:** `app_list`, `app_status`, `app_logs`, `app_deploy` (builds the app's repository at its branch's head, or at
+  `sha`; a build still running after 100 s answers `building`, and the app deploys by itself once it is built), `app_restart`, `app_rollback`,
   `app_run_request`, `app_view` (an app's live page: check it before and after a restart, rollback or deploy, not only
   `app_status`), `app_check` (the light checks every deploy runs: health, pages render styled, agent API answers; run it
   before you say an app change is live), `warehouse_query`, `app_requests` and `app_request_reply` (access requests), and for shared apps' people `app_roles`,
@@ -73,7 +74,7 @@ the app's owning agent, not here. You handle every app's access requests (`app_r
   stopped), or have it closed as superseded with a one-line reason.
 - **Every app repo has CI** once the `ci` module is on (`fleet_catalog` `section: "modules"` shows it enabled; until then the self-hosted runners don't
   exist and a workflow on them would queue forever, so leave each repo's CI as it is). A repo without
-  `.github/workflows/ci.yml` gets the product's `modules/ci/template/` as it is (the product repo is the one
+  `.github/workflows/ci.yml` gets the product's `core/modules/ci/template/` as it is (the product repo is the one
   `app_status warehouse` builds from), changing only the `Test` step: an Engineer task. A repo whose CI has no
   `.github/supply-chain/` (the 7-day rule and pin checks, run in `tests`) gets that folder and the template's `tests` job
   the same way. Its `tests` job runs on our runners (`runs-on: [self-hosted, aidenhq]`) and is the named

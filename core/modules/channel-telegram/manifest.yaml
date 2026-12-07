@@ -18,9 +18,12 @@ connections:
       base: https://api.telegram.org
       auth:
         path_token: telegram_notify_bot_token
-        # What the module's own code reads with the bot token (the updates, and where a file the owner sent is); every
+        # What the module's own code reads with the bot token (the updates, where a file the owner sent is, and the bare acknowledgement of a button press, which sends nothing); every
         # other Bot API call is a planned write. `files`: it also downloads those files.
-        reads: [getUpdates, getFile]
+        reads: [getUpdates, getFile, getMe, answerCallbackQuery]
+        # The acknowledgement of a button press carries the press's id and nothing else (no text shown to anyone).
+        read_queries:
+          answerCallbackQuery: [callback_query_id]
         files: true
     # The Bot API's documented refusals that change nothing; a 401 or 403 (a revoked token, the bot blocked) is failed
     # already, so the notice queue tries the next channel.
@@ -31,7 +34,8 @@ connections:
     # A 200 is proof only when the Bot API's answer says `ok: true`.
     delivered: '"ok"\s*:\s*true'
     tools:
-      read: []
+      read:
+        - bot_link
       write:
         - send_notice
         - send_typing
@@ -45,7 +49,7 @@ connections:
           routes:
             - POST /bot%3Ctoken%3E/sendMessage
           only:
-            body: [chat_id, text, disable_web_page_preview]
+            body: [chat_id, text, disable_web_page_preview, reply_markup]
       send_typing:
         none: Telegram's "typing…" in the owner's own paired chat, while an answer is being written (the kernel sends it)
         verify:
@@ -73,6 +77,9 @@ connections:
       unpaired: send_unpaired
     # The owner's paired private chat is the owner: pairing (`/start <code>`) records which chat that is.
     attests: true
+    # The link the Board's pairing step opens in Telegram: the bot's own address, with the code as its `/start` argument.
+    pair_link: bot_link
+    pair_command: "/start {code}"
 # The bot's updates: `listen` long-polls getUpdates and pushes each one; the owner's messages reach the subscriber, which
 # hands them to an agent's chat (src/chat.ts). Pairing codes are redeemed in the same mapping.
 sources:
@@ -83,7 +90,7 @@ calls:
 subscribes:
   telegram_bot:
     handler: owner_chat
-    filter: { kind: [message] }
+    filter: { kind: [message, callback] }
 setup_flows:
   - id: phone
     label: Aiden on your phone
@@ -100,5 +107,6 @@ setup_flows:
           5. BotFather replies with a token: a long line of numbers, a colon and letters. Copy it, paste it below and press **Save**.
       - id: pair
         kind: wait
+        pairs: telegram_bot
         title: Start the chat
-        text: Open your new bot in Telegram and press **Start**. That chat becomes your chat with Aiden once the board shows it paired.
+        text: Open the link below on your phone (or scan its code) and press **Start** in Telegram. That chat becomes your chat with Aiden.

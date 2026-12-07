@@ -119,7 +119,7 @@ test("daemon.json gets the ceiling where it has no builder, replaces only the 5 
   expect(await caps(JSON.stringify(own))).toEqual(own);
 });
 
-test("the prune caps the build cache at the ceiling, trying buildx's flag first and the classic builder's after it", async () => {
+test("the prune caps the build cache as legacy's prune-docker: a week's unused first, then the ceiling (buildx's flag, then the classic builder's), each bounded", async () => {
   const root = mkdtempSync(join(tmpdir(), "ahq-docker-root-"));
   const gb = buildCacheCeilingGb(diskBytes(root));
   for (const buildxKnown of [true, false]) {
@@ -132,8 +132,9 @@ test("the prune caps the build cache at the ceiling, trying buildx's flag first 
     };
     const host = dockerHost({ exec, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
     await host.prune([]);
-    const caps = seen.filter((a) => a.startsWith("docker builder prune"));
-    expect(caps).toEqual(buildxKnown ? [`docker builder prune -af --max-used-space ${gb}GB`] : [`docker builder prune -af --max-used-space ${gb}GB`, `docker builder prune -af --keep-storage ${gb}GB`]);
+    const caps = seen.filter((a) => a.includes("docker builder prune"));
+    const t = "timeout -k 30s 15m docker builder prune -af";
+    expect(caps).toEqual([`${t} --filter until=168h`, `${t} --max-used-space ${gb}GB`, ...(buildxKnown ? [] : [`${t} --keep-storage ${gb}GB`])]);
   }
 });
 

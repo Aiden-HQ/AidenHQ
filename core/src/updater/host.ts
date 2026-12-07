@@ -106,6 +106,21 @@ const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; render(release: CoreManifest): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
+  // The host daemon's build cache (app images build there, core/launcher/appbuild.ts), as legacy ops/prune-docker.sh: what no
+  // build used for 7 days goes, then the cache is cut to its ceiling (daemon.ts buildCacheCeilingGb).
+  const capBuildCache = async () => {
+    // Bounded as legacy's (`timeout -k`): `timeout` kills its whole process group, the buildx plugin docker hands the prune to
+    // included, so a daemon that stops answering never holds the updater's lock.
+    const prune = (...a: string[]) => run(["timeout", "-k", "30s", "15m", "docker", "builder", "prune", "-af", ...a]);
+    const aged = await prune("--filter", "until=168h");
+    const root = await run(["docker", "info", "-f", "{{.DockerRootDir}}"], { timeoutMs: 15_000 });
+    const gb = buildCacheCeilingGb(root.code === 0 && root.out.trim() ? diskBytesAt(root.out.trim()) : undefined);
+    // `--max-used-space` is the current flag; an older daemon knows only `--keep-storage`.
+    let capped = await prune("--max-used-space", `${gb}GB`);
+    if (capped.code !== 0) capped = await prune("--keep-storage", `${gb}GB`);
+    for (const [what, r] of [["the week's unused build cache", aged], ["the build cache over its ceiling", capped]] as const)
+      if (r.code !== 0) throw new Error(`pruning ${what} failed (${r.code}): ${r.err.trim().slice(0, 300)}`);
+  };
   const composeFile = join(paths.opt, "compose.yaml");
   const project = o.project ?? PROJECT;
   const compose = o.compose ?? ["docker", "compose", "-p", project, "-f", composeFile];
@@ -414,11 +429,8 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
         // Kept only when the label's key exists, whatever its value; an unreadable inspection keeps the image.
         if (labels.success && !(labels.data && KEEP_LABEL in labels.data)) await run(["docker", "image", "rm", row.ID]);
       }
-      // The ceiling is a share of the disk Docker's data root lives on (legacy's ops/prune-docker.sh), least recently used first. buildx and
-      // the classic builder each know one flag form (`--max-used-space`, `--keep-storage`): the first failing is expected on an older CLI.
-      const root = await run(["docker", "info", "-f", "{{.DockerRootDir}}"]);
-      const cap = `${buildCacheCeilingGb(root.code === 0 && root.out.trim() ? diskBytesAt(root.out.trim()) : undefined)}GB`;
-      if ((await run(["docker", "builder", "prune", "-af", "--max-used-space", cap])).code !== 0) await ok(["docker", "builder", "prune", "-af", "--keep-storage", cap], "capping the build cache");
+      await capBuildCache();
     },
+    capBuildCache,
   };
 }

@@ -12,6 +12,7 @@ import { gitCache, localCodeHost } from "../../src/sandbox/index.ts";
 // an entry the download leaves out (a symlink, a submodule) must refuse it rather than be silently deleted by the proposal.
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+const BOUNDS = { files: 200, file: 400_000, total: 800_000, isText: (s: string) => !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(s) };
 const hub = join(import.meta.dir, "../../modules/library-hub");
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -44,6 +45,7 @@ async function instance(extra: Extra): Promise<ReturnType<typeof buildKit>> {
       return k ? kitFiles(hub, k, name) : { refused: "no kit" };
     },
     kinds: KIT_KINDS,
+    bounds: BOUNDS,
     existing: (name) => instanceModule(cache, "local/instance", name),
     propose: async () => ({ commit: "d".repeat(40) }),
     stillOwner: async () => true,

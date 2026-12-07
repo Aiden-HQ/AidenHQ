@@ -253,6 +253,11 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         if (!(e instanceof Busy)) throw e;
       });
     },
+    cache: async () => {
+      await withLock(dir, () => host.capBuildCache()).catch((e: unknown) => {
+        if (!(e instanceof Busy)) throw e;
+      });
+    },
     live: async () => good(await probe().get("http://127.0.0.1:3121/live")),
     ready: async () => good(await probe().get("http://127.0.0.1:3121/ready")),
     deadman: async () => cfg.read().deadman_url,

@@ -740,12 +740,37 @@ export class Workspace {
   }
 
   async gmailDraft(m: MailInput): Promise<{ draft_id: string; message_id: string; thread_id: string }> {
+    if (m.draft_id !== undefined) throw new Error("draft_id is a gmail_send argument: leave it out of gmail_draft");
     const d = await this.g.request<{ id: string; message: { id: string; threadId: string } }>("POST", `${GMAIL}/drafts`, {}, { message: await this.outgoing(m) });
     return { draft_id: d.id, message_id: d.message.id, thread_id: d.message.threadId };
   }
 
-  /** `token` stamps the message with SEND_HEADER, the durable provenance of an agent's send (reach.ts SendLedger). */
+  /** Deletes exactly one draft (Gmail's drafts.delete): its message and thread are untouched. Answers the id it asked Gmail to delete. */
+  async gmailDraftDelete(draftId: string): Promise<{ draft_id: string; deleted: true }> {
+    await this.g.request("DELETE", `${GMAIL}/drafts/${encodeURIComponent(draftId)}`, {});
+    return { draft_id: draftId, deleted: true };
+  }
+
+  /** `token` stamps the message with SEND_HEADER, the durable provenance of an agent's send (reach.ts SendLedger). `draft_id` sends the
+   *  approved text through Gmail's drafts/send, which consumes the draft as it sends, so the source draft is not left to be sent twice. */
   async gmailSend(m: MailInput, token?: string): Promise<{ message_id: string; thread_id: string }> {
+    if (m.draft_id !== undefined) {
+      // The draft's own stored thread and subject keep the sent message in its conversation, whether the draft was a reply or a new
+      // message. The approved (signed) text replaces the draft's body as drafts/send sends it; Gmail deletes the draft as it sends.
+      const d = await this.g.get<{ message?: { threadId?: string; payload?: { headers?: { name: string; value: string }[] } } }>(`${GMAIL}/drafts/${encodeURIComponent(m.draft_id)}`, { format: "metadata" });
+      const held = d.message;
+      if (!held) throw new Error(`draft ${m.draft_id} has no message: nothing was sent`);
+      if (m.thread_id !== undefined && m.thread_id !== held.threadId) throw new Error(`draft ${m.draft_id} is in thread ${held.threadId ?? "(none)"}, not ${m.thread_id}: nothing was sent`);
+      if (m.subject !== undefined) throw new Error("a send through draft_id keeps the draft's own subject: leave subject out");
+      const heldHeader = (name: string) => held.payload?.headers?.find((h) => h.name.toLowerCase() === name)?.value;
+      const subject = heldHeader("subject");
+      if (!subject) throw new Error(`draft ${m.draft_id} has no subject: nothing was sent`);
+      // The draft's own reply headers are kept, so a draft written as a reply still quotes the message it answers.
+      const inReplyTo = heldHeader("in-reply-to"), references = heldHeader("references");
+      const raw = mimeMessage({ to: m.to, cc: m.cc, bcc: m.bcc, subject, body: mailText(m.body), ...(inReplyTo ? { inReplyTo } : {}), ...(references ? { references } : {}), ...(token ? { token } : {}) });
+      const sent = await this.g.request<{ id: string; threadId: string }>("POST", `${GMAIL}/drafts/send`, {}, { id: m.draft_id, message: { raw, ...(held.threadId ? { threadId: held.threadId } : {}) } });
+      return { message_id: sent.id, thread_id: sent.threadId };
+    }
     const sent = await this.g.request<{ id: string; threadId: string }>("POST", `${GMAIL}/messages/send`, {}, await this.outgoing(m, token, true));
     return { message_id: sent.id, thread_id: sent.threadId };
   }
@@ -1079,7 +1104,7 @@ export function fromHeader(name: string | undefined, address: string): string {
   if (!n) return address;
   return /^[\x20-\x7e]*$/.test(n) ? `"${n}" <${address}>` : `${encoded(n)} <${address}>`;
 }
-export interface MailInput { to: string[]; cc?: string[]; bcc?: string[]; subject?: string; body: string; thread_id?: string }
+export interface MailInput { to: string[]; cc?: string[]; bcc?: string[]; subject?: string; body: string; thread_id?: string; draft_id?: string }
 
 const FOLD = "\r\n ";
 /** Refused if it could end the header (CR or LF). */
