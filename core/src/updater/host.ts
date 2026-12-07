@@ -26,9 +26,17 @@ export const CI_NET_ENV: Record<string, string> = { NET: "aidenhq-ci", BRIDGE: "
 const ciFirewallMarker = (paths: Pick<Paths, "run">) => join(paths.run, "firewall", "ci");
 export type Exec = (argv: string[], o?: { stdinFile?: string; stdoutFile?: string; timeoutMs?: number; env?: Record<string, string> }) => Promise<Result>;
 
+/** Stack frames after an error (`    at foo (/x:1:2)`) carry locations, not the cause: the last non-frame line is the message. */
+const withoutStack = (lines: string[]): string => {
+  let end = lines.length;
+  while (end > 1 && /^\s+at\s/.test(lines[end - 1] ?? "")) end--;
+  return lines.slice(0, end).join("\n");
+};
+
 /** The end of a failed command's output for a one-line message: docker pull progress at the start never hides the real cause. */
 export const outputTail = (r: Pick<Result, "out" | "err">, limit = 400): string => {
-  const text = (r.err.trim() || r.out).replace(/\s+/g, " ").trim();
+  const whole = (r.err.trim() ? r.err : r.out).trim();
+  const text = withoutStack(whole.split("\n")).replace(/\s+/g, " ").trim() || whole.replace(/\s+/g, " ").trim();
   return text.length > limit ? `…${text.slice(-limit)}` : text;
 };
 

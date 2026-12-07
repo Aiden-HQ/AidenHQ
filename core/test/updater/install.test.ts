@@ -177,6 +177,23 @@ test("a failure before the first step names the manifest fetch and writes the lo
   expect(failed[0]).toContain(w.deps.logFile ?? "");
 });
 
+test("a setup-link failure through the kernel keeps its whole output in the log, not the one-line truncation", async () => {
+  const w = world();
+  const cause = `EACCES: provisioning the vault files ${"detail ".repeat(80)}the end of the cause`;
+  w.deps.kernel = async () => {
+    throw new CommandFailed("aidenhq setup-link", { code: 1, out: "", err: `Pulling fs layer: ${"progress ".repeat(80)}\n${cause}` });
+  };
+  expect(await install(w.deps, FLAGS)).toBe(1);
+  const failed = w.out.filter((l) => l.startsWith("install failed at "));
+  expect(failed.length).toBe(1);
+  expect(failed[0]).toContain("setup link");
+  expect(failed[0]).toContain("the end of the cause");
+  expect(failed[0]).toContain("…");
+  const log = readFileSync(w.deps.logFile ?? "", "utf8");
+  expect(log).toContain("progress progress progress");
+  expect(log).toContain(cause.trim());
+});
+
 test("a failed log write never masks the original error, and the line says the log could not be written", async () => {
   const w = world();
   w.deps.logFile = "/dev/null/nope/aidenhq-install.log";

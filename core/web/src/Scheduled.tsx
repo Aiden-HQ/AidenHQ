@@ -94,8 +94,9 @@ function ScheduleRow({ r, stale, reload, onSignIn }: { r: ScheduledRow; stale: b
       setEditing(false);
       return "Saved. The next run follows the new time.";
     });
+  const failedLast = r.last?.state === "failed" || r.last?.state === "refused";
   return (
-    <article className={`sched-row${r.paused ? " paused" : ""}`}>
+    <article className={`sched-row${r.paused ? " paused" : ""}${failedLast ? " failed" : ""}`}>
       <div className="sched-main">
         <h3 className="sched-title">
           {r.task ? <a href={`#/t/${r.task}`}>{r.title}</a> : r.title}
@@ -107,6 +108,12 @@ function ScheduleRow({ r, stale, reload, onSignIn }: { r: ScheduledRow; stale: b
       </div>
       <div className="sched-last" aria-label="Last due">
         {r.lastRunAt ? <span className="sched-last-at" title="The last time this schedule came due. A paused schedule skips its slots.">Last due {agoLabel(r.lastRunAt)}</span> : <span className="none">Hasn't come due yet</span>}
+        {r.last && (
+          <span className={`sched-result${failedLast ? " bad" : ""}`}>
+            {failedLast ? "Failed" : r.last.state === "done" ? "Worked" : r.last.state}
+            {failedLast && r.last.why ? `: ${r.last.why.text.slice(0, 120)}` : ""} · <a href={`#/r/${r.last.run}`}>{failedLast ? "See why" : "Open run"}</a>
+          </span>
+        )}
       </div>
       <div className="sched-actions">
         <button className="btn sm" disabled={busy || r.paused || stale} onClick={() => void run()}>Run now</button>

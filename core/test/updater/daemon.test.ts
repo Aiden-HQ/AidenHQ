@@ -187,3 +187,29 @@ test("CommandFailed keeps both streams whole in detail() and only the end in its
   expect(detail).toContain("stderr:\nReading package lists...\nerr cause");
   expect(detail).toContain("stdout:\nSetting up docker-ce\nstdout cause");
 });
+
+test("outputTail drops trailing stack frames so the error line survives, keeping the end and marking the cut", async () => {
+  const progress = "Pulling fs layer:".padEnd(500, "x");
+  const frames = Array.from({ length: 40 }, (_, i) => `    at frame${i} (/home/runner/x.ts:${i}:1)`).join("\n");
+  const exec: Exec = async () => ({ code: 1, out: "", err: `Pulling fs layer: ${progress}\nEACCES: provisioning the vault files\n${frames}` });
+  const host = dockerHost({ paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tail-stack-")) }, exec, daemonFile: join(mkdtempSync(join(tmpdir(), "ahq-tail-stack-")), "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const error = await host.pull(["ghcr.io/aiden-hq/aidenhq:x"]).then(() => null, (e: unknown) => e);
+  if (!(error instanceof CommandFailed)) throw new Error("pull did not fail with CommandFailed");
+  expect(error.message).toContain("EACCES: provisioning the vault files");
+  expect(error.message).not.toContain("at frame");
+  expect(error.message).not.toContain("Pulling fs layer:xxxxx");
+  expect(error.message).toContain("…");
+  // detail() still carries the frames whole for the log.
+  expect(error.detail()).toContain("at frame39");
+});
+
+test("outputTail reports the last characters of long output when there is no stack", async () => {
+  const head = "start ".repeat(200);
+  const exec: Exec = async () => ({ code: 1, out: "", err: `${head}the real cause at the end` });
+  const host = dockerHost({ paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tail-end-")) }, exec, daemonFile: join(mkdtempSync(join(tmpdir(), "ahq-tail-end-")), "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const error = await host.pull(["ghcr.io/aiden-hq/aidenhq:x"]).then(() => null, (e: unknown) => e);
+  if (!(error instanceof CommandFailed)) throw new Error("pull did not fail with CommandFailed");
+  expect(error.message.endsWith("the real cause at the end")).toBe(true);
+  expect(error.message.startsWith("pulling ghcr.io/aiden-hq/aidenhq:x failed (exit 1): …")).toBe(true);
+  expect(error.message.length).toBeLessThan(470);
+});

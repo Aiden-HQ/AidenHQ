@@ -140,21 +140,22 @@ export function renderCaddy(e: Exposure): string {
     case "local":
       return `${HEAD}${off(GLOBAL)}${LOOPBACK}`;
     case "public": {
-      const tls = `	tls {
-		issuer acme {
+      const acme = `		issuer acme {
 			profile shortlived
 			disable_http_challenge
 		}
-	}
+`;
+      const tls = (args = "") => `	tls${args} {
+${acme}	}
 `;
       const global = GLOBAL.replace("	servers {", `	default_sni ${e.ip}\n	on_demand_tls {\n		ask http://${GATE}/.aidenhq/door-ask\n	}\n	servers {`);
       // An app's door is one label under the sslip name; its certificate is ordered at the first handshake, only if the kernel says an app lives there.
       return `${HEAD}${global}${LOOPBACK}https://${e.ip} {
-${tls}	import outside
+${tls()}	import outside
 	import response
 }
 https://${signinHost(e.ip)} {
-${tls}	import outside
+${tls(" force_automate")}	import outside
 	import response
 	header Cache-Control no-store
 }

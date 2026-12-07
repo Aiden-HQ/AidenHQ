@@ -1,0 +1,30 @@
+protocol: 2
+name: "kit"
+title: Triage Bot
+description: Sorts a feed into act, delegate or ignore.
+requires: [chief-of-staff]
+agents:
+  kit:
+    name: Triage Bot
+    description: Sorts a named feed (a Slack channel) into act, delegate or ignore and files tasks for the ones that need action; does not do the work itself.
+    reports_to: chief-of-staff
+    skills: [tasks.delegate-work]
+    connections:
+      slack?: read
+      apps?: [web_view, app_view]
+    teammate:
+      job: Triages your feed
+      sample: "12 new in the feed: 2 need you, 3 handed on, the rest ignored."
+      face: { hair: bun, accessory: pencil, body: badge, skin: 1, hair_color: 6, palette: 8 }
+routines:
+  kit-sweep:
+    title: Triage the feed
+    agent: kit
+    description: |
+      Today is {{date}}. Follow "Each run" in your instructions for the feed items you were given.
+    concurrency: skip_if_active
+    # Fill `resource` with the feed (a Slack channel id).
+    event:
+      connection: slack
+      resource: [CHANNEL_ID]
+      kind: [message]

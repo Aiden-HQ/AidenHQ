@@ -1,5 +1,6 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
+import { createHash } from "node:crypto";
 import { AppName, fenced, parse, str, who } from "./util.ts";
 
 // What people asked of the apps (the kernel files the viewer's thread; this module keeps the requests and answers). Ported from
@@ -72,24 +73,42 @@ async function feedbackSignal(r: z.infer<typeof NewRequest>, ctx: HostApi): Prom
   return { id, status: "open" };
 }
 
-const OwnerRequest = z.object({ id: Id, app: z.string(), email: z.string(), text: z.string().min(1).max(8000) });
+const FromOwner = z.strictObject({ comment: z.uuid(), app: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/) });
+const OwnerWords = z.union([z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() }), z.object({ id: z.string(), body: z.string(), owner: z.string().nullable() })]);
+const Sharing = z.object({ host: z.string().nullable() }).nullable();
+const REQUEST_MAX = 8000;
+
+// Whether the owner's words name an app (its name or host) as a word of their own, never inside a longer name: a name followed by a
+// dot and another label is a longer host, and one beside an @ is part of an email address.
+const namesApp = (words: string, name: string) => new RegExp(`(^|[^a-z0-9.@-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9@-]|\\.[a-z0-9])`, "i").test(words);
 
 /**
- * The kernel's call when the owner asks, through their chief of staff, for an app's access to change (`tool:apps.request_owner`,
- * never an agent's tool): the owner's own words as an open access request from the owner as admin, for the app builder. Legacy's
- * `ownerRequest`: no intake limit (the owner is no visitor), and the id is derived from the owner's message, so a replay files
- * once and a second app named from the same message is refused.
+ * The owner's own message (`comment`, the kernel's `owner.words` checks it is theirs) filed word for word as an open access
+ * request from the owner as admin, for the app builder: no intake limit (the owner is no visitor), and the id is derived from the
+ * message, so a replay files once and a second app named from the same message is refused.
  */
-export async function requestOwner(input: unknown, ctx: HostApi): Promise<{ id: string }> {
-  const r = parse(OwnerRequest, input, "request_owner");
+export async function requestFromOwner(input: unknown, ctx: HostApi): Promise<unknown> {
+  const p = parse(FromOwner, input, "app_request_from_owner");
+  const refused = (code: string, why: string) => ({ ok: false, code, error: `${code}: ${why}` });
+  const words = OwnerWords.parse(await ctx.host("owner.words", { comment: p.comment }));
+  if ("kind" in words) return refused(words.code, words.why);
+  const app = Sharing.parse(await ctx.host("apps.sharing", { name: p.app }));
+  if (!app) return refused("unknown_app", `no app ${p.app}`);
+  // An app that is not shared has no people roles to change: the request would only wait for a refusal.
+  if (!app.host) return refused("not_shared", `${p.app} isn't a shared app, so it has no people or roles to change: share it first`);
+  // The owner's words name the app by name or host, so what they say about one app is never filed against another.
+  if (!namesApp(words.body, p.app) && !namesApp(words.body, app.host)) return refused("app_not_named", `the owner's message doesn't name ${p.app}: ask them which app`);
+  if (!words.owner) return refused("no_owner", "the owner has no account");
+  if (words.body.length > REQUEST_MAX) return refused("too_long", `the owner's message is over ${REQUEST_MAX} characters: ask them for a shorter request`);
+  const id = `req_${createHash("sha256").update(`owner-words:${words.id}`).digest("hex").slice(0, 12)}`;
   await ctx.db.query(
     "insert into requests (id, app, kind, email, name, role, text, context) values ($1, $2, 'access', $3, '', 'admin', $4, 'from the owner, through Aiden') on conflict (id) do nothing",
-    [r.id, r.app, r.email, r.text],
+    [id, p.app, words.owner.trim().toLowerCase(), words.body],
   );
-  const filed = (await ctx.db.query("select app from requests where id = $1", [r.id])).rows[0];
-  if (filed?.app !== r.app) throw new Error(`that message was already filed as a request on ${str(filed?.app)}`);
-  await ctx.events.append({ kind: "app.request", sourceId: `request:${r.id}`, body: { resource: r.app } });
-  return { id: r.id };
+  const filed = (await ctx.db.query("select app from requests where id = $1", [id])).rows[0];
+  if (filed?.app !== p.app) return refused("already", `that message was already filed as a request on ${str(filed?.app)}`);
+  await ctx.events.append({ kind: "app.request", sourceId: `request:${id}`, body: { resource: p.app } });
+  return { id, text: `filed as request ${id} on ${p.app}: delegate to the app builder (\`app-maintainer\`) naming only that id and the app; it acts with app_role_set` };
 }
 
 /** Takes back a request whose thread could not be told (the kernel's call): only while nobody has answered it. */

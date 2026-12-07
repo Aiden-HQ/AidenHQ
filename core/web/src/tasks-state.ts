@@ -84,6 +84,8 @@ export function useTasks(toast: Toast, onSignIn: () => void) {
     },
     merge: (c: Card, into: Card) => write({ gone: new Set([c.id]) }, () => tasksApi.merge(c.id, into.id), "merge").then((r) => r && toast(`Merged into ${into.title}`, { label: "Open", run: () => void (location.hash = `#/t/${into.identifier}`) })),
     retry: (c: Card) => write({}, () => tasksApi.retry(c.id), "retry").then((r) => r && toast(`${c.title} · trying again`)),
+    /** Stops the running work; the task stays open. */
+    stop: (c: Card) => write({}, () => tasksApi.stop(c.id), "stop").then((r) => r && toast(`${c.title} · stopped`)),
     /** Today's carried-over tasks, all at once, to Tomorrow: dated tomorrow in the board's zone, so they return to Today on the day. */
     carryOn: (cards: Card[]) => {
       const date = addDays(today(), 1);

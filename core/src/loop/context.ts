@@ -225,7 +225,9 @@ async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<
 
   const about = t.aside_of ? await asideText(tx, ref.ws, t.aside_of) : undefined;
   const index = d.skills();
-  const skills = agent.skills.flatMap((id) => {
+  // The skills every agent gets (the owner's `agent_skills_all`) join its own list.
+  const every = z.array(z.string()).catch([]).parse((await tx.query("select value from core.settings where workspace_id = $1 and key = 'agent_skills_all'", [ref.ws])).rows[0]?.value);
+  const skills = [...new Set([...agent.skills, ...every])].flatMap((id) => {
     const s = index.get(id);
     return s ? [{ id, summary: s.summary }] : [];
   });
