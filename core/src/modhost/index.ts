@@ -464,7 +464,12 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     return readAs({ module: call.module.name, agent: as }, c, "external", call);
   };
 
-  const notify = async (ref: AttemptRef, n: { key: string; notice: OwnerNotice; module: string }) => {
+  const notify = async (ref: AttemptRef | undefined, n: { key: string; notice: OwnerNotice; module: string }) => {
+    // From a source run (no attempt): one notice per key from the module, so a notice a source offers on every pass is told once.
+    if (!ref) {
+      await store.tx((tx) => recordNotice(tx, o.ws, { source: n.module, key: `notice:${n.key}`, actor: { kind: "system" }, notice: n.notice }));
+      return;
+    }
     // Recorded only while the attempt still holds its task, under the module's key on that task, so a retry records
     // nothing new; the notice intake delivers it from the log.
     const recorded = await store.tx(async (tx) =>
