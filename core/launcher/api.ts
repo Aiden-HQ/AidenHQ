@@ -224,22 +224,28 @@ export function controlServer(cfg: Config, runtime: string) {
   };
   const gb = (bytes: number) => Math.max(0, Math.floor(bytes / 1024 ** 3));
   const tsv = (file: string, ref: string, err = "", reason = "") => [file || "-", ref, err || "-", reason || "-"].join("\t");
-  // A container runs the product's own code when its image is one the release names, or it is a computer (every launcher kind but an app).
-  const isProduct = (ref: string, kind: string) => cfg.productImages.has(ref) || (kind !== "" && kind !== "app");
+  // A container runs the product's own code when it is a computer (every launcher kind but an app) or a release image run by the
+  // release's own stack. An image is the product's only while every container running it is (legacy's rule).
+  const isProduct = (ref: string, kind: string, project: string) => (kind !== "" && kind !== "app") || (project === cfg.composeProject && cfg.productImages.has(ref));
   async function stageImages(id: string, own: string, scanProduct: boolean, job: { cancelled: boolean }) {
     const dir = imagesDir(cfg.state, id), next = `${dir}.next`, work = join(next, "work");
     const ps = await docker(["ps", "-q", "--no-trunc"]);
     const running = ps.stdout.split("\n").filter(Boolean);
-    const pairs = running.length ? await docker(["inspect", "-f", `{{.Image}}\t{{.Config.Image}}\t{{index .Config.Labels "${LABEL.kind}"}}`, ...running]) : { exitCode: 0, stdout: "", stderr: "" };
+    const pairs = running.length ? await docker(["inspect", "-f", `{{.Image}}\t{{.Config.Image}}\t{{index .Config.Labels "${LABEL.kind}"}}\t{{index .Config.Labels "com.docker.compose.project"}}`, ...running]) : { exitCode: 0, stdout: "", stderr: "" };
     const mine = await docker(["image", "inspect", "-f", "{{.Id}}", own]);
-    // The check's own image comes last, so the release's image list alone judges it (a running box of the same image counts by its kind).
     // Each (image, name) pair is inventoried: an alias is a target of its own, and two images under one tag (a rolling
     // update) are two SBOMs of one target, which the scan reconciles as one inventory.
-    const seen = new Map<string, [string, string, boolean]>();
-    for (const l of [...pairs.stdout.split("\n"), mine.exitCode === 0 ? `${mine.stdout.trim()}\t${own}` : ""]) {
-      const [img, ref, kind = ""] = l.split("\t");
-      if (img && ref) seen.set(`${img}\t${ref}`, [ref, img, isProduct(ref, kind)]);
+    const seen = new Map<string, { ref: string; img: string; product: boolean }>();
+    const note = (img: string, ref: string, product: boolean) => {
+      const key = `${img}\t${ref}`;
+      seen.set(key, { ref, img, product: product && (seen.get(key)?.product ?? true) });
+    };
+    for (const l of pairs.stdout.split("\n")) {
+      const [img, ref, kind = "", project = ""] = l.split("\t");
+      if (img && ref) note(img, ref, isProduct(ref, kind, project));
     }
+    // The check's own image is the release's computer image.
+    if (mine.exitCode === 0) note(mine.stdout.trim(), own, cfg.productImages.has(own));
     rmSync(next, { recursive: true, force: true });
     mkdirSync(work, { recursive: true });
     // Whatever stays in the temp folder (a failure, a removal) is deleted; a published one has been renamed away.
@@ -247,17 +253,22 @@ export function controlServer(cfg: Config, runtime: string) {
       const lines: string[] = [];
       if (mine.exitCode !== 0) lines.push(tsv("", own, oneLine(mine.stderr, "docker image inspect failed")));
       let n = 0;
-      for (const [ref, img, product] of seen.values()) {
+      for (const { ref, img, product } of seen.values()) {
         if (job.cancelled) break;
         if (product && !scanProduct) {
           lines.push(tsv("", ref, "", PRODUCT_OUT_OF_SCOPE));
           continue;
         }
         const file = `${String(++n).padStart(3, "0")}.json`, name = `aidenhq-sbom-${id}-${n}`;
-        // `docker save` writes the image's size again: it must fit above the floor.
-        const size = Number((await docker(["image", "inspect", "-f", "{{.Size}}", img])).stdout.trim()) || 0;
-        if (freeBytes() - size < floorBytes) {
-          lines.push(tsv("", ref, `skipped: ${gb(freeBytes())} GB free, and the ${gb(size)} GB image does not leave room above the ${cfg.sbomMinFreeGb} GB floor`));
+        // The archive and the layers syft unpacks from it are each about the image's size: both must fit above the floor.
+        const sized = await docker(["image", "inspect", "-f", "{{.Size}}", img]);
+        const size = Number(sized.stdout.trim());
+        if (sized.exitCode !== 0 || !Number.isFinite(size) || size <= 0) {
+          lines.push(tsv("", ref, oneLine(sized.stderr, "the image's size could not be read")));
+          continue;
+        }
+        if (freeBytes() - 2 * size < floorBytes) {
+          lines.push(tsv("", ref, `skipped: ${gb(freeBytes())} GB free, and the ${gb(size)} GB image does not leave room to save and unpack it above the ${cfg.sbomMinFreeGb} GB floor`));
           continue;
         }
         const save = await docker(["save", "-o", join(work, "image.tar"), img], { timeoutMs: 30 * 60_000 });
@@ -281,6 +292,8 @@ export function controlServer(cfg: Config, runtime: string) {
       await stageHost(id, next, job);
       if (job.cancelled) return;
       if (ps.exitCode === 0 && pairs.exitCode === 0 && mine.exitCode === 0) writeFileSync(join(next, "complete"), "");
+      // The scope this inventory was made under: a launch under another one stages again.
+      writeFileSync(join(next, "scope"), scanProduct ? "product" : "own");
       writeFileSync(join(next, "index.tsv"), lines.map((l) => `${l}\n`).join(""));
       rmSync(dir, { recursive: true, force: true });
       renameSync(next, dir);
@@ -382,7 +395,10 @@ export function controlServer(cfg: Config, runtime: string) {
       if (!staging.has(id)) startStaging(id, (t) => stageBase(id, spec.base ?? "", t), "the base");
       throw new Problem(503, "busy", "staging the base image");
     }
-    if (spec.kind === "check" && spec.images && !existsSync(join(imagesDir(cfg.state, id), "index.tsv"))) {
+    const scopeFile = join(imagesDir(cfg.state, id), "scope");
+    const stagedScope = spec.kind === "check" && spec.images && existsSync(scopeFile) ? readFileSync(scopeFile, "utf8") : undefined;
+    if (spec.kind === "check" && spec.images && stagedScope !== (spec.scanProduct ? "product" : "own")) {
+      if (stagedScope !== undefined && !staging.has(id)) rmSync(imagesDir(cfg.state, id), { recursive: true, force: true });
       if (!staging.has(id)) startStaging(id, (t) => stageImages(id, spec.image, spec.scanProduct === true, t), "images");
       throw new Problem(503, "busy", "staging the images to scan");
     }

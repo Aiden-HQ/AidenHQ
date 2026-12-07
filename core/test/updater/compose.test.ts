@@ -182,6 +182,7 @@ test("the launcher's host package scan is told to leave the install's own folder
 test("the launcher is told the release's own images, so a scan covers them only where the install may push to the product source", () => {
   const launcher = parse(renderCompose(m, exposures.local!, { launcher: true }, Paths)).services.launcher as unknown as { environment: Record<string, string> };
   expect(launcher.environment.LAUNCHER_PRODUCT_IMAGES?.split(",").sort()).toEqual(Object.values(m.images).sort());
+  expect(launcher.environment.LAUNCHER_COMPOSE_PROJECT).toBe("aidenhq");
 });
 
 test("an adapter module gets its workspace id and only its own secret files, under its transport service's name", () => {

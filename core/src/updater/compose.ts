@@ -281,6 +281,7 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
         LAUNCHER_HOST_SKIP: [paths.opt, paths.data, paths.run].join(","),
         // The release's own images: a security scan covers them only where the install may push to the product source.
         LAUNCHER_PRODUCT_IMAGES: Object.values(m.images).join(","),
+        LAUNCHER_COMPOSE_PROJECT: PROJECT,
         KERNEL_URL: `http://127.0.0.1:${BOARD_PORT}`,
         // The apps' networks join the gate and Postgres by container name; the pool is the one the gate also reads.
         LAUNCHER_APP_MEMBERS: `gate=${GATE_CONTAINER},postgres=${POSTGRES_CONTAINER}`,

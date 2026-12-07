@@ -38,6 +38,9 @@ const Env = z.object({
   // Folders (absolute, comma-separated) the host's package scan leaves out besides its fixed list: the install's own.
   // The release's own images (comma-separated references): a scan leaves them out unless the install may push to the product source.
   LAUNCHER_PRODUCT_IMAGES: z.string().default("").transform((v) => v.split(",").filter(Boolean)),
+  // The compose project of the release's own stack: a container of it running a release image is the product's; the same image run
+  // beside it (the owner's own) is not.
+  LAUNCHER_COMPOSE_PROJECT: z.string().min(1).default("aidenhq"),
   // The room a scan target needs on the launcher's disk, in GB (legacy's floor): under it the target is a skipped line, not a scan.
   LAUNCHER_SBOM_MIN_FREE_GB: z.coerce.number().int().nonnegative().default(30),
   LAUNCHER_HOST_SKIP: z.string().default("").transform((v) => v.split(",").filter(Boolean)).pipe(z.array(z.string().refine(isAbsolute, "an absolute path"))),
@@ -70,6 +73,7 @@ export function loadConfig(env: Record<string, string | undefined>) {
     ciFirewall: e.LAUNCHER_CI_FIREWALL,
     hostSkip: e.LAUNCHER_HOST_SKIP,
     productImages: new Set(e.LAUNCHER_PRODUCT_IMAGES),
+    composeProject: e.LAUNCHER_COMPOSE_PROJECT,
     sbomMinFreeGb: e.LAUNCHER_SBOM_MIN_FREE_GB,
     apps: { members: parseMembers(e.LAUNCHER_APP_MEMBERS), pool: parsePool(e.LAUNCHER_APP_POOL) },
     network: { name: e.LAUNCHER_NETWORK, bridge: e.LAUNCHER_NET_BRIDGE, subnet: e.LAUNCHER_NET_SUBNET, gateway: e.LAUNCHER_NET_GATEWAY },

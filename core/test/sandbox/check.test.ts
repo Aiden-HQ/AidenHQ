@@ -75,6 +75,8 @@ const launcherEnv = () => ({
   SANDBOX_RUNTIME: "runc",
   // The check's own image is the release's (the product's) here.
   LAUNCHER_PRODUCT_IMAGES: IMAGE,
+  // Room is not what these tests are about (a small runner must still scan); the floor has its own test.
+  LAUNCHER_SBOM_MIN_FREE_GB: "0",
   ...(linux ? {} : { LAUNCHER_BOX_LISTEN: `0.0.0.0:${boxPort}`, LAUNCHER_BOX_URL: `http://${hostIp}:${boxPort}` }),
 });
 const boxUrl = () => (linux ? `http://${NET.gateway}:8200` : `http://${hostIp}:${boxPort}`);
@@ -307,6 +309,18 @@ test("an install that cannot push to the product source scans none of the produc
   expect(lines.some((l) => l[0] === "host" && l[1] !== "-") || !linux).toBe(true);
 }, 25 * 60_000);
 
+test("an image the owner also runs outside the release's stack stays in scope", async () => {
+  const x = await kernel([]);
+  const own = sh("docker", ["run", "-d", "--entrypoint", "sleep", IMAGE, "600"]).trim();
+  try {
+    const { id } = await check(x, ["aidenhq-sbom", "true"], { images: true, timeoutMs: 15 * 60_000 });
+    const lines = (await text(id, "sbom/targets.tsv")).split("\n").filter(Boolean).map((l) => l.split("\t"));
+    expect(lines.find((l) => l[0] === `image:${IMAGE}`)?.slice(1)).toEqual([expect.stringMatching(/^\d{3}\.json$/), "", ""]);
+  } finally {
+    sh("docker", ["rm", "-f", own]);
+  }
+}, 25 * 60_000);
+
 test("a launcher whose disk is under the free-space floor leaves the host and every image out as skipped lines", async () => {
   // The box listener's address is fixed on Linux, so the usual launcher steps aside for this one and comes back after.
   proc?.kill();
@@ -322,7 +336,7 @@ test("a launcher whose disk is under the free-space floor leaves the host and ev
     const { id } = await check(x, ["aidenhq-sbom", "true"], { images: true });
     const lines = (await text(id, "sbom/targets.tsv")).split("\n").filter(Boolean).map((l) => l.split("\t"));
     expect(lines.find((l) => l[0] === "host")?.slice(0, 3)).toEqual(["host", "-", expect.stringMatching(/^skipped: \d+ GB free, under the 100000000 GB floor$/)]);
-    expect(lines.find((l) => l[0] === `image:${IMAGE}`)?.[2]).toMatch(/^skipped: \d+ GB free, and the \d+ GB image does not leave room above the 100000000 GB floor$/);
+    expect(lines.find((l) => l[0] === `image:${IMAGE}`)?.[2]).toMatch(/^skipped: \d+ GB free, and the \d+ GB image does not leave room to save and unpack it above the 100000000 GB floor$/);
     // The repo is the checkout, which needs no room.
     expect(lines.find((l) => l[0] === "repo:local/demo")?.[1]).toBe("001.json");
   } finally {
