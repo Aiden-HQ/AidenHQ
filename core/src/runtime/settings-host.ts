@@ -27,8 +27,10 @@ function factsOf(m: LoadedModule): ModuleFacts {
     settings: m.manifest.settings ?? {},
     writeTools: connections.flatMap(([c, d]) => [...d.tools.write, ...(d.tools.destructive ?? [])].map((t) => `${c}.${t}`)),
     safeguard: m.manifest.provides !== undefined,
-    foreign: m.manifest.services !== undefined,
+    // An adapter's connection runs in the release's own container for the module (`foreign` in the release manifest), as a service of its own does.
+    foreign: m.manifest.services !== undefined || Object.values(m.manifest.connections ?? {}).some((c) => c.transport.kind === "adapter"),
     serviceSettings: serviceSettings(m.manifest.services),
+    ...(m.manifest.adapter_env ? { adapterEnv: m.manifest.adapter_env } : {}),
     validates: m.bundle !== undefined,
     // Every secret the owner may paste: shapes come from the host-bound declarations.
     secrets: Object.fromEntries(pasteableSecrets(m).map((k) => [k, m.manifest.secrets?.[k]?.shape ? { shape: m.manifest.secrets[k].shape } : {}])),
@@ -44,6 +46,7 @@ export function registrySettingsPorts(ws: WorkspaceId, host: () => ModuleHost | 
     // The registry is one workspace's: another workspace sees no modules, and is never validated against them.
     modules: (w) => (w === ws ? [...(host()?.registry.modules.values() ?? [])].map(factsOf) : []),
     ceilingOf,
+    organisations: (w) => (w === ws ? (host()?.organisations() ?? []) : []),
     shareSecrets: async (set, unset) => host()?.shareSecrets(set, unset) ?? { kind: "refused", code: "not_wired", why: "no module host runs in this build" },
     validate: async (w, module, input) => {
       const h = host();

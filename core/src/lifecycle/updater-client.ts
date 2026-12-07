@@ -44,9 +44,9 @@ export function updaterClient(call: (method: string, path: string, body?: unknow
       return s.config ? { config: s.config } : {};
     },
     async config(body: HostConfig): Promise<HostResult> {
-      const { revision, auto_update, timezone, exposure, domain, board_hostname, deadman_url, foreign_enabled, module_services } = body;
+      const { revision, auto_update, timezone, exposure, domain, board_hostname, app_front, deadman_url, foreign_enabled, foreign_env, module_services } = body;
       // Module services go as identifiers only: what they run is never named over the socket.
-      const r = await must("PUT", "/config", { revision, auto_update, timezone, exposure, domain, board_hostname, deadman_url, foreign_enabled, module_services: module_services.map((s) => ({ module: s.module, service: s.service })) });
+      const r = await must("PUT", "/config", { revision, auto_update, timezone, exposure, domain, board_hostname, app_front, deadman_url, foreign_enabled, foreign_env, module_services: module_services.map((s) => ({ module: s.module, service: s.service })) });
       // Busy (an update is running): the revision stays pending and the next pass pushes it again.
       if (r.status === 409) throw new Error("the updater is busy with an update; the settings are pushed again at the next pass");
       const parsed = HostResult.safeParse(r.body);
@@ -84,6 +84,8 @@ export type UpdateLoopDeps = {
   client: FullClient;
   review: UpdateReviewer;
   owner: OwnerNotice;
+  /** A stopped service, told to the fleet's operator (the `host.alert` event the monitoring module files a task from); answers whether a subscriber will file it. */
+  host: { alert(id: string, text: string, core: boolean): Promise<boolean> };
   refusals: Refusals;
   autoUpdate(): boolean;
   timezone(): string;
@@ -103,7 +105,10 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
   async function alerts(s: UpdaterStatus) {
     for (const a of s.alerts) {
       // Told once (the notice id is the alert's), then acknowledged so the updater stops listing it.
-      await d.owner.once(`updater:${a.id}`, a.text);
+      // A core service the owner hears of at once; any stopped service is also the operator's task, and one nobody files (no monitoring module) is the owner's too.
+      const service = /^service:(core|module):/.exec(a.id);
+      const filed = service ? await d.host.alert(a.id, a.text, service[1] === "core") : false;
+      if (service?.[1] === "core" || !filed) await d.owner.once(`updater:${a.id}`, a.text);
       await d.client.ack([a.id]);
     }
   }

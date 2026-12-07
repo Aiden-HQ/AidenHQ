@@ -99,6 +99,26 @@ describe("Teammates", () => {
     expect(posts(sent, "/api/settings/undo")[0]!.body).toEqual({ revision: "rev-1" });
   });
 
+  it("shows its own Slack app on the How to reach card with the module's word on it, and where to put it right", async () => {
+    const sent = kernel(
+      base((p) => {
+        if (p === "/api/agents/chief-of-staff") return { ...page(roster[0]!), chatTask: null };
+        if (p === "/api/agents/chief-of-staff/chats") return { current: null, currentRow: null, earlier: [], more: false };
+        if (p === "/api/teammates/chief-of-staff/reach")
+          return { rows: [{ id: "slack:slack_app", label: "Own Slack app", kind: "app", state: "needs", detail: "the bot token and the app-level token are from different apps", manage: { module: "slack", page: "slack" } }], address: false, bot: false };
+        return undefined;
+      }),
+    );
+    const el = await mount(createElement(TeammateView, { agentKey: "chief-of-staff", go: () => {}, onSignIn: () => {}, toast: () => {}, mobile: false }));
+    await settle();
+    expect(sent.some((r) => r.path === "/api/teammates/chief-of-staff/reach")).toBe(true);
+    const card = [...el.querySelectorAll(".reach-row")].find((r) => r.textContent?.includes("Own Slack app"));
+    expect(card?.textContent).toContain("from different apps");
+    expect(card?.textContent).toContain("Needs you");
+    expect(card?.querySelector<HTMLAnchorElement>("a")?.getAttribute("href")).toBe("#/agents/modules/slack");
+    expect(el.textContent).not.toContain("Coming with the next update");
+  });
+
   it("opens a teammate's chat on its chat task, posts a message to that chat, and lists its chats with New chat, the finished ones settled", async () => {
     const thread = {
       id: "t-chat", identifier: "WOR-1", title: "Chat with Aiden", status: "open", priority: "none", labels: [], assignee: "id-chief-of-staff", assigneeName: "Aiden", description: "", bucket: null, lane: null, files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null,

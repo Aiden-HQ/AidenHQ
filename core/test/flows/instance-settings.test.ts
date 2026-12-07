@@ -55,7 +55,7 @@ test("saving auto_update off through the revision API pushes the host config onc
   await until("the revision to settle", async () => (await w?.q("select host_state from core.revisions where id = $1", [applied[0]?.revision]))?.[0]?.host_state === "applied" || undefined);
 }, 30_000);
 
-function loop(p: ReturnType<typeof pair>, o: { auto?: boolean; now?: string; verdict?: "approve" | "reject" } = {}, shared = new Set<string>()) {
+function loop(p: ReturnType<typeof pair>, o: { auto?: boolean; now?: string; verdict?: "approve" | "reject"; filed?: boolean } = {}, shared = new Set<string>()) {
   const told: string[] = [];
   const reviewed: UpdateTarget[] = [];
   const seen = shared;
@@ -64,6 +64,7 @@ function loop(p: ReturnType<typeof pair>, o: { auto?: boolean; now?: string; ver
     client: p.client,
     review: async (t) => (reviewed.push(t), o.verdict === "reject" ? { decision: "reject", reason: "posts the vault" } : { decision: "approve", reason: "clean" }),
     owner: { once: async (id, text) => void told.push(`${id}|${text}`) },
+    host: { alert: async (id, text) => (told.push(`host:${id}|${text}`), o.filed ?? true) },
     refusals: { has: async (sha) => seen.has(sha), add: async (t) => void seen.add(t.manifestSha256) },
     autoUpdate: () => o.auto ?? true,
     timezone: () => "Asia/Dubai",
@@ -71,6 +72,25 @@ function loop(p: ReturnType<typeof pair>, o: { auto?: boolean; now?: string; ver
   });
   return { l, told, reviewed, clock };
 }
+
+test("a stopped core service's alert reaches the owner and the operator's event, a module's only the operator's", async () => {
+  const p = pair({ available: null });
+  await p.store.alert("service:core:caddy:123", "The caddy service has been stopped for over 5 minutes.");
+  await p.store.alert("service:module:prometheus:124", "The prometheus service has been stopped for over 5 minutes.");
+  const x = loop(p);
+  await x.l.tick();
+  expect(x.told).toEqual([
+    "host:service:core:caddy:123|The caddy service has been stopped for over 5 minutes.",
+    "updater:service:core:caddy:123|The caddy service has been stopped for over 5 minutes.",
+    "host:service:module:prometheus:124|The prometheus service has been stopped for over 5 minutes.",
+  ]);
+  // With no monitoring module to file the operator's task, a module's outage is the owner's notice instead.
+  await p.store.alert("service:module:grafana:125", "The grafana service has been stopped for over 5 minutes.");
+  const y = loop(p, { filed: false });
+  await y.l.tick();
+  expect(y.told).toEqual(["host:service:module:grafana:125|The grafana service has been stopped for over 5 minutes.", "updater:service:module:grafana:125|The grafana service has been stopped for over 5 minutes."]);
+  expect((await p.store.alerts()).every((a) => a.acked)).toBe(true);
+});
 
 test("alerts reach the owner once and are acknowledged", async () => {
   const p = pair({ available: null });
@@ -119,6 +139,7 @@ test("auto-update turned off while the review runs: nothing is started", async (
     client: p.client,
     review: async () => ((auto = false), { decision: "approve", reason: "clean" }),
     owner: { once: async () => {} },
+    host: { alert: async () => true },
     refusals: { has: async () => false, add: async () => {} },
     autoUpdate: () => auto,
     timezone: () => "Asia/Dubai",
@@ -180,7 +201,7 @@ test("the review is given the verified manifest", async () => {
 
 test("an accepted push whose answer can't be read stays pending; a refusal fails it", async () => {
   const answer = (status: number, body: unknown) => updaterClient(async () => ({ status, body }));
-  const push = { revision: "r1", auto_update: "off" as const, timezone: null, exposure: null, foreign_enabled: [], module_services: [] };
+  const push = { revision: "r1", auto_update: "off" as const, timezone: null, exposure: null, foreign_enabled: [], foreign_env: {}, module_services: [] };
   await expect(answer(200, null).config(push)).rejects.toThrow("can't be read");
   expect(await answer(422, null).config(push)).toMatchObject({ revision: "r1", state: "failed" });
 });

@@ -8,6 +8,7 @@ import { AgentId } from "../kinds/index.ts";
 import { HOST_KEYS, type Change, type Settings } from "../settings/index.ts";
 import type { Subject } from "../settings/index.ts";
 import { listed } from "./idmap.ts";
+import { withSqlite } from "./legacy.ts";
 import { TOOL_RENAMES } from "./map.ts";
 import type { Counts, StepCtx } from "./step.ts";
 
@@ -44,12 +45,16 @@ export function legacyConnections(root: string, legacy: z.infer<typeof GrantsJso
   const installed = z.object({ mcp_servers: z.record(z.string(), z.unknown()).optional() }).parse(existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : {});
   return new Set([...Object.keys(installed.mcp_servers ?? {}), ...Object.values(legacy.agents).flatMap((g) => Object.keys(g.tools))]);
 }
-/** Legacy `settings.edge` fields the new core keeps as settings of its own. */
-const EDGE_SETTINGS: Record<string, string> = { identity: "app_identity", team_domain: "access_team" };
+/** Legacy `settings.edge` fields the new core keeps as settings of its own, each as that setting's value. */
+const EDGE_SETTINGS: Record<string, [string, (v: unknown) => unknown]> = {
+  identity: ["app_identity", (v) => v],
+  team_domain: ["access_team", (v) => v],
+  // { address, port } in legacy, `<address>:<port>` in the new core (a value that isn't legacy's shape is refused as it is).
+  front: ["app_front", (v) => { const f = z.object({ address: z.string(), port: z.number() }).safeParse(v); return f.success ? `${f.data.address}:${f.data.port}` : v; }],
+};
 /** Why each other `edge` field is not carried. */
 const EDGE_DROPPED: Record<string, string> = {
   tunnel_id: "legacy's own Cloudflare tunnel for shared apps: the new core runs a tunnel only in its cloudflare exposure, linked by the owner",
-  front: "the address the front door reached legacy's gate on: the new core's gate has no front-door listener, so shared hosts behind the front door need one before they answer",
   my_apps: "the gate's My apps page: the new core has no such page",
   previews: "pull request previews at pr-<n>.<host>: the new core serves no preview hosts",
   test_user: "the account agents signed in to shared apps as: the new core's app sessions are the owner's own",
@@ -109,6 +114,31 @@ export async function teamsFinal(ctx: StepCtx): Promise<Counts> {
   return counts;
 }
 
+// ---- organisation
+
+const BOARD = "data/board/board.sqlite";
+
+/**
+ * The tail step before the credentials: the organisation legacy's board had chosen becomes the `organisation` setting. Saving it
+ * runs the one switch, which writes the catalogue's shared clients into the vault (setting them aside as there being no own
+ * value yet). The credentials step then carries what legacy's vault held: an organisation's client is the same value (nothing
+ * changes), an own app the owner pasted over it is saved as the owner's own value, as it was in legacy.
+ */
+export async function organisationTail(ctx: StepCtx): Promise<Counts> {
+  const counts = empty();
+  const id = await withSqlite(ctx.src.root, [BOARD], async (dbs) => dbs.get(BOARD)?.rows(z.object({ value: z.string() }), "select value from meta where key = 'organisation'")[0]?.value);
+  if (!id) return counts;
+  counts.legacy = 1;
+  const r = await saveIfDiffers(ctx, { kind: "setting", key: "organisation" }, id);
+  if (r === "saved" || r === "same") counts.imported = 1;
+  else {
+    const why = "refused" in r ? r.refused : "the core declares no organisation setting";
+    await ctx.owner.tx((tx) => listed(tx, ctx.ws, "tail", { kind: "setting", ref: "organisation", why: `${id}: ${why}; choose it again in Settings → Connections` }));
+    dropped(counts, "refused");
+  }
+  return counts;
+}
+
 // ---- module enablement and owner settings
 
 export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
@@ -154,11 +184,11 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
     else if (typeof r === "object" && "refused" in r) list("setting", key, r.refused, "refused");
   }
 
-  // The shared apps' front door: legacy kept it in `edge` (scripts/edge.ts), the new core in three settings of its own. Legacy's
+  // The shared apps' front door: legacy kept it in `edge` (scripts/edge.ts), the new core in settings of its own. Legacy's
   // sign-in for shared apps was Cloudflare Access when `app_login` was unset; the new default is the password.
   const edge = z.record(z.string(), z.unknown()).catch({}).parse(legacySettings.edge ?? {});
   const door: [string, unknown][] = [];
-  for (const [from, to] of Object.entries(EDGE_SETTINGS)) if (edge[from] !== undefined) door.push([to, edge[from]]);
+  for (const [from, [to, as]] of Object.entries(EDGE_SETTINGS)) if (edge[from] !== undefined) door.push([to, as(edge[from])]);
   if (legacySettings.edge !== undefined && legacySettings.app_login === undefined) door.unshift(["app_login", "access"]);
   for (const [key, value] of door) {
     counts.legacy++;

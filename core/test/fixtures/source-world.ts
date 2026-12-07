@@ -78,7 +78,7 @@ export async function sourceWorld(o: {
     db: { query: unavailable("db.query"), tx: unavailable("db.tx") },
     events: { append: unavailable("events.append") },
     http: { fetch: o.http ?? unavailable("http.fetch") },
-    stream: { open: unavailable("stream.open"), send: unavailable("stream.send") },
+    stream: { open: unavailable("stream.open"), send: unavailable("stream.send"), close: unavailable("stream.close") },
     secret: { header: unavailable("secret.header"), sign: unavailable("secret.sign") },
     notify: async (text, n) => void notices.push({ text, ...n }),
     services: { call: unavailable("services.call") },
@@ -125,6 +125,7 @@ export async function sourceWorld(o: {
           async send() {
             throw new Error("an SSE stream takes no frames back");
           },
+          async close() {},
         },
         async host(fn, args) {
           const api = ref.w?.core.sources;

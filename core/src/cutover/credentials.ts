@@ -40,9 +40,9 @@ const GoogleAccounts = z
   .object({ client_id: z.string().optional(), client_secret: z.string().optional(), refresh_token: z.string().min(1).optional(), primary: z.string().optional(), accounts: z.record(z.string(), GoogleAccount).optional() })
   .loose();
 
-const SLACK = "modules/slack/workspaces.json";
-const GOOGLE = "modules/google/google_oauth.json";
-const CONNECTOR = "modules/connections";
+export const SLACK = "modules/slack/workspaces.json";
+export const GOOGLE = "modules/google/google_oauth.json";
+export const CONNECTOR = "modules/connections";
 /** Code-point order: the same on every host, unlike a locale's. */
 const byCode = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -117,7 +117,7 @@ const officialDecl = (port: CredentialsPort, connection: string): Connection | u
 const text = (dir: string, name: string): string => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8").trim() : "");
 
 /** The one OAuth connection a module signs in with (a sibling borrowing it does not count), or none. */
-function oauthConnectionOf(m: Manifest | undefined): string | undefined {
+export function oauthConnectionOf(m: Manifest | undefined): string | undefined {
   const own = Object.entries(m?.connections ?? {}).filter(([, c]) => (c.transport.kind === "mcp" || c.transport.kind === "http") && typeof c.transport.auth === "object" && "oauth" in c.transport.auth);
   return own.length === 1 ? own[0]?.[0] : undefined;
 }
@@ -217,6 +217,51 @@ async function fillSettings(ctx: StepCtx, port: CredentialsPort, dir: string, co
   return waitingOn(port.decl(connection));
 }
 
+/**
+ * The settings of a module whose value legacy kept in its vault under the setting's own name (`jira_url`, `primer_mcp_url`): an
+ * address-like setting (declared `type: url`, or named `*_url`). The dry run's plan and the tail read the same list.
+ */
+export const vaultSettingKeys = (m: Manifest): string[] => Object.entries(m.settings ?? {}).filter(([k, d]) => d.type === "url" || k.endsWith("_url")).map(([k]) => k);
+
+/** Each such setting that has a legacy vault file and no value yet (an owner's own value stands) is saved from it, whether or not a sign-in came with it. */
+async function carrySettings(ctx: StepCtx, port: CredentialsPort, dir: string): Promise<void> {
+  for (const m of port.official().values()) {
+    for (const key of vaultSettingKeys(m)) {
+      const value = text(dir, key);
+      if (!value) continue;
+      const [cur] = await ctx.settings.read(ctx.ws, [{ kind: "setting", key }]);
+      if (cur && (cur.value === "" || cur.value === null || cur.value === undefined)) await saveIfDiffers(ctx, { kind: "setting", key }, value);
+    }
+  }
+}
+
+const ADDRESS_SETTING = /^\$\{settings\.([A-Za-z0-9_.-]+)\}$/;
+/** The one setting a connection's address is (`url: ${settings.<key>}`), as the release's own manifest declares it. */
+const addressSetting = (port: CredentialsPort, connection: string): string | undefined => {
+  for (const m of port.official().values()) {
+    const t = m.connections?.[connection]?.transport;
+    if (t?.kind === "mcp") return ADDRESS_SETTING.exec(t.url)?.[1];
+    if (t?.kind === "http") return ADDRESS_SETTING.exec(t.base)?.[1];
+  }
+  return undefined;
+};
+
+/**
+ * A sign-in made at an address other than the one the connection reads now (a legacy install pointed at its own ClickHouse, Jira or
+ * Primer server): the address legacy used becomes the connection's address setting, so the token goes where it was made. The
+ * setting's own rules (its host, https) still decide: an address it refuses stays unsaved and the sign-in is named to connect again.
+ * Returns what the connection now reads and the setting's refusal, if any.
+ */
+async function carryAddress(ctx: StepCtx, port: CredentialsPort, connection: string, was: string | undefined, now: Binding): Promise<{ binding: Binding; refused?: string }> {
+  const key = addressSetting(port, connection);
+  if (!key || !was || now.endpoint === was) return { binding: now };
+  const saved = await saveIfDiffers(ctx, { kind: "setting", key }, was);
+  if (typeof saved === "object") return { binding: now, refused: "refused" in saved ? `setting ${key} would not take it: ${saved.refused}` : `no setting ${key}` };
+  // The kernel's view of its settings follows a saved row a moment later.
+  for (let i = 0; i < 100 && port.binding(connection).endpoint !== was; i++) await Bun.sleep(100);
+  return { binding: port.binding(connection) };
+}
+
 /** The connections the owner added in legacy, by name. */
 async function addedConnections(root: string): Promise<string[]> {
   return withSqlite(root, ["data/kernel/kernel.db"], async (dbs) => {
@@ -252,11 +297,11 @@ async function everySaved(ctx: StepCtx, port: CredentialsPort, connections: stri
 }
 
 /** The connections of a module that sign with one of its keys (a key header or a path token). */
-const signingWith = (m: Manifest, name: string): string[] =>
+export const signingWith = (m: Manifest, name: string): string[] =>
   Object.entries(m.connections ?? {})
     .filter(([, c]) => {
       const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
-      return typeof auth === "object" && (("path_token" in auth && auth.path_token === name) || ("header" in auth && auth.secret === name));
+      return typeof auth === "object" && (("path_token" in auth && auth.path_token === name) || ("secret" in auth && auth.secret === name));
     })
     .map(([c]) => c);
 
@@ -273,6 +318,8 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
   if (!port) throw new Error("credentials: the tail stage needs the module host to carry legacy's sign-ins");
   const drop = (why: string) => void (counts.dropped[why] = (counts.dropped[why] ?? 0) + 1);
   const list = (kind: string, ref: string, why: string) => ctx.store.tx((tx) => listed(tx, ctx.ws, "tail", { kind, ref, why }));
+
+  await carrySettings(ctx, port, dir);
 
   // Pasted keys and clients, by the names the new manifests declare (a header or path key is the connection's sign-in too).
   for (const [module, m] of port.official()) {
@@ -320,8 +367,11 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
       await list("connection", ref, "its module is not enabled in the new core: enable it and connect it");
       continue;
     }
-    const unset = await fillSettings(ctx, port, dir, f.connection);
-    const b = port.binding(f.connection);
+    // The address first: legacy's vault file named for the setting, else the address the sign-in was made at.
+    let unset = await fillSettings(ctx, port, dir, f.connection);
+    const address = await carryAddress(ctx, port, f.connection, f.token.endpoint, port.binding(f.connection));
+    if (address.binding.endpoint !== port.binding(f.connection).endpoint || unset.length) unset = waitingOn(port.decl(f.connection));
+    const b = address.binding;
     if (unset.length || !b.endpoint) {
       drop("no address");
       await list("connection", ref, `legacy kept no value for the setting ${unset.join(", ") || "of its address"}, which the new connection reads: set it and connect again`);
@@ -330,7 +380,7 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
     const wrong = mismatch(f.token, decl, b, port.destination(f.connection));
     if (wrong) {
       drop("other address");
-      await list("connection", ref, `${wrong}: connect it again`);
+      await list("connection", ref, `${wrong}${address.refused ? ` (${address.refused})` : ""}: connect it again`);
       continue;
     }
     const t = f.token;

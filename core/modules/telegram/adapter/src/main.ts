@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { adapterGuard, bearerOk, effectLedger, sendPacer, updateFeed } from "@aidenhq/core-sdk/adapter";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createAuth, type Log } from "./auth.js";
+import { excludedChats } from "./filter.js";
 import { historyPage } from "./history.js";
 import { createIngest } from "./ingest.js";
 import { confirmations, sender } from "./send.js";
@@ -35,7 +36,7 @@ const secret = (name: string): string => {
     return "";
   }
 };
-const excluded = new Set((process.env.TELEGRAM_EXCLUDE_CHATS ?? "").split(",").map((s) => s.trim()).filter((s) => /^-?\d{1,20}$/.test(s)).map(Number));
+const excluded = excludedChats(process.env.TELEGRAM_EXCLUDE_CHATS);
 
 // The kernel's bearer for this adapter is the vault's `adapter_<service>_key`, the service the manifest's `transport` names.
 const bearerFile = `adapter_${process.env.SERVICE ?? "telegram-live"}_key`;

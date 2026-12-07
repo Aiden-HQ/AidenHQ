@@ -55,6 +55,9 @@ export const QUERIES = {
   chatAgents: q("chat.agents", chatApi.agents, false),
 };
 
+/** One teammate's ways to reach it (its own Slack app, an address). Memory only. */
+export const reachQuery = (agent: string) => q(`reach.${agent}`, () => modulesApi.reach(agent), false);
+
 /** One agent's chat task and its earlier chats. Chats stay in memory: their text never goes to the device. */
 export const chatsQuery = (agent: string) => q(`chat.${agent}`, () => chatApi.chats(agent), false);
 /** One chat's thread (a task). */

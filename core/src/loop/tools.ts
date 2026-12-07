@@ -257,7 +257,7 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
         if (!id) return error("unknown_agent", `no enabled agent with key ${p.assignee.agent.slice(0, 60)}; core__team lists them`);
         assignee = { agent: id };
       }
-      const id = await a.createTask(name, { title: p.title, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}) });
+      const id = await a.createTask(name, { title: p.title, needsRequest: true, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}) });
       e.counters.created++;
       const n = await numberOf(store, ws, id);
       // Work filed from the chat gets a check of its own half an hour later; owner messages never run it early.
@@ -268,8 +268,8 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       const p = Schemas.task_comment.parse(raw);
       const on = p.task === undefined ? a.task : (await store.tx((tx) => taskByNumber(tx, ws, p.task ?? 0)))?.id;
       if (!on) return error("unknown_task", `no task #${p.task}`);
-      await a.comment(name, p.body, on);
-      return ok("commented");
+      const starts = await a.comment(name, p.body, on);
+      return ok(starts ? "commented" : "commented, but it starts no work there: only that task's asker, the owner or a fleet overseer do. Ask them to pass it on if it should change the work.");
     }
     case "report": {
       const p = Schemas.report.parse(raw);

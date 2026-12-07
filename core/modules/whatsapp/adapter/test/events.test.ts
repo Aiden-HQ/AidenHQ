@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { exclusionEntries } from "../src/filter.js";
 import { message, NOW_S, setup, stored } from "./helpers.js";
 
 test("a DM is stored once, with its chat; a redelivery changes nothing", () => {
@@ -127,4 +128,14 @@ test("an agent's own send, even when its echo comes first, is stored and queued 
   s.store.setKv("aiden_chat", "1203-9@g.us");
   s.handle(message("1203-9@g.us", { id: "N1", text: "a notice" }));
   expect(updates(s)).toMatchObject([{ kind: "message", message_id: "A1", from_owner: true, agent_sent: true }]);
+});
+
+test("the chats the release passes in WHATSAPP_EXCLUDE_CHATS are never stored", () => {
+  const s = setup({ exclude: exclusionEntries("4915550001, 4915550002@s.whatsapp.net,junk,") });
+  expect(s.handle(message("4915550001@s.whatsapp.net", { id: "X1", text: "private" }))).toBe(false);
+  expect(s.handle(message("4915550002@s.whatsapp.net", { id: "X2", text: "private" }))).toBe(false);
+  expect(s.handle(message("4915550009@s.whatsapp.net", { id: "X3", text: "fine" }))).toBe(true);
+  expect(stored(s.store, "4915550001@s.whatsapp.net")).toBe(0);
+  expect(stored(s.store, "4915550002@s.whatsapp.net")).toBe(0);
+  expect(stored(s.store, "4915550009@s.whatsapp.net")).toBe(1);
 });

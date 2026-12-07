@@ -9,7 +9,7 @@ import { adapterGuard, bearerOk, effectLedger, sendPacer, updateFeed } from "@ai
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createAuth, sessionExists, type Log } from "./auth.js";
 import { createEvents } from "./events.js";
-import { aliases, exclusions, stripDevice } from "./filter.js";
+import { aliases, exclusionEntries, exclusions, stripDevice } from "./filter.js";
 import { sender } from "./send.js";
 import { buildServer } from "./server.js";
 import { openStore } from "./store.js";
@@ -53,7 +53,7 @@ const guard = adapterGuard({
 mkdirSync(join(dataDir, "wa"), { recursive: true });
 const store = openStore(join(dataDir, "whatsapp.sqlite"));
 const names = aliases(store);
-const excluded = exclusions((process.env.WHATSAPP_EXCLUDE_CHATS ?? "").split(",").map((s) => s.trim()).filter((s) => /^[0-9]{5,20}(-[0-9]{5,20})?(@(s\.whatsapp\.net|lid|g\.us))?$/.test(s)), names.canon);
+const excluded = exclusions(exclusionEntries(process.env.WHATSAPP_EXCLUDE_CHATS), names.canon);
 
 const auth = createAuth({
   open: () =>

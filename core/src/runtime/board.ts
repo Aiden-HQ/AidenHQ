@@ -289,6 +289,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       pages,
       settings,
       secrets,
+      status: async (ws, module, view, agent) => (m && ws === m.registry.ws ? m.agentStatus(module, view, agent) : undefined),
       // A module that offers reach and whose channel connection is connected: its bot takes messages naming any teammate.
       async bot(ws) {
         if (!m || ws !== m.registry.ws) return false;
@@ -302,7 +303,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       store,
       settings,
       ...(m ? { signin: m.signin, pairing: m.pairing } : {}),
-      connections: { decls: () => (m ? declsOf(m.registry.modules.values(), https) : []) },
+      connections: { decls: () => (m ? declsOf(m.registry.modules.values(), https) : []), organisations: () => m?.organisations() ?? [] },
       providers: o.providers ?? [],
       ...(o.provider ? { provider: o.provider(store) } : {}),
       ...(m ? { added: m.added, setup: setupPort(m, settings, p.writes), secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value) } } : {}),

@@ -108,12 +108,12 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
       )}
       {d && !add && d.organisations.length > 0 && (
         <p className="setup-hint conn-org">
-          Signing in with your organisation's apps · <button type="button" className="conn-name" onClick={() => setOrg(true)}>Change organisation</button>
+          {d.organisations.find((o) => o.id === d.organisation.chosen) ? `Signing in with ${d.organisations.find((o) => o.id === d.organisation.chosen)?.name}'s apps` : "Your organisation can supply the sign-in apps"} · <button type="button" className="conn-name" onClick={() => setOrg(true)}>{d.organisation.chosen ? "Change organisation" : "Choose organisation"}</button>
         </p>
       )}
       {d && (
         <Dialog open={org} onClose={() => setOrg(false)} title="Your organisation" actions={<Button onClick={() => setOrg(false)}>Close</Button>}>
-          <OrganisationPicker choices={d.organisations} onApplied={() => setOrg(false)} compact />
+          <OrganisationPicker choices={d.organisations} chosen={d.organisation.chosen} suggested={d.organisation.suggested} onApplied={() => { setOrg(false); void q.reload(); }} compact />
         </Dialog>
       )}
       {sel && <Detail t={sel} addedTile={d?.added.find((x) => x.name === sel.name)} onClose={() => setOpen(null)} reload={q.reload} onSignIn={onSignIn} />}

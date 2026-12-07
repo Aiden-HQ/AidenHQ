@@ -556,7 +556,7 @@ export interface NeedsYou {
 /** A change the Settings pages file (services/board/src/settings-change.ts): it becomes an apply card, never applied here. */
 export type SettingChange =
   | { kind: "setting"; key: string; value: unknown }
-  | { kind: "agent"; agent: string; field: "model" | "reasoning_effort" | "heartbeat" | "max_parallel" | "name"; value: string | number | boolean }
+  | { kind: "agent"; agent: string; field: "model" | "reasoning_effort" | "heartbeat" | "max_parallel" | "name" | "title" | "description"; value: string | number | boolean }
   | { kind: "module"; name: string; on: boolean }
   | { kind: "routine"; routine: string; field: "schedules"; value: { schedule: string; timezone?: string; label?: string }[] }
   | { kind: "routine"; routine: string; field: "model"; value: string | null }
@@ -632,6 +632,9 @@ export interface SettingRow {
 export interface AgentSettings {
   key: string;
   name: string;
+  /** How the agent is described and routed: a title, and the one-line description other agents route work to it by. */
+  title: string;
+  description: string;
   module: string;
   model: string;
   models: string[];
@@ -648,7 +651,7 @@ export interface AgentSettings {
   recurring: { title: string; task: string; summary: string; paused: boolean; zone?: string; next?: string }[];
   graded: boolean;
   roles: string[];
-  /** The module's own model, reasoning_effort and heartbeat where the instance overrides them. */
+  /** The module's own model, reasoning_effort, heartbeat and routing text where the instance overrides them. */
   defaults?: Record<string, unknown>;
   connections: string[];
   /** A heartbeat may be turned on (not a runner agent, and it has the tools). */

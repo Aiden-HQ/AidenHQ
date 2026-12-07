@@ -39,6 +39,18 @@ test("ports follow the exposure", () => {
   expect(render(exposures.tailscale!).services.caddy?.volumes).toContain("/var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock");
 });
 
+test("a front door is its own Caddy on the host's network in every mode, and absent when unset", () => {
+  for (const [name, e] of Object.entries(exposures)) {
+    const { services } = parse(renderCompose(m, e, { launcher: false, front: { address: "100.83.83.30", port: 8445 } }));
+    expect([name, services.front?.image, services.front?.network_mode, services.front?.ports]).toEqual([name, m.images.caddy, "host", undefined]);
+    expect([name, (services.front as { labels?: unknown } | undefined)?.labels]).toEqual([name, { "aidenhq.front": "100.83.83.30:8445" }]);
+    expect([name, services.front?.volumes]).toEqual([name, [`${Paths.opt}/Caddyfile.front:/etc/caddy/Caddyfile:ro`]]);
+    // The board's Caddy is untouched by it.
+    expect([name, services.caddy?.ports]).toEqual([name, render(e).services.caddy?.ports]);
+    expect([name, "front" in render(e).services]).toEqual([name, false]);
+  }
+});
+
 test("cloudflared exists only in cloudflare mode, and cloudflare opens no inbound port", () => {
   for (const [name, e] of Object.entries(exposures)) expect([name, "cloudflared" in render(e).services]).toEqual([name, name === "cloudflare"]);
   const { services } = render(exposures.cloudflare!, true);
@@ -165,18 +177,21 @@ test("the launcher joins the gate and Postgres (not the kernel) to every app's n
 test("an adapter module gets its workspace id and only its own secret files, under its transport service's name", () => {
   const adapterManifest = manifest({
     images: { ...m.images, "telegram-adapter": `ghcr.io/aiden-hq/aidenhq-telegram@${DIGEST}` },
-    foreign: { telegram: { image: "telegram-adapter", adapter: { service: "telegram-live", secrets: ["telegram_api_id", "telegram_api_hash"], generated: ["telegram_tdlib_key"] }, service: {} } },
+    foreign: { telegram: { image: "telegram-adapter", adapter: { service: "telegram-live", secrets: ["telegram_api_id", "telegram_api_hash"], generated: ["telegram_tdlib_key"], env: ["TELEGRAM_EXCLUDE_CHATS"] }, service: {} } },
   });
   const ws = "11111111-1111-4111-8111-111111111111";
   const { services } = parse(renderCompose(adapterManifest, exposures.local!, { launcher: false, foreignEnabled: ["telegram"], workspace: ws }, Paths));
   const t = services.telegram as unknown as { environment: Record<string, string>; volumes: string[]; networks: { internal: { aliases: string[] } } };
-  expect(t.environment).toEqual({ WORKSPACE: ws, SERVICE: "telegram-live", SECRETS_DIR: "/run/secrets", DATA_DIR: "/data" });
+  expect(t.environment).toEqual({ TELEGRAM_EXCLUDE_CHATS: "", WORKSPACE: ws, SERVICE: "telegram-live", SECRETS_DIR: "/run/secrets", DATA_DIR: "/data" });
+  // The kernel's pushed values fill only the variables the release allows, and never replace one it sets itself.
+  const pushed = parse(renderCompose(adapterManifest, exposures.local!, { launcher: false, foreignEnabled: ["telegram"], workspace: ws, foreignEnv: { telegram: { TELEGRAM_EXCLUDE_CHATS: "12,-100345", WORKSPACE: "other", EXTRA: "x" } } }, Paths)).services.telegram as unknown as { environment: Record<string, string> };
+  expect(pushed.environment).toEqual({ TELEGRAM_EXCLUDE_CHATS: "12,-100345", WORKSPACE: ws, SERVICE: "telegram-live", SECRETS_DIR: "/run/secrets", DATA_DIR: "/data" });
   expect(t.networks).toEqual({ internal: { aliases: ["telegram-live"] } });
   expect(t.volumes).toEqual([
     `${Paths.secrets}/adapter_telegram-live_key:/run/secrets/adapter_telegram-live_key:ro`,
     `${Paths.secrets}/send_auth_key.pub:/run/secrets/send_auth_key.pub:ro`,
-    `${Paths.secrets}/telegram_api_id:/run/secrets/telegram_api_id:ro`,
-    `${Paths.secrets}/telegram_api_hash:/run/secrets/telegram_api_hash:ro`,
+    `${Paths.secrets}/secrets/telegram/telegram_api_id:/run/secrets/telegram_api_id:ro`,
+    `${Paths.secrets}/secrets/telegram/telegram_api_hash:/run/secrets/telegram_api_hash:ro`,
     `${Paths.secrets}/telegram_tdlib_key:/run/secrets/telegram_tdlib_key:ro`,
     "telegram-data:/data",
   ]);
@@ -184,7 +199,7 @@ test("an adapter module gets its workspace id and only its own secret files, und
   expect(JSON.stringify(t.volumes)).not.toContain(`${Paths.secrets}:`);
   expect(JSON.stringify(t.volumes)).not.toContain("send_auth_key:");
   expect(() => renderCompose(adapterManifest, exposures.local!, { launcher: false, foreignEnabled: ["telegram"] }, Paths)).toThrow("workspace id");
-  expect(provisionPlan(adapterManifest, ["telegram"])).toEqual({ gate: false, adapters: ["telegram-live:telegram_api_id,telegram_api_hash:telegram_tdlib_key"] });
+  expect(provisionPlan(adapterManifest, ["telegram"])).toEqual({ gate: false, adapters: ["telegram-live:secrets/telegram/telegram_api_id,secrets/telegram/telegram_api_hash:telegram_tdlib_key"] });
   // An adapter mounts only files named for its module: never the kernel's send key or another module's credential.
   for (const bad of ["send_auth_key", "slack_bot_token", "adapter_whatsapp-live_key"]) {
     const m2 = manifest({ images: adapterManifest.images, foreign: { telegram: { image: "telegram-adapter", adapter: { service: "telegram-live", secrets: [bad] }, service: {} } } });

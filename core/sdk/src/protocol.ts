@@ -72,7 +72,7 @@ export const KernelRequest = z.discriminatedUnion("method", [
 export const KernelNotice = z.discriminatedUnion("method", [
   z.object({ jsonrpc: v, method: z.literal("renew"), params: z.object({ call: CallId, deadline: z.number().int().positive() }) }),
   z.object({ jsonrpc: v, method: z.literal("cancel"), params: z.object({ call: CallId }) }),
-  z.object({ jsonrpc: v, method: z.literal("data"), params: z.object({ call: CallId, frame: z.unknown() }) }),
+  z.object({ jsonrpc: v, method: z.literal("data"), params: z.object({ call: CallId, frame: z.unknown(), stream: z.string().optional() }) }),
 ]);
 
 // Worker -> kernel: a host call, made with the worker's capability token on behalf of one live call.

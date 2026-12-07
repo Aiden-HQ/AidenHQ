@@ -79,7 +79,7 @@ function Mate({ a, roster, chat, text, go, onSignIn, toast, mobile }: { a: Roste
           <SectionCard title="Model" action={<a href={`#/agents/all/${a.key}/settings`}>Change</a>}>
             <Facts items={[["Configured model", a.model ? <code title={a.model}>{modelShort(a.model)}</code> : "the default"]]} />
           </SectionCard>
-          <TeammateReach name={a.name} />
+          <TeammateReach agent={a.key} name={a.name} />
           <RecentWork page={page} error={pageError} name={a.name} />
           {staff.length > 0 && (
             <Card>

@@ -4,7 +4,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
-import { type AppHostFacts, type LegacyContainer, type LegacyUnit, isLegacyUnit } from "./decide-cutover.ts";
+import { type AppHostFacts, type ConnectionHostFacts, type LegacyContainer, type LegacyUnit, isLegacyUnit } from "./decide-cutover.ts";
 import { type Exec, exec as realExec } from "./host.ts";
 import { holdLock } from "./state.ts";
 
@@ -14,8 +14,9 @@ export type FreezeStatus = z.infer<typeof FreezeStatus>;
 export type LegacyRecord = { units: LegacyUnit[]; containers: LegacyContainer[] };
 /** What a one-shot on the release image mounts read-only, and the user it runs as: the checkout's owner, who can read every legacy
  * store and file (the new core's uid cannot). `instance` is `AIDENHQ_INSTANCE_DIR` from legacy's `.env`; `logs` the runner's job logs;
- * `data` the target of a symlinked `<checkout>/data` (mounted at its own path, so the link resolves inside the container), else null. */
-export type LegacyMounts = { root: string; uid: number; gid: number; instance: string | null; logs: string | null; data: string | null };
+ * `data` the target of a symlinked `<checkout>/data` (mounted at its own path, so the link resolves inside the container), else null;
+ * `notes` the notes vault (`VAULT_DIR` in its `.env`), where the owner may have edited meeting notes by hand. */
+export type LegacyMounts = { root: string; uid: number; gid: number; instance: string | null; logs: string | null; data: string | null; notes: string | null };
 /** How the held kernel reaches legacy's warehouse: the Docker network it joins and the URL (it carries the password: env only). */
 export type WarehouseAccess = { network: string; url: string };
 
@@ -80,6 +81,9 @@ export interface LegacyHost {
   /** Legacy's apps as the host holds them, names only: each `apps/<app>/<KEY>` file of the vault (listed as its owner) and each
    * volume an app's container mounts (a Docker volume of an `app-<name>` project, or a kube install's `data/apps/.volumes` folder). */
   appHost(): Promise<AppHostFacts>;
+  /** Legacy's vault for the dry run's connections plan: its file paths (names only) and where each OAuth token file was signed in
+   * (a public address; a token is never read out). */
+  connectionFacts(): Promise<ConnectionHostFacts>;
   /** `good`: the unit files and the containers go; `data/` stays as the read-only archive. */
   delete(rec: LegacyRecord): Promise<void>;
   /** Rollback: the units enabled and started, and the containers given back their restart policy and started, exactly as
@@ -225,6 +229,13 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     const dir = set.startsWith("~/") ? join(await home(), set.slice(2)) : isAbsolute(set) ? set : join(root, set);
     return join(dir, "logs");
   };
+  // As legacy's apply reads it (ops/setup.sh `vault_expand`): `~`, `$HOME` and `${HOME}` stand for the legacy user's home; the .env is
+  // never executed, so any other expansion is not resolved (the folder is then not mounted).
+  const notesVault = async (raw: string | undefined) => {
+    if (!raw) return null;
+    const dir = raw.replace(/^~(?=\/|$)/, await home()).replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, await home());
+    return !dir.includes("$") && isAbsolute(dir) && existsSync(dir) ? dir : null;
+  };
   const vaultDir = async () => {
     const env = existsSync(join(root, ".env")) ? readFileSync(join(root, ".env"), "utf8") : "";
     const set = [...env.matchAll(/^\s*AIDENHQ_SECRETS_DIR=["']?([^"'\n]+)["']?\s*$/gm)].pop()?.[1];
@@ -316,7 +327,8 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       const instance = set ? (isAbsolute(set) ? set : join(root, set)) : null;
       const logs = await runnerLogs();
       const linked = existsSync(join(root, "data")) ? realpathSync(join(root, "data")) : null;
-      return { root, uid: st.uid, gid: st.gid, instance: instance && existsSync(instance) ? instance : null, logs: existsSync(logs) ? logs : null, data: linked && linked !== join(root, "data") ? linked : null };
+      const notes = await notesVault(envValue("VAULT_DIR"));
+      return { root, uid: st.uid, gid: st.gid, instance: instance && existsSync(instance) ? instance : null, logs: existsSync(logs) ? logs : null, data: linked && linked !== join(root, "data") ? linked : null, notes };
     },
     async exposureMode() {
       const file = join(root, "config", "exposure");
@@ -331,6 +343,23 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       const listed = await asUser(["find", vault, "-mindepth", "2", "-maxdepth", "2", "-type", "f", "-printf", "%P\\n"], "listing legacy's app secrets").catch(() => ({ out: "" }));
       const secrets = listed.out.split("\n").filter((l) => /^[^/]+\/[^/]+$/.test(l)).sort();
       return { secrets, volumes: await appVolumes() };
+    },
+    async connectionFacts() {
+      const vault = await vaultDir();
+      const listed = await asUser(["find", vault, "-maxdepth", "4", "-type", "f", "-printf", "%P\\n"], "listing legacy's vault").catch(() => ({ out: "" }));
+      const files = listed.out.split("\n").filter(Boolean).sort();
+      const endpoints: Record<string, string> = {};
+      for (const f of files.filter((f) => /(^|\/)token\.json$/.test(f))) {
+        // Only the address leaves this block: the file's other fields stay in the child's output and are dropped here.
+        const text = await asUser(["cat", join(vault, f)], `reading ${f}`).then((r) => r.out, () => "");
+        try {
+          const e: unknown = JSON.parse(text)?.endpoint;
+          if (typeof e === "string" && URL.canParse(e)) endpoints[f] = e;
+        } catch {
+          // Not JSON: the sign-in is reported unreadable at the tail, with the file's name.
+        }
+      }
+      return { files, endpoints };
     },
     async archiveVault(file) {
       const dir = await vaultDir();

@@ -14,6 +14,7 @@ import { urlSettingProblem } from "../sdk/src/url-setting.ts";
 import { hasBounds, numberProblem } from "../sdk/src/number-setting.ts";
 import { isRefusal, parseSchedule } from "../sdk/src/schedule.ts";
 import { teammateNameProblem } from "../sdk/src/teammate-name.ts";
+import { agentTextProblem } from "./agent-text.ts";
 import { effortsOf } from "../sdk/src/efforts.ts";
 import { MEMORY_MAX, compile, numberBounds } from "../../scripts/modules.ts";
 import { loadInputs } from "../../scripts/compiler/inputs.ts";
@@ -202,6 +203,12 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule, 
     case "agent": {
       only(c, ["kind", "agent", "field", "value"]);
       const a = agentOf(c.agent);
+      // How the agent is described and routed, handled before the value map so a refusal names the rule (kernel/src/agent-text.ts, shared with compile).
+      if (c.field === "title" || c.field === "description") {
+        const bad = agentTextProblem(c.field, c.value);
+        if (bad) refuse(`${c.agent}.${c.field}: ${bad}`);
+        return;
+      }
       const okFor = ({ model: (v: unknown) => typeof v === "string" && MODEL.test(v), reasoning_effort: (v: unknown) => typeof v === "string" && /^[a-z]{1,20}$/.test(v), heartbeat: (v: unknown) => v === false || (Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 24), max_parallel: (v: unknown) => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 10, name: (v: unknown) => typeof v === "string" } as Record<string, (v: unknown) => boolean>);
       const ok = Object.hasOwn(okFor, c.field) ? okFor[c.field] : undefined;
       if (!ok) refuse(`${c.field} isn't an agent field the board may change`);
@@ -462,7 +469,8 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
         set(["settings", ch.key], ch.value);
         break;
       case "agent":
-        set([...fieldsOf(ch.agent), ch.field], ch.value);
+        // A title or description is written as checked: trimmed, one line (kernel/src/agent-text.ts); every other field as it is.
+        set([...fieldsOf(ch.agent), ch.field], ch.field === "title" || ch.field === "description" ? String(ch.value).trim() : ch.value);
         break;
       case "routine":
         if (ch.value === null) drop(["overrides", "routines", ch.routine, ch.field]);
