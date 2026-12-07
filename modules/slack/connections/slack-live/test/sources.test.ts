@@ -1,11 +1,13 @@
-import { describe, expect, it, setSystemTime } from "bun:test";
-import { eventWrite, gapPass, gapSync, MESSAGE, messageWrite, type Api } from "../src/sources.js";
+import { describe, expect, it, jest, setSystemTime } from "bun:test";
+import { eventWrite, gapPass, gapSync, MESSAGE, messageWrite, ready, slackTee, type Api } from "../src/sources.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
 
 const A = { team: "T1", domain: "acme" };
 
 // The writer side against a fake store: what lands, and with which baseline flag (the SQL itself was smoke-run on postgres:17).
-function fakeStore() {
+// `upsertFailures` are thrown by the next upserts in order, as the SDK's warehouse gate rejects (a connect-level code) or a statement
+// error would; the fake store is otherwise healthy.
+function fakeStore(upsertFailures: unknown[] = []) {
   const scopes = new Map<string, { baselined: boolean; cursor: string | null; syncedAt: number }>();
   const stored = new Set<string>();
   const clock = { t: 0 }; // what a save is stamped with (the real store uses the database's now())
@@ -19,6 +21,8 @@ function fakeStore() {
     saveScope: async (s: string, cursor: string | null, baselined = false) => void scopes.set(s, { baselined: baselined || !!scopes.get(s)?.baselined, cursor: cursor ?? scopes.get(s)?.cursor ?? null, syncedAt: clock.t }),
     // A row already written unchanged is "same", as in the real store (the gap sync re-reads the late-item window).
     upsert: async (t: { name: string }, row: Record<string, any>, o: { baseline: boolean }) => {
+      const failure = upsertFailures.shift();
+      if (failure !== undefined) throw failure;
       const k = `${t.name}:${JSON.stringify(row)}`;
       if (stored.has(k)) return "same";
       stored.add(k);
@@ -611,5 +615,46 @@ describe("src_slack", () => {
     await gapSync(store, api, A, 2_000_000_000, undefined, undefined, async (e) => void sent.push(e), undefined, undefined, true);
     expect(sent.map((e) => e.text)).toEqual(["during the outage"]);
     expect(scopes.get("T1:channel:C1:from")?.cursor).toBe("992800.000000");
+  });
+
+  it("holds a live event refused at connect level and writes it, in order, once the store recovers", async () => {
+    const refused = Object.assign(new Error("warehouse unreachable (ECONNREFUSED); next probe in 60 s"), { code: "ECONNREFUSED" });
+    const { store, writes } = fakeStore([refused]);
+    const log = { warn: () => undefined } as never;
+    const tee = slackTee(store, log, async () => A);
+    await ready(store, A); // the tee's own migrate; a ready store skips the legacy home read
+    // The held event waits for the gate's next probe, which the fake clock moves to without a real minute passing.
+    jest.useFakeTimers();
+    try {
+      // A delete of a message older than the gap sync's week: dropped before, so its text would stay readable forever.
+      tee({ team_id: "T1", event: { type: "message", subtype: "message_deleted", channel: "C1", deleted_ts: "1000.0" } });
+      // A later event queues behind the held one: the chain keeps its order.
+      tee({ team_id: "T1", event: { type: "message", channel: "C1", channel_type: "channel", ts: "2000.0", text: "after", user: "U1" } });
+      const settle = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
+      await settle(); // the refusal reached the hold, not a drop
+      jest.advanceTimersByTime(1_000);
+      await settle();
+      expect(writes).toEqual([]); // both still held: the wake is the gate's probe, not a second
+      jest.advanceTimersByTime(60_000);
+      await settle();
+      expect(writes).toMatchObject([
+        { table: "message", row: { team_id: "T1", channel_id: "C1", ts: "1000.0", deleted: true, text: null } },
+        { table: "message", row: { team_id: "T1", channel_id: "C1", ts: "2000.0", text: "after" } },
+      ]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("a statement error still warns and drops the event, with no retry", async () => {
+    const { store, writes } = fakeStore([Object.assign(new Error("column nope does not exist"), { code: "42703" })]);
+    const warnings: string[] = [];
+    const log = { warn: (_o: unknown, msg: string) => void warnings.push(msg) } as never;
+    const tee = slackTee(store, log, async () => A);
+    await ready(store, A);
+    tee({ team_id: "T1", event: { type: "message", channel: "C1", channel_type: "channel", ts: "2000.0", text: "live", user: "U1" } });
+    await new Promise((r) => setTimeout(r, 120));
+    expect(writes).toEqual([]);
+    expect(warnings).toContain("src_slack write failed (the gap sync fills it in)");
   });
 });

@@ -216,32 +216,68 @@ export async function purge(store: SourceStore, team: string): Promise<void> {
   await store.pool.query(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, status) VALUES ('slack', 'gap-sync:' || $1, now(), 0, NULL, 'retired')`, [team]);
 }
 
-/** The tee: writes each primary-workspace event in arrival order (an edit after its message), never blocking or failing the caller. Events of other workspaces, or before slack-mcp names the primary, are left to the gap sync. While the warehouse is unreachable at most MAX_PENDING writes wait; the rest are dropped (the gap sync fills them in). */
+/** The connect-level failures the SDK's warehouse gate caches (kernel/sdk/src/source-store.ts `UNREACHABLE`): while one is open every
+ * call is refused with the cached code until its next probe. The tee holds such an event through the backoff instead of dropping it,
+ * because the gap sync only re-reads BASELINE_DAYS and never fills in an older delete. */
+const CONNECT_CODES = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED"]);
+function connectCode(err: unknown): string | undefined {
+  // as: an error crossing the boundary from `pg`/Node has its code on it (or on its cause), which is all this reads.
+  const e = err as { code?: unknown; cause?: { code?: unknown } } | null;
+  const code = typeof e?.code === "string" ? e.code : typeof e?.cause?.code === "string" ? e.cause.code : undefined;
+  return code && CONNECT_CODES.has(code) ? code : undefined;
+}
+
+/** The SDK's `UNREACHABLE_RETRY_MS`: a held event wakes for the gate's next probe this long after it was refused, so an idle
+ * workspace recovers too; a new event nudges the same wait earlier. */
+const PROBE_MS = 60_000;
+
+/** The tee: writes each primary-workspace event in arrival order (an edit after its message), never blocking or failing the caller. Events of other workspaces, or before slack-mcp names the primary, are left to the gap sync. While the warehouse is unreachable at most MAX_PENDING writes wait; the rest are dropped (the gap sync fills them in). A write refused at connect level is held, not dropped: the chain retries it when the next event arrives or the gate's next probe is due, and it keeps counting as pending so a real backlog still drops at the limit. */
 const MAX_PENDING = 5000;
 export function slackTee(store: SourceStore, log: Logger, bot: () => Promise<Team | undefined>, legacy: () => Promise<Team | undefined> = bot): (body: unknown) => void {
   let chain = Promise.resolve();
   let pending = 0;
   let lastWarn = 0;
+  /** Wakes the held write's wait: set while a connect-level backoff is waiting. */
+  let wake: (() => void) | undefined;
   const warn = (msg: string, err?: unknown) => {
     if (Date.now() - lastWarn > 60_000) (lastWarn = Date.now()), log.warn({ err: String(err ?? "").slice(0, 300), pending }, msg);
+  };
+  /** Waits for the gate's next probe, or for the next event to nudge it, whichever comes first. */
+  const backoff = () => new Promise<void>((resolve) => {
+    const done = () => { clearTimeout(timer); wake = undefined; resolve(); };
+    const timer = setTimeout(done, PROBE_MS);
+    timer.unref?.();
+    wake = done;
+  });
+  const write = async (body: unknown) => {
+    const team = await bot();
+    if (!team) return warn("src_slack: the bot's workspace isn't known yet; the gap sync fills it in");
+    // The bot's workspace is what a live row needs; only a store still to migrate asks slack-mcp for the legacy home, so a ready store never waits on a relay round trip. A relay that can't answer leaves the home unnamed rather than the event unwritten.
+    // ignore: a failed read reads as none
+    if (!isReady(store)) await ready(store, await legacy().catch(() => undefined));
+    if (rec(body)?.team_id !== team.team) return warn("src_slack: a live event not of the bot's workspace; the gap sync fills it in");
+    const w = eventWrite(body, team);
+    if (w) await writeMessage(store, w.table, w.row, false);
   };
   return (body) => {
     try {
       if (rec(rec(body)?.event)?.type !== "message") return;
       if (pending >= MAX_PENDING) return warn("src_slack backlog full; dropping events (the gap sync fills them in)");
       pending++;
+      wake?.(); // a steady event stream retries a held write without waiting for the probe
       chain = chain
         .then(async () => {
-          const team = await bot();
-          if (!team) return warn("src_slack: the bot's workspace isn't known yet; the gap sync fills it in");
-          // The bot's workspace is what a live row needs; only a store still to migrate asks slack-mcp for the legacy home, so a ready store never waits on a relay round trip. A relay that can't answer leaves the home unnamed rather than the event unwritten.
-          // ignore: a failed read reads as none
-          if (!isReady(store)) await ready(store, await legacy().catch(() => undefined));
-          if (rec(body)?.team_id !== team.team) return warn("src_slack: a live event not of the bot's workspace; the gap sync fills it in");
-          const w = eventWrite(body, team);
-          if (w) await writeMessage(store, w.table, w.row, false);
+          for (;;) {
+            try {
+              return await write(body);
+            } catch (err) {
+              const code = connectCode(err);
+              if (!code) return warn("src_slack write failed (the gap sync fills it in)", err);
+              warn(`src_slack warehouse unreachable (${code}); holding the event for its next probe`, err);
+              await backoff();
+            }
+          }
         })
-        .catch((err) => warn("src_slack write failed (the gap sync fills it in)", err))
         .finally(() => void pending--);
     } catch (err) {
       warn("src_slack event not understood", err);
