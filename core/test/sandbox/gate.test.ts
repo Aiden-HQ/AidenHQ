@@ -320,6 +320,17 @@ test("kernel killed between spawn and record adopts the container", async () => 
   expect(containers(String(row.id)).every((c) => before.includes(c))).toBe(true);
 }, 180_000);
 
+test("the caller cannot narrow the declared checks", async () => {
+  const s = await sandboxGate();
+  await s.start();
+  // The repo declares `test` (VERSION must be v2); a caller asking for no checks is refused, so a broken VERSION never passes.
+  const args = { repo: "local/demo", branch: "agent/{n}/topic", declared: [], prompt: script([{ do: "commit", file: "VERSION", content: "broken\n" }]) };
+  const task = await s.task("n", [{ name: "s1", args }]);
+  await finished(task);
+  const got = await result(task, "s1");
+  expect(got?.kind === "refused" || got?.status === "checks_failed").toBe(true);
+}, 180_000);
+
 test("launcher restarted mid-session loses nothing", async () => {
   const s = await sandboxGate();
   await s.start();
