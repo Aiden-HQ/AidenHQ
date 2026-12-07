@@ -9,7 +9,7 @@ import type { Credentials } from "./host-api.ts";
 import type { Mcp } from "./mcp.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { ADDED_MODULE, RAW_TOOLS, rawGet, rawPlan } from "./raw-http.ts";
-import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./render-check.ts";
+import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./plan-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { ownerOnly } from "./setup.ts";
 import { normaliseToolSchema } from "./tool-schema.ts";

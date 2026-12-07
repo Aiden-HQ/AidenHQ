@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import type { TaskId } from "../../src/kinds/index.ts";
+import { SILENT, supervise } from "../../src/proc/index.ts";
 import { until } from "../until.ts";
 import { gate, type Gate } from "./kill.ts";
 
@@ -195,10 +196,26 @@ test("expired attempt is fenced at result, write and token", async () => {
   expect(await g.q("select 1 from events.log where kind = 'attempt.done' and task_id = $1", [task])).toHaveLength(1);
 }, 60_000);
 
+// Absurd's lease timer shares the worker's event loop, so a synchronously blocked loop needs a watchdog in another
+// process: the child pings over IPC (`pingParent`), and silence for two leases gets it killed and restarted.
+function watchdog(cmd: string[], o: { leaseSeconds: number; env?: Record<string, string> }) {
+  const kills: { at: number; pid: number }[] = [];
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries({ ...process.env, ...o.env })) if (v !== undefined) env[k] = v;
+  const sup = supervise({ name: "engine", argv: cmd, env, cwd: process.cwd(), livenessMs: o.leaseSeconds * 1000, backoff: { firstMs: 1000, maxMs: 30_000 }, ipc: "node" });
+  let pid = sup.pid();
+  sup.on("up", () => {
+    pid = sup.pid();
+  });
+  sup.on("down", (why) => {
+    if (why === SILENT && pid !== undefined) kills.push({ at: Date.now(), pid });
+  });
+  return { kills, pid: () => sup.pid(), stop: () => sup.stop() };
+}
+
 test("blocked loop is killed from outside the worker", async () => {
   g = await gate();
-  const { supervise } = await import("../../src/engine/index.ts");
-  const sup = supervise(["bun", g.workerFile], { leaseSeconds: 2, env: g.workerEnv({ BLOCK_MS: "10000" }) });
+  const sup = watchdog(["bun", g.workerFile], { leaseSeconds: 2, env: g.workerEnv({ BLOCK_MS: "10000" }) });
   try {
     const task = await g.task("block once");
     await g.marker("in:block");
@@ -217,8 +234,7 @@ test("blocked loop is killed from outside the worker", async () => {
 
 test("healthy async work is never killed", async () => {
   g = await gate();
-  const { supervise } = await import("../../src/engine/index.ts");
-  const sup = supervise(["bun", g.workerFile], { leaseSeconds: 3, env: g.workerEnv({ ASYNC_MS: "20000", LEASE_SECONDS: "3" }) });
+  const sup = watchdog(["bun", g.workerFile], { leaseSeconds: 3, env: g.workerEnv({ ASYNC_MS: "20000", LEASE_SECONDS: "3" }) });
   try {
     await until("the worker to start", async () => (await g?.q("select 1 from public.test_markers where name like 'ready:%'"))?.length === 1, 20_000);
     const pid = sup.pid();

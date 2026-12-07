@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { ToolResult } from "../writes/index.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { redactText, redactValue, secretsOf } from "./redact.ts";
-import { targetOf, type Plan, type PlanRequest } from "./render-check.ts";
+import { targetOf, type Plan, type PlanRequest } from "./plan-check.ts";
 
 /** The kernel-owned module that serves the connections the owner adds from the Board (added.ts). */
 export const ADDED_MODULE = "connections";

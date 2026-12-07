@@ -11,7 +11,7 @@ import type { Mcp, McpOutcome } from "./mcp.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { redactText, redactValue, secretsOf } from "./redact.ts";
-import { pointerGet, pushRequest, Rendered, targetOf, type PlanRequest } from "./render-check.ts";
+import { pointerGet, pushRequest, Rendered, targetOf, type PlanRequest } from "./plan-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { ownerOnly } from "./setup.ts";
 import { capped, mcpText } from "./tools.ts";

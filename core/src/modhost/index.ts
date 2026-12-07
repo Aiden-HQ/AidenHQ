@@ -46,7 +46,7 @@ export { AppIdentity, MyApps, appUrl, appUrls, createGate, gateSecret, gateTable
 export { connectionDir, credentialStore, type Credential, type CredentialStore } from "./credentials.ts";
 export type { AppMint, AppMints, GithubAppId } from "./app-account.ts";
 export { planNeed } from "./app-account.ts";
-export { checkPlan } from "./render-check.ts";
+export { checkPlan } from "./plan-check.ts";
 export { canRefresh, StoredToken } from "./oauth.ts";
 export { hostMatches, type Credentials } from "./host-api.ts";
 export { createMcp, type Mcp, type McpOutcome } from "./mcp.ts";
