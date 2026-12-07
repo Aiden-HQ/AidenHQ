@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import { STATUS_COLS, StatusRow as Row, type Added, type Pairing, type Signin, type Status } from "../modhost/index.ts";
+import { reportStatus, STATUS_COLS, StatusRow as Row, type Added, type Pairing, type Signin, type Status } from "../modhost/index.ts";
 import type { ProviderId } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -34,6 +34,8 @@ export type ConnectionDecl = {
   /** What the owner should know while it isn't connected. */
   why?: string;
   builtin?: boolean;
+  /** Needs nothing from a person (no sign-in, no pasted credential): the module's own worker or a token the kernel holds. It gets no tile while it works. */
+  internal?: boolean;
   signin?: SigninDecl;
   setup?: { flow: string; done: boolean };
 };
@@ -100,6 +102,9 @@ export function connectionView(s: StatusRow, d: ViewDecl = {}): ConnectionStateV
 
 const dedupe = <T>(rows: T[], by: (r: T) => string) => rows.filter((r, i) => rows.findIndex((x) => by(x) === by(r)) === i);
 
+/** An internal connection shows only while it has a problem the owner should hear of; every other row is listed. */
+export const listed = (decl: Pick<ConnectionDecl, "internal"> | undefined, status: string) => !decl?.internal || status === "problem";
+
 type Joined = { name: string; row: z.infer<typeof Row>; decl: ConnectionDecl | undefined };
 
 /** The banner's rows: connections that worked and stopped and have a way back, one per short name. */
@@ -117,6 +122,29 @@ export function bannerRows(rows: Joined[]): { connection: string; name: string }
 async function joined(tx: Tx, ws: WorkspaceId, decls: ConnectionDecl[]): Promise<(Joined & { bulk: boolean })[]> {
   const { rows } = await tx.query(`select name, bulk_ingest, ${STATUS_COLS} from core.connections where workspace_id = $1 order by name`, [ws]);
   return rows.map((r) => ({ name: z.string().parse(r.name), row: Row.parse(r), bulk: z.boolean().parse(r.bulk_ingest), decl: decls.find((d) => d.name === r.name) }));
+}
+
+/**
+ * Why a model provider can't take calls now, in the words its Connections tile shows; undefined when it is connected.
+ * A provider with no connection row reads as never connected.
+ */
+export async function providerReadiness(store: Pick<Store, "pool">, ws: WorkspaceId, p: Pick<ProviderInfo, "id" | "label">): Promise<string | undefined> {
+  const { rows } = await store.pool.query(`select ${STATUS_COLS} from core.connections where workspace_id = $1 and name = $2`, [ws, p.id]);
+  const row = rows[0] ? Row.parse(rows[0]) : undefined;
+  if (row?.status === "connected") return undefined;
+  const v = connectionView(row ? { status: row.status, problem: row.problem, lastOkAt: row.last_ok_at } : { status: "needs_connect", problem: null, lastOkAt: null });
+  return `${p.label} isn't ready: ${v.label.toLowerCase()}${v.why ? `. ${v.why}` : ""}`;
+}
+
+/**
+ * A plan provider answered that its sign-in is no good: the connection reads as needing a reconnect, as a failed Test does.
+ * A call that began before the connection's latest sign-in says nothing about the new login and changes nothing.
+ */
+export async function markSignedOut(tx: Tx, ws: WorkspaceId, id: string, callStartedAt: number): Promise<void> {
+  const { rows } = await tx.query("select connected_at from core.connections where workspace_id = $1 and name = $2 for update", [ws, id]);
+  const at = rows[0]?.connected_at;
+  if (at instanceof Date && at.getTime() > callStartedAt) return;
+  await reportStatus(tx, ws, id, { status: "needs_connect" });
 }
 
 // The provider the `model_provider` setting selects to run the agents.
@@ -223,7 +251,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const rows = await store.tx((tx) => joined(tx, ctx.ws, ds));
       const users = await usedBy(ctx.ws);
       const defs = new Map((await (d.added?.list() ?? Promise.resolve([]))).map((r) => [r.name, r]));
-      const mine = rows.filter((j) => !isProvider(j.name));
+      const mine = rows.filter((j) => !isProvider(j.name) && listed(j.decl, j.row.status));
       const active = await activeProvider(d.settings, ctx.ws);
       const [chosen, email] = await d.settings.read(ctx.ws, [ORGANISATION, { kind: "setting", key: "owner_email" }]);
       const orgs = d.connections.organisations?.(ctx.ws) ?? [];

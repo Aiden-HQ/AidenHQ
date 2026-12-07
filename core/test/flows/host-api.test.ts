@@ -161,6 +161,9 @@ test("credentials follow the invocation", async () => {
   expect(r[1]).toEqual({ error: expect.stringContaining("bad arguments") });
   expect(r[2]).toEqual({ error: expect.stringContaining("is not an https origin of connection probe-vendor") });
   expect(r[3]).toEqual({ error: expect.stringContaining("is the kernel's to set") });
+  // A response preference and a stream resume point ride on a credentialed read (Graph's Prefer, an SSE Last-Event-ID).
+  const prefer = await results(probe(h, [{ fn: "http.fetch", args: { url: at("/api/items"), credential: true, headers: { Prefer: 'IdType="ImmutableId"', "Last-Event-ID": "e1" } } }], asVendor("a")));
+  expect(prefer[0]).toMatchObject({ ok: { status: 200 } });
   // A method-override header never rides on a credential.
   const override = await results(probe(h, [{ fn: "http.fetch", args: { url: at("/search"), method: "POST", body: "{}", credential: true, headers: { "X-HTTP-Method-Override": "DELETE" } } }], asVendor("a")));
   expect(override).toEqual([{ error: "header X-HTTP-Method-Override may not ride on a credentialed request" }]);
@@ -168,7 +171,7 @@ test("credentials follow the invocation", async () => {
   expect(await probe(h, [], { ref: { bound: { connection: "hang", account: "a" } } })).toEqual({ error: "refused", why: "connection hang is not module probe's" });
   const unbound = await h.host.workers.invoke("probe", "tool:probe.run", { steps: [{ fn: "http.fetch", args: { url: at("/api/items"), credential: true } }] }, 5_000);
   expect(unbound).toEqual({ ok: true, value: [{ error: "this call is bound to no connection, so it carries no credential" }] });
-  expect(seen.map((s) => s.auth)).toEqual(["Bearer a"]);
+  expect(seen.map((s) => s.auth)).toEqual(["Bearer a", "Bearer a"]);
 }, 30_000);
 
 test("events name only the bound connection, and a non-attesting one carries no owner", async () => {
@@ -326,9 +329,8 @@ test("a credential goes only over https to the declared origin", async () => {
   expect(seen).toEqual([]);
 }, 30_000);
 
-test("a module's notice is recorded once under its key and handed to delivery under one id", async () => {
-  const delivered: { id: string; kind: string; text: string }[] = [];
-  h = await hostWorld({ deliver: async (_ws, n) => void delivered.push({ id: n.id, kind: n.kind, text: n.text }) });
+test("a module's notice is recorded once under its key and becomes one owner notice", async () => {
+  h = await hostWorld();
   const w = h;
   const agent = await w.agent("notifier");
   await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe', 'run')", [w.ws, agent]);
@@ -344,7 +346,8 @@ test("a module's notice is recorded once under its key and handed to delivery un
   await until("the probe's notices", async () => done, 15_000);
   const notices = await w.q("select source_id, body from events.log where kind = 'notice.owner' and task_id = $1 order by position", [task]);
   expect(notices.map((n) => n.body)).toEqual([{ kind: "info", text: "Disk is full." }, { kind: "info", text: "Fixed." }]);
-  expect(delivered.map((d) => d.text)).toEqual(["Disk is full.", "Disk is full.", "Fixed."]);
-  expect(delivered[0]?.id).toBe(delivered[1]?.id);
-  expect(delivered[0]?.id).not.toBe(delivered[2]?.id);
+  // The notice intake takes each recorded notice once, under the id the recorder gave it.
+  await w.core.notices?.pass();
+  const owner = await w.q("select source, text from core.notices where workspace_id = $1 and task_id = $2 order by created_at", [w.ws, task]);
+  expect(owner).toEqual([{ source: `probe:notice:${task}:k1`, text: "Disk is full." }, { source: `probe:notice:${task}:k2`, text: "Fixed." }]);
 }, 30_000);

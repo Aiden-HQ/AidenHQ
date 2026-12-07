@@ -41,6 +41,8 @@ connections:
   # AppSec's App Auditor through its MCP server behind Cloudflare Access: the address and the service token's client id are
   # settings, and the client secret is this connection's own credential (nothing in this module's code holds it).
   app_auditor:
+    title: App Auditor
+    why: Lets Security Watch start and read App Auditor audits of your repos; paste the Cloudflare Access client secret to turn it on.
     transport:
       kind: mcp
       url: ${settings.app_auditor_url}
@@ -118,7 +120,7 @@ agents:
       - tasks.delegate-work
       - tasks.owner-triage
     connections:
-      apps:
+      apps?:
         - app_list
         - app_status
         - app_view
@@ -159,7 +161,7 @@ agents:
     skills:
       - tasks.delegate-work
     connections:
-      apps:
+      apps?:
         - app_list
         - app_status
         - app_view
@@ -179,6 +181,8 @@ routines:
       triage the new src_security rows since your cursor, verify each new high or critical finding, file fix tasks
       (deduplicated by finding), tell the owner only what is theirs — a clean triage sends nothing and logs its posture for the Fleet Ops digest — then close this task with counts.
     concurrency: skip_if_active
+    needs:
+      - apps
     wake: live
     event:
       connection: security
@@ -195,6 +199,8 @@ routines:
       Today is {{date}}. Follow "Weekly summary" in your handbook: news and advisories for our stack, the week's
       medium and low findings, open fix tasks; one summary task for the owner, then close this task.
     concurrency: skip_if_active
+    needs:
+      - apps
     schedules:
       - schedule: 0 9 * * 1
         timezone: ${settings.timezone}

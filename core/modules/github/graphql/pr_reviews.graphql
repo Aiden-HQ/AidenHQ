@@ -1,0 +1,9 @@
+# The reviews of one pull request past the first page of pr_window, a hundred at a time.
+query PrReviews($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviews(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id state submittedAt author { login __typename ... on User { databaseId } } commit { oid } } }
+    }
+  }
+  rateLimit { cost remaining }
+}
