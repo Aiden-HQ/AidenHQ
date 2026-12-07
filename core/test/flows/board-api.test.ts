@@ -701,6 +701,14 @@ test("order ranks the owner's tasks of one bucket, and the board reads them in t
   expect((await x.call("POST", "/api/board/order", { input: { ids: [stays, theirs], move: { task: stays, bucket: "today" } } })).body).toMatchObject({ code: "bad_order" });
   expect(await x.q("select bucket from core.tasks where id = $1", [stays])).toEqual([{ bucket: "backlog" }]);
   expect((await x.call("POST", "/api/board/order", { input: { ids: [b], move: { task: a, bucket: "today" } } })).body).toMatchObject({ code: "bad_order" });
+  // A closed task has no place to rank.
+  const finished = await made("Finished");
+  expect((await x.call("POST", "/api/tasks/:id/close", { params: { id: finished }, input: { as: "done" } })).status).toBe(200);
+  expect((await x.call("POST", "/api/board/order", { input: { ids: [b, finished] } })).body).toMatchObject({ code: "bad_order" });
+  // Undoing a move can restore the day and carried-over count it replaced.
+  const back = await x.call("POST", "/api/board/order", { input: { ids: [stays], move: { task: stays, bucket: "today", planOn: null, since: "2026-12-01" } } });
+  expect(back.status).toBe(200);
+  expect((await x.q("select bucket_since::text as since from core.tasks where id = $1", [stays]))[0]).toEqual({ since: "2026-12-01" });
 });
 
 test("plan, merge, read, snooze, seen and search from the Board", async () => {

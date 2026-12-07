@@ -96,13 +96,17 @@ export async function costTop(tx: Tx, ws: WorkspaceId, o: Window & { now: Date; 
   const p = [ws, from, end, focus.arg];
   const one = async (sql: string) => (await tx.query(sql, p)).rows;
   const total = M.parse((await one(`select ${METRICS} ${base}`))[0]);
-  const split = await one(o.agent ? `select coalesce(s.model, 'unknown') as key, coalesce(s.model, 'unknown') as name, ${METRICS} ${base} group by 1 order by usd desc limit ${TOP}` : `select coalesce(g.id::text, '') as key, coalesce(g.name, 'No agent') as name, ${METRICS} ${base} group by g.id, g.name order by usd desc limit ${TOP}`);
+  const split = await one(o.agent ? `select coalesce(s.model, 'unknown') as key, coalesce(s.model, 'unknown') as name, ${METRICS} ${base} group by 1 order by usd desc` : `select coalesce(g.id::text, '') as key, coalesce(g.name, 'No agent') as name, ${METRICS} ${base} group by g.id, g.name order by usd desc`);
   const tasks = await one(`select t.id, t.number, t.title, case when count(distinct g.id) = 1 then max(g.name) end as agent, coalesce(sum(${USD}), 0) as usd, count(*) as calls ${base} and t.id is not null group by t.id, t.number, t.title order by usd desc limit ${TOP}`);
   const runs = await one(`select a.id, g.name as agent, min(s.at) as first, coalesce(sum(${USD}), 0) as usd, count(*) as calls ${base} and a.id is not null group by a.id, g.name order by usd desc limit ${TOP}`);
+  // The split sums to the total: what falls below the top groups is one Other row.
+  const groups = split.map((r) => ({ ...M.parse(r), key: z.string().parse(r.key ?? r.name), name: z.string().parse(r.name) }));
+  const tail = groups.slice(TOP - 1);
+  const shown = groups.length > TOP ? [...groups.slice(0, TOP - 1), { key: "other", name: "Other", usd: tail.reduce((n, g) => n + g.usd, 0), calls: tail.reduce((n, g) => n + g.calls, 0), input: tail.reduce((n, g) => n + g.input, 0), cached: tail.reduce((n, g) => n + g.cached, 0), output: tail.reduce((n, g) => n + g.output, 0) }] : groups;
   const noTask = Num.parse((await one(`select coalesce(sum(${USD}), 0) as usd ${base} and t.id is null`))[0]?.usd);
   return {
     total,
-    split: split.map((r) => ({ ...M.parse(r), key: z.string().parse(r.key ?? r.name), name: z.string().parse(r.name) })),
+    split: shown,
     tasks: tasks.map((r) => z.object({ id: z.string(), number: Num, title: z.string(), agent: z.string().nullable(), usd: Num, calls: Num }).parse(r)).map((r) => ({ task: { id: r.id, identifier: identifier(r.number), title: r.title }, agent: r.agent, usd: r.usd, calls: r.calls })),
     runs: runs.map((r) => z.object({ id: z.string(), agent: z.string().nullable(), first: z.date(), usd: Num, calls: Num }).parse(r)).map((r) => ({ run: r.id, agent: r.agent, first: iso(r.first), usd: r.usd, calls: r.calls })),
     noTask,

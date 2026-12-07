@@ -296,7 +296,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
           const m = ctx.input.move;
-          const r = await order(w(tx, ctx.ws), ctx.input.ids.map((id) => TaskId.parse(id)), o.by, m ? { task: TaskId.parse(m.task), plan: { bucket: m.bucket, ...(m.planOn !== undefined ? { planOn: m.planOn } : {}) } } : undefined);
+          const r = await order(w(tx, ctx.ws), ctx.input.ids.map((id) => TaskId.parse(id)), o.by, m ? { task: TaskId.parse(m.task), plan: { bucket: m.bucket, ...(m.planOn !== undefined ? { planOn: m.planOn } : {}), ...(m.since !== undefined ? { since: m.since } : {}) } } : undefined);
           // The move was written before the order refused: the whole write is undone.
           if ("kind" in r && m) throw new Rollback(r);
           return r;

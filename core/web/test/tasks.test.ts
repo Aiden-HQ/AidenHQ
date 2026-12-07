@@ -132,7 +132,8 @@ describe("Tasks › Mine", () => {
     expect(sent.find((s) => s.path === "/api/board/order")?.body).toEqual({ ids: [uuid(2), uuid(1)], move: { task: uuid(1), bucket: "today", planOn: null } });
     await act(async () => actions.at(-1)!.run());
     await settle();
-    expect(posts(sent).at(-1)).toEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "triage", planOn: null, rank: null, since: null } });
+    // Undo is one write: the task back in its bucket and day, at the place it held among the cards it left.
+    expect(posts(sent).at(-1)).toEqual({ path: "/api/board/order", body: { ids: [uuid(1)], move: { task: uuid(1), bucket: "triage", planOn: null, since: null } } });
   });
 });
 
@@ -194,6 +195,29 @@ describe("Tasks › ranking", () => {
     expect(orders(sent)).toEqual([[uuid(1), uuid(2), uuid(7), uuid(8)]]);
     expect(moves(sent)).toEqual([{ task: uuid(1), bucket: "today", planOn: null }]);
     expect(sent.some((s) => s.path.endsWith("/plan"))).toBe(false);
+  });
+
+  it("a drop in the gap between two cards lands there, not last", async () => {
+    localStorage.setItem("aidenhq.tasks.all", "board");
+    const { el, sent } = await mount("all", route);
+    const lane = section(el, "Today");
+    const cards = [...lane.querySelectorAll<HTMLElement>("[data-row]")];
+    cards.forEach((c, i) => (c.getBoundingClientRect = () => ({ top: i * 100, height: 80, bottom: i * 100 + 80 }) as DOMRect));
+    // Pointer at y = 90: past the first card's end, in the gap before the second.
+    await dropOn(lane.querySelector(".aw-cards")!, uuid(8), 90);
+    expect(orders(sent)).toEqual([[uuid(2), uuid(8), uuid(7)]]);
+  });
+
+  it("a dated card dropped into Mine's Later loses its day, in the one write that ranks it", async () => {
+    localStorage.setItem("aidenhq.tasks.mine", "board");
+    const b = board();
+    b.buckets.backlog = [card(5, "Read the paper"), card(6, "Renew passport", { scheduled: { date: plus(30), bucket: "backlog" } })];
+    const { el, sent } = await mount("mine", (path) => (path === "/api/board" ? answer(b) : undefined));
+    const later = section(el, "Later");
+    const cards = [...later.querySelectorAll<HTMLElement>("[data-row]")];
+    cards.forEach((c, i) => (c.getBoundingClientRect = () => ({ top: i * 100, height: 80, bottom: i * 100 + 80 }) as DOMRect));
+    await dropOn(cards[0]!, uuid(6), 10);
+    expect(sent.find((s) => s.path === "/api/board/order")?.body).toEqual({ ids: [uuid(6), uuid(5)], move: { task: uuid(6), bucket: "backlog", planOn: null } });
   });
 
   it("a card dropped on its own place stays", async () => {

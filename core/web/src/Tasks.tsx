@@ -455,11 +455,14 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
     if (before === id) return;
     // Among other cards the drop ranks; into an empty column, or a column with no order, it is only a move.
     const ranked = into !== undefined && before !== undefined && rankedIn(to).some((x) => x.id !== id);
+    // The cards it leaves, in their order (its place among them is what Undo restores), and whether its day must go: a dated card dropped into Mine's Later.
+    const left = BUCKETS.flatMap((b) => (board.buckets[b].some((x) => x.id === id) ? [board.buckets[b].map((x) => x.id)] : []))[0];
+    const reset = tab === "mine" && to === "later" && c.scheduled !== undefined;
     const here = tab === "mine" ? to === sectionOf(board.buckets, id) : !!into && board.buckets[into].some((x) => x.id === id);
-    if (here) return ranked && into ? void t.actions.place(c, into, placed(to, id, before)) : undefined;
+    if (here) return ranked && into ? void t.actions.place(c, into, placed(to, id, before), { reset }) : undefined;
     if (tab === "mine" && to === "upcoming") return setLater({ card: c, anchor: header, noSomeday: true });
     if (!into) return;
-    void (ranked ? t.actions.place(c, into, placed(to, id, before)) : t.actions.move(c, into));
+    void (ranked || reset ? t.actions.place(c, into, placed(to, id, before ?? null), { reset, ...(left ? { source: left } : {}) }) : t.actions.move(c, into));
   };
   const carried = board.buckets.today.filter((c) => c.carried);
   const boardView = (

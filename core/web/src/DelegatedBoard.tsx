@@ -116,16 +116,17 @@ export function MineCard({ c, board, active, onOpen, onAssign, assigning, onDone
 
 export type Column<C> = { id: string; name: string; cards: C[]; hint?: string; /** Quick add, under the header. */ add?: React.ReactNode; /** Above the cards (Today's carried-over bar). */ note?: React.ReactNode };
 
-/** Where a dragged card would land among a column's cards: before the card whose id is `before`, or last (null); `keep` while the pointer is on the marker itself. */
+/** Where a dragged card would land among a column's cards: before the first card whose middle is below the pointer, or last (null); `keep` while the pointer is on the marker itself. */
 const placeIn = (e: React.DragEvent<HTMLElement>, keep: string | null | undefined): string | null | undefined => {
   const target = e.target as HTMLElement;
   if (target.closest(".aw-gap")) return keep;
-  const over = target.closest<HTMLElement>("[data-row]");
-  if (!over) return null;
-  const rows = [...(over.closest(".aw-lane") ?? over).querySelectorAll<HTMLElement>("[data-row]")];
-  const r = over.getBoundingClientRect();
-  const at = rows.indexOf(over) + (e.clientY < r.top + r.height / 2 ? 0 : 1);
-  return rows[at]?.dataset.row ?? null;
+  const lane = target.closest(".aw-lane");
+  const rows = lane ? [...lane.querySelectorAll<HTMLElement>("[data-row]")] : [];
+  const below = rows.find((r) => {
+    const b = r.getBoundingClientRect();
+    return e.clientY < b.top + b.height / 2;
+  });
+  return below?.dataset.row ?? null;
 };
 
 /** A view's sections as columns, in the list's order (one at a time on a phone, picked from the tabs). `onDrop` lets cards be dragged between them

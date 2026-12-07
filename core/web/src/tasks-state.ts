@@ -74,16 +74,25 @@ export function useTasks(toast: Toast, onSignIn: () => void) {
       const at = parkOf(today(), date);
       return at === "today" ? actions.move(c, "today") : planned(c, { bucket: at, planOn: date }, at, `Later · back on ${dayDate(date)}`);
     },
-    /** Puts `c` in `bucket` among `ids` (the bucket's cards in their new order, `c` where it was dropped): one write, moved there first when it is elsewhere. Undo puts back the old place and order. */
-    place: async (c: Card, bucket: Bucket, ids: string[]) => {
+    /**
+     * Puts `c` in `bucket` among `ids` (the bucket's cards in their new order, `c` where it was dropped): one write, moved there first when it
+     * is elsewhere or `reset` says its place is wrong (a dated card dropped into Later loses its date). Undo is one write too: it puts `c` back
+     * where it was in the order it left (`source`, its old bucket's cards).
+     */
+    place: async (c: Card, bucket: Bucket, ids: string[], opts: { reset?: boolean; source?: string[] } = {}) => {
       const was = (boardRef.current?.buckets[bucket] ?? []).map((x) => x.id);
-      const from = BUCKETS.find((b) => boardRef.current?.buckets[b].some((x) => x.id === c.id));
-      if (from === bucket && ids.length === was.length && ids.every((id, i) => id === was[i])) return;
-      const move = from === bucket ? undefined : { task: c.id, bucket, planOn: bucket === "tomorrow" ? addDays(today(), 1) : null };
+      const from = BUCKETS.find((b) => boardRef.current?.buckets[b].some((x) => x.id === c.id)) ?? bucket;
+      if (from === bucket && !opts.reset && ids.length === was.length && ids.every((id, i) => id === was[i])) return;
+      const move = from === bucket && !opts.reset ? undefined : { task: c.id, bucket, planOn: bucket === "tomorrow" ? addDays(today(), 1) : null };
       const r = await write({ ...(move ? { moved: new Map([[c.id, bucket]]) } : {}), ranked: new Map([[bucket, ids]]) }, () => tasksApi.order(ids, move), move ? "move" : "rank");
       if (!r) return;
       const back = r.undo;
-      toast(move ? `Moved to ${BUCKET_NAMES[bucket]}` : `${c.title} · ranked`, undo("move", async () => (back ? tasksApi.plan(c.id, placeOf(back)) : tasksApi.order(was))));
+      toast(move ? `Moved to ${BUCKET_NAMES[bucket]}` : `${c.title} · ranked`, undo("move", async () => {
+        if (!back) return void (await tasksApi.order(was));
+        // The task goes back to its bucket, day and carried-over count, at the place it held among the cards it left.
+        const home = opts.source ?? [];
+        await (home.length ? tasksApi.order(home, { task: c.id, bucket: from, planOn: back.planOn, since: back.since }) : tasksApi.plan(c.id, placeOf(back)));
+      }));
     },
     someday: (c: Card) => planned(c, { bucket: "backlog", planOn: null }, "backlog", "Moved to Later, no date"),
     /** Hands a task over (the previous holder's run stops); Undo hands it back, and to the owner into the bucket it left. */

@@ -365,6 +365,12 @@ test("Costs reads a custom range cut by the hour, and drills into one agent's or
   expect(byModel.total.usd).toBe(5.5);
   expect(byModel.noTask).toBe(2);
   expect((await x.call("GET", "/api/costs/top", input({ from }))).body).toMatchObject({ code: "bad_focus" });
+  // The split always sums to the total: past the top groups, the rest is one Other row.
+  for (let i = 0; i < 12; i++) await bill(a, 0.01 * (i + 1), `extra-${i}`, "4 hours");
+  const wideTop = top.parse((await x.call("GET", "/api/costs/top", input({ from: new Date(Date.now() - 20 * day).toISOString(), agent: agentId }))).body);
+  expect(wideTop.split).toHaveLength(10);
+  expect(wideTop.split.at(-1)?.name).toBe("Other");
+  expect(Math.round(wideTop.split.reduce((n, r) => n + r.usd, 0) * 100) / 100).toBe(Math.round(wideTop.total.usd * 100) / 100);
 });
 
 test("marketplace sources: saved, listed with the modules that run from them, and kept while one does", async () => {

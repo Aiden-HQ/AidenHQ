@@ -26,6 +26,7 @@ const Row = z.object({
   labels: z.array(z.string()),
   priority: z.enum(PRIORITIES),
   merged_into: TaskId.nullable(),
+  status: z.string(),
 });
 // A real calendar day, YYYY-MM-DD: the format alone lets 2026-02-30 reach the date column.
 const isDay = (s: string) => z.iso.date().safeParse(s).success;
@@ -43,7 +44,7 @@ async function ownerToday(w: W): Promise<string> {
 
 async function lockTasks(w: W, ids: string[]) {
   const { rows } = await w.tx.query(
-    `select id, number, assignee_user_id, bucket, bucket_rank, bucket_since::text, plan_on::text, labels, priority, merged_into
+    `select id, number, assignee_user_id, bucket, bucket_rank, bucket_since::text, plan_on::text, labels, priority, merged_into, status
      from core.tasks where workspace_id = $1 and id = any($2::uuid[]) order by id for no key update`,
     [w.ws, ids],
   );
@@ -87,7 +88,7 @@ export async function order(w: W, ids: TaskId[], by: Actor, move?: { task: TaskI
   if (move && !ids.includes(move.task)) return refuse("bad_order", "the moved task is in the list");
   const rows = await lockTasks(w, ids);
   if (rows.length !== ids.length) return refuse("not_found", "no such task");
-  if (rows.some((r) => r.assignee_user_id === null || r.merged_into !== null)) return refuse("bad_order", "only the owner's own open tasks can be ranked");
+  if (rows.some((r) => r.assignee_user_id === null || r.merged_into !== null || (r.status !== "open" && r.status !== "waiting_owner"))) return refuse("bad_order", "only the owner's own open tasks can be ranked");
   let undo: Planned | null = null;
   if (move) {
     const moved = await plan(w, move.task, move.plan, by);

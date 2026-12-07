@@ -63,7 +63,7 @@ export const tasksApi = {
   /** Answers what it replaced: Undo is one more plan with `undo`. */
   plan: (id: string, p: TaskPlan) => kernel.post<Planned>(path`/api/tasks/${id}/plan`, p),
   /** The owner's tasks in the order they rank, first on top. `move` first plans one of them (a drop from another column), in the same write; answers what it replaced. */
-  order: (ids: string[], move?: { task: string; bucket: Bucket; planOn?: string | null }) => kernel.post<Of<typeof C.Ordered>>(path`/api/board/order`, { ids, ...(move ? { move } : {}) } satisfies In<typeof C.TaskOrder>),
+  order: (ids: string[], move?: { task: string; bucket: Bucket; planOn?: string | null; since?: string | null }) => kernel.post<Of<typeof C.Ordered>>(path`/api/board/order`, { ids, ...(move ? { move } : {}) } satisfies In<typeof C.TaskOrder>),
   merge: (id: string, into: string) => kernel.post(path`/api/tasks/${id}/merge`, { into }),
   read: (id: string) => kernel.post(path`/api/tasks/${id}/read`),
   retry: (id: string) => kernel.post(path`/api/tasks/${id}/retry`),
