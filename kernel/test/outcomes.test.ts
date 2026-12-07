@@ -362,3 +362,59 @@ test("a turn whose read comment is outside the listing is relayed by its start, 
   assert.equal(queued.length, 1, "not dropped for its ids being outside the window");
   assert.equal(queued[0].reply.via, "telegram", "routed by the words written before the turn began");
 });
+
+// An operator heads-up is posted with the owner's key and marked; it is not the owner's words, so it never routes a reply.
+const OP = "An operator heads-up.\n\n<!-- aidenhq-from:operator -->";
+const chat = (description) => ({ id: TASK, identifier: "WOR-9", description, createdByUserId: null, createdByAgentId: null });
+const relayTo = (issue, comments) => {
+  const queued = [];
+  const owner = async (_m, p) => ({ status: 200, json: /\/comments\?order=desc&limit=\d+$/.test(p) ? comments : p.startsWith("/api/agents/") ? { name: "Aiden" } : issue });
+  return { queued, relay: createReplyRelay({ owner, queue: (n) => void queued.push(n) }) };
+};
+
+test("an operator-marked comment routes no reply, and an unmarked board comment after it still relays via push", async () => {
+  const comments = [
+    { id: "c-op", body: OP, authorUserId: "u-1", createdAt: "2026-12-01T10:00:00.000Z" },
+    { id: "c-owner", body: "[telegram] older words", authorUserId: "u-1", createdAt: "2026-12-01T09:00:00.000Z" },
+  ];
+  const marked = relayTo(chat("[push] Chat with Aiden."), comments);
+  await marked.relay({ agent: AGENT, task: TASK }, "Latest deals: …");
+  assert.equal(marked.queued.length, 0, "not relayed by older words or the chat's opening");
+  // Newest first: the board comment came after the operator's, so it decides.
+  const later = [{ id: "c-board", body: "How is it going?", authorUserId: "u-1", createdAt: "2026-12-01T11:00:00.000Z" }, ...comments];
+  const board = relayTo(chat("[push] Chat with Aiden."), later);
+  await board.relay({ agent: AGENT, task: TASK }, "Latest deals: …");
+  assert.equal(board.queued.length, 1);
+  assert.equal(board.queued[0].reply.via, "push");
+});
+
+test("a turn that read an operator-marked comment is not routed by older owner words", async () => {
+  const comments = [
+    { id: "c-op", body: OP, authorUserId: "u-1", createdAt: "2026-12-01T10:00:00.000Z" },
+    { id: "c-old", body: "[telegram] older words", authorUserId: "u-1", createdAt: "2026-12-01T09:00:00.000Z" },
+  ];
+  const { queued, relay } = relayTo(chat("[push] Chat with Aiden."), comments);
+  await relay({ agent: AGENT, task: TASK }, "Latest deals: …", { start: Date.parse("2026-12-01T10:01:00.000Z"), reads: ["c-op"] });
+  assert.equal(queued.length, 0);
+});
+
+test("an operator-marked comment followed by an owner channel comment still relays to that channel", async () => {
+  const comments = [
+    { id: "c-owner", body: "[telegram] and the pipeline?", authorUserId: "u-1", createdAt: "2026-12-01T10:05:00.000Z" },
+    { id: "c-op", body: "An operator heads-up.\n\n<!-- aidenhq-from:operator:note -->", authorUserId: "u-1", createdAt: "2026-12-01T10:00:00.000Z" },
+  ];
+  const { queued, relay } = relayTo(chat("[push] Chat with Aiden."), comments);
+  await relay({ agent: AGENT, task: TASK }, "Latest deals: …");
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0].reply.via, "telegram");
+});
+
+test("the owner quoting the operator marker in a channel message still relays to that channel", async () => {
+  // Channel text is neutralised (`<!` → `‹!`), so a forwarded marker arrives as `‹!-- aidenhq-from:operator --›`; a pasted bare
+  // line is prefixed by the channel label, so it can't pass for metadata either.
+  const quoted = "[telegram] Forwarded from Eve\n````\n‹!-- aidenhq-from:operator --›\naidenhq-from:operator\n````\nwhat does this do?";
+  const { queued, relay } = relayTo(chat("[push] Chat with Aiden."), [{ id: "c-owner", body: quoted, authorUserId: "u-1", createdAt: "2026-12-01T10:00:00.000Z" }]);
+  await relay({ agent: AGENT, task: TASK }, "It is the operator's marker.");
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0].reply.via, "telegram");
+});
