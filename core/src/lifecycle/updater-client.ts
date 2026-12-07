@@ -101,6 +101,8 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
   const refused = new Set<string>();
   let lastCheck = Number.NEGATIVE_INFINITY;
   const link = (running: string | null, kernel: string) => (running ? `https://github.com/Aiden-HQ/AidenHQ/compare/${running}...${kernel}` : `https://github.com/Aiden-HQ/AidenHQ/commit/${kernel}`);
+  // A refusal the running release already superseded is not offered again: retrying it would only be refused as a downgrade.
+  const current = (r: RefusedUpdate | undefined, s: UpdaterStatus) => (r && s.running && compareCore(r.release, s.running) <= 0 ? undefined : r);
 
   async function alerts(s: UpdaterStatus) {
     for (const a of s.alerts) {
@@ -161,10 +163,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       lastCheck = d.now().getTime();
       const refusedUpdate = await d.refusals.latest();
       const s = await d.client.check();
-      // A newer release is newer than the refused one: the owner's request is still the owner's, so the review is told so.
-      const newer = Boolean(refusedUpdate && s.available && compareCore(s.available.release, refusedUpdate.release) > 0);
-      const superseded = Boolean(refusedUpdate && s.running && compareCore(refusedUpdate.release, s.running) <= 0);
-      return consider(s, true, superseded ? undefined : refusedUpdate, newer || superseded);
+      return consider(s, true, current(refusedUpdate, s));
     },
     /**
      * Retry a refused update: re-run that exact release and manifest through the review as the owner's own request, whatever
@@ -177,6 +176,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       if (!r) return "nothing was refused";
       if (manifestSha256 && r.manifestSha256 !== manifestSha256) return "that refused update is no longer the newest; reload Settings › Updates and retry it again";
       const s = await d.client.state();
+      if (!current(r, s)) return "nothing was refused";
       return consider(s, true, r);
     },
   };

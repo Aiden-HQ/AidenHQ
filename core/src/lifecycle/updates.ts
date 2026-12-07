@@ -8,6 +8,7 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import { loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { modelCall, type Models } from "../models/index.ts";
 import { releaseUnstarted, stampGeneration, TASK_USD } from "../policy/index.ts";
+import { compareCore } from "../updater/index.ts";
 import type { Billing } from "../runtime/index.ts";
 import type { SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
@@ -133,7 +134,11 @@ export function ownerUpdates(d: Deps): { updateNow(): Promise<string>; retryRefu
   };
 }
 
-/** The newest refused update, for the Settings page's Retry control: its release, why it was refused, and its manifest digest (the Retry names it), or nothing. */
-export function refusedUpdate(d: Pick<Deps, "store" | "ws">): Promise<Refused | undefined> {
-  return updateRefusals(d.store, d.ws).latest().then((r) => (r ? { release: r.release, manifestSha256: r.manifestSha256, reason: r.reason, at: r.at } : undefined));
+/** The newest refused update, for the Settings page's Retry control: its release, why it was refused, and its manifest digest (the Retry names it), or nothing. A refusal the running release already superseded is not offered. */
+export async function refusedUpdate(d: Pick<Deps, "store" | "ws" | "client">): Promise<Refused | undefined> {
+  const r = await updateRefusals(d.store, d.ws).latest();
+  if (!r) return undefined;
+  const s = await d.client.state();
+  if (s.running && compareCore(r.release, s.running) <= 0) return undefined;
+  return { release: r.release, manifestSha256: r.manifestSha256, reason: r.reason, at: r.at };
 }

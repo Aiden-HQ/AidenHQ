@@ -596,7 +596,7 @@ export const Revisions = z.object({ revisions: z.array(RevisionRow) });
 export const RefusedUpdate = z.object({ release: z.string(), manifestSha256: z.string(), reason: z.string(), at: At }).nullable();
 export type RefusedUpdate = z.infer<typeof RefusedUpdate>;
 /** The Retry names the manifest the owner saw, so a refusal recorded since is never retried in its place. */
-export const UpdateRetry = z.object({ manifestSha256: z.string() });
+export const UpdateRetry = z.object({ manifestSha256: z.string().regex(/^[0-9a-f]{64}$/) });
 export type UpdateRetry = z.infer<typeof UpdateRetry>;
 /** What the update loop answered to Retry (started, or why not). */
 export const UpdateRetried = z.object({ said: z.string() });

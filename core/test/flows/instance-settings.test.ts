@@ -236,18 +236,17 @@ test("Retry names the refusal the owner saw: a newer one recorded since is never
   expect([x.reviewed.length, started.length]).toEqual([0, 0]);
 });
 
-test("Update now never sticks on a refusal the running release already superseded", async () => {
+test("a refusal the running release already superseded is not retried, so Update now moves on", async () => {
   const started: string[] = [];
-  // The updater runs a newer release than the one refused: Update now takes the newest available update, not the stale
-  // refusal (which the updater would only refuse as a downgrade, leaving Update now stuck on it).
+  // The updater runs a newer release than the one refused: the stale refusal is not re-run (it would only be refused as a
+  // downgrade, leaving Update now stuck on it), so Update now takes the newest available update instead.
   const next = { release: "core-2099.1.1", kernel: "d".repeat(40), manifest_sha256: "d".repeat(64), upgrade: "auto" as const, notes: [], manifest: { release: "core-2099.1.1" } };
   const p = pair({ updateStarted: started, running: "core-2027.1.1", available: next });
   const x = loop(p, { auto: false, now: "2026-12-07T14:00:00+04:00", refused: { release: TARGET.release, manifestSha256: SHA, kernel: TARGET.kernel } });
+  expect(await x.l.retryRefused()).toBe("nothing was refused");
   expect(await x.l.updateNow()).toBe(`updating to ${next.release}`);
   await p.api.idle();
   expect(x.reviewed[0]?.release).toBe(next.release);
-  // Update now is the owner's own request too.
-  expect(x.reviewed[0]?.ownerRequested).toBe(true);
   expect(started).toEqual([next.release]);
 });
 

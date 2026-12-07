@@ -459,7 +459,8 @@ export function createApplyPlanner(h: {
     // when the host's newest generation is that commit's, refused (nothing was switched, so it is applied again). Any other empty
     // commit is refused, and a failed generation stays held until main moves, as ops/apply-config-work.sh holds it.
     const newest = h.generations?.().filter((g) => !g.revert_of).at(-1);
-    const retry = !c.files.length && !reapply && c.base === a.sha && newest?.instance === a.sha && newest.health === "refused";
+    // A retry applies exactly this commit: it must be main's tip now, so a main that moved since is never applied under the card.
+    const retry = !c.files.length && !reapply && c.base === a.sha && c.main === a.sha && newest?.instance === a.sha && newest.health === "refused";
     if (!c.files.length && !reapply && !retry) throw new Refused("the commit changes nothing against the instance's main");
     const stray = strayFiles(c.files);
     if (stray.length) throw new Refused(`it changes files outside the instance config and its modules (${stray.join(", ")}). Only instance.yaml, owner/profile.md, agents/<key>.md, agents/<key>/AGENTS.md (a handbook fork) and a local module's files modules/<name>/… (no hidden files but .dockerignore, no node_modules or dist) can be applied; product code and official module handbooks change only upstream, as a product issue`);

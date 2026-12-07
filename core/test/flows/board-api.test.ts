@@ -214,8 +214,9 @@ test("the Updates page reads the refused update and its Retry names that refusal
   const refused = { release: "core-2026.12.20", manifestSha256: "a".repeat(64), reason: "posts the vault", at: "2026-12-06T03:00:00.000Z" };
   const x = await open({ ports: { updates: { refused: async () => refused, retry: async (sha) => (calls.push(sha), `updating to ${refused.release}`) } } });
   expect((await x.call("GET", "/api/settings/updates/refused", { input: {} })).body).toEqual({ release: refused.release, manifestSha256: refused.manifestSha256, reason: refused.reason, at: refused.at });
-  // Retry must name the refusal it was shown: a body without one is refused, never guessed.
-  expect(await x.call("POST", "/api/settings/updates/retry", { input: {} })).toMatchObject({ status: 422 });
+  // Retry must name the refusal it was shown: a body without one (or with an empty one) fails the input schema, never guessed.
+  await expect(x.call("POST", "/api/settings/updates/retry", { input: {} })).rejects.toThrow(/manifestSha256/);
+  await expect(x.call("POST", "/api/settings/updates/retry", { input: { manifestSha256: "" } })).rejects.toThrow(/manifestSha256/);
   expect((await x.call("POST", "/api/settings/updates/retry", { input: { manifestSha256: refused.manifestSha256 } })).body).toEqual({ said: `updating to ${refused.release}` });
   expect(calls).toEqual([refused.manifestSha256]);
   // Nothing refused: the page offers no Retry; no updater: Retry refuses `not_wired`.

@@ -213,10 +213,10 @@ test("a commit already on the instance's main is applied again when its newest g
   const texts = { base: { "instance.yaml": yaml(OLD) }, head: { "instance.yaml": yaml(OLD) } };
   // The commit is its own base: it is on the instance's main, and its diff against main is empty.
   const gens = (...health: string[]) => () => health.map((h, i) => ({ n: i + 1, instance: COMMIT, health: h }));
-  const planner = (generations?: () => { n: number; instance?: string; health?: string }[]) =>
+  const planner = (generations?: () => { n: number; instance?: string; health?: string }[], main = COMMIT) =>
     createApplyPlanner({
       instanceRepo: () => "acme/aidenhq-instance",
-      read: async () => ({ files: [], texts, diff: "", base: COMMIT, main: COMMIT }),
+      read: async () => ({ files: [], texts, diff: "", base: COMMIT, main }),
       product: { onMain: async () => true, isAncestor: async () => true, log: async () => "" }, modules: () => ({}),
       ...(generations ? { generations } : {}),
     });
@@ -230,6 +230,8 @@ test("a commit already on the instance's main is applied again when its newest g
   // A refused generation of another commit says nothing about this one.
   const other = () => [{ n: 1, instance: OLD, health: "refused" }];
   await assert.rejects(planner(other)({ args: BUMP }), /changes nothing against the instance's main/);
+  // Main moved past this commit: the retry applies main's tip, never this older commit under a card that names only it.
+  await assert.rejects(planner(gens("good", "refused"), OLD)({ args: BUMP }), /changes nothing against the instance's main/);
 });
 
 test("a change the rules refuse is refused at filing, saying why", async () => {

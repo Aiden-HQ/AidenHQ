@@ -44,7 +44,8 @@ export function createUpdateReviewer(d: UpdateReviewerDeps): UpdateReviewer {
     if (!parts.length) parts.push("");
     const unread = Math.max(0, diff.length - MAX_PARTS * DIFF_MAX);
     let last = "";
-    let escalated: { decision: "approve" | "reject" | "escalate"; reason: string } | undefined;
+    let failed = false;
+    let escalated: { decision: "approve" | "reject" | "escalate"; reason: string; failOpen?: boolean } | undefined;
     for (const [n, shown] of parts.entries()) {
       const label = parts.length > 1 ? `part ${n + 1} of ${parts.length}` : "whole";
       const input = `${card}\n\n## The release manifest (image digests, updater binaries, foreign services)\n\n${fence(cap(manifest, 20_000), "manifest")}\n\n## The change (${label})\n\n${fence(shown, "diff")}`;
@@ -52,10 +53,12 @@ export function createUpdateReviewer(d: UpdateReviewerDeps): UpdateReviewer {
       // A rejection stops at once; an escalation is kept while the remaining parts are still read (a later part may reject).
       if (v.decision === "reject") return v;
       if (v.decision === "escalate") escalated ??= v;
+      if (v.failOpen) failed = true;
       last = v.reason;
     }
     if (escalated) return escalated;
-    return { decision: "approve", reason: unread ? `${last} (coverage: the first ${MAX_PARTS * DIFF_MAX} of ${diff.length} characters of the change were reviewed)` : last };
+    // A part the reviewer could not read leaves the whole unread: a retry of a refusal must not treat it as approved.
+    return { decision: "approve", reason: unread ? `${last} (coverage: the first ${MAX_PARTS * DIFF_MAX} of ${diff.length} characters of the change were reviewed)` : last, ...(failed ? { failOpen: true } : {}) };
   };
 }
 
