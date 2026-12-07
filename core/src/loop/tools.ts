@@ -320,7 +320,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   task_close: coreTool({
     access: "write", fenced: false, outcome: true,
-    text: "Close a task as done or cancelled, with an optional note: one call, the note in it. `task` closes that numbered task (only when closing it is the job); leave `task` out to close the task you are working on, which closes when your run ends. In a standing chat, your reply ends the turn instead.",
+    text: "Close a task as done or cancelled, with an optional note: one call, the note in it (on the task you are working on, the note is posted when your run ends without a reply; a reply is the record otherwise). `task` closes that numbered task (only when closing it is the job); leave `task` out to close the task you are working on, which closes when your run ends. In a standing chat, your reply ends the turn instead.",
     schema: z.object({ task: Num.optional(), status: z.enum(["done", "cancelled"]), note: z.string().max(4_000).optional() }),
     run: async ({ e, a, store, ws, name }, p) => {
       const t = p.task === undefined ? undefined : await store.tx((tx) => taskByNumber(tx, ws, p.task ?? 0));

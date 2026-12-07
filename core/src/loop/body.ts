@@ -198,8 +198,11 @@ export function createBody(d: BodyDeps): AttemptBody {
 
       // One model call: a step around policy's paid call. A plan or key limit is journaled as the step's answer, so a
       // timer wake replays the pauses already taken and calls the provider once.
+      // The routing session the provider keeps this agent on one upstream host by (for its prompt cache). A call that came back
+      // with its arguments lost moves the run to a fresh session, so the next call is routed afresh rather than to the same host.
+      let route = 0;
       const call = async (label: string): Promise<ParseTurn> => {
-        const req: TurnRequest = { model: pick.model, effort: pick.effort, instructions: ctx.instructions, input: [...input], tools: schemas, affinity: a.agent, maxOutput: 0 };
+        const req: TurnRequest = { model: pick.model, effort: pick.effort, instructions: ctx.instructions, input: [...input], tools: schemas, affinity: route ? `${a.agent}:${a.attempt}:${route}` : a.agent, maxOutput: 0 };
         for (let n = 1; ; n++) {
           const out = Called.parse(
             await beating(a, d.heartbeatMs, d.log, () =>
@@ -251,6 +254,7 @@ export function createBody(d: BodyDeps): AttemptBody {
         switch (action.kind) {
           case "run_tools": {
             state.malformedInARow = action.malformed ? state.malformedInARow + 1 : 0;
+            if (action.calls.some((c) => c.kind === "reject" && c.why === "empty_args")) route++;
             input.push(...turn.output);
             // Images a tool returned reach the model as one user message after the whole batch of outputs, which stay adjacent to their calls.
             const seen: string[] = [];
@@ -326,11 +330,11 @@ export function createBody(d: BodyDeps): AttemptBody {
               }
               return { reply: NO_WORK_STOPPED };
             }
-            const said = reported ? `${reported}\n\n${action.text}` : action.text;
-            return { reply: closeNote ? `${said}\n\n${closeNote}` : said, ...(close ? { close } : {}) };
+            // The reply is the run's record: a close note, which says the same, is posted only by a run that ends without one.
+            return { reply: reported ? `${reported}\n\n${action.text}` : action.text, ...(close ? { close } : {}) };
           }
           case "stop_silent": {
-            if (reported) return { reply: closeNote ? `${reported}\n\n${closeNote}` : reported, ...(close ? { close } : {}) };
+            if (reported) return { reply: reported, ...(close ? { close } : {}) };
             // A close note is the run's record of why it closed, even when it says nothing else.
             if (close) return { close, ...(closeNote ? { reply: closeNote } : {}) };
             if (!silentChecked && (a.inputs.some((n) => isWake(n, a.agent)) || refusedCall) && z.boolean().parse(await a.step(`unarmed:${label}`, () => heldUnarmed(store, a)))) {

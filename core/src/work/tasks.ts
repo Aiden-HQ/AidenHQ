@@ -501,7 +501,8 @@ export async function authorityFor(w: W, actor: Actor): Promise<Authority> {
 }
 
 // A comment's authority comes from its verified author, never from its caller.
-export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; effect?: { key: string; item: string }; due?: Date; hold?: boolean }): Promise<string> {
+/** `operator`: the owner's operator (their own Claude, through the owner MCP) posted it for them; only code that knows how it came in sets it. */
+export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; operator?: boolean; effect?: { key: string; item: string }; due?: Date; hold?: boolean }): Promise<string> {
   if (b.effect) {
     const c = await claimEffect(w, b.effect.key, b.effect.item, "comment");
     if (!c.fresh) return c.ref;
@@ -513,9 +514,11 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   const ownerPrincipal = isOwnerPrincipal(b.by, { userRole: () => role, attests: w.attests });
   // A key the owner types or pastes never becomes task or model content.
   const body = ownerPrincipal ? maskSecrets(b.body) : b.body;
+  // Only a person's comment is relayed by their operator.
+  const operator = b.operator === true && b.by.kind === "user";
   const { rows } = await w.tx.query(
-    "insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, $4, $5) returning id",
-    [w.ws, task, JSON.stringify(b.by), authority, body],
+    "insert into core.comments (workspace_id, task_id, author, authority, body, operator) values ($1, $2, $3, $4, $5, $6) returning id",
+    [w.ws, task, JSON.stringify(b.by), authority, body, operator],
   );
   const id = z.string().parse(rows[0]?.id);
   // Anything said on a settled chat brings it back to the active list.
@@ -527,7 +530,7 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   const scheduled = fromTask && fromTask !== task ? (await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and created_by->>'kind' = 'schedule'", [w.ws, fromTask])).rowCount === 1 : false;
   // The work it wakes keeps the authority it was asked with: a check-in lends it none.
   const resumed = scheduled ? z.object({ created_authority: Authority }).parse((await w.tx.query("select created_authority from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]).created_authority : undefined;
-  await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), ...(scheduled ? { fromRoutine: true } : {}), authority: resumed === "external" ? "external" : authority, ownerPrincipal, body, ...(starts ? {} : { starts: false }) }, b.by, b.due, b.hold);
+  await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), ...(scheduled ? { fromRoutine: true } : {}), authority: resumed === "external" ? "external" : authority, ownerPrincipal, body, ...(operator ? { operator } : {}), ...(starts ? {} : { starts: false }) }, b.by, b.due, b.hold);
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
 }

@@ -80,11 +80,29 @@ const prose = (text: string) =>
     .split("\n")
     .map((l) => (/^\s*>/.test(l) ? BREAK : l))
     .join("\n");
+// A list item is a statement of its own: it starts and ends where a sentence does. Each item is matched alone, and the lines
+// between items as one run of prose, so a quote never spans two items or an item and the text around it.
+const ITEM = /^\s*(?:[-*+•]|\d{1,3}[.)])\s+/;
+function items(text: string): string[] {
+  const parts: string[] = [];
+  let run: string[] = [];
+  for (const line of text.split("\n")) {
+    if (!ITEM.test(line)) {
+      run.push(line);
+      continue;
+    }
+    parts.push(run.join("\n"), line.replace(ITEM, ""));
+    run = [];
+  }
+  parts.push(run.join("\n"));
+  return parts.filter((p) => p.trim() !== "");
+}
 /**
  * Whether the owner's own words that this attempt's work item received (a comment with owner authority from the owner's account
  * or an attested channel), or their answer to its question, contain `quote`: a standing decision rests on what the owner said
- * in this run's input. As with every tool carrying the owner's words, a relayed or operator post (an `aidenhq-` marker) and a
- * forwarded message are never theirs, and text they quote or fence (a blockquote, a code block, fenced data) is not their prose.
+ * in this run's input. Their operator's post counts: it comes in as the owner's own account, labelled in code from how it came in
+ * (owner, 2026-12-07). Text carrying an `aidenhq-` marker (a passed-on or relayed comment, or a typed-in label) and a forwarded
+ * message are never theirs, and text they quote or fence (a blockquote, a code block, fenced data) is not their prose.
  */
 async function ownerSaid(tx: Tx, ref: AttemptRef, quote: string): Promise<boolean> {
   const { rows } = await tx.query(
@@ -105,7 +123,7 @@ async function ownerSaid(tx: Tx, ref: AttemptRef, quote: string): Promise<boolea
     const owner = from.success && (from.data.kind === "user" || (from.data.kind === "connector" && from.data.attestedOwner));
     const text = typeof r.text === "string" ? r.text : "";
     if (!owner || /<!--\s*aidenhq-/.test(text) || /^\[\w+\] Forwarded from /m.test(text)) return false;
-    return said(plain(prose(text)), want);
+    return items(prose(text)).some((part) => said(plain(part), want));
   });
 }
 

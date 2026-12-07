@@ -425,7 +425,7 @@ test("an operator-marked comment is not the owner writing: it never reopens the 
   const told = async () => (await w!.events("notice.owner")).map((e) => (e.body as { text: string }).text);
   expect(await told()).toHaveLength(5);
   w.replyAs(agent, { events: calls(notice(6)) }, { events: answer("NO_REPLY") });
-  await w.tx((x) => comment(x, task, { body: "Status?\n\n<!-- aidenhq-from:operator -->", by: w!.owner }));
+  await w.tx((x) => comment(x, task, { body: "Status?", by: w!.owner, operator: true }));
   await w.settled(task, 2);
   expect(await told()).toHaveLength(5);
   w.replyAs(agent, { events: calls(notice(7)) }, { events: answer("NO_REPLY") });

@@ -202,10 +202,10 @@ const namesSame = (args: unknown, recorded: unknown) => {
   return n === undefined || new RegExp(`(^|\\D)${n}(\\D|$)`).test(JSON.stringify(recorded ?? ""));
 };
 
-// Legacy operator posts (an operator's session writing with the owner's key) carried `<!-- aidenhq-from:operator -->`, which the
-// recordings strip; their visible signature line is left, so the replay puts the marker back as the core would receive it.
+// Legacy operator posts (an operator's session writing with the owner's key) are recognised by their visible signature line;
+// the core receives such a post through the owner MCP, which labels it as the operator's in code.
 const OPERATOR_SIGNED = /\(Sent by [^()\n]+, [^()\n]+'s operator, on (?:his|her|their) behalf\.\)\s*$/;
-export const operatorMarked = (text: string) => (OPERATOR_SIGNED.test(text) ? `${text}\n\n<!-- aidenhq-from:operator -->` : text);
+export const byOperator = (text: string) => OPERATOR_SIGNED.test(text);
 
 // Legacy's read of the live generations (the Fleet Steward's), whose recordings answer the core's `fleet_status` deploy.
 const LEGACY_DEPLOY = "fleet_steward.fleet_generation_status";
@@ -692,7 +692,7 @@ export async function replayAiden(d: ReplayDeps, c: EvalCase): Promise<AidenRepl
     // Words and notices are the task's newest comments; a module's notice comes from outside, like any connector's.
     const notice: Actor = { kind: "connector", connection: "module", externalId: "notice", attestedOwner: false };
     for (const n of c.inputs) {
-      if (n.kind === "owner" || n.kind === "agent" || n.kind === "notice") await w.tx((x) => comment(x, task, { body: n.kind === "owner" ? operatorMarked(n.text ?? "") : (n.text ?? ""), by: n.kind === "owner" ? ownerActor : n.kind === "notice" ? notice : other }));
+      if (n.kind === "owner" || n.kind === "agent" || n.kind === "notice") await w.tx((x) => comment(x, task, { body: n.text ?? "", by: n.kind === "owner" ? ownerActor : n.kind === "notice" ? notice : other, ...(n.kind === "owner" && byOperator(n.text ?? "") ? { operator: true } : {}) }));
     }
     // Handed over as the core hands it: by the owner, a schedule's run, or the system for a module's task. Then what woke it
     // as the core delivers it: the agent's own reminder coming due, or its blocker closing.
