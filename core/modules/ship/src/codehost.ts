@@ -6,6 +6,7 @@
 //            `branch_delete` (each checked again right before sending), and the reversible `pr_retarget`, `pr_update`
 //            (a title), `pr_note` (the status note) and `pr_assign`.
 //   member   `github.repo_permission({ repo, login })`: whether a login holds write access, for a hand-off.
+//   regen    `github.workflow_run({ repo, head, workflow })`: the newest run of the workflow that makes generated paths again.
 import { z, type HostApi } from "@aidenhq/core-sdk";
 
 export const AGENT = "ship";
@@ -22,6 +23,7 @@ export const ASSIGN = githubTool("pr_assign");
 export const SWEEP = githubTool("branch_sweep");
 export const DELETE_BRANCH = githubTool("branch_delete");
 const PERMISSION = githubTool("repo_permission");
+const WORKFLOW_RUN = githubTool("workflow_run");
 
 const TIERS = ["skip", "trivial", "standard", "sensitive"] as const;
 const State = z.object({
@@ -131,4 +133,10 @@ export async function sweepPage(ctx: HostApi, repo: string, after?: string): Pro
 export async function isMember(ctx: HostApi, repo: string, login: string): Promise<boolean> {
   if (!login || login.endsWith("[bot]")) return false;
   return z.object({ member: z.boolean() }).loose().parse(await read(ctx, PERMISSION.connection, PERMISSION.tool, { repo, login })).member;
+}
+
+/** The newest run of one workflow at a head: done (completed, whatever its conclusion), running, or none yet. */
+export async function workflowRun(ctx: HostApi, repo: string, head: string, workflow: string): Promise<"done" | "running" | "none"> {
+  const r = z.object({ run: z.object({ status: z.string() }).loose().nullable() }).loose().parse(await read(ctx, WORKFLOW_RUN.connection, WORKFLOW_RUN.tool, { repo, head, workflow }));
+  return !r.run ? "none" : r.run.status === "completed" ? "done" : "running";
 }

@@ -41,7 +41,7 @@ const mergeState = (number: number, ci: string) => ({
 const noComments = { data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasPreviousPage: false }, nodes: [] }, comments: { pageInfo: { hasPreviousPage: false }, nodes: [] } } } } };
 
 async function shipWorld(ci: (n: number) => string) {
-  g = await githubWorld({ publish: {}, modules: ["ship", "code-review"], stubs: STUBS });
+  g = await githubWorld({ publish: {}, modules: ["ship", "code-review", "tasks"], stubs: STUBS });
   const w = g;
   w.vendor.state.answer = (r) => {
     const p = path(r);

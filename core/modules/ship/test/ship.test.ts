@@ -122,7 +122,7 @@ test("a fix task that ended re-rounds its PR: nothing pushed holds it and assign
   await h.facts({ head: "h2", dirty: true });
   expect(tasks(await feed(h, event("pull_request.synchronize", { number: 9 })))).toHaveLength(1);
   await taskEvent(h, "task.created", "t10", [String((await rows(h, "select marker from mod_ship.fixes where head = 'h2'"))[0]?.marker)]);
-  const merged = await feed(h, { ...event("codehost.pr_changed", { number: 9, change: "merged" }), kind: "codehost.pr_changed" });
+  const merged = await feed(h, event("codehost.pr_changed", { number: 9, change: "merged" }));
   expect(merged).toEqual([expect.objectContaining({ kind: "comment", task: "t10", body: expect.stringContaining("was merged") })]);
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("closed");
 });
@@ -166,28 +166,60 @@ test("a red check that is only the title fixes the title in code, not with a cod
   expect(calls(out, "pr_update")).toEqual([{ repo: REPO, number: 13, title: "fix: the login page" }]);
   expect(tasks(out)).toEqual([]);
   expect(calls(await feed(h, event("check_run.completed", { head: "h1", prs: [13] })), "pr_update")).toEqual([]);
+  // An edit that did not land (the title is still wrong ten minutes on) is asked again.
+  await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '11 minutes' where kind = 'title'");
+  expect(calls(await feed(h, event("check_run.completed", { head: "h1", prs: [13] })), "pr_update")).toHaveLength(1);
   expect(conventionalTitle("Add export")).toBe("chore: Add export");
   expect(conventionalTitle("feat(api): add export")).toBeUndefined();
 });
 
-test("a fork PR is adopted only where its author lets maintainers push, and a new outside commit needs a new hand-off", async () => {
+test("a fork PR is adopted only where its author lets maintainers push; its fixes and a new outside commit are a person's", async () => {
   h = await shipWorld();
   await h.setting("ship", ship);
-  await h.facts({ fork: true, canModify: false, dirty: true });
+  await h.facts({ fork: true, canModify: false, checks: { state: "pending", failing: 0 } });
   const refused = await feed(h, event("pull_request.labeled", { number: 20, label: "ship", actor: "maya", fork: true }));
   expect(calls(refused, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("Allow edits by maintainers") })]);
   expect(await rows(h, "select 1 from mod_ship.adoptions")).toEqual([]);
-  await h.facts({ fork: true, canModify: true, dirty: true });
-  expect(tasks(await feed(h, event("pull_request.labeled", { number: 21, label: "ship", actor: "maya", fork: true })))).toHaveLength(1);
+  await h.facts({ fork: true, canModify: true, behind: true, review: { passed: false, open_findings: 0 } });
+  const adopted = await feed(h, event("pull_request.labeled", { number: 21, label: "ship", actor: "maya", fork: true }));
+  expect(calls(adopted, "pr_update_branch")).toEqual([{ repo: REPO, number: 21, head: "h1" }]);
   // The push gate learns where the head lives and that maintainers may push there.
   expect(await op(h, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" })).toMatchObject({ ship: { headRepo: "zed/api", canModify: true } });
-  // A head Ship's fix asked for carries on; one with no fix asked before it is the fork author's.
-  await h.facts({ fork: true, canModify: true, head: "h2" });
+  // The head Ship's own branch update made carries on; one nobody at Ship asked for is the fork author's.
+  await h.facts({ fork: true, canModify: true, head: "h2", checks: { state: "pending", failing: 0 } });
   await feed(h, event("pull_request.synchronize", { number: 21 }));
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("active");
-  await h.facts({ fork: true, canModify: true, head: "h3" });
+  await h.facts({ fork: true, canModify: true, head: "h3", checks: { state: "pending", failing: 0 } });
   await feed(h, event("pull_request.synchronize", { number: 21 }));
   expect((await rows(h, "select state, held_kind from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_kind: "fork" });
+  // A fresh hand-off takes the PR at its head again; a fix it would need can't be pushed to the fork, so that holds.
+  await h.facts({ fork: true, canModify: true, head: "h3", dirty: true });
+  const again = await feed(h, event("issue_comment.created", { number: 21, pr: true, fork: true }, { author: "maya", text: "/ship" }));
+  expect(tasks(again)).toEqual([]);
+  expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("can't push fixes to a fork") });
+});
+
+test("a head made by a conflict fix waits for the repo's regenerating workflow, and holds when it never runs", async () => {
+  h = await shipWorld();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { generated: { globs: ["gen/**"], ci: "regen.yml" } } } });
+  await h.facts({ dirty: true });
+  const fix = tasks(await feed(h, event("pull_request.labeled", { number: 50, label: "ship", actor: "maya" })));
+  expect(String(fix[0]?.body)).toContain("regen.yml");
+  // The fix's head is red while the workflow hasn't run: no re-run, no fix, it waits.
+  await h.facts({ head: "h2", checks: { state: "red", failing: 1 }, regenRun: "running" });
+  expect(without(await feed(h, event("pull_request.synchronize", { number: 50 })), "pr_note")).toEqual([]);
+  // Done: the head is judged as usual (its red is re-run once).
+  await h.facts({ head: "h2", checks: { state: "red", failing: 1 }, regenRun: "done" });
+  expect(calls(await feed(h, event("check_run.completed", { head: "h2", prs: [50] })), "pr_rerun")).toHaveLength(1);
+  // Another conflict fix whose workflow never runs within 30 minutes holds the PR.
+  await h.facts({ head: "h3", dirty: true, regenRun: "none" });
+  await feed(h, event("pull_request.synchronize", { number: 50 }));
+  await h.facts({ head: "h4", regenRun: "none" });
+  await feed(h, event("pull_request.synchronize", { number: 50 }));
+  expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("active");
+  await h.db.owner.pool.query("update mod_ship.adoptions set head_at = now() - interval '31 minutes'");
+  await feed(h, event("status", { head: "h4", prs: [50] }));
+  expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("regen.yml") });
 });
 
 test("ship:stop pauses it, an assignee changes nothing, and a non-member's /ship adopts nothing", async () => {
@@ -242,7 +274,10 @@ test("the tick nudges a quiet person's PR in fixed words, closes it bound to its
   await h.db.owner.pool.query("update mod_ship.duties set at = now() - interval '1 day'");
   const closing = await tick(h);
   expect(calls(closing, "pr_close")).toEqual([{ repo: REPO, number: 12, head: "h1", quiet_since: expect.any(String) }]);
-  expect(calls(closing, "pr_note")).toEqual([expect.objectContaining({ marker: "aidenhq-ship-closed" })]);
+  // The closing words follow only the code host's confirmed close.
+  expect(calls(closing, "pr_note")).toEqual([]);
+  const closed = await feed(h, event("codehost.pr_changed", { number: 12, change: "closed" }));
+  expect(calls(closed, "pr_note")).toEqual([{ repo: REPO, number: 12, marker: "aidenhq-ship-closed", body: expect.stringContaining("Closing") }]);
   // Paused, the tick does nothing.
   await h.setting("ship_paused", true);
   await h.db.owner.pool.query("update mod_ship.duties set at = now() - interval '1 day'");

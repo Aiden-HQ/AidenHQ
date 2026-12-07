@@ -1,6 +1,7 @@
 // Ship's duties on its tick, all in code (no agent run, no review), each a Ship call through the code host's gated writes:
 //   quiet    a person's PR quiet for the repo's quiet_pr_days (a draft twice as long) gets one nudge in fixed words; quiet as
-//            long again after it, it is closed, bound to its head and the author's last activity. Author activity clears it.
+//            long again after it, it is closed, bound to its head and the author's last activity, and the closing words follow
+//            the confirmed close (subscriber.ts). Author activity clears it.
 //   sweep    once a day, the merged or closed PRs' head branches of the repos Ship works, each deleted at its tip.
 //   waiting  PRs whose next step waits on time, not an event: a merge asked long enough ago to ask again, a re-run past its
 //            grace, a PR not rounded for a while.
@@ -8,15 +9,12 @@ import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
 import { CLOSE, DELETE_BRANCH, NOTE, readFacts, sweepPage } from "./codehost.ts";
 import { effective } from "./settings.ts";
-import { again, call, MERGE_WAIT, type Cfg, type Effect, type Query } from "./subscriber.ts";
+import { again, call, MERGE_WAIT, QUIET_MARKER, type Cfg, type Effect, type Query } from "./subscriber.ts";
 
 const DAILY = "20 hours";
 const WAITING_PER_TICK = 20;
 const SWEEP_PER_TICK = 100;
-export const QUIET_MARKER = "aidenhq-ship-quiet";
-export const CLOSED_MARKER = "aidenhq-ship-closed";
 const nudgeWords = (days: number, closeIn: number, author: string) => `This pull request has been quiet for ${days} days. It will be closed in ${closeIn} more days unless there is new activity from @${author}.`;
-const CLOSE_WORDS = "Closing: no activity since the reminder. Reopen it any time.";
 
 /** Whether a daily duty is due, claiming it when it is. */
 async function due(q: Query, name: string): Promise<boolean> {
@@ -40,10 +38,10 @@ async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg): Promis
       out.push(call(position, NOTE, { ...pr, marker: QUIET_MARKER, body: nudgeWords(Math.floor(w.quiet_ms / 86_400_000), days.quiet_pr_days * (w.draft ? 2 : 1), w.author) }));
       await q("update watched set nudged_at = now() where repo = $1 and number = $2", [w.repo, w.number]);
     } else if (w.nudged_ms !== null && w.nudged_ms >= window) {
+      // The row stays until the code host confirms the close (then its closing note is posted): a refused close is tried again.
       const f = await readFacts(ctx, w.repo, w.number);
-      await q("delete from watched where repo = $1 and number = $2", [w.repo, w.number]);
-      if (f.state !== "open") continue;
-      out.push(call(position, NOTE, { ...pr, marker: CLOSED_MARKER, body: CLOSE_WORDS }), call(position, CLOSE, { ...pr, head: f.head, quiet_since: new Date(w.activity).toISOString() }));
+      if (f.state !== "open") await q("delete from watched where repo = $1 and number = $2", [w.repo, w.number]);
+      else out.push(call(position, CLOSE, { ...pr, head: f.head, quiet_since: new Date(w.activity).toISOString() }));
     }
   }
   return out;

@@ -1,8 +1,9 @@
 import { noInstanceDetails, withoutInstanceDetails, z } from "@aidenhq/core-sdk";
 import { Refused, request, splitRepo, type GitHub } from "./client.ts";
+import { publishable } from "./codehost.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { publicText } from "./scrub.ts";
-import { write, type Write } from "./tool.ts";
+import { read, write, type Read, type Write } from "./tool.ts";
 
 // A PR's upkeep writes, made by a module's own code (Ship) as well as by agents. The destructive ones are gated
 // (`tools.gated`): each is bound to the head it was decided at and checked again right before sending, so a module that lists
@@ -30,7 +31,7 @@ async function openAt(gh: GitHub, owner: string, name: string, n: number, at: st
   return pr;
 }
 
-const Run = z.looseObject({ id: z.number(), workflow_id: z.number(), status: z.string(), conclusion: z.string().nullish(), created_at: z.string(), head_sha: z.string() });
+const Run = z.looseObject({ id: z.number(), workflow_id: z.number(), status: z.string(), conclusion: z.string().nullish(), created_at: z.string(), head_sha: z.string(), path: z.string().optional() });
 // A run that ended red, including one whose jobs never started (startup_failure); a cancelled run is superseded, not red.
 const RED = new Set(["failure", "timed_out", "startup_failure"]);
 /** The newest run of each workflow at the head that ended red. */
@@ -40,6 +41,20 @@ async function redRuns(gh: GitHub, owner: string, name: string, at: string): Pro
   for (const r of all) if (r.head_sha === at && (latest.get(r.workflow_id)?.created_at ?? "") < r.created_at) latest.set(r.workflow_id, r);
   return [...latest.values()].filter((r) => r.status === "completed" && RED.has(r.conclusion ?? "")).map((r) => r.id).sort((a, b) => a - b);
 }
+
+const WORKFLOW = /^[\w.-]{1,100}\.ya?ml$/;
+export const upkeepReads: Record<string, Read> = {
+  workflow_run: read(
+    "The newest run at a commit of one workflow (its file name in .github/workflows): its status and conclusion, or `run: null` when it has none yet.",
+    z.object({ repo: repoArg, head, workflow: z.string().regex(WORKFLOW) }),
+    async (a, { gh }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const all = z.object({ workflow_runs: z.array(Run) }).parse(await gh.get(`/repos/${owner}/${name}/actions/runs`, { head_sha: a.head, per_page: 100 })).workflow_runs;
+      const mine = all.filter((r) => r.head_sha === a.head && (r.path ?? "").split("@")[0] === `.github/workflows/${a.workflow}`).sort((x, y) => (x.created_at < y.created_at ? 1 : -1))[0];
+      return { run: mine ? { id: mine.id, status: mine.status, conclusion: mine.conclusion ?? null, created_at: mine.created_at } : null };
+    },
+  ),
+};
 
 const CommentRow = z.looseObject({ id: z.number(), body: z.string().nullish(), user: z.looseObject({ login: z.string() }).nullish() });
 const NOTE_PAGES = 10;
@@ -68,8 +83,10 @@ export const upkeepWrites: Record<string, Write> = {
       const { owner, name } = splitRepo(a.repo);
       return { requests: [request("PUT", `/repos/${owner}/${name}/pulls/${a.number}/update-branch`, { expected_head_sha: a.head })] };
     },
-    async (a, { gh }) => {
+    async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
+      // The install's publish scope, as for every write that changes a branch.
+      await publishable(ctx, `${owner}/${name}`);
       const pr = await openAt(gh, owner, name, a.number, a.head);
       // A fork's branch is its author's: updated only where they let maintainers push.
       const same = (pr.head.repo?.full_name ?? "").toLowerCase() === `${owner}/${name}`.toLowerCase();
@@ -85,8 +102,9 @@ export const upkeepWrites: Record<string, Write> = {
       if (!a.runs?.length) throw new Refused("the re-run was not checked: ask for it again");
       return { requests: a.runs.map((id) => request("POST", `/repos/${owner}/${name}/actions/runs/${id}/rerun-failed-jobs`)) };
     },
-    async (a, { gh }, recheck) => {
+    async (a, { gh, ctx }, recheck) => {
       const { owner, name } = splitRepo(a.repo);
+      await publishable(ctx, `${owner}/${name}`);
       await openAt(gh, owner, name, a.number, a.head);
       const red = await redRuns(gh, owner, name, a.head);
       // Right before sending, exactly the runs decided on must still be the red ones: one GitHub re-ran since is not re-run twice.

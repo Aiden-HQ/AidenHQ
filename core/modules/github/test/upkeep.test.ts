@@ -84,7 +84,7 @@ test("a quiet close is sent only while the PR is at its head and its author stay
   let comments: { user: { login: string }; created_at: string }[] = [];
   g = await githubWorld({ publish: {}, review: async () => void (comments = [{ user: { login: "zed" }, created_at: "2026-12-07T12:00:00Z" }]) });
   const w = g;
-  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" && r.method === "GET" ? { status: 200, body: pull() } : path(r) === "/repos/acme/api/issues/7/comments" ? { status: 200, body: comments } : { status: 200, body: {} });
+  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" && r.method === "GET" ? { status: 200, body: pull() } : path(r) === "/repos/acme/api/issues/7/comments" ? { status: 200, body: comments } : path(r) === "/repos/acme/api/pulls/7/comments" ? { status: 200, body: [] } : { status: 200, body: {} });
   expect(await w.call("pr_close", { repo: "acme/api", number: 7, head: HEAD, quiet_since: "2026-12-01T00:00:00Z" })).toMatchObject({ kind: "failed", error: expect.stringContaining("author wrote") });
   expect(sent(w)).toHaveLength(0);
 }, 60_000);

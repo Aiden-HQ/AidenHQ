@@ -59,7 +59,7 @@ worker: { entry: src/worker.ts }
 calls:
   as: ship
   paused_by: ship_paused
-  github: [pr_state, repo_permission, pr_merge, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_close, branch_sweep, branch_delete]
+  github: [pr_state, repo_permission, workflow_run, pr_merge, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_close, branch_sweep, branch_delete]
 agents:
   ship:
     name: Sam
@@ -69,7 +69,7 @@ agents:
     skills: []
     connections:
       ship: [ship_config, ship_status, ship_configure, ship_quiet, ship_quiet_done]
-      github: [github_issue_read, github_issue_comment, pr_close, pr_state, repo_permission, pr_merge, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, branch_sweep, branch_delete]
+      github: [github_issue_read, github_issue_comment, pr_close, pr_state, repo_permission, workflow_run, pr_merge, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, branch_sweep, branch_delete]
       apps?: [app_view, web_view]
     teammate:
       job: Release manager
@@ -123,7 +123,7 @@ subscribes:
 checks:
   ship-repair:
     recipe: recipe
-    argv: [node, /aidenhq-out/recipe/repair.ts]
+    argv: [node, /aidenhq-judge/repair.ts]
     timeout_min: 30
     title: ship's repair
     spec: { base: sha, merge_base: sha, base_ref: text, plan: json, attempt: int }

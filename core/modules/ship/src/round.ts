@@ -23,6 +23,10 @@ export type Book = {
   retargeted: boolean;
   /** The fix asked at this head: whether its task has ended (then it ended with nothing pushed). */
   fixAsked: { fix: Fix; ended: boolean } | null;
+  /** The PR's head is in a fork: no fix of the Engineer's can be pushed there. */
+  fork: boolean;
+  /** The repo's regenerating workflow owed a run on this head (made by a conflict fix): its newest run, and the head's age. */
+  regen: { workflow: string; run: "done" | "running" | "none"; ageMs: number } | null;
 };
 export type HoldKind = "cap" | "stall" | "fork";
 export type Decision =
@@ -35,6 +39,10 @@ export type Decision =
 
 /** A re-run is given this long to start before the head's red is judged again. */
 export const RERUN_GRACE_MS = 3 * 60_000;
+/** A retarget or title edit that did not land is asked again after this long, while the facts still want it. */
+export const ASK_AGAIN_MS = 10 * 60_000;
+/** How long a head made by a conflict fix waits on the repo's regenerating workflow before a person is told. */
+export const REGEN_HOLD_MS = 30 * 60_000;
 /** The check that judges a PR's title (a Conventional Commit), which no commit turns green. */
 const TITLE_CHECK = "title";
 const TYPES = ["feat", "fix", "docs", "chore", "test", "refactor", "perf", "ci", "build", "style", "revert"];
@@ -67,19 +75,23 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   if (b.state === "stopped" || f.draft || f.labels.includes(s.stop_label)) return { kind: "idle", why: "stopped: a draft or the stop label" };
   if (b.state === "held") return { kind: "idle", why: "held for a person" };
   // A stacked PR whose parent merged moves onto the default branch, then takes it in: its diff was reviewed against the old base.
-  if (f.retarget) return b.asked.retarget === undefined ? { kind: "ask", ask: "retarget" } : { kind: "idle", why: "moving onto the default branch" };
+  if (f.retarget) return (b.asked.retarget ?? Infinity) >= ASK_AGAIN_MS ? { kind: "ask", ask: "retarget" } : { kind: "idle", why: "moving onto the default branch" };
+  // A head made by a conflict fix waits for the workflow that makes the generated paths again; it holds if that never comes.
+  if (b.regen && b.regen.run !== "done") return b.regen.ageMs >= REGEN_HOLD_MS ? { kind: "hold", hold: "stall", why: `the ${b.regen.workflow} workflow did not regenerate the files within 30 minutes` } : { kind: "idle", why: `waiting for ${b.regen.workflow} to regenerate the files` };
   if (b.retargeted && b.asked.update === undefined) return { kind: "ask", ask: "update" };
   const fix = wanted(s, f);
   // A fix already asked at this head is waited for; one whose task ended with nothing pushed needs a person.
   if (fix && b.fixAsked?.fix === fix) return b.fixAsked.ended ? { kind: "hold", hold: "stall", why: `the ${fix} fix ended without a new commit` } : { kind: "idle", why: `waiting for the ${fix} fix` };
   if (fix === "ci") {
     const title = f.checks.failing.every((n) => n.toLowerCase() === TITLE_CHECK) ? conventionalTitle(f.title) : undefined;
-    if (title) return b.asked.title === undefined ? { kind: "ask", ask: "title", title } : { kind: "idle", why: "the title was fixed; its check runs again" };
+    if (title) return (b.asked.title ?? Infinity) >= ASK_AGAIN_MS ? { kind: "ask", ask: "title", title } : { kind: "idle", why: "the title was fixed; its check runs again" };
     if (f.behind && b.asked.update === undefined) return { kind: "ask", ask: "update" };
     if (b.asked.rerun === undefined) return { kind: "ask", ask: "rerun" };
     if (b.asked.rerun < RERUN_GRACE_MS) return { kind: "idle", why: "the red checks are being re-run" };
   }
   if (fix) {
+    // The push gate can't verify an Engineer's push onto a fork's branch yet: a fork's fix is a person's.
+    if (b.fork) return { kind: "hold", hold: "fork", why: `it needs a ${fix} fix, and Ship can't push fixes to a fork` };
     if (over(s.caps.rounds, b.rounds)) return { kind: "hold", hold: "cap", why: `the round cap (${s.caps.rounds}) is reached` };
     if (over(s.caps.wakes_per_head, b.wakes)) return { kind: "hold", hold: "cap", why: `the fixes asked at this head reached the cap (${s.caps.wakes_per_head})` };
     if (fix === "ci" && over(s.caps.ci_rounds, b.ciRounds)) return { kind: "hold", hold: "cap", why: `the CI fix rounds reached the cap (${s.caps.ci_rounds})` };

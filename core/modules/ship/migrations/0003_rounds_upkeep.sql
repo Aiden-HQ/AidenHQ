@@ -1,6 +1,6 @@
 -- What a round needs beyond the fixes: who wrote the PR (assigned on a hold), where its head lives (a fork Ship may push to
 -- only where its author allows), the status note last posted, why and since when a PR is held, a stacked PR moved onto the
--- default branch, and when it was last rounded.
+-- default branch, when it was last rounded, and a regeneration it waits on.
 alter table adoptions
   add column author text,
   add column head_repo text,
@@ -8,7 +8,11 @@ alter table adoptions
   add column said text,
   add column held_kind text check (held_kind in ('cap', 'stall', 'fork')),
   add column retargeted boolean not null default false,
-  add column rounded_at timestamptz;
+  add column rounded_at timestamptz,
+  -- When the current head was first seen, and whether the repo's regenerating workflow is owed a run on it (a head made
+  -- by a conflict fix, on a repo whose generated paths a workflow makes again).
+  add column head_at timestamptz not null default now(),
+  add column regen boolean not null default false;
 
 -- A fix task that ended: one asked at a head that is still the PR's head ended with nothing pushed.
 alter table fixes add column ended boolean not null default false;

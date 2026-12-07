@@ -75,6 +75,7 @@ connections:
         - github_pr_files
         - pr_state
         - repo_permission
+        - workflow_run
         - branch_sweep
         - github_pr_threads
         - github_product_issue_status

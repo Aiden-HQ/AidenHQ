@@ -40,7 +40,7 @@ async function reviewOf(ctx: HostApi, repo: string, number: number, head: string
 const HostRefusal = z.object({ kind: z.literal("refused"), why: z.string() });
 
 /** The kernel's verdict on the call's own task changing `repo` (opening a PR from `branch`, when given): refused with its words, or nothing. */
-async function publishable(ctx: HostApi, repo: string, branch?: string): Promise<void> {
+export async function publishable(ctx: HostApi, repo: string, branch?: string): Promise<void> {
   const r = await ctx.host("codehost.publish_check", { repo, ...(branch === undefined ? {} : { branch }) });
   const no = HostRefusal.safeParse(r);
   if (no.success) throw new Refused(no.data.why);
@@ -164,9 +164,16 @@ async function stillQuiet(gh: GitHub, owner: string, name: string, n: number, he
   for (let page = 1; page <= 10; page++) {
     const got = AuthorComment.parse(await gh.get(`/repos/${owner}/${name}/issues/${n}/comments`, { since, per_page: 100, page }));
     if (got.some((c) => c.user?.login.toLowerCase() === author && Date.parse(c.created_at) > at)) throw new Refused(`${owner}/${name}#${n}'s author wrote since the close was decided: it stays open`);
+    if (got.length < 100) break;
+    if (page === 10) throw new Refused(`${owner}/${name}#${n} has too many comments to check: it stays open`);
+  }
+  // A reply on a review thread is the author's activity too.
+  for (let page = 1; page <= 10; page++) {
+    const got = AuthorComment.parse(await gh.get(`/repos/${owner}/${name}/pulls/${n}/comments`, { since, per_page: 100, page }));
+    if (got.some((c) => c.user?.login.toLowerCase() === author && Date.parse(c.created_at) > at)) throw new Refused(`${owner}/${name}#${n}'s author replied on a review thread since the close was decided: it stays open`);
     if (got.length < 100) return;
   }
-  throw new Refused(`${owner}/${name}#${n} has too many comments to check: it stays open`);
+  throw new Refused(`${owner}/${name}#${n} has too many review comments to check: it stays open`);
 }
 
 async function defaultBranch(gh: GitHub, owner: string, name: string): Promise<string> {
