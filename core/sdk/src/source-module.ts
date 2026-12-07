@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import type { HostApi, Json, ModuleDef } from "./module.ts";
 import { Envelope, JsonSchema, type FetchFrom, type FetchResult, type Page, type ScopeDecl, type SourceDecl, type StartResult, type Table, type WebhookResult } from "./source.ts";
@@ -55,6 +56,11 @@ const nameOf = (rest: string) => {
   return dot > 0 ? { source: rest.slice(0, dot), op: rest.slice(dot + 1) } : { source: rest, op: "" };
 };
 
+// The kernel's `now` for the source call in progress (its `start` or `fetch`), else the wall clock: a source built with
+// `now: callNow` times what it reads as the kernel does, so a replay at another time asks what its tape holds.
+const kernelNow = new AsyncLocalStorage<Date>();
+export const callNow = (): Date => kernelNow.getStore() ?? new Date();
+
 // The `source` op namespace of one module: `source:<name>.<op>` for the module's sources.
 export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<ModuleDef["ops"]>["source"] {
   return async (rest, input, ctx) => {
@@ -68,12 +74,14 @@ export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<Modu
         return impl.scopes(Account.parse(input).account, ctx);
       case "start": {
         const a = Start.parse(input);
-        return impl.start({ account: a.account, scope: a.scope, ...(a.now === undefined ? {} : { now: new Date(a.now) }) }, a.since === "now" ? "now" : new Date(a.since), ctx);
+        const start = () => impl.start({ account: a.account, scope: a.scope, ...(a.now === undefined ? {} : { now: new Date(a.now) }) }, a.since === "now" ? "now" : new Date(a.since), ctx);
+        return a.now === undefined ? start() : kernelNow.run(new Date(a.now), start);
       }
       case "fetch": {
         const a = Fetch.parse(input);
         try {
-          return { page: await impl.fetch({ account: a.account, scope: a.scope, ...(a.now === undefined ? {} : { now: new Date(a.now) }) }, a.from, a.mode, a.state, ctx) } satisfies FetchResult;
+          const fetch = () => impl.fetch({ account: a.account, scope: a.scope, ...(a.now === undefined ? {} : { now: new Date(a.now) }) }, a.from, a.mode, a.state, ctx);
+          return { page: await (a.now === undefined ? fetch() : kernelNow.run(new Date(a.now), fetch)) } satisfies FetchResult;
         } catch (err) {
           // A vendor that refuses the page token it handed out is a dead cursor, as the runner repairs it; any other failure retries.
           if ("page" in a.from && a.from.page !== undefined && err instanceof Error && REJECTED_TOKEN.test(err.message)) return { cursorInvalid: true } satisfies FetchResult;
