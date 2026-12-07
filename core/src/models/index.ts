@@ -12,6 +12,7 @@ import {
   type ModelPick,
   type Picks,
   type Provider,
+  type ProviderId,
   type Receipt,
   type Role,
   type Tokens,
@@ -23,7 +24,8 @@ export { buildRequest } from "./request.ts";
 export { createOpenRouter, IGNORED_UPSTREAMS, OPENROUTER, OPENROUTER_KEY, OPENROUTER_PICKS, ZDR_ROUTING } from "./providers/openrouter.ts";
 export { createChatGPT } from "./providers/chatgpt.ts";
 export { CLIENT_ID as CHATGPT_CLIENT_ID, TOKENS as CHATGPT_TOKENS, read as readChatgptTokens, tokenSet as chatgptTokenSet, usable as chatgptUsable, TokenSet as ChatgptTokenSet } from "./providers/chatgpt-tokens.ts";
-export { createClaude, CLAUDE_PICKS, startClaudeBox } from "./providers/claude.ts";
+export { createClaude, CLAUDE_PICKS, type BoxProcess } from "./providers/claude.ts";
+export { launcherClaudeBox } from "./providers/claude-box.ts";
 export { activeFromSettings } from "./live.ts";
 export { MAX_OUTPUT, MIN_OUTPUT } from "./prices.ts";
 export { GENERATION } from "./stream.ts";
@@ -82,8 +84,9 @@ export type Models = {
   resolveAgent(models: AgentModels, role: Role): ModelPick;
   /** Loads the active provider's price list now (start-up and tests). */
   refresh(): Promise<void>;
-  /** The active provider's models with their prices, for the role picker; `cold` until its list has loaded. */
-  catalog(): { provider: string; models: CatalogModel[] } | "cold";
+  /** The active provider's models with their prices, for the role picker, or the named provider's (an agent computer's
+   * gateway prices on OpenRouter whatever runs the agents); `cold` until its list has loaded. */
+  catalog(provider?: ProviderId): { provider: string; models: CatalogModel[] } | "cold";
   close(): void;
 };
 
@@ -157,10 +160,12 @@ export function createModels(o: ModelsOptions): Models {
     return (t.input * m.in + t.cached * m.cachedIn + t.output * m.out) / 1e6;
   };
 
-  // The chosen provider may be uninstalled or malformed: that fails the calls, never the timer.
+  // The chosen provider may be uninstalled or malformed: that fails the calls, never the timer. OpenRouter's list is kept
+  // fresh too, whichever provider is chosen: agent computers' gateway prices on it.
   const refreshActive = async () => {
     try {
-      await current().prices.refresh();
+      const active = current().prices, or = caches.get("openrouter");
+      await Promise.all([active.refresh(), ...(or && or !== active ? [or.refresh()] : [])]);
     } catch (e) {
       o.log("model catalog refresh failed", { err: String(e instanceof Error ? e.message : e).slice(0, 200) });
     }
@@ -321,10 +326,12 @@ export function createModels(o: ModelsOptions): Models {
     async refresh() {
       await current().prices.refresh();
     },
-    catalog() {
-      const { p, prices } = current();
+    catalog(provider) {
+      const id = provider ?? current().p.id;
+      const prices = caches.get(id);
+      if (!prices) throw new ModelError("refused", `no model provider ${id} is installed`);
       const list = prices.list();
-      return list === "cold" ? "cold" : { provider: p.id, models: list };
+      return list === "cold" ? "cold" : { provider: id, models: list };
     },
     close() {
       clearInterval(timer);
