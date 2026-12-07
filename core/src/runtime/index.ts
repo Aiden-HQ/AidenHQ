@@ -18,6 +18,7 @@ import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type Revi
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
+import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
 
 export type { BoardOpts } from "./board.ts";
@@ -358,6 +359,24 @@ export async function startCore(
         )
       : undefined;
   if (host) await syncSubscribers(store, host.registry.ws, host);
+  // A module the owner turned on or off: its subscriptions follow, and its sources where a source runner runs.
+  const modulesChanged = async (changed: string[]) => {
+    if (!host) return;
+    await syncSubscribers(store, host.registry.ws, host);
+    if (deps.sources) return;
+    if (!runSources || !schemaDeps) {
+      const waiting = changed.filter((n) => Object.keys(host.registry.modules.get(n)?.manifest.sources ?? {}).length);
+      if (waiting.length) console.error(`runtime: ${waiting.join(", ")} declare sources, and this kernel started with none: they ingest from the next start`);
+      return;
+    }
+    for (const [k, s] of sourceList) if (changed.includes(s.module)) sourceList.delete(k);
+    // A summon reaction stays only where it is one of this start's kernel receipts; a new one joins at the next start.
+    for (const l of await hostSources(host, schemaDeps, host.registry.ws, changed)) {
+      const { summon, ...rest } = l;
+      const receipt = summon && reactionAllowed(host, l) && systemTools.some((t) => t.connection === l.connection && t.tool === summon.react);
+      sourceList.set(l.decl.name, receipt ? l : rest);
+    }
+  };
   const router = startRouter({
     ...work,
     store,
@@ -383,6 +402,7 @@ export async function startCore(
     const scheduler = startScheduler(store, work, {
       reconcile: async () => {
         await reconcileSpend(store, deps.trueUp);
+        await modulesLive?.kick();
         await w.reconcileSends();
         // A module the owner switched off or on: its apps' source grants and credentials follow on this pass (its app
         // calls stopped at once); hourly as well, as a backstop.
@@ -429,11 +449,24 @@ export async function startCore(
     const consumer = startConsumer(store, work, { route: router.pass, ports: { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()] }), ...(deps.consumer && deps.sources ? { ...deps.consumer, workspace: deps.sources.ws } : {}) } });
     return { scheduler, consumer, hostApply: startHostApply(store, ports, deps.updater, { now: base.now }) };
   };
+  // Behind the reopen gate with the other writers: a held kernel starts or stops no module.
+  let modulesLive: Awaited<ReturnType<typeof startModuleConvergence>> | undefined;
+  const startModulesLive = async () => {
+    if (host && !closing) modulesLive = await startModuleConvergence(store, host, modulesChanged);
+  };
   // Held: no scheduler pass, no reconcile (it settles sends) and no subscription position moves until the reopen row exists.
   let writers: ReturnType<typeof startWriters> | undefined;
   let closing = false;
-  if (deps.reopen) void opened.then(() => void (!closing && (writers = startWriters())), (err: unknown) => console.error("runtime: waiting for the reopen failed", err));
-  else writers = startWriters();
+  if (deps.reopen)
+    void opened.then(async () => {
+      if (closing) return;
+      writers = startWriters();
+      await startModulesLive();
+    }).catch((err: unknown) => console.error("runtime: waiting for the reopen failed", err));
+  else {
+    writers = startWriters();
+    await startModulesLive();
+  }
   const listen = deps.board ? boardListen(deps.board.listen) : deps.http;
   const http = listen ? startHttp({ ...listen, ...(deps.reopen ? { held: () => !deps.reopen?.isOpen() } : {}) }) : undefined;
   if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session, ...(deps.probeKey ? { probeKey: deps.probeKey } : {}) });
@@ -516,6 +549,7 @@ export async function startCore(
       await writers?.scheduler.close();
       await sourcesReconciling;
       await started.close();
+      await modulesLive?.close();
       await host?.stop();
       await reader?.close();
       await store.close();
