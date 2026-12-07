@@ -1,4 +1,3 @@
-import legacyImport from "./legacy-import.ts";
 import { defineModule, z } from "@aidenhq/core-sdk";
 import { handle } from "./subscriber.ts";
 import { checkArgs, shipTools, validateSettings } from "./tools.ts";
@@ -24,7 +23,6 @@ export default defineModule({
   tools: { ship: shipTools },
   hooks: { tools: () => DECLARED, args: checkArgs, validate: validateSettings },
   ops: {
-    legacy_import: legacyImport,
     // `subscriber:ship.<handler>`, the handler the `subscribes` entry names.
     subscriber: (rest, input, ctx) => handle(rest.startsWith("ship.") ? rest.slice("ship.".length) : rest, input, ctx),
     // The push gate's question (`codehost:facts`, kernel-routed to every module providing publish_facts): the adoption on

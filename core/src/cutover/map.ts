@@ -182,8 +182,17 @@ export const WAREHOUSE_IGNORED = ["public"] as const;
  */
 export const TOOL_RENAMES: Record<string, string> = {};
 
-/** The text a census stop names a module's undeclared store by. */
-export const importStop = (module: string): string => `legacy_import:${module}`;
+/**
+ * Modules whose legacy state the map names but whose `legacy_import` their port has not landed yet: the census reports each
+ * such store as a named stop and the import lists it instead of failing. The cutover does not run until every one is ported.
+ */
+export const OWED_BY_PORT: Record<string, string> = {
+  maintainer: "the Maintainer port",
+  ship: "the Ship port",
+};
+
+/** The text a census stop names a module's un-imported store by. */
+export const importStop = (module: string): string => `legacy_import:${module}${OWED_BY_PORT[module] ? `: owed by ${OWED_BY_PORT[module]}` : ""}`;
 
 /**
  * The reasons a row-for-row import step (identity, agents, tasks, events, routing, readers, scopes, warehouse) may drop a

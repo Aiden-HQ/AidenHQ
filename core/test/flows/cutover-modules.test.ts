@@ -166,7 +166,7 @@ describe("cutover module imports", () => {
     const STEWARD = "data/modules/fleet-steward/steward/state.json";
     const found = await census(s.ctx.src, { declares: (m) => (m === "intake" ? [INTAKE] : m === "fleet-steward" ? [STEWARD] : undefined) });
     // Ship owns its file and declares nothing; the Steward declares its own; an unmapped one is named.
-    expect(found.unclassified).toContainEqual({ store: "data/modules/ship/ship/state.json", table: "legacy_import:ship" });
+    expect(found.unclassified).toContainEqual({ store: "data/modules/ship/ship/state.json", table: "legacy_import:ship: owed by the Ship port" });
     expect(found.unclassified).toContainEqual({ store: "data/modules/other/other/state.json", table: "*" });
     expect(found.unclassified.filter((u) => u.store.includes("fleet-steward"))).toEqual([]);
     const staged: string[] = [];
@@ -185,14 +185,20 @@ describe("cutover module imports", () => {
     expect(staged.sort()).toEqual(['{"records":{}}', "{}"]);
   });
 
-  test("a module store its module does not declare stops the census by name, and the import refuses it", async () => {
+  test("ship and maintainer state owed by their port is a named stop, and the import lists it without throwing", async () => {
     const s = await setup(RESULT);
     const { mkdirSync, writeFileSync } = await import("node:fs");
-    mkdirSync(join(s.mini.root, "data/modules/ship/ship"), { recursive: true });
-    writeFileSync(join(s.mini.root, "data/modules/ship/ship/state.json"), "{}");
+    for (const m of ["ship", "maintainer"]) {
+      mkdirSync(join(s.mini.root, `data/modules/${m}/${m}`), { recursive: true });
+      writeFileSync(join(s.mini.root, `data/modules/${m}/${m}/state.json`), "{}");
+    }
     const found = await census(s.ctx.src, { declares: (m) => (m === "intake" ? [INTAKE] : undefined) });
-    expect(found.unclassified).toContainEqual({ store: "data/modules/ship/ship/state.json", table: "legacy_import:ship" });
-    await expect(importModuleStores(s.ctx)).rejects.toThrow("module ship owns legacy store data/modules/ship/ship/state.json but declares no legacy_import for it");
+    expect(found.unclassified).toContainEqual({ store: "data/modules/ship/ship/state.json", table: "legacy_import:ship: owed by the Ship port" });
+    expect(found.unclassified).toContainEqual({ store: "data/modules/maintainer/maintainer/state.json", table: "legacy_import:maintainer: owed by the Maintainer port" });
+    await importModuleStores(s.ctx);
+    const rep = await s.w.q("select ref, why from cutover.report where kind = 'module-store' order by ref");
+    expect(rep.map((r) => r.ref)).toEqual(["data/modules/maintainer/maintainer/state.json", "data/modules/ship/ship/state.json"]);
+    expect(String(rep[0]?.why)).toContain("owed by the Maintainer port");
   });
 
   test("the Slack store: the pairing is the core's, the rest is staged for the Slack module", async () => {

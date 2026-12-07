@@ -6,7 +6,7 @@ import { z } from "zod";
 import { KIND, listed } from "./idmap.ts";
 import { readOnlySqlite, sqliteFiles, stateFiles } from "./legacy.ts";
 import { importSourceState, type SourceScopeState } from "./cursors.ts";
-import { declares, moduleOwners } from "./map.ts";
+import { declares, importStop, moduleOwners, OWED_BY_PORT } from "./map.ts";
 import { enqueueRoutineWork } from "../work/index.ts";
 import type { Counts, ModuleImports, StepCtx } from "./step.ts";
 
@@ -112,9 +112,21 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
   const port = ctx.modules;
   if (!port) throw new Error(`the legacy stores of ${[...owned.keys()].join(", ")} need their modules' legacy_import, and no module host was given to the import`);
   const maps = await idmaps(ctx);
-  for (const [module, stores] of owned) {
+  for (const [module, all] of owned) {
     const stage = port.stage(module);
     const declared = port.files(module);
+    // A module whose port has not landed its importer: its stores are listed as owed, never thrown on (the census stops the cutover by name).
+    let stores = all;
+    if (OWED_BY_PORT[module]) {
+      const missing = stage ? all.filter((s) => !declares(declared, s.rel)) : all;
+      if (missing.length) {
+        await ctx.store.tx(async (tx) => {
+          for (const s of missing) await listed(tx, ctx.ws, "tail", { kind: "module-store", ref: s.rel, why: `${importStop(module)}: not imported` });
+        });
+        stores = all.filter((s) => !missing.includes(s));
+        if (!stores.length) continue;
+      }
+    }
     // A store a module owns and has no importer for would be carried by nobody: stop, naming both.
     for (const s of stores) if (!declares(declared, s.rel)) throw new Error(`module ${module} owns legacy store ${s.rel} but declares no legacy_import for it`);
     if (!stage) throw new Error(`module ${module} is not loaded: its legacy stores cannot be imported`);

@@ -51,8 +51,6 @@ settings:
 # The push gate asks every module providing this for who owns a PR's branch (op codehost:facts).
 provides: [publish_facts]
 migrations: true
-legacy_import:
-  files: [data/modules/ship/ship/state.json]
 worker: { entry: src/worker.ts }
 # Ship's own reads outside an attempt. A merge is destructive, so the subscriber files it as a task for Ship's agent, whose
 # attempt is reviewed; the code host re-checks the PR at the head it names.
