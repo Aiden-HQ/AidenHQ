@@ -158,6 +158,8 @@ test("daily brief files one task per slot", async () => {
   await h.core.pass();
   await h.core.pass();
   expect(await h.q("select 1 from core.tasks where title = 'Prepare daily brief'")).toHaveLength(before + 1);
+  // The routine is `skip_if_active`, so the next slot files only once the earlier brief is done.
+  await h.q("update core.tasks set status = 'done' where title = 'Prepare daily brief' and status <> 'done'");
   h.clock.offsetMs = await pastSlot("chief-of-staff.daily-brief");
   await h.core.pass();
   expect(await h.q("select 1 from core.tasks where title = 'Prepare daily brief'")).toHaveLength(before + 2);
