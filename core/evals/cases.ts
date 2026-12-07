@@ -60,7 +60,7 @@ export type Reference =
  * What started the job, as the core starts it: the owner's or an agent's words, Intake's batch, the agent's own reminder
  * coming due (`remind_at`), a module's notice on the task, or a blocker closing (`unblocked`).
  */
-export type CaseInput = { kind: "owner" | "agent" | "batch" | "reminder" | "notice" | "unblocked"; text?: string; items?: z.infer<typeof BatchItem>[] };
+type CaseInput = { kind: "owner" | "agent" | "batch" | "reminder" | "notice" | "unblocked"; text?: string; items?: z.infer<typeof BatchItem>[] };
 /** Who handed the task over: the owner, a schedule (a routine's run) or a module (a task it filed). */
 export type Trigger = { kind: "owner" } | { kind: "schedule"; name: string } | { kind: "module" };
 export type EvalCase = {
