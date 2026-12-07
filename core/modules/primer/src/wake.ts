@@ -26,6 +26,15 @@ const comment = (doc: string, thread: string | undefined, c: string) =>
 const edit = (doc: string, v: string) =>
   `Primer document ${doc} was edited directly (checkpoint version ${v}). Read it and handle it as the primer-docs skill says.`;
 
+// An event can beat the receipt of the write that made it (the connection's own reply comes back as a comment while its answer is still
+// being recorded): classification waits, a few seconds at most, while a write on that document is still in flight.
+const WAIT_MS = 10_000;
+async function settled(ctx: HostApi, doc: string): Promise<void> {
+  for (const end = Date.now() + WAIT_MS; Date.now() < end; await new Promise((r) => setTimeout(r, 1_000))) {
+    if ((await ctx.host("writes.pending", { tools: OWN, contains: doc })) !== true) return;
+  }
+}
+
 const found = async (ctx: HostApi, tools: string[], contains: string): Promise<Hit> => {
   const r = await ctx.host("writes.found", { tools, contains });
   return isMap(r) && typeof r.task === "string" && typeof r.agent === "string" ? { task: r.task, agent: r.agent, open: r.open === true } : null;
@@ -46,6 +55,7 @@ export async function docActivity(input: unknown, ctx: HostApi): Promise<Effect[
     const doc = id(d.document_id);
     if (!doc) continue;
     let text: string;
+    await settled(ctx, doc);
     if (e.kind === "primer.comment.created") {
       const c = id(d.comment_id);
       if (!c) continue;

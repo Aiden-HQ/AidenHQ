@@ -96,7 +96,7 @@ async function tap(o: { cb: Record<string, unknown>; updateId: string; account: 
   const markup = isMap(msg.reply_markup) && Array.isArray(msg.reply_markup.inline_keyboard) ? msg.reply_markup.inline_keyboard : [];
   const label = markup.flat().filter(isMap).find((b) => b.callback_data === data)?.text;
   const option = /^o:\d$/.test(data);
-  const answered = option ? await ctx.host("notices.answered", { connection: CONNECTION, match: { "/result/message_id": str(msg.message_id), "/result/chat/id": chatId } }) : undefined;
+  const answered = option ? await ctx.host("notices.answered", { connection: CONNECTION, exact: true, match: { "/result/message_id": str(msg.message_id), "/result/chat/id": chatId } }) : undefined;
   const reply = isMap(answered) && typeof answered.task === "string" ? { task: answered.task, ...(typeof answered.wait === "string" ? { wait: answered.wait } : {}) } : undefined;
   const at = new Date().toISOString();
   return { account, scope: chatId, position, items: [{ at, events: [{ id: `callback:${updateId}`, kind: "callback", resource: chatId, author: chatId, text: data, from_owner: true, data: { callback: data, shown: str(msg.text), ...(typeof label === "string" ? { label } : {}), ...(reply ? { reply_to: reply } : {}) } }] }] };

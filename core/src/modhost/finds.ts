@@ -34,6 +34,21 @@ export function findFns(d: { store: Store; ws: WorkspaceId }): Record<string, Ho
         return r ? { task: String(r.task_id), agent: String(r.key), open: r.open === true } : null;
       },
     },
+    // Whether a write of the module's own connections by one of `tools` is still being made (filed or sending) whose request names
+    // `contains`: its answer, and the id in it, are not recorded yet, so an event about it cannot yet be told from someone else's.
+    "writes.pending": {
+      args: Found,
+      declared,
+      async run(call, args): Promise<boolean> {
+        const a = Found.parse(args);
+        const own = Object.keys(call.module.manifest.connections ?? {});
+        const { rows } = await d.store.pool.query(
+          "select 1 from core.writes w where w.workspace_id = $1 and w.connection = any($2) and w.tool = any($3) and w.state in ('intent', 'sending') and strpos(w.args::text, $4) > 0 limit 1",
+          [d.ws, own, a.tools, a.contains],
+        );
+        return rows.length > 0;
+      },
+    },
     // The newest task carrying a marker the module itself set (`<module>:…`), with its agent and whether it is still open.
     "tasks.by_marker": {
       args: Marker,

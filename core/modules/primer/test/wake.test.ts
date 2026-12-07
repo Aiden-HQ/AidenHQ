@@ -59,6 +59,12 @@ test("a comment on a document an agent published wakes that agent on its task, o
   // The connection's own reply comes back as a comment: a write of its answered with that id.
   await s.write("primer_reply_to_thread", "Replied: comment c2 in thread th-c1");
   await s.comment("d1", "c2");
+  // The reply's own comment can beat the record of the write that made it: classification waits for that write to settle.
+  await s.write("primer_reply_to_thread", "").then(() => s.x.q("update core.writes set state = 'sending', outcome = null, args = '{\"document_id\":\"d1\"}' where tool = 'primer_reply_to_thread' and outcome = '\"\"'"));
+  const late = s.comment("d1", "c5");
+  await new Promise((r) => setTimeout(r, 2500));
+  await s.x.q("update core.writes set state = 'delivered', outcome = '\"Replied: comment c5\"' where tool = 'primer_reply_to_thread' and state = 'sending'");
+  await late;
   // A document nobody here published wakes nobody.
   await s.comment("d9", "c3");
   await s.x.core.pass();
