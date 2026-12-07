@@ -6,6 +6,7 @@ import type { warehouseReader } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
 import { agentProbes, authorize, checkRead, METHODS } from "./app-api.ts";
 import { agentSigner } from "./app-identity.ts";
+import { errText } from "../kinds/index.ts";
 
 // The apps platform's data host functions (phase 3b Task 9): reaching an app's own API (`app_query`, `app_api`), one-off
 // scripts, the people roles of a shared app, and the warehouse read agents' SQL runs as. Like the run path (apps.ts), the
@@ -93,7 +94,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     } catch (e) {
       if (e instanceof AppRequestRefused) throw new HostRefused(hide(`${app.name} API call not sent: ${e.message}`));
       // Not a refusal: the request may have reached the app, so its outcome is unknown.
-      throw new Error(hide(`${app.name} API call failed: ${e instanceof Error ? e.message : String(e)}`));
+      throw new Error(hide(`${app.name} API call failed: ${errText(e)}`));
     }
     return { res, hide };
   }
@@ -123,7 +124,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     try {
       checkRead({ name: app.name, ...(app.api ? { api: app.api } : {}) }, a.path);
     } catch (e) {
-      throw new HostRefused(e instanceof Error ? e.message : String(e));
+      throw new HostRefused(errText(e));
     }
     return deliver(app, who.key, { method: "GET", path: a.path, deadline: call.deadline }, "member");
   });
@@ -139,7 +140,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     let app = await appOf(a.name);
     if (a.gen !== undefined) {
       let lookup: string | undefined;
-      const now = await d.port.status(a.name).catch((e: unknown) => ((lookup = `the launcher's status could not be read (${(e instanceof Error ? e.message : String(e)).slice(0, 120)})`), null));
+      const now = await d.port.status(a.name).catch((e: unknown) => ((lookup = `the launcher's status could not be read (${errText(e).slice(0, 120)})`), null));
       if (lookup !== undefined) {
         const why = lookup;
         const paths = (() => {
@@ -158,7 +159,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     try {
       probes = agentProbes({ name: app.name, ...(app.api ? { api: app.api } : {}), ...(app.checks ? { checks: app.checks } : {}) });
     } catch (e) {
-      throw new HostRefused(e instanceof Error ? e.message : String(e));
+      throw new HostRefused(errText(e));
     }
     // `json`: null when the body was cut or broke off, so it couldn't be read whole.
     const out: { path: string; declared: boolean; status: number; json: boolean | null; error?: string }[] = [];
@@ -175,7 +176,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
           }
         out.push({ ...p, status: res.status, json });
       } catch (e) {
-        out.push({ ...p, status: 0, json: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 200) });
+        out.push({ ...p, status: 0, json: false, error: errText(e).slice(0, 200) });
       }
     }
     return { probes: out };
@@ -201,7 +202,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
       try {
         authorize({ name: app.name, ...(app.api ? { api: app.api } : {}) }, who.key, a.path, a.method, a.role ?? "admin");
       } catch (e) {
-        throw new HostRefused(e instanceof Error ? e.message : String(e));
+        throw new HostRefused(errText(e));
       }
       return deliver(app, who.key, { method: a.method, path: a.path, deadline: call.deadline, ...(a.body !== undefined ? { body: a.body } : {}) }, a.role ?? "admin");
     }),

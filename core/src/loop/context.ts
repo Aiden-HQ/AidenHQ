@@ -15,8 +15,8 @@ import type { SkillIndex } from "./skills.ts";
 // persisted once per work item, so every attempt of the item (engine retries, P5, a contract successor) sends the same
 // bytes. [R:core.context-per-item]
 
-export const THREAD_MAX = 40;
-export const CHAT_HISTORY = 20;
+const THREAD_MAX = 40;
+const CHAT_HISTORY = 20;
 const CHAT_WINDOW_MS = 86_400_000;
 
 export type ContextDeps = {
@@ -91,7 +91,7 @@ async function asideText(tx: Tx, ws: string, task: string): Promise<{ title: str
 }
 
 /** Everything a work item's context renders, read in the caller's transaction. */
-export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<{ context: Context; chat: boolean }> {
+async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<{ context: Context; chat: boolean }> {
   const item = await itemOf(tx, ref);
   const agent = AgentRow.parse(
     (
@@ -262,7 +262,7 @@ export function toolView(connection: string, tool: string, o: Pick<ToolView, "de
  * The item's persisted context, written by its first attempt: an existing row is returned unchanged; otherwise the
  * context is loaded and rendered at `now`, its prefix stored once per distinct text, and the first row wins a race.
  */
-export async function ensureContext(tx: Tx, ref: Ref, d: ContextDeps): Promise<{ prefixRev: string; at: string }> {
+async function ensureContext(tx: Tx, ref: Ref, d: ContextDeps): Promise<{ prefixRev: string; at: string }> {
   const item = await itemOf(tx, ref);
   const stored = async () => {
     const { rows } = await tx.query("select prefix_rev, at from core.contexts where workspace_id = $1 and work_item = $2", [ref.ws, item.work_item]);

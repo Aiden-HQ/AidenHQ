@@ -12,7 +12,7 @@ export const JsonSchema = Json;
 
 const iso = z.iso.datetime({ offset: true });
 // Identifiers the kernel puts into generated SQL: lowercase, short, never quoted.
-export const Ident = z.string().regex(/^[a-z_][a-z0-9_]{0,62}$/, "use lowercase letters, digits and _ (at most 63)");
+const Ident = z.string().regex(/^[a-z_][a-z0-9_]{0,62}$/, "use lowercase letters, digits and _ (at most 63)");
 
 // Every column type a source table may use: the types today's source tables use, nothing that can carry a default,
 // a constraint or a second statement.
@@ -73,7 +73,7 @@ export const Cursor = z.discriminatedUnion("kind", [
 ]);
 export type Cursor = z.infer<typeof Cursor>;
 
-export const WindowExpired = z.strictObject({ windowExpired: z.strictObject({ earliest: iso }) });
+const WindowExpired = z.strictObject({ windowExpired: z.strictObject({ earliest: iso }) });
 export type WindowExpired = z.infer<typeof WindowExpired>;
 
 export const ScopeDecl = z.strictObject({

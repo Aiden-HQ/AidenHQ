@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import type { InvokeResult, LoadedModule } from "../modhost/index.ts";
 import { PAGE_ID } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { errText, isMap, type Refusal, refuse, type WorkspaceId } from "../kinds/index.ts";
 import { CORE_CONNECTION, moduleScope, type Catalog, type ModuleFacts, type Settings, type SettingsPorts } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import type { ToolResult, Writes } from "../writes/index.ts";
@@ -20,7 +20,7 @@ const FRAME_TYPE = `${VIEW_MIME};charset=utf-8`;
 // A key a secret map may hold.
 const MAP_KEY = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 
-export type SecretMapDecl = { secret: string; keys_from: string; fields: z.infer<typeof SecretMaps>["maps"][number]["fields"] };
+type SecretMapDecl = { secret: string; keys_from: string; fields: z.infer<typeof SecretMaps>["maps"][number]["fields"] };
 /** One declared page, from its module's validated manifest; `connection` is one of that module's own connections. */
 export type PageDecl = { id: string; title: string; icon: string; order: number; module: string; connection: string; view: string; tools: string[]; settings?: string[]; secret_maps?: SecretMapDecl[] };
 
@@ -76,7 +76,6 @@ export function allowedKeysOf(page: PageDecl, catalog: Catalog, modules: ModuleF
   return [...new Set([...own, ...(page.settings ?? []).filter(inScope)])];
 }
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** The keys `keys_from` (`<setting>[.<path>][].<field>`) names in the setting's value: valid keys only, in order, once each. */
 function mapKeys(keysFrom: string, settingValue: unknown): string[] {
@@ -127,7 +126,7 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
     const late = new Promise<InvokeResult>((res) => {
       timer = setTimeout(() => res({ error: "timeout", why: `${module} didn't answer within ${ms / 1000} s` }), ms);
     });
-    const call = d.pages.invoke(module, op, input, ms).catch((err: unknown): InvokeResult => ({ error: "failed", why: err instanceof Error ? err.message : String(err) }));
+    const call = d.pages.invoke(module, op, input, ms).catch((err: unknown): InvokeResult => ({ error: "failed", why: errText(err) }));
     try {
       return await Promise.race([call, late]);
     } finally {

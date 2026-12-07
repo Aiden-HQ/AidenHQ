@@ -10,6 +10,7 @@ import { startHealth } from "./health.ts";
 import { EXIT_RESTART, Restart, resume } from "./run.ts";
 import { Busy, withLock } from "./state.ts";
 import { wire } from "./wire.ts";
+import { errText } from "../kinds/index.ts";
 
 export async function serve(): Promise<void> {
   const w = wire();
@@ -26,7 +27,7 @@ export async function serve(): Promise<void> {
     const ids = ps.out.split("\n").filter(Boolean);
     const rm = ids.length ? await w.ops.run(["docker", "rm", "-f", ...ids]) : { code: 0, err: "" };
     if (ps.code !== 0 || rm.code !== 0) console.error("updater: the CI runners could not be removed", ps.err, rm.err);
-    await w.store.alert(`firewall:${Date.now()}`, `The firewall rules that keep agent computers off the host and your network could not be loaded (${e instanceof Error ? e.message : String(e)}), so the launcher and the CI runners are stopped. Agent computers and self-hosted CI pause until this is fixed: check \`journalctl -u aidenhq-updater\`.`);
+    await w.store.alert(`firewall:${Date.now()}`, `The firewall rules that keep agent computers off the host and your network could not be loaded (${errText(e)}), so the launcher and the CI runners are stopped. Agent computers and self-hosted CI pause until this is fixed: check \`journalctl -u aidenhq-updater\`.`);
   });
   // Under the updater lock: a switch the root installer is making now is not an interrupted one.
   const undone = await withLock(w.dir, () => recoverExposure(w.ops, w.verifyExposure, w.expo)).catch((e: unknown) => {

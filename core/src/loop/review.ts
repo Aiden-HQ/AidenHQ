@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Actor, type AttemptRef, type Authority, type Input, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, type AttemptRef, type Authority, type Input, isMap, type WorkspaceId } from "../kinds/index.ts";
 import { ModelError, type Models, type TurnRequest } from "../models/index.ts";
 import type { Store } from "../store/index.ts";
 import type { ReviewHook } from "../writes/index.ts";
@@ -27,7 +27,7 @@ const TASK_MAX = 12_000;
 const VERDICT_TOKENS = 2_000;
 
 // `dayStart` is the owner's day boundary, the window a standing task's spend counts in.
-export type ReviewerDeps = { store: Store; models: Models; prompts: Prompts; billedCall: BilledCall; dayStart(now: Date): Date; now(): Date };
+type ReviewerDeps = { store: Store; models: Models; prompts: Prompts; billedCall: BilledCall; dayStart(now: Date): Date; now(): Date };
 
 const Finding = z.object({ issue: z.string(), quote: z.string() });
 const base = { reason: z.string().trim().min(1), findings: z.array(Finding) };
@@ -108,7 +108,6 @@ async function thread(store: Store, ws: WorkspaceId, task: string, write: string
 
 const TaskRow = z.object({ id: z.string(), title: z.string(), body: z.string(), ptitle: z.string().nullable(), pbody: z.string().nullable(), standing: z.boolean(), item: z.string() });
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const Listed = z.object({ arg: z.string(), setting: z.string() });
 /** The tool's declared `listed` fact: whether the write's argument is in the owner's list setting, read now. */
 async function listedFact(store: Store, ws: WorkspaceId, write: { connection: string; tool: string; args: unknown }): Promise<string | undefined> {

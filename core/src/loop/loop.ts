@@ -15,7 +15,7 @@ import { coreTools, type BilledCall } from "./tools.ts";
 // What the context reads from the module host, when the core runs one: the loaded modules and their skills.
 export type HostPorts = Pick<ContextDeps, "modules" | "skills"> & { appRequest?: AppRequestPort; setupGuide?: SetupGuidePort };
 
-export type LoopDeps = Omit<ContextDeps, "coreTools"> & {
+type LoopDeps = Omit<ContextDeps, "coreTools"> & {
   models: Models;
   // A third of the engine's lease: long model and tool calls heartbeat at this pace.
   heartbeatMs: number;

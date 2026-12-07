@@ -33,7 +33,7 @@ export type Branch = {
   handoff?: boolean;
   adopted?: boolean;
 };
-export type PublishState = {
+type PublishState = {
   agentsOrgs: string[];
   instanceRepo?: string;
   productRepo?: string;

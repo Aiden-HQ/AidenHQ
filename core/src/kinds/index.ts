@@ -33,6 +33,11 @@ export type Refusal = { kind: "refused"; code: string; why: string };
 export const TOOL_RESULT_MAX = 16_000;
 export const refuse = (code: string, why: string): Refusal => ({ kind: "refused", code, why });
 
+/** A plain JSON object (not null, not an array). */
+export const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+/** What a caught value says: an Error's message, anything else as text. */
+export const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
 export type AttemptRef = { ws: WorkspaceId; agent: AgentId; task: TaskId; attempt: AttemptId; fence: number; authority: Authority };
 
 // One source scope: the source (its `src_<source>` schema), the connection it reads with, the account and the scope.

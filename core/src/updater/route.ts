@@ -2,6 +2,7 @@
 // route, and every failure names the hop that failed. The only external dependency is the route itself: no hosted check.
 import type { Exposure } from "./compose.ts";
 import { signinHost } from "./caddy.ts";
+import { errText } from "../kinds/index.ts";
 
 export type Reply = { status: number; body: string } | { error: string };
 /** What the checks read from the machine; tests fake it, `hostProbe` is the real one. */
@@ -20,7 +21,7 @@ export type Probe = {
   now(): number;
 };
 
-export type RouteResult = { ok: true; url: string; notes: string[] } | { ok: false; hop: string };
+type RouteResult = { ok: true; url: string; notes: string[] } | { ok: false; hop: string };
 const MARK = "aidenhq-ready";
 const WAIT_MS = 180_000;
 const POLL_MS = 5_000;
@@ -147,7 +148,7 @@ export function hostProbe(run: (argv: string[]) => Promise<{ code: number; out: 
         const res = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000), ...(headers ? { headers } : {}) });
         return { status: res.status, body: await res.text() };
       } catch (e) {
-        return { error: e instanceof Error ? e.message : String(e) };
+        return { error: errText(e) };
       }
     },
     async listeners() {

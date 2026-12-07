@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { numberProblem, SettingDecl } from "../../sdk/src/manifest.ts";
-import { AgentId, MarketplacePin, PIN_URL, refuse, validZone, type Refusal } from "../kinds/index.ts";
+import { AgentId, isMap, MarketplacePin, PIN_URL, type Refusal, refuse, validZone } from "../kinds/index.ts";
 
 // The pure half of settings: value rules, subjects, the authority table, the autonomy gate and undo planning. Setting
 // declarations are the SDK's `SettingDecl`, so a third-party manifest validates with no core import.
@@ -59,7 +59,6 @@ export function typeOf(d: SettingDecl): NonNullable<SettingDecl["type"]> {
 }
 
 const plain = (s: string) => !/[\x00-\x1f\x7f$]/.test(s);
-const isMap = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
 // A structured value: at most 8 levels and 2,000 values, keys of letters, digits, _ . - / or *, plain strings.
 function boundedProblem(v: unknown): string | null {

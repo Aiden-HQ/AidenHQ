@@ -29,8 +29,8 @@ const RECENT_ENTRY_CHARS = 6_000;
 // Items per fan-out: bounds the combined reply (this many results of FANOUT_RESULT_MAX), which re-enters the run's context whole.
 export const FANOUT_ITEMS = 25;
 // Fan-out calls at once: the host's model concurrency.
-export const FANOUT_AT_ONCE = 8;
-export const CHECK_AFTER_MS = 30 * 60_000;
+const FANOUT_AT_ONCE = 8;
+const CHECK_AFTER_MS = 30 * 60_000;
 // What re-enters the run's context: an answer, a fan-out result and a task list are each trimmed so one tool result can't fill the window.
 const ADVICE_MAX_CHARS = 6_000;
 const FANOUT_RESULT_MAX = 2_000;

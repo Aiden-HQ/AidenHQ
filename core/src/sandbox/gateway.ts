@@ -3,6 +3,7 @@ import { z } from "zod";
 import { GENERATION, OPENROUTER, ZDR_ROUTING, type CatalogModel } from "../models/index.ts";
 import { chargeChild, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
+import { isMap } from "../kinds/index.ts";
 
 // A box's harness calls, passed through to OpenRouter with ZDR forced and billed as children of the session's spend
 // envelope. Only `model` and the output bound are read; the rest of the body goes on as the harness wrote it, minus
@@ -39,7 +40,6 @@ const JSON_MAX = 8 * 1024 * 1024;
 const UNCONNECTED = new Set(["ConnectionRefused", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "FailedToOpenSocket"]);
 
 const error = (status: number, type: string, message: string) => Response.json({ error: { code: status, type, message } }, { status });
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
 
 // What one answer billed, read as it passes: the generation id from its envelope, the usage from its final event (or

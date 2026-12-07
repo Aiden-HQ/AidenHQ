@@ -12,6 +12,7 @@ import { checked, parseFront, publicIPv4Problem, tunnelHosts } from "./caddy.ts"
 import type { Exposure, Front } from "./compose.ts";
 import { switchExposure, type exposureStore, type ExposureOps } from "./exposure.ts";
 import { writeWhole } from "./host.ts";
+import { errText } from "../kinds/index.ts";
 
 const Stored = z.object({
   auto_update: z.boolean(),
@@ -26,7 +27,7 @@ const Stored = z.object({
   front: z.object({ address: z.string(), port: z.number() }).nullable().default(null),
   revision: z.string(),
 });
-export type StoredConfig = z.infer<typeof Stored>;
+type StoredConfig = z.infer<typeof Stored>;
 export const DEFAULTS: StoredConfig = { auto_update: true, timezone: "UTC", deadman_url: null, foreign_enabled: [], foreign_env: {}, module_services: [], front: null, revision: "" };
 
 export function configStore(dir: string) {
@@ -49,7 +50,7 @@ export function configStore(dir: string) {
 const sameExposure = (a: Exposure, b: Exposure) => JSON.stringify(a) === JSON.stringify(b);
 const bool = (v: unknown, fallback: boolean) => (typeof v === "boolean" ? v : typeof v === "string" ? v === "on" || v === "true" : fallback);
 
-export type ApplyDeps = {
+type ApplyDeps = {
   config: ReturnType<typeof configStore>;
   exposure: ReturnType<typeof exposureStore>;
   ops: ExposureOps;
@@ -104,7 +105,7 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       try {
         next = mode === undefined ? d.exposure.read() : await d.resolve(mode, typeof c.domain === "string" && c.domain ? c.domain : undefined);
       } catch (e) {
-        return failed(e instanceof Error ? e.message : String(e));
+        return failed(errText(e));
       }
       // The tunnel also routes every hostname an app is shared at: a plain list of DNS names (the kernel's own check ran first).
       // Only the tunnel reads them; stored as the names that need a rule of their own, so a name the domain's wildcard covers is no change.
@@ -113,7 +114,7 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
         try {
           checked({ mode: "cloudflare", domain: next.domain, hosts });
         } catch (e) {
-          return failed(e instanceof Error ? e.message : String(e));
+          return failed(errText(e));
         }
         next = { mode: "cloudflare", domain: next.domain, ...(hosts.length ? { hosts } : {}) };
       }
@@ -129,7 +130,7 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       // Putting the old front door and foreign set back; what doesn't come back is said in the revision's failure.
       const undo = async (): Promise<string> => {
         const failures: string[] = [];
-        if (changedFront) await d.front(cur.front).catch((e: unknown) => void failures.push(`the old front door did not come back either (${e instanceof Error ? e.message : String(e)})`));
+        if (changedFront) await d.front(cur.front).catch((e: unknown) => void failures.push(`the old front door did not come back either (${errText(e)})`));
         if (changedForeign) await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env).catch(() => undefined);
         return failures.length ? `; ${failures.join("; ")}` : "";
       };
@@ -139,7 +140,7 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
           await d.front(front);
         } catch (e) {
           const after = await undo();
-          return failed(`the front door at ${front ? `${front.address}:${front.port}` : "its old address"} did not come up: ${e instanceof Error ? e.message : String(e)}${after}`);
+          return failed(`the front door at ${front ? `${front.address}:${front.port}` : "its old address"} did not come up: ${errText(e)}${after}`);
         }
       }
       const routesOnly = previous.mode === "cloudflare" && next.mode === "cloudflare" && previous.domain === next.domain;
@@ -153,9 +154,9 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
           d.exposure.write(next);
         } catch (e) {
           // The old routes back on disk and in the running tunnel, so a failed update leaves nothing of the new ones.
-          const back = await d.routes(previous).then(() => "", (r: unknown) => `; the old routes did not come back either (${r instanceof Error ? r.message : String(r)})`);
+          const back = await d.routes(previous).then(() => "", (r: unknown) => `; the old routes did not come back either (${errText(r)})`);
           const after = (await undo()) + back;
-          return failed(`the tunnel's routes did not apply: ${e instanceof Error ? e.message : String(e)}${after}`);
+          return failed(`the tunnel's routes did not apply: ${errText(e)}${after}`);
         }
       } else if (!sameExposure(previous, next)) {
         const r = await switchExposure(d.ops, d.verify, d.exposure, previous, next);
@@ -168,7 +169,7 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       d.config.write(stored);
       return { revision: c.revision, state: "applied" };
     } catch (e) {
-      return failed(e instanceof Error ? e.message : String(e));
+      return failed(errText(e));
     }
   };
 }

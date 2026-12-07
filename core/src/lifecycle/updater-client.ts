@@ -8,7 +8,7 @@ import { reviewUpdate, type OwnerNotice, type Refusals, type UpdateReviewer } fr
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
 const Alert = z.object({ id: z.string(), text: z.string(), at: z.string() });
-export const UpdaterStatus = z.object({
+const UpdaterStatus = z.object({
   running: z.string().nullable(),
   running_kernel: z.string().nullable(),
   good: z.string().nullable(),
@@ -20,7 +20,7 @@ export const UpdaterStatus = z.object({
   disk: z.object({ free: z.number(), reserve: z.number() }),
   alerts: z.array(Alert),
 });
-export type UpdaterStatus = z.infer<typeof UpdaterStatus>;
+type UpdaterStatus = z.infer<typeof UpdaterStatus>;
 
 export type FullClient = UpdaterClient & {
   state(): Promise<UpdaterStatus>;
@@ -80,7 +80,7 @@ export const socketCall = (path: string) => async (method: string, route: string
 const HOUR_MS = 3_600_000;
 const POLL_MS = 60_000;
 
-export type UpdateLoopDeps = {
+type UpdateLoopDeps = {
   client: FullClient;
   review: UpdateReviewer;
   owner: OwnerNotice;

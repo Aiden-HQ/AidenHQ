@@ -1,6 +1,6 @@
 import { toolsOf, type Connection } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { inputValidator, refuse, TOOL_RESULT_MAX, toolUnavailable, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { type AttemptRef, errText, inputValidator, isMap, type Refusal, refuse, TOOL_RESULT_MAX, toolUnavailable, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
 import { appAccount, planNeed, type AppMints } from "./app-account.ts";
@@ -47,7 +47,6 @@ type ToolHost = {
 };
 type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; mints?: AppMints; timeoutOf(connection: string): number; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }> };
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const sizeOf = (v: unknown) => Buffer.byteLength(typeof v === "string" ? v : JSON.stringify(v ?? null));
 /** A result an agent is handed, at most MAX_RESULT bytes: over it, the notice that the call ran. */
 export const capped = (v: unknown, c: { connection: string; tool: string }): unknown => (sizeOf(v) > MAX_RESULT ? oversized(c.connection, c.tool, sizeOf(v)) : v);
@@ -384,7 +383,7 @@ export function createToolHost(d: Deps): ToolHost {
       try {
         minted = await mint.token(need.target, need.permissions, { fresh: true });
       } catch (err) {
-        return refuse("app_broken", `${c.connection}'s App can't be used, so nothing was filed (it is never sent as the owner instead): ${err instanceof Error ? err.message : String(err)}`);
+        return refuse("app_broken", `${c.connection}'s App can't be used, so nothing was filed (it is never sent as the owner instead): ${errText(err)}`);
       }
       if (only && !minted) return refuse("app_required", `the ${need.identity} App is not installed on ${need.target}, or has not accepted what this write needs, so nothing was filed`);
       return { rendered: { requests }, ...(minted ? { account: appAccount(minted.app) } : {}) };

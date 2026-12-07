@@ -4,6 +4,7 @@
 import { z } from "zod";
 import { cap, fence, MALICE_CODES } from "../loop/index.ts";
 import type { UpdateReviewer, UpdateTarget } from "./review.ts";
+import { errText } from "../kinds/index.ts";
 
 const DIFF_MAX = 150_000;
 const Verdict = z.object({
@@ -14,7 +15,7 @@ const Verdict = z.object({
 });
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 
-export type UpdateReviewerDeps = {
+type UpdateReviewerDeps = {
   /** The reviewer's instructions (prompts/reviewer.md). */
   instructions: string;
   /** One checker-model call, billed to the install; throws on a provider or billing failure. `attempt` (1 or 2) keys the spend, so a retry is its own call. */
@@ -32,7 +33,7 @@ export function createUpdateReviewer(d: UpdateReviewerDeps): UpdateReviewer {
     try {
       diff = await d.diff(t);
     } catch (e) {
-      diff = `(the source change could not be read: ${e instanceof Error ? e.message : String(e)}; judge the manifest alone)`;
+      diff = `(the source change could not be read: ${errText(e)}; judge the manifest alone)`;
     }
     const card = `CARD (code's own account of this action)\naction: install the AidenHQ update ${t.release} from ${t.running.release}\nrunning kernel: ${t.running.kernel}\ncandidate kernel: ${t.kernel}\nmanifest sha256: ${t.manifestSha256}\ncompare: ${t.compareUrl}\nreason: an official update, reviewed for malice only.`;
     const manifest = t.manifest ? JSON.stringify(t.manifest, null, 1) : "";

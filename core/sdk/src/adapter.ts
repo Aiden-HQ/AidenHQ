@@ -76,13 +76,13 @@ export function signSendAuth(privateKey: KeyObject | string, auth: SendAuth): st
 }
 
 /** The kernel's public key, refused unless it is Ed25519. */
-export function sendAuthKey(pem: KeyObject | string): KeyObject {
+function sendAuthKey(pem: KeyObject | string): KeyObject {
   const key = typeof pem === "string" ? createPublicKey(pem) : pem;
   if (key.type !== "public" || key.asymmetricKeyType !== "ed25519") throw new Error("the send authorization key must be an Ed25519 public key");
   return key;
 }
 
-export type VerifyRefusal = "unsigned" | "bad_signature" | "altered" | "expired" | "no_agent_signature" | "wrong_account";
+type VerifyRefusal = "unsigned" | "bad_signature" | "altered" | "expired" | "no_agent_signature" | "wrong_account";
 export type Verified = { ok: true; workspace: string; effectKey: string; writeId: string } | { ok: false; why: VerifyRefusal };
 
 const tokenOf = (meta: unknown): unknown => (meta !== null && typeof meta === "object" ? Object.getOwnPropertyDescriptor(meta, AUTH_META)?.value : undefined);
@@ -104,7 +104,7 @@ function payloadOf(pub: KeyObject, token: string): unknown {
  * `now` is epoch milliseconds. The arguments are hashed as received: a write tool's schema must not add defaults or
  * transform values, or every send reads as `altered`.
  */
-export function verifySend(pub: KeyObject, call: { tool: string; args: unknown; meta: unknown }, o: { workspace: string; connection: string; signs?: string; account?: string | undefined; now: number }): Verified {
+function verifySend(pub: KeyObject, call: { tool: string; args: unknown; meta: unknown }, o: { workspace: string; connection: string; signs?: string; account?: string | undefined; now: number }): Verified {
   const token = tokenOf(call.meta);
   if (typeof token !== "string" || !token) return { ok: false, why: "unsigned" };
   if (token.length > MAX_TOKEN) return { ok: false, why: "bad_signature" };
@@ -135,7 +135,7 @@ export function verifySend(pub: KeyObject, call: { tool: string; args: unknown; 
 export type Outcome = { outcome: "delivered"; result: unknown } | { outcome: "failed"; error: string } | { outcome: "unknown"; why: string };
 export type Delivery = "delivered" | "failed" | "unknown";
 /** A key's state for the status tool: `in_flight` while this process is still sending it, so the caller asks again later. */
-export type EffectState = { state: Delivery | "in_flight"; result?: unknown };
+type EffectState = { state: Delivery | "in_flight"; result?: unknown };
 const OutcomeRow = z.discriminatedUnion("outcome", [
   z.object({ outcome: z.literal("delivered"), result: z.unknown() }),
   z.object({ outcome: z.literal("failed"), error: z.string() }),
@@ -145,7 +145,7 @@ const CUT_OFF: Outcome = { outcome: "unknown", why: "the adapter stopped while s
 const NEVER_RECEIVED: Outcome = { outcome: "failed", error: "the adapter never received this send; a status check closed it, so it can never run" };
 
 export type Claim = { kind: "claimed" } | { kind: "recorded"; answer: Outcome } | { kind: "in_flight" };
-export type EffectLedger = {
+type EffectLedger = {
   /** Commits a `sending` row before the vendor call, or answers what the key already holds. Synchronous, so two concurrent requests never both claim. */
   begin(effectKey: string, info: { writeId: string; tool: string }): Claim;
   /** Records the vendor's answer for a key this process claimed. */

@@ -12,6 +12,7 @@ import { refresh, StoredToken } from "./oauth.ts";
 import { tooShort } from "./redact.ts";
 import { hasSettingRef, type Registry } from "./registry.ts";
 import { reportStatus } from "./status.ts";
+import { errText } from "../kinds/index.ts";
 
 // The one credential store (spec 4.13). Tokens are vault files `connections/<connection>/<account>.json` (0600, written
 // in place); which accounts exist, and the one default, are `core.connection_accounts` rows. Only the kernel reads them.
@@ -185,7 +186,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
           next = await refresh({ net: d.net }, t, oauth?.token_in);
         } catch (err) {
           // A vendor failure that may pass (a 5xx, a timeout) leaves the sign-in alone; a token not yet expired is used.
-          console.error(`credentials: refreshing ${connection}/${account} failed: ${err instanceof Error ? err.message : String(err)}`);
+          console.error(`credentials: refreshing ${connection}/${account} failed: ${errText(err)}`);
           return t.expires_at > Date.now() ? t : undefined;
         }
         if ("refused" in next) {

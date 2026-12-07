@@ -14,7 +14,7 @@ const fail = (r: unknown): r is Refusal => isRefusal(r);
 /** A reply stays under ~8k characters ([R:design.small-replies]): this many characters of guide text a page. */
 const GUIDE_PAGE = 3500;
 
-export type AppsToolsDeps = {
+type AppsToolsDeps = {
   /** The apps platform's folder (core/modules/apps-platform): the other modules' files sit beside it. */
   dir(): string | undefined;
   /** The instance repository's main, the `base` a proposal names; absent when the install has no instance repository. */

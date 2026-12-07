@@ -8,7 +8,7 @@ import type { BilledCall } from "./core-kit.ts";
  * The policy's stamp and release for one paid call. A storage failure there is the core's, not the provider's: it is
  * kept and rethrown, so `models` folding it into a transient model error never makes it look like a provider failure.
  */
-export function billingPorts(store: Store, ws: WorkspaceId) {
+function billingPorts(store: Store, ws: WorkspaceId) {
   let failed: unknown;
   const guard = async (fn: () => Promise<void>) => {
     try {

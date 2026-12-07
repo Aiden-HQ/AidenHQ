@@ -9,6 +9,7 @@ import { Restart, EXIT_RESTART, runUpgrade } from "./run.ts";
 import { Busy, withLock } from "./state.ts";
 import { exec } from "./host.ts";
 import { BIN, SelfUpdated, sha256File, wire } from "./wire.ts";
+import { errText } from "../kinds/index.ts";
 
 export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
   const w = wire();
@@ -69,7 +70,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
       console.log("the updater replaced itself; its service restarted and carries the update on");
       return 0;
     }
-    console.error(e instanceof Refused || e instanceof Busy || e instanceof Error ? e.message : String(e));
+    console.error(e instanceof Refused || e instanceof Busy || errText(e));
     return 1;
   }
 }

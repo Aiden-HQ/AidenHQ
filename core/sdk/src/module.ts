@@ -46,7 +46,7 @@ export type HttpRequest = {
 // `app`: the id of the install's code-host App the kernel sent a credentialed read as, instead of the connection's own sign-in.
 export type HttpResponse = { status: number; headers: Record<string, string>; body: string; body_base64?: string; app?: string };
 // A request to a module's own service: a path on it (never a URL), with no credential of any kind.
-export type ServiceRequest = { method?: string; path: string; headers?: Record<string, string>; body?: string; body_base64?: string };
+type ServiceRequest = { method?: string; path: string; headers?: Record<string, string>; body?: string; body_base64?: string };
 
 // A write expressed as requests the kernel executes with the invoke's bound connection and account.
 export type PlanRequest = { method: string; path: string | (string | { $ref: string })[]; query?: Record<string, string>; headers?: Record<string, string>; body?: unknown; body_base64?: string; /** A GET read-back: the list at `at` (or `each`, in every item of the array at `at`) must hold `includes`; a list without it fails the write with `why`, an answer with no such list leaves it unknown (`omitted: "empty"`: an item without the list holds none). Only the second request of a plan of two, after its one idempotent write. */ expect?: { at: string; each?: string; omitted?: "empty"; includes: string; why: string } };

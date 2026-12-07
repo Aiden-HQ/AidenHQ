@@ -11,6 +11,7 @@ import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { NetPolicy } from "./netpolicy.ts";
+import { errText, isMap } from "../kinds/index.ts";
 
 // OAuth 2.1 for a connection on the MCP SDK's client helpers: discovery (RFC 9728, RFC 8414), dynamic client
 // registration (RFC 7591), PKCE, the code exchange and refresh; the device flow (RFC 8628) is ours. Every request goes
@@ -51,7 +52,6 @@ export type Client = { id: string; secret?: string };
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const strings = (v: unknown): string[] | undefined => (Array.isArray(v) && v.every((x) => typeof x === "string") ? v : undefined);
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const sameIssuer = (a: string, b: string) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
 const Obj = z.record(z.string(), z.unknown());
 
@@ -88,7 +88,7 @@ function vendorWords(err: unknown, status: number): string {
   if (err instanceof ServerError) return `it answered ${status}`;
   if (err instanceof OAuthError) return `${err.errorCode}${err.message ? `: ${err.message}` : ""}`.slice(0, 200);
   if (err instanceof SyntaxError || (err instanceof Error && err.name === "ZodError")) return "its answer was not a valid OAuth answer";
-  return (err instanceof Error ? err.message : String(err)).slice(0, 200);
+  return errText(err).slice(0, 200);
 }
 
 // A policy fetch for one SDK call, with the status of its last answer.
@@ -150,7 +150,7 @@ export async function discover(d: OAuthNet, o: { mcpUrl?: string; headers?: Reco
   for (const c of candidates) {
     const r = await fetchFn(c.url, { headers: { accept: "application/json", "mcp-protocol-version": LATEST_PROTOCOL_VERSION } }).catch(() => undefined);
     const raw: unknown = r?.ok ? await r.json().catch(() => undefined) : undefined;
-    if (!isRecord(raw)) continue;
+    if (!isMap(raw)) continue;
     const said = str(raw.issuer);
     const authorize = str(raw.authorization_endpoint);
     const token = str(raw.token_endpoint);
@@ -238,10 +238,10 @@ export async function authorize(ep: Endpoints, o: { client: string; redirectUri:
 // `expires_in`), and `token_type` is never asked for. `tokenIn` names a vendor that nests its user token (Slack's
 // `authed_user`). A non-JSON body is "not a valid OAuth answer" with its text kept out of the message.
 function parsePair(raw: unknown, tokenIn?: "authed_user", now = Date.now()): Pair {
-  if (!isRecord(raw)) throw new SignInError("its answer was not a valid OAuth answer");
+  if (!isMap(raw)) throw new SignInError("its answer was not a valid OAuth answer");
   if (typeof raw.error === "string") throw new SignInError(`the vendor refused: ${String(raw.error_description ?? raw.error).slice(0, 200)}`);
   const nested = tokenIn ? raw[tokenIn] : undefined;
-  const from: Record<string, unknown> = tokenIn ? (isRecord(nested) ? nested : {}) : raw;
+  const from: Record<string, unknown> = tokenIn ? (isMap(nested) ? nested : {}) : raw;
   const access = str(from.access_token);
   if (!access) throw new SignInError("its answer was not a valid OAuth answer: no access token");
   const expiresIn = Number(from.expires_in ?? raw.expires_in);
@@ -259,7 +259,7 @@ const refusal = (status: number, raw: Record<string, unknown>): string | undefin
 async function tokenRequest(d: OAuthNet, endpoint: string, form: URLSearchParams): Promise<{ status: number; body: Record<string, unknown> | undefined }> {
   const r = await policyFetch(d.net)(endpoint, { method: "POST", headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" }, body: form });
   const body = (await r.json().catch(() => undefined)) as unknown;
-  return { status: r.status, body: isRecord(body) ? body : undefined };
+  return { status: r.status, body: isMap(body) ? body : undefined };
 }
 
 export async function exchange(d: OAuthNet, tokenEndpoint: string, o: { code: string; verifier: string; redirectUri: string; client: Client; resource?: string; tokenIn?: "authed_user" }): Promise<Pair> {
@@ -355,6 +355,6 @@ export async function devicePoll(d: OAuthNet, tokenEndpoint: string, deviceCode:
   try {
     return { kind: "done", pair: parsePair(r.body) };
   } catch (e) {
-    return { kind: "ended", why: e instanceof Error ? e.message : String(e) };
+    return { kind: "ended", why: errText(e) };
   }
 }

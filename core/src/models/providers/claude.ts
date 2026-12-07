@@ -5,6 +5,7 @@ import { z } from "zod";
 import { CLAUDE_MODELS, CLAUDE_OUTPUT_MAX, type ClaudeRun } from "../../../launcher/protocol.ts";
 import { ModelErrorKind, type CatalogModel, type Classified, type Log, type Picks, type Provider, type RequestBody } from "../types.ts";
 import { finalStreamer, outputItems, readAnswer, userContent, type Answer, type Ask, type Block } from "./claude-envelope.ts";
+import { errText } from "../../kinds/index.ts";
 
 // Trust boundary: the plan login stays inside the claude box; nothing here reads, copies or forwards it.
 
@@ -384,7 +385,7 @@ export function createClaude(o: ClaudePorts): Provider {
             close();
             return;
           }
-          const err = e instanceof ClaudeError ? e : new ClaudeError("transient", `Claude: ${e instanceof Error ? e.message : String(e)}`);
+          const err = e instanceof ClaudeError ? e : new ClaudeError("transient", `Claude: ${errText(e)}`);
           // Only a confirmed refusal (a plan limit, a sign-in, a refused model, a run that never started) answers as one; any
           // other failure may have reached Anthropic, so it fails in-band and the hold stays.
           if (!opened && (err.kind !== "transient" || err.down)) {

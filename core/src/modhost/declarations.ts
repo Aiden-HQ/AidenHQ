@@ -4,7 +4,7 @@ import { join, relative, sep } from "node:path";
 import { toolsOf, type AgentDecl, type Manifest } from "@aidenhq/core-sdk";
 import { coincide, isRefusal, parseSchedule, refusalText } from "./schedule.ts";
 import { z } from "zod";
-import { AgentId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, errText, type WorkspaceId } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
 import { applies, loadSkills, type SkillIndex } from "../loop/index.ts";
 import type { Tx } from "../store/index.ts";
@@ -44,7 +44,7 @@ const refuse = (why: string): never => {
 };
 
 // The web connection's search tool, which a recipe's `web_search: true` adds to its run's tools.
-export const WEB_SEARCH = "web.search";
+const WEB_SEARCH = "web.search";
 // The coding tools (the core's `code` connection, sandbox/session.ts) an untrusted (third-party) module's agent never holds.
 const NEVER_UNTRUSTED = new Set(["code.code_session", "code.push", "code.push_reviewed", "code.propose_module", "code.library_change"]);
 
@@ -71,7 +71,7 @@ function skillsOf(all: ReadonlyMap<string, LoadedModule>, own: LoadedModule): Sk
       for (const [id, s] of loadSkills([{ module: m.name, dir: m.dir }])) index.set(id, s);
     } catch (err) {
       // The module's own broken skill refuses it; another's refuses only that module, at its own load.
-      if (m.name === own.name) refuse(err instanceof Error ? err.message : String(err));
+      if (m.name === own.name) refuse(errText(err));
     }
   }
   return index;
@@ -445,12 +445,12 @@ function pointSchema(owner: LoadedModule, point: string): z.ZodType {
     raw = JSON.parse(readFileSync(inside(owner, decl.schema, `point ${owner.name}.${point}'s schema`), "utf8"));
   } catch (err) {
     if (err instanceof Refused) throw err;
-    return refuse(`point ${owner.name}.${point}'s schema ${decl.schema} is not JSON: ${err instanceof Error ? err.message : String(err)}`);
+    return refuse(`point ${owner.name}.${point}'s schema ${decl.schema} is not JSON: ${errText(err)}`);
   }
   try {
     return z.fromJSONSchema(z.record(z.string(), z.unknown()).parse(raw));
   } catch (err) {
-    return refuse(`point ${owner.name}.${point}'s schema ${decl.schema} is not a JSON Schema the core reads: ${err instanceof Error ? err.message : String(err)}`);
+    return refuse(`point ${owner.name}.${point}'s schema ${decl.schema} is not a JSON Schema the core reads: ${errText(err)}`);
   }
 }
 
@@ -599,7 +599,7 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
         // The grant editor's own limit, so Reset and Undo can always restore the seeded list.
         if (list.length > 500) throw new Refused(`${c} grants ${list.length} tools; a grant holds at most 500`);
       } catch (err) {
-        if (mine) throw new Refused(`agent ${a.key}: ${err instanceof Error ? err.message : String(err)}`);
+        if (mine) throw new Refused(`agent ${a.key}: ${errText(err)}`);
         continue;
       }
       held.set(c, new Set([...(held.get(c) ?? []), ...list]));

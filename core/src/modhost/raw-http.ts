@@ -4,6 +4,7 @@ import type { ToolResult } from "../writes/index.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { targetOf, type Plan, type PlanRequest } from "./plan-check.ts";
+import { errText } from "../kinds/index.ts";
 
 /** The kernel-owned module that serves the connections the owner adds from the Board (added.ts). */
 export const ADDED_MODULE = "connections";
@@ -57,7 +58,7 @@ export async function rawGet(c: Connection, args: unknown, o: { net: NetPolicy; 
   try {
     res = await o.net.request(url, { method: "GET", headers: { accept: "application/json, text/plain;q=0.9, */*;q=0.1", ...(o.headers ?? {}) }, timeoutMs: o.timeoutMs, maxBytes: MAX_READ, ...(o.signal ? { signal: o.signal } : {}) });
   } catch (err) {
-    return { kind: "failed", error: `the API didn't answer: ${err instanceof Error ? err.message : String(err)}` };
+    return { kind: "failed", error: `the API didn't answer: ${errText(err)}` };
   }
   // An API that echoes its request never hands the credential back: the text, and the decoded answer value by value.
   const secrets = secretsOf(o.headers);

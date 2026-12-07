@@ -9,6 +9,7 @@ import { z } from "zod";
 import { Paths, type Exposure } from "./compose.ts";
 import { checked, publicIPv4Problem, renderCaddy, renderCloudflared } from "./caddy.ts";
 import { writeWhole, type Exec } from "./host.ts";
+import { errText } from "../kinds/index.ts";
 
 export type { Exposure } from "./compose.ts";
 export { publicIPv4Problem };
@@ -190,7 +191,7 @@ export async function switchExposure(
     }
     hop = r.hop;
   } catch (e) {
-    hop = e instanceof Error ? e.message : String(e);
+    hop = errText(e);
   }
   const back = await restore(ops, verify, store, previous);
   // The previous mode would not come back either: the caller's alert says so and the installer rerun repairs access.
@@ -209,7 +210,7 @@ async function restore(ops: ExposureOps, verify: Verify, store: ReturnType<typeo
     await applyExposure(ops, previous);
     restored = (await verify(previous)).ok;
   } catch (e) {
-    threw = e instanceof Error ? e.message : String(e);
+    threw = errText(e);
   }
   if (restored) {
     // The stored exposure is the one now live, whether or not the cut came after it was written.

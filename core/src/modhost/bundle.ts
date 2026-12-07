@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { errText } from "../kinds/index.ts";
 
 // Bundles one module's worker entry into a single file, offline: `@aidenhq/core-sdk` resolves to the kernel's prebuilt
 // SDK file, `node:` and `bun:` builtins stay external, and any other bare import needs the Bundler port (npm
@@ -56,7 +57,7 @@ export async function buildModule(o: { entry: string; root: string; sdk: string;
     await Bun.write(o.out, out);
     return { ok: true };
   } catch (err) {
-    return { ok: false, why: err instanceof Error ? err.message : String(err) };
+    return { ok: false, why: errText(err) };
   }
 }
 
