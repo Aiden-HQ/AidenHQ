@@ -382,8 +382,8 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     async clientName(clientId: string): Promise<string | null> {
       const { rows } = await store.pool.query(`select name from auth.oauth_client where "clientId" = $1`, [clientId]);
       const name = z.string().nullable().safeParse(rows[0]?.name);
-      // Control and format characters (bidirectional overrides among them) would reorder what sits beside the name.
-      const plain = name.success ? name.data?.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, "").trim() : undefined;
+      // Control and bidirectional-control characters would reorder what sits beside the name (joiners stay: they spell names).
+      const plain = name.success ? name.data?.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, "").trim() : undefined;
       return plain ? plain.slice(0, 100) : null;
     },
 

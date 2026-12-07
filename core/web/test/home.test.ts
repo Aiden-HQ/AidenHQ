@@ -283,7 +283,11 @@ describe("Home", () => {
     const { el } = await mount(undefined, () => ({ ...base, getStarted: gs }));
     const items = [...el.querySelectorAll(".gs-item")];
     expect(items[0]?.querySelector(".gs-body")?.textContent).toBe("All set.");
-    expect(items[1]?.querySelector(".gs-body")?.textContent).toBe("Mailer's first look didn't finish. Open their page to see why.");
+    // The status sits outside the folded body, with its link: visible while the step is closed.
+    const look = items[1]?.querySelector(".gs-look");
+    expect(look?.textContent).toBe("Mailer's first look didn't finish. Open their page to see why. Open their page");
+    expect(look?.closest("[hidden]")).toBeNull();
+    expect(look?.querySelector("a")?.getAttribute("href")).toBe("#/agents/t/mailer");
   });
 
   it("shows Today beside Since with its events and Prep ready on the ones with prep", async () => {

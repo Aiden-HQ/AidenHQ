@@ -229,9 +229,9 @@ test("a native MCP client authorizes and calls a tool", async () => {
   expect(r.status).toBe(200);
   expect(await r.json()).toMatchObject({ result: { user: b.user, via: "mcp" } });
   // A name with bidirectional or control characters would reorder what the consent page shows beside it: they are dropped.
-  await b.w.db.owner.tx((tx) => tx.query("update auth.oauth_client set name = $1", ["\u202eClau\u0001de\u2066 "]));
+  await b.w.db.owner.tx((tx) => tx.query("update auth.oauth_client set name = $1", ["\u202eClau\u0001de\u2066\u200d "]));
   const clientId = (await b.w.core.store.pool.query(`select "clientId" from auth.oauth_client`)).rows[0].clientId;
-  expect(await (await b.at(`/api/consent-client?client_id=${encodeURIComponent(clientId)}`, { headers: { cookie } })).json()).toEqual({ name: "Claude" });
+  expect(await (await b.at(`/api/consent-client?client_id=${encodeURIComponent(clientId)}`, { headers: { cookie } })).json()).toEqual({ name: "Claude\u200d" });
   // The client shows on the account page; revoking it ends its token at once.
   const { clients } = await (await b.at("/api/mcp-clients", { headers: { cookie } })).json();
   expect(clients).toHaveLength(1);
