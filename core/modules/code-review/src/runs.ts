@@ -230,7 +230,11 @@ export async function onCallOutcome(input: unknown, ctx: HostApi): Promise<(Post
 function inBody(post: unknown): unknown {
   if (!isMap(post)) return post;
   const comments = Array.isArray(post.comments) ? post.comments.filter(isMap) : [];
-  const moved = comments.map((c) => `\n_At \`${text(c.path).replace(/[`\r\n]/g, "")}:${Number(c.line)}\`:_\n\n${text(c.body)}`);
+  // Each finding keeps its place inside its own block (after its run marker), so a cut to fit never leaves a place without its finding.
+  const moved = comments.map((c) => {
+    const [first = "", ...rest] = text(c.body).split("\n");
+    return `\n${[first, `_At \`${text(c.path).replace(/[`\r\n]/g, "")}:${Number(c.line)}\`:_`, ...rest].join("\n")}`;
+  });
   const body = [text(post.body), "", "**Findings GitHub couldn't place on the diff:**", ...moved].join("\n");
   const rest = Object.fromEntries(Object.entries(post).filter(([k]) => k !== "comments"));
   return { ...rest, body: fit(body) };

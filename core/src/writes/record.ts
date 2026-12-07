@@ -792,7 +792,8 @@ export function createWrites(d: WriteDeps) {
     };
     // A write this key already took past its intent (its delivery replayed after the write ended) answers with its own outcome:
     // nothing is planned or checked again, so a change since (a PR that moved or closed) never turns a landed write into a refusal.
-    const prior = (await store.pool.query("select id, state from core.writes where workspace_id = $1 and effect_key = $2", [ws, key])).rows[0];
+    // Only a module's own call effect, whose key is its event's and ordinal's (an app's key is the app's to choose), and only the same tool.
+    const prior = owner.kind === "module" && !owner.app ? (await store.pool.query("select id, state from core.writes where workspace_id = $1 and effect_key = $2 and connection = $3 and tool = $4", [ws, key, call.connection, call.tool])).rows[0] : undefined;
     if (prior && prior.state !== "intent") {
       const out = await send(ws, String(prior.id), actorOf(owner), check, claim);
       if (out.kind === "decision") throw new Error(`write ${String(prior.id)} with no attempt cannot wait on a decision`);
