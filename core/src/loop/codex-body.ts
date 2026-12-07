@@ -2,9 +2,10 @@ import { z } from "zod";
 import { isEngineControl } from "../engine/index.ts";
 import { refuse, SandboxId, WriteId } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
-import type { AgentRunAsk, AgentRunEnd, AgentRuns } from "../sandbox/index.ts";
+import { sandboxIdOf, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "../sandbox/index.ts";
 import type { AttemptBody, AttemptCtx } from "../work/index.ts";
 import { ACK, CONTINUE, CONTINUE_TRIES, deferred, PROMISE } from "./chat.ts";
+import type { codexInbox } from "./codex-input.ts";
 import { RunState } from "./codex-tools.ts";
 import { contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
 import { resultText } from "./dispatch.ts";
@@ -41,6 +42,8 @@ export type CodexBodyDeps = ContextDeps &
     ackAfterMs: number;
     // The turn input as legacy built it (`buildPrompt`): the full first-turn form, and the short form a resumed thread gets.
     prompt: CodexPrompt;
+    // The comments the box's turn read mid-run become part of the run's work item when it ends done (codex-input.ts).
+    inbox: Pick<ReturnType<typeof codexInbox>, "settle">;
   };
 
 /** What a finished Codex run posts, as legacy's `outcome()` decides it; a notice says how a run that did not finish stopped. */
@@ -124,6 +127,8 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           await a.notice(`refused:${turn}`, said);
           return {};
         }
+        // What the turn read of the comments that arrived while it ran is answered by this run: no second run starts for them.
+        if (end.exit === "done") await a.step(`codex:${turn}:read`, () => d.inbox.settle({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, item: a.item, authority: a.authority }, sandboxIdOf(a.item, `codex:${turn}`)));
         const state = RunState.parse(end.runState ?? {});
         // A chat answer that only promises the answer goes back once or twice on the same thread, unless the work was filed.
         if (chat && end.exit === "done" && PROMISE.test(end.final) && state.created === 0 && turn <= CONTINUE_TRIES) {

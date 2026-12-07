@@ -26,3 +26,4 @@ export { localChanges, LocalRefused, type LocalChanges } from "./local-changes.t
 export { serveAgentMcp, type AgentCalls, type AgentTool } from "./agent-mcp.ts";
 export { INPUT_WAIT_MS, serveAck, serveInput, type AgentInbox, type AgentInput } from "./agent-input.ts";
 export { agentRuns, agentVolume, THREAD_RUNS, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "./agent-run.ts";
+export { stallJudge, WINDOW_MS, type Step } from "./stall.ts";

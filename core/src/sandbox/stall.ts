@@ -7,6 +7,7 @@
 
 export const WINDOW_MS = 35 * 60_000;
 const READS = 20;
+const READS_KEPT = 500;
 
 const COMMAND = /^(?:Running|Bash|bash|shell)\b/;
 const EDIT = /^(?:Editing|Edit|Write|MultiEdit|NotebookEdit|edit|write|multiedit|patch|apply_patch)\b|\bapply_patch\b|\bsed\s+-i|\bgit\s+apply\b|\bperl\s+-pi|\btee\b|<<-?\s*['"]?\w+|(?<![\d&<>=-])>{1,2}\s*(?!&|\/dev\/null)[\w./~-]+/;
@@ -155,6 +156,11 @@ export function stallJudge({ start = Date.now(), windowMs = WINDOW_MS }: { start
           reads.clear();
         } else if (!(cmd && executes(text).some((s) => POLL.test(s)))) {
           reads.set(text, (reads.get(text) ?? 0) + 1);
+          // A box's own words are all there is to remember: only the latest distinct reads are kept.
+          if (reads.size > READS_KEPT) {
+            const oldest = reads.keys().next();
+            if (!oldest.done) reads.delete(oldest.value);
+          }
         }
       }
     },

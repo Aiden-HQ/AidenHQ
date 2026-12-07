@@ -54,7 +54,21 @@ export const codex: Harness = {
       const inbox = o.inbox;
       if (!ids.length || !inbox) return;
       step(ids.length > 1 ? `Reading ${ids.length} new comments` : "Reading a new comment");
-      acks = acks.then(() => inbox.read(ids)).catch((e: unknown) => o.progress(`a comment's acknowledgement failed: ${e instanceof Error ? e.message : e}`));
+      toAck.push(...ids);
+      acks = acks.then(flush);
+    };
+    // The kernel keeps what was acknowledged; one it could not be told stays queued and goes with the next, and again as the turn ends.
+    const toAck: string[] = [];
+    const flush = async () => {
+      const inbox = o.inbox;
+      const ids = toAck.splice(0);
+      if (!ids.length || !inbox) return;
+      try {
+        await inbox.read(ids);
+      } catch (e) {
+        toAck.unshift(...ids);
+        o.progress(`a comment's acknowledgement failed: ${e instanceof Error ? e.message : e}`);
+      }
     };
     const calls = new Map<number, { ok: (v: unknown) => void; no: (e: Error) => void }>();
     let turnDone: (t: Turn) => void = () => {};
@@ -133,7 +147,14 @@ export const codex: Harness = {
       polling.abort();
       // What the turn read before it ended is acknowledged first: the run's finish counts those comments as answered.
       let giveUp: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([acks, new Promise<void>((ok) => (giveUp = setTimeout(ok, 10_000)))]);
+      const settled = (async () => {
+        await acks;
+        for (let tries = 0; tries < 3 && toAck.length; tries++) {
+          await sleep(1000, new AbortController().signal);
+          await flush();
+        }
+      })();
+      await Promise.race([settled, new Promise<void>((ok) => (giveUp = setTimeout(ok, 15_000)))]);
       clearTimeout(giveUp);
       proc.child.stdin?.end();
       killGroup(proc.child.pid, "SIGTERM");

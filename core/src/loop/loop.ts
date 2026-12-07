@@ -64,24 +64,27 @@ export function createLoop(d: LoopDeps): {
   const tools = coreTools();
   return {
     stream,
-    build: ({ store, billing, host, code, deploy, runs }) => ({
-      body:
-        d.runtime === "codex" && runs
-          ? createCodexBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, runs, prompt: d.codexPrompt ?? legacyTurn, ...(deploy ? { deploy } : {}) })
-          : createBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, ...(code ? { code } : {}), ...(deploy ? { deploy } : {}) }),
-      // The reviewer of destructive writes, billed and replayed like the loop's own calls.
-      review: createReviewer({ store, models: d.models, prompts: d.prompts, billedCall: billing.billedCall, dayStart: (now) => startOfDay(now, d.facts().timezone), now: d.now }),
-      failedReply,
-      agentInbox: codexInbox({ store, attests: d.attests, facts: d.facts }),
-      agentCalls: (attempt) =>
-        codexCalls({
-          ...d,
-          ...host,
-          store,
-          billedCall: billing.billedCall,
-          ...(deploy ? { deploy } : {}),
-          attempt,
-        }),
-    }),
+    build: ({ store, billing, host, code, deploy, runs }) => {
+      const inbox = codexInbox({ store, attests: d.attests, facts: d.facts });
+      return {
+        body:
+          d.runtime === "codex" && runs
+            ? createCodexBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, runs, inbox, prompt: d.codexPrompt ?? legacyTurn, ...(deploy ? { deploy } : {}) })
+            : createBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, ...(code ? { code } : {}), ...(deploy ? { deploy } : {}) }),
+        // The reviewer of destructive writes, billed and replayed like the loop's own calls.
+        review: createReviewer({ store, models: d.models, prompts: d.prompts, billedCall: billing.billedCall, dayStart: (now) => startOfDay(now, d.facts().timezone), now: d.now }),
+        failedReply,
+        agentInbox: inbox,
+        agentCalls: (attempt) =>
+          codexCalls({
+            ...d,
+            ...host,
+            store,
+            billedCall: billing.billedCall,
+            ...(deploy ? { deploy } : {}),
+            attempt,
+          }),
+      };
+    },
   };
 }
