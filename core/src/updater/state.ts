@@ -94,6 +94,9 @@ export interface StateStore {
   /** The pull-only failure of `release` at `at`: its next try waits the backoff, and is not counted past the cap. The first
    * failure records 0 retries; each later failure adds one, so the cap allows `NIGHT_RETRIES` retries after it. */
   retryFailed(release: string, at: Date): Promise<void>;
+  /** A manual (Update now) pull failure of an already-recorded `release` at `at`: its backoff moves on, but the attempt is not
+   * counted, so the owner's own try never uses up a nightly retry. */
+  retryDefer(release: string, at: Date): Promise<void>;
   /** The release installed (or no longer worth retrying): forget its record. */
   retryClear(release: string): Promise<void>;
 }
@@ -132,6 +135,14 @@ export function fileStore(dir: string, fs: Fs = nodeFs, now: () => Date = () => 
       const seen = all[release]?.attempts ?? -1;
       const attempts = Math.min(seen + 1, NIGHT_RETRIES);
       all[release] = { attempts, at: at.toISOString(), after: new Date(at.getTime() + RETRY_BACKOFF_MS).toISOString() };
+      writeAtomic(fs, retriesPath, `${JSON.stringify(all, null, 2)}\n`);
+    }),
+    retryDefer: (release, at) => exclusive(async () => {
+      const all = await retries();
+      const seen = all[release];
+      // Nothing recorded is a first manual try: there is no nightly schedule to move on, so it records nothing.
+      if (!seen || seen.at === at.toISOString()) return;
+      all[release] = { ...seen, at: at.toISOString(), after: new Date(at.getTime() + RETRY_BACKOFF_MS).toISOString() };
       writeAtomic(fs, retriesPath, `${JSON.stringify(all, null, 2)}\n`);
     }),
     retryClear: (release) => exclusive(async () => {

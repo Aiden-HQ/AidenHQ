@@ -278,10 +278,21 @@ describe("the night's retry record", () => {
   test("a manual Update now failure never uses a nightly retry, and a failure at the cap still moves `after` on", async () => {
     const w = setup();
     w.host.fail.pull = "connection reset";
-    // Update now (`nightly: false`) fails at the pull: no record, so the night's three tries are still whole.
+    // Update now (`nightly: false`) fails at the pull with no record: none is created, so the night's three tries are still
+    // whole, and the alert says Update now restarts it rather than promising a night that was never scheduled.
     const now = clock();
-    await runUpgrade(w.host, w.store, TARGET, { ...opts, nightly: false, now });
+    const manual = await runUpgrade(w.host, w.store, TARGET, { ...opts, nightly: false, now });
+    expect(manual).toMatchObject({ phase: "failed", last: "pulled" });
     expect(await w.store.retries()).toEqual({});
+    expect((await w.store.alerts()).at(-1)?.text).toMatch(/Update now starts it again/);
+    expect((await w.store.alerts()).at(-1)?.text).not.toMatch(/The night tries/);
+
+    // A manual failure after a nightly one moves the backoff on without using a nightly retry.
+    await w.store.retryFailed(TARGET.release, new Date("2026-12-06T00:00:00Z"));
+    const scheduled = (await w.store.retries())[TARGET.release];
+    const later = await runUpgrade(w.host, w.store, TARGET, { ...opts, nightly: false, now: () => new Date("2026-12-07T00:00:00Z") });
+    const deferred = (await w.store.retries())[TARGET.release];
+    expect(deferred).toMatchObject({ attempts: scheduled?.attempts, at: later.at, after: new Date(Date.parse(later.at) + 18 * 3_600_000).toISOString() });
 
     // At the cap, an older kernel's filing (no field, read as the night) still advances `after` so it is not hourly.
     const c = setup();

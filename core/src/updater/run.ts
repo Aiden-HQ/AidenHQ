@@ -173,12 +173,14 @@ async function keepRetries(store: StateStore, s: UpdaterState, now: () => Date):
   const release = s.to.release;
   if (s.phase === "good") return store.retryClear(release);
   if (!pullOnlyFailure(s)) return store.retries().then((all) => (release in all ? store.retryClear(release) : undefined));
-  // A force run is the owner's or a repair's own request, not the night's, and neither is Update now: neither adds an attempt
-  // nor earns one.
-  if (s.force || !s.nightly) return;
+  // A force run is the owner's or a repair's own request, not the night's: it neither adds an attempt nor earns one.
+  if (s.force) return;
   const seen: Retry | undefined = (await store.retries())[release];
   // This settled state was told already (a resume after the kill): its failure is the record's own.
   if (seen?.at === s.at) return;
+  // Update now (`nightly: false`) never uses up a nightly retry, but an already-scheduled one moves its backoff on, so the next
+  // hourly check does not re-file a release whose just-failed manual pull is not yet 18 h old.
+  if (!s.nightly) return seen ? store.retryDefer(release, s.at ? new Date(s.at) : now()) : undefined;
   // Every failure moves `after` on, even at the cap: an older kernel that sends no `nightly` field is held to the backoff, so
   // without this it would retry hourly once the last window passed. `retryFailed` caps `attempts`, so the count stays at the
   // cap while the due time advances.
@@ -190,8 +192,11 @@ async function tell(store: StateStore, s: UpdaterState) {
   if (s.phase === "failed" && s.force) return store.alert(said(s, "failed"), `Re-running ${s.to.release} failed (${s.why}). It stays installed but may not be serving: run the installer again to repair.`);
   if (pullOnlyFailure(s) && !s.force) {
     // `attempts` counts retries after the first failure, so the record reads 0 on the first one.
-    const seen = (await store.retries())[s.to.release]?.attempts ?? 0;
-    const next = seen < NIGHT_RETRIES ? `The night tries this again, up to ${NIGHT_RETRIES} nights` : `The night tried it ${NIGHT_RETRIES} times`;
+    const record = (await store.retries())[s.to.release];
+    // Only a failure the night scheduled is promised another night: a manual Update now's first failure leaves no record, so it
+    // says so rather than promising a retry that will not come.
+    if (!record) return store.alert(said(s, "failed"), `The update to ${s.to.release} failed at the image pull (${s.why}); nothing was switched, ${running} keeps running. Update now starts it again.`);
+    const next = record.attempts < NIGHT_RETRIES ? `The night tries this again, up to ${NIGHT_RETRIES} nights` : `The night tried it ${NIGHT_RETRIES} times`;
     return store.alert(said(s, "failed"), `The update to ${s.to.release} failed at the image pull (${s.why}); nothing was switched, ${running} keeps running. ${next}; after that Update now does.`);
   }
   if (s.phase === "failed") return store.alert(said(s, "failed"), `The update to ${s.to.release} failed and will not be retried automatically (${s.why}). ${running} keeps running.`);
