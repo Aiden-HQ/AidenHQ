@@ -173,10 +173,10 @@ describe("the new core's cutover adapter", () => {
     const before = t.calls.filter((c) => BEFORE.has(c.phase));
     expect(before.length).toBeGreaterThan(10);
 
-    // Files: only the new core's own vault unit and sealed password under /etc, its recovery key under /root; no Docker drop-in
-    // and no daemon.json until reopen.
+    // Files: only the new core's own vault unit, sealed password and needrestart exclusion under /etc, its recovery key under /root;
+    // no Docker drop-in and no daemon.json until reopen.
     const at = t.commit();
-    expect(at).toEqual({ etc: ["credstore.encrypted/aidenhq-core-vault", "systemd/system/aidenhq-core-vault.service"], home: ["aidenhq-core-vault-recovery.txt"] });
+    expect(at).toEqual({ etc: ["credstore.encrypted/aidenhq-core-vault", "needrestart/conf.d/50-aidenhq-core.conf", "systemd/system/aidenhq-core-vault.service"], home: ["aidenhq-core-vault-recovery.txt"] });
 
     // systemd: only the new vault (and reloads), never a legacy unit or legacy's vault.
     for (const c of before.filter((c) => c.argv[0] === "systemctl")) {
@@ -205,6 +205,8 @@ describe("the new core's cutover adapter", () => {
 
     // After reopen, Docker requires the new vault and the release comes up whole.
     expect(existsSync(join(t.roots.etc, "systemd/system/docker.service.d/aidenhq-core-vault.conf"))).toBe(true);
+    // An unattended library upgrade never restarts the vault Docker requires, nor a user's systemd manager.
+    expect(readFileSync(join(t.roots.etc, "needrestart/conf.d/50-aidenhq-core.conf"), "utf8")).toBe("$nrconf{override_rc}{qr(^aidenhq-core-vault)} = 0;\n$nrconf{override_rc}{qr(^user@)} = 0;\n");
     expect(t.calls.some((c) => c.phase === "reopening" && c.argv.includes("--remove-orphans"))).toBe(true);
     // The release's own updater is installed at adopt and the owner's exposure carried, once each.
     expect(t.counts()).toEqual({ updaters: 1, exposures: 1 });

@@ -197,7 +197,7 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       writeFileSync(join(unitDir, "aidenhq-kernel-updates.service"), KERNEL_UPDATES_SERVICE(script));
       writeFileSync(join(unitDir, "aidenhq-kernel-updates.timer"), KERNEL_UPDATES_TIMER);
       await ok(["systemctl", "daemon-reload"], "reloading systemd");
-      await ok(["systemctl", "enable", "--now", "unattended-upgrades.service", "aidenhq-kernel-updates.timer"], "enabling automatic updates");
+      await ok(["systemctl", "enable", "--now", "apt-daily.timer", "apt-daily-upgrade.timer", "unattended-upgrades.service", "aidenhq-kernel-updates.timer"], "enabling automatic updates");
     },
 
     /** Docker's host-wide caps where daemon.json has none; reloaded, never restarted under running containers. */
@@ -259,6 +259,10 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
         rmSync(tmp, { recursive: true, force: true });
       }
       mkdirSync(paths.secrets, { recursive: true, mode: 0o700 });
+      // needrestart restarts services after a library upgrade (an unattended one included): the vault's gocryptfs links OpenSSL and
+      // Docker requires the vault, so a restart would end every container; a user's systemd manager is never restarted either.
+      mkdirSync(join(roots.etc, "needrestart", "conf.d"), { recursive: true });
+      writeFileSync(join(roots.etc, "needrestart", "conf.d", "50-aidenhq-core.conf"), "$nrconf{override_rc}{qr(^aidenhq-core-vault)} = 0;\n$nrconf{override_rc}{qr(^user@)} = 0;\n");
       mkdirSync(unitDir, { recursive: true });
       writeFileSync(join(unitDir, VAULT_SERVICE), VAULT_UNIT(paths, sealed));
       if (v.docker !== false) await dockerNeedsVault();

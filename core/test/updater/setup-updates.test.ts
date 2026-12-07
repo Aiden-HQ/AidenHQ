@@ -31,7 +31,7 @@ test("setup turns on unattended upgrades with no automatic reboot and the daily 
   expect(statSync(script).mode & 0o777).toBe(0o755);
   expect(etc("systemd/system/aidenhq-kernel-updates.service")).toContain(`ExecStart=/bin/bash ${script}`);
   expect(etc("systemd/system/aidenhq-kernel-updates.timer")).toContain("Persistent=true");
-  expect(w.calls).toEqual(["systemctl daemon-reload", "systemctl enable --now unattended-upgrades.service aidenhq-kernel-updates.timer"]);
+  expect(w.calls).toEqual(["systemctl daemon-reload", "systemctl enable --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service aidenhq-kernel-updates.timer"]);
 });
 
 test("the carried script refreshes, upgrades only the installed, unheld linux* packages, then prunes", async () => {
