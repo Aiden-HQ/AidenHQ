@@ -351,7 +351,7 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
     const start = e ? Date.parse(e.start) : 0;
     // The scored title drops stopwords, so a title made of them ("Weekly Sync") scores zero while still
     // naming the later meeting; matching the raw title catches that without letting a stray word count.
-    const ownTitle = normalizeTokens(s.title, new Set());
+    const ownTitle = normalizeTokens(s.hints.title_hint ?? s.title, new Set());
     const named = (c: ScoredCandidate) => c.components.title > 0 || titleSimilarity(ownTitle, normalizeTokens(c.title, new Set())) >= 0.5;
     const later = candidates.some((c) => c.event_id !== sole.event_id && Date.parse(c.start) > start && named(c) && c.components.title + c.components.attendees >= 10);
     if (e && e.series_id === undefined && lagFits(e) && !later && !(await otherSource(sole.event_id))) attached.add(sole.event_id);
