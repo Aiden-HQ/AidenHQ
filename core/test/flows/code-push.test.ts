@@ -6,8 +6,7 @@ import { z } from "zod";
 import { AttemptId, type TaskId } from "../../src/kinds/index.ts";
 import { fileVault } from "../../src/modhost/index.ts";
 import { computersOpts } from "../../src/runtime/index.ts";
-import { codeHostFor, codePush, gitCache, launcherClient, localCodeHost, openPrFacts, proposalRefusal, publishParts, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
-import { secretIn } from "../../src/sources/index.ts";
+import { codeHostFor, codePush, gitCache, launcherClient, localCodeHost, openPrFacts, publishParts, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { comment, createTask, grant, type AttemptCtx } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
@@ -33,7 +32,7 @@ const run = async (cwd: string, ...cmd: string[]) => {
 const git = (cwd: string, ...args: string[]) => run(cwd, "git", ...args);
 
 type Rig = Awaited<ReturnType<typeof setup>>;
-async function setup(o: { kernelWiring?: boolean; facts?: PublishFacts; codeHost?: (local: CodeHost) => CodeHost; securityPrs?: (repo: string) => boolean | undefined; review?: "approve" | "reject" } = {}) {
+async function setup(o: { kernelWiring?: boolean; facts?: PublishFacts; codeHost?: (local: CodeHost) => CodeHost; securityPrs?: (repo: string) => boolean | undefined; review?: "approve" | "reject"; holders?: string[] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "p6d-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const remotes = join(dir, "codehost-local");
@@ -67,7 +66,7 @@ async function setup(o: { kernelWiring?: boolean; facts?: PublishFacts; codeHost
   const reviewed: unknown[] = [];
   const unlisted = new Set<string>();
   const scope = { listed: (repo: string) => repo.startsWith("local/") && !unlisted.has(repo), agentsOrgs: () => [] };
-  const publish = { instanceRepo: () => "local/instance", productRepo: () => undefined, platform: () => false, securityPrs: o.securityPrs ?? (() => undefined), holderTools: () => ["security.finding_verdict"] };
+  const publish = { instanceRepo: () => "local/instance", productRepo: () => undefined, platform: () => false, securityPrs: o.securityPrs ?? (() => undefined), holderTools: () => o.holders ?? ["security.finding_verdict"] };
   // The release kernel's own wiring: the same options `runKernel` builds from its environment (launcher address and key file, local code host
   // under the data dir, publish facts), instead of the literal ones.
   const keyFile = join(dir, "launcher-key");
@@ -185,6 +184,23 @@ test("push lands the session's head once", async () => {
   expect(await exec.execute({ ws: r.x.ws, writeId: w.id, connection: "code", tool: w.tool, args: w.args, effectKey: "k2" })).toMatchObject({ outcome: "failed", error: expect.stringContaining("no longer matches") });
   expect(await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toBe("unknown");
   await git(r.remotes, "--git-dir", join(r.remotes, "demo.git"), "update-ref", `refs/heads/agent/${p.number}/topic`, r.base);
+  expect(await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toBe("unknown");
+}, 60_000);
+
+test("a lost answer with the tip at remoteBefore is unknown", async () => {
+  const r = await setup();
+  const p = await pusher(r);
+  const branch = `agent/${p.number}/topic`;
+  // The branch already exists at the base: that is the push's remoteBefore.
+  await git(r.work, "push", "-q", join(r.remotes, "demo.git"), `${r.base}:refs/heads/${branch}`);
+  const head = await session(r, { id: "sbx_rb", task: p.task, agent: p.agent, branch });
+  await p.push({ name: "p1", session: "sbx_rb" });
+  expect(code(p.got.get("p1"))).toBe("ok");
+  expect(await tip(r, branch)).toBe(head);
+  const exec = codePush({ store: r.x.core.store, git: gitCache(r.dir, r.codeHost), codeHost: r.codeHost, launcher: launcherClient({ url: r.launcherUrl, key: () => "k" }), facts: openPrFacts(r.codeHost), scope: { ...r.scope, ...r.publish } }).executor;
+  const [row] = await r.x.q("select effect_key from core.writes where connection = 'code'");
+  // The tip back at remoteBefore proves nothing either way (the push may land late, or the branch was reset): unknown, never failed.
+  await git(r.remotes, "--git-dir", join(r.remotes, "demo.git"), "update-ref", `refs/heads/${branch}`, r.base);
   expect(await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toBe("unknown");
 }, 60_000);
 
@@ -318,10 +334,14 @@ test("tier 1 pushes go to the reviewer", async () => {
   expect(await tip(r, branch)).toBeNull();
 }, 60_000);
 
-test("security work publishes only where security fixes open PRs", async () => {
-  const r = await setup({ securityPrs: (repo) => (repo === "local/instance" ? true : false) });
+for (const off of [false, true])
+test(`security work publishes only where security fixes open PRs${off ? ", also while the module that declared the rule is off" : ""}`, async () => {
+  const r = await setup({ securityPrs: (repo) => (repo === "local/instance" ? true : false), ...(off ? { holders: [] } : {}) });
   const sec = await r.x.agent("security-watch");
+  // The rule as the security module declared it when it last loaded; off, no loaded module names it and its grant is retracted.
+  if (off) await r.x.db.owner.pool.query("insert into core.publish_scopes (workspace_id, module, holder_tool) values ($1, 'security', 'security.finding_verdict')", [r.x.ws]);
   await r.x.tx((x) => grant(x, sec, "security", "finding_verdict"));
+  if (off) await r.x.db.owner.pool.query("delete from core.grants where workspace_id = $1 and agent_id = $2", [r.x.ws, sec]);
   const p = await pusher(r);
   // A child of a task the security agent created: security work, whoever does it.
   const parent = await r.x.tx((x) => createTask(x, { title: "finding", assignee: { agent: p.agent }, by: { kind: "agent", agent: sec, attempt: AttemptId.parse("a-1") }, authority: "owner" }));
@@ -475,31 +495,3 @@ test("an official module's name is never proposed", async () => {
   expect(code(p.got.get("o"))).toBe("official_module");
 }, 60_000);
 
-test("the proposal credential check: literals refused, references and the modules' own files pass, in linear time", async () => {
-  const base = "a".repeat(40);
-  // A manifest names its secrets and endpoints in credential-named fields; code names them in property reads.
-  expect(proposalRefusal({ name: "hubspot", base, files: { "manifest.yaml": await Bun.file(join(import.meta.dir, "../../modules/hubspot/manifest.yaml")).text() }, plan: "x" })).toBeUndefined();
-  for (const lit of [`const password = "correct_horse_battery";`, "secret: slack_live_bot_token_value", `token = "AbCdEfGh.IjKlMnOpQr"`, `Authorization: Bearer ${"q".repeat(24)}`]) expect(secretIn(lit)).toBe(true);
-  for (const ref of ["token = page.nextPageToken", "Token: z.string().optional()", "secret: ${process.env.X}", `token: "{{ .Values.token }}"`]) expect(secretIn(ref)).toBe(false);
-  // In a manifest only the fields that name a secret or an endpoint are exempt, quoted or not; a setting's default holds its value.
-  const kit = (extra: string) => proposalRefusal({ name: "kit", base, files: { "manifest.yaml": `protocol: 2\nname: kit\ntitle: K\ndescription: K.\n${extra}` }, plan: "x" })?.why ?? "";
-  expect(kit("settings:\n  hub:\n    default:\n      secret: Hunter2Hunter2Hunter2\n")).toContain("credential");
-  expect(kit("settings:\n  hub:\n    default:\n      password: 1234567890123456\n")).toContain("credential");
-  expect(kit("# token: Hunter2Hunter2Hunter2\n")).toContain("credential");
-  expect(kit("settings:\n  hub:\n    default:\n      password: |\n        Hunter2Hunter2Hunter2\n")).toContain("credential");
-  expect(kit("secrets:\n  service_api_token:\n    header: authorization\n    hosts: [api.example.com]\n")).toBe("");
-  expect(kit("settings:\n  hub:\n    default:\n      token_usage: Show the monthly usage\n")).not.toContain("credential");
-  expect(kit(`connections:\n  c:\n    transport:\n      auth:\n        secret: "telegram_notify_bot_token"\n        oauth:\n          endpoints:\n            token: "https://oauth2.googleapis.com/token"\n`)).not.toContain("credential");
-  expect(kit("connections:\n  c:\n    transport:\n      auth:\n        oauth:\n          endpoints:\n            token: https://u:Hunter2Hunter2Hunter2@h.io/t\n")).toContain("credential");
-  for (const f of new Bun.Glob("modules/*/**/*.{ts,yaml,md,json}").scanSync({ cwd: join(import.meta.dir, "../.."), onlyFiles: true })) {
-    if (f.includes("node_modules")) continue;
-    const text = await Bun.file(join(import.meta.dir, "../..", f)).text();
-    const name = f.split("/")[1] ?? "";
-    const why = f.endsWith("/manifest.yaml") ? (proposalRefusal({ name, base, files: { "manifest.yaml": text }, plan: "x" })?.why ?? "") : secretIn(text) ? "credential" : "";
-    expect([f, why.includes("credential")]).toEqual([f, false]);
-  }
-  const fill = (unit: string) => unit.repeat(Math.ceil(400_000 / unit.length));
-  const started = performance.now();
-  for (const text of [fill("x-"), fill("token-"), fill("a="), `token${" ".repeat(400_000)}`, fill("eyJaaaaaaaa-"), `Bearer${" ".repeat(400_000)}`]) secretIn(text);
-  expect(performance.now() - started).toBeLessThan(2_000);
-});

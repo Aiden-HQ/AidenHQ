@@ -3,9 +3,10 @@ import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentId, TaskId } from "../../src/kinds/index.ts";
-import { writeHome, type LoadedModule, type ModuleDirs, type Seed } from "../../src/modhost/index.ts";
+import { type LoadedModule, type ModuleDirs } from "../../src/modhost/index.ts";
 import { append } from "../../src/events/index.ts";
 import { installCodeTools } from "../../src/sandbox/index.ts";
+import { subjectKey, type Subject } from "../../src/settings/index.ts";
 import { runAfterSetup } from "../../src/work/index.ts";
 import { fixtures, hostWorld, linux, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
@@ -24,7 +25,7 @@ function root(mods: Record<string, string>): string {
   for (const [name, from] of Object.entries(mods)) cpSync(from, join(dir, name), { recursive: true });
   return dir;
 }
-const world = (dirs: Partial<ModuleDirs>, o: { seed?: Seed } = {}) => hostWorld({ dirs: { official: root({}), ...dirs }, ...o });
+const world = (dirs: Partial<ModuleDirs>) => hostWorld({ dirs: { official: root({}), ...dirs } });
 const mod = (x: HostWorld, name: string): LoadedModule => x.host.registry.modules.get(name) ?? fail(`${name} did not load: ${x.host.registry.refused.get(name) ?? "absent"}`);
 // The clock offset that lands `hours` hourly slots after now, at half past, so a pass crosses exactly that many slots.
 // The clock offset that puts the core half an hour past the schedule's stored first slot, plus `later` hours: measured
@@ -90,20 +91,17 @@ test("a local module has every power an official one has", async () => {
   expect(after.schedules[0]).toMatchObject({ ...asOfficial.schedules[0], paused: true });
 }, 60_000);
 
-// A stand-in for phase 5's seedDefault: an owner-saved subject is kept, anything else is written.
-function ownerSaves() {
-  const saved = new Set<string>();
-  const key = (s: Parameters<Seed>[2]) => JSON.stringify(s);
-  const seed: Seed = async (tx, ws, s, value) => (saved.has(key(s)) ? "kept" : writeHome(tx, ws, s, value));
-  return { seed, save: (s: Parameters<Seed>[2]) => saved.add(key(s)) };
+// The owner's own save through settings, the way the Board makes it.
+async function ownerSave(x: HostWorld, subject: Subject, value: unknown) {
+  const rev = Number((await x.q("select rev from core.subject_revs where workspace_id = $1 and subject_key = $2", [x.ws, subjectKey(subject)]))[0]?.rev ?? 0);
+  const r = await x.core.settings.ownerSave(x.ws, x.ownerId, [{ subject, value, base: rev }], "board");
+  if ("kind" in r) throw new Error(r.why);
 }
 
 test("a reload never overwrites a save", async () => {
-  const owner = ownerSaves();
-  h = await world({ local: root({ kit, peer: join(decl, "peer") }) }, { seed: owner.seed });
+  h = await world({ local: root({ kit, peer: join(decl, "peer") }) });
   const kitBot = await agentId(h, "kit-bot");
-  owner.save({ kind: "agent", agent: kitBot, field: "models" });
-  await h.q("update core.agents set models = $1 where id = $2", [JSON.stringify({ openrouter: { model: "owner/pick", effort: "low" } }), kitBot]);
+  await ownerSave(h, { kind: "agent", agent: kitBot, field: "models" }, { openrouter: { model: "owner/pick", effort: "low" } });
   const m = mod(h, "kit");
   const peer = mod(h, "peer");
   const pick = { openrouter: { model: "manifest/new", effort: "high" } };
@@ -225,6 +223,25 @@ test("a paused or unconnected routine files nothing", async () => {
   expect(await h.q("select 1 from core.tasks")).toHaveLength(0);
 }, 60_000);
 
+test("a routine in the install's timezone moves when the timezone changes", async () => {
+  h = await world({ local: root({ kit }) });
+  const x = h;
+  const m = mod(x, "kit");
+  const routine = m.manifest.routines?.["kit-daily"] ?? fail("no routine");
+  expect(await x.host.publish({ ...m, manifest: { ...m.manifest, routines: { "kit-daily": { ...routine, schedules: [{ schedule: "every day at 9:00", timezone: "${settings.timezone}" }] } } } })).toEqual({ ok: true });
+  const slot = async () => (await x.q("select tz, next_at from core.schedules where key = 'kit.kit-daily'"))[0];
+  const before = await slot();
+  expect(before?.tz).toBe("UTC");
+  const rev = Number((await x.q("select rev from core.subject_revs where subject_key = 'setting:timezone'"))[0]?.rev ?? 0);
+  const r = await x.core.settings.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "setting", key: "timezone" }, value: "Asia/Tokyo", base: rev }], "board");
+  if ("kind" in r) throw new Error(r.why);
+  await until("the routine follows the timezone", async () => (await slot())?.tz === "Asia/Tokyo");
+  const after = await slot();
+  // 09:00 in Tokyo is 00:00 UTC, so the next slot moves by nine hours (modulo a day).
+  const diffH = ((new Date(String(before?.next_at)).getTime() - new Date(String(after?.next_at)).getTime()) / 3_600_000 + 48) % 24;
+  expect(diffH).toBe(9);
+}, 60_000);
+
 test("a contribution reaches only its point's module, and a bad one names its contributor", async () => {
   h = await world({ local: root({ kit, peer: join(decl, "peer") }) });
   const bound = (c: string) => ({ bound: { connection: c, account: "default" } });
@@ -253,8 +270,7 @@ test("a contribution reaches only its point's module, and a bad one names its co
 }, 60_000);
 
 test("a failed reload leaves the previous revision whole", async () => {
-  const owner = ownerSaves();
-  h = await world({ local: root({ kit, peer: join(decl, "peer") }) }, { seed: owner.seed });
+  h = await world({ local: root({ kit, peer: join(decl, "peer") }) });
   const m = mod(h, "kit");
   const before = await rows(h);
   // A new tool on a connection the peer owns: refused, and nothing of it is visible.
@@ -272,8 +288,7 @@ test("a failed reload leaves the previous revision whole", async () => {
   expect(await rows(h)).toEqual(before);
   // An owner-paused schedule that stays declared keeps its pause; a dropped routine's schedule goes.
   const [s] = await h.q("select id from core.schedules where key = 'kit.kit-daily'");
-  owner.save({ kind: "schedule", schedule: String(s?.id), field: "paused" });
-  await h.q("update core.schedules set paused = true where key = 'kit.kit-daily'");
+  await ownerSave(h, { kind: "schedule", schedule: String(s?.id), field: "paused" }, true);
   expect(await h.host.publish(m)).toEqual({ ok: true });
   expect((await h.q("select paused from core.schedules where key = 'kit.kit-daily'"))[0]?.paused).toBe(true);
   expect(await h.host.publish({ ...m, manifest: { ...m.manifest, routines: {} } })).toEqual({ ok: true });
@@ -294,12 +309,10 @@ test("the untrusted ceiling holds after expansion", async () => {
   expect(await h.host.publish({ ...wide, tier: "third-party" })).toEqual({ ok: true });
   expect(await grantsOf(h, "kit-bot")).toEqual(["kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read"]);
   // A grant the owner saved, on a tool the peer later makes a write, still stays under the ceiling.
-  const owner = ownerSaves();
   await h.close();
-  h = await world({ local: root({ kit, peer: join(decl, "peer") }) }, { seed: owner.seed });
+  h = await world({ local: root({ kit, peer: join(decl, "peer") }) });
   const bot = await agentId(h, "kit-bot");
-  owner.save({ kind: "grant", agent: bot, connection: "peer" });
-  await h.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'peer', 'peer_read')", [h.ws, bot]);
+  await ownerSave(h, { kind: "grant", agent: bot, connection: "peer" }, ["peer_read"]);
   const k = mod(h, "kit");
   const kb = k.manifest.agents?.["kit-bot"] ?? fail("no agent");
   expect(await h.host.publish({ ...k, tier: "third-party", manifest: { ...k.manifest, agents: { "kit-bot": { ...kb, connections: { kit: "write", peer: "read" } } } } })).toEqual({ ok: true });

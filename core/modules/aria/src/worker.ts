@@ -38,7 +38,7 @@ export default defineModule({
     // `page:aria`, the Aria page as an MCP Apps resource (phase 5's frame inlines the shared page kit at its markers).
     page: (rest) => {
       if (rest !== "aria") throw new Error(`aria has no page ${rest}`);
-      return { uri: "ui://aria/page", mimeType: "text/html;profile=mcp-app", text: page };
+      return { contents: [{ uri: "ui://aria/page", mimeType: "text/html;profile=mcp-app", text: page }] };
     },
   },
 });

@@ -239,7 +239,7 @@ const SettingScalar = z.union([z.string(), z.number(), z.boolean()]);
 export const SettingDecl = z.strictObject({
   title: z.string().min(1),
   doc: z.string().optional(),
-  type: z.enum(["string", "number", "boolean", "url", "object", "array"]).optional(),
+  type: z.enum(["string", "number", "boolean", "url", "timezone", "object", "array"]).optional(),
   default: z.unknown().optional(),
   values: z.array(SettingScalar).optional(),
   pattern: Regex.optional(),
@@ -516,9 +516,10 @@ const Pages = z.record(z.string().regex(PAGE_ID, "a page id: lowercase letters, 
 const Later = z.union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string(), z.number(), z.boolean()]).optional();
 const laterShape = { teammate: Later, subscribes: Later, summon: Later };
 // What a module answers for the kernel (product-only): `publish_facts` is the op `codehost:facts`, who owns a branch's open
-// PRs; `review_gate` is the op `review:gate`, code review's verdict on a PR's head; `fleet_ops` makes the module's one agent
+// PRs, which the push gate reads; `review_gate` is the op `review:gate`, code review's verdict on a PR's head, which the
+// code host's merge rule reads; `security_prs` is the op `maintained:security_prs`; `fleet_ops` makes the module's one agent
 // the fleet's settler (the questions and failures nobody nearer answers, and the monitoring alerts).
-const Provides = z.array(z.enum(["publish_facts", "review_gate", "fleet_ops"])).min(1);
+const Provides = z.array(z.enum(["publish_facts", "review_gate", "security_prs", "fleet_ops"])).min(1);
 // Who may publish where, enforced by the kernel over its own tables: work created or held (itself or an ancestor) by an
 // agent granted `holder_tool` publishes only where the install's security fix PRs may go (product-only).
 const PublishScope = z.strictObject({ holder_tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "connection.tool") });

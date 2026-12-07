@@ -313,3 +313,64 @@ test("an ask with choices carries them as the Board's form, one line that can't 
   expect(m?.[1] && JSON.parse(m[1])).toEqual(questions);
   expect(body.match(/-->/g)?.length).toBe(1);
 });
+
+test("an agent's notices about one task stop at five until the owner writes there; a decision always goes", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("noisy");
+  const notice = (n: number, kind: string) => call(`n${n}`, "core__notify", { kind, text: `Update ${n}` });
+  w.replyAs(
+    agent,
+    { events: calls(...[1, 2, 3, 4, 5, 6].map((n) => notice(n, "info")), notice(7, "decision")) },
+    { events: answer("NO_REPLY") },
+  );
+  const task = await w.task(agent, { title: "loop" });
+  await w.settled(task);
+  const told = async () => (await w!.events("notice.owner")).map((e) => (e.body as { text: string }).text);
+  expect(await told()).toEqual(["Update 1", "Update 2", "Update 3", "Update 4", "Update 5", "Update 7"]);
+  const sent = outputs(w.bodies(agent)[1]);
+  expect(sent.slice(0, 5).every((o) => o.includes("queued"))).toBe(true);
+  expect(sent[5]).toStartWith("error: notify_limit: Limit reached: 5 messages about this task");
+  expect(sent[6]).toContain("queued");
+
+  // The owner writes on the task: the count starts again.
+  w.replyAs(agent, { events: calls(notice(8, "info")) }, { events: answer("NO_REPLY") });
+  await say(w, task, "Got it.");
+  await until("the next notice", async () => ((await told()).includes("Update 8") ? true : undefined));
+});
+
+test("an agent lists a task's attachments and reads a text one, and a binary one is refused", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("reader");
+  const filed = await w.task(agent, { title: "has files" });
+  await w.settled(filed);
+  const number = Number((await w.q("select number from core.tasks where id = $1", [filed]))[0]?.number);
+  const put = (name: string, mime: string, bytes: Buffer) => w?.q("insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256) values ($1, $2, $3, $4, $5, 'x')", [w.ws, filed, name, mime, bytes]);
+  await put("notes.md", "text/markdown", Buffer.from("the plan: ship it"));
+  await put("photo.png", "image/png", Buffer.from([137, 80, 78, 71]));
+  await put("utf16.txt", "text/plain", Buffer.from("hi", "utf16le"));
+  await put("emoji.txt", "text/plain", Buffer.from("😀😀"));
+  await put("long.txt", "text/plain", Buffer.from(`${"a".repeat(8_000)}${"b".repeat(500)}`));
+  const asker = await w.task(agent, { title: "read them" });
+  w.replyAs(
+    agent,
+    { events: calls(call("c1", "core__task_attachment", { task: number }), call("c2", "core__task_attachment", { task: number, file: "notes.md" }), call("c3", "core__task_attachment", { task: number, file: "photo.png" }), call("c4", "core__task_attachment", { task: number, file: "gone.txt" }), call("c5", "core__task_attachment", { task: number, file: "long.txt" }), call("c6", "core__task_attachment", { task: number, file: "long.txt", from: 8_000 }), call("c7", "core__task_attachment", { task: number, file: "emoji.txt", from: 1 }), call("c8", "core__task_attachment", { task: number, file: "utf16.txt" })) },
+    { events: answer("NO_REPLY") },
+  );
+  await w.settled(asker);
+  const out = outputs(w.bodies().at(-1));
+  expect(out[0]).toContain("notes.md (text/markdown, 17 bytes");
+  expect(out[0]).toContain("photo.png (image/png, 4 bytes");
+  expect(out[1]).toContain("the plan: ship it");
+  // Errors name no attachment: its name and type are the uploader's words, carried only by the fenced list.
+  expect(out[2]).toStartWith("error: not_text");
+  expect(out[2]).not.toContain("photo");
+  expect(out[3]).toStartWith("error: unknown_file");
+  // A long file comes in pages, each saying where the next starts.
+  expect(out[4]).toContain("…more: call again with from=8000");
+  expect(out[5]).toContain("b".repeat(500));
+  expect(out[5]).not.toContain("…more");
+  // An offset inside a character is refused, never cut into one.
+  expect(out[6]).toStartWith("error: bad_offset");
+  // Text with NUL bytes (a UTF-16 file) is refused, not journaled.
+  expect(out[7]).toStartWith("error: not_text");
+});

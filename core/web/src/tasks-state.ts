@@ -70,20 +70,16 @@ export function useTasks(toast: Toast, onSignIn: () => void) {
     someday: (c: Card) => planned(c, { bucket: "backlog", planOn: null }, "backlog", "Moved to Later, no date"),
     /** Hands a task over (the previous holder's run stops); Undo hands it back, and to the owner into the bucket it left. */
     assign: (c: Card, to: string, note?: string) => {
-      const from = c.assignee;
-      // Handing a task over clears its bucket, place and start: read them first (a plan with nothing to change answers with them).
-      let plan: Planned["undo"] | undefined;
       const name = to === "me" ? "you" : boardRef.current?.assignees.find((a) => a.key === to)?.name ?? "the agent";
-      return write({ gone: new Set(from === "me" && to !== "me" ? [c.id] : []) }, async () => {
-        if (from === "me" && to !== "me") plan = (await tasksApi.plan(c.id, {})).undo;
-        return tasksApi.assign(c.id, to, note);
-      }, "assign").then((r) => {
+      return write({ gone: new Set(c.assignee === "me" && to !== "me" ? [c.id] : []) }, () => tasksApi.assign(c.id, to, note), "assign").then((r) => {
         if (r === undefined) return;
+        // The kernel answers who held it and, for the owner's own task, the placement the hand-over cleared.
+        const { undo: was } = r;
         const back = async () => {
-          await tasksApi.assign(c.id, from ?? "me");
-          if (from === "me" && plan?.bucket) await tasksApi.plan(c.id, placeOf(plan));
+          await tasksApi.assign(c.id, was.to);
+          if (was.plan?.bucket) await tasksApi.plan(c.id, placeOf(was.plan));
         };
-        toast(to === "me" ? `${c.title} · back on your list` : `${c.title} · handed to ${name}`, from ? undo("assign", back) : undefined);
+        toast(to === "me" ? `${c.title} · back on your list` : `${c.title} · handed to ${name}`, c.assignee ? undo("assign", back) : undefined);
       });
     },
     merge: (c: Card, into: Card) => write({ gone: new Set([c.id]) }, () => tasksApi.merge(c.id, into.id), "merge").then((r) => r && toast(`Merged into ${into.title}`, { label: "Open", run: () => void (location.hash = `#/t/${into.identifier}`) })),

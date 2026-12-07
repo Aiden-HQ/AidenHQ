@@ -46,6 +46,8 @@
 .mod-facts dt { color: var(--muted); }
 .mod-facts dd { margin: 0; overflow-wrap: anywhere; }
 .mod-none { color: var(--faint); }
+.mod-update { display: grid; gap: 8px; justify-items: start; }
+.mod-update p { color: var(--muted); }
 .mod-tags { display: flex; flex-wrap: wrap; gap: 4px 6px; }
 .mod-tag { font-size: var(--text-xs); padding: 1px 7px; border-radius: 5px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text); white-space: nowrap; }
 .mod-readme { margin: 0; white-space: pre-wrap; font: var(--text-sm)/1.55 var(--mono); color: var(--muted); max-height: 420px; overflow: auto; }

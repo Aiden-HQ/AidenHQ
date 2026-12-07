@@ -38,13 +38,13 @@ export type Kernel = ReturnType<typeof kernelClient>;
 export function kernelClient(o: { url: string; secret: () => string; fetch?: typeof fetch; now?: () => number }) {
   const f = o.fetch ?? fetch;
   const now = o.now ?? Date.now;
-  const call = async (method: "GET" | "POST", path: string, body?: unknown) => {
+  const call = async (method: "GET" | "POST", path: string, body?: unknown, timeoutMs = 5000) => {
     try {
       return await f(new URL(path, o.url), {
         method,
         headers: { [GATE_HEADER]: o.secret(), ...(body === undefined ? {} : { "content-type": "application/json" }) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (e) {
       throw new KernelUnavailable(`${path}: ${String(e)}`);
@@ -97,6 +97,15 @@ export function kernelClient(o: { url: string; secret: () => string; fetch?: typ
       whos.clear(); // every cached answer ends at once, not within WHO_MS
       const r = await call("POST", "/v1/gate/sign-out", q);
       if (r.status >= 500) throw new KernelUnavailable(`sign-out answered ${r.status}`);
+    },
+    /**
+     * What a visitor asks of the app (`new`: an ask, an action, an access request or feedback) or reads of their own (`one`, `mine`).
+     * The kernel decides who they are on this host from `host` and the verified email or session in the body.
+     */
+    async request(op: "new" | "one" | "mine", body: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
+      const r = await call("POST", `/v1/gate/app-request/${op}`, body, 35_000);
+      if (r.status >= 500) throw new KernelUnavailable(`app-request ${op} answered ${r.status}`);
+      return { status: r.status, body: await r.json().catch(() => ({})) };
     },
     /** An app session of the owner's own Claude for `app`; undefined when it is unknown, ended or another app's. */
     async appSession(q: { token: string; app: string }): Promise<AppSession | undefined> {

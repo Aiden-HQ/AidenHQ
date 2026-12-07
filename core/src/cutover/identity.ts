@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { symmetricEncrypt } from "better-auth/crypto";
 import { z } from "zod";
-import { UserId, type WorkspaceId } from "../kinds/index.ts";
+import { UserId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { pickOwner, type LegacyAccount } from "./decide.ts";
 import { KIND, listed, upsertMapped } from "./idmap.ts";
@@ -59,26 +59,39 @@ const read = (root: string): Promise<Rows> =>
 // The part of the import step's context this step reads (index.ts's StepCtx fits it).
 type IdentityCtx = { owner: Store; ws: WorkspaceId; src: LegacySources; stage: "pre" | "final" | "tail"; now(): Date; ownerEmail?: string };
 
-export async function importIdentity(ctx: IdentityCtx): Promise<{ legacy: number; imported: number; dropped: Record<string, number> }> {
-  const { users, credentials, others, twoFactors } = await read(ctx.src.root);
-  const now = ctx.now().getTime();
-  const one = <T extends { userId: string }>(rows: T[], user: string): T | undefined => {
-    const mine = rows.filter((r) => r.userId === user);
+/** The legacy accounts as the owner rule reads them (`pickOwner`), with legacy's own disabled rule at `now`. */
+function accountsOf(rows: Rows, now: number): LegacyAccount[] {
+  const one = <T extends { userId: string }>(list: T[], user: string): T | undefined => {
+    const mine = list.filter((r) => r.userId === user);
     return mine.length === 1 ? mine[0] : undefined;
   };
-  const accounts: LegacyAccount[] = users.map((u) => {
-    const tf = one(twoFactors, u.id);
+  return rows.users.map((u) => {
+    const tf = one(rows.twoFactors, u.id);
     return {
-    id: u.id,
-    email: u.email,
-    owner: u.owner,
-    // Legacy's own rule (kernel accounts.ts): banned with no expiry, or an expiry still ahead.
-    disabled: u.banned && (!u.banExpires || u.banExpires.getTime() > now),
-    password: one(credentials, u.id) !== undefined,
-    totp: u.twoFactorEnabled && tf !== undefined && tf.verified !== false,
-  };
+      id: u.id,
+      email: u.email,
+      owner: u.owner,
+      // Legacy's own rule (kernel accounts.ts): banned with no expiry, or an expiry still ahead.
+      disabled: u.banned && (!u.banExpires || u.banExpires.getTime() > now),
+      password: one(rows.credentials, u.id) !== undefined,
+      totp: u.twoFactorEnabled && tf !== undefined && tf.verified !== false,
+    };
   });
-  const picked = pickOwner(accounts, ctx.ownerEmail);
+}
+
+/** The legacy owner the import would carry, or why there is none (the `--check` verdict and the identity step's own). */
+export async function legacyOwner(root: string, flag: string | undefined, now: Date): Promise<LegacyAccount | Refusal> {
+  return pickOwner(accountsOf(await read(root), now.getTime()), flag);
+}
+
+export async function importIdentity(ctx: IdentityCtx): Promise<{ legacy: number; imported: number; dropped: Record<string, number> }> {
+  const rows = await read(ctx.src.root);
+  const { users, credentials, others, twoFactors } = rows;
+  const one = <T extends { userId: string }>(list: T[], user: string): T | undefined => {
+    const mine = list.filter((r) => r.userId === user);
+    return mine.length === 1 ? mine[0] : undefined;
+  };
+  const picked = pickOwner(accountsOf(rows, ctx.now().getTime()), ctx.ownerEmail);
   if ("kind" in picked) throw new Error(`identity: ${picked.why}`);
   const user = users.find((u) => u.id === picked.id);
   const credential = one(credentials, picked.id);

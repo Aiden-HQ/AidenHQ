@@ -143,6 +143,20 @@ export async function attention(tx: Tx, ws: WorkspaceId, now: Date): Promise<Att
   };
 }
 
+// A quiet routine run found nothing to do: a routine's attempt that ended done having only closed its own task. It filed
+// no task, comment, write or notice, so its events (`l`) are left out of the agent's Activity, and with them the schedule's
+// own `task.created` for that run's task: a routine that found nothing doesn't fill the timeline. A run that did anything,
+// or was not a routine's, always shows.
+const quietAttempt = (which: string) => `exists (
+  select 1 from core.attempts q join core.tasks qt on qt.workspace_id = q.workspace_id and qt.id = q.task_id
+  where q.workspace_id = l.workspace_id and ${which} and q.state = 'done'
+    and (qt.schedule_id is not null or exists (select 1 from core.subscriptions s where s.workspace_id = qt.workspace_id and s.task_id = qt.id and s.routine is not null))
+    and not exists (select 1 from events.log e where e.workspace_id = q.workspace_id and e.actor->>'attempt' = q.id::text and not (e.kind in ('attempt.started', 'attempt.done') or (e.kind in ('task.done', 'task.cancelled') and e.task_id = q.task_id)))
+    and not exists (select 1 from core.comments c where c.workspace_id = q.workspace_id and c.author->>'attempt' = q.id::text)
+    and not exists (select 1 from core.writes x where x.workspace_id = q.workspace_id and x.attempt_id = q.id))`;
+const QUIET_RUN_EVENT = `(${quietAttempt("q.id::text = l.actor->>'attempt'")}
+  or (l.kind = 'task.created' and l.actor->>'kind' = 'schedule' and ${quietAttempt("q.task_id = l.task_id")}))`;
+
 type PageRest = Omit<AgentPage, "settings">;
 export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: Registry): Promise<PageRest | undefined> {
   const [profile] = await roster(tx, ws, key, reg);
@@ -164,14 +178,21 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: 
   }
   const events = await tx.query(
     `select l.kind, l.at, t.id, t.number, t.title from events.log l left join core.tasks t on t.workspace_id = l.workspace_id and t.id = l.task_id
-     where l.workspace_id = $1 and (l.actor->>'agent' = $2 or t.assignee_agent_id::text = $2) order by l.position desc limit 30`,
+     where l.workspace_id = $1 and (l.actor->>'agent' = $2 or t.assignee_agent_id::text = $2) and not ${QUIET_RUN_EVENT} order by l.position desc limit 30`,
     [ws, profile.id],
   );
   const activity: ActivityItem[] = events.rows.map((x) => {
     const e = z.object({ kind: z.string(), at: z.date(), id: z.string().nullable(), number: Num.nullable(), title: z.string().nullable() }).parse(x);
     return { at: iso(e.at), kind: e.kind, task: e.id && e.number !== null && e.title !== null ? { id: e.id, identifier: identifier(e.number), title: e.title } : null };
   });
-  const tasks = await tx.query("select id, number, title, status, updated_at from core.tasks where workspace_id = $1 and assignee_agent_id = $2 and merged_into is null order by updated_at desc limit 20", [ws, profile.id]);
+  // The page shows live work and finished work apart: each gets its own newest 20, so recent finished tasks never push open ones off.
+  const tasks = await tx.query(
+    `select id, number, title, status, updated_at from (
+       select id, number, title, status, updated_at, row_number() over (partition by status in ('done', 'cancelled') order by updated_at desc) as n
+       from core.tasks where workspace_id = $1 and assignee_agent_id = $2 and merged_into is null
+     ) x where n <= 20 order by updated_at desc`,
+    [ws, profile.id],
+  );
   return {
     profile,
     handbook: a.handbook,

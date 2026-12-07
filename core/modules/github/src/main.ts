@@ -1,7 +1,7 @@
 import { defineModule, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
 import { client, GITHUB, Refused, type Api } from "./client.ts";
 import { codehostReads, codehostWrites, proveWrite, publishFacts, recordDelivered } from "./codehost.ts";
-import { maintainerReads, maintainerWrites } from "./maintainer.ts";
+import { maintainerReads, maintainerWrites, securityPrRepos, validateRepos } from "./maintainer.ts";
 import { noteAnswer } from "./needs.ts";
 import { linkReads, productReads, productWrites } from "./product.ts";
 import { reads as coreReads } from "./reads.ts";
@@ -38,6 +38,8 @@ export function github(api: Api): ModuleDef {
     },
     plans: { [CONNECTION]: Object.fromEntries(Object.entries(writes).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)))])) },
     ops: {
+      // The security-PRs push gate's reader: the repos whose Maintainer entry sets `security_prs` (a malformed list throws, so the gate fails closed).
+      maintained: async (rest, _input, ctx) => (rest === "security_prs" ? securityPrRepos(ctx) : Promise.reject(new Error(`github has no op maintained:${rest}`))),
       // The github source (source-op.ts): decl, scopes, start, fetch.
       source: sourceOp,
       codehost: (rest, input, ctx) => {
@@ -46,6 +48,7 @@ export function github(api: Api): ModuleDef {
       },
     },
     hooks: {
+      validate: async (input) => validateRepos(input),
       tools: () => ({
         [CONNECTION]: Object.fromEntries([...Object.entries(reads), ...Object.entries(writes)].map(([name, t]) => [name, describe(t)])),
         [LINK]: Object.fromEntries(Object.entries(linkReads).map(([name, t]) => [name, describe(t)])),

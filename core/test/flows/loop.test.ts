@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { TaskId } from "../../src/kinds/index.ts";
 import { OPENROUTER_PICKS } from "../../src/models/index.ts";
+import { AgentPage, boardRoutes, isRaw } from "../../src/board/index.ts";
 import { assign, retry } from "../../src/work/index.ts";
 import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
@@ -30,6 +31,20 @@ test("wake → loop → reply", async () => {
   expect(said.map((c) => c.body)).toEqual(["Here is what I found."]);
   expect(said[0]?.author.kind).toBe("agent");
   expect(await spend(w)).toEqual(["settled", "settled"]);
+});
+
+test("a granted settings tool goes from model output to a committed revision", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("aiden");
+  // The core tools' rows are the runtime's (installed at start); the grant is the test's.
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', 'change_settings')", [w.ws, agent]);
+  w.or.reply({ events: calls(fnCall("c1", "core__change_settings", JSON.stringify({ changes: [{ subject: { kind: "setting", key: "summon" }, value: "off", base: 0 }] }))) }, { events: answer("Done.") });
+  const task = await w.task(agent);
+  await w.settled(task);
+  const outs = inputOf(w.bodies()[1]).filter((i) => i["type"] === "function_call_output");
+  expect(String(outs[0]?.["output"])).not.toContain("unknown_tool");
+  expect((await w.q("select value from core.settings where key = 'summon'"))[0]?.value).toBe("off");
+  expect((await w.q("select via, by->>'kind' as by from core.revisions"))[0]).toEqual({ via: "agent", by: "agent" });
 });
 
 test("tool round keeps the model's own output", async () => {
@@ -238,4 +253,72 @@ test("a destructive write is reviewed by the loop's own reviewer", async () => {
   expect((await w.q("select status from core.spend where step like 'review:%'")).map((r) => r.status)).toEqual(["settled"]);
   expect(w.bodies(agent)[1]?.["model"]).toBe(OPENROUTER_PICKS.checker.model);
   expect((await w.comments(task)).map((c) => c.body)).toEqual(["Dropped the old mail."]);
+});
+
+test("a run that makes no progress is stopped with its reason, while a write or a wait starts the count again", async () => {
+  // (a) the same read over and over, with no write between: stopped at the 20th, before another model call is bought.
+  let ran = 0;
+  let onRead = () => void ran++;
+  w = await loopWorld({ attempts: 1, leaseSeconds: 1_000_000, reads: () => (onRead(), { kind: "ok", result: "same" }) });
+  const agent = await w.agent("looper");
+  await w.tool(agent, "slack", "read");
+  const loops = Array.from({ length: 20 }, (_, i) => ({ events: calls(fnCall(`r${i}`, "slack__read", '{"q":"x"}')) }));
+  w.or.reply(...loops);
+  const a = await w.task(agent, { title: "a" });
+  await until("the attempt fails", async () => (await w?.attempts(a))?.[0]?.state === "failed" || undefined);
+  expect((await w.attempts(a))[0]?.why).toStartWith("the same read repeated 20 times with no write (slack.read");
+  expect(ran).toBe(20);
+  expect(w.bodies(agent).length).toBe(20);
+
+  // (b) reads that differ never repeat; a write between identical reads clears the count.
+  ran = 0;
+  const mixed = [
+    ...Array.from({ length: 15 }, (_, i) => ({ events: calls(fnCall(`s${i}`, "slack__read", '{"q":"x"}')) })),
+    { events: calls(fnCall("w", "core__memory_note", '{"fact":"checked","src":"https://example.test"}')) },
+    ...Array.from({ length: 15 }, (_, i) => ({ events: calls(fnCall(`t${i}`, "slack__read", '{"q":"x"}')) })),
+    { events: answer("Done.") },
+  ];
+  w.or.reply(...mixed);
+  const b = await w.task(agent, { title: "b" });
+  await w.settled(b);
+  expect((await w.comments(b)).map((c) => c.body)).toEqual(["Done."]);
+
+  // (b2) a write later in the same batch cannot erase a limit the batch's reads already reached.
+  w.or.reply({ events: calls(...Array.from({ length: 20 }, (_, i) => fnCall(`q${i}`, "slack__read", '{"q":"x"}')), fnCall("qw", "core__memory_note", '{"fact":"checked","src":"https://example.test"}')) });
+  const bb = await w.task(agent, { title: "batch" });
+  await until("the attempt fails", async () => (await w?.attempts(bb))?.[0]?.state === "failed" || undefined);
+  expect((await w.attempts(bb))[0]?.why).toStartWith("the same read repeated 20 times with no write");
+
+  // (c) no write for 35 minutes (each read takes 12): stopped on the 3rd read's turn; 
+  let clock = 0;
+  w.or.reply(...Array.from({ length: 10 }, (_, i) => ({ events: calls(fnCall(`u${i}`, "slack__read", `{"q":"${i}"}`)) })));
+  const wh = w;
+  onRead = () => void (wh.clock.offsetMs += 12 * 60_000, clock++);
+  const c = await w.task(agent, { title: "c" });
+  await until("the attempt fails", async () => (await w?.attempts(c))?.[0]?.state === "failed" || undefined);
+  expect((await w.attempts(c))[0]?.why).toStartWith("no progress for 35 min; last activity: slack.read");
+  expect(clock).toBe(3);
+});
+
+test("a routine run that found nothing is left out of the agent's Activity; a run that did anything, or a plain task, shows", async () => {
+  w = await loopWorld();
+  const x = w;
+  const agent = await w.agent("scout");
+  await w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, '{}', '0 * * * *', 'UTC', now() + interval '1 year')", [w.ws, agent]);
+  const schedule = String((await w.q("select id from core.schedules where workspace_id = $1", [w.ws]))[0]?.id);
+  const finish = calls(fnCall("f", "core__task_close", '{"status":"done"}'));
+  const run = async (title: string, routine: boolean, first = finish) => {
+    x.replyAs(agent, { events: first }, { events: answer("NO_REPLY") });
+    const t = await x.task(agent, { title, ...(routine ? { by: { kind: "schedule" as const, schedule } } : {}) });
+    await x.settled(t);
+    if (routine) await x.q("update core.tasks set schedule_id = $2 where id = $1", [t, schedule]);
+  };
+  await run("quiet", true);
+  await run("told the owner", true, calls(fnCall("n", "core__notify", '{"kind":"alert","text":"Prod is down."}'), fnCall("f", "core__task_close", '{"status":"done"}')));
+  await run("not a routine", false);
+  const route = boardRoutes({ store: x.core.store, settings: x.core.settings, writes: x.core.writes, work: { engine: x.core.engine, now: () => new Date(), attests: () => false } }).find((r) => !isRaw(r) && r.method === "GET" && r.path === "/api/agents/:key");
+  if (!route || isRaw(route)) throw new Error("no agent page route");
+  const page = AgentPage.parse(JSON.parse(JSON.stringify(await route.handle({ ws: x.ws, user: x.ownerId, via: "board", input: {}, params: { key: "scout" }, req: new Request("http://board.test/") }))));
+  const shown = [...new Set(page.activity.filter((a) => a.kind === "attempt.done" || a.kind === "task.created").map((a) => a.task?.title))].sort();
+  expect(shown).toEqual(["not a routine", "told the owner"]);
 });

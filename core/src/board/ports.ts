@@ -19,13 +19,13 @@ export type StatusFacts = { model: { ready: boolean; state: "ready" | "quota" | 
 export type StatusPort = { facts(ws: WorkspaceId): Promise<StatusFacts> };
 
 /** Phase 4's source functions. `resync` is the runner's own (S7 for a scope; it calls the vendor, so never inside a
- * transaction). `whyNot` (Dispositions), a subscription's resync (Q5) and `replay` (Q6) have no runner function yet:
- * absent, their routes refuse `not_wired`. */
+ * transaction), as is `replay` (Q6: the consumer delivers the event in its own transactions). `whyNot` (Dispositions) and a
+ * subscription's resync (Q5) run in the route's transaction. A function a build lacks refuses `not_wired`. */
 export type SourcesPort = {
   resync(ws: WorkspaceId, source: string, account: string, scope: string): Promise<void | Refusal>;
   whyNot?(tx: Tx, ws: WorkspaceId, q: string, o: { since?: Date; limit: number }): Promise<WhyHit[]>;
   resyncSubscription?(tx: Tx, ws: WorkspaceId, subscription: string, by: Actor): Promise<undefined | Refusal>;
-  replay?(tx: Tx, ws: WorkspaceId, subscription: string, position: bigint, by: Actor): Promise<undefined | Refusal>;
+  replay?(ws: WorkspaceId, subscription: string, position: bigint, by: Actor): Promise<void | Refusal>;
 };
 
 /** A module page's own setting keys (its `board.pages` `settings`), which a page-limited save may touch. */

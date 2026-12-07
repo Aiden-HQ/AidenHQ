@@ -15,9 +15,10 @@ export { catalogOf, type Catalog, type ModuleFacts } from "./catalog.ts";
 export { CORE_SETTINGS } from "./core-settings.ts";
 export { classify, gateOf, numberProblem, SettingDecl, shapeProblem, Subject, subjectKey, urlProblem, validateValue, whenActive, withDecision, type Autonomy, type Rating } from "./decide.ts";
 export { CORE_CONNECTION, installCoreTools } from "./executor.ts";
-export { startHostApply, type HostConfig, type HostResult, type UpdaterClient } from "./host-apply.ts";
+export { HostConfig, HostResult, startHostApply, type UpdaterClient } from "./host-apply.ts";
 export { scheduleProblem, type SettingsPorts } from "./kinds.ts";
-export { moduleScope, signatureOf, summonsOn, startSettingsView, validZone, type LoginPolicy, type SettingsView } from "./live.ts";
+export { moduleScope, signatureOf, summonsOn, startSettingsView, type LoginPolicy, type SettingsView } from "./live.ts";
+export { validZone } from "../schedule/index.ts";
 export { HOST_KEYS, seedDefault, type Change, type SaveRefusal, type Via } from "./revisions.ts";
 
 /** No modules loaded and no ceilings: the core alone, until phase 3a's registry is bound. */

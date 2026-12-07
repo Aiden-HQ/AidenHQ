@@ -1,5 +1,6 @@
-import { z } from "@aidenhq/core-sdk";
+import { noInstanceDetails, withoutInstanceDetails, z } from "@aidenhq/core-sdk";
 import { errorDetail, HttpError, NAME, parse as parseBody, parseRef, ref, Refused, request, splitRepo, type GitHub, type Ref } from "./client.ts";
+import { assertTrusted, maintained } from "./maintainer.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { labelNames, threads } from "./reads.ts";
 import { publicText } from "./scrub.ts";
@@ -119,20 +120,44 @@ const updateInput = z.object({
   remove_assignees: z.array(z.string().min(1).max(39)).max(10).optional().describe("GitHub logins"),
 });
 
+// A GitHub thread is outside the instance: the comment text of every post that lands in one has the instance's hosts, home
+// paths and addresses taken out before it is signed (`args`), and a plan refuses any that is left (the backstop the legacy
+// kernel's instance-details check was). The repo and a line comment's path anchor the post and are not read.
+const deny = (why: string): never => {
+  throw new Refused(why);
+};
+const outside = (text: string, what: string) => noInstanceDetails(text, what, deny);
+
 export const writes: Record<string, Write> = {
   github_issue_comment: write(
-    "Post a comment, signed by you, on a GitHub issue or pull request. Markdown body; it can't be edited or deleted from here. On the product repo (the github_product_repo setting) owner data (names, emails, hosts, IPs, account and chat ids, uuids, credentials) is replaced with `[redacted]` before it is sent, and a form the rewrite can't reach refuses the whole comment.",
+    "Post a comment, signed by you, on a GitHub issue or pull request. Markdown body; it can't be edited or deleted from here. On the product repo (the github_product_repo setting) and the maintained repos (the maintainer_repos setting; refused there while the issue's fix label is untrusted) owner data (names, emails, hosts, IPs, account and chat ids, uuids, credentials) is replaced with `[redacted]` before it is sent, and a form the rewrite can't reach refuses the whole comment.",
     z.object({ ...ref, body: z.string().min(1).max(60_000) }),
-    async (a, { ctx }) => {
+    async (a, { gh, ctx }) => {
       const r = parseRef(a);
       const p = await publicTerms(ctx);
-      if (p.repo === `${r.owner}/${r.repo}`.toLowerCase()) signedClean(a.body, p.terms, "comment");
+      const slug = `${r.owner}/${r.repo}`;
+      const listed = (await maintained(ctx)).find((m) => m.repo.toLowerCase() === slug.toLowerCase());
+      // A maintained repo's issue is public text too, and it is refused while the issue's fix label is untrusted.
+      if (listed) {
+        signedClean(a.body, p.terms.filter((t) => t.toLowerCase() !== listed.owner.toLowerCase()), "comment");
+        await assertTrusted(gh, listed, r.number);
+      } else if (p.repo === slug.toLowerCase()) signedClean(a.body, p.terms, "comment");
+      outside(a.body, "comment");
       return { requests: [request("POST", `/repos/${r.owner}/${r.repo}/issues/${r.number}/comments`, { body: a.body })] };
     },
-    async (a, { ctx }) => {
+    async (a, { gh, ctx }, recheck) => {
       const r = parseRef(a);
+      const slug = `${r.owner}/${r.repo}`.toLowerCase();
+      const listed = (await maintained(ctx)).find((m) => m.repo.toLowerCase() === slug);
+      // Right before sending, after any wait for approval: the issue's fix label must still be trusted.
+      if (recheck) {
+        if (listed) await assertTrusted(gh, listed, r.number);
+        return a;
+      }
       const p = await publicTerms(ctx);
-      return p.repo === `${r.owner}/${r.repo}`.toLowerCase() ? { ...a, body: publicText(a.body, p.terms, "comment") } : a;
+      const body = withoutInstanceDetails(a.body);
+      if (listed) return { ...a, body: publicText(body, p.terms.filter((t) => t.toLowerCase() !== listed.owner.toLowerCase()), "comment") };
+      return p.repo === slug ? { ...a, body: publicText(body, p.terms, "comment") } : { ...a, body };
     },
   ),
   github_issue_create: write(
@@ -210,6 +235,8 @@ export const writes: Record<string, Write> = {
     async (a) => {
       const r = parseRef(a);
       if (!a.commit_id) throw new Refused("the review is pinned to the commit read before review: call it again");
+      outside(a.body, "review");
+      for (const c of a.comments ?? []) outside(c.body, "review comment");
       const comments = a.comments?.map((c) => ({ path: c.path, line: c.end_line && c.end_line > c.line ? c.end_line : c.line, side: "RIGHT", ...(c.end_line && c.end_line > c.line ? { start_line: c.line, start_side: "RIGHT" } : {}), body: c.body }));
       return { requests: [request("POST", `/repos/${r.owner}/${r.repo}/pulls/${r.number}/reviews`, { event: "COMMENT", commit_id: a.commit_id, body: a.body, ...(comments?.length ? { comments } : {}) })] };
     },
@@ -218,7 +245,7 @@ export const writes: Record<string, Write> = {
       const pr = await gh.get<{ state: string; head: { sha: string } }>(`/repos/${r.owner}/${r.repo}/pulls/${r.number}`);
       if (pr.state !== "open") throw new Refused(`${r.owner}/${r.repo}#${r.number} isn't open`);
       if (a.commit_id && a.commit_id !== pr.head.sha) throw new Refused(`${r.owner}/${r.repo}#${r.number} moved to ${pr.head.sha.slice(0, 7)} since ${a.commit_id.slice(0, 7)}: read its new changes and review again`);
-      return { ...a, commit_id: pr.head.sha };
+      return { ...a, commit_id: pr.head.sha, body: withoutInstanceDetails(a.body), ...(a.comments ? { comments: a.comments.map((c) => ({ ...c, body: withoutInstanceDetails(c.body) })) } : {}) };
     },
   ),
   github_pr_thread_reply: write(
@@ -227,10 +254,11 @@ export const writes: Record<string, Write> = {
     async (a, { gh, ctx }) => {
       const r = parseRef(a);
       signedClean(a.body, (await publicTerms(ctx)).terms, "reply");
+      outside(a.body, "reply");
       const { root, owner, repo } = await threadRoot(gh, r, a.comment);
       return { requests: [request("POST", `/repos/${owner}/${repo}/pulls/${r.number}/comments/${root}/replies`, { body: a.body })] };
     },
-    async (a, { ctx }) => ({ ...a, body: publicText(a.body, (await publicTerms(ctx)).terms, "reply") }),
+    async (a, { ctx }) => ({ ...a, body: publicText(withoutInstanceDetails(a.body), (await publicTerms(ctx)).terms, "reply") }),
   ),
   github_pr_thread_resolve: write(
     "Resolve a pull request's review thread (`comment`: the thread's first comment id, from github_pr_threads): a repo may require resolved threads to merge. Only for a thread whose change was made and pushed; a declined one stays open for its reviewer.",

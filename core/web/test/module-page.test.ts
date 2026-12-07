@@ -256,7 +256,7 @@ describe("Library sources", () => {
     if (p === "/api/modules") return { modules: [], library: [], problems: [] };
     if (p === "/api/marketplaces") return { marketplaces };
     if (p === "/api/settings") return { revision: "rev-3", rev: {} };
-    if (p === "/api/marketplaces/resolve") return { sha: "b".repeat(40), date: "2026-12-01T00:00:00Z" };
+    if (p === "/api/marketplaces/resolve") return { sha: "b".repeat(40), date: "2026-12-01T00:00:00Z", rev: 3 };
     return undefined;
   };
   const fill = async (el: Element, label: string, v: string) => {
@@ -264,7 +264,7 @@ describe("Library sources", () => {
     await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(i, v); i.dispatchEvent(new Event("input", { bubbles: true })); });
   };
 
-  it("lists the saved sources with what runs from them, and adds one at revision 0", async () => {
+  it("lists the saved sources with what runs from them, and adds one on the revision the kernel names for it", async () => {
     const sent = kernel(route([market]));
     const el = await mount(createElement(LibraryView, { onSignIn: () => {} }));
     await settle();
@@ -279,8 +279,8 @@ describe("Library sources", () => {
     await fill(el, "Source branch or tag", "v2");
     await act(async () => button(el, "Add source").click());
     await settle();
-    expect(sent.find((s) => s.path === "/api/marketplaces/resolve")!.body).toEqual({ url: "https://github.com/acme/other", ref: "v2" });
-    expect(sent.find((s) => s.path === "/api/settings")!.body).toEqual({ changes: [{ subject: { kind: "marketplace", name: "other" }, value: { url: "https://github.com/acme/other", sha: "b".repeat(40) }, base: 0 }] });
+    expect(sent.find((s) => s.path === "/api/marketplaces/resolve")!.body).toEqual({ url: "https://github.com/acme/other", ref: "v2", name: "other" });
+    expect(sent.find((s) => s.path === "/api/settings")!.body).toEqual({ changes: [{ subject: { kind: "marketplace", name: "other" }, value: { url: "https://github.com/acme/other", sha: "b".repeat(40) }, base: 3 }] });
     expect(el.textContent).toContain("Saved");
     expect(sent.filter((s) => s.path === "/api/marketplaces").length).toBeGreaterThan(1);
   });
@@ -343,6 +343,26 @@ describe("module page Contents", () => {
     await act(async () => button(el, "Pause").click());
     await settle();
     expect(sent.find((s) => s.path === "/api/settings" && s.method === "POST")!.body.changes).toEqual([{ subject: { kind: "schedule", schedule: "s-1", field: "paused" }, value: true, base: 5 }]);
+  });
+});
+
+describe("module page update", () => {
+  it("updates a marketplace module to its marketplace's latest, and says plainly when it is already there", async () => {
+    const from = { marketplace: "acme", url: "https://github.com/acme/mods", path: "gadget", sha: "a".repeat(40) };
+    let calls = 0;
+    const sent = kernel((p, m) => {
+      if (p === "/api/modules") return { modules: [mod("gadget", { tier: "third-party", source: from })], library: [], problems: [] };
+      if (p === "/api/pages") return { pages: [] };
+      if (p === "/api/modules/gadget/update" && m === "POST") return calls++ === 0 ? { revision: "rev-u", rev: {} } : answer({ code: "up_to_date", why: "gadget is already at its marketplace's pin" }, 422);
+      return undefined;
+    });
+    const el = await mount(createElement(ModulePage, { name: "gadget", tab: "overview", onSignIn: () => {} }));
+    await act(async () => button(el, "Update to its marketplace's latest").click());
+    await settle();
+    expect(sent.filter((s) => s.method === "POST").map((s) => s.path)).toEqual(["/api/modules/gadget/update"]);
+    await act(async () => button(el, "Update to its marketplace's latest").click());
+    await settle();
+    expect(el.textContent).toContain("already at its marketplace's pin");
   });
 });
 
