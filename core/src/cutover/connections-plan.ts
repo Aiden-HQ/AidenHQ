@@ -29,7 +29,7 @@ export function connectionsPlan(manifests: Map<string, Manifest>, facts: Connect
       // The legacy files that held this connection's sign-in: the connector's own, else its module's (when it is that module's one OAuth connection), else a key.
       const token = [`${CONNECTOR}/${name}/token.json`, ...(oauthConnectionOf(m) === name ? [`modules/${module}/token.json`] : [])].find(has);
       const shared = name === "slack" && has(SLACK) ? SLACK : name === "google_workspace" && has(GOOGLE) ? GOOGLE : undefined;
-      const key = auth && "path_token" in auth ? auth.path_token : auth && "header" in auth ? auth.secret : undefined;
+      const key = auth && "path_token" in auth ? auth.path_token : auth && "header" in auth && "secret" in auth ? auth.secret : undefined;
       const sign = token ?? shared ?? (key && has(key) ? key : undefined);
       const urlText = t.kind === "mcp" ? t.url : t.base;
       const setting = SINGLE_SETTING.exec(urlText)?.[1];
