@@ -58,7 +58,8 @@ test("agent reads carry each field's and grant's revision, and pausing every age
 
 test("teammates come from manifests: the list, the roster's card, and start resumes their paused routines", async () => {
   let reg: Registry | undefined;
-  const x = await open({ modules: { registry: () => reg } });
+  let modelReady = false;
+  const x = await open({ modules: { registry: () => reg }, status: { facts: async () => ({ model: { ready: modelReady, state: modelReady ? "ready" : "auth" }, reach: { set: false, transports: [] }, connected: ["probe_chat"] }) } });
   await moduleRow(x, "probe");
   const aide = await x.agent("aide", false, "probe");
   await x.agent("scan", false, "probe");
@@ -102,14 +103,30 @@ test("teammates come from manifests: the list, the roster's card, and start resu
   await routine(aide, "probe", "probe.own");
   await routine(scan, "probe", "probe.staff");
   await routine(aide, "other", "other.elsewhere");
+  // The teammate's own routine that declares a trial run: setting it up files that first look once, as a trial run task.
+  // The staff's routine counts; another module's routine of the same agent does not.
+  await x.q("update core.schedules set trial = true where workspace_id = $1 and key in ('probe.own', 'probe.staff', 'other.elsewhere')", [x.ws]);
+  const looks = () => x.q("select m.marker from core.task_markers m where m.workspace_id = $1 and m.marker like 'run:trial:%' order by m.marker", [x.ws]);
+  expect(await looks()).toEqual([]);
   const start = () => x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:aide" } });
+  // Without a model nothing resumes and no first look is owed: the owner is told to connect one.
+  expect((await start()).body).toMatchObject({ code: "model_not_ready" });
+  expect(await looks()).toEqual([]);
+  expect(await x.q("select count(*)::int as n from core.schedules where workspace_id = $1 and (not paused or cardinality(owed) > 0)", [x.ws])).toEqual([{ n: 0 }]);
+  modelReady = true;
   expect(await start()).toEqual({ status: 200, body: { resumed: 2 } });
   expect(await x.q("select key, paused from core.schedules where workspace_id = $1 order by key", [x.ws])).toEqual([
     { key: "other.elsewhere", paused: true },
     { key: "probe.own", paused: false },
     { key: "probe.staff", paused: false },
   ]);
+  // Another module's routine of the same agent was never owed a trial.
+  expect(await x.q("select owed from core.schedules where workspace_id = $1 and key = 'other.elsewhere'", [x.ws])).toEqual([{ owed: [] }]);
+  const filed = [{ marker: "run:trial:probe.own" }, { marker: "run:trial:probe.staff" }];
+  expect((await looks()).sort((a, b) => a.marker.localeCompare(b.marker))).toEqual(filed);
   expect(await start()).toEqual({ status: 200, body: { resumed: 0 } });
+  // Once ever: a second start files no second first look.
+  expect(await looks()).toHaveLength(2);
   expect((await x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:shy" } })).body).toMatchObject({ code: "not_on_team" });
   expect((await x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:nobody" } })).status).toBe(404);
   expect((await x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:aide" }, user: null })).status).toBe(403);

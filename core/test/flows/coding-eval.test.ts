@@ -42,7 +42,7 @@ const g = (arm: "codex" | "claude", n: number, pass: boolean, o: { cost?: number
   arm,
   pass,
   votes: pass ? 3 : 0,
-  status: pass ? "unverified" : "no_changes",
+  status: pass ? "done" : "no_changes",
   costUsd: o.cost ?? 0.1,
   wallMs: (o.wall ?? 60) * 1000,
   commits: 1,
@@ -76,6 +76,17 @@ test("no pick without exactly one result per selected item in both arms", () => 
   expect(() => report([...arm("codex", 5, 10), ...arm("claude", 5, 9)], ids(10))).toThrow("not exactly");
   expect(() => report(arm("codex", 5, 10), ids(10))).toThrow("two arms");
   expect(() => report([...arm("codex", 5, 10), ...arm("claude", 5, 10)], ids(11))).toThrow("not exactly");
+});
+
+test("no pick without check evidence: any unverified item refuses a default", () => {
+  // The cost tie-break would otherwise pick claude on a 0-0; an `unverified` item means the grader alone decided.
+  const graded = [
+    { ...g("codex", 0, true), status: "unverified" },
+    g("codex", 1, true),
+    g("claude", 0, true, { cost: 0.2 }),
+    g("claude", 1, true, { cost: 0.2 }),
+  ];
+  expect(() => report(graded, ["i0", "i1"])).toThrow("no default without check evidence");
 });
 
 test("a report never carries text", () => {

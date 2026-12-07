@@ -313,3 +313,27 @@ test("an ask with choices carries them as the Board's form, one line that can't 
   expect(m?.[1] && JSON.parse(m[1])).toEqual(questions);
   expect(body.match(/-->/g)?.length).toBe(1);
 });
+
+test("an agent's notices about one task stop at five until the owner writes there; a decision always goes", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("noisy");
+  const notice = (n: number, kind: string) => call(`n${n}`, "core__notify", { kind, text: `Update ${n}` });
+  w.replyAs(
+    agent,
+    { events: calls(...[1, 2, 3, 4, 5, 6].map((n) => notice(n, "info")), notice(7, "decision")) },
+    { events: answer("NO_REPLY") },
+  );
+  const task = await w.task(agent, { title: "loop" });
+  await w.settled(task);
+  const told = async () => (await w!.events("notice.owner")).map((e) => (e.body as { text: string }).text);
+  expect(await told()).toEqual(["Update 1", "Update 2", "Update 3", "Update 4", "Update 5", "Update 7"]);
+  const sent = outputs(w.bodies(agent)[1]);
+  expect(sent.slice(0, 5).every((o) => o.includes("queued"))).toBe(true);
+  expect(sent[5]).toStartWith("error: notify_limit: Limit reached: 5 messages about this task");
+  expect(sent[6]).toContain("queued");
+
+  // The owner writes on the task: the count starts again.
+  w.replyAs(agent, { events: calls(notice(8, "info")) }, { events: answer("NO_REPLY") });
+  await say(w, task, "Got it.");
+  await until("the next notice", async () => ((await told()).includes("Update 8") ? true : undefined));
+});

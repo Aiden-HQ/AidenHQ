@@ -45,9 +45,9 @@ test("an install that never paired carries nothing", async () => {
 });
 
 test("enrolled phones are carried as push subscriptions, once", async () => {
-  mini.insert(PUSH, "device", { id: "d1", endpoint: "https://push.example/1", p256dh: "k1", auth: "a1", label: "Phone", created: "2026-11-03T10:00:00.000Z", last_ok: null });
+  mini.insert(PUSH, "device", { id: "d1", endpoint: "https://push.example/1", p256dh: "k1", auth: "a1", label: "Phone", created: "2026-11-03T10:00:00.000Z", last_ok: "2026-12-01T08:00:00.000Z" });
   expect(await pairingsStep.run(ctx())).toEqual({ legacy: 1, imported: 1, dropped: {} });
   await pairingsStep.run(ctx());
-  const rows = (await db.owner.tx((tx) => tx.query("select id, endpoint, p256dh, auth from core.push_subscriptions where workspace_id = $1", [ws]))).rows;
-  expect(rows).toEqual([{ id: "d1", endpoint: "https://push.example/1", p256dh: "k1", auth: "a1" }]);
+  const rows = (await db.owner.tx((tx) => tx.query("select id, endpoint, p256dh, auth, label, last_ok from core.push_subscriptions where workspace_id = $1", [ws]))).rows;
+  expect(rows).toEqual([{ id: "d1", endpoint: "https://push.example/1", p256dh: "k1", auth: "a1", label: "Phone", last_ok: new Date("2026-12-01T08:00:00.000Z") }]);
 });

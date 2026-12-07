@@ -246,6 +246,8 @@ test("slack and push deliver notices", async () => {
   expect(pushes.every((r) => /^vapid t=[\w-]+\.[\w-]+\.[\w-]+, k=/.test(String(r.headers.authorization)) && r.headers["content-encoding"] === "aes128gcm")).toBe(true);
   // The device that is gone (410) is forgotten; the stored write holds no key, only the subscription ids.
   expect((await x.q("select id from core.push_subscriptions where workspace_id = $1", [x.ws])).map((r) => r.id)).toEqual(["phone"]);
+  // The device that took it records its last good delivery.
+  expect((await x.q("select last_ok from core.push_subscriptions where id = 'phone'"))[0]?.last_ok).toBeInstanceOf(Date);
   const [write] = await x.q("select rendered from core.writes where workspace_id = $1 and connection = 'push'", [x.ws]);
   expect(JSON.stringify(write?.rendered)).not.toContain(vapid.privateKey);
   // A notice longer than a push payload holds goes clipped, and verify accepts exactly that clip.
@@ -256,6 +258,19 @@ test("slack and push deliver notices", async () => {
   const clipped = z.object({ requests: z.array(z.object({ webpush: z.object({ payload: z.object({ body: z.string() }) }) })) }).parse(long?.rendered).requests[0]?.webpush.payload.body ?? "";
   expect([Buffer.byteLength(JSON.stringify(clipped)) <= 2_402, clipped.endsWith("…")]).toEqual([true, true]);
 }, 90_000);
+
+test("a test goes through one channel alone and reports what it answered", async () => {
+  const { x, v } = await world({ modules: ["ch-a", "ch-b"] });
+  const notices = x.core.notices;
+  if (!notices) throw new Error("notices are not running");
+  v.state.answer = (r) => (r.path === "/ch-b" ? { status: 403, body: { error: "no" } } : { status: 200, body: {} });
+  expect(await notices.test("ch-b")).toEqual({ sent: false, reason: expect.any(String) });
+  expect(await notices.test("ch-a")).toEqual({ sent: true });
+  expect(await notices.test("nothing")).toEqual({ sent: false, off: true, reason: "that channel isn't installed" });
+  // Not a notice: nothing is recorded or queued.
+  expect(await x.q("select 1 from core.notices where workspace_id = $1", [x.ws])).toEqual([]);
+  expect(paths()).toEqual(["/ch-b", "/ch-a"]);
+}, 60_000);
 
 test("slack create-app is an owner write", async () => {
   const { x, v } = await world({ http: true });

@@ -214,6 +214,30 @@ test("an unrelated revision keeps a running foreign module on", async () => {
   expect(u.pushes.map((p) => [p.revision, p.foreign_enabled])).toEqual([[tz.revision, ["ext"]], [off.revision, []]]);
 });
 
+test("a failed apply rolls back only the subjects it still holds", async () => {
+  const { x, u, host, states } = await hostWorld();
+  u.box.down = true;
+  const both = await x.s.ownerSave(x.ws, x.ownerId, [set("exposure", "public", 0), set("auto_update", "off", 0)], "board");
+  if ("kind" in both) throw new Error(both.why);
+  const later = await x.s.ownerSave(x.ws, x.ownerId, [set("auto_update", "on", 1)], "board");
+  if ("kind" in later) throw new Error(later.why);
+  u.box.answer = async (b) => ({ revision: b.revision, state: b.revision === both.revision ? "failed" : "applied" });
+  u.box.down = false;
+  await host.kick();
+  // exposure goes back; auto_update keeps the newer save.
+  expect(await x.q("select key from core.settings where key in ('exposure', 'auto_update') order by key")).toEqual([{ key: "auto_update" }]);
+  expect(await x.value("auto_update")).toBe("on");
+  expect((await states()).find((r) => r.id === both.revision)?.state).toBe("failed");
+});
+
+test("an answer for another revision settles nothing", async () => {
+  const { u, host, states, save } = await hostWorld();
+  u.box.answer = async () => ({ revision: "someone-else", state: "failed", detail: "stale" });
+  const r = await save("deadman_url", "https://hc.example.com/ping");
+  await host.kick();
+  expect(await states()).toEqual([{ id: r, state: "pending", undoes: null }]);
+});
+
 test("an updater that returns alone is caught up", async () => {
   const { u, host, states, save } = await hostWorld();
   u.box.down = true;

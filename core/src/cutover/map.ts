@@ -53,7 +53,9 @@ export const STORES: Record<string, Record<string, Fate>> = {
     ...allOf(["connection_revisions", "connection_schemas", "connection_state", "connection_waits", "listed_connections"], drop("connections re-register from module manifests; credentials move by the vault map (Task 9)")),
     ...allOf(["advisories", "advisory_notices"], drop("marketplace advisories are fetched again by the ported feature")),
     routing_experiments: { fate: "retired", why: "the routing tuner is retired (2026-12-06)" },
-    ...allOf(["channel_kv", "channel_outbox"], mod("owner-channel")),
+    channel_kv: drop("the old channel layer's own bookkeeping (offsets, last-seen markers); the new channels keep theirs"),
+    // A message still queued is owed to the owner: carried as an owner notice (importObligations).
+    channel_outbox: imp("obligations"),
     team_routes: { fate: "retired", why: "the routing tuner that read it is retired (2026-12-06)" },
     calls: imp("spend"),
     spend_day: imp("spend"),
@@ -90,11 +92,18 @@ export const STORES: Record<string, Record<string, Fate>> = {
     markers: mod("intake"),
     ...allOf(["batches", "counts", "decisions", "effects", "meta", "outbox", "pending", "processed", "proposals", "replies", "rules"], mod("intake")),
   },
-  "data/modules/owner-channel/notify/notify.sqlite": { told: HISTORY, kv: mod("owner-channel"), waiting: mod("owner-channel") },
+  // `kv` holds the notifier's bookkeeping and its unread digest entries: those are carried as notices (importObligations), the rest dropped.
+  "data/modules/owner-channel/notify/notify.sqlite": { told: HISTORY, kv: imp("obligations"), waiting: imp("obligations") },
   "data/modules/dispatch/dispatch/dispatch.sqlite": allOf(["delivered", "escalated", "greeted", "seen", "stopped", "summarized", "turns"], mod("dispatch")),
   // The owner's pairing is the core's (`pairings`); the rest is the Slack module's, owed by its port (OWED_BY_PORT).
   "data/modules/slack/slack-live/slack-live.sqlite": { pair_owner: imp("identity"), ...allOf(["events", "kv", "notify_sent", "outbox", "pair_codes", "pair_events", "pair_wrong", "thread", "urgent_dms"], mod("slack")) },
-  "data/modules/owner-channel/slack-live/slack-live.sqlite": allOf(["events", "kv", "notify_sent", "thread", "urgent_dms"], mod("owner-channel")),
+  "data/modules/owner-channel/slack-live/slack-live.sqlite": {
+    events: drop("the old Slack bot's inbound queue; its events were forwarded to the kernel's event log, which the cutover carries"),
+    kv: drop("the old bot's socket and offset bookkeeping; the new source starts its own"),
+    notify_sent: drop("a ledger of notices already sent per task; the core's notice queue keeps its own"),
+    thread: drop("maps a Slack message to the old chat's issue; the chat is the core's tasks now"),
+    urgent_dms: drop("when an urgent DM was last posted per thread, a rate guard that ages out"),
+  },
   "data/modules/channel-telegram/telegram/telegram.sqlite": allOf(["events", "kv", "notify_sent", "pair_code", "thread", "urgent_dms"], mod("channel-telegram")),
   "data/modules/telegram/telegram-live/telegram-live.sqlite": allOf(
     ["agent_pending", "agent_sent", "backfill", "checkpoint", "ingested", "kv", "message_edits", "msg_root", "outbox", "send_log", "summoned_chats", "writes"],
@@ -131,7 +140,7 @@ export const JSON_STATE: Record<string, Fate> = {
   "data/modules/aria/aria/state.json": mod("aria"),
   "data/modules/maintainer/maintainer/state.json": mod("maintainer"),
   "data/modules/ship/ship/state.json": mod("ship"),
-  "data/modules/fleet-steward/steward/state.json": { fate: "retired", why: "the Fleet Steward is retired: the journal and leases replace its state (2026-12-06)" },
+  "data/modules/fleet-steward/steward/state.json": mod("fleet-steward"),
 };
 
 /**

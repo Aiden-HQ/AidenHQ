@@ -104,6 +104,12 @@ test("a PR opens from the task's own branch, signed, and records its task once; 
   expect(await facts(first.task, [7, 9])).toEqual({});
   expect(await facts(first.task, [])).toEqual({});
   expect(await facts("00000000-0000-4000-8000-000000000000", [7])).toEqual({});
+  // The PR's state names the task that opened it (the trusted record), and none for a PR no task opened.
+  const opened = g.vendor.state.answer;
+  g.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: mergeState() } : { status: 404 });
+  expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { task: first.task } });
+  expect(await g.call("pr_state", { repo: "acme/api", number: 9 })).toMatchObject({ kind: "ok", result: { task: null } });
+  g.vendor.state.answer = opened;
 
   const foreign = await callIn(g, "pr_open", () => ({ repo: "acme/api", head: "someone-else", title: "Fix", body: "x" }));
   expect(foreign.result).toMatchObject({ kind: "refused", why: expect.stringContaining("isn't this task's branch") });

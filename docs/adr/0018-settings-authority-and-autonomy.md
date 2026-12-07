@@ -18,8 +18,12 @@ remove a safeguard; the owner keeps `autonomy` (`off`, `tier0`, `full`) to gate 
   at once.
 - The rating comes from the effective change under the subjects' locks, is bound into the digested args at intent and
   recomputed at execute; any difference refuses. Local modules and settings declaring `authority: true` (the timezone)
-  rate `authority` (AI review, no owner tap); `writers: [owner]` settings, grant additions, third-party code and
-  safeguard removals rate `owner_only`.
+  and grant additions rate `authority` (AI review, no owner tap; a third-party agent's grant ceiling stays the hard
+  limit); `writers: [owner]` settings (autonomy, the spend caps), third-party code and safeguard removals rate
+  `owner_only`.
+- The module loader writes manifest values through settings' `seedDefault` (a saved value is kept) and reads module
+  settings and the install's timezone from the saved rows; a saved change to either reaches the running module host,
+  and a timezone change re-resolves every routine that runs in it.
 - `autonomy` routes each write at intent (run, review, or review then owner) and is read again in the claim's transaction
   for every write the owner did not approve, so lowering it holds writes already in flight.
 - Host settings are pushed to the updater one revision at a time; a failed apply is undone only while it is current.

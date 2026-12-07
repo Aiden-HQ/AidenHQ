@@ -156,6 +156,19 @@ test("a refusal after the hold strands nothing", async () => {
   expect(await x.q("select 1 from core.code_untrusted")).toEqual([]);
 });
 
+test("a refusal after the hold strands nothing, within the task cap", async () => {
+  // A cap the envelope fits under: a hold taken before the launch is refused would stay reserved.
+  const { world: x } = await setup();
+  const a = await x.agent("eng");
+  await x.tx((t) => grant(t, a, "code", "code_session"));
+  const got = caller(x, a, [{ name: "s1", args: { repo: "local/demo", branch: "main", prompt: "p" } }]);
+  const task = await x.task(a);
+  await x.settled(task);
+  expect(got.map((g) => ("kind" in g ? g.code : g.status))).toEqual(["default_branch"]);
+  expect(await rows(x, task)).toEqual([]);
+  expect(await spend(x)).toBe(0);
+});
+
 test("continue is authorized before anything is copied", async () => {
   const { world: x, launcher } = await setup();
   const a = await x.agent("eng");
@@ -202,7 +215,7 @@ test("a continuation stopped before it started still continues the chain", async
   const task = await x.task(a, { title: "chain" });
   await x.settled(task);
   const spec = (id: string, resumeFrom?: { sandbox: string; checkpoint: number }) => ({
-    sandbox: id, repo: "local/demo", branch: "agent/t/chain", base: "a".repeat(40), also: [], prompt: "p", preamble: "", agent: "A", harness: "codex", model: "m", effort: "high",
+    sandbox: id, repo: "local/demo", branch: "agent/t/chain", base: "a".repeat(40), also: [], prompt: "p", preamble: "", agent: "A", harness: "claude", model: "m", effort: "high",
     models: ["m"], skills: [], computer: {}, computerFrom: "a".repeat(40), declared: [], deadlineAt: new Date().toISOString(), kernelUrl: "http://k.invalid", ...(resumeFrom ? { resumeFrom } : {}),
   });
   const insert = (id: string, result: object, s: object) =>
@@ -224,7 +237,7 @@ test("a continuation stopped before it started still continues the chain", async
   const [row] = await x.q("select spec from core.sandboxes where task_id = $1 and state = 'launching'", [task]);
   expect(row.spec.resumeFrom).toEqual({ sandbox: "sbx_a", checkpoint: 3 });
   // The chain stays on the harness that wrote the saved state (the default is another one).
-  expect(row.spec.harness).toBe("codex");
+  expect(row.spec.harness).toBe("claude");
   await exitByHand(x, task);
   await x.settled(task, 2);
   expect(got.map((g) => ("kind" in g ? g.code : "ran"))).toEqual(["ran", "nothing_to_continue"]);

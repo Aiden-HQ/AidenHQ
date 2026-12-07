@@ -6,6 +6,7 @@
 // The grammar has no "last day" and no every-other-week: those are refused with the reason, with two examples that work.
 
 import { Cron } from "croner";
+import { validCron } from "../schedule/index.ts";
 
 export type Parsed = { crons: string[]; words: string };
 export type Refusal = { error: string; examples: [string, string] };
@@ -98,30 +99,6 @@ export function describeCron(cron: string, fmt: ClockFormat = "12h"): string {
 // ------------------------------------------------------------------ cron lines
 
 // The five-field pre-check: croner takes more syntax (seconds, `L`, `#`, `?`) than a routine's cron line may use.
-const RANGES = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 7]] as const;
-const NAMES: Record<string, number>[] = [{}, {}, {}, { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 }, { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 }];
-
-/** Whether a cron field is lists, ranges, steps, `*`, and names in month and weekday, inside its range. */
-function validField(field: string, i: number): boolean {
-  const [lo, hi] = RANGES[i]!;
-  return field.split(",").every((part) => {
-    const [span, step, extra] = part.split("/");
-    if (extra !== undefined || span === undefined || span === "") return false;
-    if (step !== undefined && !(/^\d+$/.test(step) && Number(step) > 0)) return false;
-    if (span === "*") return true;
-    const val = (s: string) => (/^\d+$/.test(s) ? Number(s) : NAMES[i]![s.toLowerCase()]);
-    const ends = span.split("-");
-    if (ends.length > 2) return false;
-    const a = val(ends[0]!);
-    const b = ends.length === 2 ? val(ends[1]!) : a;
-    return a !== undefined && b !== undefined && a >= lo && b <= hi && a <= b;
-  });
-}
-const validCron = (cron: string) => {
-  const f = cron.trim().split(/\s+/);
-  return f.length === 5 && f.every((x, i) => validField(x, i));
-};
-
 // A fixed leap-year start, so "never fires" (a date no month has) doesn't depend on today.
 const SCAN_FROM = new Date("2028-01-01T00:00:00Z");
 const cronOf = (cron: string) => new Cron(cron, { timezone: "UTC", domAndDow: true, paused: true });
