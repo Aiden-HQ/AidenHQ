@@ -354,6 +354,7 @@ test("My apps: the my-apps host signs in like an app host and lists the apps the
   expect(ok.status).toBe(200);
   expect(ok.headers["content-type"]).toContain("text/html");
   expect(ok.headers["cache-control"]).toBe("no-store");
+  expect(ok.headers["clear-site-data"]).toBe('"storage"');
   expect(ok.body).toContain("Signed in as o@x.test.");
   expect(ok.body).toContain('<a href="https://alpha.example.com/">alpha</a> <span class="muted">admin</span>');
   expect(ok.body).toContain('<a href="https://beta.example.com/">beta</a> <span class="muted">viewer</span>');

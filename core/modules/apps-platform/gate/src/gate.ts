@@ -147,7 +147,8 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown> |
 }
 const esc = (v: string) => v.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 // The My apps page is the gate's own: no script, no frames, no referrer, never cached.
-const PAGE = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-frame-options": "DENY", "referrer-policy": "no-referrer", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" };
+// `clear-site-data: "storage"`: a service worker or stored state an app left on this origin (a host an app once used) is dropped each time.
+const PAGE = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "clear-site-data": '"storage"', "x-frame-options": "DENY", "referrer-policy": "no-referrer", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" };
 const ACCESS_PATH = "/access";
 const FORM_MAX = 8 * 1024;
 /** The My apps page: the apps this visitor may open, each with their role. */

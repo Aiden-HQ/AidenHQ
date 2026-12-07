@@ -2,7 +2,7 @@ import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto
 import { z } from "zod";
 import type { AppPort } from "../../launcher/protocol.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { HostRefused, identityKeys, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
+import { HostRefused, identityKeys, lockRole, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
 import type { warehouseReader } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
 import { authorize, checkRead, METHODS } from "./app-api.ts";
@@ -237,6 +237,8 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     // The admin check and the write are one transaction, the requester's rows share-locked: a role revoked or an account disabled
     // meanwhile waits for this to finish, and no change lands on a request whose requester stopped being an admin.
     return d.store.tx(async (tx) => {
+      // The Access page's order first: both people's locks, sorted, before any row lock.
+      for (const person of [...new Set([a.requester, a.email])].sort()) await lockRole(tx, d.ws, a.name, person);
       await tx.query("select 1 from core.app_roles where workspace_id = $1 and app = $2 and email = $3 for share", [d.ws, a.name, a.requester]);
       await tx.query("select 1 from core.users where workspace_id = $1 and lower(email) = $2 for share", [d.ws, a.requester]);
       if (!(await adminNow(tx, a.name, a.requester))) throw new HostRefused(`${a.requester} is not an admin of ${a.name} now: the request cannot change anyone's role`);

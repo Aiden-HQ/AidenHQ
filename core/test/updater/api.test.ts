@@ -279,6 +279,14 @@ test("app hostnames in other zones change only the tunnel's routes: no exposure 
   // The list emptied: the extra routes go.
   expect((await a.push({ ...cf, revision: "r5", app_hosts: [] })).state).toBe("applied");
   expect(a.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test" });
+  // A connector that started but doesn't serve: the new routes are not kept and the old ones come back.
+  const dead = applier({ verifyOk: (e) => !(e.mode === "cloudflare" && (e.hosts ?? []).length > 0) });
+  await dead.push(cf);
+  const dr = await dead.push({ ...cf, revision: "r2", app_hosts: ["a.other.test"] });
+  expect(dr.state).toBe("failed");
+  expect(dr.detail).toContain("did not answer with the new routes");
+  expect(dead.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test" });
+  expect(dead.calls.filter((c) => c.startsWith("routes"))).toEqual(["routes a.other.test", "routes "]);
   const down = applier({ routesOk: false });
   await down.push(cf);
   const r = await down.push({ ...cf, revision: "r2", app_hosts: ["a.other.test"] });

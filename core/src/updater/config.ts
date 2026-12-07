@@ -147,6 +147,9 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
         // Only the app hostnames changed: not an exposure switch, so no route to verify and no other container touched.
         try {
           await d.routes(next);
+          // A connector that started is not one that serves: the route is verified (as a switch verifies its own) before it is kept.
+          const ok = await d.verify(next);
+          if (!ok.ok) throw new Error(`${ok.hop} with the new routes`);
           d.exposure.write(next);
         } catch (e) {
           // The old routes back on disk and in the running tunnel, so a failed update leaves nothing of the new ones.
