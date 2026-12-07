@@ -60,6 +60,8 @@ export type ApplyDeps = {
   foreign(enabled: string[], env: Record<string, Record<string, string>>): Promise<void>;
   /** Re-renders compose for this front door (null: none) and recreates Caddy; throws when it doesn't come up. */
   front(f: Front | null): Promise<void>;
+  /** The tunnel's routes only (the same exposure, other app hostnames): its config again and cloudflared recreated, nothing else. */
+  routes(e: Exposure): Promise<void>;
   alert(id: string, text: string): Promise<void>;
 };
 
@@ -104,6 +106,11 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       } catch (e) {
         return failed(e instanceof Error ? e.message : String(e));
       }
+      // The tunnel also routes every hostname an app is shared at: a plain list of DNS names (the kernel's own check ran first).
+      const hosts = [...new Set(c.app_hosts ?? [])].sort();
+      const badHost = hosts.find((h) => !/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(h));
+      if (badHost) return failed(`${JSON.stringify(badHost)} is not a hostname the tunnel can route`);
+      if (next.mode === "cloudflare") next = { mode: "cloudflare", domain: next.domain, ...(hosts.length ? { hosts } : {}) };
       const previous = d.exposure.read();
       const enabled = [...c.foreign_enabled].sort();
       const env = c.foreign_env ?? cur.foreign_env;
@@ -129,7 +136,17 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
           return failed(`the front door at ${front ? `${front.address}:${front.port}` : "its old address"} did not come up: ${e instanceof Error ? e.message : String(e)}${after}`);
         }
       }
-      if (!sameExposure(previous, next)) {
+      const routesOnly = previous.mode === "cloudflare" && next.mode === "cloudflare" && previous.domain === next.domain;
+      if (!sameExposure(previous, next) && routesOnly) {
+        // Only the app hostnames changed: not an exposure switch, so no route to verify and no other container touched.
+        try {
+          await d.routes(next);
+          d.exposure.write(next);
+        } catch (e) {
+          const after = await undo();
+          return failed(`the tunnel's routes did not apply: ${e instanceof Error ? e.message : String(e)}${after}`);
+        }
+      } else if (!sameExposure(previous, next)) {
         const r = await switchExposure(d.ops, d.verify, d.exposure, previous, next);
         if (!r.ok) {
           const after = await undo();

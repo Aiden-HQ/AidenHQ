@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { type Exposure, type Front, PROJECT, Paths } from "./compose.ts";
 import { CoreManifest, chooseRelease, compareCore, runningOf } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
-import { applyExposure, chooseDefault, exposureStore, publicIPv4Problem, switchExposure, type ExposureOps, type HostFacts } from "./exposure.ts";
+import { applyExposure, applyRoutes, chooseDefault, exposureStore, publicIPv4Problem, switchExposure, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { composeServices, createHealth, publicPing } from "./health.ts";
 import { dockerHost, exec } from "./host.ts";
 import type { InstallDeps } from "./install.ts";
@@ -209,6 +209,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       ops,
       verify: verifyExposure,
       resolve,
+      routes: (e) => applyRoutes(ops, e),
       foreign: async (enabled, env) => {
         staged = { enabled, env };
         await host.rerender(expo.read(), enabled, env);

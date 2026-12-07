@@ -97,6 +97,15 @@ export function kernelClient(o: { url: string; secret: () => string; fetch?: typ
       if (!r.ok) throw new KernelUnavailable(`mine answered ${r.status}`);
       return Mine.parse(await r.json());
     },
+    /**
+     * The Access page of one app (`page`), a person's role there (`role`, null removes it) or its default (`default`): the kernel
+     * checks the visitor on the My apps host is an admin of that app and makes the change. Not cached.
+     */
+    async access(op: "page" | "role" | "default", body: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
+      const r = await call("POST", `/v1/gate/access/${op}`, body);
+      if (r.status >= 500) throw new KernelUnavailable(`access ${op} answered ${r.status}`);
+      return { status: r.status, body: await r.json().catch(() => ({})) };
+    },
     /** A one-time handoff code, redeemed in the browser that started it, for this host's session token; undefined when refused. */
     async redeem(q: { code: string; host: string; state: string }): Promise<string | undefined> {
       const r = await call("POST", "/v1/gate/handoff", q);

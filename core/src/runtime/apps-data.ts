@@ -5,6 +5,7 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, identityKeys, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
 import type { warehouseReader } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
+import { setRole } from "../modhost/app-roles.ts";
 import { authorize, checkRead, METHODS } from "./app-api.ts";
 
 // The apps platform's data host functions (phase 3b Task 9): reaching an app's own API (`app_query`, `app_api`), one-off
@@ -232,7 +233,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   });
   // The one check that matters: the request's requester is an admin of the app now. The worker names the requester from its
   // own record of the request; the platform's rule is then applied here, to the live roles.
-  add("apps.role_set", z.strictObject({ name: NAME, requester: EMAIL, email: EMAIL, role: z.string().regex(ROLE).nullable() }), async (call, a) => {
+  add("apps.role_set", z.strictObject({ name: NAME, requester: EMAIL, email: EMAIL, role: z.string().regex(ROLE).nullable(), request: z.string().max(40).optional() }), async (call, a) => {
     const s = await shared(call, a.name);
     // The admin check and the write are one transaction, the requester's rows share-locked: a role revoked or an account disabled
     // meanwhile waits for this to finish, and no change lands on a request whose requester stopped being an admin.
@@ -240,10 +241,8 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
       await tx.query("select 1 from core.app_roles where workspace_id = $1 and app = $2 and email = $3 for share", [d.ws, a.name, a.requester]);
       await tx.query("select 1 from core.users where workspace_id = $1 and lower(email) = $2 for share", [d.ws, a.requester]);
       if (!(await adminNow(tx, a.name, a.requester))) throw new HostRefused(`${a.requester} is not an admin of ${a.name} now: the request cannot change anyone's role`);
-      const was = (await tx.query("select role from core.app_roles where workspace_id = $1 and app = $2 and email = $3", [d.ws, a.name, a.email])).rows[0]?.role;
-      if (a.role === null) await tx.query("delete from core.app_roles where workspace_id = $1 and app = $2 and email = $3", [d.ws, a.name, a.email]);
-      else await tx.query("insert into core.app_roles (workspace_id, app, email, role) values ($1, $2, $3, $4) on conflict (workspace_id, app, email) do update set role = excluded.role", [d.ws, a.name, a.email, a.role]);
-      return { app: a.name, email: a.email, role: a.role, was: typeof was === "string" ? was : null, agent: s.who.key };
+      const was = await setRole(tx, d.ws, a.name, a.email, a.role, `agent:${s.who.key}`, { by: a.requester, ...(a.request ? { request: a.request } : {}) });
+      return { app: a.name, email: a.email, role: a.role, was, agent: s.who.key };
     });
   });
 

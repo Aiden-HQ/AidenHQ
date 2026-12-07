@@ -146,6 +146,56 @@ test("My apps: the setting names the host; the list is every shared app the visi
   expect((await gateTable(g.deps)).my_apps).toBeUndefined();
 });
 
+test("My apps: an app's Access page is for its admins, who set roles and the default under legacy's rules, each change logged", async () => {
+  const g = await gateWorld();
+  await g.share("alpha", "alpha.team.example.com", "viewer");
+  await g.share("beta", "beta.team.example.com");
+  g.settings.my_apps = { host: "apps.team.example.com" };
+  const H = "apps.team.example.com";
+  const page = (email: string, app = "alpha", host = H) => g.post("/v1/gate/access/page", { host, email, app });
+  const role = (email: string, target: string, r: string | null, app = "alpha") => g.post("/v1/gate/access/role", { host: H, email, app, target, role: r });
+  const dflt = (email: string, r: string, app = "alpha") => g.post("/v1/gate/access/default", { host: H, email, app, role: r });
+  await g.q("insert into core.app_roles (workspace_id, app, email, role) values ($1, 'alpha', 'ann@x.test', 'admin'), ($1, 'alpha', 'bob@x.test', 'member')", [g.ws]);
+  // The owner and the app's own admins; a member, a stranger, another app's admin and a stranger to the gate are refused.
+  expect((await page("o@x.test")).status).toBe(200);
+  expect((await page("ann@x.test")).status).toBe(200);
+  expect((await page("bob@x.test")).status).toBe(403);
+  expect((await page("nobody@x.test")).status).toBe(403);
+  expect((await page("ann@x.test", "beta")).status).toBe(403);
+  expect((await page("o@x.test", "nope")).status).toBe(404);
+  expect((await page("o@x.test", "alpha", "alpha.team.example.com")).status).toBe(403);
+  expect((await g.post("/v1/gate/access/page", { host: H, email: "o@x.test", app: "alpha" }, "wrong")).status).toBe(404);
+  // An admin whose account is disabled is nobody.
+  await g.q("insert into core.users (workspace_id, email, name, role, disabled_at) values ($1, 'ann@x.test', 'Ann', 'member', now())", [g.ws]);
+  expect((await page("ann@x.test")).status).toBe(403);
+  await g.q("delete from core.users where workspace_id = $1 and email = 'ann@x.test'", [g.ws]);
+  expect((await role("bob@x.test", "cat@x.test", "member")).status).toBe(403);
+  // An app admin sets, changes and removes a role; the page shows the people, the roles in use and who changed what.
+  expect((await role("ann@x.test", "Cat@X.test", "member")).body).toEqual({ ok: true });
+  expect((await role("ann@x.test", "cat@x.test", "viewer")).status).toBe(200);
+  const view = (await page("ann@x.test")).body;
+  expect(view.assignments).toEqual([{ email: "ann@x.test", role: "admin", set_by: "" }, { email: "bob@x.test", role: "member", set_by: "" }, { email: "cat@x.test", role: "viewer", set_by: "ann@x.test" }]);
+  expect(view.default).toBe("viewer");
+  expect(view.host).toBe("alpha.team.example.com");
+  expect(view.roles.map((r: { name: string }) => r.name)).toEqual(["blocked", "member", "admin", "viewer"]);
+  expect(view.log.map((l: { subject: string; before: string | null; after: string | null; by: string }) => [l.subject, l.before, l.after, l.by])).toEqual([["cat@x.test", "member", "viewer", "ann@x.test"], ["cat@x.test", null, "member", "ann@x.test"]]);
+  expect((await role("ann@x.test", "cat@x.test", null)).status).toBe(200);
+  expect((await g.q("select role from core.app_roles where app = 'alpha' and email = 'cat@x.test'")).length).toBe(0);
+  // The rules: an address, the owner (an admin of every app), a role the app doesn't have, a default of admin.
+  expect((await role("ann@x.test", "not-an-email", "member")).status).toBe(400);
+  expect((await role("ann@x.test", "o@x.test", "member")).body.why).toContain("AidenHQ admin");
+  expect((await role("ann@x.test", "dan@x.test", "boss")).body.why).toContain("no role boss");
+  expect((await dflt("ann@x.test", "admin")).status).toBe(400);
+  expect((await dflt("ann@x.test", "boss")).status).toBe(400);
+  expect((await dflt("ann@x.test", "member")).status).toBe(200);
+  expect((await g.q("select default_role from core.app_access where app = 'alpha'"))[0]?.default_role).toBe("member");
+  expect((await page("ann@x.test")).body.log[0]).toMatchObject({ subject: "(default)", before: "viewer", after: "member", by: "ann@x.test" });
+  // A change on another app by that app's non-admin is refused whole.
+  expect((await role("ann@x.test", "dan@x.test", "member", "beta")).status).toBe(403);
+  // The Board's own changes and the maintaining agent's land in the same log.
+  expect((await g.q("select by from core.app_access_log where app = 'alpha' order by id")).map((r) => r.by)).toEqual(["ann@x.test", "ann@x.test", "ann@x.test", "ann@x.test"]);
+});
+
 test("My apps: the Board hands a signed-in person a code for the My apps host, whose session lists their apps", async () => {
   const g = await gateWorld("owner");
   await g.share("alpha", "alpha.team.example.com");

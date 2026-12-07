@@ -20,7 +20,8 @@ export type Exposure =
   | { mode: "local"; lan: true; ip: string }
   | { mode: "public"; ip: string }
   | { mode: "tailscale"; name: string; ip: string }
-  | { mode: "cloudflare"; domain: string };
+  /** `hosts`: the app hostnames the tunnel also routes to the gate, wherever their zone (the domain's own are the wildcard's). */
+  | { mode: "cloudflare"; domain: string; hosts?: string[] | undefined };
 
 /** Where a front door (a hosting platform that signs people in and passes a signed identity header) reaches the gate. */
 export type Front = { address: string; port: number };

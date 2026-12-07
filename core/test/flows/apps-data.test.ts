@@ -375,6 +375,8 @@ test("access requests and feedback reach the app builder, and roles change only 
   expect(await a.q("select 1 from core.app_roles where app = 'tracker' and email in ('other@x.test')")).toEqual([]);
   expect(await set(boss.body.id, "dev@x.test", "member")).toEqual({ app: "tracker", email: "dev@x.test", role: "member", was: null });
   expect(await a.q("select role from core.app_roles where app = 'tracker' and email = 'dev@x.test'")).toEqual([{ role: "member" }]);
+  // The Access page's change log has it: the agent changed it for the admin who asked, on that request.
+  expect(await a.q("select subject, before, after, by, asked_by, request_id from core.app_access_log where app = 'tracker' order by id")).toEqual([{ subject: "dev@x.test", before: null, after: "member", by: "agent:tracker-bot", asked_by: "boss@x.test", request_id: boss.body.id }]);
   // An admin who is disabled afterwards authorises nothing, though their role row stays.
   await a.q("insert into core.users (workspace_id, email, name, role) values ($1, 'ghost@x.test', 'Ghost', 'member')", [a.ws]);
   await a.q("insert into core.app_roles (workspace_id, app, email, role) values ($1, 'tracker', 'ghost@x.test', 'admin')", [a.ws]);

@@ -120,21 +120,26 @@ test("the socket is group-writable only and answers HTTP", async () => {
   }
 });
 
-function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: string) => boolean } = {}) {
+function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: string) => boolean; routesOk?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ahq-cfg-"));
   const config = configStore(dir);
   const exposure = exposureStore(dir);
   const calls: string[] = [];
-  const ops: ExposureOps = { paths: { opt: join(dir, "opt"), data: dir, secrets: dir, dumps: dir, run: dir }, run: async () => ({ code: 0, out: "", err: "" }), compose: ["docker", "compose"], rerender: async (e) => void calls.push(`rerender ${e.mode}`), vault: () => undefined };
+  const ops: ExposureOps = { paths: { opt: join(dir, "opt"), data: dir, secrets: dir, dumps: dir, run: dir }, run: async () => ({ code: 0, out: "", err: "" }), compose: ["docker", "compose"], rerender: async (e) => void calls.push(`rerender ${e.mode}`), vault: (n) => (n === "cloudflared_credentials.json" ? JSON.stringify({ TunnelID: "123e4567-e89b-12d3-a456-426614174000" }) : undefined) };
   const alerts: string[] = [];
   const apply = applyConfig({
     config, exposure, ops,
     verify: async (e) => (o.verifyOk?.(e) ?? true ? { ok: true, url: "http://localhost:3121", notes: [] } : { ok: false, hop: `${e.mode}: did not answer` }),
-    resolve: async (mode) => {
+    resolve: async (mode, domain) => {
       if (mode === "public") return { mode: "public", ip: "203.0.113.7" };
       if (mode === "tailscale") return { mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7" };
+      if (mode === "cloudflare" && domain) return { mode: "cloudflare", domain };
       if (mode === "local") return { mode: "local", lan: false };
       throw new Error(`${mode} needs a domain`);
+    },
+    routes: async (e) => {
+      calls.push(`routes ${e.mode === "cloudflare" ? (e.hosts ?? []).join(",") : ""}`);
+      if (o.routesOk === false) throw new Error("cloudflared did not restart");
     },
     foreign: async (names, env) => void calls.push(`foreign ${names.join(",")}${Object.keys(env).length ? ` ${JSON.stringify(env)}` : ""}`),
     front: async (f) => {
@@ -254,4 +259,30 @@ test("an acknowledgement never overwrites an alert written meanwhile", async () 
   await store.alert("a1", "one");
   await Promise.all([store.ack(["a1"]), store.alert("a2", "two"), store.alert("a3", "three"), store.ack(["a2"])]);
   expect((await store.alerts()).map((a) => `${a.id}:${a.acked === true}`).sort()).toEqual(["a1:true", "a2:true", "a3:false"]);
+});
+
+test("app hostnames in other zones change only the tunnel's routes: no exposure switch, and a failure keeps the old routes", async () => {
+  const a = applier({ routesOk: true });
+  const cf = { exposure: "cloudflare", domain: "example.test" };
+  expect((await a.push({ ...cf, app_hosts: ["roadmap.other.test", "roadmap.other.test"] })).state).toBe("applied");
+  expect(a.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", hosts: ["roadmap.other.test"] });
+  // The same list again changes nothing; another list changes the routes alone (no verify, no other container).
+  const before = a.calls.length;
+  await a.push({ ...cf, revision: "r2", app_hosts: ["roadmap.other.test"] });
+  expect(a.calls.length).toBe(before);
+  expect((await a.push({ ...cf, revision: "r3", app_hosts: ["apps.third.test", "roadmap.other.test"] })).state).toBe("applied");
+  expect(a.calls.at(-1)).toBe("routes apps.third.test,roadmap.other.test");
+  expect(a.alerts).toEqual([]);
+  // A name that isn't a hostname is refused before anything changes.
+  expect((await a.push({ ...cf, revision: "r4", app_hosts: ["bad host"] })).state).toBe("failed");
+  expect(a.exposure.read()).toMatchObject({ hosts: ["apps.third.test", "roadmap.other.test"] });
+  // The list emptied: the extra routes go.
+  expect((await a.push({ ...cf, revision: "r5", app_hosts: [] })).state).toBe("applied");
+  expect(a.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test" });
+  const down = applier({ routesOk: false });
+  await down.push(cf);
+  const r = await down.push({ ...cf, revision: "r2", app_hosts: ["a.other.test"] });
+  expect(r.state).toBe("failed");
+  expect(r.detail).toContain("cloudflared did not restart");
+  expect(down.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test" });
 });

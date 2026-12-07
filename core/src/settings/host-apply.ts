@@ -29,6 +29,8 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   let closed = false;
   // The updater has been told the current state once since this kernel started.
   let started = false;
+  // The app hostnames the updater last took (null: not yet since this kernel started, so the startup push carries them).
+  let lastHosts: string | null = null;
 
   const changesOf = async (tx: Tx, ws: WorkspaceId, id: string) =>
     (await tx.query("select subject_key, subject, after, rev from core.revision_changes where workspace_id = $1 and revision_id = $2", [ws, id])).rows.map((r) => ChangeRow.parse(r)).filter((c) => hostSubject(c.subject, ws, ports));
@@ -88,8 +90,18 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     }
     // A module's own service reads only settings the catalog gives that module, as of r.
     const services = await moduleServices(tx, ws, own, async (module, key) => (ctx.catalog.decl(key)?.module === module ? asOf(key) : undefined));
+    // Every hostname an enabled app (or My apps) is shared at, but never the Board's own: the tunnel routes each, whatever its zone.
+    const mine = z.object({ host: z.string() }).safeParse(out.my_apps);
+    const hosts = await tx.query(
+      `select x.host from core.app_access x join core.apps a on a.workspace_id = x.workspace_id and a.name = x.app
+         join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+        where x.workspace_id = $1 and a.enabled and x.host is not null`,
+      [ws],
+    );
+    const board = new Set([out.board_hostname].filter((h): h is string => typeof h === "string"));
+    const appHosts = [...new Set([...hosts.rows.map((r) => String(r.host)), ...(mine.success ? [mine.data.host] : [])])].filter((h) => !board.has(h)).sort();
     const opt = (k: string) => (out[k] === null || out[k] === undefined ? {} : { [k]: out[k] });
-    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure ?? null, ...opt("domain"), ...opt("board_hostname"), ...opt("app_front"), ...opt("deadman_url"), foreign_enabled: foreign, foreign_env: foreignEnv, module_services: services });
+    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure ?? null, ...opt("domain"), ...opt("board_hostname"), ...opt("app_front"), app_hosts: appHosts, ...opt("deadman_url"), foreign_enabled: foreign, foreign_env: foreignEnv, module_services: services });
   }
 
   // What the host last ran for a subject: its latest change applied before r, else its value before the first change.
@@ -162,6 +174,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     const b = await store.tx((tx) => body(tx, Pending.parse({ workspace_id: row.workspace_id, id: "startup", seq: row.seq, by: { kind: "system" }, authority: "owner", via: "updater", undoes: null })));
     const res = HostResult.safeParse(await updater.config(b));
     started = res.success && res.data.state === "applied";
+    if (started) lastHosts = JSON.stringify(b.app_hosts ?? []);
     if (!started) console.error("settings: the updater did not take the startup state; it is pushed again at the next pass");
   }
 
@@ -178,7 +191,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     for (;;) {
       if (closed) return;
       const [r] = await pendingRows();
-      if (!r) return startup();
+      if (!r) return startup().then(syncHosts);
       const superseded = await store.tx(async (tx) => {
         const mine = await changesOf(tx, r.workspace_id, r.id);
         // Nothing the updater applies (its module is no longer foreign): settle it rather than block the queue.
@@ -202,7 +215,21 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
         return;
       }
       await settle(r, res.data);
+      if (res.data.state === "applied") lastHosts = JSON.stringify(b.app_hosts ?? []);
     }
+  }
+
+  // With nothing pending: an app shared at another hostname (a Board change that is no settings revision) is a change of the
+  // tunnel's routes, pushed as the current state; the updater changes nothing that is the same.
+  async function syncHosts(): Promise<void> {
+    if (!updater || !started || lastHosts === null) return;
+    const row = (await store.pool.query("select w.id as workspace_id, coalesce((select max(seq) from core.revisions v where v.workspace_id = w.id), 0) as seq from core.workspaces w order by w.created_at limit 1")).rows[0];
+    if (!row) return;
+    const b = await store.tx((tx) => body(tx, Pending.parse({ workspace_id: row.workspace_id, id: `hosts:${Date.now()}`, seq: row.seq, by: { kind: "system" }, authority: "owner", via: "updater", undoes: null })));
+    if (JSON.stringify(b.app_hosts ?? []) === lastHosts) return;
+    const res = HostResult.safeParse(await updater.config(b));
+    if (res.success && res.data.state === "applied") lastHosts = JSON.stringify(b.app_hosts ?? []);
+    else console.error(`settings: the updater did not take the app hostnames (${res.success ? (res.data.detail ?? "failed") : "malformed"}); they are pushed again at the next pass`);
   }
 
   // One pass at a time; an unreachable updater leaves revisions pending for the next pass.
