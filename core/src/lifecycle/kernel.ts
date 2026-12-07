@@ -9,7 +9,7 @@ import { adapterClient, detectSandbox, fileVault, isolatedRunner, ownServiceUrl,
 import { keyCheck, markSignedOut, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, createClaude, createModels, createOpenRouter, launcherClaudeBox } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
-import { computersOpts, installApps, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
+import { computersOpts, installApps, repoSettings, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
 import { adapterAt } from "./adapters.ts";
@@ -152,10 +152,13 @@ export async function runKernel(env: Env): Promise<void> {
   // The launcher runs the declared apps when the updater gives the kernel its address and key; the gate's app door is
   // where an app reaches the caller route.
   // Page renders run the computer image as one-shot jobs on the same launcher.
-  const agentsOrgs = () => (env.AIDENHQ_AGENTS_ORGS ?? "").split(",").map((o) => o.trim()).filter(Boolean);
+  // The agents org, the instance repo and the product repo are the owner's settings (the github module's `github_fleet_org` and
+  // `github_product_repo`, the core's `instance_repo`), read live like every setting.
+  const repos = repoSettings((k) => view?.get(ws, k));
+  const { agentsOrgs } = repos;
   const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), agentsOrgs, toolsUrl: "http://gate:3131/apps/v1", jobs: launcherJobs(launcherClient({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() })), ...(env.AIDENHQ_COMPUTER_IMAGE ? { renderImage: env.AIDENHQ_COMPUTER_IMAGE } : {}) } : undefined;
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
-  const computers = computersOpts(env, { vault, models, dataDir, agentsOrgs });
+  const computers = computersOpts(env, { vault, models, dataDir, ...repos });
   // Fetched third-party modules land in `<data>/modules` (its git cache beside it): the Library lists and installs from it and the module host loads each pin from it.
   const library = { root: join(dataDir, "modules"), fetch: { cacheDir: join(dataDir, "modules-cache") } };
   // The owner's Update now and Retry go through the same loop the hourly check does (a fresh one per call: it bills its own review).
