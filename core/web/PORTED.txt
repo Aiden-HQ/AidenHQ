@@ -1,3 +1,4 @@
+src/Accounts.tsx
 src/AddConnection.tsx
 src/agent-work.css
 src/AgentActivity.tsx
@@ -7,8 +8,8 @@ src/AskAiden.tsx
 src/ChatPane.tsx
 src/Drawer.tsx
 src/Explain.tsx
-src/Flow.tsx
 src/FirstRun.tsx
+src/Flow.tsx
 src/GettingStarted.tsx
 src/Library.tsx
 src/ListedConnections.tsx

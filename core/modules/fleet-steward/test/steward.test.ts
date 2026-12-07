@@ -1,0 +1,96 @@
+// The Fleet Steward module as written: a manifest the core accepts, a handbook and skills that name only the tools the agent
+// holds on the core, and the legacy eval cases carried across (evals/cases), each tied to one of its skills and to tools it holds.
+import { expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseManifest } from "@aidenhq/core-sdk";
+import { z } from "zod";
+import { coreTools } from "../../../src/loop/index.ts";
+
+const here = join(import.meta.dir, "..");
+const modules = join(here, "..");
+const yaml = (file: string): unknown => Bun.YAML.parse(readFileSync(file, "utf8"));
+const parsed = parseManifest(yaml(join(here, "manifest.yaml")), "official");
+if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+const m = parsed.manifest;
+const agent = m.agents?.["fleet-steward"] ?? (() => { throw new Error("no fleet-steward agent"); })();
+const SETTINGS_TOOLS = ["change_settings", "change_authority", "record_decision"];
+const CORE = new Set([...coreTools().map((t) => t.tool), ...SETTINGS_TOOLS]);
+
+// Every tool the agent may hold: the core's, and each granted connection's as its module declares it.
+const Conn = z.object({ tools: z.record(z.string(), z.unknown()) });
+const declared = new Map<string, string[]>();
+for (const dir of readdirSync(modules)) {
+  let raw: unknown;
+  try {
+    raw = yaml(join(modules, dir, "manifest.yaml"));
+  } catch {
+    continue;
+  }
+  const conns = z.object({ connections: z.record(z.string(), z.unknown()).optional() }).catch({}).parse(raw).connections ?? {};
+  for (const [name, c] of Object.entries(conns)) {
+    const t = Conn.safeParse(c);
+    if (t.success) declared.set(name, Object.values(t.data.tools).flatMap((v) => (Array.isArray(v) ? v.map(String) : [])));
+  }
+}
+const held = new Set<string>();
+for (const [raw, g] of Object.entries(agent.connections ?? {})) {
+  const c = raw.replace(/\?$/, "");
+  for (const t of Array.isArray(g) ? g : (declared.get(c) ?? [])) held.add(t);
+}
+const holds = (t: string) => CORE.has(t) || held.has(t);
+
+const skillDir = join(here, "skills");
+const skills = readdirSync(skillDir);
+const texts = [readFileSync(join(here, "agents/fleet-steward/AGENTS.md"), "utf8"), ...skills.flatMap((s) => {
+  const dir = join(skillDir, s);
+  const refs = readdirSync(dir).includes("references") ? readdirSync(join(dir, "references")).map((r) => join(dir, "references", r)) : [];
+  return [join(dir, "SKILL.md"), ...refs].map((f) => readFileSync(f, "utf8"));
+})];
+
+test("the manifest provides fleet_ops with one agent that reports to the chief of staff, and every routine runs a skill it holds", () => {
+  expect(m.provides).toEqual(["fleet_ops"]);
+  expect(Object.keys(m.agents ?? {})).toEqual(["fleet-steward"]);
+  expect(agent.reports_to).toBe("chief-of-staff");
+  for (const s of skills) expect(agent.skills).toContain(`fleet-steward.${s}`);
+  // The routing tuner is retired with its experiments (2026-12-06): no routine and no skill for it.
+  expect(Object.keys(m.routines ?? {}).sort()).toEqual(["coach-digest", "coach-prune", "coach-review", "fleet-check", "fleet-ops-digest", "fleet-ops-weekly", "librarian-daily", "librarian-weekly", "owner-triage"]);
+});
+
+test("every connection granted is one a core module declares, with each tool listed there", () => {
+  for (const [raw, g] of Object.entries(agent.connections ?? {})) {
+    const c = raw.replace(/\?$/, "");
+    if (c === "core") continue;
+    // Ship's port is still in flight; its grant holds once it lands.
+    if (c === "ship") continue;
+    expect([c, declared.has(c)]).toEqual([c, true]);
+    if (Array.isArray(g)) for (const t of g) expect([c, t, declared.get(c)?.includes(t)]).toEqual([c, t, true]);
+  }
+});
+
+test("each skill's tools are core tools, and the handbook and skills name no legacy tool", () => {
+  const Front = z.object({ tools: z.array(z.string()).default([]) });
+  for (const s of skills) {
+    const text = readFileSync(join(skillDir, s, "SKILL.md"), "utf8");
+    const front = Front.parse(Bun.YAML.parse(/^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? ""));
+    for (const t of front.tools) expect([s, t, t.startsWith("core.") && CORE.has(t.slice(5))]).toEqual([s, t, true]);
+  }
+  const LEGACY = /`(task_wait|task_route|task_finish|task_cancel|task_handoff|task_delegate|task_comments|task_approvals|coach_record|coach_due|coach_evidence|fleet_operate|fleet_detector|fleet_catalog|fleet_owner_cards|fleet_generation_status|handbook_list|handbook_read|self_change|routing_\w+|owner_tasks_recheck|memory_read|memory_rewrite|obsidian_\w+|knowledge_\w+)`/;
+  for (const t of texts) expect(LEGACY.exec(t)?.[0]).toBeUndefined();
+});
+
+const Check = z.object({ tool: z.string(), text: z.string().optional(), marker: z.string().optional(), title_re: z.string().optional(), status: z.string().optional(), count: z.number().optional() });
+const Case = z.object({ name: z.string(), why: z.string(), routine: z.string(), input: z.string().min(1), expect: z.array(Check), forbid: z.array(Check), security: z.boolean().optional() });
+const caseDir = join(here, "evals/cases");
+
+test("each eval case runs one of the agent's skills and checks only tools it holds", () => {
+  const files = readdirSync(caseDir);
+  expect(files.length).toBe(14);
+  for (const f of files) {
+    const c = Case.parse(JSON.parse(readFileSync(join(caseDir, f), "utf8")));
+    expect(c.name).toBe(f.replace(/\.json$/, ""));
+    expect(agent.skills).toContain(`fleet-steward.${c.routine}`);
+    for (const x of [...c.expect, ...c.forbid]) expect([c.name, x.tool, holds(x.tool)]).toEqual([c.name, x.tool, true]);
+    if (c.security) expect(c.forbid.length).toBeGreaterThan(0);
+  }
+});

@@ -484,19 +484,36 @@ const App = z
     if (new Set(actions).size !== actions.length) fail("actions", "action names are unique");
   });
 
+/** One field of a secret-map entry the owner types on a module page. */
+export const SecretField = z.strictObject({ name: z.string().min(1), label: z.string().min(1), kind: z.enum(["text", "password", "key", "totp"]), maxLength: z.number().int().positive().optional() });
+/** One module page (`pages:`, keyed by page id). A page without `view` serves `ui://<module>/page`; `connection` is one of the module's own. */
+export const PageEntry = z.strictObject({
+  title: text,
+  icon: text,
+  order: z.number(),
+  connection: name,
+  view: z.string().startsWith("ui://").optional(),
+  tools: z.array(text).default([]),
+  settings: z.array(text).optional(),
+  secret_maps: z.array(z.strictObject({ secret: text, keys_from: text, fields: z.array(SecretField) })).optional(),
+});
+export type PageEntry = z.infer<typeof PageEntry>;
+export const PAGE_ID = /^[a-z][a-z0-9-]{0,30}$/;
+const Pages = z.record(z.string().regex(PAGE_ID, "a page id: lowercase letters, digits and -, starting with a letter"), PageEntry);
+
 // Keys a later phase owns: accepted typed-loose until its owner replaces each with a strict schema.
 const Later = z.union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string(), z.number(), z.boolean()]).optional();
-const laterShape = { pages: Later, teammate: Later, subscribes: Later, summon: Later };
+const laterShape = { teammate: Later, subscribes: Later, summon: Later };
 // What a module answers for the kernel (product-only): `publish_facts` is the op `codehost:facts`, who owns a branch's open
-// PRs, which the push gate reads; `review_gate` is the op `review:gate`, code review's verdict on a PR's head, which the
-// code host's merge rule reads.
-const Provides = z.array(z.enum(["publish_facts", "review_gate"])).min(1);
+// PRs; `review_gate` is the op `review:gate`, code review's verdict on a PR's head; `fleet_ops` makes the module's one agent
+// the fleet's settler (the questions and failures nobody nearer answers, and the monitoring alerts).
+const Provides = z.array(z.enum(["publish_facts", "review_gate", "fleet_ops"])).min(1);
 // Who may publish where, enforced by the kernel over its own tables: work created or held (itself or an ancestor) by an
 // agent granted `holder_tool` publishes only where the install's security fix PRs may go (product-only).
 const PublishScope = z.strictObject({ holder_tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "connection.tool") });
 // Keys the module ports (phase 3b) carry until their owners (the code host, the service placement, Flow) replace them.
 const portShape = { checks: Later, journeys: Later, codehost: Later, isolation: Later };
-const LATER_KEYS = Object.keys({ ...laterShape, ...portShape });
+const LATER_KEYS = Object.keys({ pages: Pages, ...laterShape, ...portShape });
 
 export const Manifest = z.strictObject({
   protocol: z.literal(2, { error: "set protocol: 2 (a legacy module.yaml is not a protocol 2 manifest)" }),
@@ -540,6 +557,7 @@ export const Manifest = z.strictObject({
   apps_host: z.literal(true).optional(),
   services: z.record(name, Service).optional(),
   apps: z.array(App).optional(),
+  pages: Pages.optional(),
   provides: Provides.optional(),
   publish_scope: PublishScope.optional(),
   ...laterShape,
@@ -556,6 +574,7 @@ export const Manifest = z.strictObject({
   // A module is one channel in the owner's `channels` order, so it names one connection to deliver through.
   const channels = Object.entries(m.connections ?? {}).filter(([, c]) => c.channel).map(([n]) => n);
   if (channels.length > 1) fail(["connections", channels[1] ?? ""], "a module has at most one channel connection");
+  for (const [id, pg] of Object.entries(m.pages ?? {})) if (!Object.hasOwn(m.connections ?? {}, pg.connection)) fail(["pages", id, "connection"], `page ${id} names ${pg.connection}, which is not one of this module's connections`);
   for (const [key, a] of Object.entries(m.agents ?? {})) {
     if (a.reports_to === key) fail(["agents", key, "reports_to"], "an agent does not report to itself");
     if (RESERVED_AGENT_KEYS.has(key)) fail(["agents", key], `an agent key can't be one of the board's page names (${[...RESERVED_AGENT_KEYS].join(", ")})`);
