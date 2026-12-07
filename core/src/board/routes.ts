@@ -7,7 +7,7 @@ import { facts } from "../memory/index.ts";
 import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, seen, chatOff, settleChat, sideChat, skipStep, snooze, startChat, stop, stopRun, type Plan, type W } from "../work/index.ts";
 import {
   Agents, AgentPage as AgentPageOut, Board, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
-  ChatSettle, ChatSettled, NewChat, NewChatOut, SideChat, SideChatAsk, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
+  ChatsPage, ChatSettle, ChatSettled, NewChat, NewChatOut, SideChat, SideChatAsk, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
   AgentMemory, AgentStop, AgentStopped, ModuleContents, Scorecard, Teammates, TeammateStarted,
 } from "./contract.ts";
 import type { BoardDeps } from "./ports.ts";
@@ -193,6 +193,8 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           if (!t) return notFound("task");
           const agent = ctx.input.to === "me" ? undefined : AgentId.safeParse(ctx.input.to);
           if (agent && !(agent.success && (await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [ctx.ws, agent.data])).rowCount)) return refuse("unknown_agent", "no such teammate");
+          // A chat stays with its agent: its messages, its lists and its thread all name that one.
+          if ((await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and chat_agent is not null", [ctx.ws, t.id])).rowCount) return refuse("chat_agent", "a chat stays with its agent; start a task for someone else instead");
           const x = w(tx, ctx.ws);
           // The reassignment stops the previous run (A7) first, so the note is input only for the new assignee.
           await assign(x, t.id, { to: agent?.success ? { agent: agent.data } : { user: o.user }, by: o.by, authority: await authorityFor(x, o.by) });
@@ -487,11 +489,11 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       method: "GET",
       path: "/api/agents/:key/chats",
       auth: "session",
-      input: NoInput,
+      input: ChatsPage,
       output: Chats,
       async handle(ctx) {
         if (!ctx.user) return noOwner;
-        return (await store.tx((tx) => chatsOf(tx, ctx.ws, ctx.params.key ?? ""))) ?? notFound("agent");
+        return (await store.tx((tx) => chatsOf(tx, ctx.ws, ctx.params.key ?? "", ctx.input))) ?? notFound("agent");
       },
     }),
     route({

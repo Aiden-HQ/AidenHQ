@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
-import { comment, settleChat, sideChat, startChat } from "../../src/work/index.ts";
+import { comment, createTask, settleChat, sideChat, startChat } from "../../src/work/index.ts";
 import { answer, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
@@ -82,6 +82,26 @@ test("a chat is settled only at rest, and only a chat", async () => {
 
   const task = await w.task(agent, { title: "plain" });
   expect(await w.tx((x) => settleChat(x, task, true, w!.owner))).toMatchObject({ code: "not_a_chat" });
+});
+
+test("a chat settles once its last turn has failed for good and its handed-out work is finished", async () => {
+  w = await loopWorld({ attempts: 1 });
+  const agent = await w.agent("aiden");
+  w.replyAs(agent, { status: 500, body: "down" });
+  const chat = await chatWith(w, agent, "hello");
+  await until("the turn fails", async () => (await w?.attempts(chat))?.at(-1)?.state === "failed" || undefined);
+  await until("the failure reply", async () => (await replies(w as LoopWorld, chat)).length || undefined);
+  // The input that failed for good waits for a retry or a new message: the chat is at rest.
+  expect(await w.tx((x) => settleChat(x, chat, true, w!.owner))).toEqual({ settled: true });
+  await w.tx((x) => settleChat(x, chat, false, w!.owner));
+
+  // The stalled-work check a chat's `task_create` schedules is no work handed out; a task under it still open is.
+  const under = (title: string, markers: string[]) => w!.tx((x) => createTask(x, { title, assignee: { agent }, parent: chat, markers, by: w!.owner, authority: "owner", hold: true }));
+  await under("check on the research", [`check:${chat}`]);
+  expect(await w.tx((x) => settleChat(x, chat, true, w!.owner))).toEqual({ settled: true });
+  await w.tx((x) => settleChat(x, chat, false, w!.owner));
+  await under("research the market", []);
+  expect(await w.tx((x) => settleChat(x, chat, true, w!.owner))).toMatchObject({ code: "chat_busy" });
 });
 
 test("a side chat is linked to its task, shows the task as data, and never wakes the task's agent", async () => {

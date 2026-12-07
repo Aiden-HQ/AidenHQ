@@ -569,9 +569,9 @@ test("a stop batched after the owner's message stops the run that message starts
     expect(await s.w.pending(agent, chat)).toMatchObject({ live_run: null });
     expect((await s.w.attempts(chat)).filter((a) => a.state === "running")).toEqual([]);
     gate.resolve();
-    // The chat moved to another agent on the Board: the old pointer stops nothing of the new assignee's.
+    // The task moved to another agent (a chat no longer can; this is a pointer left from before): it stops nothing of the new assignee's.
     const other = await s.w.agent("other-aide");
-    await s.w.q("update core.tasks set assignee_agent_id = $2 where id = $1", [chat, other]);
+    await s.w.q("update core.tasks set assignee_agent_id = $2, chat_agent = null where id = $1", [chat, other]);
     await s.post({ id: "b3", text: "/stop", owner: true });
     await drained(s, sub);
     expect((await s.w.q("select body from events.log where kind = 'stop.outcome' order by position")).map((r) => r.body.why ?? r.body.outcome)).toEqual(["stopped", expect.stringContaining("has no chat it is assigned")]);

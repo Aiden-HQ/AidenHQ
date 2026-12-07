@@ -41,8 +41,8 @@ export function sendRequests() {
 export const chatApi = {
   /** The roster: who the composer offers for @-mentions (`hasChat`) and their faces. */
   agents: () => kernel.get<Of<typeof C.Agents>>("/api/agents"),
-  /** An agent's chats: the channel chat (`current`, `currentRow`) and every other one in `earlier`, active before settled, newest first. */
-  chats: (agent: string) => kernel.get<Chats>(path`/api/agents/${agent}/chats`),
+  /** An agent's chats: the channel chat (`current`, `currentRow`) and a page of the others in `earlier` (`more`: older ones follow from `offset`), active before settled, newest first. */
+  chats: (agent: string, offset = 0) => (offset ? kernel.get<Chats>(path`/api/agents/${agent}/chats`, { offset }) : kernel.get<Chats>(path`/api/agents/${agent}/chats`)),
   /** The conversation: the task's comments. */
   thread: (task: string) => kernel.get<Thread>(path`/api/tasks/${task}`),
   /** A message from the owner to one chat. `request` is made once per send and resent on a retry: a repeat returns the message already posted. */

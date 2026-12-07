@@ -248,11 +248,13 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
     if (chats.has(issue.id)) {
       const marked = CHAT_AGENT.exec(issue.description ?? "")?.[1];
       chat = "agent" in assignee ? assignee.agent : marked ? agentOf(marked) : undefined;
-      if (status === "open" && !("agent" in assignee)) {
-        const held = chat && (await enabled(tx, ws, chat)) ? chat : (await agentByKey(tx, ws, CHIEF))?.id;
-        if (!held) throw new Error(`the open chat has no enabled agent or ${CHIEF} to hold it`);
+      // Handed back to the owner: the agent holds it again (a message sent in it, even in a finished chat, reaches that agent); an open one
+      // whose agent is retired goes to the chief of staff.
+      if (!("agent" in assignee)) {
+        const held = chat && (status !== "open" || (await enabled(tx, ws, chat))) ? chat : status === "open" ? (await agentByKey(tx, ws, CHIEF))?.id : undefined;
+        if (status === "open" && !held) throw new Error(`the open chat has no enabled agent or ${CHIEF} to hold it`);
         chat = held;
-        assignee = { agent: held };
+        if (held) assignee = { agent: held };
       }
       if (!chat) await listed(tx, ws, ctx.stage, { kind: "chat", ref: ref(issue), why: "imported as a task: its agent is not in the new core" });
     }

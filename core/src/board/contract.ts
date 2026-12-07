@@ -407,7 +407,9 @@ export type AgentPage = z.infer<typeof AgentPage>;
 export const ChatRow = z.object({ task: TaskRef, open: z.boolean(), settled: z.boolean(), current: z.boolean(), updatedAt: At });
 export type ChatRow = z.infer<typeof ChatRow>;
 /** An agent's chats, active before settled, newest first: `currentRow` is the channel chat, `earlier` every other one (side chats are on their task). */
-export const Chats = z.object({ current: Id.nullable(), currentRow: ChatRow.nullable(), earlier: z.array(ChatRow) });
+/** `more`: older chats follow past this page (`offset` in `ChatsPage`). */
+export const Chats = z.object({ current: Id.nullable(), currentRow: ChatRow.nullable(), earlier: z.array(ChatRow), more: z.boolean() });
+export const ChatsPage = z.object({ offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(100).default(50) });
 
 // --- Agents door: teammates, memory, scorecard, stop now, a module page's contents ---
 /** `ref` is `<module>:<key>`, what start takes; `connections` are its module's connections not yet connected. */

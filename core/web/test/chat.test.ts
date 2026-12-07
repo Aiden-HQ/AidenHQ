@@ -23,7 +23,7 @@ const thread = (o: Record<string, unknown> = {}) => ({
 });
 const agent = (key: string, name: string) => ({ id: `id-${key}`, key, name, model: "m", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 1, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: true });
 const chatRow = (id: string, title: string, o: Record<string, unknown> = {}) => ({ task: { id, identifier: `WOR-${id.length}`, title }, open: true, settled: false, current: false, updatedAt: "2026-12-01T08:00:00Z", ...o });
-const chats = (current: string | null, earlier: unknown[] = []) => ({ current, currentRow: current ? chatRow(current, "Chat with Aiden", { current: true }) : null, earlier });
+const chats = (current: string | null, earlier: unknown[] = [], more = false) => ({ current, currentRow: current ? chatRow(current, "Chat with Aiden", { current: true }) : null, earlier, more });
 const agents = { roster: [agent("chief-of-staff", "Aiden"), agent("max", "Max")], attention: { failed: [], idle: [], behind: [] } };
 
 class FakeSource {
@@ -56,7 +56,7 @@ function routes(state: { thread: unknown }, extra: (path: string, method: string
     if (own !== undefined) return own;
     if (path === "/api/agents") return answer(agents);
     if (path === "/api/agents/chief-of-staff/chats") return answer(chats("t-chat", [chatRow("t-old", "Planning the quarter", { open: false })]));
-    if (path === "/api/agents/max/chats") return answer({ current: "t-max", currentRow: chatRow("t-max", "Chat with Max", { current: true }), earlier: [] });
+    if (path === "/api/agents/max/chats") return answer({ current: "t-max", currentRow: chatRow("t-max", "Chat with Max", { current: true }), earlier: [], more: false });
     if (path === "/api/tasks/t-chat") return answer(state.thread);
     if (path === "/api/tasks/t-max") return answer(thread({ id: "t-max", identifier: "WOR-2", title: "Chat with Max", comments: [comment("m1", "me", "hi Max")] }));
     if (/^\/api\/agents\/[^/]+\/chat$/.test(path) && method === "POST") return answer({ task: "t-chat", comment: "c9" });
@@ -69,9 +69,9 @@ const type = async (box: HTMLTextAreaElement, text: string) => {
   await act(async () => box.dispatchEvent(new Event("input", { bubbles: true })));
 };
 const enter = (box: HTMLElement) => act(async () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
-const open = async (state: { thread: unknown }, extra?: (path: string, method: string, body: unknown) => unknown) => {
+const open = async (state: { thread: unknown }, extra?: (path: string, method: string, body: unknown) => unknown, strict = false) => {
   stubGlobal("EventSource", FakeSource);
-  const m = await mountApp("#/", routes(state, extra));
+  const m = await mountApp("#/", routes(state, extra), { strict });
   await key("j", { metaKey: true });
   await settle();
   return m;
@@ -387,14 +387,14 @@ describe("a chat that doesn't exist yet", () => {
 describe("several chats", () => {
   const panel = (el: Element) => el.querySelector("#ask-aiden")!;
 
-  it("starts a new chat beside the others from the list, and shows its thread", async () => {
+  it("starts a new chat beside the others from the list, and shows its thread (under StrictMode, as the Board mounts)", async () => {
     const made = { id: "t-new", identifier: "WOR-9", title: "Where is the offsite?", comments: [comment("n1", "me", "Where is the offsite?")] };
     const state = { thread: thread() };
     const { el, sent } = await open(state, (path, method) => {
       if (path === "/api/chats" && method === "POST") return answer({ identifier: "WOR-9", task: "t-new", comment: "n1" });
       if (path === "/api/tasks/t-new") return answer(thread(made));
       return undefined;
-    });
+    }, true);
     await act(async () => panel(el).querySelector<HTMLButtonElement>('[aria-label="Chats"]')!.click());
     await act(async () => [...panel(el).querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "New chat")!.click());
     await settle();
@@ -411,6 +411,23 @@ describe("several chats", () => {
     await enter(panel(el).querySelector("textarea")!);
     await settle();
     expect(sent.find((s) => s.path === "/api/tasks/t-new/comments")?.body).toEqual({ body: "and the date?", request: expect.stringMatching(UUID) });
+  });
+
+  it("loads older chats on request, a page at a time", async () => {
+    const calls: string[] = [];
+    const { el } = await open({ thread: thread() }, (path) => {
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats("t-chat", [chatRow("t-a", "Newest")], true));
+      if (path.startsWith("/api/agents/chief-of-staff/chats?")) return (calls.push(path), answer(chats("t-chat", [chatRow("t-b", "Older", { settled: true })], false)));
+      return undefined;
+    });
+    await act(async () => panel(el).querySelector<HTMLButtonElement>('[aria-label="Chats"]')!.click());
+    expect(panel(el).textContent).toContain("Newest");
+    expect(panel(el).textContent).not.toContain("Older");
+    await act(async () => [...panel(el).querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Show older chats")!.click());
+    await settle();
+    expect(calls).toEqual(["/api/agents/chief-of-staff/chats?offset=1"]);
+    expect(panel(el).textContent).toContain("Older");
+    expect([...panel(el).querySelectorAll("button")].some((b) => b.textContent === "Show older chats")).toBe(false);
   });
 
   it("opens another chat from the list with its composer, and settles and brings it back", async () => {

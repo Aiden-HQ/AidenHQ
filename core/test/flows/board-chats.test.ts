@@ -46,6 +46,26 @@ test("an agent's chats are separate tasks, listed beside its channel chat", asyn
   expect((await x.call("POST", "/api/chats", { input: { agent: "helper", text: "hello?" } })).body).toMatchObject({ code: "unknown_agent" });
 });
 
+test("chats are listed a page at a time, and a chat stays with its agent", async () => {
+  const x = (w = await boardWorld());
+  await x.agent("helper");
+  const other = await x.agent("other");
+  const made = [await newChat(x, "helper", "one"), await newChat(x, "helper", "two"), await newChat(x, "helper", "three")];
+  const page = async (offset: number, limit: number) => Listed.extend({ more: z.boolean() }).parse((await x.call("GET", "/api/agents/:key/chats", { params: { key: "helper" }, input: { offset, limit } })).body);
+  const first = await page(0, 2);
+  expect([first.earlier.length, first.more]).toEqual([2, true]);
+  const second = await page(2, 2);
+  expect([second.earlier.length, second.more]).toEqual([1, false]);
+  expect([...first.earlier, ...second.earlier].map((r) => r.task.id).sort()).toEqual([...made].sort());
+
+  // Reassigning a chat, to another agent or to the owner, is refused: its messages would reach someone it is not with.
+  expect(await x.call("POST", "/api/tasks/:id/assign", { params: { id: made[0]! }, input: { to: other } })).toMatchObject({ status: 422, body: { code: "chat_agent" } });
+  expect(await x.call("POST", "/api/tasks/:id/assign", { params: { id: made[0]! }, input: { to: "me" } })).toMatchObject({ body: { code: "chat_agent" } });
+  // The database holds the same line for any other write: a chat is never held by a person or another agent.
+  await expect(x.q("update core.tasks set assignee_agent_id = null, assignee_user_id = $2 where id = $1", [made[0], x.ownerId])).rejects.toThrow();
+  await expect(x.q("update core.tasks set assignee_agent_id = $2 where id = $1", [made[0], other])).rejects.toThrow();
+});
+
 test("a settled chat leaves the active list and comes back when reopened", async () => {
   const x = (w = await boardWorld());
   await x.agent("helper");

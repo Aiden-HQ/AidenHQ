@@ -244,8 +244,10 @@ describe("cutover tasks", () => {
       retiredDone: await issue(s, { n: 23, status: "done", agent: s.pc.old, byUser: true }),
       retiredOpen: await issue(s, { n: 24, status: "todo", agent: s.pc.old, byUser: true }),
       plain: await issue(s, { n: 25, status: "todo", agent: s.pc.eng, byUser: true }),
+      // Handed back to the owner and then finished: a message sent in it later still reaches the agent.
+      finished: await issue(s, { n: 27, status: "done", user: s.pc.user, byUser: true, description: marker(s.pc.eng) }),
     };
-    await s.w.db.owner.tx((tx) => tx.query("insert into cutover_pc.issue_labels (issue_id, label_id, company_id) select x, $2, $3 from unnest($1::uuid[]) x", [[chats.handedBack, chats.assigned, chats.retiredDone, chats.retiredOpen], label, s.pc.work]));
+    await s.w.db.owner.tx((tx) => tx.query("insert into cutover_pc.issue_labels (issue_id, label_id, company_id) select x, $2, $3 from unnest($1::uuid[]) x", [[chats.handedBack, chats.assigned, chats.retiredDone, chats.retiredOpen, chats.finished], label, s.pc.work]));
     // A settlement holds only if nothing happened on the chat since (the legacy Board's `stillSettled`): the issue changed a day ago.
     const stale = await issue(s, { n: 26, status: "done", agent: s.pc.eng, byUser: true });
     await s.w.db.owner.tx((tx) => tx.query("insert into cutover_pc.issue_labels (issue_id, label_id, company_id) values ($1, $2, $3)", [stale, label, s.pc.work]));
@@ -263,5 +265,6 @@ describe("cutover tasks", () => {
     expect(retiredDone.chat_agent).not.toBe(s.core.chief);
     expect([retiredOpen.chat_agent, retiredOpen.assignee_agent_id]).toEqual([s.core.chief, s.core.chief]);
     expect([plain.chat_agent, plain.settled_at]).toEqual([null, null]);
+    expect([(await row(27)).chat_agent, (await row(27)).assignee_agent_id, (await row(27)).assignee_user_id]).toEqual([s.core.eng, s.core.eng, null]);
   });
 });

@@ -139,7 +139,7 @@ function AskPanel({ mobile, go, onSignIn, toast }: Props) {
               <b>Chats with {agent.name}</b>
               <Button size="sm" onClick={() => show("new")}>New chat</Button>
             </div>
-            {chats.data ? <ChatList chats={chats.data} href={(task) => `#/agents/t/${agent.key}/c/${task}`} onPick={(task) => show(task)} selected={store.chat ?? chats.data.current ?? undefined} /> : chats.error ? <p className="ask-empty">Couldn't load the chats: {chats.error}</p> : <p className="ask-empty">Loading…</p>}
+            {chats.data ? <ChatList agent={agent.key} chats={chats.data} href={(task) => `#/agents/t/${agent.key}/c/${task}`} onPick={(task) => show(task)} selected={store.chat ?? chats.data.current ?? undefined} /> : chats.error ? <p className="ask-empty">Couldn't load the chats: {chats.error}</p> : <p className="ask-empty">Loading…</p>}
           </div>
         ) : store.chat === "new" ? (
           <NewChat key={`new:${agent.key}`} agent={agent} mobile={mobile} mates={mates} onSignIn={onSignIn} started={(task) => show(task)} />

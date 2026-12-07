@@ -116,6 +116,7 @@ describe("Teammates", () => {
               { task: { id: "t-new", identifier: "WOR-4", title: "Offsite plans" }, open: true, settled: false, current: false, updatedAt: "2026-12-06T00:00:00Z" },
               { task: { id: "t-old", identifier: "WOR-3", title: "Last week" }, open: true, settled: true, current: false, updatedAt: "2026-12-01T00:00:00Z" },
             ],
+            more: false,
           };
         if (p === "/api/tasks/t-chat/comments" && m === "POST") return { task: "t-chat", comment: "c3" };
         return undefined;

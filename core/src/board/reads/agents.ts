@@ -201,23 +201,25 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: 
   };
 }
 
-/** The agent's chats: the channel chat (`current`) and its others, active before settled, newest first. Side chats are listed on their task. */
-export async function chatsOf(tx: Tx, ws: WorkspaceId, key: string): Promise<{ current: string | null; currentRow: ChatRow | null; earlier: ChatRow[] } | undefined> {
+const ChatSql = z.object({ id: z.string(), number: Num, title: z.string(), status: z.string(), updated_at: z.date(), settled_at: z.date().nullable() });
+const CHAT_COLUMNS = "t.id, t.number, t.title, t.status, t.updated_at, t.settled_at";
+
+/** The agent's chats: the channel chat (`current`, on every page) and a page of its others, active before settled, newest first. Side chats are listed on their task. */
+export async function chatsOf(tx: Tx, ws: WorkspaceId, key: string, page: { offset: number; limit: number }): Promise<{ current: string | null; currentRow: ChatRow | null; earlier: ChatRow[]; more: boolean } | undefined> {
   const cur = await tx.query("select id, chat_task from core.agents where workspace_id = $1 and key = $2", [ws, key]);
   if (!cur.rows[0]) return undefined;
   const current = z.string().nullable().parse(cur.rows[0].chat_task);
-  // The channel chat is read on its own, so the history limit can never hide its row.
-  const { rows } = await tx.query(
-    `select t.id, t.number, t.title, t.status, t.updated_at, t.settled_at from core.tasks t
-     where t.workspace_id = $1 and (t.id = $3 or (t.chat_agent = $2 and t.aside_of is null))
-     order by (t.id = $3) desc, (t.settled_at is not null or t.status in ('done', 'cancelled')), t.updated_at desc limit 201`,
-    [ws, cur.rows[0].id, current],
-  );
-  const all = rows.map((x): ChatRow => {
-    const t = z.object({ id: z.string(), number: Num, title: z.string(), status: z.string(), updated_at: z.date(), settled_at: z.date().nullable() }).parse(x);
+  const row = (x: unknown): ChatRow => {
+    const t = ChatSql.parse(x);
     return { task: { id: t.id, identifier: identifier(t.number), title: t.title }, open: t.status === "open" || t.status === "waiting_owner", settled: t.settled_at !== null, current: t.id === current, updatedAt: iso(t.updated_at) };
-  });
-  return { current, currentRow: all.find((c) => c.current) ?? null, earlier: all.filter((c) => !c.current) };
+  };
+  const own = current ? await tx.query(`select ${CHAT_COLUMNS} from core.tasks t where t.workspace_id = $1 and t.id = $2`, [ws, current]) : undefined;
+  const { rows } = await tx.query(
+    `select ${CHAT_COLUMNS} from core.tasks t where t.workspace_id = $1 and t.chat_agent = $2 and t.aside_of is null and t.id is distinct from $3::uuid
+     order by (t.settled_at is not null or t.status in ('done', 'cancelled')), t.updated_at desc, t.id offset $4 limit $5`,
+    [ws, cur.rows[0].id, current, page.offset, page.limit + 1],
+  );
+  return { current, currentRow: own?.rows[0] ? row(own.rows[0]) : null, earlier: rows.slice(0, page.limit).map(row), more: rows.length > page.limit };
 }
 
 /** Teammate keys in Get started's order: a declared `first` rank, then by key. Undefined without a registry. */

@@ -352,7 +352,11 @@ function FirstMessage({ agent, mobile, mates, onSignIn, intercept, seed, onSeede
 export function NewChat({ agent, mobile, mates, onSignIn, started }: Pick<Chat, "agent" | "mobile" | "mates" | "onSignIn"> & { started: (task: string) => void }) {
   // The chat is opened only if this view is still the one showing: the owner may have moved on while the first message was in flight.
   const here = useRef(true);
-  useEffect(() => () => void (here.current = false), []);
+  // Set in the effect itself: StrictMode runs it, its cleanup and it again, and the second run must find the view live.
+  useEffect(() => {
+    here.current = true;
+    return () => void (here.current = false);
+  }, []);
   const send = async (text: string, files: File[]) => {
     if (!text.trim()) return;
     try {
