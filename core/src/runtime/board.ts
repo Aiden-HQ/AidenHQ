@@ -45,7 +45,7 @@ import { whyNot, type WhyNot } from "../sources/index.ts";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
 import { ADDED_MODULE, KERNEL_DIGEST, KIT_KINDS, kitFiles, libraryListings, ownerAction, resolveRoute, savedMarketplaces, seedKernelModule, signinOrigin, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { MODULE_BOUNDS } from "../sandbox/index.ts";
-import { EMBEDDING_MODEL } from "../models/index.ts";
+import { EMBEDDING_MODEL, type Models } from "../models/index.ts";
 import type { Settings, SettingsPorts, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import { todayPort } from "./today.ts";
@@ -67,8 +67,8 @@ export type BoardOpts = {
   provider?: (store: Store) => ProviderSignin;
   // Agents › Modules and the Library: where fetched modules land and how git fetches them.
   library?: { root: string; fetch: FetchOpts };
-  // Task search's embeddings (`models.embed`); absent, search is keyword-only.
-  search?: { model?: string; embed?: SearchPorts["embed"] };
+  // Task search's embeddings (`models.embed`; absent, search is keyword-only) and, with `models`, its summaries (setting `search_summaries`).
+  search?: { model?: string; embed?: SearchPorts["embed"]; models?: Models };
   // The models' catalog (`models.catalog`) for the role picker; absent, its route refuses `not_wired`.
   models?: ModelsPort;
   pingMs?: number;
@@ -258,7 +258,12 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
   const origin = o.origin ?? http.url;
   const https = origin.startsWith("https:") ? new URL(origin) : undefined;
   const hub = startHub(store, o.pingMs === undefined ? {} : { pingMs: o.pingMs });
-  const search: SearchPorts = { model: o.search?.model ?? EMBEDDING_MODEL, ...(o.search?.embed ? { embed: o.search.embed } : {}), billing: p.billing };
+  const search: SearchPorts = {
+    model: o.search?.model ?? EMBEDDING_MODEL,
+    ...(o.search?.embed ? { embed: o.search.embed } : {}),
+    ...(o.search?.models ? { summaries: { on: () => p.view.get(o.ws, "search_summaries") === "on", models: o.search.models } } : {}),
+    billing: p.billing,
+  };
   const indexer = startSearchIndexer(store, search);
   const m = p.modules;
   // The pages of the modules running now: a module turned off leaves the registry, and its pages with it.

@@ -267,6 +267,12 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     default: "send",
     values: ["send", "mute"],
   },
+  search_summaries: {
+    title: "Task search summaries",
+    doc: "on: a cheap model writes a short summary and tags for each task whose text changed, which keyword and meaning search read too (cents a month). off: search reads the task's own words only.",
+    default: "off",
+    values: ["on", "off"],
+  },
   teams: {
     title: "Agent teams",
     doc: "Teams of agents: each `<name>: { template: <module>.<agent>, members: { <key>: { name, repos?, model?, reasoning_effort?, max_parallel?, handbook?, title?, description? } }, defaults?, routing?: { weights: { repo, continuity, load } } }`. Every member is an agent copied from the template; work given to the template goes to the member whose repos match, then the one that worked on the same parent or repo lately, then the least loaded.",

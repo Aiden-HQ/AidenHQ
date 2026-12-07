@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { createECDH, randomBytes } from "node:crypto";
+import { createECDH, randomBytes, randomUUID } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -338,4 +338,29 @@ test("slack_post goes out exactly as signed, and a user id opens the DM when it 
   expect(String(bodies[2]?.[1].text)).toStartWith("Can you review #12?\n\n");
   const signed = await x.q("select args->>'text' as text from core.writes where workspace_id = $1 and tool = 'slack_post' and args->>'channel' = 'U0PERSON1'", [x.ws]);
   expect(signed[0]?.text).toBe(bodies[2]?.[1].text);
+}, 60_000);
+
+test("a task's notices go first to the channel the owner's words on it came in through, not where they wrote last", async () => {
+  const { x } = await world();
+  const chat = await x.agent("chat");
+  const other = await x.agent("other");
+  const via = (connection: string) => ({ kind: "connector" as const, connection, externalId: "u1", attestedOwner: true });
+  const said = (task: TaskId, connection: string) =>
+    x.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, 'owner', 'go')", [x.ws, task, JSON.stringify(via(connection))]);
+  const opened = await x.task(chat, { by: via("ch_b"), authority: "owner" });
+  const noted = await x.task(chat);
+  await said(noted, "ch_b");
+  const handed = await x.task(other, { by: { kind: "user", user: x.ownerId }, parent: opened });
+  const stranger = await x.task(other, { by: { kind: "agent", agent: other, attempt: randomUUID() as never }, parent: opened });
+  // The owner's last word anywhere came in through ch-a, after every task above.
+  await x.db.store.tx((tx) => append(tx, x.ws, { source: "test", sourceId: "owner-msg", kind: "message", actor: via("ch_a"), body: {} }));
+  const chats = async (task?: TaskId) => {
+    await notice(x, { kind: "alert", text: `about ${task ?? "nothing"}` }, task);
+    await pass(x);
+    return paths().at(-1);
+  };
+  // Opened by the owner's word on ch-b, a comment of theirs there: both answer on ch-b.
+  expect([await chats(opened), await chats(noted)]).toEqual(["/ch-b", "/ch-b"]);
+  // Work handed out from that chat by the owner follows it; another agent's sub-task and a task of nobody's keep the owner's last channel.
+  expect([await chats(handed), await chats(stranger), await chats()]).toEqual(["/ch-b", "/ch-a", "/ch-a"]);
 }, 60_000);
