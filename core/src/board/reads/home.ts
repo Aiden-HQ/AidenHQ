@@ -8,7 +8,7 @@ import { decisionRows } from "./decisions.ts";
 import { Day, identifier, iso, Num } from "./common.ts";
 
 const PER_CARD = 10;
-const NeedsRow = z.object({ kind: z.enum(["answer", "approval", "open", "failed", "delivery"]), id: z.string(), since: z.date(), task_id: z.string().nullable(), number: Num.nullable(), title: z.string().nullable(), agent_key: z.string().nullable(), agent_name: z.string().nullable(), extra: z.string().nullable(), total: Num });
+const NeedsRow = z.object({ kind: z.enum(["answer", "approval", "open", "failed", "delivery"]), id: z.string(), since: z.date(), task_id: z.string().nullable(), number: Num.nullable(), title: z.string().nullable(), agent_key: z.string().nullable(), agent_name: z.string().nullable(), extra: z.string().nullable(), wait: z.string().nullable(), total: Num });
 
 // Not snoozed: a snooze names `task:<id>` or `decision:<id>` until a time.
 const awake = (ref: string) => `not exists (select 1 from core.snoozes z where z.workspace_id = $1 and z.user_id = $2 and z.ref = ${ref} and z.until > $3)`;
@@ -20,24 +20,25 @@ const NEEDS = `with n as (
     select 'answer' as kind, t.id::text as id, t.updated_at as since, t.id as task_id, t.number, t.title, g.key as agent_key, g.name as agent_name,
       -- The question is the comment the open ask posted (its effect's ref), not whatever an agent said since.
       (select c.body from core.effects e join core.comments c on c.workspace_id = e.workspace_id and c.id::text = e.ref_id
-        where e.workspace_id = t.workspace_id and e.kind = 'ask' and c.task_id = t.id order by e.at desc limit 1) as extra
+        where e.workspace_id = t.workspace_id and e.kind = 'ask' and c.task_id = t.id order by e.at desc limit 1) as extra,
+      t.waiting_on->>'wait' as wait
     from core.tasks t left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
     where t.workspace_id = $1 and t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'owner' and t.merged_into is null and ${awake("'task:' || t.id")}
     union all
-    select 'approval', d.id::text, w.created_at, t.id, t.number, t.title, g.key, g.name, w.id::text
+    select 'approval', d.id::text, w.created_at, t.id, t.number, t.title, g.key, g.name, w.id::text, null
     from core.decisions d join core.writes w on w.workspace_id = d.workspace_id and w.id = d.write_id
       left join core.tasks t on t.workspace_id = d.workspace_id and t.id = coalesce(d.task_id, w.task_id) left join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id
     where d.workspace_id = $1 and d.state = 'pending' and d.expires_at > $3 and ${awake("'decision:' || d.id")}
     union all
-    select 'open', t.id::text, t.updated_at, t.id, t.number, t.title, null, null, null
+    select 'open', t.id::text, t.updated_at, t.id, t.number, t.title, null, null, null, null
     from core.tasks t where t.workspace_id = $1 and t.assignee_user_id = $2 and t.status = 'open' and 'needs-response' = any(t.labels) and t.merged_into is null and ${awake("'task:' || t.id")}
     union all
-    select 'failed', t.id::text, coalesce(f.at, t.updated_at), t.id, t.number, t.title, g.key, g.name, f.why
+    select 'failed', t.id::text, coalesce(f.at, t.updated_at), t.id, t.number, t.title, g.key, g.name, f.why, null
     from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id join core.agents g on g.workspace_id = p.workspace_id and g.id = p.agent_id
       left join lateral (select coalesce(a.ended_at, a.started_at) as at, a.why from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id and a.state = 'failed' order by a.started_at desc limit 1) f on true
     where p.workspace_id = $1 and p.failed_rev is not null and p.live_run is null and t.status = 'open' and t.created_by->>'kind' = 'user' and t.merged_into is null and ${awake("'task:' || t.id")}
     union all
-    select 'delivery', t.id::text, t.updated_at, t.id, t.number, t.title, g.key, g.name, t.waiting_on->>'write'
+    select 'delivery', t.id::text, t.updated_at, t.id, t.number, t.title, g.key, g.name, t.waiting_on->>'write', null
     from core.tasks t left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
     where t.workspace_id = $1 and t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'delivery' and t.merged_into is null and ${awake("'task:' || t.id")}
   ) select *, count(*) over () as total from n order by since desc, id offset $4 limit $5`;
@@ -81,7 +82,7 @@ export async function needs(tx: Tx, ws: WorkspaceId, user: UserId, now: Date, pa
       if (decision) out.push({ kind: "approval", id: r.id, since, task, agent, decision });
     } else if (task && r.kind === "answer") {
       const form = askForm(r.extra ?? "");
-      out.push({ kind: "answer", id: r.id, since, task, agent, question: { text: form.text, untrusted: true }, options: form.options, questions: form.questions });
+      out.push({ kind: "answer", id: r.id, wait: r.wait ?? "", since, task, agent, question: { text: form.text, untrusted: true }, options: form.options, questions: form.questions });
     }
     else if (task && r.kind === "open") out.push({ kind: "open", id: r.id, since, task, agent });
     else if (task && agent && r.kind === "failed") out.push({ kind: "failed", id: r.id, since, task, agent, why: r.extra ? { text: r.extra, untrusted: true } : null });
