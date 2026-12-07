@@ -276,7 +276,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         // A placement that failed does not keep the kernel from its networks; it is still told.
         let failed: unknown;
         await host.reconcilePlacement().catch((e: unknown) => void (failed = e));
-        await host.joinModuleNetworks();
+        await host.joinModuleNetworks().catch((e: unknown) => void (failed ??= e));
         if (failed) throw failed;
       }).catch((e: unknown) => {
         if (!(e instanceof Busy)) throw e;
