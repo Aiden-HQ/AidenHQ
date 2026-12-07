@@ -12,7 +12,6 @@ import type { Item } from "./build-set.ts";
 
 const GRADER = readFileSync(join(import.meta.dirname, "grader.md"), "utf8");
 const Verdict = z.object({ accomplishes: z.boolean(), regression: z.boolean(), reason: z.string() });
-const VOTES = 3;
 const DIFF_MAX = 60_000;
 const PASSING = new Set(["done", "unverified"]);
 const clip = (s: string) => (s.length > DIFF_MAX ? `${s.slice(0, DIFF_MAX)}\n[cut]` : s);
@@ -34,12 +33,13 @@ async function vote(models: Models, text: string, key: string): Promise<z.infer<
     } catch {
       // asked again
     }
-    console.error(`grader answer was not a verdict (${r.value.kind}, ${r.value.text.length} chars): ${r.value.text.slice(0, 160).replace(/\s+/g, " ")}`);
+    console.error(`grader answer was not a verdict (${r.value.kind}, ${r.value.text.length} chars)`);
   }
   return undefined;
 }
 
-export async function grade(models: Models, o: { items: Item[]; runs: ItemRun[]; mirror: string }): Promise<Graded[]> {
+// One Models per vote: the eval cache is keyed by the request body, so three votes on one body would share one answer.
+export async function grade(voters: readonly Models[], o: { items: Item[]; runs: ItemRun[]; mirror: string }): Promise<Graded[]> {
   const byId = new Map(o.items.map((i) => [i.id, i]));
   const scratch = mkdtempSync(join(tmpdir(), "reference-"));
   const reference = (i: Item) => {
@@ -54,9 +54,9 @@ export async function grade(models: Models, o: { items: Item[]; runs: ItemRun[];
       // No change at all, or an arm status that is not a pass, is a fail without asking the grader.
       if (!item || !PASSING.has(r.status) || r.diff.trim() === "") return { ...base, pass: false, votes: 0, ungraded: 0 };
       const text = [`The task:\n${fence(item.brief.slice(0, 40_000), "task")}`, `The reference diff:\n${fence(reference(item), "reference")}`, `The candidate diff:\n${fence(clip(r.diff), "candidate")}`].join("\n\n");
-      const votes = (await Promise.all(Array.from({ length: VOTES }, (_, n) => vote(models, text, `grade:${r.arm}:${r.id}:${n}`))));
+      const votes = await Promise.all(voters.map((m, n) => vote(m, text, `grade:${r.arm}:${r.id}:${n}`)));
       const good = votes.filter((v) => v?.accomplishes && !v.regression).length;
-      return { ...base, pass: good * 2 > VOTES, votes: good, ungraded: votes.filter((v) => v === undefined).length };
+      return { ...base, pass: good * 2 > voters.length, votes: good, ungraded: votes.filter((v) => v === undefined).length };
     }),
   );
   return out;

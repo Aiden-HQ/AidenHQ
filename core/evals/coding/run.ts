@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { type CodeResult, codeHostFor, launcherClient, localCodeHost } from "../../src/sandbox/index.ts";
@@ -59,7 +59,8 @@ export async function runArm(o: { arm: Arm; items: Item[]; mirror: string; image
   mkdirSync(state, { recursive: true });
   mkdirSync(repos, { recursive: true });
   writeFileSync(join(state, "key"), KEY_FILE);
-  const names = new Map(o.items.map((i) => [i.id, cut(o.mirror, repos, i)]));
+  const mirror = resolve(o.mirror);
+  const names = new Map(o.items.map((i) => [i.id, cut(mirror, repos, i)]));
   const [kernelPort, controlPort] = [await freePort(), await freePort()];
   const launcher = Bun.spawn(["bun", "launcher/main.ts"], {
     cwd: join(import.meta.dirname, "../.."),
@@ -97,7 +98,7 @@ export async function runArm(o: { arm: Arm; items: Item[]; mirror: string; image
     await until("the launcher", async () => (await fetch(`http://127.0.0.1:${controlPort}/health`).catch(() => undefined))?.ok, 30_000);
     const got = new Map<string, CodeResult | { kind: "refused"; why: string }>();
     const tasks = new Map<string, string>();
-    for (const item of o.items) {
+    const start = async (item: Item) => {
       const agent = await x.agent(`e-${item.id.toLowerCase()}`);
       await x.tx((t) => grant(t, agent, "code", "code_session"));
       x.bodies.set(agent, async (ctx) => {
@@ -107,8 +108,20 @@ export async function runArm(o: { arm: Arm; items: Item[]; mirror: string; image
         return {};
       });
       tasks.set(item.id, await x.task(agent));
+    };
+    // A session's deadline starts when its launch is recorded, so an item is submitted only when a slot is free: every item gets the whole budget.
+    let next = 0;
+    const inflight = () => tasks.size - got.size;
+    while (next < o.items.length || inflight() > 0) {
+      const item = o.items[next];
+      if (item && inflight() < o.concurrency) {
+        next++;
+        await start(item);
+        continue;
+      }
+      const before = got.size;
+      await until("a session collected", async () => got.size > before || undefined, (o.timeoutMin + 30) * 60_000);
     }
-    await until(`${o.items.length} sessions collected`, async () => got.size === o.items.length || undefined, (o.timeoutMin * Math.ceil(o.items.length / o.concurrency) + 60) * 60_000);
     const out: ItemRun[] = [];
     for (const item of o.items) {
       const r = got.get(item.id);

@@ -71,14 +71,20 @@ export function firstJobs(dir: string) {
 // `mirror` is a bare clone with every pull head fetched (`+refs/pull/*/head:refs/pull/*/head`).
 export function build(o: { dir: string; mirror: string; seed: number; dev: number; test: number }): Item[] {
   const jobs = firstJobs(o.dir);
-  const prs = execFileSync("gh", ["api", "--paginate", `repos/${REPO}/pulls?state=all&per_page=100`, "--jq", '.[] | [.number, .head.ref, (.merged_at != null)] | @tsv'], { encoding: "utf8", maxBuffer: 1 << 28 })
+  const prs = execFileSync("gh", ["api", "--paginate", `repos/${REPO}/pulls?state=all&per_page=100`, "--jq", '.[] | [.number, .head.ref, .state, (.merged_at != null)] | @tsv'], { encoding: "utf8", maxBuffer: 1 << 28 })
     .split("\n").filter(Boolean).map((l) => l.split("\t"));
   const candidates: Omit<Item, "stratum" | "split">[] = [];
-  const seen = new Set<string>();
-  for (const [num = "", ref = "", merged = ""] of prs) {
-    const id = /^agent\/(WOR-\d+)\//.exec(ref)?.[1];
-    const job = id ? jobs.get(id) : undefined;
-    if (!id || !job || seen.has(id)) continue;
+  // A task whose agent filed exactly one PR, finished (merged or closed): that PR is the reference. Tasks with replacement PRs are left out.
+  const perTask = new Map<string, string[][]>();
+  for (const p of prs) {
+    const id = /^agent\/(WOR-\d+)\//.exec(p[1] ?? "")?.[1];
+    if (id) perTask.set(id, [...(perTask.get(id) ?? []), p]);
+  }
+  for (const [id, own] of perTask) {
+    const [only] = own;
+    const job = jobs.get(id);
+    if (own.length !== 1 || !only || !job || only[2] !== "closed") continue;
+    const [num = "", , , merged = ""] = only;
     const head = `refs/pull/${num}/head`;
     let commits: string[];
     try {
@@ -98,7 +104,6 @@ export function build(o: { dir: string; mirror: string; seed: number; dev: numbe
     const stat = git(o.mirror, "diff", "--numstat", base, head).split("\n").filter(Boolean).map((l) => l.split("\t"));
     const changed = stat.reduce((n, [a = "0", r = "0"]) => n + (Number(a) || 0) + (Number(r) || 0), 0);
     if (stat.length === 0 || stat.length > 20 || changed < 5 || changed > 600) continue;
-    seen.add(id);
     candidates.push({ id: `${id}`, identifier: id, pr: Number(num), merged: merged === "true", base, head: git(o.mirror, "rev-parse", head), brief: job.brief, changed, files: stat.length });
   }
   // Terciles of the pushed diff size; jobs on unmerged PRs stay in their natural share.
@@ -114,6 +119,11 @@ export function build(o: { dir: string; mirror: string; seed: number; dev: numbe
       .map((e) => e.x);
   const items: Item[] = [];
   const per = (n: number) => [0, 1, 2].map((s) => Math.floor(n / 3) + (s < n % 3 ? 1 : 0));
+  const [devQuota, testQuota] = [per(o.dev), per(o.test)];
+  strata.forEach((pool, s) => {
+    const need = (devQuota[s] ?? 0) + (testQuota[s] ?? 0);
+    if (pool.length < need) throw new Error(`stratum ${s} has ${pool.length} candidates, ${need} are needed`);
+  });
   const taken = new Set<string>();
   for (const [split, n] of [["dev", o.dev], ["test", o.test]] as const) {
     per(n).forEach((k, s) => {

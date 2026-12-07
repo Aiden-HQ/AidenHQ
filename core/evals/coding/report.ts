@@ -13,8 +13,19 @@ const round = (n: number, p = 4) => Math.round(n * 10 ** p) / 10 ** p;
 
 export type ArmReport = { arm: string; items: number; passes: number; statuses: Record<string, number>; median_cost_usd: number; median_wall_s: number; total_cost_usd: number; relaunched: number; ungraded_votes: number };
 
-export function report(graded: readonly Graded[], tie = TIE) {
+export function report(graded: readonly Graded[], items: readonly string[], tie = TIE) {
   const arms = [...new Set(graded.map((g) => g.arm))].sort();
+  // A comparison needs both arms to have exactly one result per selected item.
+  const wanted = [...items].sort().join();
+  for (const arm of arms) {
+    const got = graded.filter((x) => x.arm === arm).map((x) => x.id).sort().join();
+    if (got !== wanted) throw new Error(`arm ${arm} has results for ${got.split(",").length} items, not exactly the ${items.length} selected`);
+  }
+  if (arms.length < 2) throw new Error("a comparison needs two arms");
+  const detail = arms.map((arm) => {
+    const g = graded.filter((x) => x.arm === arm);
+    return { arm, cost: median(g.map((x) => x.costUsd)), wall: median(g.map((x) => x.wallMs / 1000)) };
+  });
   const per: ArmReport[] = arms.map((arm) => {
     const g = graded.filter((x) => x.arm === arm);
     return {
@@ -30,11 +41,12 @@ export function report(graded: readonly Graded[], tie = TIE) {
     };
   });
   // The pre-registered rule: more passes; within `tie`, the lower median cost per job, then the lower median wall time.
-  const ranked = [...per].sort((a, b) => b.passes - a.passes || a.median_cost_usd - b.median_cost_usd || a.median_wall_s - b.median_wall_s);
-  const [a, b] = ranked;
-  const decided = a && b && a.passes - b.passes > tie;
-  const pick = !a ? undefined : !b || decided ? a.arm : [a, b].sort((x, y) => x.median_cost_usd - y.median_cost_usd || x.median_wall_s - y.median_wall_s)[0]?.arm;
-  const out = { arms: per, pick, decidedBy: !a ? "none" : !b || decided ? "passes" : "cost, then wall time", tie };
+  const exact = new Map<string, { cost: number; wall: number }>(detail.map((d) => [d.arm, d]));
+  const cheaper = (x: ArmReport, y: ArmReport) => (exact.get(x.arm)?.cost ?? 0) - (exact.get(y.arm)?.cost ?? 0) || (exact.get(x.arm)?.wall ?? 0) - (exact.get(y.arm)?.wall ?? 0);
+  const [a, b] = [...per].sort((x, y) => y.passes - x.passes || cheaper(x, y));
+  if (!a || !b) throw new Error("a comparison needs two arms");
+  const byPasses = a.passes - b.passes > tie;
+  const out = { arms: per, pick: byPasses ? a.arm : [a, b].sort(cheaper)[0]?.arm, decidedBy: byPasses ? "passes" : "cost, then wall time", tie };
   if (!textFree(out)) throw new Error("the report carries text: refusing to print it");
   return out;
 }
@@ -56,11 +68,11 @@ if (import.meta.main) {
   const items = SetFile.parse(JSON.parse(readFileSync(values.set, "utf8"))).items.filter((i) => i.split === values.split);
   const Run = z.array(z.looseObject({ id: z.string(), arm: z.enum(["codex", "claude"]), status: z.string(), commits: z.number(), diffstat: z.object({ files: z.number(), added: z.number(), removed: z.number() }), costUsd: z.number(), wallMs: z.number(), relaunches: z.number(), why: z.string().nullable(), diff: z.string() }));
   const runs = (values.arms ?? "").split(",").flatMap((a) => Run.parse(JSON.parse(readFileSync(join(values.out ?? "", `${a}.json`), "utf8"))));
-  const models = await evalModels({ key, cacheDir: join(values.out, "cache") }, "coding-judge");
-  const graded = await grade(models, { items, runs, mirror: values.mirror });
-  models.close();
+  const voters = await Promise.all([0, 1, 2].map((n) => evalModels({ key, cacheDir: join(values.out ?? "", "cache") }, `coding-judge-${n}`)));
+  const graded = await grade(voters, { items, runs, mirror: values.mirror });
+  for (const m of voters) m.close();
   writeFileSync(join(values.out, "graded.json"), JSON.stringify(graded));
-  const r = report(graded);
+  const r = report(graded, items.map((i) => i.id));
   writeFileSync(join(values.out, "report.json"), JSON.stringify(r, null, 2));
   console.log(JSON.stringify(r));
   process.exit(0);

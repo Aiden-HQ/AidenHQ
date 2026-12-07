@@ -46,23 +46,35 @@ const g = (arm: "codex" | "claude", n: number, pass: boolean, o: { cost?: number
   relaunches: 0,
   ungraded: 0,
 });
+const ids = (n: number) => Array.from({ length: n }, (_, i) => `i${i}`);
 const arm = (name: "codex" | "claude", passes: number, of: number, o: { cost?: number; wall?: number } = {}) => Array.from({ length: of }, (_, n) => g(name, n, n < passes, o));
 
 test("the arm with more than 2 extra passes wins, whatever the cost", () => {
-  const r = report([...arm("codex", 10, 20, { cost: 0.9 }), ...arm("claude", 14, 20, { cost: 0.1 })]);
+  const r = report([...arm("codex", 10, 20, { cost: 0.9 }), ...arm("claude", 14, 20, { cost: 0.1 })], ids(20));
   expect(r.pick).toBe("claude");
   expect(r.decidedBy).toBe("passes");
   expect(r.arms.map((a) => [a.arm, a.passes])).toEqual([["claude", 14], ["codex", 10]].sort());
 });
 
 test("within 2 passes the lower median cost wins, then the lower median wall time", () => {
-  const cheap = report([...arm("codex", 12, 20, { cost: 0.5 }), ...arm("claude", 13, 20, { cost: 0.2 })]);
+  const cheap = report([...arm("codex", 12, 20, { cost: 0.5 }), ...arm("claude", 13, 20, { cost: 0.2 })], ids(20));
   expect(cheap.pick).toBe("claude");
   expect(cheap.decidedBy).toBe("cost, then wall time");
-  const equal = report([...arm("codex", 12, 20, { cost: 0.2, wall: 300 }), ...arm("claude", 12, 20, { cost: 0.2, wall: 200 })]);
+  const equal = report([...arm("codex", 12, 20, { cost: 0.2, wall: 300 }), ...arm("claude", 12, 20, { cost: 0.2, wall: 200 })], ids(20));
   expect(equal.pick).toBe("claude");
 });
 
+test("a median that rounds the same is still compared exactly", () => {
+  const r = report([...arm("codex", 12, 20, { cost: 0.10004, wall: 100 }), ...arm("claude", 12, 20, { cost: 0.10001, wall: 900 })], ids(20));
+  expect(r.pick).toBe("claude");
+});
+
+test("no pick without exactly one result per selected item in both arms", () => {
+  expect(() => report([...arm("codex", 5, 10), ...arm("claude", 5, 9)], ids(10))).toThrow("not exactly");
+  expect(() => report(arm("codex", 5, 10), ids(10))).toThrow("two arms");
+  expect(() => report([...arm("codex", 5, 10), ...arm("claude", 5, 10)], ids(11))).toThrow("not exactly");
+});
+
 test("a report never carries text", () => {
-  expect(() => report([{ ...g("codex", 0, true), status: "x".repeat(80) }])).toThrow("carries text");
+  expect(() => report([{ ...g("codex", 0, true), status: "x".repeat(80) }, ...arm("claude", 1, 1)], ["i0"])).toThrow("carries text");
 });
