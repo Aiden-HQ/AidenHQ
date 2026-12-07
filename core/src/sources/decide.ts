@@ -152,7 +152,7 @@ export type Step = { state: ScopeState; effects: ScopeEffect[] } | { refused: st
 
 const running = (s: ScopeState) => s.state === "starting" || s.state === "history" || s.state === "live" || s.state === "needs_authorization";
 // A scope past the bound: it waits on the owner and retries only on the backoff (or when they reconnect or reset it).
-const backedOff = (s: ScopeState) => (s.auth?.fails ?? 0) >= AUTH_FAILS;
+export const backedOff = (s: Pick<ScopeState, "auth">) => (s.auth?.fails ?? 0) >= AUTH_FAILS;
 
 export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): Step {
   if (e.kind === "declared") {
@@ -217,7 +217,12 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // A transient failure (a timeout, a 5xx, a rate limit) never starts or deepens an authorization backoff: a scope already
       // waiting for the owner keeps that state and its next try, and one that is healthy backs off as it always has.
       const retry = new Date(now.getTime() + backoff(fails, s.everyMs, e.retryAfterMs));
-      if (s.state === "needs_authorization" || backedOff(s)) return { state: { ...s, fails, lastError: e.error.slice(0, 500), liveRun: null, nextAt: s.nextAt && s.nextAt > retry ? s.nextAt : retry }, effects };
+      // A scope past the bound never shortens its wait on a transient failure: the last authorization delay is a floor, so a
+      // 502 on the retry does not drop it back to the ordinary cadence. A due one keeps that same delay for its next try.
+      if (s.state === "needs_authorization" || backedOff(s)) {
+        const floor = s.nextAt && s.nextAt > now ? s.nextAt : new Date(now.getTime() + authBackoff(s.auth?.fails ?? 0));
+        return { state: { ...s, fails, lastError: e.error.slice(0, 500), liveRun: null, nextAt: floor > retry ? floor : retry }, effects };
+      }
       return { state: { ...s, fails, lastError: e.error.slice(0, 500), liveRun: null, nextAt: retry }, effects };
     }
     case "auth": {
@@ -281,8 +286,9 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       if (!mine) return { refused: "superseded" };
       const fails = s.fails + 1;
       const retry = new Date(now.getTime() + backoff(fails, s.everyMs));
-      // A run that died is not an authorization answer: a scope waiting for the owner keeps its state and next try.
-      const nextAt = (s.state === "needs_authorization" || backedOff(s)) && s.nextAt && s.nextAt > retry ? s.nextAt : retry;
+      // A run that died is not an authorization answer: a scope waiting for the owner keeps its state and its authorization delay.
+      const floor = s.state === "needs_authorization" || backedOff(s) ? new Date(now.getTime() + authBackoff(s.auth?.fails ?? 0)) : retry;
+      const nextAt = s.nextAt && s.nextAt > floor ? s.nextAt : floor > retry ? floor : retry;
       return { state: { ...s, liveRun: null, fails, lastError: "the pass's run ended without finishing", nextAt }, effects: [] };
     }
   }

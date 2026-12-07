@@ -48,6 +48,14 @@ function authNeed(status: number, headers: Record<string, string>, body: unknown
   return undefined;
 }
 
+// A GraphQL answer with no data at all: every top-level field is null (or `data` is null), so a denial in `errors` refused the
+// whole query rather than one item in it.
+const deniedWhole = (body: unknown): boolean => {
+  const data = dig(body, "data");
+  if (data === null || data === undefined) return true;
+  return isRec(data) && Object.values(data).every((v) => v === null);
+};
+
 const API = "https://api.github.com";
 const REST_HEADERS = { accept: "application/vnd.github+json", "user-agent": "aidenhq", "x-github-api-version": "2022-11-28" };
 // A background read leaves this share of GitHub's hourly allowance to the readers that wait on an answer (legacy client.ts:
@@ -129,12 +137,18 @@ export function client(deps: Pick<Deps, "http" | "now">) {
       if (REST_REJECTED.test(text)) throw new CursorRejected(text);
       // A GraphQL 200 carries its refusal inside `errors`: a FORBIDDEN the org's SSO or OAuth-app policy causes is the same
       // authorization refusal a REST 403 is, so the scope backs off rather than retrying every pass. An item's own refusal
-      // (`partial`) leaves the rest of the read readable, as before.
+      // (`partial`) leaves the rest of the read readable; a denial of the whole query (every `data` field null, no path) is
+      // never one of those, so it still backs off.
       const forbidden = errors.find((e) => str(dig(e, "type")) === "FORBIDDEN");
-      if (forbidden && !o.partial) {
-        const who = /organization[^A-Za-z0-9]+([A-Za-z0-9][A-Za-z0-9-]*)/i.exec(str(dig(forbidden, "message")))?.[1];
-        const sso = /single sign-on/i.test(str(dig(forbidden, "message")));
-        throw new NeedsAuthorization({ cause: sso ? "sso" : "restricted", message: str(dig(forbidden, "message")) || text, ...(who ? { url: sso ? `https://github.com/orgs/${who}/sso` : `https://github.com/orgs/${who}/settings/oauth_application_policy` } : {}) });
+      if (forbidden && (!o.partial || deniedWhole(r.body))) {
+        const message = str(dig(forbidden, "message")) || text;
+        const extensions = dig(forbidden, "extensions");
+        const ext = isRec(extensions) ? extensions : {};
+        const who = /organization[^A-Za-z0-9]+([A-Za-z0-9][A-Za-z0-9-]*)/i.exec(message)?.[1] ?? variables["org"];
+        const sso = ext["saml_failure"] === true || /single sign-on|SAML/i.test(message);
+        // An IP allow-list refusal names the org's policy page, not a sign-in or an OAuth grant.
+        if (ext["ip_allow_list_failure"] === true) throw new NeedsAuthorization({ cause: "restricted", message, ...(typeof who === "string" ? { url: `https://github.com/orgs/${who}/settings/security` } : {}) });
+        throw new NeedsAuthorization({ cause: sso ? "sso" : "restricted", message, ...(typeof who === "string" ? { url: sso ? `https://github.com/orgs/${who}/sso` : `https://github.com/orgs/${who}/settings/oauth_application_policy` } : {}) });
       }
       if (errors.length && !o.partial) throw new Error(`GitHub answered with errors: ${text.slice(0, 300)}`);
       return { data: isRec(r.body) ? r.body["data"] : null, errors };

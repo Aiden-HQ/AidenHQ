@@ -30,7 +30,9 @@ function actionOf(t: ConnectionTile, primary?: boolean) {
 export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: () => void }) {
   const q = useQuery(QUERIES.connections, onSignIn);
   useEvents(["connections"], q.reload);
-  const [open, setOpen] = useState<string | null>(null);
+  // A connect/authorize link (a source's `needs_authorization` state, Aiden's connect tool) opens that connection's dialog.
+  const wanted = new URLSearchParams(location.hash.split("?")[1] ?? "").get("connect");
+  const [open, setOpen] = useState<string | null>(wanted);
   const [org, setOrg] = useState(false);
   const d = q.data;
   const all = d ? [...d.tiles, ...d.added] : [];

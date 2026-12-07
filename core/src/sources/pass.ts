@@ -4,7 +4,7 @@ import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/i
 import { refuse, WorkspaceId, type Refusal, type SourceKey } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { applyEffects, CHUNK, commitPage, disposition, loadScope, subjectOf, transition, type LoadedScope } from "./commit.ts";
-import { fetchFrom, repairSince, required, walkOf, type ScopeEvent, type Walk } from "./decide.ts";
+import { backedOff, fetchFrom, repairSince, required, walkOf, type ScopeEvent, type Walk } from "./decide.ts";
 
 type SourceEntry = NonNullable<Manifest["sources"]>[string];
 export type SourceWebhook = NonNullable<SourceEntry["webhook"]>;
@@ -442,7 +442,13 @@ async function syncSource(deps: SourcesDeps, ws: WorkspaceId, src: LoadedSource,
     if (!want) return failed;
     const { rows } = await deps.store.pool.query("select account from core.source_accounts where workspace_id = $1 and source = $2 and disconnected_at is null", [ws, source]);
     const have = new Set(rows.map((r) => String(r.account)));
-    for (const account of want.filter((a) => !have.has(a))) {
+    for (const account of want) {
+      // A sign-in event for an account already connected is a reconnect: it clears an authorization backoff (a fresh
+      // credential is the owner's own fix), without restarting its `live_since` or its cursors.
+      if (have.has(account)) {
+        await resumeAuthorized(deps, ws, source, account);
+        continue;
+      }
       const r = await connectAccount(deps, ws, source, account).catch((err: unknown) => refuse("failed", errText(err)));
       if (!r) continue;
       failed.push(`${source}/${account}: ${r.why}`);
@@ -528,8 +534,10 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   const key = keyOf(src, account, scope);
   const s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false }));
   if (!s) return refuse("unknown_scope", "no such scope");
-  // An explicit reset of a scope waiting on the owner to authorize it: it polls again at its normal cadence, nothing else.
-  if (s.state === "needs_authorization") {
+  // An explicit reset of a scope waiting on the owner to authorize it: it polls again at its normal cadence, nothing else. A
+  // scope partway through a history walk still says `history` while backed off, so the authorization wait, not the state,
+  // decides.
+  if (s.state === "needs_authorization" || backedOff(s)) {
     await resumeAuthorized(deps, ws, source, account, scope);
     return;
   }
