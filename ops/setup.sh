@@ -1108,7 +1108,11 @@ as_user mkdir -p "$H/.config/systemd/user"
 # Where the units find this checkout (their default is ~/aidenhq).
 printf 'AIDENHQ_DIR=%s\n' "$REPO" | write_user_file "$H/.config/aidenhq-checkout.env" 644
 as_user cp "$REPO"/ops/units/aidenhq-computers.service "$REPO"/ops/units/aidenhq-kernel.service "$REPO"/ops/units/prune-docker.service "$REPO"/ops/units/prune-docker.timer "$REPO"/ops/units/aidenhq-apply-recover.service "$H/.config/systemd/user/"
+# The Docker socket proxy (ops/units/aidenhq-docker-proxy.socket): apps-mcp mounts its directory, not /var/run/docker.sock, so a
+# socket the daemon replaces is followed. It runs before the apply, whose compose mounts that directory.
+as_user cp "$REPO"/ops/units/aidenhq-docker-proxy.socket "$REPO"/ops/units/aidenhq-docker-proxy.service "$H/.config/systemd/user/"
 as_user systemctl --user daemon-reload
+as_user systemctl --user enable --now --no-block aidenhq-docker-proxy.socket
 # aidenhq-apply: the one way to start an apply on this host (ops/aidenhq-apply), for the instance's user only: in its own
 # ~/.local/bin (a login shell's PATH has it once it exists), never a root PATH dir, since the checkout is the user's to edit.
 as_user sh -c 'mkdir -p "$1/.local/bin" && ln -sfn "$2/ops/aidenhq-apply" "$1/.local/bin/aidenhq-apply"' _ "$H" "$REPO"

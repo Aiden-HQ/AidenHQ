@@ -1289,6 +1289,23 @@ switchOver() {
   # A rollback to a product from before the script has none to run.
   pgtuned=0; if [ -x ops/paperclip-pg-tune.sh ]; then ops/paperclip-pg-tune.sh || pgtuned=$?; fi
   [ "$pgtuned" = 0 ] || [ "$pgtuned" = 10 ] || switchExit "$pgtuned" "ops/paperclip-pg-tune.sh"
+  # apps-mcp reaches the daemon through a socket proxy (ops/units/aidenhq-docker-proxy.socket): compose mounts its directory,
+  # never /var/run/docker.sock (a file bind keeps the dead inode when the daemon replaces the socket, and /var/run carries the
+  # host's systemd and tailscaled sockets). The directory must exist, owned by this user, before compose recreates apps-mcp
+  # (Docker creates a missing bind source as root), and a host from before the unit gets it here. A product from before it has
+  # none: the proxy is left as it is.
+  if [ -f ops/units/aidenhq-docker-proxy.socket ]; then
+    mkdir -p "$HOME/.local/state/aidenhq/docker-proxy" && chmod 0700 "$HOME/.local/state/aidenhq/docker-proxy"
+    local pu
+    for pu in aidenhq-docker-proxy.socket aidenhq-docker-proxy.service; do
+      if ! cmp -s "ops/units/$pu" "$HOME/.config/systemd/user/$pu"; then
+        cp "ops/units/$pu" "$HOME/.config/systemd/user/$pu" && systemctl --user daemon-reload
+      fi
+    done
+    # Enabled for boot and started now: its socket is what apps-mcp connects to.
+    systemctl --user enable --now --quiet aidenhq-docker-proxy.socket \
+      || switchExit $? "systemctl --user enable --now aidenhq-docker-proxy.socket"
+  fi
   # The warehouse dump guards a product's migrations: a recreate on the product already running dumps only if an image moved.
   moved=1; [ "$before" != "$product" ] || moved=0
   AIDENHQ_PRODUCT_MOVED="$moved" AIDENHQ_WAREHOUSE_DUMPED="${dumped_warehouse:-0}" ops/compose-recreate.sh # recreate only the services that moved, and stop and remove what this config dropped
