@@ -255,6 +255,23 @@ test("a destructive write is reviewed by the loop's own reviewer", async () => {
   expect((await w.comments(task)).map((c) => c.body)).toEqual(["Dropped the old mail."]);
 });
 
+test("a model the owner set on a task wins over its agent's pick on the provider it was picked for, and is ignored on another", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("a");
+  const run = async (title: string, executor: object) => {
+    w!.replyAs(agent, { events: answer("Done.") });
+    const task = await w!.task(agent, { title });
+    await w!.q("update core.tasks set executor = $2 where id = $1", [task, JSON.stringify(executor)]);
+    return task;
+  };
+  const mine = await run("mine", { model: OPENROUTER_PICKS.checker.model, effort: "low", provider: "openrouter" });
+  await w.settled(mine);
+  expect(w.bodies(agent).at(-1)?.["model"]).toBe(OPENROUTER_PICKS.checker.model);
+  const other = await run("other", { model: OPENROUTER_PICKS.checker.model, provider: "claude" });
+  await w.settled(other);
+  expect(w.bodies(agent).at(-1)?.["model"]).toBe(OPENROUTER_PICKS.default.model);
+});
+
 test("a run that makes no progress is stopped with its reason, while a write or a wait starts the count again", async () => {
   // (a) the same read over and over, with no write between: stopped at the 20th, before another model call is bought.
   let ran = 0;

@@ -49,7 +49,7 @@ import { resync as resyncSubscription, runAfterSetup, type WorkDeps } from "../w
 import type { Writes } from "../writes/index.ts";
 
 /** The update loop as the Board asks it (lifecycle `ownerUpdates`). */
-export type OwnerUpdates = { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: Date } | undefined>; status(): Promise<{ running: string | null; available: { release: string; notes: string[] } | null; phase: string; error: string | null }> };
+export type OwnerUpdates = { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: Date } | undefined>; status(): Promise<{ running: string | null; available: { release: string; notes: string[] } | null; phase: string; settled: boolean; error: string | null }> };
 
 export type BoardOpts = {
   // The one workspace this Board serves (the module host's, when one runs).

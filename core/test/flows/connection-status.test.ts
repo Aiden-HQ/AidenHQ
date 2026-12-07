@@ -134,7 +134,7 @@ function fakeSignin() {
       return { ok: false, problem: `${connection} is not connected`, fix: "connect it" };
     },
     async disconnect(connection, account) {
-      calls.push(`disconnect:${connection}:${account}`);
+      calls.push(`disconnect:${connection}:${account ?? "default"}`);
       return { ok: true };
     },
     async primary(connection, account) {

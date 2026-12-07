@@ -386,6 +386,35 @@ describe("the task drawer", () => {
     expect(posts(sent).find((p) => p.path.endsWith("/edit"))).toEqual({ path: `/api/tasks/${uuid(1)}/edit`, body: { title: "Triage the shared inbox" } });
   });
 
+  it("answers a held ask on a tap from the task page, naming the wait it answers", async () => {
+    const waiting = { kind: "reply", wait: "w-1", since: "2026-12-07T07:00:00Z", toOwner: true, questions: [{ question: "Which vendor?", options: ["Northwind", "Globex"] }] };
+    const { sent } = await mount("task", (path, method) => (method === "GET" && path === `/api/tasks/${uuid(1)}` ? answer(issue({ status: "waiting_owner", waiting })) : undefined));
+    expect(document.querySelector(".qform")?.textContent).toContain("Which vendor?");
+    await click([...document.querySelectorAll<HTMLButtonElement>(".qform .q-opt")].find((b) => b.textContent?.startsWith("Northwind")));
+    expect(posts(sent).find((p) => p.path.endsWith("/comments"))).toEqual({ path: `/api/tasks/${uuid(1)}/comments`, body: { body: "Northwind", wait: "w-1" } });
+  });
+
+  it("edits the project from the same form, and a field left alone keeps what the task held when editing began", async () => {
+    const withProject = { ...board(), projects: [{ id: "p-1", name: "Launch" }, { id: "p-2", name: "Hiring" }] };
+    const { sent } = await mount("task", (path, method) => (path === "/api/board" ? answer(withProject) : method === "GET" && path === `/api/tasks/${uuid(1)}` ? answer(issue({ projectId: "p-1" })) : undefined));
+    await click([...document.querySelectorAll<HTMLButtonElement>(".drawer-head button")].find((b) => b.textContent === "Edit"));
+    const select = document.querySelector<HTMLSelectElement>(".tk-edit select")!;
+    expect(select.value).toBe("Launch");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, "Hiring");
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await click([...document.querySelectorAll<HTMLButtonElement>(".tk-edit button")].find((b) => b.textContent === "Save"));
+    expect(posts(sent).find((p) => p.path.endsWith("/edit"))?.body).toEqual({ project: "Hiring" });
+  });
+
+  it("keeps the model controls closed until the provider they are for is known, so a pick never applies to another provider", async () => {
+    await mount("task", (path, method) => (method === "GET" && path === `/api/tasks/${uuid(1)}` ? answer(issue({ assignee: "agent-1", assigneeName: "Iris" })) : undefined));
+    await click([...document.querySelectorAll<HTMLButtonElement>(".drawer-head button")].find((b) => b.textContent === "Edit"));
+    expect(document.querySelector<HTMLSelectElement>(".tk-edit select[aria-label='Effort']")?.disabled).toBe(true);
+    expect(document.querySelector(".tk-edit")?.textContent).toContain("Reading which provider runs your agents");
+  });
+
   it("stops a working agent task from its page", async () => {
     const { sent } = await mount("task", (path, method) => (method === "GET" && path === `/api/tasks/${uuid(1)}` ? answer(issue({ lane: "working", assignee: "agent-1", assigneeName: "Iris" })) : undefined));
     await click([...document.querySelectorAll<HTMLButtonElement>(".drawer-head button")].find((b) => b.textContent === "Stop"));

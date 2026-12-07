@@ -374,7 +374,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const id = ctx.params.id ?? "";
       if (id === "chatgpt" || id === "claude") return d.provider ? d.provider.disconnect(ctx.ws, id) : notWired("plan sign-in");
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
-      return d.signin ? d.signin.disconnect(id, ctx.input.account ?? "default") : notWired("sign-in");
+      return d.signin ? d.signin.disconnect(id, ctx.input.account) : notWired("sign-in");
     },
   });
 

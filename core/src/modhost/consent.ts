@@ -3,7 +3,7 @@
 // manifest's text is data: it is shown as plain lines and never read as instructions.
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const text = (v: unknown, max: number) => (typeof v === "string" ? v : "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max);
-const names = (v: unknown, max = 12): string[] => (isMap(v) ? Object.keys(v).map((k) => text(k, 80)).filter(Boolean).slice(0, max) : []);
+const names = (v: unknown, max = 200): string[] => (isMap(v) ? Object.keys(v).map((k) => text(k, 80)).filter(Boolean).slice(0, max) : []);
 
 export type ConsentLine = { text: string; class: "serious" | "notable" | "plain" };
 export type Consent = {
@@ -21,7 +21,7 @@ const grantLine = (who: string, connection: string, grant: unknown): ConsentLine
   const c = text(connection.replace(/\?$/, ""), 80);
   if (grant === "write") return { text: `${who} can read and change ${c}`, class: "serious" };
   if (grant === "read") return { text: `${who} can read ${c}`, class: "notable" };
-  if (Array.isArray(grant)) return { text: `${who} can use ${c}: ${grant.map((t) => text(t, 60)).filter(Boolean).slice(0, 8).join(", ")}`, class: "serious" };
+  if (Array.isArray(grant)) return { text: `${who} can use ${c}: ${grant.map((t) => text(t, 60)).filter(Boolean).join(", ")}`, class: "serious" };
   return undefined;
 };
 
@@ -53,7 +53,7 @@ export function consentOf(man: Record<string, unknown>): Consent {
   if (recipe && man.web_search === true) lines.push({ text: "It searches the public web", class: "notable" });
   if (isMap(man.services) && Object.keys(man.services).length) lines.push({ text: `Runs its own code on your server: ${names(man.services).join(", ")}`, class: "serious" });
   if (isMap(man.worker)) lines.push({ text: "Runs its own code in the module host", class: "notable" });
-  if (isMap(man.http) && Array.isArray(man.http.hosts) && man.http.hosts.length) lines.push({ text: `Reaches out to ${man.http.hosts.map((h) => text(h, 120)).filter(Boolean).slice(0, 8).join(", ")}`, class: "notable" });
+  if (isMap(man.http) && Array.isArray(man.http.hosts) && man.http.hosts.length) lines.push({ text: `Reaches out to ${man.http.hosts.map((h) => text(h, 120)).filter(Boolean).join(", ")}`, class: "notable" });
   if (isMap(man.secrets) && Object.keys(man.secrets).length) lines.push({ text: `Holds credentials: ${names(man.secrets).join(", ")}`, class: "notable" });
   if (Array.isArray(man.apps) && man.apps.length) lines.push({ text: "Deploys apps on your server", class: "serious" });
   if (Array.isArray(man.requires) && man.requires.length) lines.push({ text: `Needs ${man.requires.map((r) => text(r, 80)).filter(Boolean).join(", ")} turned on`, class: "notable" });

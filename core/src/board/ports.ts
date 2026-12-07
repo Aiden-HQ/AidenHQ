@@ -48,7 +48,7 @@ type UpdatesPort = {
   refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: string } | undefined>;
   retry(manifestSha256: string): Promise<string>;
   /** What runs, what is available and the updater's phase and last error, for Settings › Updates. */
-  status(): Promise<{ running: string | null; available: { release: string; notes: string[] } | null; phase: string; error: string | null }>;
+  status(): Promise<{ running: string | null; available: { release: string; notes: string[] } | null; phase: string; settled: boolean; error: string | null }>;
   /** Update now: the loop checks at once and starts the newest approved release whatever the hour. */
   updateNow(): Promise<string>;
 };

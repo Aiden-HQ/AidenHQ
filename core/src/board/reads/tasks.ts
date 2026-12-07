@@ -24,7 +24,7 @@ export function laneOf(t: TaskFacts, pending: { owed: boolean } | null, attempt:
   return "queued";
 }
 
-const Executor = z.object({ model: z.string().optional(), effort: z.string().optional() });
+const Executor = z.object({ model: z.string().optional(), effort: z.string().optional(), provider: z.string().optional() });
 export const Row = z.object({
   id: z.string(),
   number: Num,

@@ -75,7 +75,8 @@ export const TaskEdit = z.object({
   title: z.string().trim().min(1).max(200).optional(),
   description: z.string().max(20_000).optional(),
   project: z.string().max(200).nullable().optional(),
-  executor: z.object({ model: z.string().min(1).max(200).optional(), effort: z.string().regex(/^[a-z]{1,20}$/).optional() }).nullable().optional(),
+  // `provider`: the model provider the pick belongs to; on another provider the task runs on its agent's own pick.
+  executor: z.object({ model: z.string().min(1).max(200).optional(), effort: z.string().regex(/^[a-z]{1,20}$/).optional(), provider: z.enum(["openrouter", "chatgpt", "claude"]).optional() }).nullable().optional(),
 });
 export const TaskMerge = z.object({ into: z.uuid() });
 
@@ -113,7 +114,7 @@ export const Card = z.object({
   assigneeName: z.string(),
   /** The agent that filed it, when an agent did. */
   filedBy: z.string().nullable(),
-  executor: z.object({ model: z.string().optional(), effort: z.string().optional() }).optional(),
+  executor: z.object({ model: z.string().optional(), effort: z.string().optional(), provider: z.string().optional() }).optional(),
   unread: z.boolean(),
   createdAt: At,
   activityAt: At,
@@ -623,7 +624,8 @@ export const UpdateRetried = z.object({ said: z.string() });
 /** Every skill the loaded modules offer. */
 export const SkillList = z.object({ skills: z.array(z.object({ id: z.string(), summary: z.string() })) });
 /** What runs, what the updater found and its last error; `null` when this build has no updater. */
-export const UpdateStatus = z.object({ running: z.string().nullable(), available: z.object({ release: z.string(), notes: z.array(z.string()) }).nullable(), phase: z.string(), error: z.string().nullable() }).nullable();
+/** `settled`: no update step is under way (the last run finished, or failed). */
+export const UpdateStatus = z.object({ running: z.string().nullable(), available: z.object({ release: z.string(), notes: z.array(z.string()) }).nullable(), phase: z.string(), settled: z.boolean(), error: z.string().nullable() }).nullable();
 export type UpdateStatus = z.infer<typeof UpdateStatus>;
 
 // --- Phones and desktops that get notifications ---

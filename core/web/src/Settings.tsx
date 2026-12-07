@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AccountsView } from "./Accounts";
 import { accountApi } from "./kernel-account";
 import { PoweredBy } from "./components";
@@ -275,12 +275,29 @@ function VersionRow({ onSignIn }: { onSignIn: () => void }) {
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // After Update now is accepted the row reads the updater again until that run settles (finishes or fails): the outcome is the
+  // status, not the acknowledgment. `seen`: the run has been seen under way; one never seen within 30 s had already settled.
+  const run = useRef<{ seen: boolean; at: number } | undefined>(undefined);
   const read = () =>
     settingsApi.updateStatus().then(
-      (r) => (setStatus(r), setError(null)),
+      (r) => {
+        setStatus(r);
+        setError(null);
+        const watching = run.current;
+        if (!watching) return;
+        if (r && !r.settled) watching.seen = true;
+        else if (watching.seen || Date.now() - watching.at > 30_000) (run.current = undefined, setSaid(null));
+      },
       (e) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)),
     );
   useEffect(() => void read(), []);
+  useEffect(() => {
+    if (!said?.startsWith("updating")) return;
+    const timer = setInterval(() => void read(), 4_000);
+    // An update that neither settles nor shows in ten minutes stops being waited for.
+    const stop = setTimeout(() => (run.current = undefined, setSaid(null)), 600_000);
+    return () => (clearInterval(timer), clearTimeout(stop));
+  }, [said]);
   if (status === undefined && !error) return null;
   // No updater (a development build): nothing to say or press.
   if (status === null) return null;
@@ -288,7 +305,9 @@ function VersionRow({ onSignIn }: { onSignIn: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      setSaid((await settingsApi.updateNow()).said);
+      const asked = (await settingsApi.updateNow()).said;
+      run.current = asked.startsWith("updating") ? { seen: false, at: Date.now() } : undefined;
+      setSaid(asked);
       await read();
     } catch (e) {
       if (e instanceof SignInRequired) return onSignIn();

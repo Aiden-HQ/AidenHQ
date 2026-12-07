@@ -78,7 +78,7 @@ export async function plan(w: W, task: TaskId, b: Plan, by: Actor): Promise<{ un
 }
 
 /** A task's own words, project and model: `title`, `body`, `project` (a project's name; null clears it) and `executor` (the model and effort this task runs on instead of its agent's; null clears it) as given, the rest kept. */
-export async function edit(w: W, task: TaskId, b: { title?: string; body?: string; project?: string | null; executor?: { model?: string | undefined; effort?: string | undefined } | null }, by: Actor): Promise<{ ok: true } | Refusal> {
+export async function edit(w: W, task: TaskId, b: { title?: string; body?: string; project?: string | null; executor?: { model?: string | undefined; effort?: string | undefined; provider?: string | undefined } | null }, by: Actor): Promise<{ ok: true } | Refusal> {
   const [t] = await lockTasks(w, [task]);
   if (!t) return refuse("not_found", "no such task");
   if (b.title !== undefined && (b.title.trim().length < 1 || b.title.length > 200)) return refuse("bad_title", "a title is 1 to 200 characters");

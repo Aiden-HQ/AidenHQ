@@ -297,6 +297,25 @@ test("the owner makes another saved account the main one: calls naming none foll
   expect((await s.w.host.signin.access("sgn-dyn")).defaultAccount).toBe("b");
 });
 
+test("Make main keeps the account literally named default addressable, and the connection's status follows the new main", async () => {
+  const s = await setup();
+  // The first sign-in saves "default"; a second account is added and made main.
+  await s.connect("sgn-dyn");
+  await s.connect("sgn-dyn", { account: "work" });
+  expect(await s.w.host.signin.primary("sgn-dyn", "work")).toEqual({ ok: true });
+  // The board names the original by its row id: disconnecting "default" removes it, never the main account.
+  expect(await (await s.post("/c/sgn-dyn/auth/disconnect", { account: "default" })).json()).toMatchObject({ ok: true });
+  expect((await s.w.host.credentials.accounts("sgn-dyn")).map((x) => [x.account, x.isDefault])).toEqual([["work", true]]);
+  // A disconnect naming no account is the main one's.
+  await s.connect("sgn-dyn", { account: "backup" });
+  expect(await s.w.host.signin.disconnect("sgn-dyn")).toMatchObject({ ok: true });
+  expect((await s.w.host.credentials.accounts("sgn-dyn")).map((x) => x.account)).toEqual(["backup"]);
+  // The lapsed main raised the banner; a healthy account made main clears it.
+  await s.w.db.owner.pool.query("update core.connections set status = 'needs_connect' where workspace_id = $1 and name = 'sgn-dyn'", [s.w.ws]);
+  expect(await s.w.host.signin.primary("sgn-dyn", "backup")).toEqual({ ok: true });
+  expect((await s.w.db.owner.pool.query("select status from core.connections where workspace_id = $1 and name = 'sgn-dyn'", [s.w.ws])).rows[0]?.status).toBe("connected");
+});
+
 test("the callback paths are listed for the updater alone, by its probe key, and a callback with no state answers 400", async () => {
   const s = await setup({ probeKey: PROBE });
   const ask = (headers: Record<string, string> = {}) => fetch(`${s.http.url}/v1/signin/routes`, { headers });

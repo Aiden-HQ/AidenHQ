@@ -23,6 +23,12 @@ test("a manifest's consent lists what it can change first, its connections and t
   expect(c.settings).toEqual([]);
 });
 
+test("a grant of many tools lists every one, so a write after the eighth is still read", () => {
+  const tools = Array.from({ length: 9 }, (_, i) => `read_${i}`).concat("delete_everything");
+  const c = consentOf({ agents: { scout: { name: "Scout", connections: { vendor: tools } } } });
+  expect(c.lines[0]?.text).toContain("delete_everything");
+});
+
 test("a recipe lists its tools and web search, and its settings that must be filled", () => {
   const c = consentOf({ kind: "recipe", uses: { gmail: "read" }, web_search: true, needs: ["gmail", "calendar?"], sample: "Three things.\u0000", settings: { who: { title: "Who", required: true } } });
   expect(c).toEqual({ lines: [{ text: "It can read gmail", class: "notable" }, { text: "It searches the public web", class: "notable" }], needs: ["gmail", "calendar"], settings: [{ key: "who", title: "Who" }], sample: "Three things.", recipe: true });

@@ -99,7 +99,7 @@ export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId
           {issue && (
             <div className="tk-d">
               {editing ? (
-                <TaskEdit key={issue.id} issue={issue} busy={busy} save={(e) => run("save", () => tasksApi.edit(issue.id, e), "Saved")} cancel={() => setEditing(false)} onSignIn={onSignIn} />
+                <TaskEdit key={issue.id} issue={issue} projects={board?.projects ?? []} busy={busy} save={(e) => run("save", () => tasksApi.edit(issue.id, e), "Saved")} cancel={() => setEditing(false)} onSignIn={onSignIn} />
               ) : (
                 <h2 className="tk-title">{issue.title}</h2>
               )}

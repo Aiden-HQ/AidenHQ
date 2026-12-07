@@ -82,6 +82,8 @@ export type Models = {
   embed(texts: string[], x: { effectKey: string; signal?: AbortSignal }): Promise<{ vectors: number[][]; receipt: Receipt }>;
   /** An agent's model for a workload on the active provider. */
   resolveAgent(models: AgentModels, role: Role): ModelPick;
+  /** The provider in use now. */
+  provider(): ProviderId;
   /** Loads the active provider's price list now (start-up and tests). */
   refresh(): Promise<void>;
   /** The active provider's models with their prices, for the role picker, or the named provider's (an agent computer's
@@ -317,6 +319,9 @@ export function createModels(o: ModelsOptions): Models {
           return never;
         }
       }
+    },
+    provider() {
+      return current().p.id;
     },
     resolveAgent(models, role) {
       const { p, prices, override } = current();

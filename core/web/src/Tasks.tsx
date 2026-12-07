@@ -7,7 +7,8 @@ import { AssignPicker } from "./AssignPicker";
 import { AssignTrigger } from "./AssignTrigger";
 import { DateForm, Popover } from "./components";
 import { BoardCard, BoardColumns, LayoutSwitch, MineCard, useLayoutMode, type AssignOpen } from "./DelegatedBoard";
-import { BUCKETS, BUCKET_NAMES, prefixOf, tasksApi, type Board, type Bucket, type Card, type IssueView, type WorkCard } from "./kernel-tasks";
+import { AnswerForm } from "./AnswerForm";
+import { answerTask, BUCKETS, BUCKET_NAMES, prefixOf, StaleAnswer, tasksApi, type Board, type Bucket, type Card, type IssueView, type WorkCard } from "./kernel-tasks";
 import { Markdown } from "./markdown";
 import { DELEGATED, NEW_ROWS, SECTIONS, SOURCES, assignable, cardsOf, delegatedCount, delegatedOf, filerOf, mineCount, nextWeekOf, personOf, progressOf, sectionOf, shortName, sourceOf, upcomingGroups, waitingOf, type Section } from "./own-tasks";
 import { NOTE_TEXT, useTaskSearch } from "./search";
@@ -633,6 +634,8 @@ function Activity({ issue, prefix, toast, onChanged }: { issue: IssueView; prefi
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
   }, [text]);
+  const ask = issue.waiting?.kind === "reply" && issue.waiting.toOwner ? issue.waiting : undefined;
+  const answer = (body: string) => answerTask(issue.id, body, ask!.wait).then(onChanged, (e: Error) => (e instanceof StaleAnswer && onChanged(), Promise.reject(e)));
   const send = async () => {
     if (!text.trim() || sending) return;
     setSending(true);
@@ -666,6 +669,7 @@ function Activity({ issue, prefix, toast, onChanged }: { issue: IssueView; prefi
         ))}
         {!issue.comments.length && <li className="tk-none">No activity yet.</li>}
       </ol>
+      {ask && <AnswerForm key={`${ask.wait}:${ask.since}`} questions={ask.questions?.length ? ask.questions : [{ question: "Your reply", options: [] }]} onAnswer={answer} />}
       <form className="tk-cmt" onSubmit={(e) => (e.preventDefault(), void send())}>
         <textarea ref={box} rows={3} readOnly={sending} value={text} placeholder="Write a comment" aria-label="Write a comment" onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && (e.preventDefault(), void send())} />
         <button type="submit" className="icon-btn" aria-label="Send" disabled={sending || !text.trim()}><Icon name="send" size={16} /></button>
