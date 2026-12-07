@@ -304,6 +304,46 @@ CONF
 cat >/etc/apt/apt.conf.d/52aidenhq-unattended <<'CONF'
 Unattended-Upgrade::Automatic-Reboot "false";
 CONF
+# Kernel packages published to the distro's -updates pocket install without a manual apt run, and the kernels a new one
+# supersedes are pruned: unattended-upgrades cannot scope a -updates admission to linux* only (its origin lists merge with the
+# distro's and its package whitelist is global), so a root timer runs that one transaction (ops/vm/kernel-updates.sh). This pin
+# is what keeps each linux* candidate on the host's own release: its base, -updates and -security pockets (500 each) outrank
+# another repo's linux-* at 990, below 1000, so a newer installed kernel is never downgraded and the newest of the three wins
+# (a kernel published only to -security still installs). Every other package stays on the default policy. The pockets are named
+# per distro because only one identifier tells them apart from -backports/-proposed and from another release of the same
+# Origin (a testing repo a Debian host opts into): Ubuntu's pockets share the base Codename (n=jammy) and differ by Suite
+# (a=jammy, a=jammy-updates, a=jammy-security); Debian's differ by Codename (n=bookworm, n=bookworm-updates,
+# n=bookworm-security) while its Suite is the moving stable/oldstable. The unit is root's. Reboots stay manual:
+# 52aidenhq-unattended keeps Automatic-Reboot "false".
+case "$distro" in
+  ubuntu) kernel_pockets="a=${codename} a=${codename}-updates a=${codename}-security" ;;
+  *) kernel_pockets="n=${codename} n=${codename}-updates n=${codename}-security" ;;
+esac
+{
+  for pocket in $kernel_pockets; do
+    printf 'Package: linux*\nPin: release o=%s,%s\nPin-Priority: 990\n\n' "$distro" "$pocket"
+  done
+} >/etc/apt/preferences.d/52aidenhq-kernel-updates
+# The timer's own view (ops/vm/kernel-updates.sh reads it as its only preferences file): the same 990 lifts, then every origin
+# at -1, so a linux* candidate can only come from the host's own pockets. The 990 rules rank versions but never exclude one, so
+# without the last block a vendor kernel the host does not carry (Liquorix and the like) would still upgrade from its repo at
+# 500. The negative pin is in this file only: the host's own apt keeps 52aidenhq-kernel-updates, so a deliberate
+# `apt-get install` of a vendor kernel is unaffected. The -1 block must stay after the 990 blocks: apt applies the first
+# matching rule, so a catch-all written first would take every version, the host's own included.
+{
+  for pocket in $kernel_pockets; do
+    printf 'Package: linux*\nPin: release o=%s,%s\nPin-Priority: 990\n\n' "$distro" "$pocket"
+  done
+  printf 'Package: linux*\nPin: release *\nPin-Priority: -1\n'
+} >/etc/apt/aidenhq-kernel-updates.preferences
+install -m 0755 "$src/kernel-updates.sh" /usr/local/sbin/aidenhq-kernel-updates
+install -m 0644 "$src/../units/aidenhq-kernel-updates.service" /etc/systemd/system/aidenhq-kernel-updates.service
+install -m 0644 "$src/../units/aidenhq-kernel-updates.timer" /etc/systemd/system/aidenhq-kernel-updates.timer
+systemctl daemon-reload
+# Started as well as enabled: `enable` alone only wires the boot, and the timer's first activation is what runs the catch-up
+# (Persistent=true with no stamp fires it immediately), so a host picks up the day's kernel without waiting for a reboot.
+# The service is a root oneshot; setup does not wait on it.
+systemctl enable --now aidenhq-kernel-updates.timer
 
 # systemd-journal: the owner reads the runner's and the kernel's logs (user units) without sudo wherever journald keeps
 # them. After a full disk journald falls back to /run, which has no per-user file, and stays there until a flush; the

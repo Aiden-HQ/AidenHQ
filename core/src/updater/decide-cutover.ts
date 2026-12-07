@@ -174,8 +174,9 @@ export const LEGACY_UNITS: readonly string[] = [
 
 /**
  * Units the cutover never touches: the vault and the updater (kept by phase 7); the public firewall, which filters every host
- * port and stays until an equivalent replaces it; and the distro's graduation VM (`/usr/local/bin/aidenhq-graduation`, a
- * release-testing host's own unit, not part of the legacy install).
+ * port and stays until an equivalent replaces it; the host's kernel updates, which no part of the new core replaces; and the
+ * distro's graduation VM (`/usr/local/bin/aidenhq-graduation`, a release-testing host's own unit, not part of the legacy
+ * install).
  */
 export const KEPT_UNITS: readonly string[] = [
   // Legacy's vault stays mounted (Docker requires it until reopen) and the new core's has its own name.
@@ -185,6 +186,10 @@ export const KEPT_UNITS: readonly string[] = [
   "aidenhq-public-fw.path",
   "aidenhq-public-fw.service",
   "aidenhq-public-fw-reload.service",
+  // ops/vm/kernel-updates.sh, installed by ops/vm/setup.sh: a migrated host keeps taking kernel packages from the distro's
+  // -updates pocket and pruning the superseded ones.
+  "aidenhq-kernel-updates.service",
+  "aidenhq-kernel-updates.timer",
   "aidenhq-graduation-vm.service",
 ];
 

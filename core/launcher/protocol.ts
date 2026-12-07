@@ -46,6 +46,14 @@ export const declaredEvidence = (c: ComputerYaml): EvidenceName[] => {
 const sha = z.string().regex(/^[0-9a-f]{40}$/, "a full commit sha");
 
 // `session.json`, written by the launcher into the run's out folder and read by the runner.
+// Anthropic's OAuth access and refresh tokens: a plan session's login is in reach of its shell, so any text kept from a box
+// (logs, progress, the result) has them taken out, in the box and again at the kernel.
+const OAUTH_TOKEN = /sk-ant-o[a-z]t\d{2}-[A-Za-z0-9_-]+/g;
+export const redactTokens = (s: string) => s.replace(OAUTH_TOKEN, "[redacted]");
+
+/** Where a plan session's box sees the claude box's login folder (legacy engine-claude's mount point). */
+export const PLAN_LOGIN = "/claude-login";
+
 export const SessionSpec = z
   .object({
     sandbox: RunId,
@@ -69,8 +77,13 @@ export const SessionSpec = z
     deadlineAt: z.iso.datetime(),
     resumeFrom: z.object({ sandbox: RunId, checkpoint: z.number().int().nonnegative() }).strict().optional(),
     kernelUrl: z.url(),
+    // On the owner's Claude plan (the owner chose Claude as the model provider): the launcher mounts the plan login and the
+    // unmodified CLI calls Anthropic itself, held to this budget (legacy engine-claude's --max-budget-usd).
+    // `billedUsd`: what Claude Code had already reported for the conversation a continuation resumes (its total runs on).
+    plan: z.object({ budgetUsd: z.number().positive(), billedUsd: z.number().nonnegative().optional() }).strict().optional(),
   })
   .strict()
+  .refine((s) => !s.plan || s.harness === "claude", { message: "only a Claude Code session runs on the Claude plan", path: ["plan"] })
   .refine((s) => [...s.declared].sort().join() === declaredEvidence(s.computer).sort().join(), {
     message: "declared must be every evidence name computer.yaml declares",
     path: ["declared"],
@@ -239,6 +252,11 @@ export const SessionResult = z
     harnessSession: z.string().nullable(),
     steered: z.array(z.string()),
     why: z.string().optional(),
+    // A plan session's cost as Claude Code reports it (an API-equivalent estimate the plan pays).
+    costUsd: z.number().nonnegative().optional(),
+    // The harness's own error text when its run failed (Claude Code's result error, never model output), for the kernel to read
+    // a refused plan login from.
+    harnessError: z.string().max(4000).optional(),
   })
   .strict();
 export type SessionResult = z.infer<typeof SessionResult>;

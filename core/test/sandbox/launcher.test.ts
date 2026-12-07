@@ -340,6 +340,32 @@ test("a claude-harness session and a model check hold no credential but their ow
   rmSync(join(login, ".credentials.json"));
 }, 180_000);
 
+// [R:core.box-no-credentials]'s one exception: a session on the owner's Claude plan mounts the claude box's login folder at
+// /claude-login, read-write, so the unmodified CLI refreshes the login where the claude box keeps it. Only such a session, and
+// only once someone has signed in (the test above: a session without a plan mounts nothing of it).
+test("a plan session mounts the plan login read-write, and none is mounted before a sign-in", async () => {
+  const login = join(state, "claude-login");
+  mkdirSync(login, { recursive: true, mode: 0o700 });
+  rmSync(join(login, ".credentials.json"), { force: true });
+  const planned = (id: string) => {
+    const run = session(id, "env;sleep=60");
+    if (run.spec.kind !== "session") throw new Error("not a session");
+    return { ...run, spec: { ...run.spec, sessionJson: { ...run.spec.sessionJson, harness: "claude", model: "sonnet", plan: { budgetUsd: 5 } } } };
+  };
+  const none = await put(`${RUN}plan0`, planned(`${RUN}plan0`));
+  expect(none.status).toBe(400);
+  expect(await none.text()).toContain("claude_signed_out");
+  expect(existsSync(join(login, ".credentials.json"))).toBe(false);
+
+  writeFileSync(join(login, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "a", refreshToken: "r" } }), { mode: 0o600 });
+  const id = `${RUN}plan`;
+  expect((await put(id, planned(id))).status).toBe(200);
+  await until("the plan session's env", async () => (await file(id, "env.json")).status === 200 || undefined, 60_000);
+  const got = sh("docker", ["inspect", "-f", '{{range .Mounts}}{{if eq .Destination "/claude-login"}}{{.Source}}|{{.RW}}{{end}}{{end}}', `aidenhq-sbx-${id}-g1`]).trim().split("|");
+  expect([realpathSync(got[0] ?? ""), got[1]]).toEqual([realpathSync(login), "true"]);
+  rmSync(join(login, ".credentials.json"));
+}, 120_000);
+
 test("files never escape the run folder", async () => {
   const id = `${RUN}f`;
   // A result.json that is a link to a valid result on the host is no result, and no checkpoint or progress is read through a link.

@@ -78,6 +78,13 @@ type RenderAt = { app?: string; internet?: boolean };
 /** Thrown by kubeObjects when the app's own config is refused before any object is built: `up()` has applied nothing. */
 export class Refused extends Error {}
 
+/**
+ * The app has no running pod: its own outage (a pod that exited, or a Deployment with none up), never a failure to query the
+ * platform. `podOf` throws it and `containers` reads a Deployment with no pod the same way, so a probe reports the app down
+ * rather than a platform fault (platform.ts couldNotRun).
+ */
+export class NoPod extends Error {}
+
 /** An app's CiliumNetworkPolicy: its own pods, those sharing one of its networks, the gate and apps-mcp, and its page renders;
  * with `internet`, the public Internet; with `calls:`, the kernel's apps listener (its port alone). One builder, so a re-enable
  * can restore it for a running app (`restorePolicies`). */
@@ -230,7 +237,7 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
   const podOf = async (app: { name: string }, sha?: string) => {
     const want = sha ?? (await current(app as App));
     const p = (await list("Pod", { [LABEL.app]: app.name })).items.filter((x) => live(x) && x.status?.phase === "Running" && !x.metadata.labels?.[LABEL.oneShot] && (!want || x.metadata.labels?.[LABEL.sha] === want));
-    if (!p.length) throw new Error(`${app.name} has no running pod${want ? ` at ${want.slice(0, 8)}` : ""}`);
+    if (!p.length) throw new NoPod(`${app.name} has no running pod${want ? ` at ${want.slice(0, 8)}` : ""}`);
     return p[0];
   };
   const services = (p: any): Record<string, string> => { try { return JSON.parse(p.metadata.annotations?.[SERVICES] ?? "{}"); } catch { return {}; } };
@@ -316,7 +323,12 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
     async containers(app) {
       const out: Container[] = [];
       // A one-shot service that finished cleanly is done, not down (compose's `up` leaves it the same way).
-      for (const p of (await list("Pod", { [LABEL.app]: app.name })).items.filter((x) => live(x) && !(x.metadata.labels?.[LABEL.oneShot] && x.status?.phase === "Succeeded"))) {
+      const pods = (await list("Pod", { [LABEL.app]: app.name })).items.filter((x) => live(x) && !(x.metadata.labels?.[LABEL.oneShot] && x.status?.phase === "Succeeded"));
+      // No long-running pod (a one-shot still running does not hide it) is the app's own container down: exited, evicted or
+      // CrashLoopBackOff, reported as exited so the probe's `exitedContainer` names it, never an empty list or a throw that
+      // reads as a fault. A pod mid-rollout is phase Running (not Ready), so it counts here; only the Deployment's pod gone does not.
+      if (!pods.some((x) => !x.metadata.labels?.[LABEL.oneShot]) && (await current(app).catch(() => undefined))) return [{ Service: "app", State: "exited", ExitCode: 0 }];
+      for (const p of pods) {
         const map = services(p);
         const probed = new Set((p.spec?.containers ?? []).filter((c: any) => c.readinessProbe).map((c: any) => c.name));
         for (const c of p.status?.containerStatuses ?? []) {

@@ -9,7 +9,7 @@ export type RowState = "launching" | "running" | "stopping" | "exited" | "collec
 
 // A result the runner never wrote, built from the row and the latest checkpoint manifest.
 export type Synthesized =
-  | { exit: "lost"; why: "missing" | "no_result" | "no_computer" | "no_snapshot" | "unobserved"; checkpoint: number | null }
+  | { exit: "lost"; why: "missing" | "no_result" | "no_computer" | "no_snapshot" | "unobserved" | "claude_signed_out" | "untrusted"; checkpoint: number | null }
   | { exit: "harness_failed"; why: "oom"; checkpoint: number | null }
   | { exit: "stopped"; checkpoint: number | null };
 export type Completion = SessionResult | Synthesized | CheckResult | BuildResult;
