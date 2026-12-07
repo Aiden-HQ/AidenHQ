@@ -1,8 +1,9 @@
-import { defineModule, type HostApi, type PlanResult } from "@aidenhq/core-sdk";
+import { defineModule, z, type HostApi, type PlanResult } from "@aidenhq/core-sdk";
 import { toSlackMrkdwn } from "./mrkdwn.ts";
 import { argsOf, isMap, Refused, str } from "./args.ts";
 import page from "./page.html" with { type: "text" };
 import { ownerOf, sourceOp } from "./live.ts";
+import { listen } from "./socket.ts";
 import { handle } from "./owner.ts";
 import { createApp, updateApp } from "./slack-apps.ts";
 
@@ -36,6 +37,22 @@ function slackPost(input: unknown): PlanResult {
   // goes to the conversation it answers with.
   if (channel.startsWith("U")) return { requests: [{ method: "POST", path: "/conversations.open", headers: json, body: { users: channel } }, post({ $ref: "0#/channel/id" })] };
   return { requests: [post(channel)] };
+}
+
+const REACTION = /^[a-z0-9_+'-]{1,50}$/;
+const TS = /^\d{1,12}\.\d{1,8}$/;
+// The summons' acknowledgement (the router's call: `message` is the event id `<channel>:<ts>`, a workspace-namespaced id
+// carries the team in front): the bot reacts on the message. An emoji already there is as good as added (the write's
+// `delivered` pattern reads Slack's `already_reacted` as done).
+function addReaction(input: unknown): PlanResult {
+  const a = argsOf(input);
+  const parts = (str(a, "message") ?? "").split(":");
+  const [channel, timestamp] = [parts.at(-2) ?? "", parts.at(-1) ?? ""];
+  const name = (str(a, "emoji") ?? "eyes").replace(/^:|:$/g, "");
+  if (!/^[CGD][A-Z0-9]+$/.test(channel)) throw new Refused("message is a message id, <channel>:<ts>");
+  if (!TS.test(timestamp)) throw new Refused("message is a message id, <channel>:<ts>");
+  if (!REACTION.test(name)) throw new Refused("emoji is an emoji name, e.g. eyes");
+  return { requests: [{ method: "POST", path: "/reactions.add", headers: { "content-type": "application/json; charset=utf-8" }, body: { channel, timestamp, name } }] };
 }
 
 const alertBlocks = (text: string) => [
@@ -134,6 +151,17 @@ const APP_INPUT = {
   },
 };
 
+const REACTION_INPUT = {
+  type: "object" as const,
+  required: ["message"],
+  properties: {
+    message: { type: "string", description: "the message id, <channel>:<ts>" },
+    emoji: { type: "string", description: "an emoji name, default eyes" },
+    conversation: { type: "string", description: "the summoned conversation (the kernel's key)" },
+    account: { type: "string", description: "the Slack sign-in the summons came through" },
+  },
+};
+
 const TOOLS = {
   slack_bot: {
     slack_post: {
@@ -151,6 +179,16 @@ const TOOLS = {
       },
     },
     send_notice: { description: "A notice to the owner's own Slack DM with the bot (the kernel's notice queue sends these).", input_schema: NOTICE },
+    add_reaction: {
+      description: "React on a Slack message as the instance's bot (the kernel's acknowledgement 👀 of a summons that came in through the bot; the bot must be in the conversation). `message` is the message id, <channel>:<ts>.",
+      input_schema: REACTION_INPUT,
+    },
+  },
+  slack_user: {
+    add_reaction: {
+      description: "React on a Slack message as the owner's own sign-in (the kernel's acknowledgement 👀 of a summons in the owner's own chat). `message` is the message id, <channel>:<ts>.",
+      input_schema: REACTION_INPUT,
+    },
   },
   slack_config: {
     create_app: {
@@ -189,10 +227,12 @@ export default defineModule({
       return { contents: [{ uri: "ui://slack/page", mimeType: "text/html;profile=mcp-app", text: page }] };
     },
     subscriber: (rest, input, ctx) => handle(rest.startsWith("slack.") ? rest.slice("slack.".length) : rest, input, ctx),
-    source: sourceOp,
+    // `source:slack.<op>`: the source's ops (src/live.ts) and Socket Mode's `listen` (src/socket.ts).
+    source: (rest, input, ctx) => (rest.slice(rest.indexOf(".") + 1) === "listen" ? listen(z.object({ account: z.string().min(1), position: z.string().nullable().default(null) }).parse(input), ctx) : sourceOp(rest, input, ctx)),
   },
   plans: {
-    slack_bot: { slack_post: slackPost, send_notice: sendNotice },
+    slack_bot: { slack_post: slackPost, send_notice: sendNotice, add_reaction: addReaction },
+    slack_user: { add_reaction: addReaction },
     slack_config: { create_app: createApp, update_app: updateApp },
   },
   tools: {

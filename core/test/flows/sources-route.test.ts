@@ -16,9 +16,16 @@ const CONN = "attesting";
 const SIG = "Sent by {agent} from [AidenHQ](https://aidenhq.ai)";
 type Answer = "ok" | "excluded" | "throw";
 
-async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reaction?: boolean } = {}) {
+async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reaction?: boolean; reactOutcome?: "failed" | "unknown" } = {}) {
   const reacts: unknown[] = [];
-  const executor: Executor = { execute: async (c) => (reacts.push(c.args), { outcome: "delivered", result: { ok: true } }) };
+  const reactTools: string[] = [];
+  const executor: Executor = {
+    execute: async (c) => {
+      reacts.push(c.args);
+      reactTools.push(`${c.connection}.${c.tool}`);
+      return o.reactOutcome === "failed" ? { outcome: "failed", error: "missing_scope" } : o.reactOutcome === "unknown" ? { outcome: "unknown", why: "no answer" } : { outcome: "delivered", result: { ok: true } };
+    },
+  };
   const checks: unknown[] = [];
   const base = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
   const calls: SourceCalls = {
@@ -35,7 +42,7 @@ async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reac
     executor,
     sources: {
       loaded: [
-        { module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"], summon: o.reaction === false ? {} : { react: "react" } },
+        { module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"], summon: o.reaction === false ? {} : { react: "react", by_entry: { "bot:entry": "other.react_bot" } } },
         // A reaction-less source on a connection that does not attest: its to_agent field must still be stripped.
         ...(o.reaction === false ? [{ module: "plainmail", connection: "plain", decl: testDecl({ name: "plainmail", views: [], reads: {} }), reads: [], summon: {} }] : []),
       ],
@@ -56,6 +63,7 @@ async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reac
   return {
     w,
     reacts,
+    reactTools,
     checks,
     seen,
     intake,
@@ -63,11 +71,11 @@ async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reac
     ada,
     agent: async (key: string, name: string) => (await w.q("insert into core.agents (workspace_id, key, name, model) values ($1, $2, $3, 'test') returning id", [w.ws, key, name]))[0].id as AgentId,
     // One message as the source posts it, appended as the page transaction would (connection and actor host-bound).
-    post: (m: { id: string; text: string; owner?: boolean; author?: string; resource?: string; thread?: string; to_agent?: string; connection?: string; data?: Record<string, unknown> }) =>
+    post: (m: { id: string; text: string; owner?: boolean; author?: string; resource?: string; thread?: string; to_agent?: string; entry?: string; connection?: string; data?: Record<string, unknown> }) =>
       w.tx((x) => {
         const connection = m.connection ?? CONN;
         const attests = connection === CONN;
-        const body = { id: m.id, kind: "message", resource: m.resource ?? "D1", text: m.text, author: m.author ?? (m.owner ? "UOWNER" : "U9"), connection, account: "acct", ...(m.owner === undefined ? {} : { from_owner: m.owner }), ...(m.thread ? { thread: m.thread } : {}), ...(m.to_agent ? { to_agent: m.to_agent } : {}), ...(m.data ? { data: m.data } : {}) };
+        const body = { id: m.id, kind: "message", resource: m.resource ?? "D1", text: m.text, author: m.author ?? (m.owner ? "UOWNER" : "U9"), connection, account: "acct", ...(m.owner === undefined ? {} : { from_owner: m.owner }), ...(m.thread ? { thread: m.thread } : {}), ...(m.to_agent ? { to_agent: m.to_agent } : {}), ...(m.entry ? { entry: m.entry } : {}), ...(m.data ? { data: m.data } : {}) };
         return append(x.tx, x.ws, { source: connection, sourceId: m.id, kind: "message", actor: { kind: "connector", connection, externalId: body.author, attestedOwner: m.owner === true && attests }, body });
       }),
     intakeInputs: () => w.q("select body, authority, sender from core.inputs where task_id = $1 and key like 'event:%' order by revision", [standing]),
@@ -470,4 +478,33 @@ test("with summons off, mail to an agent's address goes to triage too, and a pla
     expect(await s.tasksOf(s.ada)).toEqual([]);
     expect(await s.intakeInputs()).toHaveLength(2);
     expect((await s.dispositions()).filter((d) => d.outcome === "refused")).toHaveLength(1);
+  }));
+
+// A conversation that came in through a named entry point is reacted to by that entry's own tool, which may live on another
+// connection of the module (`<connection>.<tool>`); every other conversation by the source's.
+test("the reaction is the entry point's own when the source names one", () =>
+  run({}, async (s) => {
+    await s.post({ id: "e1", text: "hello", to_agent: "ada", entry: "bot:entry" });
+    await s.post({ id: "e2", text: "cc Ada and the other one", owner: true, resource: "D2" });
+    await pass(s.w);
+    await claimIs(s, "filed", 2);
+    expect(s.reactTools.sort()).toEqual([`${CONN}.react`, "other.react_bot"]);
+  }));
+
+// The vendor refusing the acknowledgement for good (a sign-in without the scope to react) does not drop a summons the kernel
+// could read: it is filed, unreacted. A reaction whose outcome is unknown sends the lines back to triage.
+test("a reaction the vendor refuses for good still files the summons, with no reaction recorded", () =>
+  run({ reactOutcome: "failed" }, async (s) => {
+    await s.post({ id: "f1", text: "cc Ada take this", owner: true });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    expect((await s.w.q("select reacted_at, react_result from core.summon_claims"))[0]).toEqual({ reacted_at: null, react_result: null });
+  }));
+
+test("a reaction of unknown outcome releases the summons to triage", () =>
+  run({ reactOutcome: "unknown" }, async (s) => {
+    await s.post({ id: "u1", text: "cc Ada take this", owner: true });
+    await pass(s.w);
+    await claimIs(s, "released");
+    expect((await s.dispositions()).some((d) => d.why.includes("the reaction was not delivered"))).toBe(true);
   }));
