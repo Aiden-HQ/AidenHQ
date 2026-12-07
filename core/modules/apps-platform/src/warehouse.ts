@@ -253,7 +253,7 @@ export async function sourceSample(input: unknown, ctx: HostApi): Promise<unknow
     return { sources: rows.map((r) => ({ source: String(r.s).replace(/^src_/, ""), views: z.array(z.string()).parse(r.v) })) };
   }
   const schema = a.source.startsWith("src_") ? a.source : `src_${a.source}`;
-  const cols = await read(ctx, `SELECT table_name AS v, array_agg(column_name::text ORDER BY ordinal_position) AS c, array_agg(data_type::text ORDER BY ordinal_position) AS t FROM information_schema.columns WHERE table_schema = $1 AND column_name <> 'tsv' GROUP BY table_name ORDER BY table_name`, [schema]);
+  const cols = await read(ctx, `SELECT table_name AS v, array_agg(column_name::text ORDER BY ordinal_position) AS c, array_agg(CASE WHEN data_type = 'ARRAY' THEN substr(udt_name::text, 2) || '[]' ELSE data_type::text END ORDER BY ordinal_position) AS t FROM information_schema.columns WHERE table_schema = $1 AND column_name <> 'tsv' GROUP BY table_name ORDER BY table_name`, [schema]);
   const views = new Map(cols.map((r) => [String(r.v), z.array(z.string()).parse(r.c)]));
   const types = new Map(cols.map((r) => [String(r.v), z.array(z.string()).parse(r.t)]));
   if (!a.view) {
