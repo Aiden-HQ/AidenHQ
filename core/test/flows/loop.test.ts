@@ -319,8 +319,9 @@ test("a routine run that found nothing is left out of the agent's Activity; a ru
   const route = boardRoutes({ store: x.core.store, settings: x.core.settings, writes: x.core.writes, work: { engine: x.core.engine, now: () => new Date(), attests: () => false } }).find((r) => !isRaw(r) && r.method === "GET" && r.path === "/api/agents/:key");
   if (!route || isRaw(route)) throw new Error("no agent page route");
   const page = AgentPage.parse(JSON.parse(JSON.stringify(await route.handle({ ws: x.ws, user: x.ownerId, via: "board", input: {}, params: { key: "scout" }, req: new Request("http://board.test/") }))));
-  const shown = [...new Set(page.activity.filter((a) => a.kind === "attempt.done" || a.kind === "task.created").map((a) => a.task?.title))].sort();
+  const shown = [...new Set(page.runs.map((r) => r.task.title))].sort();
   expect(shown).toEqual(["not a routine", "told the owner"]);
+  expect(page.runs.every((r) => r.state === "done" && r.durationMs !== null && r.usd >= 0)).toBe(true);
 });
 
 test("an engineer run that only posted status messages and ended on a plan line is sent back, then stops with a notice", async () => {

@@ -48,6 +48,9 @@ import type { Store } from "../store/index.ts";
 import { resync as resyncSubscription, runAfterSetup, type WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
 
+/** The update loop as the Board asks it (lifecycle `ownerUpdates`). */
+export type OwnerUpdates = { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: Date } | undefined>; status(): Promise<{ running: string | null; available: { release: string; notes: string[] } | null; phase: string; error: string | null }> };
+
 export type BoardOpts = {
   // The one workspace this Board serves (the module host's, when one runs).
   ws: WorkspaceId;
@@ -71,7 +74,7 @@ export type BoardOpts = {
   // More routes on the Board's gate (first run, today), beside sign-in's and the live streams.
   routes?: (p: Parts & { ws: WorkspaceId }) => AnyRoute[];
   // The update loop (Update now, Retry): absent, the owner's Update tool refuses `not_wired`.
-  updates?: { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: Date } | undefined> };
+  updates?: OwnerUpdates;
 };
 
 type Parts = {
@@ -324,7 +327,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
           resyncSubscription: async (tx, ws, subscription, by) => (await resyncSubscription({ ...p.work, tx, ws }, subscription, by)) ?? undefined,
           replay: p.sources?.replay ?? (async () => refuse("not_wired", "no consumer runs in this build")),
         },
-        ...(m ? { modules: { registry: (ws: WorkspaceId) => (ws === m.registry.ws ? m.registry : undefined) } } : {}),
+        ...(m ? { modules: { registry: (ws: WorkspaceId) => (ws === m.registry.ws ? m.registry : undefined) }, skills: { list: (ws: WorkspaceId) => (ws === m.registry.ws ? [...m.skills().entries()].map(([id, s]) => ({ id, summary: s.summary })).sort((a, b) => a.id.localeCompare(b.id)) : []) } } : {}),
         ...(o.models ? { models: o.models } : {}),
         // The Settings page's Retry: the refused update itself, and the loop's re-run of it as the owner's request.
         ...(o.updates
@@ -335,6 +338,8 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
                   return r ? { release: r.release, manifestSha256: r.manifestSha256, reason: r.reason, at: r.at.toISOString() } : undefined;
                 },
                 retry: (manifestSha256: string) => o.updates!.retryRefused(manifestSha256),
+                status: () => o.updates!.status(),
+                updateNow: () => o.updates!.updateNow(),
               },
             }
           : {}),
@@ -369,7 +374,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       ...(m ? { added: m.added, setup: setupPort(m, settings, p.writes), secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value) } } : {}),
     }),
     ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
-    ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws) }, fetch: o.library.fetch, root: o.library.root }) : []),
+    ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws), advisories: async () => { const got = await m.readOwner({ connection: "library_hub", tool: "advisories", args: {} }); return got.kind === "ok" ? got.result : []; } }, fetch: o.library.fetch, root: o.library.root }) : []),
   ];
   const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: mcpPorts(store, m, o.library, p.appSessions, o.updates) });
   // The apps tools: their text is the apps platform's own files (its folder, wherever the loader found it), the base the instance's main.

@@ -108,7 +108,7 @@ function fakeSignin() {
   const calls: string[] = [];
   const none = async () => refuse("not_wired", "no pairing here");
   const device: { attempt?: Awaited<ReturnType<Signin["device"]>>; asked?: string | undefined } = {};
-  const port: Pick<Signin, "start" | "callback" | "check" | "device" | "status" | "disconnect" | "pairStatus" | "submit" | "cancel" | "access"> = {
+  const port: Pick<Signin, "start" | "callback" | "check" | "device" | "status" | "disconnect" | "pairStatus" | "submit" | "cancel" | "access" | "primary"> = {
     // The organisation's read-only app is Jira's client here, and glean's grant already holds the `write` group.
     access: async (connection) => (connection === "jira" ? { readOnly: true } : connection === "glean" ? { readOnly: false, granted: { default: ["write"], work: [] }, defaultAccount: "default" } : { readOnly: false }),
     // As 3a's status for a request to `host`: the board's own callback from the board's host, the loopback address from any other.
@@ -135,6 +135,10 @@ function fakeSignin() {
     },
     async disconnect(connection, account) {
       calls.push(`disconnect:${connection}:${account}`);
+      return { ok: true };
+    },
+    async primary(connection, account) {
+      calls.push(`primary:${connection}:${account}`);
       return { ok: true };
     },
   };

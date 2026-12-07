@@ -87,6 +87,34 @@ test("needs you holds asks, cards, people waiting and failed work, newest first,
   expect(after.body).toMatchObject({ needs: { total: 3 }, waiting: { total: 0, rows: [] } });
 });
 
+test("a held ask carries its options on the task, so the thread can answer with one tap", async () => {
+  const x = await open();
+  const asker = await x.agent("asker");
+  x.bodies.set(asker, async (a: AttemptCtx) => {
+    if (a.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success)) await a.ask("q", 'Which vendor?\n<!-- aidenhq-questions:[{"question":"Which vendor?","options":["Acme","Globex","Approve it"]}] -->');
+    return {};
+  });
+  const task = await x.task(asker, { title: "Pick a vendor" });
+  await until("the ask", async () => (await x.q("select status from core.tasks where id = $1", [task]))[0]?.status === "waiting_owner");
+  const view = z.object({ waiting: z.object({ questions: z.array(z.object({ question: z.string(), options: z.array(z.string()) })) }) }).parse((await x.call("GET", "/api/tasks/:id", { params: { id: task } })).body);
+  // An option that reads like an approval is dropped, as on Home.
+  expect(view.waiting.questions).toEqual([{ question: "Which vendor?", options: ["Acme", "Globex"] }]);
+});
+
+test("a task's title, description, project and model are edited from the Board", async () => {
+  const x = await open();
+  const made = z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title: "Vague", assignee: "me" } })).body);
+  const params = { id: made.id };
+  expect((await x.call("POST", "/api/tasks/:id/edit", { params, input: { title: "  Renew the lease  ", description: "Before March.", executor: { model: "vendor/model-x", effort: "high" } } })).status).toBe(200);
+  expect(await x.q("select title, body, executor from core.tasks where id = $1", [made.id])).toEqual([{ title: "Renew the lease", body: "Before March.", executor: { model: "vendor/model-x", effort: "high" } }]);
+  // The task detail reads them back; null clears the model; a bad effort or project is refused and changes nothing.
+  expect((await x.call("GET", "/api/tasks/:id", { params })).body).toMatchObject({ title: "Renew the lease", description: "Before March.", executor: { model: "vendor/model-x", effort: "high" } });
+  await expect(x.call("POST", "/api/tasks/:id/edit", { params, input: { executor: { effort: "High!" } } })).rejects.toBeInstanceOf(InputError);
+  expect((await x.call("POST", "/api/tasks/:id/edit", { params, input: { project: "no-such-project" } })).body).toMatchObject({ code: "unknown_project" });
+  expect((await x.call("POST", "/api/tasks/:id/edit", { params, input: { executor: null } })).status).toBe(200);
+  expect((await x.q("select title, executor from core.tasks where id = $1", [made.id]))[0]).toEqual({ title: "Renew the lease", executor: null });
+});
+
 test("Home asks the open question, an FYI says its notice, and module labels reach the board", async () => {
   const x = await open();
   const asker = await x.agent("asker");
@@ -212,7 +240,7 @@ test("settings: a page reads the keys it may propose, with their revisions", asy
 test("the Updates page reads the refused update and its Retry names that refusal, so a newer one is never retried in its place", async () => {
   const calls: string[] = [];
   const refused = { release: "core-2026.12.20", manifestSha256: "a".repeat(64), reason: "posts the vault", at: "2026-12-06T03:00:00.000Z" };
-  const x = await open({ ports: { updates: { refused: async () => refused, retry: async (sha) => (calls.push(sha), `updating to ${refused.release}`) } } });
+  const x = await open({ ports: { updates: { refused: async () => refused, retry: async (sha) => (calls.push(sha), `updating to ${refused.release}`), status: async () => ({ running: "core-2026.12.01", available: { release: "core-2026.12.20", notes: ["Faster boards"] }, phase: "idle", error: null }), updateNow: async () => "updating to core-2026.12.20" } } });
   expect((await x.call("GET", "/api/settings/updates/refused", { input: {} })).body).toEqual({ release: refused.release, manifestSha256: refused.manifestSha256, reason: refused.reason, at: refused.at });
   // Retry must name the refusal it was shown: a body without one (or with an empty one) fails the input schema, never guessed.
   // The field is the schema's answer (InputError.errors[].field), not the message (which is the generic `invalid_input`).
@@ -225,11 +253,16 @@ test("the Updates page reads the refused update and its Retry names that refusal
   expect(await fields({ manifestSha256: "" })).toEqual(["manifestSha256"]);
   expect((await x.call("POST", "/api/settings/updates/retry", { input: { manifestSha256: refused.manifestSha256 } })).body).toEqual({ said: `updating to ${refused.release}` });
   expect(calls).toEqual([refused.manifestSha256]);
+  // The Version row: what runs and what is available; Update now asks the loop.
+  expect((await x.call("GET", "/api/settings/updates/status", { input: {} })).body).toEqual({ running: "core-2026.12.01", available: { release: "core-2026.12.20", notes: ["Faster boards"] }, phase: "idle", error: null });
+  expect((await x.call("POST", "/api/settings/updates/now", { input: {} })).body).toEqual({ said: "updating to core-2026.12.20" });
   // Nothing refused: the page offers no Retry; no updater: Retry refuses `not_wired`.
-  const none = await open({ ports: { updates: { refused: async () => undefined, retry: async () => "nothing was refused" } } });
+  const none = await open({ ports: { updates: { refused: async () => undefined, retry: async () => "nothing was refused", status: async () => ({ running: null, available: null, phase: "idle", error: null }), updateNow: async () => "nothing available" } } });
   expect((await none.call("GET", "/api/settings/updates/refused", { input: {} })).body).toBeNull();
   const wired = await open();
   expect(await wired.call("POST", "/api/settings/updates/retry", { input: { manifestSha256: refused.manifestSha256 } })).toMatchObject({ status: 422, body: { code: "not_wired" } });
+  expect((await wired.call("GET", "/api/settings/updates/status", { input: {} })).body).toBeNull();
+  expect(await wired.call("POST", "/api/settings/updates/now", { input: {} })).toMatchObject({ status: 422, body: { code: "not_wired" } });
 });
 
 test("a task's detail carries the lines modules add to it, asked for by the task's number", async () => {
@@ -580,6 +613,8 @@ test("every route's output parses with its contract", async () => {
     ["/api/settings", { input: { scope: "core" } }],
     ["/api/settings/revisions", {}],
     ["/api/settings/updates/refused", {}],
+    ["/api/skills", {}],
+    ["/api/settings/updates/status", {}],
     ["/api/search", { input: { q: "note" } }],
     ["/api/home/needs", { input: {} }],
     ["/api/models", {}],

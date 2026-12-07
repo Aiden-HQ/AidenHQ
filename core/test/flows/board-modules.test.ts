@@ -20,7 +20,10 @@ const temp = (prefix: string) => {
 };
 
 function sh(cwd: string, ...argv: string[]): string {
-  const r = Bun.spawnSync(argv, { cwd, env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x.test", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x.test" }, stdin: "ignore" });
+  return shAt(cwd, undefined, ...argv);
+}
+function shAt(cwd: string, date: string | undefined, ...argv: string[]): string {
+  const r = Bun.spawnSync(argv, { cwd, env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x.test", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x.test", ...(date ? { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } : {}) }, stdin: "ignore" });
   if (r.exitCode !== 0) throw new Error(`${argv.join(" ")}: ${r.stderr.toString()}`);
   return r.stdout.toString().trim();
 }
@@ -30,13 +33,14 @@ function fakeRepo() {
   sh(dir, "git", "init", "-q", "-b", "main");
   return {
     dir,
-    commit(files: Record<string, string>): string {
+    /** `daysAgo`: the commit's date, to test the pin age floor. */
+    commit(files: Record<string, string>, daysAgo = 0): string {
       for (const [p, text] of Object.entries(files)) {
         mkdirSync(dirname(join(dir, p)), { recursive: true });
         writeFileSync(join(dir, p), text);
       }
       sh(dir, "git", "add", "-A");
-      sh(dir, "git", "commit", "-q", "-m", "c");
+      shAt(dir, daysAgo ? new Date(Date.now() - daysAgo * 864e5).toISOString() : undefined, "git", "commit", "-q", "-m", "c");
       return sh(dir, "git", "rev-parse", "HEAD");
     },
   };
@@ -254,8 +258,10 @@ test("a pinned module installs from its sha", async () => {
 
   const listed = await w.call("GET", "/api/modules");
   expect(listed.status).toBe(200);
-  expect(listed.body).toMatchObject({ library: [{ name: "gadget", marketplace: "acme" }] });
+  expect(listed.body).toMatchObject({ library: [{ name: "gadget", marketplace: "acme", consent: { lines: [], needs: [] } }] });
 
+  // The dialog's commit rides along: a pin that moved since is refused, never installed unseen.
+  expect(await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget", sha: "a".repeat(40) })).toMatchObject({ status: 409, body: { code: "moved" } });
   const installed = await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget" });
   expect(installed).toMatchObject({ status: 200, body: { revision: expect.any(String) } });
   const row = await w.row("gadget");
@@ -267,7 +273,7 @@ test("a pinned module installs from its sha", async () => {
   expect(fetched()).toEqual([expect.stringMatching(new RegExp(`^${sha}-[0-9a-f]{16}$`))]);
   const reg = await w.load({ pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [] }) });
   expect(reg.modules.get("gadget")?.tier).toBe("third-party");
-  expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { modules: [{ name: "gadget", on: true, running: true, tier: "third-party" }], library: [] } });
+  expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { modules: [{ name: "gadget", on: true, running: true, tier: "third-party", requires: [], neededBy: [], advisories: [], newer: false }], library: [] } });
 
   // Turning it off and on keeps its pinned source.
   expect((await w.call("POST", "/api/modules/:name", { on: false }, { name: "gadget" })).status).toBe(200);
@@ -324,7 +330,7 @@ test("a saved marketplace at its sha lists its modules", async () => {
     return Buffer.from(p.stdout);
   };
   const got = await libraryListings(w.core.store, w.ws, { ...w.fetch, run: local });
-  expect(got.listings).toEqual([{ name: "gadget", marketplace: "acme", title: "gadget", description: "A test module.", sha: mkt.sha }]);
+  expect(got.listings).toEqual([{ name: "gadget", marketplace: "acme", title: "gadget", description: "A test module.", sha: mkt.sha, from: { url, path: "gadget" }, consent: { lines: [], needs: [], settings: [], sample: "", recipe: false } }]);
   expect(got.problems.length).toBeGreaterThan(0);
 }, 30_000);
 
@@ -340,7 +346,10 @@ test("an installed module moves to where its marketplace lists it now, and one a
   // The marketplace moves on: Update takes the module there, on as it was, and the revision is one Undo can take back.
   const moved = mkt.commit({ "gadget/manifest.yaml": manifest("gadget", "settings: {}\n") });
   w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: moved }]);
+  // The list says a newer version is there before the owner updates, and not after.
+  expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { modules: [{ name: "gadget", newer: true }] } });
   expect(await update("gadget")).toMatchObject({ status: 200, body: { revision: expect.any(String) } });
+  expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { modules: [{ name: "gadget", newer: false }] } });
   const after = await w.row("gadget");
   expect(after).toMatchObject({ enabled: true, source: { marketplace: "acme", path: "gadget" } });
   expect(String(after?.source?.sha)).not.toBe(before);
@@ -356,7 +365,7 @@ test("an installed module moves to where its marketplace lists it now, and one a
 test("a branch or commit of a marketplace resolves to the commit it names and its date", async () => {
   const w = await modulesWorld();
   const repo = fakeRepo();
-  const first = repo.commit({ "marketplace.json": "{}" });
+  const first = repo.commit({ "marketplace.json": "{}" }, 20);
   const url = "https://github.com/acme/market";
   // The https address is served from the local repository: nothing leaves the machine.
   const local: Run = async (argv, o) => {
@@ -372,9 +381,13 @@ test("a branch or commit of a marketplace resolves to the commit it names and it
   };
   const got = await resolve({ url });
   expect(got).toMatchObject({ status: 200, body: { sha: first } });
-  expect(Date.now() - new Date((got.body as { date: string }).date).getTime()).toBeLessThan(120_000);
-  const second = repo.commit({ "marketplace.json": '{"plugins":[]}' });
+  expect(Date.now() - new Date((got.body as { date: string }).date).getTime()).toBeGreaterThan(19 * 864e5);
+  const second = repo.commit({ "marketplace.json": '{"plugins":[]}' }, 8);
   expect(await resolve({ url, ref: "main" })).toMatchObject({ status: 200, body: { sha: second } });
+  // A same-day commit is never pinned from a branch: the newest one at least 7 days old is. A sha the owner names is their own pin.
+  const fresh = repo.commit({ "marketplace.json": '{"plugins":[{}]}' });
+  expect(await resolve({ url, ref: "main" })).toMatchObject({ status: 200, body: { sha: second } });
+  expect(await resolve({ url, ref: fresh })).toMatchObject({ status: 200, body: { sha: fresh } });
   expect(await resolve({ url, ref: first })).toMatchObject({ status: 200, body: { sha: first } });
   expect(await resolve({ url, ref: "no-such-branch" })).toMatchObject({ status: 422, body: { code: "fetch_refused" } });
   // The address is held to the same rules as a saved marketplace's; a ref can't be an option.

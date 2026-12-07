@@ -47,6 +47,8 @@ export type Signin = {
   device(connection: string, account: string): Promise<{ state: DeviceState["state"]; why?: string } | undefined>;
   // `revoked`: whether the vendor took the revoke (absent when it names no revocation endpoint). The disconnect completes either way.
   disconnect(connection: string, account: string): Promise<{ ok: true; revoked?: boolean } | Refusal>;
+  /** Makes `account` the connection's main one (calls naming none use it). */
+  primary(connection: string, account: string): Promise<{ ok: true } | Refusal>;
   // Every path a vendor may return to: each sign-in's `callback_path`, default `/<id>/callback`.
   callbackPaths(): string[];
   // What Connect may ask for this connection: `readOnly`, the organisation's read-only shared app is its client in place (no optional scope group is asked), and
@@ -468,6 +470,11 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       })();
       const devicesNow = [...devices].filter(([k]) => k.startsWith(`${connection}/`)).map(([k, v]) => ({ account: k.slice(connection.length + 1), state: v.state, ...(v.why ? { why: v.why } : {}) }));
       return { status, problem: rows[0].problem, accounts, ...(pair && "state" in pair ? { pair } : {}), ...(signin ? { signin } : {}), ...(devicesNow.length ? { devices: devicesNow } : {}) };
+    },
+
+    async primary(connection, account) {
+      if (!d.registry.ownerOf(connection)) return refuse("unknown_connection", `no loaded module serves ${connection}`);
+      return (await d.creds.setDefault(connection, account)) ? { ok: true } : refuse("unknown_account", `${connection} has no account ${account}`);
     },
 
     async disconnect(connection, which) {

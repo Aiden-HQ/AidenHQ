@@ -55,7 +55,7 @@ type BodyDeps = ContextDeps & {
   fetchPage?: PageFetch;
 };
 
-const AgentRow = z.object({ chat: z.boolean(), models: z.unknown(), skills: z.array(z.string()), standing: z.boolean() });
+const AgentRow = z.object({ chat: z.boolean(), models: z.unknown(), skills: z.array(z.string()), standing: z.boolean(), executor: z.object({ model: z.string().optional(), effort: z.string().optional() }).nullable() });
 const Called = z.union([z.object({ turn: Turn }), z.object({ paused: z.enum(["quota", "auth"]), message: z.string() })]);
 const DecisionMade = z.object({ kind: z.literal("decision.made"), write: WriteId, decision: z.literal("approve") });
 const user = (content: string): Item => ({ role: "user", content });
@@ -99,7 +99,7 @@ export function createBody(d: BodyDeps): AttemptBody {
       (
         await store.tx((tx) =>
           tx.query(
-            `select t.chat_agent is not null as chat, g.models, g.skills, (t.chat_agent is not null or exists (select 1 from core.subscriptions s where s.workspace_id = $1 and s.task_id = $3)) as standing
+            `select t.chat_agent is not null as chat, t.executor, g.models, g.skills, (t.chat_agent is not null or exists (select 1 from core.subscriptions s where s.workspace_id = $1 and s.task_id = $3)) as standing
              from core.agents g join core.tasks t on t.workspace_id = g.workspace_id and t.id = $3 where g.workspace_id = $1 and g.id = $2`,
             [a.ws, a.agent, a.task],
           ),
@@ -138,7 +138,9 @@ export function createBody(d: BodyDeps): AttemptBody {
         input.push(user(`The owner approved the held write ${made.data.write}. Its result:\n${fence(resultText(r, { connection: "write", tool: "result", fenced: false }), "write result")}`));
       }
 
-      const pick = models.resolveAgent(AgentModels.parse(row.models ?? {}), chat ? "chat" : "default");
+      const own = models.resolveAgent(AgentModels.parse(row.models ?? {}), chat ? "chat" : "default");
+      // A model or effort the owner set on this task wins over its agent's pick.
+      const pick = { model: row.executor?.model ?? own.model, effort: row.executor?.effort ?? own.effort };
       const offered = ctx.tools;
       const schemas = offered.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
       const env: ToolEnv = {

@@ -3,7 +3,7 @@
 // module from the `module.changed` event, never from here.
 import { z } from "zod";
 import { PIN_URL, refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
-import { browse, fetchListed, KERNEL_DIGEST, marketplacesOf, resolveRef, type FetchOpts, type Marketplace, type Registry } from "../modhost/index.ts";
+import { browse, fetchListed, KERNEL_DIGEST, listedAt, marketplacesOf, resolveRef, type FetchOpts, type Marketplace, type Registry } from "../modhost/index.ts";
 import { urlProblem, type Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import { LibraryInstall, MarketplaceResolve, MarketplaceResolved, ModuleRow, ModulesList, ModuleToggle, SettingsSaved } from "./contract.ts";
@@ -13,6 +13,8 @@ import { NoInput, route, type Route } from "./route.ts";
 export type LibraryPort = {
   registry(ws: WorkspaceId): Registry | undefined;
   marketplaces(ws: WorkspaceId): Promise<unknown>;
+  /** The open advisories against installed modules (the module library's last check); none when it isn't running. */
+  advisories?(ws: WorkspaceId): Promise<unknown>;
 };
 export type ModulesDeps = {
   store: Store;
@@ -23,6 +25,7 @@ export type ModulesDeps = {
   root: string;
 };
 
+const Advisory = z.object({ id: z.string(), module: z.string(), severity: z.string(), summary: z.string(), url: z.string(), fixed: z.string() });
 const MarketSource = z.object({ marketplace: z.string(), url: z.string(), path: z.string(), sha: z.string() });
 const Row = z.object({ name: z.string(), tier: z.enum(["official", "local", "third-party"]), state: z.string(), why: z.string().nullable(), enabled: z.boolean(), source: z.unknown() });
 
@@ -53,21 +56,34 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         const mods = rows.map((r) => Row.parse(r));
         const revs = new Map((await d.settings.read(ctx.ws, mods.map((m) => subject(m.name)))).map((r) => [r.key, r.rev]));
         const reg = d.modules.registry(ctx.ws);
-        const modules = mods.map((m) => {
-          const loaded = reg?.modules.get(m.name);
-          return ModuleRow.parse({
-            name: m.name,
-            title: loaded?.manifest.title ?? m.name,
-            description: loaded?.manifest.description ?? "",
-            tier: m.tier,
-            on: m.enabled,
-            running: loaded !== undefined,
-            why: m.state === "refused" ? m.why : null,
-            source: m.source ?? null,
-            rev: revs.get(`module:${m.name}`) ?? 0,
-          });
-        });
         const mkts = await marketplaces(ctx.ws);
+        const open = z.array(Advisory).catch([]).parse(await d.modules.advisories?.(ctx.ws).catch(() => []));
+        const enabled = new Set(mods.filter((m) => m.enabled).map((m) => m.name));
+        const needs = (name: string) => reg?.modules.get(name)?.manifest.requires ?? [];
+        const modules = await Promise.all(
+          mods.map(async (m) => {
+            const loaded = reg?.modules.get(m.name);
+            const src = z.object({ marketplace: z.string(), sha: z.string() }).safeParse(m.source);
+            const market = src.success && Array.isArray(mkts) ? mkts.find((k) => k.name === src.data.marketplace) : undefined;
+            // Where its marketplace lists it now, at the marketplace's own pin (an index read from the warm cache).
+            const listed = market && src.success ? await listedAt(d.fetch, market, m.name) : undefined;
+            return ModuleRow.parse({
+              name: m.name,
+              title: loaded?.manifest.title ?? m.name,
+              description: loaded?.manifest.description ?? "",
+              tier: m.tier,
+              on: m.enabled,
+              running: loaded !== undefined,
+              why: m.state === "refused" ? m.why : null,
+              source: m.source ?? null,
+              rev: revs.get(`module:${m.name}`) ?? 0,
+              requires: needs(m.name),
+              neededBy: [...enabled].filter((n) => n !== m.name && needs(n).includes(m.name)).sort(),
+              advisories: open.filter((a) => a.module === m.name).map(({ id, severity, summary, url, fixed }) => ({ id, severity, summary, url, fixed })),
+              newer: listed !== undefined && !("refused" in listed) && src.success && listed.sha !== src.data.sha,
+            });
+          }),
+        );
         if (typeof mkts === "string") return { modules, library: [], problems: [`marketplaces: ${mkts}`] };
         const { listings, problems } = await browse(d.fetch, mkts, new Set(mods.map((m) => m.name)));
         return { modules, library: listings, problems };
@@ -145,6 +161,8 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         if (typeof mkts === "string") return refuse("invalid", `marketplaces: ${mkts}`);
         const got = await fetchListed(d.store, ctx.ws, { root: d.root, fetch: d.fetch, marketplaces: mkts }, ctx.input.marketplace, ctx.input.name);
         if ("refused" in got) return refuse("fetch_refused", got.refused);
+        // The dialog showed one commit: a pin that moved since is read again, never installed unseen.
+        if (ctx.input.sha && ctx.input.sha !== got.sha) return refuse("moved", `${ctx.input.name} changed while you were reading: its marketplace now pins another commit. Read the install again.`);
         const cur = await current(ctx.ws, ctx.input.name);
         if (!cur) return refuse("unknown_module", `there is no module ${ctx.input.name}`);
         return save(ctx.ws, ctx.user, ctx.input.name, { on: true, source: got }, cur.rev, ctx.via);

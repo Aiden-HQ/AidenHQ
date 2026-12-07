@@ -44,8 +44,17 @@ export type ModelsPort = { catalog(): { provider: string; models: CatalogModel[]
 type TaskLinesPort = { lines(ws: WorkspaceId, task: number): Promise<{ id: string; label: string; text: string; tone?: "ok" | "bad" | "warn" }[]> };
 
 /** The update loop: the refused update the owner may retry, and Retry itself (the loop re-runs it through the review). */
-type UpdatesPort = { refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: string } | undefined>; retry(manifestSha256: string): Promise<string> };
-export type BoardPorts = { today?: TodayPort; taskLines?: TaskLinesPort; status?: StatusPort; sources?: SourcesPort; pages?: PageKeysPort; search?: SearchPorts; afterSetup?: AfterSetupPort; modules?: RegistryPort; models?: ModelsPort; updates?: UpdatesPort };
+type UpdatesPort = {
+  refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: string } | undefined>;
+  retry(manifestSha256: string): Promise<string>;
+  /** What runs, what is available and the updater's phase and last error, for Settings › Updates. */
+  status(): Promise<{ running: string | null; available: { release: string; notes: string[] } | null; phase: string; error: string | null }>;
+  /** Update now: the loop checks at once and starts the newest approved release whatever the hour. */
+  updateNow(): Promise<string>;
+};
+/** The loaded modules' skills, for the every-agent list on Settings. */
+export type SkillsPort = { list(ws: WorkspaceId): { id: string; summary: string }[] };
+export type BoardPorts = { skills?: SkillsPort; today?: TodayPort; taskLines?: TaskLinesPort; status?: StatusPort; sources?: SourcesPort; pages?: PageKeysPort; search?: SearchPorts; afterSetup?: AfterSetupPort; modules?: RegistryPort; models?: ModelsPort; updates?: UpdatesPort };
 
 /** What `boardRoutes` binds: the store, the settings and write record from `startCore`, the work deps (engine, clock) and the ports. */
 export type BoardDeps = { store: Store; settings: Settings; writes: Writes; work: WorkDeps; ports?: BoardPorts };
