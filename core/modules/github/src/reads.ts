@@ -496,24 +496,30 @@ export const reads: Record<string, Read> = {
     z.object({ query: z.string().min(1).max(256), limit: z.number().int().min(1).max(50).default(20) }),
     async (a, { gh, ctx }) => {
       // A qualifier inside a quoted phrase is text, not a scope.
-      const owners = SCOPED.test(a.query.replace(/"[^"]*"/g, " ")) ? [] : await watchedOwners(ctx);
+      const scoped = SCOPED.test(a.query.replace(/"[^"]*"/g, " "));
+      const owners = scoped ? [] : await watchedOwners(ctx);
       // An organization whose single sign-on the sign-in hasn't authorized fails the whole search: it is left out and said.
       const skipped: string[] = [];
+      const said = () => ({ scope: owners.filter((o) => !skipped.includes(o)), ...(skipped.length ? { not_searched: skipped.map((o) => `${o}: its single sign-on isn't authorized for this sign-in`) } : {}) });
+      // An unscoped search never goes to all of GitHub: with no watched owner left there is nothing to search.
+      const none = (why: string) => ({ notice: UNTRUSTED, ...said(), total: 0, items: [], note: why });
+      if (!scoped && !owners.length) return none("this install watches no GitHub organization yet: name repo:, org: or user: in the query");
       let res: { total_count: number; items: Issue[] };
       for (;;) {
         const scope = owners.filter((o) => !skipped.includes(o));
+        if (!scoped && !scope.length) return none("no watched organization can be searched: authorize single sign-on for the ones in not_searched");
         try {
           res = await gh.get<{ total_count: number; items: Issue[] }>("/search/issues", { q: [a.query, ...scope.map((o) => `user:${o}`)].join(" "), per_page: a.limit });
           break;
         } catch (e) {
           const org = e instanceof HttpError && e.status === 422 ? SAML_SEARCH.exec(e.message)?.[1]?.toLowerCase() : undefined;
-          if (!org || !scope.includes(org) || scope.length === 1) throw e;
+          if (!org || !scope.includes(org)) throw e;
           skipped.push(org);
         }
       }
       return {
         notice: UNTRUSTED,
-        ...(owners.length ? { scope: owners.filter((o) => !skipped.includes(o)), ...(skipped.length ? { not_searched: skipped.map((o) => `${o}: its single sign-on isn't authorized for this sign-in`) } : {}) } : {}),
+        ...(scoped ? {} : said()),
         total: res.total_count,
         items: res.items.map((i) => ({ repo: i.repository_url.replace(/^.*\/repos\//, ""), number: i.number, kind: i.pull_request ? "pull_request" : "issue", title: i.title, state: i.state, author: i.user?.login, updated_at: i.updated_at, url: i.html_url })),
       };

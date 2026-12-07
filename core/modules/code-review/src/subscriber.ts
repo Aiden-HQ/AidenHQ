@@ -142,6 +142,7 @@ const intentOf = (e: Delivered): string | null => (e.kind === "pull_request.open
 async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean): Promise<Effect[]> {
   const p = prOf(e.body, e.kind);
   if (!p || !entry) return [];
+  const was = (await tx.query("select head from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0]?.head;
   await tx.query(
     `insert into prs (repo, number, head, base_ref, draft, fork, author, association, own, open, merged, base_sha, intent) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
      on conflict (repo, number) do update set head = excluded.head, base_ref = excluded.base_ref, draft = excluded.draft, fork = excluded.fork, author = excluded.author,
@@ -155,7 +156,8 @@ async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivere
   await classifyHead(ctx, tx, entry, p);
   const tier = (await tx.query("select tier from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0]?.tier;
   const found = tierOf(entry, typeof tier === "string" ? tier : "");
-  await supersede(tx, p, found?.cfg);
+  // Only a new head supersedes: an edit or a draft toggle at the same head leaves its reviews running.
+  if (typeof was === "string" && was !== p.head) await supersede(tx, p, found?.cfg);
   // A draft, and a fork's PR until someone with write access asks, are classified but not reviewed.
   if ((p.draft && !entry.drafts) || (p.fork && entry.forks === "manual")) return [];
   if (!found) return [];

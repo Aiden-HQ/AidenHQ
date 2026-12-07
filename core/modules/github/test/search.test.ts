@@ -32,4 +32,12 @@ test("an unscoped search covers the watched owners, a scoped one is sent as aske
   expect(scoped).toMatchObject({ kind: "ok", result: { total: 0 } });
   expect(JSON.stringify(scoped)).not.toContain("scope");
   expect(asked).toEqual(["repo:other/x is:pr"]);
+  // With only the blocked owner watched, nothing is searched, and never all of GitHub.
+  await w.setting("github_orgs", []);
+  await w.setting("github_repos", ["beta/api"]);
+  asked.length = 0;
+  expect(await w.call("github_search_issues", { query: "is:pr" })).toMatchObject({ kind: "ok", result: { scope: [], not_searched: [expect.stringContaining("beta")], total: 0, items: [] } });
+  await w.setting("github_repos", []);
+  expect(await w.call("github_search_issues", { query: "is:pr" })).toMatchObject({ kind: "ok", result: { scope: [], total: 0, note: expect.stringContaining("watches no GitHub organization") } });
+  expect(asked).toEqual(["is:pr user:beta"]);
 }, 120_000);
