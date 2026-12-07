@@ -40,6 +40,43 @@ test("validate builds the instance images from the instance commit before any pu
   assert.ok(!bad.calls.some((c) => /compose (pull|build)/.test(c)), bad.calls.join("\n"));
 });
 
+// The legacy apply's pull (validateChecks): each attempt is a whole compose pull, retried on a transient reset, and the last
+// attempt's own output is what the refusal names. `sleep` is a no-op on PATH so the backoff costs the test nothing.
+function runPull({ failTimes }: { failTimes: number }) {
+  const dir = mkdtempSync(join(tmpdir(), "apply-pull-")), bin = join(dir, "bin"), calls = join(dir, "calls"), count = join(dir, "pulls"), inst = join(dir, "inst");
+  mkdirSync(inst);
+  execFileSync("git", ["-C", inst, "init", "-q"]);
+  execFileSync("git", ["-C", inst, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "i"]);
+  exe(join(bin, "node"), `#!/usr/bin/env bash\necho "node $*" >> ${calls}\n`);
+  exe(join(bin, "sleep"), `#!/usr/bin/env bash\nexit 0\n`);
+  exe(join(bin, "docker"), `#!/usr/bin/env bash
+echo "docker $*" >> ${calls}
+case "$*" in
+  *"compose pull"*)
+    n=$(( $(cat ${count} 2>/dev/null || echo 0) + 1 )); echo "$n" > ${count}
+    echo "Pulling fs layer"
+    if [ "$n" -le ${failTimes} ]; then
+      echo "failed to copy: read tcp [::1]:51398->[2606:50c0:8001::154]:443: read: connection reset by peer" >&2
+      exit 1
+    fi ;;
+esac
+exit 0
+`);
+  const work = join(repo, "ops/apply-config-work.sh");
+  const fns = ["validateChecks", "localImages", "composeFiles", "stagedComposeFiles"].map((f) => `/^${f}() {/,/^}/p`).join(";");
+  const r = spawnSync("bash", ["-c", `source <(sed -n '${fns}' ${work}); lap() { :; }; buildImages() { docker compose build; }; GEN_DIR=${dir}/gen inst=${inst} why=""; validateChecks; echo "rc=$? why=$why"`], { cwd: dir, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, COMPOSE_FILE: "compose.yaml:compose.modules.yaml" } });
+  return { out: r.stdout, pulls: Number(readFileSync(count, "utf8")) };
+}
+
+test("a pull that resets once is retried and the generation goes on, and one that resets every attempt refuses with the reset text", () => {
+  const once = runPull({ failTimes: 1 });
+  assert.match(once.out, /^rc=0 why=$/m);
+  assert.equal(once.pulls, 2);
+  const all = runPull({ failTimes: 3 });
+  assert.match(all.out, /^rc=1 why=a release image failed to pull: failed to copy: read tcp .*connection reset by peer$/m);
+  assert.equal(all.pulls, 3);
+});
+
 test("the sweep keeps this generation's and the last good generation's instance images, and removes the rest", () => {
   const dir = mkdtempSync(join(tmpdir(), "prune-local-")), bin = join(dir, "bin"), rm = join(dir, "removed"), records = join(dir, "local-builds");
   mkdirSync(join(dir, "ops")); copyFileSync(join(repo, "ops/prune-computer-images.sh"), join(dir, "ops/prune-computer-images.sh"));
