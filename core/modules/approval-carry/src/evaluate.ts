@@ -1,0 +1,302 @@
+// The shell around decide.ts: read a PR's facts through `github_checker`, record each approval's baseline once, start the judge
+// check where an approval needs it, settle a finished check from the kernel's verified record, store the verdict under its binding
+// and owe the check run (and each merge group's) as call effects. A judge outage, a refused receipt or a missing result is "not
+// covered": it never passes.
+import { createHash } from "node:crypto";
+import { text, z, type HostApi } from "@aidenhq/core-sdk";
+import { checkRun, compare, type CallEffect, type PrFacts, type ReviewFacts } from "./checker.ts";
+import * as gh from "./checker.ts";
+import { bindingKey, fromBox, fromPre, groupVerdict, opinions, pre, verdict, type Baseline, type BoxResult, type Cover, type Verdict } from "./decide.ts";
+import { allRepos, readSetting, repoSetting, type RepoSetting } from "./settings.ts";
+
+const CHECK = "approval-carry-judge";
+// A run claimed but never given its check (the worker stopped between the two) is failed after this long, and the next pass claims again.
+const STRANDED = "15 minutes";
+const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+
+const Judged = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("clean") }),
+  z.object({ kind: z.literal("protected"), paths: z.array(z.string()) }),
+  z.object({ kind: z.literal("rated"), rating: z.enum(["trivial", "same_intent", "different"]), reason: z.string(), change: z.string().optional(), model: z.string() }),
+  z.object({ kind: z.literal("error"), why: z.string() }),
+]);
+const parseJudged = (v: unknown): BoxResult => {
+  const r = Judged.safeParse(v);
+  return r.success ? r.data : { kind: "error", why: "the judge's result is not one this module knows" };
+};
+
+type Stored = { baselines: (Baseline & { approvedBase: string })[] };
+
+/** Each new approval's baseline, fixed when it is first seen: the base branch at the review's own time and the base commit it was reviewed against (M). */
+async function recordBaselines(ctx: HostApi, repo: string, number: number, reviews: ReviewFacts): Promise<Stored> {
+  const rows = (await ctx.db.query("select review_id, reviewer, commit, base_ref, approved_base from baseline where repo = $1 and number = $2", [repo, number])).rows;
+  const known = new Map(rows.map((r) => [Number(r.review_id), r]));
+  for (const r of reviews) {
+    if (r.state !== "APPROVED" || !r.writer) continue;
+    const had = known.get(r.id);
+    // A base commit that could not be found yet (an empty M) is looked up again; nothing else is ever rewritten.
+    if (had && text(had.approved_base)) continue;
+    const baseRef = had ? text(had.base_ref) : await gh.baseAt(ctx, repo, number, r.at);
+    const m = (await compare(ctx, repo, baseRef, r.commit)).merge_base;
+    await ctx.db.query(
+      `insert into baseline (repo, number, review_id, reviewer, commit, base_ref, approved_base) values ($1, $2, $3, $4, $5, $6, $7)
+       on conflict (review_id) do update set approved_base = excluded.approved_base where baseline.approved_base = ''`,
+      [repo, number, r.id, r.reviewer, r.commit, baseRef, m],
+    );
+    known.set(r.id, { review_id: r.id, reviewer: r.reviewer, commit: r.commit, base_ref: baseRef, approved_base: m });
+  }
+  return { baselines: [...known.values()].map((r) => ({ reviewId: Number(r.review_id), reviewer: text(r.reviewer), commit: text(r.commit), baseRef: text(r.base_ref), approvedBase: text(r.approved_base) })) };
+}
+
+type Bind = { repo: string; number: number; head: string; approved: string; baseMerged: string; approvedBase: string; model: string };
+
+/** The judge's answer for one approval at one binding: a done run's stored result, a run still going, or a run started now (the next attempt after a failed one when `rerun`). */
+async function rate(ctx: HostApi, pr: PrFacts, b: Bind, rerun: boolean): Promise<BoxResult> {
+  const key = [b.repo, b.number, b.head, b.approved, b.baseMerged, b.model];
+  const last = (await ctx.db.query("select id, state, result, attempt from ratings where repo = $1 and number = $2 and head = $3 and approved = $4 and base_merged = $5 and model = $6 order by attempt desc limit 1", key)).rows[0];
+  if (last?.state === "done") return parseJudged(last.result);
+  if (last?.state === "running") return { kind: "running" };
+  if (last && !rerun) return parseJudged(last.result);
+  if (!b.approvedBase) return { kind: "error", why: "the base commit the approval was reviewed against is not known" };
+  const claimed = (
+    await ctx.db.query(
+      `insert into ratings (repo, number, head, approved, base_merged, model, attempt, state, approved_base) values ($1, $2, $3, $4, $5, $6, $7, 'running', $8)
+       on conflict do nothing returning id`,
+      [...key, last ? Number(last.attempt) + 1 : 1, b.approvedBase],
+    )
+  ).rows[0];
+  // Another pass claimed it first: it is running.
+  if (!claimed) return { kind: "running" };
+  const id = Number(claimed.id);
+  try {
+    // The PR's words and threads ride in one uploaded file, whole: the judge reads them through its tools.
+    const context = contextFile({ number: b.number, title: pr.title, body: pr.body, commits: await gh.commits(ctx, b.repo, b.number), threads: await gh.threads(ctx, b.repo, b.number) });
+    const uploaded = z.object({ sha256: z.string() }).parse(await ctx.host("checks.input", { content: context }));
+    const started = z.object({ id: z.string(), hash: z.string() }).parse(await ctx.host("checks.run", { check: CHECK, repo: b.repo, sha: b.head, spec: { approved: b.approved, base_merged: b.baseMerged, approved_base: b.approvedBase, model: b.model, context: uploaded.sha256 } }));
+    await ctx.db.query("update ratings set check_id = $2, check_hash = $3, context = $4 where id = $1", [id, started.id, started.hash, uploaded.sha256]);
+    // The check may have ended before it was linked (its `check.finished` found no row): settled here.
+    const view = z.object({ state: z.string() }).safeParse(await ctx.host("checks.result", { id: started.id }));
+    if (view.success && view.data.state === "exited") return finished(ctx, id, started.id, started.hash, b);
+    return { kind: "running" };
+  } catch (e) {
+    const why = `the judge could not start: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500);
+    await ctx.db.query("update ratings set state = 'failed', result = $2 where id = $1", [id, JSON.stringify({ kind: "error", why })]);
+    return { kind: "error", why };
+  }
+}
+
+// The kernel keeps an uploaded input to 2 MiB (as JSON text, which escapes), so the PR's words are cut to fit, loudest first: the
+// description and each thread comment to a share of the room, never the commit list or the first lines of anything.
+const CONTEXT_MAX = 1_900_000;
+const bytes = (s: string) => Buffer.byteLength(s, "utf8");
+type Context = { number: number; title: string; body: string; commits: { sha: string; message: string }[]; threads: unknown[] };
+export function contextFile(c: Context): string {
+  let out = JSON.stringify(c);
+  for (let keep = 200_000; bytes(out) > CONTEXT_MAX && keep >= 500; keep = Math.floor(keep / 2)) {
+    const cut = (t: string) => (t.length > keep ? `${t.slice(0, keep)}\n[cut: ${t.length - keep} more characters]` : t);
+    out = JSON.stringify({ ...c, body: cut(c.body), commits: c.commits.map((x) => ({ ...x, message: cut(x.message) })), threads: c.threads.map((t) => (typeof t === "object" && t !== null && "body" in t && typeof t.body === "string" ? { ...t, body: cut(t.body) } : t)) });
+  }
+  return out;
+}
+
+const Bound = z.object({ bound: z.object({ head: z.string(), approved: z.string(), base_merged: z.string(), approved_base: z.string(), model: z.string(), context: z.string() }) });
+
+/** A run's result from the kernel's record of its check, after the receipt verifies against this module's recipe, that head and those exact bytes. */
+async function finished(ctx: HostApi, id: number, check: string, hash: string, b: { repo: string; head: string }): Promise<BoxResult> {
+  const fail = async (why: string): Promise<BoxResult> => {
+    await ctx.db.query("update ratings set state = 'failed', result = $2 where id = $1 and state = 'running'", [id, JSON.stringify({ kind: "error", why: why.slice(0, 500) })]);
+    return { kind: "error", why };
+  };
+  const view = z.object({ receipt: z.record(z.string(), z.unknown()).nullable().optional(), result: z.object({ result: z.string().optional() }).nullable().optional() }).parse(await ctx.host("checks.result", { id: check }));
+  const receipt = view.receipt;
+  const result = view.result?.result;
+  if (!receipt) return fail("the judge ended with no receipt");
+  if (receipt.verdict !== "pass" || result === undefined) return fail(`the judge failed: ${text(receipt.summary).slice(0, 300)}`);
+  const ok = z.object({ ok: z.boolean(), why: z.string().optional() }).parse(await ctx.host("checks.verify", { receipt, binding: { repo: b.repo, head: b.head, run: CHECK, hash, result: sha256(result) }, id: check }));
+  if (!ok.ok) return fail(`the judge's receipt is refused: ${ok.why ?? "no reason"}`);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result);
+  } catch {
+    // ignore: a result that is not JSON is the failure recorded below
+    return fail("the judge's result is not JSON");
+  }
+  // The receipt binds the result's bytes and not the spec: the result repeats the inputs the run was started with.
+  const row = (await ctx.db.query("select head, approved, base_merged, approved_base, model, context from ratings where id = $1", [id])).rows[0];
+  const bound = Bound.safeParse(parsed);
+  if (!row || !bound.success || Object.entries(bound.data.bound).some(([k, v]) => v !== text(row[k]))) return fail("the judge's result is bound to other inputs than the run was started with");
+  const r = parseJudged(parsed);
+  // A modelled error is a failed run (rerun later); anything else is the rating.
+  await ctx.db.query("update ratings set state = $2, result = $3, receipt = $4 where id = $1 and state = 'running'", [id, r.kind === "error" ? "failed" : "done", JSON.stringify(r), JSON.stringify(receipt)]);
+  return r;
+}
+
+/** `check.finished`: the rating this module's run for that check is settled from the kernel's record, then its PR is judged again from live facts (a result for a head the PR has left changes nothing there). */
+export async function settle(ctx: HostApi, check: string, position: string): Promise<CallEffect[]> {
+  const row = (await ctx.db.query("select id, repo, number, head, check_hash from ratings where check_id = $1 and state = 'running'", [check])).rows[0];
+  if (!row) return [];
+  await finished(ctx, Number(row.id), check, text(row.check_hash), { repo: text(row.repo), head: text(row.head) });
+  return evaluate(ctx, text(row.repo), Number(row.number), position, false);
+}
+
+/** The binding a verdict is stored and verified under: everything its answer depends on. */
+export async function bindingOf(ctx: HostApi, pr: PrFacts, repo: string, number: number, reviews: ReviewFacts, settingsRev: number): Promise<{ binding: string; baseMerged: string }> {
+  const baseMerged = (await compare(ctx, repo, pr.base_ref, pr.head)).merge_base;
+  return { baseMerged, binding: sha256(bindingKey({ repo, number, head: pr.head, baseRef: pr.base_ref, baseMerged, settingsRev, reviews: reviews.map((r) => ({ id: r.id, state: r.writer ? r.state : `${r.state}:no-write-access` })) })) };
+}
+
+const short = (s: string) => s.slice(0, 12);
+function decisionRecord(pr: PrFacts, baseMerged: string, set: RepoSetting, covers: Cover[], boxes: Map<number, BoxResult>): string {
+  const lines = covers.map((c) => {
+    const box = boxes.get(c.reviewId);
+    const rating = box?.kind === "rated" ? ` (${box.rating}: ${box.reason}; model ${box.model})` : c.detail ? ` (${c.detail})` : "";
+    return `- ${c.reviewer}'s approval at ${short(c.commit)}: ${c.why}${rating}`;
+  });
+  return `\n\nDecision record\nhead ${short(pr.head)}, base commit ${short(baseMerged)}, mode ${set.mode}, model ${set.model}, cost not recorded\n${lines.join("\n") || "- no approval"}`;
+}
+
+/**
+ * Judges one PR now from live facts and owes the checks that follows: its own check run when its stored verdict changed, and each
+ * active merge group's it belongs to. `rerun` claims the next attempt for a judge run that failed at this same binding.
+ */
+export async function evaluate(ctx: HostApi, repo: string, number: number, position: string, rerun = true): Promise<CallEffect[]> {
+  const setting = await readSetting(ctx);
+  const set = repoSetting(setting.value, repo);
+  if (!set?.enabled) return [];
+  const pr = await gh.pr(ctx, repo, number);
+  if (pr.state !== "OPEN") return [];
+  const reviews = await gh.reviews(ctx, repo, number);
+  const { baselines } = await recordBaselines(ctx, repo, number, reviews);
+  const { approvals, blocking } = opinions(reviews, set.mode, baselines);
+  const { binding, baseMerged } = await bindingOf(ctx, pr, repo, number, reviews, setting.rev);
+  const covers: Cover[] = [];
+  const boxes = new Map<number, BoxResult>();
+  for (const a of approvals) {
+    // History is read only when the cheap checks need it: another base or the same head decide without it.
+    const needsHistory = a.baseRef === pr.base_ref && a.commit !== pr.head;
+    const ancestor = needsHistory ? ["ahead", "identical"].includes((await compare(ctx, repo, a.commit, pr.head)).status) : true;
+    const p = pre(a, { head: pr.head, baseRef: pr.base_ref }, ancestor);
+    if (p !== "needs_box") {
+      covers.push(fromPre(a, p));
+      continue;
+    }
+    const approvedBase = baselines.find((x) => x.reviewId === a.reviewId)?.approvedBase ?? "";
+    const box = await rate(ctx, pr, { repo, number, head: pr.head, approved: a.commit, baseMerged, approvedBase, model: set.model }, rerun);
+    boxes.set(a.reviewId, box);
+    covers.push(fromBox(a, box));
+  }
+  const v = verdict(set.mode, covers, blocking);
+  const summary = v.summary + decisionRecord(pr, baseMerged, set, covers, boxes);
+  const effects = await store(ctx, repo, number, pr.head, binding, set, { ...v, summary }, covers, position);
+  return effects;
+}
+
+/** Stores the verdict under its binding. A changed verdict owes its check run; a change from the PR's last verdict also re-checks the merge groups it is in. */
+async function store(ctx: HostApi, repo: string, number: number, head: string, binding: string, set: RepoSetting, v: Verdict, covers: Cover[], position: string): Promise<CallEffect[]> {
+  // What GitHub shows on this head is the last verdict posted for it, whatever binding it had: a PR that returns to an earlier binding posts again.
+  const latest = (await ctx.db.query("select head, conclusion, reason, title, summary from verdicts where repo = $1 and number = $2 order by at desc limit 1", [repo, number])).rows[0];
+  const shown = latest?.head === head ? latest : undefined;
+  await ctx.db.query(
+    `insert into verdicts (repo, number, head, binding, mode, conclusion, reason, title, uncovered, covers, summary) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+     on conflict (repo, number, binding) do update set mode = excluded.mode, conclusion = excluded.conclusion, reason = excluded.reason, title = excluded.title, uncovered = excluded.uncovered, covers = excluded.covers, summary = excluded.summary, at = now()`,
+    [repo, number, head, binding, set.mode, v.conclusion, v.reason, v.title, `{${v.uncovered.join(",")}}`, JSON.stringify(covers), v.summary],
+  );
+  const effects: CallEffect[] = [];
+  const posted = shown && shown.conclusion === v.conclusion && shown.title === v.title && shown.summary === v.summary;
+  if (!posted) effects.push(checkRun(position, set.mode, repo, head, v));
+  if (!posted || !latest || latest.conclusion !== v.conclusion || latest.reason !== v.reason) effects.push(...(await groupChecks(ctx, repo, number, position)));
+  return effects;
+}
+
+/** The check run on one merge group's commit: each member PR must hold a current pass at its queued head. */
+async function groupCheck(ctx: HostApi, g: { group_sha: string; repo: string; prs: unknown }, position: string): Promise<CallEffect[]> {
+  const set = repoSetting((await readSetting(ctx)).value, g.repo);
+  if (!set?.enabled) return [];
+  const members = z.array(z.object({ number: z.number(), head: z.string() })).parse(g.prs);
+  const states = [];
+  const setting = await readSetting(ctx);
+  for (const m of members) {
+    // A member counts only while it still stands as the verdict says: live head, reviews, target and settings.
+    const pr = await gh.pr(ctx, g.repo, m.number);
+    const live = pr.state === "OPEN" && pr.head === m.head;
+    const { binding } = live ? await bindingOf(ctx, pr, g.repo, m.number, await gh.reviews(ctx, g.repo, m.number), setting.rev) : { binding: "" };
+    const row = live ? (await ctx.db.query("select reason from verdicts where repo = $1 and number = $2 and binding = $3", [g.repo, m.number, binding])).rows[0] : undefined;
+    states.push({ number: m.number, head: m.head, pass: row?.reason === "ok", pending: row?.reason === "pending" });
+  }
+  return [checkRun(position, set.mode, g.repo, g.group_sha, groupVerdict(set.mode, states))];
+}
+
+/** Every active merge group that holds this PR, checked again. */
+async function groupChecks(ctx: HostApi, repo: string, number: number, position: string): Promise<CallEffect[]> {
+  const groups = (await ctx.db.query("select group_sha, repo, prs from groups where active and repo = $1 and prs @> $2::jsonb", [repo, JSON.stringify([{ number }])])).rows;
+  const out: CallEffect[] = [];
+  for (const g of groups) out.push(...(await groupCheck(ctx, { group_sha: text(g.group_sha), repo: text(g.repo), prs: g.prs }, position)));
+  return out;
+}
+
+/** The queue's commit as the feed reported it: recorded active, members judged if not yet, and checked. */
+export async function groupRequested(ctx: HostApi, repo: string, d: { head: string; base_ref: string; prs: { number: number; head: string }[] }, position: string): Promise<CallEffect[]> {
+  const set = repoSetting((await readSetting(ctx)).value, repo);
+  if (!set?.enabled) return [];
+  await ctx.db.query(
+    `insert into groups (group_sha, repo, base_ref, prs) values ($1, $2, $3, $4) on conflict (group_sha) do update set prs = excluded.prs, base_ref = excluded.base_ref, active = true`,
+    [d.head, repo, d.base_ref, JSON.stringify(d.prs)],
+  );
+  const out: CallEffect[] = [];
+  // Each member is judged from live facts first (a verdict stored earlier may no longer match the PR), then the group follows.
+  for (const m of d.prs) out.push(...(await evaluate(ctx, repo, m.number, position, false)));
+  out.push(...(await groupCheck(ctx, { group_sha: d.head, repo, prs: d.prs }, position)));
+  return out;
+}
+
+export async function groupClosed(ctx: HostApi, head: string): Promise<void> {
+  await ctx.db.query("update groups set active = false where group_sha = $1", [head]);
+}
+
+/** A later review by an approver, recorded beside the ratings of that approver's approvals (observe mode's tuning record): the first thing they did about the head they were rating. */
+export async function outcome(ctx: HostApi, repo: string, number: number, reviewer: string, state: string, head: string): Promise<void> {
+  const next = state === "APPROVED" ? "re-approved" : state === "CHANGES_REQUESTED" ? "changes_requested" : "";
+  if (!next) return;
+  await ctx.db.query(
+    `insert into outcomes (rating_id, next_state, by) select r.id, $4, lower($3) from ratings r where r.repo = $1 and r.number = $2 and r.head = $5 and r.state in ('running', 'done')
+       and exists (select 1 from baseline b where b.repo = r.repo and b.number = r.number and b.commit = r.approved and lower(b.reviewer) = lower($3))
+     on conflict do nothing`,
+    [repo, number, reviewer, next, head],
+  );
+}
+
+/** A `github.resync` pass over one repo: judge runs whose check ended without an event are settled, runs never started are let go, and each PR left pending or in an outage is judged again. */
+export async function resync(ctx: HostApi, repo: string, position: string): Promise<CallEffect[]> {
+  if (!repoSetting((await readSetting(ctx)).value, repo)?.enabled) return [];
+  await ctx.db.query(`update ratings set state = 'failed', result = '{"kind":"error","why":"the judge run was never started"}' where repo = $1 and state = 'running' and check_id is null and at < now() - interval '${STRANDED}'`, [repo]);
+  const out: CallEffect[] = [];
+  for (const r of (await ctx.db.query("select check_id from ratings where repo = $1 and state = 'running' and check_id is not null", [repo])).rows) {
+    // A check still launching or running has no receipt yet: its own `check.finished` settles it.
+    const view = z.object({ state: z.string() }).safeParse(await ctx.host("checks.result", { id: text(r.check_id) }));
+    if (view.success && view.data.state === "exited") out.push(...(await settle(ctx, text(r.check_id), position)));
+  }
+  const open = await ctx.db.query("select distinct on (number) number, reason from verdicts where repo = $1 order by number, at desc", [repo]);
+  for (const r of open.rows.filter((x) => x.reason === "pending" || x.reason === "outage")) out.push(...(await evaluate(ctx, repo, Number(r.number), position)));
+  return out;
+}
+
+
+/**
+ * Repos whose setting is newly enabled, or whose mode or model changed since last seen: their open PRs are judged once, so switching
+ * on never leaves a PR waiting at "Expected". `seen` records the settings as processed: call it only after every request is queued.
+ */
+export async function changedRepos(ctx: HostApi): Promise<{ repos: string[]; seen(): Promise<void> }> {
+  const all = allRepos((await readSetting(ctx)).value);
+  const prior = new Map((await ctx.db.query("select repo, enabled, mode, model from repo_state")).rows.map((r) => [text(r.repo), r]));
+  const repos = Object.entries(all).filter(([repo, s]) => {
+    const p = prior.get(repo);
+    return s.enabled && (!p || p.enabled !== true || p.mode !== s.mode || p.model !== s.model);
+  }).map(([repo]) => repo);
+  return {
+    repos,
+    async seen() {
+      for (const [repo, s] of Object.entries(all)) await ctx.db.query("insert into repo_state (repo, enabled, mode, model) values ($1, $2, $3, $4) on conflict (repo) do update set enabled = excluded.enabled, mode = excluded.mode, model = excluded.model", [repo, s.enabled, s.mode, s.model]);
+      await ctx.db.query("delete from repo_state where not (repo = any($1))", [Object.keys(all)]);
+    },
+  };
+}

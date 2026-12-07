@@ -129,6 +129,27 @@ it("a scope whose passes keep being cut stays listed after its counted shortfall
   expect(hours(never.latest_at)).toBe(2);
 });
 
+it("the 8-day cut clause covers only scopes whose writer has ever reported completion", async () => {
+  const { run, deps } = await setup();
+  // A writer that never records completion: every pass is unfinished and reports no total. Its data still flows, so the
+  // latest pass is not a cut and the scope is not listed (the old code listed every such scope as cut).
+  await run("org:silent", 30, { finished: false });
+  await run("org:silent", 2, { finished: false });
+  // A writer that reported a total once, then stopped finishing: it is cut, and the clause still lists it.
+  await run("org:reported", 240, { total: 10, fetched: 9 });
+  await run("org:reported", 3, { finished: false });
+
+  const out = await scopeIssues(deps);
+  expect(out.short.map((r) => r.scope)).toEqual(["org:reported"]);
+  expect(out.short[0]).toMatchObject({ reports_completion: true, latest_finished: false });
+
+  // A writer that reported `finished = true` once (no total) is completion-reporting too: recent cut rows still list it.
+  await run("org:finished", 240, { finished: true });
+  await run("org:finished", 3, { finished: false });
+  const finished = (await scopeIssues(deps)).short.find((r) => r.scope === "org:finished")!;
+  expect(finished).toMatchObject({ reports_completion: true, latest_finished: false });
+});
+
 it("a re-added scope starts fresh: failures and short passes from before its retirement never reopen its key", async () => {
   const { run, deps } = await setup();
   // Failed for days, retired, then re-added minutes ago and its first pass failed: not yet 24 hours of failures.

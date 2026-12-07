@@ -59,13 +59,18 @@ for c in $containers; do
 {{range .Mounts}}{{.Source}}|{{.Destination}}|{{.RW}};{{end}}' 2>/dev/null)" || { echo "  skip  $c: exited during the check"; continue; }
   field() { printf '%s\n' "$info" | sed -n "$1p"; }
   mounts="$(field 6)"; service="$(field 4)"
+  # Docker access is the daemon's socket, the directory that holds it (a single-file bind keeps a dead inode when the daemon
+  # replaces it), or the proxy directory apps-mcp mounts (ops/units/aidenhq-docker-proxy.socket): every one reaches the daemon.
+  # A mount reaches it by a source whose last path is docker.sock (whatever its directory: /run/user/1000/docker.sock), the
+  # /run tree, or the proxy's directory, or by a destination named docker.sock (a socket given from a non-`run` directory).
+  dockerMount() { echo "$mounts" | tr ';' '\n' | awk -F'|' '$1=="/var/run" || $1=="/run" || $1 ~ /(^|\/)docker\.sock$/ || $1 ~ /\/docker-proxy(\/docker\.sock)?$/ || $2 ~ /(^|\/)docker\.sock$/'; }
   # apps-mcp alone holds the Docker socket (matched by compose service, never by name); any other container with it fails.
   if [ "$service" = "apps-mcp" ]; then
     pass "$c: Docker socket allowed (apps-mcp builds and runs the apps)"
     # It gets typed operations from the kernel's /v1/codehost/:op, never a token: the github service alone holds the owner's sign-in.
     echo "$mounts" | grep -qE '/modules/github(/|\|)' && fail "$c (apps-mcp) mounts the GitHub sign-in" || pass "$c: apps-mcp has no GitHub token"
   else
-    echo "$mounts" | grep -q 'docker.sock' && fail "$c mounts the Docker socket" || pass "$c: no Docker socket"
+    [ -n "$(dockerMount)" ] && fail "$c mounts the Docker socket" || pass "$c: no Docker socket"
   fi
   echo "$mounts" | grep -q 'tailscaled.sock' && fail "$c mounts the host's tailscaled socket" || pass "$c: no tailscaled socket"
   echo "$mounts" | tr ';' '\n' | awk -F'|' -v h="$HOME" '$1==h || $1==h"/"' | grep -q . && fail "$c mounts \$HOME" || pass "$c: home directory not mounted"

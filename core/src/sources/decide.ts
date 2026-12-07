@@ -127,7 +127,8 @@ export type ScopeEvent =
   | { kind: "started"; run: string; live: Cursor; history: Cursor | null; liveSince: Date }
   // S3 (+ S6b): a page of `walk` committed.
   // `fetchedAt` is when the page's fetch began; `repairing` when the read cursor was a repair listing.
-  | { kind: "committed"; run: string; walk: Walk; next: Cursor | undefined; done: boolean; high: Date | null; fetchedAt: Date; repairing: boolean; lost?: { from: string; to: string } }
+  // `unread`: the module read nothing from the vendor for it (the page only waits).
+  | { kind: "committed"; run: string; walk: Walk; next: Cursor | undefined; done: boolean; high: Date | null; fetchedAt: Date; repairing: boolean; lost?: { from: string; to: string }; unread?: true }
   // S4: a dead cursor was replaced (a live replacement from `start`, or a history listing restarted).
   | { kind: "repaired"; run: string; walk: Walk; cursor: Cursor }
   // S5: an error, a rate limit or a deadline.
@@ -178,8 +179,9 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       if (!mine || !running(s)) return { refused: "superseded" };
       const effects: ScopeEffect[] = [];
       // A page the vendor answered for the refused walk is the proof that authorization works again: the scope returns to its
-      // normal cadence. A live page that commits first does not clear a refusal of the history walk (it is a different read).
-      const clear = s.auth === null || s.auth.walk === e.walk;
+      // normal cadence. A live page that commits first does not clear a refusal of the history walk (it is a different read),
+      // and a page the module read nothing for is no answer at all.
+      const clear = s.auth === null || (s.auth.walk === e.walk && !e.unread);
       let next = { ...s, fails: 0, lastError: null, repairedFrom: null, ...(clear ? { auth: null } : {}), ...(s.state === "needs_authorization" && clear ? { state: "live" as const } : {}) };
       if (e.walk === "live") {
         const cursor = e.next ?? (s.live && e.done ? dropPage(s.live) : s.live);

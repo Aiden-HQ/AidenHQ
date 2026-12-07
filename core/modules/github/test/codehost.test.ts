@@ -59,6 +59,7 @@ function mergeState(o: { checks?: { name: string; conclusion: string | null }[];
         mergeCommitAllowed: false,
         rebaseMergeAllowed: false,
         pullRequest: {
+          id: "PR_7",
           number: 7,
           state: "OPEN",
           isDraft: false,
@@ -355,8 +356,14 @@ test("a PR's state shows what a merge would do now, and whether it comes from a 
     kind: "ok",
     result: { state: "OPEN", head: HEAD, head_ref: "fix", fork: true, draft: false, checks: [{ name: "ci", status: "PENDING" }], merge: { do: "wait", why: "checks are still running on its head" } },
   });
+  // A review asked of someone, and a reviewer's changes requested: what the quiet duty reads as whose move it is.
+  const asked = mergeState();
+  Object.assign(asked.data.repository.pullRequest, { reviewRequests: { totalCount: 1 }, reviewDecision: "CHANGES_REQUESTED" });
+  g.vendor.state.answer = () => ({ status: 200, body: asked });
+  expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { review_requested: true, changes_requested: true } });
   // With no code review module on, a green PR has no verdict to merge on.
   g.vendor.state.answer = () => ({ status: 200, body: mergeState() });
+  expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { review_requested: false, changes_requested: false } });
   expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", why: expect.stringContaining("no code review module is on") } } });
 }, 60_000);
 
@@ -422,6 +429,16 @@ test("a task updates only a PR it opened", async () => {
   const other = await callIn(w, "pr_update", () => ({ repo: "acme/api", number: 7, title: "Taken over" }));
   expect(other.result).toMatchObject({ kind: "refused", why: expect.stringContaining("isn't a pull request this task opened") });
   expect(sent(w).filter((r) => r.method === "PATCH")).toHaveLength(1);
+}, 60_000);
+
+test("a title edit bound to the title it was decided on is sent only while that is still the PR's title", async () => {
+  g = await githubWorld({ publish: {} });
+  const w = g;
+  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" && r.method === "GET" ? { status: 200, body: { title: "fix: the login page, by hand" } } : { status: 200, body: {} });
+  expect(await w.call("pr_update", { repo: "acme/api", number: 7, title: "fix: the login page", if_title: "Fix the login page" })).toMatchObject({ kind: "refused", why: expect.stringContaining("title changed") });
+  // Still the title it was decided on: the check passes (here the task's own-PR rule decides next).
+  expect(await w.call("pr_update", { repo: "acme/api", number: 7, title: "fix: tidy", if_title: "fix: the login page, by hand" })).toMatchObject({ kind: "refused", why: expect.stringContaining("isn't a pull request this task opened") });
+  expect(sent(w)).toHaveLength(0);
 }, 60_000);
 
 test("a branch deletion whose repo left the install's scope while it waited sends nothing", async () => {
@@ -546,36 +563,49 @@ test("a stacked PR waits on its parent, then moves onto the default branch once 
   expect(await until("the retarget to be said", async () => (await fleetEvents(w)).length > 0 && fleetEvents(w))).toMatchObject([{ kind: "codehost.pr_changed", body: { resource: "acme/api", data: { number: 7, change: "retargeted", base_ref: "main", subject: "pr:acme/api#7" } } }]);
   base = "main";
   expect(await w.call("pr_retarget", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "refused", why: expect.stringContaining("on the default branch") });
+  // Moved onto a branch with a merge queue, the stacked PR is asked into it through enqueuePullRequest at its full head. GitHub
+  // refuses that for a PR it counts part of a stack (only its async merge API takes one, and that refuses Ship): the merge
+  // fails with GitHub's words, which Ship holds for a person, and the async merge API is never asked.
+  const answer = w.vendor.state.answer;
+  w.vendor.state.answer = (r, n) => {
+    const p = path(r);
+    if (p === "/graphql" && String(json(r).query).startsWith("mutation")) return { status: 200, body: { errors: [{ message: "This pull request is part of a stack and must be enqueued using the asynchronous merge REST API." }] } };
+    if (p === "/graphql" && doc(r) !== "pr_parent") return { status: 200, body: mergeState({ base, queue: true, merge: "BLOCKED" }) };
+    return answer(r, n);
+  };
+  // A head bound short, or in capitals, is refused as it is asked: heads are compared full against full.
+  for (const head of [HEAD.slice(0, 12), HEAD.toUpperCase()]) {
+    const r = await w.call("pr_merge", { repo: "acme/api", number: 7, head });
+    expect(r.kind).toBe("refused");
+    expect(JSON.stringify(r)).not.toContain("moved");
+  }
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "failed", error: expect.stringContaining("part of a stack") });
+  expect(sent(w).slice(1).map((r) => [r.method, path(r), (json(r).variables as Record<string, unknown>).head])).toEqual([["POST", "/graphql", HEAD]]);
+  expect(w.vendor.seen.filter((r) => path(r).includes("merge-async"))).toEqual([]);
 }, 90_000);
 
 test("on a merge-queue branch a ready PR enters the queue at its head, then waits while queued; a direct merge is said at once", async () => {
   g = await githubWorld({ publish: {}, stubs: { "code-review": REVIEW } });
   const w = g;
   let state = mergeState({ queue: true, merge: "BLOCKED" });
-  let request = "pending";
   w.vendor.state.answer = (r) => {
     const p = path(r);
+    if (p === "/graphql" && String(json(r).query).startsWith("mutation")) return { status: 200, body: { data: { enqueuePullRequest: { mergeQueueEntry: { id: "MQE_1" } } } } };
     if (p === "/graphql") return { status: 200, body: state };
-    if (p === "/repos/acme/api/pulls/7/merge-async" && r.method === "PUT") return { status: 202, body: { status: "pending", details: { uuid: "u-1" } } };
-    if (p === "/repos/acme/api/pulls/7/merge-async/u-1") return { status: 200, body: { status: request, details: {} } };
     if (p === "/repos/acme/api/pulls/7/merge" && r.method === "PUT") return { status: 200, body: { merged: true, sha: "c".repeat(40) } };
     return { status: 404 };
   };
   expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge", via: "queue" } } });
   expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok" });
-  expect(sent(w).map((r) => [path(r), json(r)])).toEqual([["/repos/acme/api/pulls/7/merge-async", { sha: HEAD, merge_action: "merge_queue" }]]);
+  // GraphQL's enqueuePullRequest, bound to the full head; GitHub's async merge API (which refuses an App) is never asked.
+  const enqueued = sent(w);
+  expect(enqueued.map((r) => [r.method, path(r)])).toEqual([["POST", "/graphql"]]);
+  expect(String(json(enqueued[0]).query)).toContain("enqueuePullRequest(input: { pullRequestId: $pr, expectedHeadOid: $head })");
+  expect(json(enqueued[0]).variables).toEqual({ pr: "PR_7", head: HEAD });
+  expect(w.vendor.seen.filter((r) => path(r).includes("merge-async"))).toEqual([]);
   // Entering the queue is not a merge: nothing is said until GitHub merges it.
   expect(await fleetEvents(w)).toEqual([]);
-  // While GitHub still holds the request it is followed, never asked again; once it failed, the PR may enter again.
-  await until("the request to be kept", async () => (await w.h.db.owner.pool.query("select uuid from mod_github.queue_requests")).rows.length === 1);
-  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", why: expect.stringContaining("still putting it in the merge queue") } } });
-  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("still putting it in the merge queue") });
-  // Once GitHub says it got in, that read still waits (the PR read before it may not show it yet); the next one goes by the
-  // PR's own state, so a PR taken out of the queue may enter again.
-  request = "enqueued";
-  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", why: expect.stringContaining("put it in the merge queue") } } });
-  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge", via: "queue" } } });
-  expect(sent(w)).toHaveLength(1);
+  // In the queue, the PR's own state says so: it is never asked in again.
   state = mergeState({ queue: true, queued: true, merge: "BLOCKED" });
   expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("in the merge queue") });
   // Taken out of the queue (its queue run failed and was fixed), it enters again.

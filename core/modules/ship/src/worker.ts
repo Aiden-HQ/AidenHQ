@@ -1,5 +1,9 @@
 import { defineModule, z } from "@aidenhq/core-sdk";
-import { handle } from "./subscriber.ts";
+import legacyImport from "./legacy-import.ts";
+import { onTick } from "./duties.ts";
+import { tracked } from "./health.ts";
+import page from "./page.html" with { type: "text" };
+import { handle, onOutcome } from "./subscriber.ts";
 import { checkArgs, shipTools, validateSettings } from "./tools.ts";
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
@@ -14,8 +18,6 @@ const DECLARED = {
         "Change Ship's settings in one reviewed settings change: { repo, change } where change is a preset name (cautious or full), a map of the fields to change (caps and tiers field by field), or null to drop the entry; and/or { paused } for the kill switch. A change that loosens anything (more merging, more fixing, higher caps, a repo added, resuming) is the owner's own save on the Ship page. On the owner's Ship page it only proposes.",
       input_schema: obj({ repo: REPO, change: {}, paused: { type: "boolean" }, settings: { type: "object", description: "set by Ship's check" }, base: { type: "object", description: "set by Ship's check" } }),
     },
-    ship_quiet: { description: "The quiet pull requests the daily duty acts on: `nudge` (quiet for the repo's quiet_pr_days, never nudged) and `close` (nudged and quiet for as many days again).", input_schema: obj({}) },
-    ship_quiet_done: { description: "Record that you posted a quiet PR's nudge or closed it.", input_schema: obj({ repo: { type: "string" }, number: { type: "integer" }, action: { enum: ["nudged", "closed"] } }, ["repo", "number", "action"]) },
   },
 };
 
@@ -23,14 +25,21 @@ export default defineModule({
   tools: { ship: shipTools },
   hooks: { tools: () => DECLARED, args: checkArgs, validate: validateSettings },
   ops: {
+    legacy_import: legacyImport,
+    // `page:ship`, the board's page as an MCP Apps resource (the frame inlines the shared page kit at its markers).
+    page: (rest) => {
+      if (rest !== "ship") throw new Error(`ship has no page ${rest}`);
+      return { contents: [{ uri: "ui://ship/page", mimeType: "text/html;profile=mcp-app", text: page }] };
+    },
     // `subscriber:ship.<handler>`, the handler the `subscribes` entry names.
-    subscriber: (rest, input, ctx) => handle(rest.startsWith("ship.") ? rest.slice("ship.".length) : rest, input, ctx),
+    // Each batch counts toward Ship's health (health.ts): a pass failing for 15 minutes reaches the fleet's settler.
+    subscriber: (rest, input, ctx) => tracked(rest, input, ctx, () => handle(rest.startsWith("ship.") ? rest.slice("ship.".length) : rest, input, ctx, { on_ship: (q, ctx, raw, cfg) => (z.object({ kind: z.string() }).loose().safeParse(raw).data?.kind === "call.outcome" ? onOutcome(q, ctx, raw, cfg) : onTick(q, ctx, raw, cfg)) })),
     // The push gate's question (`codehost:facts`, kernel-routed to every module providing publish_facts): the adoption on
     // this branch as the code host's Ship type, or nothing when Ship does not hold it.
     "codehost": async (rest, input, ctx) => {
       if (rest !== "facts") throw new Error(`ship has no op codehost:${rest}`);
       const q = z.object({ repo: z.string(), branch: z.string(), task: z.string().optional(), open: z.array(z.object({ number: z.number(), repo: z.string() })).default([]) }).parse(input);
-      const r = (await ctx.db.query("select number, generation, head, head_ref, state, held_why, task from adoptions where repo = $1 and head_ref = $2 and state <> 'closed'", [q.repo.toLowerCase(), q.branch])).rows[0];
+      const r = (await ctx.db.query("select number, generation, head, head_ref, state, held_why, task, fork, head_repo, can_modify from adoptions where repo = $1 and head_ref = $2 and state <> 'closed'", [q.repo.toLowerCase(), q.branch])).rows[0];
       if (!r) return {};
       // The push lands on every open PR of the branch: Ship vouches only when its adoption is the only one.
       if (q.open.some((p) => p.number !== Number(r.number) || p.repo.toLowerCase() !== q.repo.toLowerCase())) return {};
@@ -41,7 +50,7 @@ export default defineModule({
       // task is refused by the gate, and so is every push while none is known yet (fail closed).
       const fixes = (await ctx.db.query("select task from fixes where repo = $1 and number = $2 and generation = $3 and task is not null", [q.repo.toLowerCase(), r.number, r.generation])).rows.map((x) => String(x.task));
       const filed = typeof r.task === "string" ? [r.task, ...fixes] : fixes;
-      return { ship: { ...(q.task ? { task: q.task } : {}), filedOn: filed, number: Number(r.number), generation: Number(r.generation), expected: String(r.head), head: String(r.head), headRef: String(r.head_ref), branch: q.branch, current: Number(r.generation), ...(hold ? { hold } : {}) } };
+      return { ship: { ...(q.task ? { task: q.task } : {}), filedOn: filed, number: Number(r.number), generation: Number(r.generation), expected: String(r.head), head: String(r.head), headRef: String(r.head_ref), ...(r.fork === true ? { headRepo: typeof r.head_repo === "string" ? r.head_repo : null, canModify: r.can_modify === true } : {}), branch: q.branch, current: Number(r.generation), ...(hold ? { hold } : {}) } };
     },
   },
 });

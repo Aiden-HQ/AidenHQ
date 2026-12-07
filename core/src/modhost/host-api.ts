@@ -540,6 +540,18 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     },
   );
 
+  // The module's own work keeps failing while it stays up (degraded), or works again (ok): the fleet's settler reads it in
+  // fleet_status and owns it as `module:<name>`. Its words reach the settler fenced. A repeat keeps the first `since`.
+  add("module.health", z.strictObject({ state: z.enum(["ok", "degraded"]), detail: z.string().min(1).max(300).optional() }), () => true, async (call, a) => {
+    if (a.state === "ok") await d.store.pool.query("delete from core.module_health where workspace_id = $1 and module = $2", [d.ws, call.module.name]);
+    else
+      await d.store.pool.query(
+        "insert into core.module_health (workspace_id, module, detail) values ($1, $2, $3) on conflict (workspace_id, module) do update set detail = excluded.detail",
+        [d.ws, call.module.name, a.detail ?? "its work keeps failing"],
+      );
+    return null;
+  });
+
   add("tools.call", z.strictObject({ connection: z.string(), tool: z.string(), args: z.unknown() }), (m) => Boolean(m.manifest.calls) || Object.keys(m.manifest.sources ?? {}).length > 0, async (call, a) => {
     if (call.preReview) refuse("a hook that runs before review may not call tools");
     if (opParts(call.op)?.ns === "source" && !call.ref) {

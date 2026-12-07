@@ -159,7 +159,7 @@ export async function appRoleSet(input: unknown, ctx: HostApi): Promise<unknown>
   const word = (w: string) => new RegExp(`(?<![a-z0-9@._-])${w.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9@_-]|\\.[a-z0-9])`).test(asked);
   if (a.email.toLowerCase() !== str(row.email).toLowerCase() && !word(a.email)) throw new Error(`request ${a.request_id} doesn't name ${a.email}: a role changes only for the person the request asked about`);
   if (a.role !== null && !word(a.role)) throw new Error(`request ${a.request_id} doesn't ask for the role ${a.role}: a role is set only to what the request asked for`);
-  const r = RoleSetAnswer.parse(await ctx.host("apps.role_set", { name: a.name, requester: str(row.email), email: a.email, role: a.role }));
+  const r = RoleSetAnswer.parse(await ctx.host("apps.role_set", { name: a.name, requester: str(row.email), email: a.email, role: a.role, request: a.request_id }));
   // The role has changed: whatever the audit does, this is an answer that it did (never a refusal).
   const audit = await ctx.db
     .query("insert into role_changes (app, email, was, role, by_agent, requested_by, request_id) values ($1, $2, $3, $4, $5, $6, $7)", [a.name, r.email, r.was, r.role, r.agent, str(row.email), a.request_id])

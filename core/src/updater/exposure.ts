@@ -27,7 +27,7 @@ const Stored = z.union([
   z.object({ mode: z.literal("local"), lan: z.literal(true), ip: z.string() }),
   z.object({ mode: z.literal("public"), ip: z.string() }),
   z.object({ mode: z.literal("tailscale"), name: z.string(), ip: z.string() }),
-  z.object({ mode: z.literal("cloudflare"), domain: z.string() }),
+  z.object({ mode: z.literal("cloudflare"), domain: z.string(), hosts: z.array(z.string()).optional() }),
 ]);
 
 const Switching = z.object({ previous: Stored, next: Stored });
@@ -84,6 +84,31 @@ const asCloudflared = (path: string) => {
   if (process.getuid?.() === 0) chownSync(path, 0, CLOUDFLARED_UID);
 };
 
+/** The tunnel the vault's credentials name, checked with the config they render, before anything is written. */
+function tunnelOf(ops: ExposureOps, e: Extract<Exposure, { mode: "cloudflare" }>): { creds: string; id: string } {
+  const creds = ops.vault("cloudflared_credentials.json");
+  if (!creds) throw new Error("cloudflare: the vault has no cloudflared_credentials.json (link the tunnel first)");
+  const id = z.object({ TunnelID: z.string() }).safeParse(JSON.parse(creds));
+  if (!id.success) throw new Error("cloudflare: cloudflared_credentials.json carries no TunnelID");
+  renderCloudflared(e.domain, id.data.TunnelID, e.hosts);
+  return { creds, id: id.data.TunnelID };
+}
+
+/**
+ * Only the tunnel's routes changed (an app was shared at another hostname): cloudflared's config is written again and cloudflared
+ * alone is recreated. Caddy, the firewall and every other container stay up.
+ */
+export async function applyRoutes(ops: ExposureOps, e: Exposure): Promise<void> {
+  if (e.mode !== "cloudflare") return;
+  const paths = ops.paths ?? Paths;
+  const t = tunnelOf(ops, e);
+  const dir = join(paths.opt, "cloudflared");
+  writeWhole(join(dir, "config.yml"), renderCloudflared(e.domain, t.id, e.hosts), 0o640);
+  asCloudflared(join(dir, "config.yml"));
+  const r = await ops.run([...ops.compose, "up", "-d", "--force-recreate", "cloudflared"]);
+  if (r.code !== 0) throw new Error(`restarting cloudflared failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
+}
+
 /** The Caddy config, cloudflared's, the firewall's 443 and the containers for `e`. Throws on the first failure. */
 export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void> {
   checked(e);
@@ -95,20 +120,12 @@ export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void
   };
   const dir = join(paths.opt, "cloudflared");
   // Everything is checked before anything is written: a bad credential never leaves a copy behind.
-  let tunnel: { creds: string; id: string } | undefined;
-  if (e.mode === "cloudflare") {
-    const creds = ops.vault("cloudflared_credentials.json");
-    if (!creds) throw new Error("cloudflare: the vault has no cloudflared_credentials.json (link the tunnel first)");
-    const id = z.object({ TunnelID: z.string() }).safeParse(JSON.parse(creds));
-    if (!id.success) throw new Error("cloudflare: cloudflared_credentials.json carries no TunnelID");
-    renderCloudflared(e.domain, id.data.TunnelID);
-    tunnel = { creds, id: id.data.TunnelID };
-  }
+  const tunnel = e.mode === "cloudflare" ? tunnelOf(ops, e) : undefined;
   writeWhole(join(paths.opt, "Caddyfile"), renderCaddy(e));
   if (e.mode === "cloudflare" && tunnel) {
     // The credential is readable by the updater and the cloudflared runtime's group only.
     writeWhole(join(dir, "credentials.json"), tunnel.creds, 0o640);
-    writeWhole(join(dir, "config.yml"), renderCloudflared(e.domain, tunnel.id), 0o640);
+    writeWhole(join(dir, "config.yml"), renderCloudflared(e.domain, tunnel.id, e.hosts), 0o640);
     chmodSync(dir, 0o750);
     for (const f of [dir, join(dir, "credentials.json"), join(dir, "config.yml")]) asCloudflared(f);
   } else if (existsSync(dir)) {

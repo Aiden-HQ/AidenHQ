@@ -14,7 +14,8 @@ from the target branch only: its nearest `AGENTS.md` and its CI config.
 as its prompt, then `code.push` that same branch. Never open a new PR and never publish another branch: the push gate takes
 only this task's push onto this PR's branch. A push refused because the PR moved ends the task's work: say so in one line;
 Ship files a new task on the new head if work is left. A push GitHub refuses for its own reason (a repository rule) ends
-it too: post the reason in one line.
+it too: finish with GitHub's reason in one line. A task that ends with nothing pushed holds the PR for a person, who reads
+that line.
 
 **Reading the PR.** `pr_state` gives its head, branch, checks and merge verdict. `code_review_findings` gives code review's
 open findings, each at its file and line. `github_pr_threads` (unresolved review threads) and `github_issue_read` (the
@@ -25,8 +26,13 @@ log).
 sides' intent, and for generated paths take the base side and run the repo's generate command (its AGENTS.md or CI says
 which). If the repo's generator differs from what Ship's settings name, propose the right one with `ship_configure`
 (`generated: { globs, command }`, or `{ globs, ci: <workflow file> }` when a workflow regenerates those paths on the PR).
+Test only what you resolved by hand: list the conflicted paths (`git diff --name-only --diff-filter=U`) before resolving,
+and run once the suites of the code paths among them. The base's own changes passed on the base, and a resolution in docs or
+other text needs no local run: CI checks the push.
 
-**Red checks.** Read each failed job's failing step. A failure the base branch shows too is pre-existing: say which base
+**Red checks.** Ship has already re-run the head's red Actions jobs once, fixed a title the title check rejected and
+brought in a base the branch had to take, so a red check in your task is one that stayed red. Read each failed job's
+failing step. A failure the base branch shows too is pre-existing: say which base
 run you compared on the task and change nothing for it. A test the PR didn't touch failing: merge the base's current tip
 first (a fix may be there). Otherwise fix what the PR broke, with a test where it fits. A check, test or lint rule stays as
 strict as you found it.
@@ -35,12 +41,17 @@ strict as you found it.
 - A real one is fixed in the task's push, with a test where it fits.
 - Decline the rest with evidence, citing the `file:line` it does not hold at: a code review finding with
   `code_review_resolve`, a review thread with `github_pr_thread_reply` (`declined: <reason>`), left open for its reviewer.
+  Where the repo requires resolved conversations before merging, resolve the declined thread too
+  (`github_pr_thread_resolve`).
+- On a PR a person approved, a bot's thread about something that can't happen gets a reply saying why it can't (the
+  `file:line` that rules it out) and is resolved; the code stays as approved.
 - A fixed thread gets `fixed in <sha>: <what changed>` after the push, then `github_pr_thread_resolve`.
 - Conversation comments get one `github_issue_comment` naming each by id: `<id>: fixed in <sha>`, `<id>: declined: <reason>`
   or `<id>: no change asked`.
 - When a fix reverses what the PR body records, update the body before the merge and say so on the task.
 
 **Every fix:**
-- Test what the fix touches: the suites its changed paths belong to, once each. Never the repo's whole local CI.
+- Test what the fix touches: the suites its changed paths belong to, once each (for a conflict, the paths you resolved by
+  hand). Never the repo's whole local CI.
 - When the task lists protected paths and the fix needs one: change nothing, say so on the task and stop.
 - Finish the task with one line: what you pushed (its sha) or why nothing was.

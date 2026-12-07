@@ -205,6 +205,8 @@ export const IssueView = Card.extend({
   /** The side chat about this task, and (on a side chat) the task it is about. */
   aside: TaskRef.nullable(),
   asideOf: TaskRef.nullable(),
+  /** One line per module read declared under `board.task_lines` that has something to say about this task. */
+  lines: z.array(z.object({ id: z.string(), label: z.string(), text: z.string(), tone: z.enum(["ok", "bad", "warn"]).optional() })),
 });
 export type IssueView = z.infer<typeof IssueView>;
 
@@ -576,7 +578,8 @@ export const RevisionRow = z.object({
 export type RevisionRow = z.infer<typeof RevisionRow>;
 export const SettingsRead = z.object({ rows: z.array(SettingRow), revisions: z.array(RevisionRow) });
 export type SettingsRead = z.infer<typeof SettingsRead>;
-export const SettingsScope = z.object({ scope: z.string().min(1).max(63).default("core") });
+/** `page`: read the settings that module page may propose (its module's own and the others its `settings:` names) instead of a module's. */
+export const SettingsScope = z.object({ scope: z.string().min(1).max(63).default("core"), page: z.string().min(1).max(31).optional() });
 // `null` resets to the default; a missing value is refused, never read as a reset.
 const Value = z.unknown().refine((v) => v !== undefined, "a value is required (null resets to the default)");
 export const SettingsSave = z.object({

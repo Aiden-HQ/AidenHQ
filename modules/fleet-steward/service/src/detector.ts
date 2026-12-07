@@ -116,11 +116,12 @@ export function spendSpike(r: SpendRead, t: number, tz = "UTC"): Incident[] {
   return [{ key: "spike", refresh: true, reason: `billed spend on ${day} is $${spent.toFixed(2)}, ${(spent / avg).toFixed(1)}x the $${avg.toFixed(2)} daily average of the prior ${n} days.\nTop components: ${list(r.spend_components)}.\nTop subjects:\n${fence(list(r.spend_subjects), "spend.subjects")}` }];
 }
 
-type ShortScope = { source: string; scope: string; total?: number | null; fetched?: number | null; short?: boolean | null; latest_at?: string | Date | null; latest_finished?: boolean | null; detail?: string | null; latest_error?: string | null; last_finished_at?: string | Date | null };
-/** A scope whose last two finished passes were both short, or one that has kept being cut without finishing for 8 days: the
- * reason names its current state (when the latest pass ran, that it was cut and why, and the last finished pass), quoting the
- * counts only when the two-pass test held (`short`). `detail` is the writer's own text, so it is fenced like any other ingest
- * row's. */
+type ShortScope = { source: string; scope: string; total?: number | null; fetched?: number | null; short?: boolean | null; latest_at?: string | Date | null; latest_finished?: boolean | null; detail?: string | null; latest_error?: string | null; last_finished_at?: string | Date | null; reports_completion?: boolean | null };
+/** A scope whose last two finished passes were both short, or one whose writer reports completion and has kept being cut
+ * without finishing for 8 days: the reason names its current state (when the latest pass ran, that it was cut and why, and
+ * the last finished pass), quoting the counts only when the two-pass test held (`short`). A writer that never records
+ * completion is named as such rather than as a cut (`reports_completion` false). `detail` is the writer's own text, so it is
+ * fenced like any other ingest row's. */
 export function shortScopes(rows: ShortScope[]): { key: string; reason: string }[] {
   const at = (t: string | Date | null | undefined) => (t ? new Date(t).toISOString() : "an unrecorded time");
   return rows.map((x) => {
@@ -133,6 +134,8 @@ export function shortScopes(rows: ShortScope[]): { key: string; reason: string }
       ? `the latest pass at ${at(x.latest_at)} failed; its error:\n${fence(failure, "ingest.error")}`
       : x.latest_finished === true
       ? `the latest pass at ${at(x.latest_at)} finished`
+      : x.reports_completion === false
+      ? `the writer does not record completion; the latest pass at ${at(x.latest_at)} wrote its rows without a finished marker`
       : detail ? `the latest pass at ${at(x.latest_at)} was cut; why:\n${fence(detail, "ingest.detail")}` : `the latest pass at ${at(x.latest_at)} was cut for a reason not recorded`;
     // Quote the shortfall only when the two-pass count test held: a scope that is merely cut quotes no counts, or a complete
     // counted pass would read as records being missed when they are not.

@@ -8,7 +8,7 @@ import { github } from "./github.ts";
 const FIELDS = ["fixes", "security_prs", "triage", "features", "actions", "no_reply_days", "inactive_issue_days", "triage_cap_per_author_day", "fix_label", "trusted", "protected_labels"];
 const Entry = z.record(z.string(), z.unknown());
 const Listed = z.object({ set: z.array(z.unknown()), repos: z.array(Entry), defaults: z.unknown() });
-const Change = z.strictObject({ edits: z.strictObject({ repos: z.record(z.string(), Entry) }).optional(), add: z.array(z.string().trim().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/, "a repo is owner/name, for example acme/api")).optional(), remove: z.string().optional() });
+const Change = z.strictObject({ edits: z.strictObject({ repos: z.record(z.string(), Entry) }).optional(), add: z.array(z.string().trim().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/, "a repo is owner/name, for example acme/api")).optional(), remove: z.union([z.string(), z.array(z.string())]).optional() });
 
 const same = (a: unknown, b: string) => String(a).toLowerCase() === b.toLowerCase();
 const entryOf = (e: unknown): Record<string, unknown> => (typeof e === "string" ? { repo: e } : Entry.parse(e));
@@ -32,8 +32,7 @@ export function applyChange(list: Record<string, unknown>[], c: z.infer<typeof C
     value = [...value, { repo }];
     summary.push(`${repo}: added to the Maintainer`);
   }
-  if (c.remove !== undefined) {
-    const gone = c.remove;
+  for (const gone of c.remove === undefined ? [] : [c.remove].flat()) {
     if (!value.some((e) => same(e.repo, gone))) throw new Error(`${gone} isn't listed`);
     value = value.filter((e) => !same(e.repo, gone));
     summary.push(`${gone}: removed from the Maintainer`);
@@ -56,6 +55,8 @@ export function applyChange(list: Record<string, unknown>[], c: z.infer<typeof C
 
 export async function maintainerConfigure(input: unknown, ctx: HostApi): Promise<unknown> {
   const change = Change.parse(input);
+  // The owner's page takes back its last edit with nothing to change: the proposal clears, the Board's bar goes away.
+  if (!change.add?.length && [change.remove ?? []].flat().length === 0 && Object.values(change.edits?.repos ?? {}).every((f) => Object.keys(f).length === 0)) return { changes: [], _aidenhq: { settings_change: [] } };
   const { value, summary } = applyChange((await listed(ctx)).set.map(entryOf), change);
   return { changes: summary, _aidenhq: { settings_change: [{ kind: "setting", key: "maintainer_repos", value: { repos: value } }] } };
 }

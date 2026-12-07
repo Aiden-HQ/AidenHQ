@@ -109,6 +109,12 @@ test("the feed's events match the legacy feed's on three reads of one repo", asy
     s.clock.now = at(i);
     step(s.gh);
     const got = events(await s.scope.pass()).map((e) => ({ ...e }));
+    // Beyond legacy, the first read's resync names the PRs open at the baseline (none of them announced as opened).
+    const resync = got.find((e) => e.kind === "github.resync");
+    if (resync) {
+      expect(resync.data).toEqual({ open: expect.arrayContaining([expect.objectContaining({ number: expect.any(Number), author: expect.any(String), draft: expect.any(Boolean) })]) });
+      delete resync.data;
+    }
     expect(got.map(norm)).toEqual((golden[i] ?? []).map(norm));
   }
 });

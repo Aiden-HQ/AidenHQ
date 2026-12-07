@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { Config, ConfigResult } from "./api.ts";
-import { parseFront } from "./caddy.ts";
+import { checked, parseFront, tunnelHosts } from "./caddy.ts";
 import type { Exposure, Front } from "./compose.ts";
 import { publicIPv4Problem, switchExposure, type exposureStore, type ExposureOps } from "./exposure.ts";
 import { writeWhole } from "./host.ts";
@@ -60,6 +60,8 @@ export type ApplyDeps = {
   foreign(enabled: string[], env: Record<string, Record<string, string>>): Promise<void>;
   /** Re-renders compose for this front door (null: none) and recreates Caddy; throws when it doesn't come up. */
   front(f: Front | null): Promise<void>;
+  /** The tunnel's routes only (the same exposure, other app hostnames): its config again and cloudflared recreated, nothing else. */
+  routes(e: Exposure): Promise<void>;
   alert(id: string, text: string): Promise<void>;
 };
 
@@ -104,6 +106,17 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       } catch (e) {
         return failed(e instanceof Error ? e.message : String(e));
       }
+      // The tunnel also routes every hostname an app is shared at: a plain list of DNS names (the kernel's own check ran first).
+      // Only the tunnel reads them; stored as the names that need a rule of their own, so a name the domain's wildcard covers is no change.
+      if (next.mode === "cloudflare") {
+        const hosts = tunnelHosts(next.domain, c.app_hosts ?? []);
+        try {
+          checked({ mode: "cloudflare", domain: next.domain, hosts });
+        } catch (e) {
+          return failed(e instanceof Error ? e.message : String(e));
+        }
+        next = { mode: "cloudflare", domain: next.domain, ...(hosts.length ? { hosts } : {}) };
+      }
       const previous = d.exposure.read();
       const enabled = [...c.foreign_enabled].sort();
       const env = c.foreign_env ?? cur.foreign_env;
@@ -129,7 +142,22 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
           return failed(`the front door at ${front ? `${front.address}:${front.port}` : "its old address"} did not come up: ${e instanceof Error ? e.message : String(e)}${after}`);
         }
       }
-      if (!sameExposure(previous, next)) {
+      const routesOnly = previous.mode === "cloudflare" && next.mode === "cloudflare" && previous.domain === next.domain;
+      if (!sameExposure(previous, next) && routesOnly) {
+        // Only the app hostnames changed: not an exposure switch, so no route to verify and no other container touched.
+        try {
+          await d.routes(next);
+          // A connector that started is not one that serves: the route is verified (as a switch verifies its own) before it is kept.
+          const ok = await d.verify(next);
+          if (!ok.ok) throw new Error(`${ok.hop} with the new routes`);
+          d.exposure.write(next);
+        } catch (e) {
+          // The old routes back on disk and in the running tunnel, so a failed update leaves nothing of the new ones.
+          const back = await d.routes(previous).then(() => "", (r: unknown) => `; the old routes did not come back either (${r instanceof Error ? r.message : String(r)})`);
+          const after = (await undo()) + back;
+          return failed(`the tunnel's routes did not apply: ${e instanceof Error ? e.message : String(e)}${after}`);
+        }
+      } else if (!sameExposure(previous, next)) {
         const r = await switchExposure(d.ops, d.verify, d.exposure, previous, next);
         if (!r.ok) {
           const after = await undo();

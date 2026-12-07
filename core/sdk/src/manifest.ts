@@ -27,6 +27,7 @@ const validRegex = (source: string): boolean => {
   }
 };
 const Regex = z.string().refine(validRegex, "not a valid regular expression");
+const AppPermission = z.string().regex(/^[a-z_]{1,40}$/);
 
 // `*.example.com` is the widest wildcard: one leading label, then at least two labels.
 const Host = text.superRefine((h, ctx) => {
@@ -41,7 +42,9 @@ const Shape = z.strictObject({
   pattern: Regex.optional(),
   fields: z.array(z.strictObject({ name: text, pattern: Regex.optional(), maxLength: z.number().int().positive().optional() })).optional(),
 });
-const Secret = z.strictObject({ header: text, prefix: z.string().optional(), hosts: z.array(Host).min(1), shape: Shape.optional() });
+// `box`: a map of logins the owner supplied for sites (never a vendor connection's credential), whose entries the module's box
+// op may have the kernel release to a session's box (core/src/runtime/box-ops.ts).
+const Secret = z.strictObject({ header: text, prefix: z.string().optional(), hosts: z.array(Host).min(1), shape: Shape.optional(), box: z.literal(true).optional() });
 
 const Auth = z.union([
   z.literal("none"),
@@ -190,12 +193,12 @@ const Connection = z
     health: z.strictObject({ tool: text, args: z.record(z.string(), z.unknown()).optional() }).optional(),
     // The install's code-host App as this connection's account `app` (docs/design/github-identity.md): a request whose path
     // under the base names a `target` (its one capture group, whole match) and a `routes` entry (the first whose `path`
-    // matches whole) goes as the App, with that permission (read for GET and HEAD, else write), where it is installed on
+    // matches whole) goes as the App, with that permission or every one of a list (read for GET and HEAD, else write), where it is installed on
     // the target and has accepted it. Product-only.
     app: z
       .strictObject({
         target: Regex,
-        routes: z.array(z.strictObject({ path: Regex, permission: z.string().regex(/^[a-z_]{1,40}$/) })).min(1),
+        routes: z.array(z.strictObject({ path: Regex, permission: z.union([AppPermission, z.array(AppPermission).min(1).max(5)]) })).min(1),
       })
       .optional(),
     tools: Tools,
@@ -228,7 +231,8 @@ const Connection = z
     const { read, write, destructive, named = [], review = {}, gated = [] } = c.tools;
     const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
     for (const t of gated) if (!destructive.includes(t) || c.sends?.[t]?.recheck !== true) fail(["tools", "gated"], `gated tool ${t} must be destructive and declare sends.${t}.recheck: true`);
-    for (const t of gated) if (Object.hasOwn(review, t)) fail(["tools", "gated"], `gated tool ${t} also declares tools.review: a gated tool's own check is its review, so keep one`);
+    // An agent's call to a gated tool is still reviewed by its `tools.review` rule; only `none` may sit beside the gate.
+    for (const t of gated) if (Object.hasOwn(review, t) && review[t] !== "none") fail(["tools", "gated"], `gated tool ${t} declares a tools.review rule: a gated tool takes only \`none\` (its own check gates a module's call)`);
     const lists = { read, write, destructive };
     const where = new Map<string, string[]>();
     for (const [access, tools] of Object.entries(lists)) for (const t of tools) where.set(t, [...(where.get(t) ?? []), access]);
@@ -420,6 +424,9 @@ const Routine = z.strictObject({
   webhook: z.union([z.boolean(), z.string()]).optional(),
 });
 export type RoutineDecl = z.infer<typeof Routine>;
+// A tick: the scheduler posts `<module>.tick` (body `{ name, slot }`) at each slot, with no agent and no task, for the
+// module's own subscriber (`subscribes: { <module>: { handler, filter: { kind: [<module>.tick] } } }`). One schedule line.
+const Tick = z.strictObject({ schedule: text, timezone: z.union([SettingsRef, text]).optional() });
 
 const Prompt = z
   .strictObject({ id: name, file: text.optional(), text: text.optional(), order: z.enum(["first", "last"]).optional(), ...Selectors })
@@ -617,6 +624,7 @@ export const Manifest = z.strictObject({
   replaces: z.array(name).optional(),
   agents: z.record(name, Agent).optional(),
   routines: z.record(name, Routine).optional(),
+  ticks: z.record(name, Tick).optional(),
   prompts: z.array(Prompt).optional(),
   default_grants: z.array(DefaultGrant).optional(),
   // Skills this module adds to other agents' lists, by agent key: how a local `library` module's skills reach the agents that use them.
@@ -814,7 +822,7 @@ export const KEY_HOMES: Record<string, Home> = {
   connections: { to: "connections" }, secrets: { to: "secrets" }, settings: { to: "settings" }, calls: { to: "calls" },
   license: { to: "license" }, replaces: { to: "replaces" }, points: { to: "points" }, contributes: { to: "contributes" },
   // Owned by Task 7b, phase 4, phase 5 and the apps-platform port; stored in `later`.
-  agents: { to: "agents" }, routines: { to: "routines" }, prompts: { to: "prompts" }, default_grants: { to: "default_grants" }, agent_skills: { to: "agent_skills" },
+  agents: { to: "agents" }, routines: { to: "routines" }, ticks: { to: "ticks" }, prompts: { to: "prompts" }, default_grants: { to: "default_grants" }, agent_skills: { to: "agent_skills" },
   labels: { to: "labels" }, kind: { to: "kind" }, needs: { to: "needs" }, uses: { to: "uses" }, web_search: { to: "web_search" },
   group: { to: "group" }, sample: { to: "sample" }, subscribes: { to: "subscribes" }, summon: { to: "summon" }, apps: { to: "apps" },
   provides: { to: "provides (product-only, feeds a push gate)" },
