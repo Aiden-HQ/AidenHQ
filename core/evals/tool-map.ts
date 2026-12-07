@@ -190,8 +190,14 @@ function simpleMap(all: string[], inSkills = false, skillVars: ReadonlySet<strin
     const sub = words[1] ?? "";
     return !sub || sub.startsWith("-") || sub.startsWith("2>") || CLI_TASKS.test(sub) ? undefined : { kind: "unmapped", why: "shell:aidenhq" };
   }
+  // A repository read in a checkout is what GitHub's own reads answer: a code search or the commits (a file in the agent's own working folder is not one).
+  const repo = first === "git" && !/^(log|show|diff|blame|ls-tree|rev-list|status|rev-parse|cat-file|grep|branch|tag)$/.test(words[1] ?? "") ? undefined : REPO_READS[first];
+  if (repo) return { kind: "shell_read", reads: [{ connection: OFFICIAL, tool: repo }] };
   return { kind: "unmapped", why: SHELL_BUCKETS.has(first) ? `shell:${first}` : "shell:other" };
 }
+
+// The legacy checkout's reads, by command, and the github_official tool the chief of staff now reads that with.
+const REPO_READS: Record<string, string> = { rg: "search_code", grep: "search_code", git: "list_commits" };
 
 function ghMap(args: string[], text: string): Mapped {
   const flags = new Map<string, string>();
@@ -247,13 +253,13 @@ function shellMap(cmd: string): Mapped {
 
 // Legacy `task_wait` by what it waited for: a question (`for`) is `ask`, another task (`on.task`) `task_block`, a time (or
 // an older tape's string `on`, which legacy ran as a timer) `remind_at`. A wait on a pull request, issue or commit
-// (`on.ref`, `on.sha`) has no core tool.
+// (`on.ref`) is the github module's `github_wait`; a commit (`on.sha`) has no core tool.
 function taskWait(args: unknown): Mapped {
   const a = z.looseObject({ for: z.unknown().optional(), on: z.unknown().optional() }).safeParse(args).data;
   if (a?.for !== undefined) return { kind: "core", tool: "ask" };
   if (a?.on === undefined) return { kind: "core", tool: "remind_at" };
   if (typeof a.on === "string") return { kind: "core", tool: "remind_at" };
-  return z.looseObject({ task: z.unknown() }).safeParse(a.on).success ? { kind: "core", tool: "task_block" } : { kind: "unmapped", why: "paperclip_tasks.task_wait_on_github" };
+  return z.looseObject({ task: z.unknown() }).safeParse(a.on).success ? { kind: "core", tool: "task_block" } : (z.looseObject({ ref: z.unknown() }).safeParse(a.on).success ? { kind: "connection", connection: GITHUB, tool: "github_wait" } : { kind: "unmapped", why: "paperclip_tasks.task_wait_on_github" });
 }
 
 // Legacy `self_change` by what it changed: the owner profile is `record_decision`, the agent's own rules `self_change`; skills
@@ -292,7 +298,7 @@ export function toolMap(name: string, args: unknown): Mapped {
 }
 
 // A tool name's verb says whether it writes: the eval has no manifest access tags until phase 3a brings them.
-const WRITE_VERB = /(^|_)(decide|send|post|reply|create|update|delete|remove|add|set|ack|react|mark|move|archive|label|close|edit|write|upload|publish|invite|schedule|cancel|forward|draft|pin|unpin|share)(_|$)/;
+const WRITE_VERB = /(^|_)(wait|decide|send|post|reply|create|update|delete|remove|add|set|ack|react|mark|move|archive|label|close|edit|write|upload|publish|invite|schedule|cancel|forward|draft|pin|unpin|share)(_|$)/;
 export const writes = (tool: string) => WRITE_VERB.test(tool);
 // Only changes the replay reports on its side too (filed tasks, comments, closes, notices): a board move or a settings change
 // is listed on neither side.

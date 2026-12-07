@@ -12,6 +12,7 @@ import { statusWrites } from "./status.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
 import { sourceOp } from "./source-op.ts";
 import { upkeepReads, upkeepWrites } from "./upkeep.ts";
+import { onWait, waitReads } from "./waits.ts";
 import { writes as coreWrites } from "./writes.ts";
 
 // The github module's code: every tool of the `github` connection. A read runs here with the connection's credential; a
@@ -24,7 +25,7 @@ const LINK = "github_report_link";
 
 // `rates`: the worker's one record of GitHub's budgets, shared with the source (a test passes its own).
 export function github(api: Api, rates: Rates = shared): ModuleDef {
-  const reads: Record<string, Read> = { ...coreReads, ...productReads, ...maintainerReads, ...codehostReads, ...upkeepReads, ...repairReads };
+  const reads: Record<string, Read> = { ...coreReads, ...productReads, ...maintainerReads, ...codehostReads, ...upkeepReads, ...repairReads, ...waitReads };
   const writes: Record<string, Write> = { ...coreWrites, ...productWrites, ...maintainerWrites, ...statusWrites, ...codehostWrites, ...upkeepWrites, ...repairWrites };
   const ctxOf = (ctx: HostApi): Ctx => ({ gh: client(ctx, api, rates), ctx });
   // A refusal is the agent's to read; GitHub's own errors pass through with their status in the words.
@@ -52,6 +53,11 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       maintained: async (rest, _input, ctx) => (rest === "security_prs" ? securityPrRepos(ctx) : Promise.reject(new Error(`github has no op maintained:${rest}`))),
       // The github source (source-op.ts): decl, scopes, start, fetch.
       source: sourceOp,
+      // `subscriber:github.on_wait`: the feed's closes end the waits `github_wait` armed (waits.ts).
+      subscriber: (rest, input, ctx) => {
+        if (rest !== "github.on_wait" && rest !== "on_wait") throw new Error(`github has no subscriber ${rest}`);
+        return onWait(input, ctx);
+      },
       codehost: (rest, input, ctx) => {
         if (rest !== "facts") throw new Error(`github answers no codehost:${rest}`);
         return publishFacts(input, ctx);

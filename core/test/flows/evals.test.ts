@@ -262,7 +262,9 @@ test("the tool map and the prompt parser", () => {
   expect(shell("gh api repos/o/r/issues/1/labels -f 'labels[]=x'")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
   expect(shell("gh api graphql -f query='mutation { x }'")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
   expect(shell("gh pr merge 3")).toEqual({ kind: "unmapped", why: "shell:gh" });
-  expect(shell("cd /repo && gh pr view 1 && rg -n foo src")).toEqual({ kind: "unmapped", why: "shell:rg" });
+  expect(shell("cd /repo && gh pr view 1 && rg -n foo src")).toEqual({ kind: "shell_read", reads: [{ connection: "github_official", tool: "pull_request_read" }, { connection: "github_official", tool: "search_code" }] });
+  expect(shell("cd /repo && git push origin main")).toEqual({ kind: "unmapped", why: "shell:git" });
+  expect(shell("curl -s https://example.com")).toEqual({ kind: "unmapped", why: "shell:curl" });
   expect(toolMap("paperclip_tasks.task_cancel", {})).toEqual({ kind: "core", tool: "task_close" });
   // The task connection's fleet, schedule and settings tools are the core's ported ones; its memory is in the context.
   for (const t of ["fleet_catalog", "fleet_status", "task_approvals", "task_schedule", "task_stale", "task_update", "change_settings"]) expect(toolMap(`paperclip_tasks.${t}`, {})).toEqual({ kind: "core", tool: t });
@@ -277,7 +279,7 @@ test("the tool map and the prompt parser", () => {
   expect([toolMap("paperclip_tasks.task_wait", { on: { task: "WOR-2" } }), toolMap("paperclip_tasks.task_wait", { for: "owner" }), toolMap("paperclip_tasks.task_wait", { on: { ref: "o/r#3" } }), toolMap("paperclip_tasks.task_wait", { on: "later" })]).toEqual([
     { kind: "core", tool: "task_block" },
     { kind: "core", tool: "ask" },
-    { kind: "unmapped", why: "paperclip_tasks.task_wait_on_github" },
+    { kind: "connection", connection: "github", tool: "github_wait" },
     { kind: "core", tool: "remind_at" },
   ]);
   expect(toolMap("paperclip_tasks.memory_rewrite", {})).toEqual({ kind: "unmapped", why: "paperclip_tasks.memory_rewrite" });

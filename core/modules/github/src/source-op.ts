@@ -10,7 +10,7 @@ const list = (v: unknown): string[] => z.array(z.string()).catch([]).parse(v);
 const Row = z.object({ value: z.unknown() });
 
 // settings.read answers { key: { value, rev } } for the module's own keys (an unset one reads as its declared default).
-function configOf(ctx: HostApi): Config {
+export function configOf(ctx: HostApi): Config {
   const get = async (key: string) => list(z.record(z.string(), Row).parse(await ctx.host("settings.read", { keys: [key] }))[key]?.value);
   // The repos approval-carry turned on are read by the feed too: the module takes its events from it.
   const enabled = async (): Promise<Record<string, string>> => {
