@@ -59,6 +59,7 @@ beforeAll(async () => {
       if (u.pathname === "/v1/gate/handoff") return body.code === "good" ? Response.json({ token: "t".repeat(43) }) : Response.json({ why: "used" }, { status: 403 });
       if (u.pathname === "/v1/gate/sign-out") return Response.json({ ok: true });
       if (u.pathname === "/v1/gate/app-session") return body.token === `ahqs_${"a".repeat(43)}` && body.app === "alpha" ? Response.json({ email: "o@x.test", name: "Owner", role: "member", origin: "https://alpha.app-session.invalid", until: Date.now() + 60_000 }) : Response.json({ why: "ended" }, { status: 401 });
+      if (u.pathname.startsWith("/v1/gate/app-request/")) return Response.json({ op: u.pathname.split("/").pop(), got: body }, { status: body.text === "refuse me" ? 400 : 200 });
       if (u.pathname.startsWith("/apps/v1/")) return Response.json({ called: u.pathname, auth: req.headers.get("authorization"), cookie: req.headers.get("cookie") });
       return new Response("not found", { status: 404 });
     },
@@ -188,6 +189,31 @@ test("writes and upgrades need the app's own origin; a blocked visitor and a sto
   const again = await hit({ host: "alpha.example.com", headers: session });
   expect(again.status).toBe(302);
   expect(String(again.headers["set-cookie"])).toContain(`${SESSION_COOKIE}=; Path=/; Max-Age=0`);
+});
+
+test("a visitor's ask reaches the kernel as who the gate verified, never as the request's body says", async () => {
+  const ask = (body: unknown, extra: Record<string, string> = {}) =>
+    hit({ host: "alpha.example.com", method: "POST", path: "/.aidenhq/ask", headers: { ...session, "content-type": "application/json", origin: "https://alpha.example.com", ...extra }, body: JSON.stringify(body) });
+  const who = { host: "alpha.example.com", session: "s".repeat(43) };
+  const sent = await ask({ kind: "ask", text: "hi", host: "evil.example.com", email: "root@x.test", session: "stolen", extra: "dropped" });
+  expect(sent.status).toBe(200);
+  expect(JSON.parse(sent.body)).toEqual({ op: "new", got: { kind: "ask", text: "hi", ...who } });
+  expect(JSON.parse((await hit({ host: "alpha.example.com", path: "/.aidenhq/ask/req_0123456789ab", headers: session })).body)).toEqual({ op: "one", got: { id: "req_0123456789ab", ...who } });
+  expect(JSON.parse((await hit({ host: "alpha.example.com", path: "/.aidenhq/requests", headers: session })).body)).toEqual({ op: "mine", got: who });
+  // The kernel's refusal is the visitor's answer; nothing of it reaches the app.
+  expect((await ask({ text: "refuse me" })).status).toBe(400);
+  expect(seen).toEqual([]);
+  // Same origin for a write; no other gate path, no other shape of the id, no unparseable or oversized body, no visitor without a session.
+  expect((await ask({ text: "hi" }, { origin: "https://beta.example.com" })).status).toBe(403);
+  expect((await hit({ host: "alpha.example.com", path: "/.aidenhq/other", headers: session })).status).toBe(404);
+  expect((await hit({ host: "alpha.example.com", path: "/.aidenhq/ask/req_bad", headers: session })).status).toBe(404);
+  expect((await hit({ host: "alpha.example.com", path: "/.aidenhq/ask", headers: session })).status).toBe(404);
+  expect((await hit({ host: "alpha.example.com", path: "/.aidenhq/%2eask", headers: session })).status).toBe(404);
+  expect((await ask("not an object")).status).toBe(400);
+  expect((await ask({ text: "x".repeat(70_000) })).status).toBe(400);
+  const before = kernelSeen.length;
+  expect((await hit({ host: "alpha.example.com", method: "POST", path: "/.aidenhq/ask", headers: { "content-type": "application/json", origin: "https://alpha.example.com" }, body: "{}" })).status).toBe(401);
+  expect(kernelSeen.length).toBe(before);
 });
 
 test("an app can't use the visitor door, and no visitor reaches the kernel's app caller route", async () => {

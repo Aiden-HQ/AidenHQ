@@ -11,7 +11,7 @@ import type { ModuleFacts, Settings, SettingsPorts } from "../settings/index.ts"
 // How times read to the owner: any module may read these, settings of its own or none.
 const TIME_CORE: readonly string[] = ["timezone", "time_format"];
 // Who the owner is: an official or local module's, never a third-party one's.
-const OWNER_CORE: readonly string[] = ["owner_name", "owner_email"];
+const OWNER_CORE: readonly string[] = ["owner_name", "owner_email", "agent_signature"];
 
 const Read = z.strictObject({ keys: z.array(z.string().min(1)).max(100) });
 // `base`: the revision the tool computed its value from, so a change made since is refused rather than overwritten.

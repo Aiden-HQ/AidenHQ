@@ -87,6 +87,7 @@ async function mount(view: TasksTab | "task", route: (path: string, method: stri
     const own = route(path, method, body, init);
     if (own !== undefined) return own;
     if (path === "/api/board") return answer(board());
+    if (path.endsWith("/assign")) return answer({ ok: true, undo: { to: "me", plan: { bucket: "triage", planOn: null, rank: null, labels: [], priority: "none", since: null } } });
     if (path.endsWith("/plan")) return answer({ undo: { bucket: "triage", planOn: null, rank: null, labels: [], priority: "none", since: null } });
     if (path === "/api/tasks" && method === "POST") return answer({ id: uuid(99), identifier: "WOR-99" });
     if (method === "POST") return answer({ ok: true });
@@ -172,8 +173,8 @@ describe("assigning a task", () => {
     });
     await click([...document.querySelectorAll<HTMLElement>(".ap-btns button")].find((b) => b.textContent === "Assign"));
     expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(2)}/assign`, body: { to: "iris", note: "Start with the outline" } });
-    // Its place is read first (handing over clears it), so Undo can put it all back.
-    expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(2)}/plan`, body: {} });
+    // Nothing is read first: the hand-over's own answer carries the place it cleared, so Undo can put it all back.
+    expect(posts(sent).filter((p) => p.path.endsWith("/plan"))).toEqual([]);
     expect(toasts.at(-1)).toBe("Write the plan · handed to Iris");
     await act(async () => actions.at(-1)!.run());
     await settle();
