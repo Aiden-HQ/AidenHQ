@@ -1,7 +1,7 @@
 // Stale-while-revalidate for the board's pages, on TanStack Query: a view shows the last good response at once (from memory, or from
 // localStorage after a reload), marks it as updating, then swaps in the fresh one. Keyed per route (with its params).
 // Persisted entries belong to the signed-in account (`setAccount`: the persister's buster carries it); signing out clears them (a 401
-// reaches the view's `onSignIn`, which signs out). Only display data is persisted: callers pass `persist: false` for anything a decision is made on (approvals) or private chat
+// reaches the view's `onSignIn`, which signs out; a read nobody observes clears it here). Only display data is persisted: callers pass `persist: false` for anything a decision is made on (approvals) or private chat
 // text, or a function giving the part that may be kept (the chat list without any message text).
 import { QueryClient, hydrate, notifyManager, useQuery, type Query as RQuery } from "@tanstack/react-query";
 import { persistQueryClientSubscribe } from "@tanstack/react-query-persist-client";
@@ -158,12 +158,21 @@ const noop = () => {};
  */
 export async function load<T>(key: string, fetcher: () => Promise<T>, persist: Persist = true, after = false): Promise<T> {
   if (after) await queryClient.getQueryCache().find({ queryKey: [key] })?.promise?.then(noop, noop);
-  return queryClient.fetchQuery({ queryKey: [key], queryFn: fetcher, staleTime: 0, meta: { persist } });
+  return endSession(key, queryClient.fetchQuery({ queryKey: [key], queryFn: fetcher, staleTime: 0, meta: { persist } }));
+}
+
+/** A 401 nobody is watching (a prefetch, an imperative read) ends the session here; a mounted view hands it to its `onSignIn` (clearing under it would make it ask again). */
+function endSession<T>(key: string, read: Promise<T>): Promise<T> {
+  return read.catch((e: unknown) => {
+    if (signedOut(e) && !queryClient.getQueryCache().find({ queryKey: [key] })?.getObserversCount()) clearCache();
+    throw e;
+  });
 }
 
 /** Warm the cache (a hovered tab): ignores errors; skips a key fetched in the last 15 seconds. */
 export function prefetch(key: string, fetcher: () => Promise<unknown>, persist: Persist = true) {
-  void queryClient.prefetchQuery({ queryKey: [key], queryFn: fetcher, staleTime: 15_000, meta: { persist } });
+  // ignore: a failed prefetch loads when the view opens (a 401 still ends the session)
+  endSession(key, queryClient.fetchQuery({ queryKey: [key], queryFn: fetcher, staleTime: 15_000, meta: { persist } })).catch(noop);
 }
 
 /** Read `key` again so the answer sees a change just made: a first read still running began before it, so wait for that one, then fetch. */
@@ -205,7 +214,13 @@ export function useCached<T>(key: string, fetcher: () => Promise<T>, opts: { per
   const q = useQuery({ queryKey: [key], queryFn: fetcher, meta: { persist: opts.persist ?? true }, refetchInterval: retryIn }, queryClient);
   useEffect(() => void (q.error && signedOut(q.error) && onSignIn.current?.()), [q.error]);
   // Stale: loaded before this view opened (an earlier visit, or storage), until a load that lands after.
-  const reload = useCallback(() => refresh(key), [key]);
+  // The observer's own refetch, so a reload after the account changed (the cache cleared) builds the query again.
+  const refetch = q.refetch;
+  const reload = useCallback(async () => {
+    const running = queryClient.getQueryCache().find({ queryKey: [key] });
+    if (running?.state.data === undefined) await running?.promise?.then(noop, noop);
+    await refetch();
+  }, [key, refetch]);
   const opened = useRef({ key, at: Date.now() });
   if (opened.current.key !== key) opened.current = { key, at: Date.now() };
   return {

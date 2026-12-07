@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { adoptStoredAccount, clearCache, load, peek, reloadMounted, setAccount, useCached } from "../src/cache";
+import { adoptStoredAccount, clearCache, load, peek, prefetch, reloadMounted, setAccount, useCached } from "../src/cache";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -116,5 +116,26 @@ describe("device cache", () => {
     const kept = JSON.parse(localStorage.getItem("aidenhq.cache.data")!);
     expect(kept.clientState.queries[0].state.data).toEqual({ ok: true });
     expect(kept.clientState.queries[0].state.status).toBe("success");
+  });
+
+  it("a 401 on a read nobody watches ends the session", async () => {
+    setAccount("a");
+    await load("board", async () => ({ who: "a" }));
+    expect(peek("board")).toBeDefined();
+    prefetch("home", async () => Promise.reject(new Error("sign in")));
+    await tick(50);
+    expect(peek("board")).toBeUndefined();
+    await load("agents", async () => Promise.reject(new Error("sign in"))).catch(() => {});
+    expect(localStorage.getItem("aidenhq.cache.account")).toBeNull();
+  });
+
+  it("a view reloads after the account changed under it", async () => {
+    setAccount("a");
+    let n = 0;
+    const seen = await mount("board", async () => ({ read: ++n }));
+    setAccount("b");
+    await act(async () => void (await seen.at(-1)!.reload()));
+    await tick();
+    expect(seen.at(-1)!.data).toEqual({ read: 2 });
   });
 });
