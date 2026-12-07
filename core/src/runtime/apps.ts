@@ -339,7 +339,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
       // Minted once the render has its slot, so its five minutes cover the render, never the wait.
       secret = at.as ? agentSigner(d.vault)(at.as.app, at.as.key, READ_ONLY_MEMBER) : undefined;
       const input = JSON.stringify({ ...a.input, url: at.url, origin: at.origin, ...(a.wait_until === undefined ? {} : { budget_ms: budget }), ...(secret ? { headers: { [IDENTITY_HEADER]: secret } } : {}) });
-      const r = await d.jobs.run({ image: d.renderImage, command: ["node", "-e", a.script], input, timeoutMs: budget, network: at.network, resultMax: RENDER_RESULT_MAX, ...(a.wait_until === undefined ? {} : { stageBy: a.wait_until - budget }) });
+      const r = await d.jobs.run({ image: d.renderImage, command: ["node", "-e", a.script], input, timeoutMs: budget, network: at.network, resultMax: RENDER_RESULT_MAX });
       const raw = r.output === null ? null : redact(r.output);
       let result: unknown = null;
       if (raw !== null) {
