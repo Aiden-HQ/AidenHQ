@@ -123,8 +123,10 @@ test("a module's own service is the one plain-http, private address a connection
   v.state.answer = () => ({ result: v.text("found") });
   // A service name on the module's network: `localhost` stands in for the container name Docker's DNS answers.
   const url = `http://localhost:${v.port}/mcp`;
+  // `localhost` stands in for the container name; its loopback answers are the test allow-list's, as a test vendor's always are.
+  const net = () => netPolicy({ allow: [`127.0.0.1:${v.port}`, `::1:${v.port}`] });
   const make = (own: boolean, at = url) =>
-    createMcp({ net: netPolicy(), credentials: { headers: async () => ({ authorization: "Bearer primer_pat_test-not-real" }) }, target: () => ({ url: at, headers: {}, credential: true, timeoutMs: 5_000, ...(own ? { own: true } : {}) }) });
+    createMcp({ net: net(), credentials: { headers: async () => ({ authorization: "Bearer primer_pat_test-not-real" }) }, target: () => ({ url: at, headers: {}, credential: true, timeoutMs: 5_000, ...(own ? { own: true } : {}) }) });
   // Anything else: no credential over plain http, and no private address.
   expect(await make(false).request("c", "default", "tools/call", call("search"), { write: false })).toMatchObject({ kind: "not_sent" });
   const ownMcp = make(true);
@@ -149,3 +151,18 @@ test("only the connection's own module's declared service, at its port, over htt
   expect(ownServiceUrl("primer", services, at(`${serviceName("monitoring", "grafana")}:3000`))).toBe(false);
   expect(ownServiceUrl("primer", undefined, at(`${serviceName("primer", "primer-server")}:3000`))).toBe(false);
 });
+
+test("an own-service name resolves only to a private address: metadata, link-local and host ranges are refused before the credential is sent", async () => {
+  for (const address of ["169.254.169.254", "0.0.0.0", "127.0.0.1", "fe80::1"]) {
+    const net = netPolicy({ lookup: async () => [{ address, family: address.includes(":") ? 6 : 4 }] });
+    const mcp = createMcp({ net, credentials: { headers: async () => ({ authorization: "Bearer primer_pat_test-not-real" }) }, target: () => ({ url: "http://primer-primer-server:3000/mcp", headers: {}, credential: true, timeoutMs: 2_000, own: true }) });
+    expect(await mcp.request("c", "default", "tools/call", call("search"), { write: false })).toMatchObject({ kind: "not_sent", why: expect.stringContaining("refused") });
+    mcp.reset();
+  }
+  // A private address on the module network is not refused for where it is (it is only unreachable here).
+  const net = netPolicy({ lookup: async () => [{ address: "10.5.0.7", family: 4 }, { address: "fd00::7", family: 6 }] });
+  const mcp = createMcp({ net, credentials: { headers: async () => ({ authorization: "Bearer primer_pat_test-not-real" }) }, target: () => ({ url: "http://primer-primer-server:3000/mcp", headers: {}, credential: true, timeoutMs: 2_000, own: true }) });
+  const r = await mcp.request("c", "default", "tools/call", call("search"), { write: false });
+  expect(r.kind === "not_sent" ? r.why : "").not.toContain("resolves elsewhere");
+  mcp.reset();
+}, 20_000);

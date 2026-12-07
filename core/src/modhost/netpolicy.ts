@@ -66,6 +66,18 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
     if (allow.has(`${a.address}:${port}`)) return false;
     return base.check(a.address, a.family);
   };
+  // The narrower set an own service may be on: the private networks Docker puts a module's network on, never the
+  // metadata, link-local, multicast or host-interface ranges the general blocklist also covers. Loopback is exempt only
+  // where the test allow-list names it.
+  const privateNet = new BlockList();
+  for (const [net, prefix] of [["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16]] as const) privateNet.addSubnet(net, prefix, "ipv4");
+  privateNet.addSubnet("fc00::", 7, "ipv6");
+  const isPrivate = (ip: string, port: number) => {
+    const a = canonical(ip);
+    if (!a) return false;
+    if (allow.has(`${a.address}:${port}`)) return true;
+    return privateNet.check(a.address, a.family);
+  };
   async function resolve(host: string, port: number): Promise<LookupAddress[]> {
     const name = host.replace(/^\[|\]$/g, "");
     const addrs = o.lookup ? await o.lookup(name) : await new Promise<LookupAddress[]>((res, rej) => dnsLookup(name, { all: true }, (err, a) => (err ? rej(err) : res(a))));
@@ -81,7 +93,7 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
   const privateOnly = (port: number) => (host: string, opts: { all?: boolean | undefined }, cb: (err: Error | null, address: string | LookupAddress[], family?: number) => void) =>
     (o.lookup ? o.lookup(host) : new Promise<LookupAddress[]>((res, rej) => dnsLookup(host, { all: true }, (err, a) => (err ? rej(err) : res(a))))).then(
       (a) => {
-        if (!a.length || a.some((x) => !blocked(x.address, port))) return cb(new Error(`refused ${host}: a module's own service is on its private network, and this name resolves elsewhere`), "");
+        if (!a.length || a.some((x) => !isPrivate(x.address, port))) return cb(new Error(`refused ${host}: a module's own service is on its private network, and this name resolves elsewhere`), "");
         return opts.all ? cb(null, a) : cb(null, a[0]?.address ?? "", a[0]?.family);
       },
       (err: unknown) => cb(err instanceof Error ? err : new Error(String(err)), ""),
