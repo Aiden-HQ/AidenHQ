@@ -14,7 +14,7 @@ import type { Executor, ToolPorts, ToolResult } from "../src/writes/index.ts";
 import { createdBy, legacyNumber, sized, tapeTasks, taskAt, type EvalCase, type Store, type StoreRead, type TapeCall, type TaskSeen } from "./cases.ts";
 import type { ModuleTool, ShippedAgent } from "./schemas.ts";
 import { answers, callSubjects, GITHUB_CONNECTIONS, latestObject, latestSearch, recordedRead, type StoredGithub } from "./github.ts";
-import { action, readsOnly, sideEffect, toolMap, writes } from "./tool-map.ts";
+import { action, readAlias, readsOnly, sideEffect, toolMap, writes } from "./tool-map.ts";
 
 // Tape replay: the real loop on a disposable Postgres through `startCore`, with connection reads served from the
 // recorded tape and connection writes recorded as outcomes, never sent. Core tools run for real on the replay's tasks.
@@ -252,16 +252,45 @@ export function latestWarehouse(list: readonly StoreRead[] | undefined, at: numb
     .reduce<StoreRead | undefined>((best, s) => (!best || s.at > best.at ? s : best), undefined)?.result;
 }
 
-const WAIT_ARGS = z.looseObject({ repo: z.string().optional(), url: z.string().optional(), ref: z.string().optional(), number: z.union([z.number(), z.string()]).optional(), sha: z.string().optional(), until: z.string().optional() });
-/** A wait as the github module answers one that arms: the task runs again when the thing ends. */
-function armed(args: unknown): string {
-  const a = WAIT_ARGS.catch({}).parse(args);
-  const what = a.sha ? `${a.repo ?? ""}@${a.sha}` : (a.url ?? a.ref ?? `${a.repo ?? ""}#${a.number ?? ""}`);
-  const [state, ends] = a.until === "deployed" ? ["is not live yet", "is live"] : a.sha ? ["is not on the default branch yet", "lands on the default branch"] : ["is open", "closes or merges"];
-  return JSON.stringify({ armed: true, now: `${what} ${state}: this task runs again when it ${ends}. End your turn.` });
+// Free-form reads the agent words differently from legacy: the nearest recording in the hour before the case answers when what the
+// call names matches. Source feeds and Slack reads by what they name (the view and its filters, the channel or thread), searches by
+// their words (half of them in common). A tool not listed here is served only by the same call.
+const NAMES: Record<string, string[]> = {
+  source_new: ["view", "channels", "repos", "projects", "q"],
+  slack_read_channel: ["channel", "channel_id"],
+  slack_read_thread: ["channel", "channel_id", "thread", "thread_ts", "ts"],
+};
+const SEARCH = /^(search|slack_search_\w+)$/;
+const wordSet = (q: unknown) => new Set(String(q ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+function latestNear(list: readonly StoreRead[] | undefined, at: number, tool: string, args: unknown): string | undefined {
+  const keys = NAMES[tool];
+  const search = SEARCH.test(tool);
+  if (!keys && !search) return undefined;
+  const pick = (a: unknown) => {
+    const r = z.record(z.string(), z.unknown()).catch({}).parse(a);
+    return search ? wordSet(r["query"] ?? r["q"]) : canonicalJson(keys?.filter((k) => r[k] !== undefined).map((k) => [k, r[k]]) ?? []);
+  };
+  const mine = pick(args);
+  // A call that names nothing (no channel, no query) has nothing to match on.
+  if (typeof mine === "string" ? mine === "[]" : mine.size === 0) return undefined;
+  const near = (list ?? []).filter((s) => {
+    if (s.at > at || s.at < at - FRESH_MS) return false;
+    const theirs = pick(JSON.parse(s.args));
+    if (typeof mine === "string") return theirs === mine;
+    const inter = [...mine].filter((w) => (theirs as Set<string>).has(w)).length;
+    return inter / new Set([...mine, ...(theirs as Set<string>)]).size >= 0.5;
+  });
+  return near.reduce<StoreRead | undefined>((best, s) => (!best || s.at > best.at ? s : best), undefined)?.result;
 }
-/** The legacy generation a recorded read lists as live with this product (first seven hex characters), if any. */
-const carried = (recorded: string, sha: string) => [...recorded.matchAll(GENERATION)].find((m) => m[4] === "good" && (m[3] ?? "").slice(0, 7) === sha)?.[1];
+
+const WAIT_ARGS = z.looseObject({ repo: z.string().optional(), url: z.string().optional(), ref: z.string().optional(), number: z.union([z.number(), z.string()]).optional(), sha: z.string().optional(), until: z.string().optional() });
+/** A wait as the github module answers one that arms (waits.ts, deploys.ts): the task runs again when the thing ends. */
+function armed(args: unknown, live?: Deploy): string {
+  const a = WAIT_ARGS.catch({}).parse(args);
+  const what = a.sha ? `${a.repo ?? ""}@${a.sha.toLowerCase()}` : (a.url ?? a.ref ?? `${a.repo ?? ""}#${a.number ?? ""}`);
+  if (a.until === "deployed") return JSON.stringify({ armed: true, now: `${what} is not in the live deploy${live ? ` (release ${live.release}, product ${(live.product ?? "").slice(0, 7)})` : ""}: this task runs again when a deploy settles after it ${a.sha ? "is on the default branch" : "merges"}, to ask whether that deploy carries it. End your turn.` });
+  return JSON.stringify({ armed: true, now: `${what} ${a.sha ? "is not on the default branch yet" : "is open"}: this task runs again when it ${a.sha ? "lands on the default branch" : "closes or merges"}. End your turn.` });
+}
 
 /** A running replay world: one database, one core, one replayed agent, its standing or case tasks. */
 async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; clock: { at: number } }) {
@@ -289,15 +318,17 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     // Only this case's turns: those since it started.
     current.turnsBefore.push(new Set((await q("select work_item || '/' || step as k from core.model_outputs where at >= $1", [current.started])).map((r) => String(r.k))));
   };
-  const served = (connection: string, tool: string, args: unknown, read: boolean) => {
+  const served = (connection: string, asked: string, given: unknown, read: boolean) => {
+    const { tool, args } = readAlias(asked, given);
     const want = canonicalJson(sized(args));
     const exactly = canonicalJson(args ?? null);
     const unused = (match: "exact" | "sized" | "shell") =>
       current.tape.findIndex((c, i) => {
         const m = toolMap(c.tool, c.args);
         if (match === "shell") return m.kind === "shell_read" && m.reads.filter((r) => r.connection === connection && r.tool === tool).length > (current.uses.get(`${i}:${connection}.${tool}`) ?? 0) && namesSame(args, c.args);
-        const same = match === "exact" ? canonicalJson(c.args ?? null) === exactly : canonicalJson(sized(c.args)) === want;
-        return m.kind === "connection" && m.connection === connection && m.tool === tool && !current.uses.has(`${i}`) && same;
+        const rec = m.kind === "connection" ? readAlias(m.tool, c.args) : undefined;
+        const same = rec && (match === "exact" ? canonicalJson(rec.args ?? null) === exactly : canonicalJson(sized(rec.args)) === want);
+        return m.kind === "connection" && m.connection === connection && rec?.tool === tool && !current.uses.has(`${i}`) && same;
       });
     // A GitHub read of an object the tape recorded under any GitHub tool or `gh` command: the best fitting recording that did
     // not fail (the same tool first, then a shell read), reusable since several tools ask about one object.
@@ -335,11 +366,13 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     const inline = await INLINE_READS[`${c.connection}.${c.tool}`]?.(current.batch, q);
     if (inline !== undefined) return { kind: "ok", result: inline };
     const github = GITHUB_CONNECTIONS.has(c.connection);
+    const a = readAlias(c.tool, c.args);
+    const list = d.reads?.get(`${c.connection}.${a.tool}`);
     const stored = hit
       ? undefined
-      : (latest(d.reads?.get(`${c.connection}.${c.tool}`), o.clock.at, c.tool, c.args) ??
+      : (latest(list, o.clock.at, a.tool, a.args) ??
         (github && c.tool === "github_search_issues" ? (latestObject(d.github, o.clock.at, FRESH_MS, c.connection, c.tool, c.args) ?? latestSearch(d.github, o.clock.at, FRESH_MS, c.args)) : undefined) ??
-        (c.tool === "warehouse_query" ? latestWarehouse(d.reads?.get(`${c.connection}.${c.tool}`), o.clock.at, c.args) : undefined));
+        (c.tool === "warehouse_query" ? latestWarehouse(list, o.clock.at, c.args) : latestNear(list, o.clock.at, a.tool, a.args)));
     if (stored !== undefined) return { kind: "ok", result: stored };
     const name = `${c.connection}.${c.tool}`;
     if (!hit) {
@@ -350,13 +383,20 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     if (hit.error) await unanswered(name, "failed");
     return hit.error ? { kind: "failed", error: hit.error } : { kind: "ok", result: hit.result ?? "" };
   };
+  // The generation running at the case: the newest legacy generation read at or before it (its own tape's first), never a later one.
+  const running = (): Deploy | undefined => {
+    const before = (d.reads?.get(LEGACY_DEPLOY) ?? []).filter((r) => r.at <= o.clock.at).sort((a, b) => a.at - b.at);
+    const newest = current.tape.findLast((c) => c.tool === LEGACY_DEPLOY && c.result !== undefined)?.result ?? before.findLast((r) => r.at >= o.clock.at - FRESH_MS)?.result;
+    // Legacy's "unchanged since …" confirms its last full answer still holds then: the newest full one before the case.
+    return newest === undefined ? undefined : (deployOf(newest) ?? (/"unchanged":\s*true/.test(newest) ? before.map((r) => deployOf(r.result)).findLast((x) => x !== undefined) : undefined));
+  };
   const waited = (args: unknown): string => {
     const w = WAIT_ARGS.catch({}).parse(args);
-    const sha = /^[0-9a-f]{7,40}$/i.test(w.sha ?? "") ? (w.sha ?? "").toLowerCase().slice(0, 7) : undefined;
-    // Legacy generations at or before the case: one that carries the product is live now.
-    const seen = [...(d.reads?.get(LEGACY_DEPLOY) ?? []).filter((r) => r.at <= o.clock.at).map((r) => r.result), ...current.tape.filter((t) => t.tool === LEGACY_DEPLOY && t.result !== undefined).map((t) => t.result ?? "")];
-    const n = w.until === "deployed" && sha ? seen.map((r) => carried(r, sha)).find((x) => x !== undefined) : undefined;
-    return n ? JSON.stringify({ armed: false, now: `${sha} is live: release generation ${n} carries it.` }) : armed(args);
+    const live = running();
+    const sha = /^[0-9a-f]{7,40}$/i.test(w.sha ?? "") ? (w.sha ?? "").toLowerCase() : undefined;
+    return w.until === "deployed" && sha && live && (live.product ?? "").slice(0, 7) === sha.slice(0, 7)
+      ? JSON.stringify({ armed: false, now: `${sha} is live: release ${live.release} (product ${(live.product ?? "").slice(0, 7)}) carries it.` })
+      : armed(args, live);
   };
   const ports: ToolPorts = {
     prepare: async (_ref, c) => ({ args: c.args }),
@@ -397,11 +437,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
       const built = loop.build({
         ...x,
         deploy: async () => {
-          // Never a later recording: the next generation is the future at this point.
-          const before = (d.reads?.get(LEGACY_DEPLOY) ?? []).filter((r) => r.at <= o.clock.at).sort((a, b) => a.at - b.at);
-          const newest = current.tape.findLast((c) => c.tool === LEGACY_DEPLOY && c.result !== undefined)?.result ?? before.findLast((r) => r.at >= o.clock.at - FRESH_MS)?.result;
-          // Legacy's "unchanged since …" confirms its last full answer still holds then: the newest full one before the case.
-          const deploy = newest === undefined ? undefined : (deployOf(newest) ?? (/"unchanged":\s*true/.test(newest) ? before.map((r) => deployOf(r.result)).findLast((x) => x !== undefined) : undefined));
+          const deploy = running();
           if (deploy) return deploy;
           await unanswered("core.fleet_status.deploy", "not_recorded");
           throw new Error("not_recorded");
@@ -500,13 +536,13 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
         }
         continue;
       }
+      // A task the replayed agent made holds the number: it keeps it, and the agent's later reads of it stay true.
+      if ((await q("select 1 from core.tasks where workspace_id = $1 and number = $2", [ws, number])).length) continue;
       legacy.add(number);
       if (!mine && !seen) {
         stubs.push(number);
         stubbed.add(number);
       }
-      // A replay-made task holding the number steps aside: the number means the legacy task.
-      await q("update core.tasks set number = (select max(number) + 1 from core.tasks where workspace_id = $1) where workspace_id = $1 and number = $2", [ws, number]);
       const id = await tx((x) => createTask(x, { title: f.title || `Task ${number}`, body: f.body, assignee: { user }, by, authority: "owner", ...(f.markers.length ? { markers: f.markers } : {}) }));
       await q("update core.tasks set number = $2, status = $3 where id = $1", [id, number, f.done ? "done" : "open"]);
       // The history goes in while the owner holds the task, so it wakes no one; then it is handed to its legacy assignee, again with no event.

@@ -821,14 +821,14 @@ test("a warehouse SQL is answered by the newest recording that reads the same ta
   expect(latestWarehouse(list, 5_000 + 90 * 60_000, { sql: "select id from src_a.t" })).toBeUndefined();
 });
 
-test("a wait the tape lacks is armed as the module answers, and a deployed one is live when a recorded generation carries it", async () => {
-  const gens = '{"pin":"abcdef1","generations":[{"n":7,"at":"2030-01-01T08:00:00.000Z","product":"abcdef1234567","health":"good","reason":null,"log":null}]}';
+test("a wait the tape lacks is armed as the module answers, and a deployed one is live only when the running generation carries it", async () => {
+  const gens = '{"pin":"abcdef1","generations":[{"n":8,"at":"2030-01-01T09:00:00.000Z","product":"fedcba9876543","health":"good","reason":null,"log":null},{"n":7,"at":"2030-01-01T08:00:00.000Z","product":"abcdef1234567","health":"good","reason":null,"log":null}]}';
   const c: EvalCase = { ...syntheticCase(), id: "syn-wait", inputs: [{ kind: "owner", text: "Wait for things." }], refs: [], tape: [] };
   const or = fakeServer({
     models,
     route: (_h, body) =>
       outputs(body) === 0
-        ? { events: calls(call("a", "github__github_wait", { repo: "o/r", number: 3 }), call("b", "github__github_wait", { repo: "o/r", sha: "abcdef1" }), call("c", "github__github_wait", { repo: "o/r", sha: "abcdef1234567", until: "deployed" }), call("d", "github__github_wait", { repo: "o/r", sha: "0000000", until: "deployed" })) }
+        ? { events: calls(call("a", "github__github_wait", { repo: "o/r", number: 3 }), call("b", "github__github_wait", { repo: "o/r", sha: "abcdef1" }), call("c", "github__github_wait", { repo: "o/r", sha: "abcdef1234567", until: "deployed" }), call("d", "github__github_wait", { repo: "o/r", sha: "0000000", until: "deployed" }), call("e", "github__github_wait", { repo: "o/r", sha: "fedcba9123", until: "deployed" })) }
         : { events: answer("Armed.") },
   });
   const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "wait");
@@ -839,7 +839,7 @@ test("a wait the tape lacks is armed as the module answers, and a deployed one i
     expect(r.failed).toBeUndefined();
     expect(r.misses).toEqual([]);
     const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
-    for (const seen of ["o/r#3 is open: this task runs again when it closes or merges. End your turn.", "o/r@abcdef1 is not on the default branch yet: this task runs again when it lands on the default branch.", "abcdef1 is live: release generation 7 carries it.", "o/r@0000000 is not live yet: this task runs again when it is live."]) expect(second).toContain(seen);
+    for (const seen of ["o/r#3 is open: this task runs again when it closes or merges. End your turn.", "o/r@abcdef1 is not on the default branch yet: this task runs again when it lands on the default branch.", "o/r@abcdef1234567 is not in the live deploy (release generation 8, product fedcba9): this task runs again when a deploy settles after it is on the default branch, to ask whether that deploy carries it.", "o/r@0000000 is not in the live deploy (release generation 8, product fedcba9)", "fedcba9123 is live: release generation 8 (product fedcba9) carries it."]) expect(second).toContain(seen);
   } finally {
     m.close();
     await or.stop();
@@ -861,4 +861,67 @@ test("a cached model output is keyed by its routing move, not the replay's own i
     m.close();
     await or.stop();
   }
+});
+
+test("a legacy number a case names never takes the number of a task the replayed agent made", async () => {
+  const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 && text(body).includes("itm-made") ? { events: calls(call("a", "core__task_create", { title: "Made by the agent", assignee: "owner", markers: ["agent:made"] })) } : { events: answer("NO_REPLY") }) });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "made");
+  try {
+    const store = await readStore(files);
+    const base = buildCases(store, "intake", "2030-01-05", "2030-01-05").cases[0];
+    if (!base) throw new Error("no case");
+    const made: EvalCase = { ...base, id: "made", tape: [], refs: [], inputs: [{ kind: "batch", items: [{ item: "itm-made", conv: "conv-made", refs: {} }] }] };
+    const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["inbox-agent"], core: ["task_create"], reads: store.reads, tools: new Map([["intake.intake_items", [{ batch: "b1" }]]]), log: () => undefined };
+    const alone = await replayIntake(deps, [made], []);
+    const n = alone.tasks.find((t) => t.markers.includes("agent:made"))?.number;
+    if (n === undefined) throw new Error("the agent made no task");
+    // The next case names that number as a legacy task: the agent's task keeps it.
+    const next: EvalCase = { ...base, id: "next", at: made.at + 60_000, tape: [], refs: [n], inputs: [{ kind: "batch", items: [{ item: "itm-next", conv: "conv-next", refs: {} }] }] };
+    const r = await replayIntake(deps, [made, next], []);
+    expect(r.tasks.filter((t) => t.number === n).map((t) => t.markers)).toEqual([["agent:made"]]);
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
+test("an app_api GET and an app_query read are one read, and free-form reads fall back to the nearest recording of what they name", async () => {
+  const or = fakeServer({
+    models,
+    route: (_h, body) =>
+      outputs(body) === 0
+        ? { events: calls(call("a", "apps__app_api", { name: "tracker", method: "GET", path: "/items?open=1" }), call("b", "apps__app_query", { name: "tracker", path: "/stats" }), call("c", "slack__slack_read_channel", { channel: "C1", oldest: "5" }), call("d", "slack__slack_search_public", { query: "launch plan friday" }), call("e", "apps__source_new", { view: "github.issues", repos: ["o/r"], limit: 5 }), call("f", "slack__slack_read_channel", { channel: "C9" })) }
+        : { events: answer("Looked.") },
+  });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "alias");
+  try {
+    const c: EvalCase = { ...syntheticCase(), id: "syn-alias", inputs: [{ kind: "owner", text: "Read." }], refs: [], tape: [{ i: 0, tool: "apps.app_query", args: { name: "tracker", path: "/items?open=1" }, result: "synthetic items" }, { i: 1, tool: "apps.app_api", args: { name: "tracker", method: "GET", path: "/stats" }, result: "synthetic stats" }] };
+    const at = c.at;
+    const reads = new Map([
+      ["slack.slack_read_channel", [{ at: at - 1_000, args: '{"channel":"C1"}', result: "synthetic channel one" }, { at: at - 4 * 3_600_000, args: '{"channel":"C9"}', result: "synthetic stale nine" }]],
+      ["slack.slack_search_public", [{ at: at - 2_000, args: '{"query":"launch plan"}', result: "synthetic launch search" }]],
+      ["apps.source_new", [{ at: at - 3_000, args: '{"repos":["o/r"],"view":"github.issues"}', result: "synthetic new issues" }]],
+    ]);
+    const tools = new Map<string, unknown[]>([["apps.app_api", [{ name: "a", method: "GET", path: "/" }]], ["apps.app_query", [{ name: "a", path: "/" }]], ["slack.slack_read_channel", [{ channel: "C" }]], ["slack.slack_search_public", [{ query: "q" }]], ["apps.source_new", [{ view: "v" }]]]);
+    const r = await replayAiden({ ...replayDeps(m), tools, reads }, c);
+    expect(r.failed).toBeUndefined();
+    const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
+    for (const seen of ["synthetic items", "synthetic stats", "synthetic channel one", "synthetic launch search", "synthetic new issues"]) expect(second).toContain(seen);
+    // A recording hours old answers nothing.
+    expect(second).not.toContain("synthetic stale nine");
+    expect(r.misses).toEqual(["slack.slack_read_channel"]);
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
+test("a recorded gh pr view or diff answers the github module's pr_state and github_pr_files, and the reverse", () => {
+  const reads = (cmd: string) => toolMap("shell", { cmd }).kind === "shell_read" ? (toolMap("shell", { cmd }) as { reads: { tool: string }[] }).reads.map((r) => r.tool) : [];
+  expect(reads("gh -R o/r pr view 5 --json files")).toEqual(expect.arrayContaining(["pull_request_read", "pr_state", "github_pr_files"]));
+  expect(reads("gh -R o/r pr diff 5")).toEqual(expect.arrayContaining(["pull_request_read", "github_pr_files"]));
+  const recorded = recordedRead({ tool: "shell", args: { cmd: "gh -R o/r pr view 5 --json state,files" } })!;
+  for (const tool of ["pr_state", "github_pr_files"]) expect(answers(recorded, "github", tool, callSubjects(tool, { repo: "o/r", number: 5 }))).toBe(1);
+  const byTool = recordedRead({ tool: "github.pr_state", args: { repo: "o/r", number: 5 } })!;
+  expect(answers(byTool, "github", "github_pr_files", callSubjects("github_pr_files", { repo: "o/r", number: 5 }))).toBe(2);
 });
