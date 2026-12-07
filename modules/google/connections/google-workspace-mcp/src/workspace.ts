@@ -849,6 +849,17 @@ export class Workspace {
   }
 
   /**
+   * Refuses only when an id the caller read is gone from the thread now. A message that arrived meanwhile cannot be reached
+   * by a restore (it cannot lose content), so restore paths are guarded on the direction they protect rather than the exact set.
+   */
+  private async assertNoneMissing(threadId: string, messageIds: string[]): Promise<void> {
+    const now = new Set(await this.threadMessageIds(threadId));
+    if (messageIds.some((id) => !now.has(id))) {
+      throw new Error("the thread changed since you read it: re-read it and ask the owner again");
+    }
+  }
+
+  /**
    * Marks the thread read or unread (removes or adds UNREAD on each message it holds), leaving every other label as it is.
    * The change goes to the messages the caller read, never a `threads.modify` that would also catch a reply arriving after the
    * check. `messageIds` binds the action as gmailArchive's does; a message already gone (404) is skipped.
@@ -873,9 +884,21 @@ export class Workspace {
     return { thread_id: threadId, archived: true };
   }
 
-  /** Restores a trashed thread to the Inbox exactly like un-trashing in Gmail: removes TRASH and adds INBOX, leaving every other label as it is. `messageIds` binds the action to the messages the caller read; a thread that gained or lost one is refused. */
+  /**
+   * Restores a trashed thread to the Inbox exactly like un-trashing in Gmail: removes TRASH and adds INBOX, leaving every other label
+   * as it is. `messageIds` binds the action to the messages the caller read; only a message of theirs that is gone is refused, since a
+   * trashed thread cannot gain content a restore could lose. A thread already out of Trash on every message the caller read is success.
+   */
   async gmailUntrash(threadId: string, messageIds: string[]): Promise<{ thread_id: string; untrashed: true }> {
-    await this.assertSameMessages(threadId, messageIds);
+    await this.assertNoneMissing(threadId, messageIds);
+    // An already-untrashed thread (Gmail returns a replied thread to the Inbox) needs no write: report the restore as done. Only a
+    // message whose labels were all read and none of which is TRASH proves that; an unreadable label keeps the write, not skips it.
+    let allOutOfTrash = true;
+    for (let i = 0; i < messageIds.length && allOutOfTrash; i += THREAD_META_BATCH) {
+      const labels = await Promise.all(messageIds.slice(i, i + THREAD_META_BATCH).map((id) => this.gmailMessage(id, "metadata")));
+      allOutOfTrash = labels.every((m) => m?.labelIds !== undefined && !m.labelIds.includes("TRASH"));
+    }
+    if (allOutOfTrash) return { thread_id: threadId, untrashed: true };
     await this.g.request("POST", `${GMAIL}/threads/${encodeURIComponent(threadId)}/modify`, {}, { removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] });
     return { thread_id: threadId, untrashed: true };
   }
@@ -884,11 +907,12 @@ export class Workspace {
    * Puts an archived thread back in the Inbox (the inverse of gmailArchive): adds INBOX only, leaving TRASH, its unread state and
    * every other label as they are. It changes exactly the messages the caller read, never a `threads.modify`: Gmail answers an
    * add-INBOX `threads.modify` on an archived thread with 200 while leaving it archived, so a per-message write is the one the
-   * caller's reviewed ids bind. `messageIds` is guarded as gmailArchive's is; a message already gone (404) is skipped. The labels
-   * are then read back from each message, and INBOX absent from all of them throws rather than report a restore that never happened.
+   * caller's reviewed ids bind. `messageIds` is guarded on a message of them that is gone; one that arrived meanwhile cannot lose
+   * content to a restore. A message already gone (404) is skipped. The labels are then read back from each message, and INBOX
+   * absent from all of them throws rather than report a restore that never happened.
    */
   async gmailRestoreToInbox(threadId: string, messageIds: string[]): Promise<{ thread_id: string; restored: true }> {
-    await this.assertSameMessages(threadId, messageIds);
+    await this.assertNoneMissing(threadId, messageIds);
     for (const id of messageIds) {
       try {
         await this.g.request("POST", `${GMAIL}/messages/${encodeURIComponent(id)}/modify`, {}, { addLabelIds: ["INBOX"] });

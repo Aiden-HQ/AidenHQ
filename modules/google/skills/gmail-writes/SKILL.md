@@ -39,7 +39,7 @@ state and other labels stay). `gmail_trash` deletes it: `mode: "trash"` (the def
 Trash, where it stays recoverable for 30 days, and `mode: "permanent"` permanently deletes exactly the messages you read
 and passed as `message_ids`, with no way back; a reply that arrived after that read is not among them and stays in the
 thread. `gmail_untrash` restores a trashed thread to the Inbox exactly like un-trashing in Gmail: it removes TRASH and
-adds INBOX, leaving every other label as it is.
+adds INBOX, leaving every other label as it is, and answers success for a thread already out of Trash.
 `gmail_restore_to_inbox` is the inverse of `gmail_archive`: it puts an archived thread back in the Inbox, adding INBOX and
 leaving TRASH, its unread state and every other label as they are. It is how a mistaken archive is undone. After the
 change it reads the thread's labels back and fails with "Gmail did not put the thread back in the Inbox" rather than
@@ -50,9 +50,10 @@ you, and permanent only when he explicitly asked for a permanent deletion; never
 Archive, restore-to-Inbox, trash, permanent and untrash are reviewed before they run. Permanent delete needs Gmail's full-mailbox access:
 an account connected before it answers that the owner must reconnect Google once, and that call changes nothing until he
 has. Archive, restore-to-Inbox, trash and untrash act on the thread; permanent acts on the messages you passed. Read the thread with
-`gmail_read_thread` first, following `next_cursor` until it has none, and pass every page's `message_ids` (together, the thread's whole set) as `message_ids`: the write re-reads the thread and
-refuses if it gained or lost a message while the call waited, so a reply that arrived in the meantime is never deleted
-unseen. On that refusal, re-read the thread and ask the owner again rather than retrying as it was. A call that failed
+`gmail_read_thread` first, following `next_cursor` until it has none, and pass every page's `message_ids` (together, the thread's whole set) as `message_ids`: archive and trash re-read the thread and
+refuse if it gained or lost a message while the call waited, so a reply that arrived in the meantime is never deleted
+unseen; untrash and restore-to-Inbox refuse only an id you read that is gone (they cannot lose a reply that arrived).
+On that refusal, re-read the thread and ask the owner again rather than retrying as it was. A call that failed
 inside Gmail (an error rather than the changed-thread refusal) may be retried with the same `thread_id` and `message_ids`
 and a new `retry_of` value (e.g. a timestamp): without it the kernel answers an identical call within ten minutes with
 the failed record and nothing runs.
