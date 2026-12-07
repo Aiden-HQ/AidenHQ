@@ -6,7 +6,7 @@ import { z } from "zod";
 import type { TaskId } from "../../src/kinds/index.ts";
 import { codexOutcome } from "../../src/loop/index.ts";
 import { codeHostFor, localCodeHost } from "../../src/sandbox/index.ts";
-import { comment, resumeWait } from "../../src/work/index.ts";
+import { comment, resumeWait, startChat } from "../../src/work/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
@@ -54,7 +54,7 @@ async function codexWorld() {
   return w;
 }
 
-const Spec = z.looseObject({ mode: z.literal("agent"), prompt: z.string(), fullPrompt: z.string(), handbook: z.string(), fresh: z.boolean(), model: z.string() });
+const Spec = z.looseObject({ mode: z.literal("agent"), web: z.boolean(), prompt: z.string(), fullPrompt: z.string(), handbook: z.string(), fresh: z.boolean(), model: z.string() });
 // The newest agent box on a task, once its attempt waits on it.
 async function box(l: LoopWorld, task: TaskId, n: number) {
   await until(`box ${n} waits`, async () => {
@@ -75,6 +75,8 @@ async function ends(l: LoopWorld, b: { id: string; wait: string }, result: Recor
 test("a run is a Codex turn in a box: launched with the legacy prompt, its final words the reply, and the task's thread resumed next time", async () => {
   const l = await codexWorld();
   const agent = await l.agent("aiden");
+  // Its agent holds the web, so Codex's own search is on (legacy's default).
+  await l.tool(agent, "web", "search");
   const task = await l.task(agent, { title: "Check the deploy", body: "Is it live?" });
   const first = await box(l, task, 1);
   expect(first.spec.fresh).toBe(true);
@@ -83,6 +85,7 @@ test("a run is a Codex turn in a box: launched with the legacy prompt, its final
   // AGENTS.md is the agent's rendered instructions: the core's rules and how it works, with its handbook.
   expect(first.spec.handbook).toContain("## Rules");
   expect(first.volume).toMatch(/^ws-[0-9a-f]{12}$/);
+  expect(first.spec.web).toBe(true);
   await ends(l, first, { exit: "done", final: "It is live.", harnessSession: "thread-1" });
   await l.settled(task);
   expect((await l.comments(task)).map((c) => c.body)).toContain("It is live.");
@@ -115,6 +118,25 @@ test("a close a call asked for closes the task at the finish, and a timed-out bo
   await ends(l, b2, { exit: "timeout", final: "", harnessSession: "t2" });
   await l.settled(t2);
   expect((await l.comments(t2)).map((c) => c.body).join("\n")).toContain("**Timed out.**");
+}, 30_000);
+
+test("a chat whose run fails is told so in the chat, and an untrusted task's computer asks for no hosted search", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  const made = await l.tx((x) => startChat(x, agent, l.owner, "what changed today?"));
+  if ("code" in made) throw new Error(made.why);
+  const b = await box(l, made.task, 1);
+  await ends(l, b, { exit: "harness_failed", final: "", why: "codex app-server exited (1)", harnessSession: null });
+  await l.settled(made.task);
+  const said = (await l.comments(made.task)).filter((c) => c.author.kind === "agent").map((c) => c.body);
+  expect(said).toEqual(["**Failed**: codex app-server exited (1) Say **continue** to pick up where it stopped."]);
+
+  await l.tool(agent, "web", "search");
+  const task = await l.task(agent, { title: "From a fork" });
+  await l.q("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [l.ws, task]);
+  await l.tx((x) => comment(x, task, { body: "go on", by: l.owner }));
+  const u = await box(l, task, (await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n === 0 ? 1 : 2);
+  expect(u.spec.web).toBe(false);
 }, 30_000);
 
 test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a note, and a run that stopped says how", () => {

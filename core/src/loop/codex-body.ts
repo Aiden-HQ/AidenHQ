@@ -44,7 +44,8 @@ export type CodexBodyDeps = ContextDeps &
   };
 
 /** What a finished Codex run posts, as legacy's `outcome()` decides it; a notice says how a run that did not finish stopped. */
-export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason">, state: RunState): { reply?: string; notice?: string; close?: "done" | "cancelled" } {
+// `failed`: the notice says the run did not finish; in a chat it is the reply (the lane's failure reply), never a silent note.
+export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason">, state: RunState): { reply?: string; notice?: string; failed?: true; close?: "done" | "cancelled" } {
   const close = state.close ? { close: state.close } : {};
   if (end.stopReason && QUIET_STOPS.has(end.stopReason)) return {};
   const final = end.final.trim();
@@ -58,10 +59,10 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
     const reply = said || (note ? "" : (state.closeNote ?? ""));
     return { ...(reply ? { reply } : {}), ...(note ? { notice: note } : {}), ...close };
   }
-  if (end.exit === "timeout" || end.stopReason === "deadline") return { notice: `**Timed out.** ${AGAIN}` };
-  if (end.exit === "harness_failed") return { notice: `**Failed**${end.why ? `: ${end.why.split("\n")[0]?.slice(0, 300)}` : "."} ${AGAIN}` };
-  if (end.exit === "lost" && end.why === "no_computer") return { notice: `**Couldn't start:** no computer could be started for this run. ${AGAIN}` };
-  return { notice: `**Stopped before finishing:** the agent ended without a reply. ${AGAIN}` };
+  if (end.exit === "timeout" || end.stopReason === "deadline") return { notice: `**Timed out.** ${AGAIN}`, failed: true };
+  if (end.exit === "harness_failed") return { notice: `**Failed**${end.why ? `: ${end.why.split("\n")[0]?.slice(0, 300)}` : "."} ${AGAIN}`, failed: true };
+  if (end.exit === "lost" && end.why === "no_computer") return { notice: `**Couldn't start:** no computer could be started for this run. ${AGAIN}`, failed: true };
+  return { notice: `**Stopped before finishing:** the agent ended without a reply. ${AGAIN}`, failed: true };
 }
 
 export function createCodexBody(d: CodexBodyDeps): AttemptBody {
@@ -91,6 +92,14 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
 
     await contextStep(a, store, d);
     const ctx = await store.tx((tx) => readContext(tx, a));
+    // A computer's model calls go through the box gateway, which serves OpenRouter only (as legacy's Codex did): another
+    // provider's pick would fail its first call, so the run says so instead.
+    if (models.provider() !== "openrouter") {
+      const said = `**Couldn't start:** agent computers call models through OpenRouter, and this install uses ${models.provider()}. ${AGAIN}`;
+      if (chat) return { reply: said };
+      await a.notice("provider", said);
+      return {};
+    }
     const own = models.resolveAgent(AgentModels.parse(row.models ?? {}), chat ? "chat" : "default");
     // A model or effort the owner set on this task wins over its agent's pick, on the provider it was picked for.
     const ex = row.executor && (!row.executor.provider || row.executor.provider === models.provider()) ? row.executor : undefined;
@@ -116,7 +125,9 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       for (;;) {
         const end = await run(a, `codex:${turn}`, { ...ask, ...prompt });
         if ("kind" in end) {
-          await a.notice(`refused:${turn}`, `**Couldn't start:** ${end.why}. ${AGAIN}`);
+          const said = `**Couldn't start:** ${end.why}. ${AGAIN}`;
+          if (chat) return { reply: said };
+          await a.notice(`refused:${turn}`, said);
           return {};
         }
         const state = RunState.parse(end.runState ?? {});
@@ -130,6 +141,8 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           }
         }
         const out = codexOutcome(end, state);
+        // A chat is told how its run failed where it asked (legacy's failure reply); a task gets the notice.
+        if (chat && out.failed && out.notice) return { reply: out.notice, ...(out.close ? { close: out.close } : {}) };
         if (out.notice) await a.notice(`outcome:${turn}`, out.notice);
         return { ...(out.reply ? { reply: out.reply } : {}), ...(out.close ? { close: out.close } : {}) };
       }

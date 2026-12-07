@@ -112,7 +112,7 @@ function threadSection(user: string, lines: Line[], resumed: boolean): string {
   });
   const since = resumed ? all.slice(all.findLastIndex((l) => l.from === "self") + 1) : all;
   if (!since.length) return "";
-  const cut = (s: string) => (s.length > THREAD_EACH ? `${s.slice(0, THREAD_EACH)}\n… (cut)` : s);
+  const cut = (s: string) => (s.length > THREAD_EACH ? `${head(s, THREAD_EACH)}\n… (cut)` : s);
   const blocks = since.map((l) => {
     switch (l.from) {
       case "owner":

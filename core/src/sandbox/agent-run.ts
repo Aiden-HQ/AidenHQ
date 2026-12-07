@@ -104,17 +104,19 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
         const env = await reserveEnvelope(tx, { workItem: a.item, attempt: refOf(a) }, step, envelopeUsd, limits);
         if ("kind" in env) return env;
         const thread = await threadOf(tx, a, ask.provider, ask.handbook);
+        // A task already marked untrusted asks for no hosted search (the gateway would refuse its every call): ADR 0022.
+        const untrusted = Boolean((await tx.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [a.ws, a.task])).rowCount);
         const deadline = new Date(d.now().getTime() + RUN_MIN * 60_000);
         // Built through the runner's own schema, so a spec the box would refuse fails here, loudly.
         const spec = AgentSessionSpec.parse({
           mode: "agent", sandbox: id, agent: ask.agentName, harness: "codex", model: ask.model, effort: ask.effort, models: [ask.model], skills: ask.skills,
-          repos: ask.repos, web: ask.web, handbook: thread.handbook, fresh: thread.fresh, prompt: ask.prompt, fullPrompt: ask.fullPrompt, deadlineAt: deadline.toISOString(), kernelUrl: d.boxUrl,
+          repos: ask.repos, web: ask.web && !untrusted, handbook: thread.handbook, fresh: thread.fresh, prompt: ask.prompt, fullPrompt: ask.fullPrompt, deadlineAt: deadline.toISOString(), kernelUrl: d.boxUrl,
         });
         await tx.query(
           `insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, wait, spec, envelope, untrusted, deadline_at, provider, volume)
            values ($1, $2, 'session', $3, $4, $5, $6, $7, $8, $9,
-                   exists (select 1 from core.code_untrusted u where u.workspace_id = $1 and u.task_id = $6), $10, $11, $12)`,
-          [a.ws, id, a.item, a.attempt, a.agent, a.task, `${a.origKey}:sandbox:${id}`, JSON.stringify(spec), env.id, deadline, ask.provider, agentVolume(a.ws, a.agent, a.task)],
+                   $13, $10, $11, $12)`,
+          [a.ws, id, a.item, a.attempt, a.agent, a.task, `${a.origKey}:sandbox:${id}`, JSON.stringify(spec), env.id, deadline, ask.provider, agentVolume(a.ws, a.agent, a.task), untrusted],
         );
         await append(tx, a.ws, { source: "core", sourceId: `sandbox.requested:${id}`, kind: "sandbox.requested", actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, taskId: a.task, body: { sandbox: id, mode: "agent" } });
         await tx.query("select pg_notify('sandbox', $1)", [id]);
