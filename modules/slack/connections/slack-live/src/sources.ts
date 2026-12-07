@@ -403,6 +403,12 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     coveredIds = new Set();
     await store.saveScope(`${T}:reconcile-cycle`, JSON.stringify({ start: now, covered: [] }), true);
   }
+  // Coverage is saved as each conversation completes, not only when the pass ends: a pass that fails part way through
+  // (a rate limit, the database, the network) keeps the conversations it did cover, so repeated failures don't restart the
+  // cycle from an empty set.
+  const saveCycle = async () => {
+    if (cycleStart !== null) await store.saveScope(`${T}:reconcile-cycle`, JSON.stringify({ start: cycleStart, covered: [...coveredIds] }));
+  };
   const reconcile = !!rec.baselined && cycleStart !== null;
 
   const convs: { id: string; type: ReturnType<typeof conversationType>; name?: string }[] = [];
@@ -624,7 +630,10 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     // A forward read's reconcile-week tombstones are not its work; a reconcile only covers the channel when its whole week was compared.
     if (!reconcile) compared = true;
     if (reconcile && !compared) complete = false;
-    if (complete && !timedOut.has(id)) coveredIds.add(id);
+    if (complete && !timedOut.has(id)) {
+      coveredIds.add(id);
+      await saveCycle();
+    }
     } catch (err) {
       // Only errors that won't go away are skipped; anything else (rate limits, network, the database) fails the pass,
       // so it retries and a reconcile isn't recorded as done with channels missing. A timeout is the one that is not a
@@ -640,6 +649,7 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
       skipped.push(`${id}: ${msg.slice(0, 80)}`);
       await store.saveScope(`${chan}${id}`, null); // the channel is gone: covered this cycle and back of the line, never retried forever
       coveredIds.add(id);
+      await saveCycle();
     }
   }
   if (skipped.length) log?.warn({ skipped: skipped.slice(0, 20), count: skipped.length }, "src_slack gap sync skipped conversations it couldn't read");
@@ -649,7 +659,7 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
   const left = todo.filter((c) => !coveredIds.has(c.id)).length;
   log?.info({ team: T, processed: handled, pending: todo.length, listed: convs.length, left }, `src_slack gap sync of ${T}: ${handled} of ${todo.length} pending conversations this pass (${convs.length} listed)`);
   if (cycleStart !== null) {
-    await store.saveScope(`${T}:reconcile-cycle`, JSON.stringify({ start: cycleStart, covered: [...coveredIds] }));
+    await saveCycle();
     if (left === 0) await store.saveScope(`${T}:reconcile`, String(cycleStart), true);
     if (pass) {
       pass.total = todo.length;

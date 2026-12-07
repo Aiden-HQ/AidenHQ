@@ -333,6 +333,50 @@ describe("src_slack", () => {
     expect(scopes.get("T1:channel:C1")?.cursor ?? null).toBeNull();
   });
 
+  it("gap sync: a pass that fails part way through keeps the conversations it already covered", async () => {
+    const { store, scopes } = fakeStore();
+    const now = 1_760_000_000_000;
+    const channels = [
+      { id: "C1", name: "a", is_channel: true },
+      { id: "C2", name: "b", is_channel: true },
+      { id: "C3", name: "c", is_channel: true },
+    ];
+    let calls = 0;
+    let failC2 = true;
+    const reads: string[] = [];
+    const api: Api = async (method, p) => {
+      if (method === "users.conversations") return { ok: true, channels };
+      if (method === "conversations.history") {
+        reads.push(String(p.channel));
+        if (p.channel === "C2" && failC2) throw new Error("ratelimited");
+        setSystemTime(now + ++calls * 2_000); // a conversation's read spends 2 s of the 1 s budget
+        return { ok: true, messages: [{ ts: String(now / 1000 - 100), text: "a", user: "U1" }] };
+      }
+      return { ok: true, members: [], messages: [] };
+    };
+    try {
+      await expect(gapSync(store, api, A, now, undefined, 1_000)).rejects.toThrow("ratelimited");
+      // C1 was covered before C2's read failed: the pass kept it, so no later pass rereads it.
+      expect(JSON.parse(scopes.get("T1:reconcile-cycle")!.cursor!)).toEqual({ start: now, covered: ["C1"] });
+      expect(scopes.get("T1:reconcile")).toBeUndefined();
+      failC2 = false;
+      // C2 is read on the next pass; C3 after it, and that pass closes the cycle.
+      let closed: { total?: number; fetched?: number; finished?: boolean } = {};
+      for (let i = 1; i <= 3; i++) {
+        const pass: { total?: number; fetched?: number; finished?: boolean } = {};
+        await gapSync(store, api, A, now + i * 60_000, undefined, 1_000, undefined, undefined, undefined, false, undefined, undefined, pass);
+        if (scopes.get("T1:reconcile")) {
+          closed = pass;
+          break;
+        }
+      }
+      expect(closed).toMatchObject({ total: 1, finished: true });
+      expect(reads.filter((id) => id === "C1")).toEqual(["C1"]); // covered once, never re-read by a later pass
+    } finally {
+      setSystemTime();
+    }
+  });
+
   it("gap pass: a timeout's marker is filed under the workspace's pass scope, so the pass's own next row clears it", async () => {
     const { store, gaps } = fakeStore();
     const api: Api = async (method) => {
