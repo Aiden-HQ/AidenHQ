@@ -46,6 +46,8 @@ export const QUERIES = {
   // What each warehouse source last brought in (Connections). Memory only.
   sources: q("connections.sources", connectionsApi.sources, false),
   modules: q("modules", modulesApi.list),
+  // Official modules that fit what is connected (Connections). Memory only.
+  suggestions: q("library.suggestions", modulesApi.suggestions, false),
   // The Library's saved sources. Memory only.
   marketplaces: q("marketplaces", modulesApi.marketplaces, false),
   // The enabled modules' pages: the Agents sidebar lists them. Before the kernel serves the route, a 404 is no pages.

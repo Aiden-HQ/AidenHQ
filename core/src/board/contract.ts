@@ -813,6 +813,9 @@ const LibraryListing = z.object({
 });
 export const ModulesList = z.object({ modules: z.array(ModuleRow), library: z.array(LibraryListing), problems: z.array(z.string()) });
 export type ModulesList = z.infer<typeof ModulesList>;
+/** The official modules that fit what is connected now (at most three): each `because` names the connected modules it waits on and `rev` is its `module` setting's revision (the base of Turn on). */
+export const LibrarySuggestions = z.object({ suggestions: z.array(z.object({ name: z.string(), title: z.string(), description: z.string(), because: z.array(z.string()), rev: z.number() })) });
+export type LibrarySuggestions = z.infer<typeof LibrarySuggestions>;
 /** `base`: the `module` setting's revision the web showed; absent, the current one. */
 export const ModuleToggle = z.object({ on: z.boolean(), base: z.number().int().min(0).optional() });
 /** The repository, folder and commit a listing shows or an update moves to. */
