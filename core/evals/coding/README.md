@@ -25,16 +25,24 @@ files, 5 to 600 changed lines).
 - No volume: each session starts on the image with empty caches.
 - `net.sh` drops every box egress except the launcher's box listener (the product repo is public).
 - A session's `code_session` call is made by a scripted parent; nothing is pushed. The candidate is the worktree of the
-  session's last checkpoint (uncommitted work counts as the candidate, but only `done` or `unverified` statuses pass).
+  session's last checkpoint (uncommitted work counts as the candidate, but only a `done` status passes).
+- **Check evidence.** The session reads `.aidenhq/computer.yaml` from its repo's default-branch head — for a cut item that
+  is `main` at the item's base — so an item declares a check only when its base already carries one (at least one of
+  `typecheck` and `test`). A rerun uses only items whose base does: the recorded bases from before the declaration landed
+  (2026-12-06) are left out and the reduced set is built and recorded, never edited into an item's history. Working egress
+  installs dependencies but supplies no evidence by itself: a base without a declaration runs no check and ends
+  `unverified`.
 
 ## Grading
 
 `judge.ts` with `grader.md` on the checker model (`~openai/gpt-luna-latest`): three runs and a majority vote, per candidate,
 arm labels never shown. Output `{ accomplishes, regression, reason }`.
 
-**Pass:** the majority says `accomplishes && !regression`, **and** the session's `CodeStatus` is `done` or `unverified`.
-A timeout, no commits, a dirty tree, a failed harness or a failed declared check is a fail. (The recorded bases predate
-`.aidenhq/computer.yaml`, so no checks are declared: items end `unverified` and the grader alone decides.)
+**Pass:** the majority says `accomplishes && !regression`, **and** the session's `CodeStatus` is `done` — every declared
+check ran at the final head on a clean tree. A timeout, no commits, a dirty tree, a failed harness, `unverified` (no declared
+check) or a failed declared check is a fail. `unverified` never passes, and `report.ts` refuses to select a default while any
+item is `unverified`, so a comparison cannot fall to the cost tie-break on the grader's word alone. (The first run's bases
+predated `.aidenhq/computer.yaml`, so every item ended `unverified`: that run is not a valid pick.)
 
 ## Pre-registered rule (written before the first test-set run)
 
@@ -63,9 +71,10 @@ Test run 1 of at most 3 (24 items per arm; image `aidenhq-computer:912ae987836d`
 Passes by size tercile (small, mid, large): Codex 5, 3, 0; Claude Code 4, 3, 0. Item by item: both pass 5, only Codex 3, only
 Claude Code 2, neither 14. Three of 144 grader votes were unusable (the model returned nothing) and count against the item.
 
-Outcome: not a valid pick. Box egress was refused, so no session could install dependencies and every item ended
-unverified; the grader alone decided. Codex stays the default (`openRouterHarness`) until a run with working egress applies
-the rule. Both adapters stay.
+Outcome: not a valid pick. Box egress was refused, so no session could install dependencies, and the recorded bases predate
+`.aidenhq/computer.yaml`, so no check was declared and every item ended `unverified`; the grader alone decided. Codex stays
+the default (`openRouterHarness`) until a rerun with working egress, a declared check at every item's base and a `done`
+status for each pass applies the rule. Both adapters stay.
 
 ## Not measured here
 
