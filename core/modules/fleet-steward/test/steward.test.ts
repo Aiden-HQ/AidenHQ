@@ -121,3 +121,12 @@ test("the owner-task re-check runs every 6 hours from the owner's stale tasks", 
   expect(r?.schedules?.map((s) => ("schedule" in s ? s.schedule : undefined))).toEqual(["40 */6 * * *"]);
   expect(r?.description).toContain("owner_stale");
 });
+
+// Several tasks can carry the title "Fleet issues", so every other module's text that sends an agent to the
+// Steward's log names it by its marker.
+test("every handbook or skill outside the Steward's module that names the Fleet issues log names its marker", () => {
+  const texts = readdirSync(modules, { recursive: true, encoding: "utf8" }).filter((f) => /(^|\/)(AGENTS|SKILL)\.md$/.test(f) && !f.startsWith("fleet-steward/"));
+  const naming = texts.filter((f) => readFileSync(join(modules, f), "utf8").includes("Fleet issues"));
+  expect(naming.length).toBeGreaterThan(0);
+  for (const f of naming) expect(`${f}: ${readFileSync(join(modules, f), "utf8").includes("fleet-steward:log")}`).toBe(`${f}: true`);
+});

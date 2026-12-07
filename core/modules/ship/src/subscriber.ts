@@ -113,7 +113,7 @@ async function adopt(q: Query, e: Ev, n: number, via: string, by: string | null,
   await q(
     `insert into adoptions (repo, number, state, via, head, handed_by, author, fork, can_modify, head_repo) values ($1, $2, 'active', $3, $4, $5, $6, $7, $8, $9)
      on conflict (repo, number) do update set state = 'active', via = excluded.via, handed_by = excluded.handed_by, generation = adoptions.generation + 1, head = excluded.head, regen = false, carry_head = null, held_for = null,
-       wakes = 0, rounds = 0, merge_asked = null, held_why = null, held_kind = null, at = now(), fork = excluded.fork or adoptions.fork,
+       wakes = 0, rounds = 0, merge_asked = null, held_why = null, held_kind = null, said = null, at = now(), fork = excluded.fork or adoptions.fork,
        can_modify = excluded.can_modify, head_repo = coalesce(excluded.head_repo, adoptions.head_repo), author = coalesce(excluded.author, adoptions.author)`,
     [e.repo.toLowerCase(), n, via, e.data.head ?? "", by, author, pr?.fork === true, pr?.fork === true && pr.canModify, pr?.fork ? pr.headRepo : null],
   );  // A new hand-off tries again each code-made write a hold may have come from (one that did not land); the head's one re-run stays spent.

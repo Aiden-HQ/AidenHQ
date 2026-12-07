@@ -20,6 +20,7 @@ const DOC_TITLE = "Launch review (2026-12-07 10:00 GMT+04:00) - Transcript";
 const GOOGLE_MAIN = `const T = ${JSON.stringify(TRANSCRIPT)};
 const half = Math.floor(T.length / 2);
 let revReads = 0;
+let reusedReads = 0;
 const file = (id, name) => ({ id, name, modifiedTime: "2026-12-07T06:50:00Z", webViewLink: "https://docs.example.test/" + id });
 const read = () => ({ events: [] });
 export default { tools: { google_workspace: {
@@ -39,6 +40,15 @@ export default { tools: { google_workspace: {
     if (a.id === "doc-empty-notes") return { file: file("doc-empty-notes", "Launch review (2026-12-07 10:00 GMT+04:00) - Notes by Gemini"), revision: "r1", text: "", truncated: false };
     // A running notes document whose title still names last week's occurrence, edited this week.
     if (a.id === "doc-weekly") return { file: { ...file("doc-weekly", "Launch review (2026-11-30 10:00 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-07T06:50:00Z" }, revision: "r1", text: "This week: the beta ships on Monday.", truncated: false };
+    // Notes saved the day after their meeting, attached to it, a file reused the next day, and an all-stopword title.
+    if (a.id === "doc-attached") return { file: { ...file("doc-attached", "Cascade session (2026-12-06 14:57 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-07T07:26:00Z" }, revision: "r1", text: "Cascade session notes: the rollout plan is agreed.", truncated: false };
+    if (a.id === "doc-reused") {
+      reusedReads++;
+      return reusedReads === 1
+        ? { file: { ...file("doc-reused", "Cascade session (2026-12-06 14:00 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-06T11:06:00Z" }, revision: "r1", text: "Cascade session notes: the rollout plan is agreed.", truncated: false }
+        : { file: { ...file("doc-reused", "Cascade session (2026-12-06 14:00 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-07T10:10:00Z" }, revision: "r2", text: "Cascade session notes: the rollout plan is agreed.\\nTuesday notes.", truncated: false };
+    }
+    if (a.id === "doc-sync") return { file: { ...file("doc-sync", "Weekly Sync (2026-12-06 14:00 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-07T10:00:00Z" }, revision: "r1", text: "Dana Example and Bob Example joined. Next day notes.", truncated: false };
     if (a.id === "doc-empty") return { file: file("doc-empty", "Untitled - Notes by Gemini"), revision: "r1", text: "", truncated: false };
     throw new Error("no such file");
   },

@@ -104,7 +104,7 @@ test("archive acts on exactly the messages read, and a thread that changed since
   expect(writes(g)).toHaveLength(1);
 }, 60_000);
 
-test("restore-to-Inbox adds INBOX to exactly the messages read, reads the thread back, and a thread that changed since is refused with nothing sent", async () => {
+test("restore-to-Inbox adds INBOX to exactly the messages read, reads the thread back, and only a message gone since is refused", async () => {
   g = await googleWorld();
   let current = thread;
   g.vendor.state.answer = (r) => {
@@ -121,8 +121,28 @@ test("restore-to-Inbox adds INBOX to exactly the messages read, reads the thread
   // The read-back is the thread's own messages and labels.
   const seen = g.vendor.seen;
   expect(seen.slice(seen.indexOf(modify!) + 1).filter((r) => r.method === "GET" && path(r) === "/gmail/v1/users/me/threads/t-0001" && r.path.includes("format=minimal"))).toHaveLength(1);
+  // A reply that arrived meanwhile refuses nothing: the write still reaches only the messages read.
   current = { ...thread, messages: [...thread.messages, { id: "m3", threadId: "t-0001" }] };
+  expect(await g.call("gmail_restore_to_inbox", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toMatchObject({ kind: "ok" });
+  expect(writes(g).map(json)).toEqual([{ ids: ["m1", "m2"], addLabelIds: ["INBOX"] }, { ids: ["m1", "m2"], addLabelIds: ["INBOX"] }]);
+  // A message read and gone since is refused with nothing sent.
+  current = { ...thread, messages: thread.messages.filter((m) => m.id !== "m2") };
   expect(await g.call("gmail_restore_to_inbox", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toMatchObject({ kind: "refused" });
+  expect(writes(g)).toHaveLength(2);
+}, 60_000);
+
+test("untrash restores exactly the messages read; a reply that arrived since refuses nothing, a message gone since is refused", async () => {
+  g = await googleWorld();
+  let current = { ...thread, messages: [...thread.messages, { id: "m3", threadId: "t-0001" }] };
+  g.vendor.state.answer = (r) => {
+    if (path(r).endsWith("/messages") && r.method === "GET") return { status: 200, body: { messages: current.messages } };
+    if (r.method === "GET") return { status: 200, body: current };
+    return { status: 204 };
+  };
+  expect(await g.call("gmail_untrash", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toMatchObject({ kind: "ok" });
+  expect(writes(g).map(json)).toEqual([{ ids: ["m1", "m2"], removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] }]);
+  current = { ...thread, messages: thread.messages.filter((m) => m.id !== "m2") };
+  expect(await g.call("gmail_untrash", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toMatchObject({ kind: "refused" });
   expect(writes(g)).toHaveLength(1);
 }, 60_000);
 

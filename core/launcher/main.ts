@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { z } from "zod";
 import { controlServer, sweepJobs } from "./api.ts";
 import { loadConfig, type Config } from "./config.ts";
-import { boxes, docker } from "./docker.ts";
+import { boxes, daemonGone, docker } from "./docker.ts";
 import { boxServer } from "./forward.ts";
 import { joinMembers } from "./appnet.ts";
 import { retireOldRunners, scrubStartFiles } from "./runner.ts";
@@ -90,7 +90,14 @@ async function main() {
   const control = controlServer(cfg, runtime), box = boxServer({ kernelUrl: cfg.kernelUrl, key: cfg.key });
   let done = false;
   const events = followExits(cfg, () => done);
-  const timer = setInterval(() => void sweep(cfg).catch((e: unknown) => console.error("launcher: sweep:", e)), SWEEP_MS);
+  const timer = setInterval(
+    () =>
+      void sweep(cfg).catch((e: unknown) => {
+        console.error("launcher: sweep:", e);
+        if (daemonGone(e)) process.exit(1);
+      }),
+    SWEEP_MS,
+  );
   await Promise.all([
     new Promise<void>((r) => control.listen(cfg.control.port, cfg.control.host, r)),
     new Promise<void>((r) => box.listen(cfg.box.port, cfg.box.host, r)),

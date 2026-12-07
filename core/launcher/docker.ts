@@ -21,6 +21,11 @@ export function exec(cmd: string, args: string[], o: { timeoutMs?: number; max?:
 
 export const docker = (args: string[], o: { timeoutMs?: number; max?: number; stdin?: number } = {}) => exec("docker", args, o);
 
+/** Docker's CLI could not reach the daemon over the launcher's socket. The socket is a file bind, which pins the file the
+ *  container saw at start: a daemon that recreated its socket (an upgrade, a restart of docker.socket) is never reached
+ *  through it again, so the launcher exits and its restart policy binds the socket that exists now. */
+export const daemonGone = (err: unknown): boolean => /Cannot connect to the Docker daemon/.test(err instanceof Error ? err.message : String(err));
+
 // The label names the launcher adds beside protocol.ts's: when a check or build must be killed, and what a build tags.
 // `app` marks an app's own network (appnet.ts); `port` and `health` are where an app's health is probed.
 // `config` and `image` are a runner's: the plan it was started under and the runner image it runs.

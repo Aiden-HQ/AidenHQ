@@ -94,6 +94,22 @@ test("a member's PR gets a status note at hand-off and a new one only when Ship'
   await h.facts({});
   const merging = await feed(h, event("check_run.completed", { head: "h1", prs: [40] }));
   expect(calls(merging, "pr_note")).toEqual([expect.objectContaining({ marker: "aidenhq-ship", body: expect.stringContaining("asked to merge") })]);
+  // The hand-off is acknowledged once: a later fix round says nothing of its own, and the last status stands, so a merge asked again
+  // at the fixed head is no change either.
+  await h.facts({ head: "h2", checks: { state: "red", failing: 1 } });
+  expect(calls(await feed(h, event("pull_request.synchronize", { number: 40, head: "h2" })), "pr_note")).toEqual([]);
+  await pastGrace(h);
+  const fixing = await feed(h, event("check_run.completed", { head: "h2", prs: [40] }));
+  expect(tasks(fixing)).toEqual([expect.objectContaining({ title: expect.stringContaining("fix ci") })]);
+  expect(calls(fixing, "pr_note")).toEqual([]);
+  await h.facts({ head: "h3" });
+  const again = await feed(h, event("check_run.completed", { head: "h3", prs: [40] }));
+  expect(without(again, "pr_note")).toEqual([merge(40, "h3")]);
+  expect(calls(again, "pr_note")).toEqual([]);
+  // A new hand-off is acknowledged again, once.
+  await h.facts({ head: "h3", checks: { state: "pending", failing: 0 } });
+  const rehanded = await feed(h, event("issue_comment.created", { number: 40, pr: true }, { author: "maya", text: "/ship" }));
+  expect(calls(rehanded, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("taking this pull request to merge") })]);
   // A fleet task PR is adopted silently.
   await h.facts({ task: "t1", checks: { state: "pending", failing: 0 } });
   expect(await feed(h, event("pull_request.opened", { number: 41, head: "h1" }, { author: "aidenhq" }))).toEqual([]);
@@ -894,4 +910,13 @@ test("the stack ask goes through the round's gates: a paused Ship, or a head tha
   // A new head asks the plain way again: the stack ask belongs to the head GitHub refused.
   await h.facts({ task: "t1", head: "h2" });
   expect(calls(await feed(h, event("pull_request.synchronize", { number: 86 })), "pr_merge")).toEqual([{ repo: REPO, number: 86, head: "h2", ask: expect.stringMatching(/^ship:/) }]);
+});
+
+test("the ship skill tests a conflict fix where the PR's code meets the base, and counts config, skills and manifests as code", () => {
+  const skill = readFileSync(new URL("../skills/ship/SKILL.md", import.meta.url), "utf8").replace(/\s+/g, " ");
+  for (const rule of [
+    "the conflicted paths (`git diff --name-only --diff-filter=U` before resolving), any file you regenerated or edited after the merge, and the files the PR itself changed",
+    "config, skills and manifests count as code",
+    "A PR that changes only prose docs needs no local run",
+  ]) expect(skill).toContain(rule);
 });

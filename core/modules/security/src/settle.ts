@@ -113,6 +113,17 @@ export function settle(result: ScanResult, known: Known[], nowMs: number): Plan 
       }
     }
   }
-  if (fresh && clean.size === 0 && plan.skipped.length > 0) plan.failure = `failed: no target scanned (${plan.skipped.length} targets: ${[...new Set(plan.skipped.map((s) => s.why.replace(/^host could not inventory \S+: /, "")))].slice(0, 5).join(", ")})`;
+  if (fresh && clean.size === 0 && plan.skipped.length > 0) plan.failure = `failed: no target scanned (${plan.skipped.length} targets: ${[...new Set(plan.skipped.map((s) => causeOf(s.why)))].slice(0, 5).join(", ")})`;
   return plan;
+}
+
+/** The cause a skipped target's reason groups on: its target prefix and grype's per-target facts (attempt, status, size; see
+ *  recipe/grype-run.ts) left out, so one cause at many targets counts once. */
+export function causeOf(why: string): string {
+  const rest = /^(?:host could not inventory|grype on) \S+: (.+)$/s.exec(why)?.[1] ?? why;
+  const parts = rest.split(" · ");
+  if (!/^attempt \d+\/2$/.test(parts[0] ?? "") || !/^SBOM /.test(parts[2] ?? "")) return rest;
+  // With no stderr after the facts, the exit status is the cause. A tail is trimmed from its front, so its end is what groups.
+  const cause = parts.slice(3).filter((p) => !p.startsWith("retry skipped: ")).join(" · ").replace(/^stderr: /, "") || (parts[1] ?? rest);
+  return cause.length > 100 ? cause.slice(-100) : cause;
 }
