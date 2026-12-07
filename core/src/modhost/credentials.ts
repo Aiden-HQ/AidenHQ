@@ -69,7 +69,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   // that account's sources from it (the status event fires only when the status changes, so a second account's
   // sign-in, or removing one of several, would go unseen).
   const accountEvent = async (tx: Tx, connection: string, account: string, signedIn: boolean) => {
-    for (const c of borrowers(connection)) await append(tx, d.ws, { source: "connections", sourceId: `${c}:account:${randomUUID()}`, kind: "connection.account", actor: { kind: "system" }, body: { connection: c, account, signedIn } });
+    for (const c of borrowers(connection)) await append(tx, d.ws, { source: "connections", sourceId: `${c}:account:${randomUUID()}`, kind: "connection.account", actor: { kind: "system" }, body: { connection: c, module: d.registry.ownerOf(c)?.name ?? "", account, signedIn } });
   };
 
   const read = (connection: string, account: string): StoredToken | undefined => {

@@ -166,7 +166,9 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: 
   const tools = await tx.query(
     `select t.connection, t.tool, t.access, exists (select 1 from core.grants g where g.workspace_id = t.workspace_id and g.agent_id = $2 and g.connection = t.connection and g.tool = t.tool) as granted,
        coalesce((select r.rev from core.subject_revs r where r.workspace_id = t.workspace_id and r.subject_key = 'grant:' || $2::text || ':' || t.connection), 0) as rev
-     from core.tools t where t.workspace_id = $1 and t.connection in (select connection from core.grants where workspace_id = $1 and agent_id = $2) order by t.connection, t.tool`,
+     from core.tools t where t.workspace_id = $1
+       and (t.connection in (select connection from core.grants where workspace_id = $1 and agent_id = $2) or t.connection in (select name from core.connections where workspace_id = $1 and status <> 'disabled') or not exists (select 1 from core.connections c where c.workspace_id = $1 and c.name = t.connection))
+     order by t.connection, t.tool`,
     [ws, profile.id],
   );
   const grants = new Map<string, GrantConnection>();
@@ -321,4 +323,25 @@ export async function scorecard(tx: Tx, ws: WorkspaceId, agent: AgentId, o: { no
       return { day: d, done: thisWeek.filter((t) => t.day === d).length, costUsd: usd((x) => x === d) };
     }),
   };
+}
+
+const AccessRow = z.object({ agent: z.string(), tool: z.string().nullable(), access: z.enum(["read", "write", "destructive"]).nullable(), granted: z.boolean(), rev: Num });
+/** One connection's tools as each agent holds them, on each grant subject's revision: the Add connection editor's one read. */
+export async function connectionAccess(tx: Tx, ws: WorkspaceId, connection: string, reg?: Registry) {
+  const agents = await roster(tx, ws, undefined, reg);
+  // Every agent has a row (a connection with no tool on still carries the agent's revision), each tool of it one more.
+  const { rows } = await tx.query(
+    `select g.id as agent, t.tool, t.access, coalesce(exists (select 1 from core.grants x where x.workspace_id = g.workspace_id and x.agent_id = g.id and x.connection = $2 and x.tool = t.tool), false) as granted,
+       coalesce((select r.rev from core.subject_revs r where r.workspace_id = g.workspace_id and r.subject_key = 'grant:' || g.id::text || ':' || $2), 0) as rev
+     from core.agents g left join core.tools t on t.workspace_id = g.workspace_id and t.connection = $2 where g.workspace_id = $1 order by t.tool`,
+    [ws, connection],
+  );
+  const byAgent = new Map<string, { rev: number; tools: { name: string; class: "read" | "write" | "destructive"; granted: boolean }[] }>();
+  for (const x of rows) {
+    const r = AccessRow.parse(x);
+    const held = byAgent.get(r.agent) ?? { rev: r.rev, tools: [] };
+    if (r.tool !== null && r.access !== null) held.tools.push({ name: r.tool, class: r.access, granted: r.granted });
+    byAgent.set(r.agent, held);
+  }
+  return { agents: agents.map((a) => ({ id: a.id, key: a.key, name: a.name, job: a.teammate?.job ?? null, rev: byAgent.get(a.id)?.rev ?? 0, tools: byAgent.get(a.id)?.tools ?? [] })) };
 }

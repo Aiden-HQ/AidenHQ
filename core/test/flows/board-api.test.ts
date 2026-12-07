@@ -527,6 +527,7 @@ test("every route's output parses with its contract", async () => {
     ["/api/agents/:key/chats", { params: { key: "mailer" } }],
     ["/api/agents/:key/memory", { params: { key: "mailer" } }],
     ["/api/agents/:key/scorecard", { params: { key: "mailer" } }],
+    ["/api/connections/added/:name/access", { params: { name: "chat" } }],
     ["/api/teammates", {}],
     ["/api/modules/:name/contents", { params: { name: "probe" } }],
     ["/api/writes", {}],
@@ -553,7 +554,7 @@ test("every route's output parses with its contract", async () => {
   expect(costs.body).toMatchObject({ totals: { usd: 0.25, calls: 1, input: 10, cached: 2, output: 5 }, models: [{ model: "m/one" }], agents: [{ name: "mailer" }] });
   expect((await x.call("GET", "/api/attempts/:id", { params: { id: attempt } })).body).toMatchObject({ agent: { key: "mailer" }, usd: 0.25, writes: [{ connection: "chat", tool: "send" }] });
   expect((await x.call("GET", "/api/flow")).body).toMatchObject({ journeys: [{ task: { id: task }, attempts: 1 }] });
-  expect((await x.call("GET", "/api/agents/:key", { params: { key: "mailer" } })).body).toMatchObject({ profile: { key: "mailer", state: "waiting" }, grants: [{ id: "chat", tools: [{ name: "send", granted: true }] }] });
+  expect((await x.call("GET", "/api/agents/:key", { params: { key: "mailer" } })).body).toMatchObject({ profile: { key: "mailer", state: "waiting" }, grants: expect.arrayContaining([expect.objectContaining({ id: "chat", tools: [expect.objectContaining({ name: "send", granted: true })] })]) });
 });
 
 test("plan, merge, read, snooze, seen and search from the Board", async () => {

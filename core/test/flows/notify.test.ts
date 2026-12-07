@@ -8,7 +8,6 @@ import { join } from "node:path";
 import webpush from "web-push";
 import { z } from "zod";
 import { append, recordNotice, type OwnerNotice } from "../../src/events/index.ts";
-import { createIdentity } from "../../src/identity/index.ts";
 import type { TaskId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
 import { fakeHttp } from "../fakes/http-vendor.ts";
@@ -76,7 +75,7 @@ async function world(o: { modules?: string[]; http?: boolean; review?: boolean }
   const x = await hostWorld({
     dirs: { official: root },
     livenessMs: 10_000,
-    ...(o.http ? { http: true } : {}),
+    ...(o.http ? { withBoard: true } : {}),
     ...(o.review ? { review: async () => ({ decision: "approve" as const, reason: "test" }) } : {}),
     net: netPolicy({ allow: [host], allowHttp: true }),
     credentials: { "slack_bot/default": { authorization: "Bearer xoxb-test" }, "slack_config/default": { authorization: "Bearer xoxe.xoxp-test" } },
@@ -277,7 +276,7 @@ test("slack create-app is an owner write", async () => {
   v.state.answer = () => ({ status: 200, body: { ok: true, app_id: "A0APP1", credentials: { client_id: "1.2", client_secret: "app-secret-value", signing_secret: "signing-secret-value" } } });
   const http = x.core.http;
   if (!http) throw new Error("no http listener");
-  const id = createIdentity(x.core.store, () => "test-secret-0123456789-0123456789-0123456789");
+  const id = x.core.identity;
   await x.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [x.ownerId]));
   const owner = { email: "owner@example.com", name: "Owner", password: "correct horse battery" };
   const user = await id.signUp(x.ws, owner, "owner");
@@ -287,7 +286,7 @@ test("slack create-app is an owner write", async () => {
   const signedIn = await id.signIn({ ...owner, totp: await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp() });
   if (!("cookie" in signedIn)) throw new Error(signedIn.why);
   const press = (cookie: string, request = "press-0001") =>
-    fetch(`${http.url}/c/slack_config/setup/slack/create_app`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ request, args: { part: "basic", name: "Acme" } }) });
+    fetch(`${http.url}/api/connections/setup/slack`, { method: "POST", headers: { cookie, origin: http.url, "content-type": "application/json" }, body: JSON.stringify({ flow: "slack", step: "create_app", request, input: { name: "Acme" } }) });
 
   // No owner session: refused, and nothing reaches Slack.
   expect((await press("")).status).toBe(401);

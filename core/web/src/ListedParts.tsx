@@ -1,21 +1,22 @@
 // The two choices an added connection shares between the Add form and its own dialog: which tools are on and how each is
 // treated (read, write, destructive), and which agents use it. Words are plain; ids never show.
 import { Checks, Select, Switch, Tag } from "./ui";
-import type { AgentChoice, Grants, ToolClass } from "./legacy/listed-connections";
+import type { AgentChoice, Grants, ToolClass } from "./kernel-added";
 import "./listed-connections.css";
 
-export interface ToolRow { name: string; class: ToolClass; on: boolean; description?: string; isNew?: boolean; /** The schema the vendor sent at the test that made this row: a re-test compares it, so an unchanged tool keeps the owner's switches. */ inputSchema?: unknown }
+export interface ToolRow { name: string; class: ToolClass; on: boolean; description?: string; isNew?: boolean; /** What the vendor said at the test that made this row (its proposed class and description): a re-test keeps the owner's switches only on a tool that says the same. */ seen?: string }
 
 /** More than this many tools on one connection cost every agent that has it context, so the form says so. */
 const MANY_TOOLS = 20;
 
 const CLASSES: readonly (readonly [ToolClass, string])[] = [
   ["read", "Read"],
-  ["write", "Write, reviewed"],
-  ["destructive", "Destructive"],
+  ["write", "Write"],
+  ["destructive", "Destructive, reviewed"],
 ];
 
-export function ToolsEditor({ tools, onChange, disabled }: { tools: ToolRow[]; onChange: (t: ToolRow[]) => void; disabled?: boolean }) {
+/** `fixedClass`: the kernel serves each tool in a class of its own (an HTTP API's), so only on and off are the owner's. */
+export function ToolsEditor({ tools, onChange, disabled, fixedClass }: { tools: ToolRow[]; onChange: (t: ToolRow[]) => void; disabled?: boolean; fixedClass?: boolean }) {
   const set = (name: string, patch: Partial<ToolRow>) => onChange(tools.map((t) => (t.name === name ? { ...t, ...patch } : t)));
   const on = tools.filter((t) => t.on).length;
   return (
@@ -32,7 +33,7 @@ export function ToolsEditor({ tools, onChange, disabled }: { tools: ToolRow[]; o
               {t.isNew && <Tag tone="accent">New</Tag>}
               {t.description && <span className="lc-tool-desc">{t.description}</span>}
             </span>
-            <Select className="lc-tool-class" value={t.class} options={CLASSES} disabled={disabled || !t.on} aria-label={`How ${t.name} is treated`} onChange={(v) => set(t.name, { class: v })} />
+            <Select className="lc-tool-class" value={t.class} options={CLASSES} disabled={disabled || !t.on || fixedClass} aria-label={`How ${t.name} is treated`} onChange={(v) => set(t.name, { class: v })} />
             <Switch on={t.on} disabled={disabled} label={`Use ${t.name}`} onChange={(v) => set(t.name, { on: v })} />
           </li>
         ))}
@@ -45,14 +46,14 @@ type Use = "off" | "read" | "write";
 const USES: readonly (readonly [Use, string])[] = [
   ["off", "Doesn't use it"],
   ["read", "Reads"],
-  ["write", "Reads and reviewed writes"],
+  ["write", "Reads and writes"],
 ];
 
 /** Who uses it: each agent's access, and the destructive tools an agent is given by name (no others reach it). */
 /** An agent as a picker shows it: its persona and its role, "Rhea (Researcher)"; a hidden agent has no role, so just its name. */
 const agentLabel = (a: { name: string; job?: string | null }) => (a.job ? `${a.name} (${a.job})` : a.name);
 
-/** `canWrite`: some tool is on that writes; without one, "Reads and reviewed writes" isn't offered and a write grant shows as Reads. */
+/** `canWrite`: some tool is on that writes; without one, "Reads and writes" isn't offered and a write grant shows as Reads. */
 export function WhoUses({ agents, grants, onChange, destructive, disabled, canWrite = true }: { agents: AgentChoice[]; grants: Grants; onChange: (g: Grants) => void; destructive: string[]; disabled?: boolean; canWrite?: boolean }) {
   const set = (id: string, use: Use) => {
     const next = { ...grants };
@@ -87,6 +88,3 @@ export function WhoUses({ agents, grants, onChange, destructive, disabled, canWr
     </ul>
   );
 }
-
-/** The default grants of a new connection: each agent the kernel marks with a default starts ticked at it. */
-export const defaultGrants = (agents: AgentChoice[]): Grants => Object.fromEntries(agents.flatMap((a) => (a.default ? [[a.id, { access: a.default }] as const] : [])));
