@@ -430,6 +430,39 @@ test("fleet_status names a startup gap while a scope's first pass is overdue, an
   expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([]);
 }, 60_000);
 
+test("fleet_status names a fleet stall, not a host sleep, when the heartbeat went stale on a running kernel", async () => {
+  w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
+  const worldNow = w;
+  const view = new Date(Date.now() + 7_200_000);
+  const at = (seconds: number) => new Date(view.getTime() - seconds * 1000);
+  await worldNow.db.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'github', 'github', 'src_github_silent')", [worldNow.ws]);
+  await worldNow.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded') on conflict do nothing", [worldNow.ws]);
+  await worldNow.db.owner.pool.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{}', 'connected') on conflict do nothing", [worldNow.ws]);
+  await worldNow.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'github', 'acme', $2)", [worldNow.ws, at(3600)]);
+  await worldNow.db.owner.pool.query(
+    "insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'github', 'acme', 'org', 'live', 'keep', '{}', $2, 0, 60000, $3)",
+    [worldNow.ws, at(3600), at(600)],
+  );
+  await worldNow.db.owner.pool.query(
+    `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, status, finished)
+     values ($1, 'github', 'acme/org', $2, $3, 0, null, true)`,
+    [worldNow.ws, at(1860), at(1800)],
+  );
+  // The kernel stayed up but its scheduler wedged: the last heartbeat is 15 minutes old, no suspend or boot mark explains the
+  // silence, so this is a real stall, not a note.
+  await worldNow.db.owner.pool.query("insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events) values ($1, $2, $3, $4, '[]'::jsonb)", [worldNow.ws, at(900), at(7200), 7_200_000]);
+  const stalled = await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view));
+  expect(stalled.all_sources_silent.items).toEqual([
+    expect.objectContaining({ expected: false, reason: expect.stringContaining("scheduler is not ticking") }),
+  ]);
+  // The same stale heartbeat with a suspend mark inside the gap is the host having slept, so it is a note again.
+  await worldNow.db.owner.pool.query("update core.kernel_heartbeat set events = $2 where workspace_id = $1", [worldNow.ws, JSON.stringify([{ at: at(300).toISOString(), kind: "suspend" }])]);
+  const slept = await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view));
+  expect(slept.all_sources_silent.items).toEqual([
+    expect.objectContaining({ expected: true, reason: expect.stringContaining("suspended") }),
+  ]);
+}, 60_000);
+
 test("fleet_status waits out a vendor's retry deadline instead of naming it an all-sources gap", async () => {
   w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
   const worldNow = w;

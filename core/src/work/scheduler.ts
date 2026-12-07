@@ -174,12 +174,14 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
          events = (
            with kept as (select e from jsonb_array_elements(core.kernel_heartbeat.events) e where (e->>'at')::timestamptz > excluded.at - interval '2 hours'),
                 added as (select jsonb_build_object('at', excluded.at, 'kind', 'boot') as e
-                          where excluded.boot > core.kernel_heartbeat.boot + interval '1 minute'
+                          -- A restart is the one thing that sends the monotonic clock back down: process.uptime() is
+                          -- CLOCK_MONOTONIC and does not move while the host sleeps, so a sleep never drops it.
+                          where excluded.uptime_ms < core.kernel_heartbeat.uptime_ms
                           union all
-                          -- A sleep moves boot back by the time the monotonic clock did not see; a clock the host set back
-                          -- would too, and both are host-side, not the fleet stalling. Wall time outrunning uptime is the same fact.
+                          -- A sleep (or a clock the host set back) moves boot forward by the time the monotonic clock did
+                          -- not see; wall time outrunning uptime by more than clock jitter is that same fact.
                           select jsonb_build_object('at', excluded.at, 'kind', 'suspend')
-                          where excluded.boot < core.kernel_heartbeat.boot - interval '1 minute'
+                          where excluded.boot > core.kernel_heartbeat.boot + interval '1 minute'
                              or (excluded.at - core.kernel_heartbeat.at) - make_interval(secs => ((excluded.uptime_ms - core.kernel_heartbeat.uptime_ms) / 1000.0)::double precision) > interval '2 minutes')
            select coalesce(jsonb_agg(e order by e->>'at'), '[]'::jsonb) from (select e from kept union all select e from added) u
          )

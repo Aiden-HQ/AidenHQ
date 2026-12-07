@@ -72,7 +72,9 @@ const Degraded = z.object({ module: z.string(), detail: z.string(), since: z.dat
 
 // No connected source finished a pass for 10 minutes. `since` is the last finished pass before the gap, `until` the first
 // one after it (null while the gap is still open); `expected` is true when the kernel's own heartbeat shows the host slept or
-// restarted instead of the fleet stalling, so the Steward logs a note rather than opening an incident.
+// restarted instead of the fleet stalling (a boot or suspend mark, or the kernel/postgres starting inside the gap), so the
+// Steward logs a note rather than opening an incident. A live scheduler whose heartbeat went stale is an incident: the host
+// is up but the kernel stopped ticking.
 const Silent = z.object({
   since: z.date(),
   until: z.date().nullable(),
@@ -228,9 +230,10 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
     // gap, and only a scope that stayed eligible across that gap counts (so a faster source added later, or a deliberate
     // disconnect and reconnect, does not rewrite history). `passes` counts every finished error-free pass, retired scopes
     // included: the fleet's timeline is what happened.
-    // The kernel's own heartbeat says whether the host slept or restarted through the gap, which makes it a note, not an
-    // incident; a kernel that ticked straight through leaves `expected` false. `applied_at` is the latest apply the kernel
-    // opened inside the gap (`core_meta.reopened`), evidence only.
+    // The kernel's own heartbeat says whether the host slept or restarted through the gap (a mark, or a boot inside it),
+    // which makes it a note, not an incident; a kernel that ticked straight through, or one that went silent on an awake
+    // host, leaves `expected` false. `applied_at` is the latest apply the kernel opened inside the gap
+    // (`core_meta.reopened`), evidence only.
     all_sources_silent: (await tx.query("select to_regclass('src_meta.ingest_run') is not null as present")).rows[0]?.present
       ? await list(
       tx,
@@ -285,17 +288,22 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
                               and (g.ends is not null or m.at >= $2 - interval '10 minutes')) as booted,
                        exists (select 1 from marks m where m.kind = 'suspend' and m.at between g.starts and coalesce(g.ends, $2)
                               and (g.ends is not null or m.at >= $2 - interval '10 minutes')) as slept,
-                       g.ends is null and (h.at is null or h.at < $2 - interval '2 minutes') as stuck,
+                       -- The scheduler ticked through the gap, as the kernel's own heartbeat shows. (No heartbeat at all is
+                       -- not this: a fresh kernel that has not written one yet only excuses a gap through a boot mark.)
+                       g.ends is null and (h.at is null or h.at < $2 - interval '2 minutes') as stale,
                        g.ends is null and (h.at is null or h.at < g.starts) as unheard
                 from gaps g left join hb h on true cross join pg)
        select s.starts as since, s.ends as until, floor(extract(epoch from coalesce(s.ends, $2) - s.starts) * 1000)::bigint as gap_ms,
-         coalesce(s.stuck, false) or coalesce(s.unheard, false) or coalesce(s.pg_now, false) or coalesce(s.boot_now, false)
-           or coalesce(s.booted, false) or coalesce(s.slept, false) as expected,
-         case when coalesce(s.stuck, false) then 'the kernel is not ticking: the host is down or asleep'
-              when coalesce(s.unheard, false) then 'no kernel heartbeat through the gap'
-              when coalesce(s.pg_now, false) then 'postgres started inside the gap'
+         -- Only the host-not-running evidence excuses a gap: a boot or suspend mark in it, or the kernel/postgres starting
+         -- inside it. A live but stale heartbeat is the scheduler wedged on an awake host, so it raises an incident, not a note.
+         coalesce(s.pg_now, false) or coalesce(s.boot_now, false) or coalesce(s.booted, false) or coalesce(s.slept, false) as expected,
+         -- Host-not-running evidence names the reason first, so a note says what explained the gap (a stale heartbeat is only
+         -- reported when nothing did, and then it is an incident).
+         case when coalesce(s.pg_now, false) then 'postgres started inside the gap'
               when coalesce(s.boot_now, false) or coalesce(s.booted, false) then 'the kernel started inside the gap'
               when coalesce(s.slept, false) then 'the host was suspended: the kernel saw wall time pass that its monotonic clock did not'
+              when coalesce(s.stale, false) then 'the kernel heartbeat stopped while the process ran: the scheduler is not ticking'
+              when coalesce(s.unheard, false) then 'no kernel heartbeat through the gap'
               else null end as reason,
          h.boot as kernel_boot, h.at as heartbeat_at, pg.started as postgres_started_at,
          (select max(r.at) from core_meta.reopened r where r.at between s.starts and coalesce(s.ends, $2)) as applied_at
