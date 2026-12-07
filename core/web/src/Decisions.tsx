@@ -9,17 +9,22 @@ import { CardListSkeleton } from "./Skeleton";
 import { StatusDot, type StatusTone } from "./ui/StatusDot";
 import { ago, stampOpts } from "./util";
 
+/** The most `/api/writes` returns; it has no cursor, so older records are out of reach. */
+const DECISIONS_LIMIT = 200;
 type Filter = "reviewing" | "done" | "failed" | "all";
 const FILTERS: [Filter, string][] = [["reviewing", "Being reviewed"], ["done", "Done"], ["failed", "Failed"], ["all", "All"]];
 
-/** A write that ran at once, with no decision: reversible work, mostly task bookkeeping. */
-const quick = (r: DecisionRow) => !r.decision && r.state === "delivered";
-const reviewing = (r: DecisionRow) => r.state === "intent" || (r.decision?.state === "pending" && r.state === "awaiting_decision");
+/** A write that ran at once on code's say-so: reversible work, mostly task bookkeeping. One the AI reviewer passed stays visible. */
+const quick = (r: DecisionRow) => !r.decision && r.state === "delivered" && r.decidedBy === "code";
+/** Waiting on the AI reviewer. An escalated write waits on the owner (Home), not here. */
+const reviewing = (r: DecisionRow) => r.state === "intent" && !r.decision;
+const waitsOnOwner = (r: DecisionRow) => r.decision?.state === "pending";
 const failed = (r: DecisionRow) => r.state === "failed" || r.state === "unknown" || r.state === "refused";
-const inFilter = (r: DecisionRow, f: Filter) => f === "all" || (f === "reviewing" ? reviewing(r) : f === "failed" ? failed(r) : !reviewing(r) && !failed(r));
+const inFilter = (r: DecisionRow, f: Filter) => f === "all" || (f === "reviewing" ? reviewing(r) : f === "failed" ? failed(r) : !reviewing(r) && !failed(r) && !waitsOnOwner(r));
 
 function outcome(r: DecisionRow): { tone: StatusTone; text: string } {
   if (reviewing(r)) return { tone: "working", text: "Being reviewed" };
+  if (waitsOnOwner(r)) return { tone: "needs", text: "Waiting for you" };
   if (r.state === "refused" || r.decision?.state === "rejected") return { tone: "idle", text: "Rejected" };
   if (r.state === "unknown") return { tone: "needs", text: "Unknown result" };
   if (r.state === "failed") return { tone: "failed", text: "Failed" };
@@ -34,7 +39,7 @@ export function DecisionsView({ onSignIn }: { onSignIn: () => void }) {
   const [filter, setFilter] = useState<Filter | null>(null);
   const [showQuick, setShowQuick] = useState(false);
   const load = useCallback(
-    () => opsApi.decisions().then((r) => (setRows(r.rows), setError("")), (e) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e)))),
+    () => opsApi.decisions(DECISIONS_LIMIT).then((r) => (setRows(r.rows), setError("")), (e) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e)))),
     [onSignIn],
   );
   useEffect(() => void load(), [load]);
@@ -76,6 +81,7 @@ export function DecisionsView({ onSignIn }: { onSignIn: () => void }) {
               </button>
             )}
           </header>
+          {all.length >= DECISIONS_LIMIT && <p className="small muted">Showing the newest {DECISIONS_LIMIT} writes. Older ones aren't listed here.</p>}
           {visible.length ? (
             <ul className="history">{visible.map((r) => <Row key={r.id} r={r} onSignIn={onSignIn} />)}</ul>
           ) : (

@@ -11,10 +11,19 @@ import { stubGlobal, unstubAllGlobals } from "./stubs";
 
 class FakeEventSource {
   static readonly CLOSED = 2;
+  static last: FakeEventSource | undefined;
   readyState = 0;
   onerror: (() => void) | null = null;
-  constructor(readonly url: string) {}
-  addEventListener() {}
+  private on = new Map<string, ((e: { data: string }) => void)[]>();
+  constructor(readonly url: string) {
+    FakeEventSource.last = this;
+  }
+  addEventListener(name: string, h: (e: { data: string }) => void) {
+    this.on.set(name, [...(this.on.get(name) ?? []), h]);
+  }
+  emit(name: string) {
+    for (const h of this.on.get(name) ?? []) h({ data: "{}" });
+  }
   close() {}
 }
 
@@ -41,11 +50,11 @@ afterEach(() => {
   unstubAllGlobals();
 });
 
-async function mount(post: (path: string, body: unknown) => ReturnType<typeof reply>, rows: ScheduledRow[] = [row]) {
+async function mount(post: (path: string, body: unknown) => ReturnType<typeof reply>, rows: ScheduledRow[] = [row], current: { rows: ScheduledRow[] } = { rows }) {
   const posts: { path: string; body: unknown }[] = [];
   stubGlobal("EventSource", FakeEventSource);
   stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
-    if (!init?.method || init.method === "GET") return path === "/api/board" ? reply(200, { ...board, schedules: rows }) : reply(404, { code: "not_found", why: path });
+    if (!init?.method || init.method === "GET") return path === "/api/board" ? reply(200, { ...board, schedules: current.rows }) : reply(404, { code: "not_found", why: path });
     const body: unknown = JSON.parse(String(init.body));
     posts.push({ path, body });
     return post(path, body);
@@ -100,5 +109,29 @@ describe("Scheduled", () => {
     await settle();
     expect(posts.some((p) => p.path.endsWith("/recurring"))).toBe(false);
     expect(posts).toEqual([{ path: "/api/settings", body: { changes: [{ subject: { kind: "schedule", schedule: row.id, field: "cron" }, value: "0 9 * * *", base: 7 }] } }]);
+  });
+
+  it("saves a change on the revision the draft began with, even after another tab's save refreshed the row", async () => {
+    const current = { rows: [row] };
+    const { el, posts } = await mount(() => reply(409, { code: "stale_base", why: "changed" }), [row], current);
+    await act(async () => button(el, "Change time").click());
+    const box = el.querySelector<HTMLInputElement>(".sched-change input, .sched-change textarea")!;
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, "every day at 9am");
+    await act(async () => box.dispatchEvent(new Event("input", { bubbles: true })));
+    current.rows = [{ ...row, revs: { ...row.revs, cron: 5 } }];
+    await act(async () => {
+      FakeEventSource.last!.emit("settings");
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    await act(async () => button(el, "Save").click());
+    await settle();
+    expect(posts[0]!.body).toMatchObject({ changes: [{ base: 0 }] });
+    expect(el.textContent).toContain("changed elsewhere");
+  });
+
+  it("labels the last slot as due, not as a run", async () => {
+    const { el } = await mount(() => reply(200, {}), [{ ...row, lastRunAt: "2026-12-06T08:00:00Z" }]);
+    expect(el.textContent).toContain("Last due");
+    expect(el.textContent).not.toContain("Last ran");
   });
 });

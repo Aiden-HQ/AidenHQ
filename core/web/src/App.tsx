@@ -1,30 +1,33 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { api, type Session } from "./api";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { SettingsView } from "./Settings";
+import { Invite } from "./Invite";
+import { Consent, SignIn } from "./SignIn";
 import { isCategory, type Category } from "./settings-layout";
-import { clearCache, load, peek, setAccount, subscribe as cacheSubscribe } from "./cache";
+import { clearCache, load, setAccount } from "./cache";
 import { useEvents } from "./events";
 import type { C, Of } from "./kernel";
 import type { AgentTab } from "./AgentPage";
 import type { ModuleTab } from "./ModulePage";
-import { QUERIES, VIEW_CHUNKS, hashPath, landsOnBoard, useQuery } from "./queries";
+import { QUERIES, VIEW_CHUNKS, hashPath, useQuery } from "./queries";
 import { HomeView } from "./Home";
+import { BriefDrawer } from "./Brief";
+import { bootedBuild, recheckBuild } from "./build-check";
 import { AskAiden, closeAsk, toggleAsk } from "./AskAiden";
 import { PoweredBy } from "./components";
+import { ConnectionsView } from "./Connections";
 import { ReconnectBanner } from "./ReconnectBanner";
-import { Consent, SignIn } from "./SignIn";
 import { TaskPage } from "./Drawer";
 import { SetupFlow } from "./SetupFlow";
-import { Markdown, setSlackTeams } from "./markdown";
-import type { Board } from "./types";
 import { setTimeFormat, useMedia } from "./util";
 import { BottomBar, Palette, PhoneSub, SubNav, TopNav, hrefOf, reconnectLine, type NavView } from "./Shell";
 import { TasksPage, TasksTabs, keepTab } from "./Tasks";
 import { useTasks } from "./tasks-state";
 import { dayOf } from "./own-tasks";
 import { Icon } from "./ui/icons";
+import { Banner, Button, EmptyState } from "./ui";
+import { accountApi } from "./kernel-account";
 import { setBoardTimezone } from "./ui/TaskState";
 import "./shell.css";
 
@@ -52,7 +55,7 @@ export type Route =
   | { kind: "tasks"; /** The view a link names (#/tasks?view=mine|delegated|all). */ view?: TasksView; /** You're waiting on's "View all": #/tasks?show=waiting (the waiting-on label). */ show?: "waiting" }
   | { kind: "scheduled" }
   | { kind: "teammates" }
-  | { kind: "teammate"; key: string; chat?: string; /** Pre-fills the composer (#/agents/<key>?text=…). */ text?: string }
+  | { kind: "teammate"; key: string; chat?: string; /** Pre-fills the composer (#/agents/t/<key>?text=…). */ text?: string }
   | { kind: "agents" }
   | { kind: "agent"; key: string; tab: AgentTab }
   /** Hiring (#/agents/hire): `setup` opens that teammate's setup (a ref), `install` a module id's. */
@@ -70,12 +73,13 @@ export type Route =
   | { kind: "design" }
   | { kind: "sign-in" }
   | { kind: "consent" }
+  | { kind: "invite"; code: string }
   | { kind: "task"; ref: string; focus?: string }
   | { kind: "run"; id: string }
   | { kind: "brief" }
   | { kind: "help" }
   /** `back`: where Done returns (#/connections/setup/<module>?return=library:<entry> from the Library's "Connect first"). */
-  | { kind: "setup"; module: string; change?: boolean; path?: "advanced"; back?: string };
+  | { kind: "setup"; module: string; back?: string };
 type TasksView = "mine" | "delegated" | "all";
 
 /** An address's path and its query (after the first `?`, still encoded). */
@@ -84,6 +88,8 @@ const splitQuery = (h: string): [string, string] => {
   return i < 0 ? [h, ""] : [h.slice(0, i), h.slice(i + 1)];
 };
 
+/** The Agents door's own pages (a teammate lives under t/<key>, so its key can be any word). */
+const AGENT_PAGES = "all|hire|modules|library|costs|flow|decisions|m|t";
 /**
  * The addresses this port moved (the path after `#/` → where it lives now), first match wins; the query rides along unless
  * the row drops it. `#/t/`, `#/approvals/` and `#/r/` never move: agents' messages link them.
@@ -91,10 +97,15 @@ const splitQuery = (h: string): [string, string] => {
 export const MOVED: { from: RegExp; to: (m: RegExpExecArray) => string; dropQuery?: true }[] = [
   { from: /^team\/agents\/([a-z0-9-]+)(\/[a-z]+)?$/, to: (m) => `agents/all/${m[1]}${m[2] ?? ""}` },
   { from: /^team\/agents$/, to: () => "agents/all" },
+  { from: new RegExp(`^team/(?!(?:agents|${AGENT_PAGES})(?:/|$))([a-z0-9-]+)(/c/[A-Za-z0-9-]{1,40})?$`), to: (m) => `agents/t/${m[1]}${m[2] ?? ""}` },
   { from: /^team(\/.*)?$/, to: (m) => `agents${m[1] ?? ""}` },
+  // A teammate's page lived at #/agents/<key>; it is #/agents/t/<key> now, so no key can collide with a page name.
+  { from: new RegExp(`^agents/(?!(?:${AGENT_PAGES})(?:/|$))([a-z0-9-]+)(/c/[A-Za-z0-9-]{1,40})?$`), to: (m) => `agents/t/${m[1]}${m[2] ?? ""}` },
   { from: /^(?:insight|tasks)\/(costs|flow|decisions)(\/[a-z]+)?$/, to: (m) => `agents/${m[1]}${m[2] ?? ""}` },
   { from: /^fleet\/library$/, to: () => "agents/library" },
   { from: /^settings\/connections(\/add)?$/, to: (m) => `connections${m[1] ?? ""}` },
+  { from: /^settings\/modules$/, to: () => "agents/modules" },
+  { from: /^settings\/skills$/, to: () => "agents/library" },
   { from: /^setup\/([a-z0-9-]{1,63})$/, to: (m) => `connections/setup/${m[1]}` },
   { from: /^tasks\/sessions(?:\/[A-Za-z0-9-]{1,40})?$/, to: () => "agents", dropQuery: true },
   { from: /^apps(?:\/.*)?$/, to: () => "agents", dropQuery: true },
@@ -111,8 +122,6 @@ export function movedTo(h: string): string | null {
 }
 
 const AGENT_TABS = "overview|activity|handbook|settings";
-/** The Agents door's own pages, which a teammate's key can never be. */
-const AGENT_PAGES = "all|hire|modules|library|costs|flow|decisions|m";
 const KEY = "[a-z0-9-]+";
 const isTasksView = (v: string | null): v is TasksView => v === "mine" || v === "delegated" || v === "all";
 
@@ -161,8 +170,8 @@ export function parseRoute(): Route {
   // #/agents/m/<id>[/<sub>] opens a module's page (board.pages, ModuleView.tsx).
   const page = /^agents\/m\/([a-z][a-z0-9-]{0,30})(?:\/([\w./-]{1,220}))?$/.exec(path);
   if (page) return { kind: "page", id: page[1]!, ...(page[2] ? { sub: page[2] } : {}) };
-  // #/agents/<key>[/c/<chat>][?text=…]: a teammate's page.
-  const mate = new RegExp(`^agents/(?!(?:${AGENT_PAGES})(?:/|$))(${KEY})(?:/c/([A-Za-z0-9-]{1,40}))?$`).exec(path);
+  // #/agents/t/<key>[/c/<chat>][?text=…]: a teammate's page.
+  const mate = new RegExp(`^agents/t/(${KEY})(?:/c/([A-Za-z0-9-]{1,40}))?$`).exec(path);
   if (mate) {
     const text = params.get("text") ?? undefined;
     return { kind: "teammate", key: mate[1]!, ...(mate[2] ? { chat: mate[2] } : {}), ...(text ? { text } : {}) };
@@ -174,7 +183,7 @@ export function parseRoute(): Route {
   if (setup) {
     const ret = params.get("return") ?? "";
     const back = ret === "scheduled" ? "#/tasks/scheduled" : /^library:[a-z0-9][a-z0-9@-]{0,126}$/.test(ret) ? `#/agents/library?entry=${encodeURIComponent(ret.slice(8))}` : undefined;
-    return { kind: "setup", module: setup[1]!, ...(params.get("change") === "1" ? { change: true } : {}), ...(params.get("path") === "advanced" ? { path: "advanced" as const } : {}), ...(back ? { back } : {}) };
+    return { kind: "setup", module: setup[1]!, ...(back ? { back } : {}) };
   }
   if (path === "settings" || path.startsWith("settings/")) {
     const cat = path.slice("settings/".length);
@@ -182,6 +191,8 @@ export function parseRoute(): Route {
   }
   if (path === "sign-in") return { kind: "sign-in" };
   if (path === "consent") return { kind: "consent" };
+  const invite = /^invite\/(ahqi_[\w-]+\.[\w-]+)$/.exec(path);
+  if (invite) return { kind: "invite", code: invite[1]! };
   if (path === "brief") return { kind: "brief" };
   if (path === "help") return { kind: "help" };
   if (path === "design") return { kind: "design" };
@@ -195,7 +206,7 @@ const go = (hash: string) => {
 export type View = NavView | "page" | "design";
 /** The phone's top bar title for each page. */
 const TITLES: Record<View, string> = { home: "Home", tasks: "Tasks", scheduled: "Scheduled", teammates: "Agents", agents: "All agents", hire: "Hire", modules: "Modules", library: "Library", costs: "Costs", flow: "Flow", decisions: "Decisions", page: "Agents", connections: "Connections", settings: "Settings", design: "Design" };
-/** The page under a route; null for an overlay (a task, a run, the brief, help, a setup flow), which keeps the page under it. */
+/** The page under a route; null for an overlay (a task, a run, help, a setup flow), which keeps the page under it. */
 export function viewOf(r: Route): View | null {
   switch (r.kind) {
     case "home":
@@ -233,15 +244,6 @@ interface Toast {
   action?: { label: string; run: () => void };
 }
 
-/** A cached board from before Agent work (no `work`) waits for the first read instead of painting. */
-const fresh = (b: Board | undefined) => (b && Array.isArray(b.work) ? b : undefined);
-/** The board this device last saw (cache.ts), with its Slack hosts set for links. */
-function cachedBoard(): Board | undefined {
-  const b = fresh(peek<Board>("board")?.data);
-  if (b) setSlackTeams(b.slackTeams ?? {});
-  return b;
-}
-
 /** `f`, run once a burst of calls has been quiet for `ms`. */
 function useSettled(f: () => unknown, ms = 2_000) {
   const ref = useRef(f);
@@ -255,38 +257,50 @@ function useSettled(f: () => unknown, ms = 2_000) {
 }
 
 type SessionView = Of<typeof C.SessionView>;
-/** The kernel's session as the pages not yet on the kernel API read it (Home's greeting, Settings, Hire). */
-const asSession = (s: SessionView): Session => ({ mode: "lan", account: { id: s.user, email: "", name: s.name, role: s.role === "owner" ? "admin" : "user", owner: s.role === "owner" }, signInConnect: true });
-/** Not signed in: either client's SignInRequired (api.ts, kernel.ts), matched by message as cache.ts does. */
-const signedOut = (e: unknown) => e instanceof Error && e.message === "sign in";
+
+/** A signed-in member on the owner's Board: Sign out is the one way on (the session ends once the kernel confirmed it). */
+function NotOwner({ name }: { name: string }) {
+  const [error, setError] = useState("");
+  const signOut = () =>
+    void accountApi.signOut().then(
+      () => (clearCache(), location.reload()),
+      (e: Error) => setError(`Sign-out didn't finish: ${e.message}. Try again.`),
+    );
+  return (
+    <div className="splash">
+      <EmptyState action={<Button variant="primary" onClick={signOut}>Sign out</Button>}>
+        This Board is for the owner. You're signed in as {name}.
+        {error && <><br />{error}</>}
+      </EmptyState>
+    </div>
+  );
+}
 
 export function App() {
-  // The device's last board (main.tsx adopted its account) paints at once; /api/board, already on its way, replaces it.
-  const [board, setBoard] = useState<Board | null>(() => cachedBoard() ?? null);
-  // Every view's state words read times in the board's timezone (ui/TaskState.tsx).
-  setBoardTimezone(board?.timezone);
-  setTimeFormat(board?.timeFormat);
   const [needsSignIn, setNeedsSignIn] = useState(false);
-  const [error, setError] = useState("");
   const [route, setRoute] = useState<Route>(parseRoute);
-  const signInNeeded = useCallback(() => setNeedsSignIn(true), []);
+  // Signed out: the cache belonged to the account that was signed in.
+  const signInNeeded = useCallback(() => (clearCache(), setNeedsSignIn(true)), []);
   const sessionQ = useQuery(QUERIES.session, signInNeeded);
   // Held in state: adopting the account (setAccount below) can clear the cache entry it came from.
-  const [session, setSession] = useState<Session | null>(null);
-  useEffect(() => void (sessionQ.data && setSession(asSession(sessionQ.data))), [sessionQ.data]);
+  const [session, setSession] = useState<SessionView | null>(null);
+  useEffect(() => void (sessionQ.data && setSession(sessionQ.data)), [sessionQ.data]);
   // Home's badge: the one Home entry Home itself reads (one event, one server build), refetched on Home's events.
   const homeQ = useQuery(QUERIES.home, signInNeeded);
   // Events come in bursts (an agent's every step): one read after they settle.
   useEvents(["home", "approvals", "tasks"], useSettled(homeQ.reload));
   const needsCount = homeQ.data?.greeting.needs ?? 0;
-  // The Agents door's live dot and today's spend.
-  const boardQ = useQuery(QUERIES.board, signInNeeded);
+  // A deploy landed while this tab was open: the session read names the server's build.
+  const [booted] = useState(bootedBuild);
+  const reloadSession = sessionQ.reload;
+  useEffect(() => recheckBuild(reloadSession), [reloadSession]);
+  const newBuild = !!booted && !!sessionQ.data?.build && sessionQ.data.build !== booted;
   const reconnectQ = useQuery(QUERIES.reconnect, signInNeeded);
   useEvents(["connections"], reconnectQ.reload);
   const [view, setViewState] = useState<View>(() => viewOf(route) ?? "home");
   const viewRef = useRef(view);
   viewRef.current = view;
-  /** The last address that wasn't an overlay: closing a task, a run, the brief or help goes back there (never history.back(),
+  /** The last address that wasn't an overlay: closing a task, a run or help goes back there (never history.back(),
    * which would leave the board when the overlay came from a Telegram or Slack link). */
   const underHash = useRef(viewOf(route) ? location.hash || "#/" : "#/");
   const closeOverlay = useCallback(() => go(underHash.current), []);
@@ -294,8 +308,6 @@ export function App() {
   const pageRef = useRef<Route>(viewOf(route) ? route : { kind: "home" });
   if (viewOf(route)) pageRef.current = route;
   const page = pageRef.current;
-  /** When the board was last asked for (the timer below); opening Tasks asks again when that is over 10s ago. */
-  const boardAt = useRef(Date.now());
   /** Shows view `v` (and `next`, the route that led there, in the same commit, so no in-between page is drawn). */
   const setView = useCallback((v: View, next?: Route) => {
     const commit = () => {
@@ -337,61 +349,23 @@ export function App() {
   }, []);
   // Tasks' board and writes: the Tasks page, the task page and Home's "Your day" read the one copy.
   const tasks = useTasks(toast, signInNeeded);
+  // One board read for the whole frame (tasks-state.ts refreshes it on task and fleet events): Tasks, Home's day, the Agents door's
+  // live dot and spend. Every view's state words read times in its timezone (ui/TaskState.tsx).
+  const board = tasks.board;
+  setBoardTimezone(board?.timezone);
+  setTimeFormat(board?.timeFormat);
 
-  const loaded = useRef(!!board); // a board is on hand (cached or read)
-  const seq = useRef(0); // only the latest board request counts (an old 401 must not undo a sign-in)
-  const refresh = useCallback(async () => {
-    const n = ++seq.current;
-    try {
-      // The first call shares the boot preload; later ones (after a change) fetch again once any running one lands.
-      const b = await load(QUERIES.board.key, api.board, true, n > 1);
-      if (n !== seq.current) return;
-      setSlackTeams(b.slackTeams ?? {});
-      setBoard(b);
-      loaded.current = true;
-      setError("");
-      setNeedsSignIn(false);
-    } catch (e) {
-      if (n !== seq.current) return;
-      if (signedOut(e)) (clearCache(), setNeedsSignIn(true));
-      else setError((e as Error).message);
-    }
-  }, []);
-  // The cache (cache.ts) belongs to the signed-in account; with one, the last board paints at once while /api/board loads.
+  // The cache (cache.ts) belongs to the signed-in account; adopting another account empties it, so the board is read again.
+  const reloadBoard = tasks.reload;
   useEffect(() => {
     if (!session) return;
     setNeedsSignIn(false);
-    const admin = session.account?.role === "admin";
-    setAccount(admin ? session.account!.id : null);
-    const cached = admin ? fresh(peek<Board>("board")?.data) : undefined;
-    if (!cached) return;
-    setSlackTeams(cached.slackTeams ?? {});
-    setBoard((b) => b ?? cached);
-  }, [session]);
+    setAccount(session.role === "owner" ? session.user : null);
+    void reloadBoard();
+  }, [session, reloadBoard]);
 
-  // A stale answer's retry (cache.ts) lands in the cache, not through refresh(): paint it unless an edit is being held.
-  useEffect(() => cacheSubscribe("board", () => {
-    const b = fresh(peek<Board>("board")?.data);
-    if (!b || (b as { stale?: unknown }).stale === true) return;
-    setBoard(b);
-  }), []);
-  // The board moves with tasks and agents; a sign-in finished (in the tab Connect opened) drops its banner.
-  // Off Tasks only the door's live dot and spend read it.
-  const boardEvent = useSettled(() => void refresh());
-  useEvents(view === "tasks" ? ["tasks", "fleet", "connections"] : ["fleet"], boardEvent);
-  useEffect(() => {
-    if (view !== "tasks" || (loaded.current && Date.now() - boardAt.current < 10_000)) return;
-    boardAt.current = Date.now();
-    void refresh();
-  }, [view, refresh]);
 
   useEffect(() => {
-    // Tasks, or a first visit with nothing cached (the page waits for a board), needs the inventory now; any other landing paints the
-    // cached board and reads it a few seconds later (its header only), so the page opened first gets the server.
-    const first = landsOnBoard() || !loaded.current ? undefined : setTimeout(() => void refresh(), 3_000);
-    if (!first) void refresh();
-    const vis = () => document.visibilityState === "visible" && void refresh();
-    document.addEventListener("visibilitychange", vis);
     const hash = () => {
       const r = parseRoute();
       // A page's address shows that page; an overlay's keeps the page under it.
@@ -406,12 +380,9 @@ export function App() {
     hash();
     window.addEventListener("hashchange", hash);
     return () => {
-      clearTimeout(first);
-      document.removeEventListener("visibilitychange", vis);
       window.removeEventListener("hashchange", hash);
     };
-  }, [refresh]);
-
+  }, []);
 
   // The board's global keys; each page's own keys are its own (Tasks' map is task-keys.ts).
   useEffect(() => {
@@ -427,7 +398,7 @@ export function App() {
         return;
       }
       if (typing || e.metaKey || e.ctrlKey || e.altKey || !viewOf(route)) return;
-      if (e.key === "b") return go("#/brief");
+      if (e.key === "b" && homeQ.data?.brief) return go("#/brief");
       if (e.key === "?") return go("#/help");
       // On Tasks A assigns (task-keys.ts); elsewhere it opens Agents.
       if (e.key === "a" && view !== "tasks") return go("#/agents");
@@ -446,14 +417,17 @@ export function App() {
   const pagesQ = useQuery(QUERIES.pages, signInNeeded);
   const rosterQ = useQuery(QUERIES.roster, signInNeeded);
   const pages = pagesQ.data?.pages ?? [];
-  // Turning a module on or off adds or removes its page: the Agents door's Features follow the settings stream.
-  useEvents(["settings"], pagesQ.reload);
+  // Turning a module on or off adds or removes its page: the Agents door's Features follow the settings and fleet streams.
+  useEvents(["settings", "fleet"], pagesQ.reload);
   if (route.kind === "consent") return <Consent />;
+  if (route.kind === "invite") return <Invite code={route.code} />;
   if (needsSignIn || route.kind === "sign-in") return <SignIn />;
 
+  // A member's session is real but the Board is the owner's: the kernel answers its reads 403 not_owner, so say so (never a connectivity splash).
+  if (session?.role === "member") return <NotOwner name={session.name} />;
   if (!board)
-    return error ? (
-      <div className="splash">Can't reach the board: {error}</div>
+    return tasks.error ? (
+      <div className="splash">Can't reach the board: {tasks.error}</div>
     ) : (
       <div className={`app boot${mobile ? " mobile" : ""}`} aria-busy="true" aria-label="Loading">
         {!mobile && <div className="topnav" />}
@@ -465,22 +439,15 @@ export function App() {
   const nav = (v: NavView) => go(hrefOf(v));
   // A settings category open on a phone takes the whole screen (back arrow to the list).
   const fullPhone = mobile && view === "settings" && route.kind === "settings" && route.cat !== null;
-  const local = ["localhost", "127.0.0.1"].includes(location.hostname); // a tunnel to 3121: the loopback sign-ins work
-  const signInConnect = local || !!session?.signInConnect;
-  // The teammates only: what every composer offers for @-mentions (hidden agents work through their teammate).
-  // An assignee's seed is its definition key, the roster's `key`.
-  const mateKeys = new Set((rosterQ.data?.roster ?? []).filter((a) => a.hasChat).map((a) => a.key));
-  const mates = board.assignees.filter((a) => mateKeys.has(a.seed));
-
   return (
     <div className={`app${mobile ? " mobile" : ""}`}>
       {!mobile && (
         <TopNav
           view={view}
           needs={needsCount}
-          working={boardQ.data?.agentsActive ?? 0}
+          working={board.agentsActive ?? 0}
           onNav={nav}
-          spend={boardQ.data?.spend}
+          spend={board.spend}
           onPalette={() => setPalette(true)}
         />
       )}
@@ -502,14 +469,15 @@ export function App() {
       )}
       {mobile && !fullPhone && <PhoneSub view={view} onNav={nav} />}
 
-      {error && <div className="offline">Offline: {error}. Retrying…</div>}
+      {tasks.error && <div className="offline">Offline: {tasks.error}. Retrying…</div>}
+      {newBuild && <Banner action={<Button onClick={() => location.reload()}>Reload</Button>}>A new version is ready.</Banner>}
       {view !== "connections" && <ReconnectBanner />}
 
 
       <ErrorBoundary resetKey={`${view}:${JSON.stringify(route)}`}>
-      {view === "home" && <HomeView card={page.kind === "home" ? page.card : undefined} name={session?.account?.name} onSignIn={signInNeeded} toast={toast} mobile={mobile} timezone={board.timezone} front={route.kind === "home"} day={tasks.board ? { ...dayOf(tasks.board), open: () => keepTab("mine") } : undefined} onDone={(id) => { const c = tasks.board?.buckets.today.find((x) => x.id === id); if (c) void tasks.actions.done(c); }} />}
-      {view === "teammates" && page.kind === "teammate" && <Suspense fallback={<PageLoading />}><TeammateView key={page.key} agentKey={page.key} chat={page.chat} text={page.text} crew={mates} faces={board.assignees} prefix={board.prefix} go={go} onSignIn={signInNeeded} toast={toast} mobile={mobile} /></Suspense>}
-      {view === "hire" && <Suspense fallback={<PageLoading />}><HireView key={page.kind === "hire" ? page.setup ?? page.install ?? "" : ""} setup={page.kind === "hire" ? page.setup : undefined} install={page.kind === "hire" ? page.install : undefined} owner={session?.account?.owner === true} onSignIn={signInNeeded} /></Suspense>}
+      {view === "home" && <HomeView card={page.kind === "home" ? page.card : undefined} name={session?.name} onSignIn={signInNeeded} toast={toast} mobile={mobile} timezone={board.timezone} front={route.kind === "home"} day={tasks.board ? { ...dayOf(tasks.board), open: () => keepTab("mine") } : undefined} onDone={(id) => { const c = tasks.board?.buckets.today.find((x) => x.id === id); if (c) void tasks.actions.done(c); }} />}
+      {view === "teammates" && page.kind === "teammate" && <Suspense fallback={<PageLoading />}><TeammateView key={page.key} agentKey={page.key} chat={page.chat} text={page.text} go={go} onSignIn={signInNeeded} toast={toast} mobile={mobile} /></Suspense>}
+      {view === "hire" && <Suspense fallback={<PageLoading />}><HireView key={page.kind === "hire" ? page.setup ?? "" : ""} setup={page.kind === "hire" ? page.setup : undefined} onSignIn={signInNeeded} /></Suspense>}
       {view === "teammates" && page.kind !== "teammate" && <Suspense fallback={<PageLoading />}><TeamView go={go} onSignIn={signInNeeded} /></Suspense>}
       {view === "library" && <Suspense fallback={<PageLoading />}><LibraryView onSignIn={signInNeeded} entry={page.kind === "library" ? page.entry : undefined} /></Suspense>}
       {view === "scheduled" && (
@@ -519,46 +487,28 @@ export function App() {
         </>
       )}
       {view === "decisions" && <Suspense fallback={<PageLoading />}><DecisionsView onSignIn={signInNeeded} /></Suspense>}
-      {view === "settings" && <SettingsView cat={page.kind === "settings" ? page.cat : null} add={undefined} mobile={mobile} session={session} go={go} onSignIn={signInNeeded} can={{ signIn: signInConnect }} />}
-      {view === "connections" && <SettingsView cat="connections" add={page.kind === "connections" ? page.add : undefined} mobile={mobile} session={session} go={go} onSignIn={signInNeeded} can={{ signIn: signInConnect }} />}
-      {view === "modules" && page.kind !== "module" && <Suspense fallback={<PageLoading />}><ModulesView onSignIn={signInNeeded} can={{ signIn: signInConnect }} /></Suspense>}
-      {view === "modules" && page.kind === "module" && <Suspense fallback={<PageLoading />}><ModulePage key={page.name} name={page.name} tab={page.tab} go={go} onSignIn={signInNeeded} can={{ signIn: signInConnect }} /></Suspense>}
+      {view === "settings" && <SettingsView cat={page.kind === "settings" ? page.cat : null} mobile={mobile} go={go} onSignIn={signInNeeded} />}
+      {view === "connections" && <ConnectionsView add={page.kind === "connections" ? page.add : undefined} onSignIn={signInNeeded} />}
+      {view === "modules" && page.kind !== "module" && <Suspense fallback={<PageLoading />}><ModulesView onSignIn={signInNeeded} /></Suspense>}
+      {view === "modules" && page.kind === "module" && <Suspense fallback={<PageLoading />}><ModulePage key={page.name} name={page.name} tab={page.tab} go={go} onSignIn={signInNeeded} /></Suspense>}
       {view === "design" && <Suspense fallback={<PageLoading />}><DesignView /></Suspense>}
       {view === "page" && page.kind === "page" && <Suspense fallback={<PageLoading />}><ModuleView key={page.id} sub={page.sub} page={pages.find((p) => p.id === page.id)} onSignIn={signInNeeded} /></Suspense>}
       {view === "flow" && <Suspense fallback={<PageLoading />}><FlowView onSignIn={signInNeeded} /></Suspense>}
       {view === "costs" && <Suspense fallback={<PageLoading />}><CostsView onSignIn={signInNeeded} /></Suspense>}
       {view === "agents" && page.kind === "agent" && <Suspense fallback={<PageLoading />}><AgentPage key={page.key} agentKey={page.key} tab={page.tab} go={go} onSignIn={signInNeeded} /></Suspense>}
-      {view === "agents" && page.kind !== "agent" && <Suspense fallback={<PageLoading />}><CrewView crew={board.assignees} onSignIn={signInNeeded} /></Suspense>}
+      {view === "agents" && page.kind !== "agent" && <Suspense fallback={<PageLoading />}><CrewView onSignIn={signInNeeded} /></Suspense>}
       {view === "tasks" && tasks.board && <TasksPage t={tasks} mobile={mobile} toast={toast} view={page.kind === "tasks" ? page.view : undefined} show={page.kind === "tasks" ? page.show : undefined} create={creating} onCreate={() => setCreating(false)} />}
       </ErrorBoundary>
 
       <ErrorBoundary noun="panel" resetKey={`overlay:${JSON.stringify(route)}`}>
-      {route.kind === "task" && <TaskPage key={route.ref} refId={route.ref} t={tasks} onClose={closeOverlay} toast={toast} mobile={mobile} />}
-      {route.kind === "brief" && board.brief && (
-        <div className="drawer-backdrop" onPointerDown={(e) => e.target === e.currentTarget && closeOverlay()}>
-          <aside className="drawer brief" role="dialog" aria-label="Brief">
-            <header className="drawer-head">
-              <span className="ident">{board.brief.identifier}</span>
-              <span className="spacer" />
-              <button className="btn" onClick={() => void api.update(board.brief!.id, { status: "done" }).then(() => (closeOverlay(), refresh()), (e) => toast(`Couldn't update: ${(e as Error).message}`))}>
-                Mark read
-              </button>
-              <button type="button" className="icon-btn" onClick={closeOverlay} aria-label="Close">
-                ✕
-              </button>
-            </header>
-            <div className="drawer-scroll">
-              <Markdown text={board.brief.description} prefix={board.prefix} className="brief-md" />
-            </div>
-          </aside>
-        </div>
-      )}
+      {route.kind === "task" && <TaskPage key={route.focus ?? route.ref} refId={route.focus ?? route.ref} t={tasks} onClose={closeOverlay} toast={toast} mobile={mobile} />}
       {route.kind === "run" && <Suspense fallback={null}><RunPage key={route.id} id={route.id} onClose={closeOverlay} onSignIn={signInNeeded} /></Suspense>}
+      {route.kind === "brief" && homeQ.data?.brief && <BriefDrawer key={homeQ.data.brief.task} brief={homeQ.data.brief} onClose={closeOverlay} onRead={() => void homeQ.reload()} onSignIn={signInNeeded} toast={toast} />}
       {route.kind === "help" && <Help onClose={closeOverlay} />}
-      {route.kind === "setup" && <SetupFlow key={`${route.module}:${route.path ?? ""}`} module={route.module} change={route.change} path={route.path} onDone={route.back ? () => go(route.back!) : closeOverlay} onSignIn={signInNeeded} />}
+      {route.kind === "setup" && <SetupFlow key={route.module} module={route.module} onDone={route.back ? () => go(route.back!) : closeOverlay} onSignIn={signInNeeded} />}
       </ErrorBoundary>
 
-      {mobile && !fullPhone && route.kind !== "task" && <BottomBar view={view} needs={needsCount} working={boardQ.data?.agentsActive ?? 0} onNav={nav} pages={pages} page={route.kind === "page" ? route.id : undefined} go={go} reconnect={reconnectLine((reconnectQ.data?.rows ?? []).map((r) => r.name))} onPalette={() => setPalette(true)} />}
+      {mobile && !fullPhone && route.kind !== "task" && <BottomBar view={view} needs={needsCount} working={board.agentsActive ?? 0} onNav={nav} pages={pages} page={route.kind === "page" ? route.id : undefined} go={go} reconnect={reconnectLine((reconnectQ.data?.rows ?? []).map((r) => r.name))} onPalette={() => setPalette(true)} />}
       </div>
       <AskAiden mobile={mobile} go={go} onSignIn={signInNeeded} toast={toast} />
       </div>
@@ -598,6 +548,7 @@ export function App() {
 function Help({ onClose }: { onClose: () => void }) {
   const rows: [string, string][] = [
     ["⌘K", "Search and jump to any page, agent or module"],
+    ["b", "Today's brief"],
     ["⌘J", "Ask Aiden"],
     ["j / k  ↓ ↑", "Tasks (Mine, Delegated, All): select next / previous"],
     ["Enter", "Open the selected task"],
@@ -608,7 +559,6 @@ function Help({ onClose }: { onClose: () => void }) {
     ["1 – 5", "Move the task to that column of the view, left to right"],
     ["c", "New task"],
     ["/", "Search tasks"],
-    ["b", "Today's brief"],
     ["J / K, E, S", "On Home: move through Needs you, done, later"],
     ["⌘↵", "Send"],
     ["Esc", "Close"],

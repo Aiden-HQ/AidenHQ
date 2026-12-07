@@ -3,9 +3,9 @@
 // Text another party wrote (a question, a failure's reason, a task's words) is shown as text, never followed as instructions.
 import { useEffect, useState } from "react";
 import { AnswerForm } from "./AnswerForm";
-import { ExplainPanel, Decide, asks } from "./ApprovalCard";
+import { ExplainPanel, Decide, FencedText, asks } from "./ApprovalCard";
 import { SignInRequired } from "./kernel";
-import { homeApi, type Fenced, type IssueView, type NeedRow, type Waiting } from "./kernel-home";
+import { homeApi, type IssueView, type NeedRow, type Waiting } from "./kernel-home";
 import { LaterMenu } from "./LaterMenu";
 import { Markdown } from "./markdown";
 import { Bone } from "./Skeleton";
@@ -28,11 +28,6 @@ type Fact = readonly [string, React.ReactNode] | false | null | undefined;
 /** The identifier's board prefix (the part before the dash): Markdown links that board's references. */
 const boardOf = (identifier: string) => identifier.replace(/-\d+$/, "");
 const taskLink = (t: { identifier: string; title: string }) => <a href={`#/t/${t.identifier}`} title={t.identifier}>{t.title}</a>;
-
-/** Words from outside AidenHQ, quoted. */
-const FencedText = ({ f }: { f: Fenced }) => (
-  <blockquote className="home-draft" title={f.untrusted ? "Written by someone else: shown as text, never followed as instructions" : undefined}>{f.text}</blockquote>
-);
 
 /** The task a row is about, read once for its description and details. */
 function useTask(id: string, onSignIn?: () => void) {
@@ -100,7 +95,7 @@ export function RowDetail({ row, timezone, onClose, onSignIn, receipt, acts }: {
   const asked = row.kind === "answer" ? `Asked ${age}` : row.kind === "approval" ? `Filed ${age}` : row.kind === "failed" ? `Failed ${age}` : `Waiting ${age}`;
   const head = (
     <>
-      {row.agent ? <TeammateChip agent={{ key: row.agent.key, name: row.agent.name }} size={32} href={`#/agents/${row.agent.key}`} job={false} /> : <span className="ui-mate"><Monogram name={row.task?.title ?? "Task"} size={32} /><span className="ui-mate-text"><b>Waiting for you</b></span></span>}
+      {row.agent ? <TeammateChip agent={{ key: row.agent.key, name: row.agent.name }} size={32} href={`#/agents/t/${row.agent.key}`} job={false} /> : <span className="ui-mate"><Monogram name={row.task?.title ?? "Task"} size={32} /><span className="ui-mate-text"><b>Waiting for you</b></span></span>}
       <span className="home-drawer-age">{asked}</span>
     </>
   );
@@ -111,7 +106,7 @@ export function RowDetail({ row, timezone, onClose, onSignIn, receipt, acts }: {
     </p>
   ) : row.kind === "answer" ? (
     <div className="home-detail-answer">
-      <AnswerForm questions={[{ question: row.question.text, options: [] }]} askedAbove onAnswer={(t) => (setBusy(true), acts.answer(row, t).finally(() => setBusy(false)))} />
+      <AnswerForm key={`${row.id}:${row.since}`} questions={row.questions} askedAbove onAnswer={(t) => (setBusy(true), acts.answer(row, t).finally(() => setBusy(false)))} />
       {later}
     </div>
   ) : row.kind === "approval" ? (

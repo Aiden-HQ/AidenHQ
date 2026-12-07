@@ -1,6 +1,6 @@
 // Tasks' calls on the kernel's Board API (core/src/board/routes.ts): the board, one task, and every write a row, a card,
 // the drawer or the task page makes. Task routes take the task's uuid; an identifier (WOR-12, from a link) is resolved first.
-import { kernel, path, type C, type In, type Of } from "./kernel";
+import { HttpStatusError, kernel, path, type C, type In, type Of } from "./kernel";
 
 export type Board = Of<typeof C.Board>;
 export type Card = Of<typeof C.Card>;
@@ -14,6 +14,22 @@ export type SearchResult = Of<typeof C.SearchResult>;
 export type Planned = Of<typeof C.Planned>;
 export type TaskPlan = In<typeof C.TaskPlan>;
 export type TaskCreate = In<typeof C.TaskCreate>;
+
+/** An answer to a question that has since been replaced (409 `stale`): the page reads the new one. */
+export class StaleAnswer extends Error {
+  constructor() {
+    super("This question changed: read the new one");
+  }
+}
+
+/** The owner's answer to the question a task waits on: `wait` names that question, so the kernel refuses a reply to a replaced one. */
+export async function answerTask(task: string, body: string, wait: string): Promise<Of<typeof C.Posted>> {
+  try {
+    return await kernel.post<Of<typeof C.Posted>>(path`/api/tasks/${task}/comments`, { body, wait } satisfies In<typeof C.TaskComment>);
+  } catch (e) {
+    throw e instanceof HttpStatusError && e.status === 409 && e.code === "stale" ? new StaleAnswer() : e;
+  }
+}
 
 export const BUCKETS: readonly Bucket[] = ["triage", "today", "tomorrow", "later", "backlog"];
 export const BUCKET_NAMES: Record<Bucket, string> = { triage: "New", today: "Today", tomorrow: "Tomorrow", later: "This week", backlog: "Backlog" };

@@ -19,15 +19,24 @@ const channelName = (t: string) => (t === "channel-telegram" ? "Telegram" : t ==
 const titleOf = (id: StepId, gs: GetStarted) =>
   id === "model" ? "Connect a model" : id === "teammate" ? (gs.teammate ? `Meet ${gs.teammate.name}` : "Connect your mail and calendar") : "Choose where we reach you";
 
+/** The teammate's first look, in a line: what its latest run did. */
+const LOOK: Record<NonNullable<GetStarted["teammate"]>["look"], (name: string) => string> = {
+  none: (name) => `${name} can read what you have connected. Open their page to see what they do and start their first look.`,
+  running: (name) => `${name} is taking a first look at what you have connected. Open their page to follow it.`,
+  done: (name) => `${name} has taken a first look at what you have connected. Open their page to see it.`,
+  failed: (name) => `${name}'s first look didn't finish. Open their page to see why and try again.`,
+};
+
 function Item({ n, step, title, tag, open, onToggle, children }: { n: number; step: Step; title: string; tag?: string; open: boolean; onToggle: () => void; children: ReactNode }) {
   const done = step.state === "done";
+  const skipped = step.state === "skipped";
   return (
     <li className={`gs-item ${step.state}${open ? " open" : ""}`}>
       <button type="button" className="gs-item-btn" aria-expanded={open} onClick={onToggle}>
         <span className="gs-mark" aria-hidden>{done ? <Check /> : n}</span>
         <span className="gs-title">{title}</span>
         {tag && !done && <Tag tone="accent">{tag}</Tag>}
-        <span className="gs-state">{done ? "Done" : ""}</span>
+        <span className="gs-state">{done ? "Done" : skipped ? "Skipped" : ""}</span>
         <svg className="gs-chev" width="14" height="14" viewBox="0 0 16 16" aria-hidden><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </button>
       <div className="gs-body" hidden={!open}>{done ? <p className="gs-text">All set.</p> : children}</div>
@@ -48,8 +57,8 @@ function Body({ id, gs }: { id: StepId; gs: GetStarted }) {
   if (id === "teammate")
     return gs.teammate ? (
       <>
-        <p className="gs-text">{gs.teammate.name} can read what you have connected. Open their page to see what they do and start their first look.</p>
-        <div className="gs-actions"><LinkButton variant="primary" href={`#/agents/${gs.teammate.key}`}>Open {gs.teammate.name}</LinkButton></div>
+        <p className="gs-text">{LOOK[gs.teammate.look](gs.teammate.name)}</p>
+        <div className="gs-actions"><LinkButton variant="primary" href={`#/agents/t/${gs.teammate.key}`}>Open {gs.teammate.name}</LinkButton></div>
       </>
     ) : (
       <>
@@ -76,6 +85,19 @@ export function GetStartedCard({ gs, reload, onSignIn }: { gs: GetStarted; reloa
   const steps = gs.steps;
   // The first item left is open until the owner opens another.
   const shown = open === undefined ? steps.find((s) => s.state === "todo")?.id ?? null : open;
+  // Skip, or take the skip back: the model step can't be skipped (nothing runs without one).
+  const skip = async (step: "teammate" | "reach", skipped: boolean) => {
+    setBusy(true);
+    setError("");
+    try {
+      await homeApi.skipStep(step, skipped);
+      await reload();
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      else setError((e as Error).message);
+    }
+    setBusy(false);
+  };
   const finish = async () => {
     setBusy(true);
     setError("");
@@ -96,11 +118,26 @@ export function GetStartedCard({ gs, reload, onSignIn }: { gs: GetStarted; reloa
       </header>
       <div className="gs-bars" aria-hidden>{steps.map((s) => <i key={s.id} className={s.state === "done" ? "on" : ""} />)}</div>
       <ol className="gs-items">
-        {steps.map((s, i) => (
+        {steps.map((s, i) => {
+          const skippable = s.id === "model" ? null : s.id;
+          return (
           <Item key={s.id} n={i + 1} step={s} title={titleOf(s.id, gs)} open={shown === s.id} onToggle={() => setOpen(shown === s.id ? null : s.id)} tag={s.id === "model" ? "Required" : undefined}>
-            <Body id={s.id} gs={gs} />
+            {!skippable ? (
+              <Body id={s.id} gs={gs} />
+            ) : s.state === "skipped" ? (
+              <>
+                <p className="gs-text">You skipped this. It is here whenever you want it.</p>
+                <div className="gs-actions"><Button size="sm" disabled={busy} onClick={() => void skip(skippable, false)}>Set it up</Button></div>
+              </>
+            ) : (
+              <>
+                <Body id={s.id} gs={gs} />
+                <div className="gs-actions"><Button variant="quiet" size="sm" disabled={busy} title="Skip this step: you can still set it up later" onClick={() => void skip(skippable, true)}>Skip this step</Button></div>
+              </>
+            )}
           </Item>
-        ))}
+          );
+        })}
       </ol>
       <p className="gs-skip"><Button variant="quiet" size="sm" disabled={busy} title="Skip what is left: you can still set each thing up later" onClick={() => void finish()}>{busy ? "Finishing…" : "Finish setup"}</Button></p>
       {error && <p className="gs-error" role="alert">{error}</p>}
@@ -109,16 +146,34 @@ export function GetStartedCard({ gs, reload, onSignIn }: { gs: GetStarted; reloa
 }
 
 const STARTER = "What can you help me with before I connect anything?";
+const DRAFT = "draft:home-ask";
+const readDraft = () => {
+  try {
+    return localStorage.getItem(DRAFT) ?? STARTER;
+    // ignore: no storage: the suggestion shows
+  } catch {
+    return STARTER;
+  }
+};
+const keepDraft = (text: string | null) => {
+  try {
+    if (text === null) localStorage.removeItem(DRAFT);
+    else localStorage.setItem(DRAFT, text);
+    // ignore: no storage: the draft isn't kept
+  } catch {}
+};
 
-/** Home's ask box: a suggested question, prefilled and never sent for the owner. It opens Ask Aiden with the words in the composer. Secondary while Get started is open (one primary per screen). */
+/** Home's ask box: a suggested question, prefilled only while the owner has no draft of their own (it survives a trip to another page). Never sent for the owner: it opens Ask Aiden with the words in the composer. Secondary while Get started is open (one primary per screen). */
 export function HomeAsk({ secondary }: { secondary: boolean }) {
-  const [text, setText] = useState(STARTER);
+  const [text, setText] = useState(readDraft);
+  const edit = (t: string) => (setText(t), keepDraft(t));
+  const ask = () => (keepDraft(null), openAsk({ text: text.trim() }), setText(STARTER));
   return (
     <section className="gs-ask ui-card enter" aria-label="Ask Aiden">
       <label className="gs-ask-label" htmlFor="home-ask">Ask Aiden</label>
-      <textarea id="home-ask" rows={2} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && text.trim()) openAsk({ text: text.trim() }); }} />
+      <textarea id="home-ask" rows={2} value={text} onChange={(e) => edit(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && text.trim()) ask(); }} />
       <div className="gs-actions">
-        <Button variant={secondary ? "default" : "primary"} className="press" disabled={!text.trim()} onClick={() => openAsk({ text: text.trim() })}>Ask Aiden</Button>
+        <Button variant={secondary ? "default" : "primary"} className="press" disabled={!text.trim()} onClick={ask}>Ask Aiden</Button>
         {text === STARTER && <span className="gs-hint">A suggested first question. Replace it with your own.</span>}
       </div>
     </section>

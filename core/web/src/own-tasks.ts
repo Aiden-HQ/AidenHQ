@@ -49,9 +49,10 @@ const dayDate = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString(unde
 /** Where a task came from: the labels that name a source (util SOURCE_NAMES), each with an icon kind. */
 const KINDS: Record<string, "chat" | "mail" | "calendar" | "pr" | "doc"> = { "needs-response": "chat", email: "mail", "meeting-action": "calendar", "needs-review": "pr", engineer: "pr" };
 export const SOURCES = Object.fromEntries(Object.entries(SOURCE_NAMES).map(([label, name]) => [label, { name, kind: KINDS[label] ?? "doc" }])) as Record<string, { name: string; kind: "chat" | "mail" | "calendar" | "pr" | "doc" }>;
-export function sourceOf(c: Pick<Card, "labels">): { name: string; kind: "chat" | "mail" | "calendar" | "pr" | "doc" } {
+/** `name` is absent for a task made on the board itself: the default source is not worth saying on every row. */
+export function sourceOf(c: Pick<Card, "labels">): { name?: string; kind: "chat" | "mail" | "calendar" | "pr" | "doc" } {
   const l = c.labels.find((x) => SOURCES[x.name]);
-  return l ? SOURCES[l.name]! : { name: "Board", kind: "doc" };
+  return l ? SOURCES[l.name]! : { kind: "doc" };
 }
 
 /** An amber line for a task that waits: a person's reply (Intake's "Reply to <person>: …"), or something owed to the owner. */
@@ -100,6 +101,9 @@ export function progressOf(c: WorkCard): string {
 /** Short names on rows: "You" for the owner, "Codex" for "Engineer · Codex". */
 export const shortName = (a: Pick<Assignee, "kind" | "name"> | undefined) => (!a ? "" : a.kind === "me" ? "You" : a.name.replace(/^Engineer · /, ""));
 export const personOf = (assignees: Assignee[], key: string | null | undefined) => (key ? assignees.find((a) => a.key === key) : undefined);
+
+/** The agent that filed a task: the board's `filedBy` carries the agent's name, not its id (core/src/board/reads/tasks.ts CARD). */
+export const filerOf = (assignees: Assignee[], filedBy: string | null | undefined) => (filedBy ? assignees.find((a) => a.kind === "agent" && a.name === filedBy) : undefined);
 
 /** A finished task has no one to hand it to. */
 export const assignable = (c: Pick<Card, "status">) => c.status !== "done" && c.status !== "cancelled";

@@ -1,18 +1,20 @@
 // The chat pane: a conversation with one agent. Each agent has one continuous chat, a task (`chat_task`) whose comments are
 // the thread; a message is a comment from the owner and the reply streams in as it is written, then the journaled reply
 // replaces it. Earlier chats open read-only. Shown on a teammate's page (Teammate.tsx) and in Ask Aiden (AskAiden.tsx).
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnswerForm } from "./AnswerForm";
 import { ApprovalCard } from "./ApprovalCard";
 import { CloseIcon } from "./components";
 import { agentReplies, addDelta, foldNotes, lineOf, liveOf, prefixOf, shortTitle, type Line, type Stream } from "./conversation";
 import { useEvents } from "./events";
-import { chatApi, streamPath, type Thread } from "./kernel-chat";
-import { SignInRequired } from "./kernel";
+import { takesChat } from "./kernel-agents";
+import { StaleAnswer } from "./kernel-tasks";
+import { chatApi, sendRequests, streamPath, type Thread } from "./kernel-chat";
+import { HttpStatusError, SignInRequired } from "./kernel";
 import { Markdown } from "./markdown";
 import { QUERIES, chatsQuery, threadQuery, useQuery } from "./queries";
 import { SkeletonLines } from "./Skeleton";
-import { Face } from "./ui";
+import { Face, Tag } from "./ui";
 import { MAX_FILE, clockOpts, elapsed, fileSize, stampOpts } from "./util";
 
 type Toast = (text: string) => void;
@@ -28,7 +30,7 @@ function dayLabel(iso: string): string {
 /** Whom "@" offers: the agents with a chat. */
 export function useMates(onSignIn: () => void): Mate[] {
   const roster = useQuery(QUERIES.chatAgents, onSignIn).data?.roster ?? [];
-  return useMemo(() => roster.filter((a) => a.hasChat).map((a) => ({ key: a.key, name: a.name })), [roster]);
+  return useMemo(() => roster.filter(takesChat).map((a) => ({ key: a.key, name: a.name })), [roster]);
 }
 
 /** The agent's face: its own key seeds it, so a rename never changes it. */
@@ -36,13 +38,13 @@ const Speaker = ({ name, size, mates }: { name: string; size: number; mates: Mat
 
 // ------------------------------------------------------------------ the conversation
 
-type Chat = { agent: { key: string; name: string }; mobile: boolean; mates: Mate[]; go: (h: string) => void; onSignIn: () => void; toast: Toast; /** Ask Aiden: the header drops the agent's face. */ compact?: boolean; /** A message the caller takes instead (Ask Aiden: "@Max …" goes to Max's chat); true when it did. */ intercept?: (text: string) => Promise<boolean>; /** Words to put in the composer once (a bumped `n` seeds again), and example asks for the empty chat. */ seed?: { text: string; n: number }; starters?: string[]; /** The empty chat's words. */ empty?: React.ReactNode };
+type Chat = { agent: { key: string; name: string }; mobile: boolean; mates: Mate[]; go: (h: string) => void; onSignIn: () => void; toast: Toast; /** Ask Aiden: the header drops the agent's face. */ compact?: boolean; /** A message the caller takes instead (Ask Aiden: "@Max …" goes to Max's chat); true when it did. */ intercept?: (text: string, files: File[]) => Promise<boolean>; /** Words to put in the composer once (a bumped `n` seeds again), and example asks for the empty chat. */ seed?: { text: string; n: number }; /** Called with the seed's `n` once a composer started from it. */ onSeeded?: (n: number) => void; starters?: string[]; /** The empty chat's words. */ empty?: React.ReactNode };
 
 /**
  * One chat task's thread. `live`: it takes messages (the agent's current chat); an earlier chat is read-only, with no
  * composer and no live text. `bare`: no header.
  */
-export function Conversation({ agent, task, live, mobile, mates, go, onSignIn, toast, compact, intercept, seed, starters, empty }: Chat & { task: string; live: boolean }) {
+export function Conversation({ agent, task, live, mobile, mates, go, onSignIn, toast, compact, intercept, seed, onSeeded, starters, empty }: Chat & { task: string; live: boolean }) {
   const query = useQuery(threadQuery(task), onSignIn);
   const thread = query.data ?? null;
   const load = query.reload;
@@ -79,14 +81,16 @@ export function Conversation({ agent, task, live, mobile, mates, go, onSignIn, t
   }, [live, task, load]);
   useEffect(() => void (stream && replies > startedAt.current && setStream(null)), [replies, stream]);
 
+  const requests = useRef(sendRequests());
   const send = async (text: string, files: File[]) => {
-    if (intercept && !files.length && (await intercept(text))) return;
+    if (intercept && (await intercept(text, files))) return;
     const id = Date.now() + Math.random();
     setSending((p) => [...p, { id, text, files: files.map((f) => f.name) }]);
     (stick.current = true), setAtEnd(true);
     try {
       for (const f of files) await chatApi.attach(task, f);
-      if (text.trim()) await chatApi.send(agent.key, text);
+      if (text.trim()) await chatApi.send(agent.key, text, requests.current.idFor(text));
+      requests.current.landed();
       await Promise.resolve(load());
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
@@ -95,8 +99,35 @@ export function Conversation({ agent, task, live, mobile, mates, go, onSignIn, t
       setSending((p) => p.filter((x) => x.id !== id));
     }
   };
-  const answer = (text: string) => chatApi.comment(task, text).then(() => load());
+  // A stale answer (the question was replaced) says so under the form, and the thread is read again to show the new question.
+  const answer = (text: string) => {
+    const wait = thread?.waiting?.wait;
+    if (!wait) return Promise.reject(new Error("There is no question to answer."));
+    return chatApi.answer(task, text, wait).then(() => load(), (e) => (e instanceof StaleAnswer && void load(), Promise.reject(e)));
+  };
   const retry = () => chatApi.retry(task).then(() => load(), (e: Error) => toast(`Couldn't retry: ${e.message}`));
+  // Stops the run in progress; the refusal (a delivery still unsettled) is said as it is.
+  const stop = async () => {
+    try {
+      const r = await chatApi.stop(task);
+      await Promise.resolve(load());
+      return r.stopped ? "" : "Nothing was running.";
+    } catch (e) {
+      if (e instanceof SignInRequired) return onSignIn(), "";
+      return e instanceof HttpStatusError ? e.message : `Couldn't stop: ${(e as Error).message}`;
+    }
+  };
+  const notRight = useCallback(
+    (reply: string, text: string) =>
+      chatApi.notRight(task, text, reply).then(
+        () => void load(),
+        (e: Error) => {
+          if (e instanceof SignInRequired) onSignIn();
+          throw e;
+        },
+      ),
+    [task, load, onSignIn],
+  );
 
   const lines = useMemo(() => foldNotes((thread?.comments ?? []).map(lineOf)), [thread?.comments]);
   const lastAgent = useMemo(() => thread?.comments.findLast((c) => c.author.kind === "agent" && c.kind === "comment")?.id, [thread?.comments]);
@@ -133,11 +164,11 @@ export function Conversation({ agent, task, live, mobile, mates, go, onSignIn, t
         return (
           <div key={"type" in l ? l.key : l.id} className="conv-item">
             {sep && <div className="day-sep">{dayLabel(at)}</div>}
-            {"type" in l ? <NoteFold lines={l.items} from={l.at} until={l.until} prefix={prefix} /> : <LineView l={l} mates={mates} prefix={prefix} />}
+            {"type" in l ? <NoteFold lines={l.items} from={l.at} until={l.until} prefix={prefix} /> : <LineView l={l} mates={mates} prefix={prefix} notRight={live ? notRight : undefined} />}
           </div>
         );
       }),
-    [lines, mates, prefix],
+    [lines, mates, prefix, live, notRight],
   );
 
   const head = (
@@ -219,11 +250,11 @@ export function Conversation({ agent, task, live, mobile, mates, go, onSignIn, t
         {!atEnd && <button className="jump-end" onClick={toEnd} aria-label="Jump to the latest message">↓</button>}
         {live ? (
           <>
-            <LiveRow state={state} name={agent.name} since={thread.attempts[0]?.startedAt} why={thread.attempts[0]?.why} streaming={!!stream?.text} retry={retry} decisions={thread.decisions.length} />
-            <Composer key={seed?.n ?? 0} initialText={seed?.text} starters={starters} placeholder={`Message ${agent.name}`} draftKey={`draft:${task}`} mobile={mobile} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} dropZone />
+            <LiveRow state={state} name={agent.name} since={thread.attempts[0]?.startedAt} why={thread.attempts[0]?.why} streaming={!!stream?.text} retry={retry} stop={stop} decisions={thread.decisions.length} />
+            <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={starters} placeholder={`Message ${agent.name}`} draftKey={`draft:${task}`} mobile={mobile} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} dropZone />
           </>
         ) : (
-          <div className="live-row muted">An earlier chat, read only. <a href={`#/agents/${agent.key}`}>Back to the current chat</a></div>
+          <div className="live-row muted">An earlier chat, read only. <a href={`#/agents/t/${agent.key}`}>Back to the current chat</a></div>
         )}
       </section>
       {!mobile && sheet && (
@@ -248,7 +279,9 @@ export function Conversation({ agent, task, live, mobile, mates, go, onSignIn, t
 export function AgentChat({ agent, ...rest }: Chat) {
   const chats = useQuery(chatsQuery(agent.key), rest.onSignIn);
   useEvents(["chat"], chats.reload);
-  const current = chats.data?.current;
+  // The chat task is made by the first message (the kernel's POST /api/agents/:key/chat): until then `current` is null.
+  const [made, setMade] = useState<string | null>(null);
+  const current = chats.data?.current ?? made;
   if (current) return <Conversation key={current} agent={agent} task={current} live {...rest} />;
   return (
     <div className="chatpane">
@@ -256,7 +289,7 @@ export function AgentChat({ agent, ...rest }: Chat) {
         {chats.error ? (
           <div className="alert">Couldn't open {agent.name}'s chat: {chats.error} <button className="link-btn" onClick={() => void chats.reload()}>Retry</button></div>
         ) : chats.data ? (
-          <p className="conv-empty muted">{agent.name} has no chat yet.</p>
+          <FirstMessage agent={agent} {...rest} started={(task) => (setMade(task), void chats.reload())} />
         ) : (
           <div className="sk-conv" role="status" aria-label="Opening the chat"><SkeletonLines lines={3} /></div>
         )}
@@ -265,13 +298,54 @@ export function AgentChat({ agent, ...rest }: Chat) {
   );
 }
 
+/** A chat that doesn't exist yet: the composer alone. Its first message makes the chat, then the pane shows the thread. */
+function FirstMessage({ agent, mobile, mates, onSignIn, intercept, seed, onSeeded, starters, empty, started }: Chat & { started: (task: string) => void }) {
+  const requests = useRef(sendRequests());
+  const send = async (text: string, files: File[]) => {
+    if (intercept && (await intercept(text, files))) return;
+    if (!text.trim()) return;
+    try {
+      // Files attach to the chat task, which the first message makes: the box takes words only until a chat exists.
+      if (files.length) throw new Error("Send a message first; files can go with the next one.");
+      const r = await chatApi.send(agent.key, text, requests.current.idFor(text));
+      requests.current.landed();
+      started(r.task);
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      throw e;
+    }
+  };
+  return (
+    <>
+      <div className="conv-scroll">
+        <div className="conv-inner"><p className="conv-empty muted">{empty ?? `Say hello to ${agent.name}: the first message starts your chat.`}</p></div>
+      </div>
+      <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={starters} placeholder={`Message ${agent.name}`} draftKey={`draft:first:${agent.key}`} mobile={mobile} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} />
+    </>
+  );
+}
+
 /** A closed chat, read only (`#/agents/<key>/c/<chat>`). */
 export const EarlierChat = (p: Omit<Chat, "intercept" | "seed" | "starters" | "compact" | "empty"> & { task: string }) => <Conversation key={p.task} live={false} {...p} />;
 
 // ------------------------------------------------------------------ lines
 
-const LineView = memo(function LineView({ l, mates, prefix }: { l: Line; mates: Mate[]; prefix: string }) {
+const LineView = memo(function LineView({ l, mates, prefix, notRight }: { l: Line; mates: Mate[]; prefix: string; /** Files a correction on this reply (a live chat's agent replies only). */ notRight?: (reply: string, text: string) => Promise<unknown> }) {
   const [expanded, setExpanded] = useState(false);
+  const [fixing, setFixing] = useState(false);
+  const [fix, setFix] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [told, setTold] = useState(false);
+  // The box closes and clears only when the correction went; a failure keeps the text and says why.
+  const sendFix = () => {
+    setBusy(true);
+    setProblem("");
+    notRight!(l.id, fix.trim()).then(
+      () => (setFixing(false), setFix(""), setTold(true)),
+      (e: Error) => setProblem(e.message),
+    ).finally(() => setBusy(false));
+  };
   if (l.who === "me")
     return (
       <div className="msg owner">
@@ -284,7 +358,7 @@ const LineView = memo(function LineView({ l, mates, prefix }: { l: Line; mates: 
   return (
     <div className={`msg agent${l.who === "other" ? " other" : ""}`}>
       <div className="msg-who">
-        <Speaker name={l.name} size={26} mates={mates} /> <b className="msg-name">{l.name}</b> <span className="msg-time">{clock(l.at)}</span>
+        <Speaker name={l.name} size={26} mates={mates} /> <b className="msg-name">{l.name}</b> <span className="msg-time">{clock(l.at)}</span>{l.corrected && <Tag tone="needs" title="You marked this reply as not right">Not right</Tag>}
       </div>
       <div className={`bubble${long && !expanded ? " clipped" : ""}`}>
         {l.fenced ? (
@@ -295,7 +369,35 @@ const LineView = memo(function LineView({ l, mates, prefix }: { l: Line; mates: 
         )}
       </div>
       {long && <button className="link-btn small" onClick={() => setExpanded(!expanded)}>{expanded ? "Show less" : "Show more"}</button>}
-      {/* TODO(board-api G): "Not right" (file a correction on this reply) goes here once the API has its route. */}
+      {l.who === "agent" && notRight && !l.corrected && (
+        <>
+          <div className="msg-actions">
+            {told ? (
+              <span className="muted small" role="status">Noted: {l.name} has your correction.</span>
+            ) : (
+              <button className="link-btn small" aria-expanded={fixing} onClick={() => setFixing(!fixing)} title="Tell the agent this reply was wrong (recorded as a correction)">Not right</button>
+            )}
+          </div>
+          {fixing && (
+            <>
+            <div className="not-right">
+              <input
+                autoFocus
+                placeholder="What's not right, in one line"
+                value={fix}
+                maxLength={500}
+                disabled={busy}
+                onChange={(e) => setFix(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && fix.trim() && !busy && sendFix()}
+                aria-label="What's not right"
+              />
+              <button className="btn primary" disabled={!fix.trim() || busy} onClick={sendFix}>Send</button>
+            </div>
+            {problem && <p className="q-error msg-problem" role="alert">{problem}</p>}
+            </>
+          )}
+        </>
+      )}
     </div>
   );
 });
@@ -325,8 +427,10 @@ function NoteFold({ lines, from, until, prefix }: { lines: Line[]; from: string;
 }
 
 /** One live row above the composer: what the agent is doing, or why it stopped. */
-function LiveRow({ state, name, since, why, streaming, retry, decisions }: { state: ReturnType<typeof liveOf>; name: string; since?: string; why?: string | null; streaming: boolean; retry: () => void; decisions: number }) {
+function LiveRow({ state, name, since, why, streaming, retry, stop, decisions }: { state: ReturnType<typeof liveOf>; name: string; since?: string; why?: string | null; streaming: boolean; retry: () => void; /** Resolves with what to tell the owner ("" when it went). */ stop: () => Promise<string>; decisions: number }) {
   const [, tick] = useState(0);
+  const [stopping, setStopping] = useState(false);
+  const [stopNote, setStopNote] = useState("");
   useEffect(() => {
     if (state !== "working") return;
     const t = setInterval(() => tick((n) => n + 1), 1_000);
@@ -338,8 +442,9 @@ function LiveRow({ state, name, since, why, streaming, retry, decisions }: { sta
         <div className="live-line">
           <span className="pulse" /> <b>{name}</b> <span className="shimmer">{streaming ? "is writing" : "is working"}</span>
           {since && <span className="live-clock">{elapsed(since)}</span>}
-          {/* TODO(board-api G): Stop goes here once the API has a route that stops a running attempt. */}
+          <button className="btn" disabled={stopping} title="End this run: nothing more happens until you write again" onClick={() => (setStopping(true), setStopNote(""), void stop().then(setStopNote).finally(() => setStopping(false)))}>Stop</button>
         </div>
+        {stopNote && <p className="q-error" role="alert">{stopNote}</p>}
       </div>
     );
   if (state === "queued") return <div className="live-row">Queued: {name} starts when free.</div>;
@@ -402,15 +507,18 @@ function Details({ thread, go }: { thread: Thread; go: (h: string) => void }) {
 export type Mate = { key: string; name: string };
 export const handleOf = (a: Mate) => a.name.replace(/\s+/g, "");
 
-export function Composer({ initialText, placeholder, draftKey, mobile, crew = [], autoFocus, onSend, starters = [], dropZone }: { initialText?: string; placeholder: string; draftKey: string; mobile: boolean; crew?: Mate[]; autoFocus?: boolean; onSend: (text: string, files: File[]) => Promise<void>; starters?: string[]; dropZone?: boolean }) {
+export function Composer({ initialText, onSeeded, placeholder, draftKey, mobile, crew = [], autoFocus, onSend, starters = [], dropZone }: { initialText?: string; /** Called once when the box started from `initialText`. */ onSeeded?: () => void; placeholder: string; draftKey: string; mobile: boolean; crew?: Mate[]; autoFocus?: boolean; onSend: (text: string, files: File[]) => Promise<void>; starters?: string[]; dropZone?: boolean }) {
   const [text, setText] = useState(() => {
-    if (initialText) return initialText;
+    let draft = "";
     try {
-      return localStorage.getItem(draftKey) ?? "";
+      draft = localStorage.getItem(draftKey) ?? "";
     } catch {
-      return "";
+      /* ignore: no storage: there is no draft to keep */
     }
+    // Words handed in (a module's message, a prefilled ask) go after the unsent draft, never over it.
+    return initialText ? (draft.trim() ? `${draft.trimEnd()}\n\n${initialText}` : initialText) : draft;
   });
+  useEffect(() => void (initialText && onSeeded?.()), []); // eslint-disable-line react-hooks/exhaustive-deps
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
@@ -484,14 +592,18 @@ export function Composer({ initialText, placeholder, draftKey, mobile, crew = []
     const t = text;
     const f = files;
     setBusy(true);
-    setText("");
-    setFiles([]);
+    setNote("");
+    // The words stay in the box (and so in the saved draft) until the kernel has them: a chat switched away from and
+    // back to mid-send still shows them if the send fails. The box is read-only meanwhile.
     try {
       await onSend(t, f);
+      try {
+        localStorage.removeItem(draftKey);
+      // ignore: no storage: there is no draft to drop
+      } catch {}
+      setText("");
+      setFiles([]);
     } catch (e) {
-      // Nothing is lost: the words and files come back to the box.
-      setText(t);
-      setFiles(f);
       setNote(`Couldn't send: ${(e as Error).message}`);
     } finally {
       setBusy(false);
@@ -535,6 +647,7 @@ export function Composer({ initialText, placeholder, draftKey, mobile, crew = []
         <textarea
           ref={box}
           rows={1}
+          readOnly={busy}
           autoFocus={autoFocus}
           placeholder={placeholder}
           value={text}

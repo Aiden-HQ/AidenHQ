@@ -4,7 +4,7 @@
 import { useState } from "react";
 import { AssignTrigger } from "./AssignTrigger";
 import type { Board, Card, WorkCard } from "./kernel-tasks";
-import { assignable, personOf, progressOf, shortName, sourceOf, waitingOf } from "./own-tasks";
+import { assignable, filerOf, personOf, progressOf, shortName, sourceOf, waitingOf } from "./own-tasks";
 import { Button, Monogram, Segmented } from "./ui";
 import { hueClass } from "./ui/hue";
 import { Icon } from "./ui/icons";
@@ -68,7 +68,7 @@ export function BoardCard({ c, board, active, onOpen, onAssign, assigning, onRet
 /** One of the owner's own tasks as a card: what it waits on or where it came from, who filed it, and the Assign control. */
 export function MineCard({ c, board, active, onOpen, onAssign, assigning, onDone }: { c: Card; board: Board; active: boolean; onOpen: () => void; onAssign: AssignOpen; assigning?: string; onDone: () => void }) {
   const wait = waitingOf(c);
-  const from = personOf(board.assignees, c.filedBy);
+  const from = filerOf(board.assignees, c.filedBy);
   // A finished task (a search's Done column) is read-only: no drag, no Done, nothing to hand over.
   const open = assignable(c);
   return (
@@ -89,10 +89,12 @@ export function MineCard({ c, board, active, onOpen, onAssign, assigning, onDone
       <button type="button" className="aw-title" data-open onClick={(e) => (stop(e), onOpen())}>
         {c.title}
       </button>
-      <div className={`aw-status${wait ? " wait" : ""}`}>
-        <i aria-hidden />
-        <span>{wait ?? sourceOf(c).name}</span>
-      </div>
+      {(wait ?? sourceOf(c).name) && (
+        <div className={`aw-status${wait ? " wait" : ""}`}>
+          <i aria-hidden />
+          <span>{wait ?? sourceOf(c).name}</span>
+        </div>
+      )}
       <div className="aw-foot">
         {open && (
           <button type="button" className="ap-assign" aria-haspopup="dialog" aria-expanded={assigning === c.id} aria-label={`Assign ${c.title}`} onClick={(e) => (stop(e), onAssign(c, e.currentTarget))} onPointerDown={stop}>

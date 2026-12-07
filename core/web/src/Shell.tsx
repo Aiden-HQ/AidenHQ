@@ -4,12 +4,13 @@
 // page is App.tsx's.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { peek } from "./cache";
+import { chatApi } from "./kernel-chat";
 import { prefetchView, QUERIES } from "./queries";
 import { CATEGORIES } from "./settings-layout";
 import { openAsk, useAskOpen } from "./AskAiden";
 import type { C, Of } from "./kernel";
-import type { RosterAgent } from "./kernel-agents";
-import type { ModuleRow } from "./types";
+import { takesChat, type RosterAgent } from "./kernel-agents";
+import type { ModuleRow } from "./kernel-modules";
 import { Face, Kbd } from "./ui";
 import { Icon, isIcon, type IconName } from "./ui/icons";
 import { THEMES, setTheme, useTheme } from "./ui/theme";
@@ -256,7 +257,6 @@ export function BottomBar({ view, needs, working, onNav, pages, page, go, reconn
             )}
             <div className="bb-sep" />
             <div className="bb-two">
-              {link("brief", "Today's brief", "brief", "#/brief")}
               <button type="button" className="sn-item" onClick={() => (setMore(false), onPalette())}>
                 <Icon name="search" />
                 <span className="sn-label">Search</span>
@@ -300,6 +300,14 @@ export function Palette({ open, onClose, go, roster, onNewTask, tasks = [] }: { 
     requestAnimationFrame(() => input.current?.focus());
   }, [open]);
   const theme = useTheme();
+  // Earlier conversations, read fresh each time the palette opens (their text is never cached on the device).
+  const [earlier, setEarlier] = useState<{ agent: RosterAgent; id: string; title: string }[]>([]);
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    void Promise.all(roster.filter(takesChat).map((a) => chatApi.chats(a.key).then((c) => c.earlier.map((e) => ({ agent: a, id: e.task.id, title: e.task.title })), () => []))).then((rows) => live && setEarlier(rows.flat()));
+    return () => void (live = false);
+  }, [open, roster]);
   const entries = useMemo<Entry[]>(() => {
     if (!open) return [];
     const nav = (hash: string) => () => (onClose(), go(hash));
@@ -313,13 +321,13 @@ export function Palette({ open, onClose, go, roster, onNewTask, tasks = [] }: { 
       ...(Object.entries(ITEMS) as [NavView, Item][]).map(([v, i]) => ({ id: `v-${v}`, kind: "Go to", label: i.name, icon: i.icon, run: nav(i.href) })),
       ...byOrder(pages).map((p) => ({ id: `pg-${p.id}`, kind: "Go to", label: p.title, icon: iconOf(p), run: nav(pageHref(p)) })),
       ...CATEGORIES.map((c) => ({ id: `s-${c.key}`, kind: "Settings", label: c.name, icon: "settings" as const, run: nav(`#/settings/${c.key}`) })),
-      ...roster.filter((a) => a.hasChat).map((a) => ({ id: `a-${a.key}`, kind: "Teammate", label: a.name, icon: "agents" as const, run: nav(`#/agents/${a.key}`) })),
-      ...roster.filter((a) => !a.hasChat).map((a) => ({ id: `a-${a.key}`, kind: "Agent", label: a.name, icon: "agents" as const, run: nav(`#/agents/all/${a.key}`) })),
-      { id: "brief", kind: "Go to", label: "Today's brief", hint: "b", icon: "brief", run: nav("#/brief") },
+      ...roster.filter(takesChat).map((a) => ({ id: `a-${a.key}`, kind: "Teammate", label: a.name, icon: "agents" as const, run: nav(`#/agents/t/${a.key}`) })),
+      ...roster.filter((a) => !takesChat(a)).map((a) => ({ id: `a-${a.key}`, kind: "Agent", label: a.name, icon: "agents" as const, run: nav(`#/agents/all/${a.key}`) })),
+      ...earlier.map((c) => ({ id: `chat-${c.id}`, kind: "Chat", label: c.title, hint: c.agent.name, icon: "chat" as const, run: nav(`#/agents/t/${c.agent.key}/c/${c.id}`) })),
       ...modules.map((m) => ({ id: `m-${m.name}`, kind: "Module", label: m.title || m.name, hint: m.description, icon: "modules" as const, run: nav(`#/agents/modules/${m.name}`) })),
       { id: "help", kind: "Go to", label: "Keyboard shortcuts", icon: "help", run: nav("#/help") },
     ];
-  }, [open, roster, go, onClose, onNewTask, tasks, theme]);
+  }, [open, roster, earlier, go, onClose, onNewTask, tasks, theme]);
 
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase();

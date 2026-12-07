@@ -133,13 +133,16 @@ export function TaskPage({ refId, t, onClose, toast, mobile }: { refId: string; 
 
 const PRIORITIES = [["none", "No priority"], ["low", "Low"], ["medium", "Normal"], ["high", "High"], ["urgent", "Urgent"]] as const;
 
-/** Priority and labels: the task's own fields, saved through plan. */
+/** Priority and labels: the task's own fields, saved through plan. Labels are discrete chips (a name may hold a comma); the
+ * text being typed is its own state, so a refresh of the task never replaces it. */
 function Fields({ issue, busy, plan }: { issue: IssueView; busy: boolean; plan: (p: TaskPlan) => Promise<unknown> }) {
-  const [labels, setLabels] = useState(issue.labels.map((l) => l.name).join(", "));
-  useEffect(() => setLabels(issue.labels.map((l) => l.name).join(", ")), [issue.labels]);
-  const save = () => {
-    const next = [...new Set(labels.split(",").map((l) => l.trim()).filter(Boolean))];
-    if (next.join() !== issue.labels.map((l) => l.name).join()) void plan({ labels: next });
+  const [typed, setTyped] = useState("");
+  const names = issue.labels.map((l) => l.name);
+  const add = () => {
+    const name = typed.trim();
+    if (!name) return;
+    if (!names.includes(name)) void plan({ labels: [...names, name] }).then(() => setTyped(""));
+    else setTyped("");
   };
   return (
     <div className="tp-fields">
@@ -149,7 +152,13 @@ function Fields({ issue, busy, plan }: { issue: IssueView; busy: boolean; plan: 
         </select>
         <Icon name="chevron" size={12} />
       </label>
-      <input aria-label="Labels" placeholder="Labels, comma-separated" value={labels} disabled={busy} onChange={(e) => setLabels(e.target.value)} onBlur={save} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), save())} />
+      {names.map((n) => (
+        <span key={n} className="tp-chip">
+          {n}
+          <button type="button" aria-label={`Remove label ${n}`} disabled={busy} onClick={() => void plan({ labels: names.filter((x) => x !== n) })}><CloseIcon /></button>
+        </span>
+      ))}
+      <input aria-label="Add a label" placeholder="Add a label" value={typed} disabled={busy} onChange={(e) => setTyped(e.target.value)} onBlur={add} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), add())} />
     </div>
   );
 }

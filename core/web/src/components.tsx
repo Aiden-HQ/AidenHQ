@@ -1,22 +1,7 @@
-// Small shared parts: a running agent's plan, the menu popover, a date step, icons and the credit line.
+// Small shared parts: the menu popover, a date step, icons and the credit line.
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { PlanItem } from "./types";
 import { addDays } from "./util";
-
-/** A running agent's own task list: done, the one it's on, and what's next. */
-export function Plan({ items }: { items: PlanItem[] }) {
-  const done = items.filter((i) => i.state === "done").length;
-  return (
-    <ol className="plan" aria-label={`Task list, ${done} of ${items.length} done`}>
-      {items.map((i, n) => (
-        <li key={n} className={`plan-${i.state}`}>
-          {i.text}
-        </li>
-      ))}
-    </ol>
-  );
-}
 
 /**
  * A menu opened from a button. It's drawn on the page itself, over everything (the drawer too), below

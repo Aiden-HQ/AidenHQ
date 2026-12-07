@@ -13,7 +13,7 @@ export const opsApi = {
   runNow: (id: string, request: string) => kernel.post<Of<typeof C.RunStarted>>(path`/api/schedules/${id}/run`, { request }),
   saveSchedule: (schedule: string, field: "paused" | "cron" | "tz", value: unknown, base: number) =>
     kernel.post<Saved>("/api/settings", { changes: [{ subject: { kind: "schedule", schedule, field }, value, base }] }),
-  decisions: () => kernel.get<Of<typeof C.DecisionsList>>("/api/writes"),
+  decisions: (limit: number) => kernel.get<Of<typeof C.DecisionsList>>("/api/writes", { limit }),
   explain: (id: string, full?: boolean) => kernel.get<Explanation>(path`/api/writes/${id}`, full ? { full: "true" } : undefined),
   trace: (id: string) => kernel.get<RunTrace>(path`/api/attempts/${id}`),
 };

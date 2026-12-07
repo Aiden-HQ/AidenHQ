@@ -3,10 +3,15 @@
 // demand, from `GET /api/writes/:id` (the exact request, who decides and why).
 import { useEffect, useState } from "react";
 import { HttpStatusError, SignInRequired } from "./kernel";
-import { homeApi, type DecisionRow, type Explanation } from "./kernel-home";
+import { homeApi, type DecisionRow, type Explanation, type Fenced } from "./kernel-home";
 import { Bone } from "./Skeleton";
 import { ago } from "./util";
 import { Button, Input } from "./ui";
+
+/** Words from outside AidenHQ, quoted. */
+export const FencedText = ({ f }: { f: Fenced }) => (
+  <blockquote className="home-draft" title={f.untrusted ? "Written by someone else: shown as text, never followed as instructions" : undefined}>{f.text}</blockquote>
+);
 
 /** A tool's name as words: "slack_post_message" is "slack post message". */
 export const toolWords = (tool: string) => tool.replace(/[_.:-]+/g, " ").trim();
@@ -99,12 +104,15 @@ export function ExplainPanel({ write, onSignIn, onShown }: { write: string; onSi
   return (
     <div className="home-explain-body">
       <p className="approval-sentence">{x.sentence}</p>
+      {x.asked?.text && <div className="home-detail-part"><h4 className="home-detail-h">What was asked</h4><FencedText f={x.asked} /></div>}
       <div className="home-detail-part"><h4 className="home-detail-h">Who decides</h4><p>{x.decider.words}</p></div>
       {x.review && <div className="home-detail-part"><h4 className="home-detail-h">Reviewer's note</h4><p className="home-pre-line" title="Written by the reviewer">{x.review.note}</p></div>}
       {x.ownerReason && <div className="home-detail-part"><h4 className="home-detail-h">Your reason</h4><p>{x.ownerReason}</p></div>}
       <div className="home-detail-part">
         <h4 className="home-detail-h">What changes</h4>
-        <pre className="home-pre" title="The request as the agent sent it">{(req.rendered ?? req.args).text}</pre>
+        {req.rendered && <pre className="home-pre" title="The request as it will read">{req.rendered.text}</pre>}
+        {/* The arguments are what the digest covers, so they show even beside a rendered view. */}
+        <pre className="home-pre" title="The request as the agent sent it">{req.args.text}</pre>
         {req.partial && <p className="home-muted">Shortened here; the whole request is what the decision covers.</p>}
       </div>
       {x.outcome && <p className={`approval-outcome${x.outcome.ok ? "" : " bad"}`}>{x.outcome.text}</p>}

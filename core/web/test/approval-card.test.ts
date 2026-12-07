@@ -9,7 +9,7 @@ import { stubGlobal, unstubAllGlobals } from "./stubs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const d: DecisionRow = { id: "w1", decision: { id: "d1", state: "pending", digest: "sha256:9f2c", expiresAt: "2026-12-09T00:00:00Z" }, task: null, agent: { key: "max", name: "Max" }, connection: "gmail", tool: "delete_thread", state: "awaiting_decision", decidedBy: null, via: null, reason: null, outcome: null, createdAt: "2026-12-07T06:00:00Z" };
+const d: DecisionRow = { id: "w1", decision: { id: "d1", state: "pending", digest: "sha256:9f2c", expiresAt: "2026-12-09T00:00:00Z", stale: false }, task: null, agent: { key: "max", name: "Max" }, connection: "gmail", tool: "delete_thread", state: "awaiting_decision", decidedBy: null, via: null, reason: null, outcome: null, createdAt: "2026-12-07T06:00:00Z" };
 const explanation = (partial: boolean) => ({ id: "w1", sentence: "Delete the thread", decider: { kind: "pending-owner", words: "You decide" }, path: [], review: null, ownerReason: null, asked: null, request: { connection: "gmail", tool: "delete_thread", account: null, args: { text: '{"thread":"Weekly"}', untrusted: true }, rendered: null, partial }, digest: "sha256:9f2c", outcome: null });
 
 let root: Root | undefined;
@@ -70,4 +70,14 @@ it("turns Approve off again when the request is hidden and reopened, until it sh
   await act(async () => button("Hide").click());
   await act(async () => button("Explain").click());
   expect(button("Approve").disabled).toBe(true);
+});
+
+it("shows the ask the request came from, fenced as someone else's words", async () => {
+  stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ ...explanation(false), asked: { text: "Never spend over $50", untrusted: true } }) })));
+  const el = document.createElement("div");
+  document.body.append(el);
+  root = createRoot(el);
+  await act(async () => root!.render(createElement("ul", null, createElement(ApprovalCard, { d, open: () => {}, inline: true }))));
+  await act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+  expect(el.querySelector("blockquote.home-draft")?.textContent).toBe("Never spend over $50");
 });

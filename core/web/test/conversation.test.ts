@@ -11,6 +11,10 @@ describe("a chat's live word", () => {
     expect(liveOf({ attempts: [attempt("done")], waiting: null })).toBe("idle");
     expect(liveOf({ attempts: [], waiting: null })).toBe("idle");
   });
+  it("asks for the owner's reply even while the parked attempt has not ended", () => {
+    const waiting = { kind: "reply" as const, toOwner: true, since: at } as never;
+    expect(liveOf({ attempts: [attempt("running", null)], waiting })).toBe("asking");
+  });
   it("is queued only when the task's work is queued", () => {
     expect(liveOf({ attempts: [attempt("done")], waiting: null, working: { agent: "Aiden", since: null, queued: true } })).toBe("queued");
   });

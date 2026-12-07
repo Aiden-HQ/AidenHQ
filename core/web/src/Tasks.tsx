@@ -9,7 +9,7 @@ import { DateForm, Popover } from "./components";
 import { BoardCard, BoardColumns, LayoutSwitch, MineCard, useLayoutMode, type AssignOpen } from "./DelegatedBoard";
 import { BUCKETS, BUCKET_NAMES, prefixOf, tasksApi, type Board, type Bucket, type Card, type IssueView, type WorkCard } from "./kernel-tasks";
 import { Markdown } from "./markdown";
-import { DELEGATED, NEW_ROWS, SECTIONS, SOURCES, assignable, cardsOf, delegatedCount, delegatedOf, mineCount, nextWeekOf, personOf, progressOf, sectionOf, shortName, sourceOf, upcomingGroups, waitingOf, type Section } from "./own-tasks";
+import { DELEGATED, NEW_ROWS, SECTIONS, SOURCES, assignable, cardsOf, delegatedCount, delegatedOf, filerOf, mineCount, nextWeekOf, personOf, progressOf, sectionOf, shortName, sourceOf, upcomingGroups, waitingOf, type Section } from "./own-tasks";
 import { NOTE_TEXT, useTaskSearch } from "./search";
 import { hintOf, useTaskKeys, type TaskAction } from "./task-keys";
 import type { TasksState, Toast } from "./tasks-state";
@@ -52,8 +52,8 @@ export function TasksTabs({ tab, counts }: { tab: TasksTab | "scheduled"; counts
 
 /** One filter set for every view: a project, a source (a label's name), an agent (who filed it, or who holds an agent's task). */
 type Filters = { project?: string; source?: string; agent?: string };
-const keeps = (f: Filters, hits: ReadonlySet<string> | undefined) => (c: Card) =>
-  (!f.project || c.projectId === f.project) && (!f.source || c.labels.some((l) => l.name === f.source)) && (!f.agent || c.filedBy === f.agent || c.assignee === f.agent) && (!hits || hits.has(c.id));
+const keeps = (f: Filters, hits: ReadonlySet<string> | undefined, board: Board) => (c: Card) =>
+  (!f.project || c.projectId === f.project) && (!f.source || c.labels.some((l) => l.name === f.source)) && (!f.agent || filerOf(board.assignees, c.filedBy)?.key === f.agent || c.assignee === f.agent) && (!hits || hits.has(c.id));
 
 function TaskFilters({ filters, onChange, board }: { filters: Filters; onChange: (f: Filters) => void; board: Board }) {
   const sel = (k: keyof Filters, name: string, options: [string, string][]) => (
@@ -227,8 +227,10 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
   const [assigning, setAssigning] = useState<{ card: Card; anchor: HTMLElement } | null>(null);
   const onAssign: AssignOpen = (card, anchor) => setAssigning((cur) => (cur?.anchor === anchor ? null : { card, anchor }));
   const [later, setLater] = useState<{ card: Card; anchor: HTMLElement; noSomeday?: boolean } | null>(null);
-  const [creating, setCreating] = useState(false);
-  useLayoutEffect(() => void (create && (setCreating(true), onCreate?.())), [create]);
+  // The open dialog's number (0: closed): a finished request closes only the dialog that sent it, never a newer draft.
+  const [creating, setCreating] = useState(0);
+  const dialogs = useRef(0);
+  useLayoutEffect(() => void (create && (setCreating(++dialogs.current), onCreate?.())), [create]);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const flip = (id: string) => setExpanded((s) => { const n = new Set(s); if (!n.delete(id)) n.add(id); return n; });
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -242,13 +244,14 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
   const searchRef = useRef<HTMLInputElement>(null);
 
   const narrowed = !!query.trim() || Object.values(filters).some(Boolean);
-  const keep = keeps(filters, query.trim() ? found.hits : undefined);
+  const keep = keeps(filters, query.trim() ? found.hits : undefined, board);
   const mine = useMemo(() => Object.fromEntries(BUCKETS.map((b) => [b, board.buckets[b].filter(keep)])) as Board["buckets"], [board, filters, found.hits, query]);
   const lanes = useMemo(() => delegatedOf(board.work.filter(keep)), [board, filters, found.hits, query]);
   const done = board.done.filter(keep);
-  // Matches the board doesn't hold (closed a while ago): listed by title, each opening its task page.
-  const held = new Set([...BUCKETS.flatMap((b) => board.buckets[b]), ...board.work, ...board.done].map((c) => c.id));
-  const elsewhere = query.trim() ? found.rows.filter((r) => !held.has(r.id)) : [];
+  // Matches no section shows (closed a while ago, or done and its column off): listed by title, each opening its task page.
+  // A search hit carries no project, label or agent, so while a filter is on the older matches can't be filtered and are left out.
+  const held = new Set([...BUCKETS.flatMap((b) => board.buckets[b]), ...board.work, ...(tab === "all" && showDone ? board.done : [])].map((c) => c.id));
+  const elsewhere = query.trim() && !Object.values(filters).some(Boolean) ? found.rows.filter((r) => !held.has(r.id)) : []; // TODO(board api G): SearchHit lacks projectId, labels, filedBy and assignee
   const counts = { mine: mineCount(board.buckets), delegated: delegatedCount(delegatedOf(board.work)) };
   const today = todayIn(board.timezone);
   const mergeTargets = BUCKETS.flatMap((b) => board.buckets[b]);
@@ -300,7 +303,7 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
       const el = e.target as HTMLElement;
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || document.querySelector("dialog[open], .popover, .ap-scrim, .drawer-backdrop")) return;
       if (e.key === "/") (e.preventDefault(), searchRef.current?.focus());
-      else if (e.key === "c" || e.key === "n") (e.preventDefault(), setCreating(true));
+      else if (e.key === "c" || e.key === "n") (e.preventDefault(), setCreating(++dialogs.current));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -313,7 +316,7 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
     const w = tab === "delegated" ? (c as WorkCard) : undefined;
     const wait = w ? undefined : waitingOf(c);
     const src = sourceOf(c);
-    const filer = personOf(board.assignees, c.filedBy);
+    const filer = filerOf(board.assignees, c.filedBy);
     const holder = personOf(board.assignees, c.assignee);
     const project = board.projects.find((x) => x.id === c.projectId)?.name;
     return {
@@ -331,7 +334,7 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
       onOpen: () => (setAt(c.id), setOpen(c.id)),
       meta: (
         <>
-          <span className={`tk-ctx${wait || w?.lane === "needs_you" ? " warn" : w?.failed ? " bad" : ""}`}>{w ? progressOf(w) : (wait ?? src.name)}</span>
+          <span className={`tk-ctx${wait || w?.lane === "needs_you" ? " warn" : w?.failed ? " bad" : ""}`}>{w ? progressOf(w) : (wait ?? src.name ?? "")}</span>
           <span className="tk-chip">{project && <span className="tk-proj"><i aria-hidden />{project}</span>}</span>
           <span className="tk-by">
             {!w ? (
@@ -457,7 +460,7 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
           {tab !== "all" && <LayoutSwitch mode={mode} onChange={tab === "mine" ? setMineMode : setDelegatedMode} />}
           {tab === "all" && <button type="button" className={`btn${showDone ? " on" : ""}`} aria-pressed={showDone} onClick={() => setShowDone(!showDone)}>Done</button>}
           {!mobile && search}
-          <button type="button" className="btn primary" onClick={() => setCreating(true)} title="New task (c)" aria-label="New task">
+          <button type="button" className="btn primary" onClick={() => setCreating(++dialogs.current)} title="New task (c)" aria-label="New task">
             <Icon name="plus" size={14} /> {!mobile && <span className="tt-newlabel">New task</span>}
           </button>
         </div>
@@ -499,7 +502,7 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
         </Popover>
       )}
       {assigning && <AssignPicker key={assigning.card.id} card={assigning.card} anchor={assigning.anchor} board={board} mobile={mobile} onAssign={(to, note) => void t.actions.assign(assigning.card, to, note)} onClose={() => setAssigning(null)} />}
-      {creating && <NewTask board={board} onClose={() => setCreating(false)} onCreated={(title, agent) => (setCreating(false), toast(agent ? `Added · ${agent} is on it` : `Added ${title} to New`), void t.reload())} />}
+      {creating > 0 && <NewTask key={creating} board={board} onClose={() => setCreating(0)} onCreated={(title, agent) => (setCreating((cur) => (cur === creating ? 0 : cur)), toast(agent ? `Added · ${agent} is on it` : `Added ${title} to New`), void t.reload())} />}
     </>
   );
 }
@@ -523,7 +526,7 @@ function TaskDrawer({ card, board, t, section, mergeTargets, onClose, onAssign, 
   const w = "lane" in card ? (card as WorkCard) : undefined;
   const mine = card.assignee === "me";
   const owner = personOf(board.assignees, card.assignee);
-  const filer = personOf(board.assignees, card.filedBy);
+  const filer = filerOf(board.assignees, card.filedBy);
   const project = board.projects.find((x) => x.id === card.projectId)?.name;
   const prefix = prefixOf(board);
   const facts: [string, React.ReactNode][] = [
@@ -603,8 +606,12 @@ export function TaskBody({ issue, prefix, toast, onChanged }: { issue: IssueView
 }
 
 /** The thread, oldest first, and the box that writes on it. Words that did not come from the owner are fenced as data. */
+// Unsent comments by task: opening a sub-task or a run unmounts the box, coming back finds the words again.
+const commentDrafts = new Map<string, string>();
+
 function Activity({ issue, prefix, toast, onChanged }: { issue: IssueView; prefix: string; toast: Toast; onChanged: () => void }) {
-  const [text, setText] = useState("");
+  const [text, setTextNow] = useState(commentDrafts.get(issue.id) ?? "");
+  const setText = (v: string) => (v ? commentDrafts.set(issue.id, v) : commentDrafts.delete(issue.id), setTextNow(v));
   const [sending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
   const typed = useRef(0);

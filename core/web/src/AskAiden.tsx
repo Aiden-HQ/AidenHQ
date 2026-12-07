@@ -3,7 +3,7 @@
 // and the panel shows it. Earlier chats are a plain list, each opened read-only. Open state lives in memory only.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AgentChat, useMates } from "./ChatPane";
-import { chatApi } from "./kernel-chat";
+import { chatApi, sendRequests } from "./kernel-chat";
 import { SignInRequired } from "./kernel";
 import { QUERIES, chatsQuery, useQuery } from "./queries";
 import { askKey } from "./Shell";
@@ -56,6 +56,7 @@ function AskPanel({ mobile, go, onSignIn, toast }: Props) {
   useSyncExternalStore(subscribe, () => store.n);
   const open = store.open;
   const [history, setHistory] = useState(false);
+  const handoffs = useRef(sendRequests());
   const mates = useMates(onSignIn);
   const roster = useQuery(QUERIES.chatAgents, onSignIn).data?.roster ?? [];
   const agent = roster.find((r) => r.key === store.agent) ?? { key: store.agent, name: store.agent === FRONT ? "Aiden" : store.agent };
@@ -77,12 +78,15 @@ function AskPanel({ mobile, go, onSignIn, toast }: Props) {
   }, [open, agent.key, history]);
 
   /** "@Max …": the rest of the message goes to Max's chat, and the panel shows that chat. */
-  const intercept = async (text: string) => {
+  const intercept = async (text: string, files: File[]) => {
     const m = /^@(\S+)\s*([\s\S]*)$/.exec(text.trim());
     const to = m && mates.find((x) => x.name.replace(/\s+/g, "").toLowerCase() === m[1]!.toLowerCase());
     if (!m || !to) return false;
+    // A handoff carries words only: refuse before anything is uploaded to Aiden's chat.
+    if (files.length) throw new Error(`Files can't go with an @${to.name.replace(/\s+/g, "")} handoff. Open ${to.name}'s chat to send them.`);
     try {
-      if (m[2]!.trim()) await chatApi.send(to.key, m[2]!.trim());
+      if (m[2]!.trim()) await chatApi.send(to.key, m[2]!.trim(), handoffs.current.idFor(m[2]!.trim()));
+      handoffs.current.landed();
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
       throw e;
@@ -100,10 +104,13 @@ function AskPanel({ mobile, go, onSignIn, toast }: Props) {
     </Button>
   );
   // A prefilled message (openAsk({ text })) seeds the composer once; it then lives in the saved draft, so edits survive a remount.
-  const seed = useRef({ text: "", n: 0, last: "" });
-  if (store.text && store.text !== seed.current.last) seed.current = { text: store.text, n: seed.current.n + 1, last: store.text };
+  // It is Aiden's composer that takes it, once: after that the draft is the truth (a remount, or Max's composer, gets none).
+  const seed = useRef({ text: "", n: 0, last: "", used: false });
+  if (store.text && store.text !== seed.current.last) seed.current = { text: store.text, n: seed.current.n + 1, last: store.text, used: false };
   if (!store.text) seed.current.last = "";
-  const seeded = seed.current;
+  // Used once a composer started from it: not while the chat is still loading, when no composer exists to take it.
+  const onSeeded = useCallback((n: number) => void (seed.current.n === n && !seed.current.used && ((seed.current.used = true), emit())), []);
+  const seeded = agent.key === FRONT && !seed.current.used ? seed.current : { text: "", n: seed.current.n };
   return (
     <div id="ask-aiden" ref={root} className="ask-aiden">
       <SidePanel
@@ -125,7 +132,7 @@ function AskPanel({ mobile, go, onSignIn, toast }: Props) {
               <ul className="ask-list">
                 {earlier.map((c) => (
                   <li key={c.task.id}>
-                    <a className="ask-row lift" href={`#/agents/${agent.key}/c/${c.task.id}`} onClick={() => (setHistory(false), mobile && close())}>
+                    <a className="ask-row lift" href={`#/agents/t/${agent.key}/c/${c.task.id}`} onClick={() => (setHistory(false), mobile && close())}>
                       <b>{c.task.title}</b>
                       <time>{ago(c.updatedAt)}</time>
                     </a>
@@ -137,7 +144,7 @@ function AskPanel({ mobile, go, onSignIn, toast }: Props) {
             )}
           </div>
         ) : (
-          <AgentChat key={agent.key} agent={agent} mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact intercept={intercept} seed={{ text: seeded.text, n: seeded.n }} starters={agent.key === FRONT ? STARTERS : undefined} empty={agent.key === FRONT ? <>Ask about anything your team is doing, or hand Aiden something to take off your plate. Start with @ to talk to a teammate. <Kbd>{askKey}</Kbd> opens and closes this.</> : undefined} />
+          <AgentChat key={agent.key} agent={agent} mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact intercept={intercept} seed={{ text: seeded.text, n: seeded.n }} onSeeded={onSeeded} starters={agent.key === FRONT ? STARTERS : undefined} empty={agent.key === FRONT ? <>Ask about anything your team is doing, or hand Aiden something to take off your plate. Start with @ to talk to a teammate. <Kbd>{askKey}</Kbd> opens and closes this.</> : undefined} />
         )}
       </SidePanel>
     </div>

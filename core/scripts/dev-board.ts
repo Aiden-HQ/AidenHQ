@@ -1,6 +1,6 @@
 // `bun run dev:board [--state fresh|empty|full] [--slow <ms>]`: the Board web on a real kernel, for working on the UI.
 // It starts the core with the Board on its one listener over a fresh database (Postgres at DATABASE_URL, else `bun run db`'s),
-// seeds neutral fixtures (scripts/seed-board.ts), signs the owner in, and starts Vite on :5173 (the printed URL), which proxies
+// seeds neutral fixtures (scripts/seed-board.ts), signs the owner in, and starts Vite on :5173, or BOARD_PORT (the printed URL), which proxies
 // the kernel's paths with that session. Agents run scripted bodies, so nothing calls a model. Ctrl-C stops everything and drops
 // the database.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -8,7 +8,8 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { world } from "../test/fixture.ts";
+import { hostWorld } from "../test/modhost-world.ts";
+import { devModulesDir } from "./dev-modules.ts";
 import { seedBoard, STATES } from "./seed-board.ts";
 
 const web = fileURLToPath(new URL("../web/", import.meta.url));
@@ -17,22 +18,27 @@ const flag = (name: string) => { const i = args.indexOf(`--${name}`); return i <
 const state = STATES.find((s) => s === (flag("state") ?? "full")) ?? (console.error("--state is fresh, empty or full"), process.exit(2));
 const slow = flag("slow");
 const kernelPort = Number(process.env.KERNEL_PORT ?? 3128);
-const VITE = "http://localhost:5173";
+const vitePort = Number(process.env.BOARD_PORT ?? 5173);
+const VITE = `http://localhost:${vitePort}`;
 if (slow !== undefined && !/^\d+$/.test(slow)) { console.error("--slow is a number of milliseconds"); process.exit(2); }
 
 if (!process.env.DATABASE_URL && spawnSync("docker", ["compose", "-f", "compose.dev.yaml", "up", "-d", "--wait"], { cwd: fileURLToPath(new URL("..", import.meta.url)), stdio: "inherit" }).status !== 0) process.exit(1);
 if (!existsSync(`${web}node_modules`) && spawnSync("bun", ["install", "--frozen-lockfile", "--ignore-scripts"], { cwd: web, stdio: "inherit" }).status !== 0) process.exit(1);
 
 // The board's public origin is Vite's, so the kernel's same-origin check accepts the proxied writes.
-const w = await world({ board: { listen: { port: kernelPort, hostname: "127.0.0.1" }, origin: VITE } });
+// The real module host over the official modules (core/modules, scripts/dev-modules.ts), so Agents, Connections and Hire show what an install shows.
+// Nothing connects: credentials resolve to none, so every connection stays not connected unless the seed marks it.
+const w = await hostWorld({ withBoard: { listen: { port: kernelPort, hostname: "127.0.0.1" }, origin: VITE }, dirs: { official: devModulesDir() } });
 // From here every exit, a failed start or Ctrl-C mid-seed included, closes the world and drops its database.
 const children: ChildProcess[] = [];
 let stopping = false;
+const scripted = new AbortController(); // ends the seeded scripted bodies so closing the world can drain
 const hang = () => new Promise<never>(() => undefined);
 const stop = async (code = 0): Promise<never> => {
   if (stopping) return hang(); // already exiting
   stopping = true;
   for (const c of children) c.kill("SIGTERM");
+  scripted.abort();
   await w.close().catch(() => undefined);
   return process.exit(code);
 };
@@ -44,7 +50,7 @@ async function start() {
   if (!http) throw new Error("the board option starts the listener");
   // The fixture's owner has no password: Alex signs up and signs in for real.
   await w.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [w.ownerId]));
-  if (typeof (await w.core.identity.signUpOwner(w.ws, owner)) !== "string") throw new Error("sign-up failed");
+  if (typeof (await w.core.identity.signUp(w.ws, owner, "owner")) !== "string") throw new Error("sign-up failed");
   const enrolled = await w.core.identity.enrollTotp(owner);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
   const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
@@ -56,14 +62,14 @@ async function start() {
     if (!r.ok) throw new Error(`${path} answered ${r.status}: ${await r.text()}`);
     return r.json();
   };
-  await seedBoard(w, state, post);
+  await seedBoard(w, state, post, scripted.signal);
   return { url: http.url, cookie };
 }
 const owner = { email: "alex@example.com", name: "Alex", password: "dev-board password" };
 const { url, cookie } = await start().catch((e: unknown) => (console.error(e), stop(1)));
 if (stopping) await hang();
 
-const vite = spawn("bun", ["run", "dev"], { cwd: web, stdio: "inherit", env: { ...process.env, KERNEL_URL: url, BOARD_COOKIE: cookie, ...(slow ? { BOARD_SLOW_MS: slow } : {}) } });
+const vite = spawn("bun", ["run", "dev"], { cwd: web, stdio: "inherit", env: { ...process.env, BOARD_PORT: String(vitePort), KERNEL_URL: url, BOARD_COOKIE: cookie, ...(slow ? { BOARD_SLOW_MS: slow } : {}) } });
 children.push(vite);
 vite.on("exit", (code) => void stop(code ?? 1));
 console.log(`board dev (${state}${slow ? `, ${slow} ms` : ""}): ${VITE} (kernel ${url}, signed in as ${owner.email})`);

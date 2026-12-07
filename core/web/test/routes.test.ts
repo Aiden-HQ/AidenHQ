@@ -12,7 +12,8 @@ const CASES: [string, string, Route["kind"]][] = [
   ["team/agents/fleet-steward/handbook", "agents/all/fleet-steward/handbook", "agent"],
   ["team/agents", "agents/all", "agents"],
   ["team", "agents", "teammates"],
-  ["team/open-loops/c/WOR-12?text=hi", "agents/open-loops/c/WOR-12?text=hi", "teammate"],
+  ["team/open-loops/c/WOR-12?text=hi", "agents/t/open-loops/c/WOR-12?text=hi", "teammate"],
+  ["agents/flow-bot/c/WOR-12", "agents/t/flow-bot/c/WOR-12", "teammate"],
   ["team/hire?install=pr-digest", "agents/hire?install=pr-digest", "hire"],
   ["team/modules/maintainer/settings", "agents/modules/maintainer/settings", "module"],
   ["team/m/code-review/runs", "agents/m/code-review/runs", "page"],
@@ -23,6 +24,8 @@ const CASES: [string, string, Route["kind"]][] = [
   ["fleet/library?entry=pr-digest", "agents/library?entry=pr-digest", "library"],
   ["settings/connections", "connections", "connections"],
   ["settings/connections/add?name=Linear", "connections/add?name=Linear", "connections"],
+  ["settings/modules", "agents/modules", "modules"],
+  ["settings/skills", "agents/library", "library"],
   ["setup/google?return=scheduled", "connections/setup/google?return=scheduled", "setup"],
   ["tasks/sessions/WOR-3?new=1", "agents", "teammates"],
   ["tasks/sessions", "agents", "teammates"],
@@ -41,14 +44,25 @@ describe("routes", () => {
       expect(location.hash).toBe(`#/${to}`);
     }
   });
+  it("opens an invitation's own page, signed out", () => {
+    location.hash = "#/invite/ahqi_eyJlIjoxfQ.abc-_123";
+    expect(parseRoute()).toEqual({ kind: "invite", code: "ahqi_eyJlIjoxfQ.abc-_123" });
+    location.hash = "#/invite/not-a-code";
+    expect(parseRoute().kind).toBe("home");
+  });
   it("never moves the addresses agents link, or the new doors", () => {
     for (const h of ["t/WOR-7", "approvals/k-00000000000000a1", "r/j-0123456789abcdef", "agents", "agents/all", "connections", "tasks?view=mine", "settings/spend"]) expect(movedTo(h)).toBeNull();
   });
   it("keeps a teammate's key off the Agents door's own pages", () => {
     location.hash = "#/agents/library";
     expect(parseRoute().kind).toBe("library");
-    location.hash = "#/agents/nora";
+    location.hash = "#/agents/t/nora";
     expect(parseRoute()).toEqual({ kind: "teammate", key: "nora" });
+    // A teammate whose key is a page's name still opens its own page.
+    location.hash = "#/agents/t/flow";
+    expect(parseRoute()).toEqual({ kind: "teammate", key: "flow" });
+    location.hash = "#/agents/flow";
+    expect(parseRoute().kind).toBe("flow");
   });
   it("closes a task opened from Agents back to Agents, not Home", async () => {
     await mountApp("#/agents");

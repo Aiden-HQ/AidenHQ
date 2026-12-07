@@ -134,6 +134,18 @@ describe("Tasks › Mine", () => {
   });
 });
 
+describe("Tasks › source", () => {
+  it("says nothing for a board task and names any other source", async () => {
+    const b = board();
+    b.buckets.today = [card(2, "Write the plan"), card(7, "Reply to Sam", { labels: [{ name: "email", color: "#888" }] })];
+    const { el } = await mount("mine", (path) => (path === "/api/board" ? answer(b) : undefined));
+    const ctx = (title: string) => [...el.querySelectorAll<HTMLElement>(".ui-digest-row, [role=listitem], li")].find((r) => r.textContent?.includes(title))?.querySelector(".tk-ctx")?.textContent;
+    expect(ctx("Write the plan")).toBe("");
+    expect(ctx("Reply to Sam")).toBe("Email");
+    expect([...el.querySelectorAll(".tk-ctx")].some((c) => c.textContent === "Board")).toBe(false);
+  });
+});
+
 describe("Tasks › Delegated", () => {
   it("puts each agent task in its kernel lane, and a failed one offers Try again", async () => {
     expect(Object.fromEntries(Object.entries(delegatedOf(board().work)).map(([k, v]) => [k, v.map((c) => c.title)]))).toEqual({
@@ -210,6 +222,37 @@ describe("quick add", () => {
     await act(async () => void input.form!.requestSubmit());
     await settle();
     expect(input.value).toBe("");
+  });
+});
+
+describe("review fixes", () => {
+  it("Move to Tomorrow dates the carried tasks tomorrow in the board's zone", async () => {
+    const { el, sent } = await mount("all");
+    await click([...el.querySelectorAll("button")].find((b) => b.textContent === "Move to Tomorrow"));
+    const plan = sent.find((s) => s.path === `/api/tasks/${uuid(2)}/plan`);
+    expect(plan?.body).toEqual({ bucket: "tomorrow", planOn: plus(1) });
+  });
+  it("leaves the keys to Ask Aiden's panel", async () => {
+    const { el, sent } = await mount("mine");
+    await key("j");
+    const panel = document.createElement("div");
+    panel.id = "ask-aiden";
+    const btn = document.createElement("button");
+    panel.append(btn);
+    document.body.append(panel);
+    btn.focus();
+    await key("x");
+    expect(posts(sent)).toEqual([]);
+    expect(el).toBeTruthy();
+  });
+  it("matches a filing agent by the name the board carries", async () => {
+    const { el } = await mount("mine", (path) => (path === "/api/board" ? answer({ ...board(), buckets: { ...board().buckets, triage: [card(1, "Triage the inbox", { filedBy: "Iris" }), card(7, "Other thing")] } }) : undefined));
+    const sel = el.querySelector<HTMLSelectElement>('select[aria-label="Agent"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(sel, "iris");
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(titles(section(el, "New"))).toEqual(["Triage the inbox"]);
   });
 });
 

@@ -1,6 +1,7 @@
 // The chat's calls on the kernel's Board API (core/src/board/routes.ts). Each agent has one continuous chat: a task
 // (`chat_task`) whose comments are the conversation. Ids in paths are task ids (uuids), never identifiers.
 import { kernel, path, type C, type Of } from "./kernel";
+import { answerTask } from "./kernel-tasks";
 
 export type Chats = Of<typeof C.Chats>;
 export type ChatRow = Of<typeof C.ChatRow>;
@@ -16,6 +17,15 @@ const base64 = async (file: File) => {
   return btoa(out);
 };
 
+/** One request id per send, kept until it lands: a retry of the same words resends it, so the kernel posts them once. */
+export function sendRequests() {
+  let held: { text: string; id: string } | null = null;
+  return {
+    idFor: (text: string) => (held?.text === text ? held.id : (held = { text, id: crypto.randomUUID() }).id),
+    landed: () => void (held = null),
+  };
+}
+
 export const chatApi = {
   /** The roster: who the composer offers for @-mentions (`hasChat`) and their faces. */
   agents: () => kernel.get<Of<typeof C.Agents>>("/api/agents"),
@@ -23,10 +33,14 @@ export const chatApi = {
   chats: (agent: string) => kernel.get<Chats>(path`/api/agents/${agent}/chats`),
   /** The conversation: the task's comments. */
   thread: (task: string) => kernel.get<Thread>(path`/api/tasks/${task}`),
-  /** A message from the owner to the agent's chat. */
-  send: (agent: string, body: string) => kernel.post<Of<typeof C.Posted>>(path`/api/agents/${agent}/chat`, { body }),
-  /** A reply to the task's open question, as the owner's comment on that task. */
-  comment: (task: string, body: string) => kernel.post(path`/api/tasks/${task}/comments`, { body }),
+  /** A message from the owner to the agent's chat. `request` is made once per send and resent on a retry: a repeat returns the message already posted. */
+  send: (agent: string, body: string, request: string) => kernel.post<Of<typeof C.Posted>>(path`/api/agents/${agent}/chat`, { body, request }),
+  /** Ends the run in progress; refused (`delivery_pending`) while it waits on a delivery, so an unknown send is never hidden. */
+  stop: (task: string) => kernel.post<Of<typeof C.Stopped>>(path`/api/tasks/${task}/stop`),
+  /** "Not right": the owner's correction, tied to the agent reply it names. It wakes the agent. */
+  notRight: (task: string, text: string, reply: string) => kernel.post<Of<typeof C.Posted>>(path`/api/tasks/${task}/not-right`, { text, reply }),
+  /** A reply to the task's open question (`wait`: the question it answers), as the owner's comment on that task. */
+  answer: answerTask,
   retry: (task: string) => kernel.post(path`/api/tasks/${task}/retry`),
   attach: async (task: string, file: File) =>
     kernel.post(path`/api/tasks/${task}/attachments`, { name: file.name, mime: file.type || "application/octet-stream", data: await base64(file) }),

@@ -3,17 +3,18 @@
 // no data is left out, never shown empty. #/approvals/<id> opens that card in the detail drawer.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { HttpStatusError, SignInRequired } from "./kernel";
+import { StaleAnswer } from "./kernel-tasks";
 import { homeApi, type FaceRef, type Home, type NeedRow, type SinceItem, type Waiting } from "./kernel-home";
+import { tasksApi } from "./kernel-tasks";
 import { asks } from "./ApprovalCard";
 import { BatchReview, type CardRow } from "./BatchReview";
-import { useLive } from "./events";
 import { CardAlone, RowDetail, WaitingDetail, type Acts, type Receipt } from "./HomeDrawer";
 import { LaterMenu, localInstant } from "./LaterMenu";
 import { doneAction, needDom, needKey, laterRef, useNeedsKeys } from "./needs";
 import { QUERIES, useQuery } from "./queries";
 import { GetStartedCard, HomeAsk } from "./GettingStarted";
 import { Bone } from "./Skeleton";
-import { Banner, Button, DigestList, DigestRow, Face, Kbd, Monogram, Page, SectionCard, Tile, type FaceState } from "./ui";
+import { Banner, Button, DigestList, DigestRow, type DigestItem, Face, Kbd, Monogram, Page, SectionCard, Tile, type FaceState } from "./ui";
 import { addDays, ago, clockOpts, todayIn, untilLabel } from "./util";
 import "./home.css";
 
@@ -61,6 +62,33 @@ function useVisitSince(data: Home | undefined, fresh: boolean): Visit | null {
   return visit;
 }
 
+/** The full Needs you list ("View all N"): pages of 100 read from the top, refreshed whenever Home is, until `want` rows are in. */
+const NEEDS_PAGE = 100;
+const NO_ROWS: NeedRow[] = [];
+function useAllNeeds(open: boolean, asOf: string | undefined, onSignIn: () => void) {
+  const [rows, setRows] = useState<NeedRow[]>([]);
+  const [total, setTotal] = useState(0);
+  const [want, setWant] = useState(NEEDS_PAGE);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    (async () => {
+      const got: NeedRow[] = [];
+      let all = 0;
+      do {
+        const page = await homeApi.needs(got.length, NEEDS_PAGE);
+        got.push(...page.rows);
+        all = page.total;
+        if (!page.rows.length) break;
+      } while (got.length < Math.min(want, all));
+      if (live) (setRows(got), setTotal(all), setError(""));
+    })().catch((e) => live && (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)));
+    return () => void (live = false);
+  }, [open, asOf, want, onSignIn]);
+  return { rows: open ? rows : NO_ROWS, total, error, more: open && rows.length < total, showMore: () => setWant((w) => w + NEEDS_PAGE) };
+}
+
 /** `front`: Home is the page in front, no overlay (a task, a run) over it: only then do its keys work. `day`: the owner's tasks
  * (Your day); `onDone` checks one off, as Tasks does. */
 export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front, day, onDone }: { card?: string; name?: string; onSignIn: () => void; toast: Toast; mobile: boolean; timezone: string; front: boolean; day?: Day; onDone?: (id: string) => void }) {
@@ -68,8 +96,15 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
   const data = q.data;
   const reload = q.reload;
   const [pane, setPane] = useState<Pane>(null);
+  const [viewAll, setViewAll] = useState(false);
+  const allNeeds = useAllNeeds(viewAll, data?.asOf, onSignIn);
+  // The newest rows Home read, then (View all) the rest of the list below them.
+  const listedNeeds = useMemo(() => {
+    const top = data?.needs.rows ?? [];
+    return [...top, ...allNeeds.rows.filter((r) => !top.some((n) => needKey(n) === needKey(r)))];
+  }, [data?.needs.rows, allNeeds.rows]);
   const waitingOn = useWaitingOn(data?.waiting.rows ?? null, timezone, toast, reload, pane?.kind === "waiting" ? pane.id : null, (id) => setPane({ kind: "waiting", id }), onSignIn);
-  useLive(["home", "approvals", "tasks"], reload);
+  // The live refresh is App's (one settled read of this same query serves its badge and this page).
   // A snapshot loaded before this visit (an earlier one's) shows while this visit's own read runs; only a read of this visit is marked seen.
   const fresh = !!data && !q.stale;
   const since = useVisitSince(data, fresh);
@@ -91,20 +126,18 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
   // A receipt answers one wait: when the kernel lists the row again from a newer one (a follow-up question on the same task),
   // the receipt goes, so the new wait shows and can be answered.
   useEffect(() => {
-    const listed = data?.needs.rows ?? [];
     setReceipts((m) => {
-      const newer = [...m].filter(([k, r]) => listed.some((n) => needKey(n) === k && n.since > r.row.since));
+      const newer = [...m].filter(([k, r]) => listedNeeds.some((n) => needKey(n) === k && n.since > r.row.since));
       return newer.length ? new Map([...m].filter(([k]) => !newer.some(([x]) => x === k))) : m;
     });
-  }, [data?.needs.rows]);
+  }, [listedNeeds]);
   // A row with a receipt stays for the visit after a refetch leaves it out (answered, decided), with its receipt (so its open
   // drawer keeps it); one row per kind and id, newest first.
   const rows = useMemo(() => {
-    const listed = data?.needs.rows ?? [];
     const kept = new Map<string, NeedRow>();
-    for (const { row } of receipts.values()) if (!listed.some((n) => needKey(n) === needKey(row))) kept.set(needKey(row), row);
-    return [...listed, ...kept.values()].sort((a, b) => b.since.localeCompare(a.since));
-  }, [data?.needs.rows, receipts]);
+    for (const { row } of receipts.values()) if (!listedNeeds.some((n) => needKey(n) === needKey(row))) kept.set(needKey(row), row);
+    return [...listedNeeds, ...kept.values()].sort((a, b) => b.since.localeCompare(a.since));
+  }, [listedNeeds, receipts]);
   const shown = rows.filter((r) => !receipts.has(needKey(r)) || !gone.has(needKey(r)));
   const live = shown.filter((r) => !receipts.has(needKey(r)));
   // Select: tick several cards, then review and approve them together or reject them. Only cards with a pending decision can be ticked.
@@ -114,6 +147,10 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
   const [rejecting, setRejecting] = useState(false);
   const cards = live.filter((r): r is CardRow => r.kind === "approval" && r.decision.decision?.state === "pending");
   const picked = cards.filter((r) => ticked.has(needKey(r)));
+  // Every selected card was decided (each leaves `picked`): the review has nothing left to show, and must not reopen on the next tick.
+  useEffect(() => {
+    if (reviewing && !picked.length) setReviewing(false);
+  }, [reviewing, picked.length]);
   const stopSelecting = () => (setSelecting(false), setTicked(new Set()), setReviewing(false));
   const tick = (k: string) => setTicked((t) => { const n = new Set(t); if (n.has(k)) n.delete(k); else n.add(k); return n; });
 
@@ -129,8 +166,10 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
     io.observe(sinceEl);
     return () => io.disconnect();
   }, [sinceEl]);
-  // The drawer covers Home: what is behind it hasn't been seen.
-  const sheetOpen = !!pane;
+  // The drawer covers Home: what is behind it hasn't been seen. Only a drawer that is rendered covers it: its row may be gone.
+  const paneRow = pane?.kind === "row" ? rows.find((r) => needKey(r) === pane.key) : undefined;
+  const paneWaiting = pane?.kind === "waiting" ? waitingOn.rows.find((w) => w.id === pane.id) : undefined;
+  const sheetOpen = pane?.kind === "card" || !!paneRow || !!paneWaiting;
   const hasSince = !!since && since.items.length > 0;
   const sinceReady = !hasSince || (sinceInView && !sheetOpen);
   useLayoutEffect(() => {
@@ -147,9 +186,19 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
     return () => cancelAnimationFrame(f);
   }, [data, fresh, front, sinceReady]);
 
+  // A Later snooze ends at 08:00 in the owner's timezone with no event: read Home again at the next 08:00.
+  useEffect(() => {
+    const today = todayIn(timezone);
+    let at = Date.parse(localInstant(today, 8, timezone));
+    if (at <= Date.now()) at = Date.parse(localInstant(addDays(today, 1), 8, timezone));
+    const t = window.setTimeout(() => void reload(), Math.max(0, at - Date.now()) + 1000);
+    return () => clearTimeout(t);
+  }, [timezone, reload, data?.asOf]);
+
   const fail = (e: unknown, what: string) => {
     if (e instanceof SignInRequired) return onSignIn();
-    if (e instanceof HttpStatusError && e.status === 409) toast("Already handled, or it changed");
+    if (e instanceof StaleAnswer) toast(e.message);
+    else if (e instanceof HttpStatusError && e.status === 409) toast("Already handled, or it changed");
     else toast(`Couldn't ${what}: ${(e as Error).message}`);
     void reload();
   };
@@ -163,7 +212,7 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
     }
   };
   const acts: Acts = {
-    answer: (row, text) => attempt("answer", () => homeApi.comment(row.task.id, text)).then(() => receipt(row, { text: `Sent: ${text}` })),
+    answer: (row, text) => attempt("answer", () => homeApi.answer(row.task.id, text, row.wait)).then(() => receipt(row, { text: `Sent: ${text}` })),
     decided: (row, as) => receipt(row, { text: as === "approve" ? "Approved" : "Rejected" }),
     later: async (row, date) => {
       const ref = laterRef(row);
@@ -193,6 +242,8 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
     },
     resolve: (row, outcome) => attempt("save that", () => homeApi.resolve(row.write, outcome)).then(() => receipt(row, { text: outcome === "delivered" ? "Marked as arrived" : "Marked as not arrived" })),
   };
+  // Reopen: an agent closed the owner's task and it is still closed; the task is open again for them.
+  const reopen = (task: string) => tasksApi.reopen(task).then(() => void reload(), (e) => (fail(e, "reopen it"), Promise.reject(e)));
   const rejectPicked = async () => {
     setRejecting(true);
     let failed = 0;
@@ -242,14 +293,12 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
 
   if (!data) return <HomeSkeleton error={q.error} retry={reload} />;
   const gs = data.getStarted;
-  const paneRow = pane?.kind === "row" ? rows.find((r) => needKey(r) === pane.key) : undefined;
-  const paneWaiting = pane?.kind === "waiting" ? waitingOn.rows.find((w) => w.id === pane.id) : undefined;
-  const sinceCard = hasSince && <SinceCard visit={since} />;
+  const sinceCard = hasSince && <SinceCard visit={since} reopen={reopen} />;
   const todayCard = data.today && data.today.events.length > 0 ? <TodayCard today={data.today} /> : null;
   // The rows still open here: an answered row leaves the count at once, before the kernel catches up.
   const handledListed = [...receipts.values()].filter((r) => data.needs.rows.some((n) => needKey(n) === needKey(r.row))).length;
   const n = Math.max(0, data.needs.total - handledListed);
-  const more = data.needs.total - data.needs.rows.length;
+  const more = data.needs.total > data.needs.rows.length;
   // A row opens in a right drawer over the page (a full-screen sheet on a phone): Home underneath keeps its layout.
   const detail =
     pane?.kind === "row" && paneRow ? (
@@ -286,7 +335,7 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
                       </span>
                     )}
                     {cards.length > 0 && <button type="button" className="link-btn home-all" aria-pressed={selecting} onClick={() => (selecting ? stopSelecting() : setSelecting(true))}>{selecting ? "Cancel" : "Select"}</button>}
-                    {more > 0 && <a className="home-all" href="#/tasks?view=delegated">View all {data.needs.total} →</a>}
+                    {(more || viewAll) && <button type="button" className="link-btn home-all" aria-expanded={viewAll} onClick={() => setViewAll(!viewAll)}>{viewAll ? "Newest only" : `View all ${data.needs.total}`}</button>}
                   </>
                 }
               >
@@ -300,6 +349,8 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
                     );
                   })}
                 </div>
+                {viewAll && allNeeds.error && <p className="home-sub" role="alert">Couldn't load the rest: {allNeeds.error}</p>}
+                {allNeeds.more && <button type="button" className="link-btn home-all home-more-needs" onClick={allNeeds.showMore}>Show more ({allNeeds.total - allNeeds.rows.length} left)</button>}
                 {selecting && (
                   <div className="home-batch-bar" role="group" aria-label="Selected requests">
                     <span>{picked.length ? `${picked.length} selected` : "Tick the requests to decide together"}</span>
@@ -453,8 +504,20 @@ const groupsOf = (items: SinceItem[]) => {
 const sinceFace = (a: FaceRef | null, size: number) => (a ? face(a, size) : <Monogram name="Tasks" size={size} />);
 
 /** The top of what changed, grouped by teammate; "All N" opens every item in place, under the card. */
-function SinceCard({ visit }: { visit: Visit }) {
+function SinceCard({ visit, reopen }: { visit: Visit; reopen: (task: string) => Promise<unknown> }) {
   const [all, setAll] = useState(false);
+  // Items reopened here: Reopen gives way to a note, since the item keeps its place for the visit.
+  const [reopened, setReopened] = useState<ReadonlySet<string>>(new Set());
+  const [busy, setBusy] = useState<string | null>(null);
+  const extras = (i: SinceItem): Pick<DigestItem, "meta" | "actions"> => {
+    const k = itemKey(i);
+    if (!i.reopen || !i.task) return {};
+    if (reopened.has(k)) return { meta: "Reopened" };
+    const task = i.task.id;
+    // ignore: a failed reopen was already said (a toast); the button comes back
+    const go = () => (setBusy(k), reopen(task).then(() => setReopened((s) => new Set(s).add(k)), () => {}).finally(() => setBusy(null)));
+    return { actions: <Button size="sm" variant="primary" className="press" disabled={busy === k} title="Open the task again for its teammate" onClick={() => void go()}>Reopen</Button> };
+  };
   const groups = useMemo(() => groupsOf(visit.items), [visit.items]);
   const total = visit.total ?? visit.items.length;
   return (
@@ -470,7 +533,7 @@ function SinceCard({ visit }: { visit: Visit }) {
           {groups.map((g) => (
             <section key={g[0]!.agent?.key ?? "none"}>
               {g[0]!.agent && <b className="home-since-who">{g[0]!.agent.name}</b>}
-              <DigestList items={g.map((i, k) => ({ id: `${i.at}-${k}`, text: sinceText(i), title: i.text.text, meta: ago(i.at), open: i.task ? `#/t/${i.task.identifier}` : undefined }))} limit={g.length} />
+              <DigestList items={g.map((i, k) => ({ id: `${i.at}-${k}`, text: sinceText(i), title: i.text.text, meta: ago(i.at), open: i.task ? `#/t/${i.task.identifier}` : undefined, ...extras(i) }))} limit={g.length} />
             </section>
           ))}
         </div>
@@ -478,7 +541,7 @@ function SinceCard({ visit }: { visit: Visit }) {
         <DigestList
           items={groups.map((g) => {
             const latest = g[0]!;
-            return { id: latest.agent?.key ?? "none", face: sinceFace(latest.agent, 26), text: g.length > 1 ? <>{sinceText(latest)} <span className="home-more">+{g.length - 1} more</span></> : sinceText(latest), title: sinceText(latest), open: latest.task ? `#/t/${latest.task.identifier}` : undefined };
+            return { id: latest.agent?.key ?? "none", face: sinceFace(latest.agent, 26), text: g.length > 1 ? <>{sinceText(latest)} <span className="home-more">+{g.length - 1} more</span></> : sinceText(latest), title: sinceText(latest), open: latest.task ? `#/t/${latest.task.identifier}` : undefined, ...extras(latest) };
           })}
           limit={3}
         />
@@ -561,7 +624,7 @@ function TeamRow({ team }: { team: Home["team"] }) {
       </header>
       <div className="home-team-grid">
         {team.map((t) => (
-          <Tile key={t.agent.key} href={`#/agents/${t.agent.key}`} name={t.agent.key} title={t.agent.name} face={face(t.agent, 40, faceState(t.state))}>
+          <Tile key={t.agent.key} href={`#/agents/t/${t.agent.key}`} name={t.agent.key} title={t.agent.name} face={face(t.agent, 40, faceState(t.state))}>
             {STATE_WORDS[t.state]}
           </Tile>
         ))}

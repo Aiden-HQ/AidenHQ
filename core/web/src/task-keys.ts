@@ -48,7 +48,7 @@ export function useTaskKeys(view: TaskKeysView, on = true) {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
       const el = e.target as HTMLElement;
       if (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable) return;
-      if (document.querySelector(LAYERS)) return;
+      if (document.querySelector(LAYERS) || el.closest("#ask-aiden")) return;
       const k = keyOf(e.key);
       if (!k) return;
       const v = ref.current;

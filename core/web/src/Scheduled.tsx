@@ -62,6 +62,8 @@ function ScheduleRow({ r, reload, onSignIn }: { r: ScheduledRow; reload: () => P
   const [problem, setProblem] = useState("");
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState("");
+  // The cron revision the row showed when editing began: a change saved elsewhere since refreshes the row but not this base.
+  const [base, setBase] = useState(0);
   // One id per Run now press, kept until it succeeds, so a retry after a dropped answer starts the same single task.
   const [request, setRequest] = useState<string | null>(null);
   const act = async (f: () => Promise<string | void>) => {
@@ -99,8 +101,8 @@ function ScheduleRow({ r, reload, onSignIn }: { r: ScheduledRow; reload: () => P
       const crons = typed.crons ?? [];
       if (crons.length !== 1) throw new Error("That needs more than one schedule. Try one rule, like \"every weekday at 9am\".");
       const cron = crons[0]!;
-      // Every row saves on the revision it showed, so a change made elsewhere since is a conflict, not overwritten.
-      await opsApi.saveSchedule(r.id, "cron", cron, r.revs.cron);
+      // The save rides the revision captured when editing began, so a change made elsewhere since is a conflict, not overwritten.
+      await opsApi.saveSchedule(r.id, "cron", cron, base);
       setEditing(false);
       return "Saved. The next run follows the new time.";
     });
@@ -115,12 +117,12 @@ function ScheduleRow({ r, reload, onSignIn }: { r: ScheduledRow; reload: () => P
         <span className="sched-when">{cap(cronText(r.cron))} · {r.tz}</span>
         <span className="sched-next">{r.paused ? "Paused: it won't run until you resume it." : r.nextRunAt ? `Next run ${at(r.nextRunAt)}` : "No run scheduled"}</span>
       </div>
-      <div className="sched-last" aria-label="Last run">
-        {r.lastRunAt ? <span className="sched-last-at">Last ran {ago(r.lastRunAt)}</span> : <span className="none">Hasn't run yet</span>}
+      <div className="sched-last" aria-label="Last due">
+        {r.lastRunAt ? <span className="sched-last-at" title="The last time this schedule came due. A paused schedule skips its slots.">Last due {ago(r.lastRunAt)}</span> : <span className="none">Hasn't come due yet</span>}
       </div>
       <div className="sched-actions">
         <button className="btn sm" disabled={busy || r.paused} onClick={() => void run()}>Run now</button>
-        <button className="btn sm" disabled={busy} onClick={() => (setText(""), setEditing(!editing))}>Change time</button>
+        <button className="btn sm" disabled={busy} onClick={() => (setText(""), setBase(r.revs.cron), setEditing(!editing))}>Change time</button>
         <button className="btn sm" disabled={busy} onClick={() => void pause()}>{r.paused ? "Resume" : "Pause"}</button>
       </div>
       {editing && (

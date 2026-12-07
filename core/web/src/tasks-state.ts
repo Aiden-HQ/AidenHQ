@@ -5,7 +5,7 @@ import { useEvents } from "./events";
 import { BUCKETS, BUCKET_NAMES, tasksApi, type Board, type Bucket, type Card, type Planned, type TaskPlan } from "./kernel-tasks";
 import { parkOf } from "./own-tasks";
 import { QUERIES, useQuery } from "./queries";
-import { dayDate, todayIn } from "./util";
+import { addDays, dayDate, todayIn } from "./util";
 
 export type Toast = (text: string, action?: { label: string; run: () => void }) => void;
 
@@ -83,8 +83,11 @@ export function useTasks(toast: Toast, onSignIn: () => void) {
     },
     merge: (c: Card, into: Card) => write({ gone: new Set([c.id]) }, () => tasksApi.merge(c.id, into.id), "merge").then((r) => r && toast(`Merged into ${into.title}`, { label: "Open", run: () => void (location.hash = `#/t/${into.identifier}`) })),
     retry: (c: Card) => write({}, () => tasksApi.retry(c.id), "retry").then((r) => r && toast(`${c.title} · trying again`)),
-    /** Today's carried-over tasks, all at once, to Tomorrow. */
-    carryOn: (cards: Card[]) => write({ moved: new Map(cards.map((c) => [c.id, "tomorrow" as Bucket])) }, () => Promise.all(cards.map((c) => tasksApi.plan(c.id, { bucket: "tomorrow", planOn: null }))), "move").then((r) => r && toast(`Moved ${cards.length} to Tomorrow`)),
+    /** Today's carried-over tasks, all at once, to Tomorrow: dated tomorrow in the board's zone, so they return to Today on the day. */
+    carryOn: (cards: Card[]) => {
+      const date = addDays(today(), 1);
+      return write({ moved: new Map(cards.map((c) => [c.id, "tomorrow" as Bucket])) }, () => Promise.all(cards.map((c) => tasksApi.plan(c.id, { bucket: "tomorrow", planOn: date }))), "move").then((r) => r && toast(`Moved ${cards.length} to Tomorrow`));
+    },
     /** Whether the task was added: a failed add hands the typed title back to the quick-add. */
     add: async (title: string, bucket: Bucket): Promise<boolean> => {
       try {

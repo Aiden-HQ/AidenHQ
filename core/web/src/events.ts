@@ -6,7 +6,9 @@ import { useEffect, useRef } from "react";
 import { reloadMounted } from "./cache";
 
 export type EventName = "approvals" | "tasks" | "chat" | "fleet" | "connections" | "setup" | "home" | "settings";
-type Handler = (task?: string) => void;
+/** What an event names besides its task: a `connections` event names the connection and its module. */
+type EventInfo = { connection?: string; module?: string };
+type Handler = (task?: string, info?: EventInfo) => void;
 
 const NAMES: EventName[] = ["approvals", "tasks", "chat", "fleet", "connections", "setup", "home", "settings"];
 const LIVE_MS = 60_000;
@@ -38,11 +40,15 @@ function open() {
     s.addEventListener(name, (e) => {
       heard = Date.now();
       let task: string | undefined;
+      const info: EventInfo = {};
       try {
-        task = JSON.parse((e as MessageEvent).data)?.task;
-      // ignore: an event with no JSON names no task
+        const d = JSON.parse((e as MessageEvent).data);
+        task = d?.task;
+        if (typeof d?.connection === "string") info.connection = d.connection;
+        if (typeof d?.module === "string") info.module = d.module;
+      // ignore: an event with no JSON names nothing
       } catch {}
-      for (const h of handlers.get(name) ?? []) h(task);
+      for (const h of handlers.get(name) ?? []) h(task, info);
     });
   // The browser reconnects a dropped stream itself; a refused one (401, 404) closes for good, so the backstop opens it again.
   s.onerror = () => {
@@ -59,10 +65,10 @@ export const live = () => Date.now() - heard < LIVE_MS;
  */
 export function subscribe(names: EventName[], h: Handler, only?: string): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const debounced: Handler = (task) => {
+  const debounced: Handler = (task, info) => {
     if (only && task && task !== only) return;
     clearTimeout(timer);
-    timer = setTimeout(() => h(task), 250);
+    timer = setTimeout(() => h(task, info), 250);
   };
   for (const n of names) {
     if (!handlers.has(n)) handlers.set(n, new Set());

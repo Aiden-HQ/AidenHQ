@@ -271,6 +271,10 @@
 .new-task-form textarea { min-height: 6rem; }
 .tp-fields, .tp-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
 .tp-fields input, .tp-sub input { flex: 1 1 12rem; min-width: 0; height: 30px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface); color: var(--text); font: inherit; font-size: var(--text-sm); }
+.tp-chip { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 4px 0 10px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface); font-size: var(--text-sm); }
+.tp-chip button { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border: 0; border-radius: 50%; background: none; color: var(--muted); cursor: pointer; }
+.tp-chip button svg { width: 10px; height: 10px; }
+.tp-chip button:hover { color: var(--text); }
 .tp-fields input:focus-visible, .tp-sub input:focus-visible { outline: none; box-shadow: var(--ring); }
 .tt-asof { color: var(--faint); font-size: var(--text-xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .tt-asof.stale { color: var(--warn-text); }

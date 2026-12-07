@@ -3,10 +3,10 @@
 import type { CommentView, Thread } from "./kernel-chat";
 
 /** The speaker of a comment, as the chat draws it: the owner's bubble, an agent's reply, text from someone else, or a progress note. */
-export type Line = { id: string; at: string; who: "me" | "agent" | "other" | "note"; name: string; text: string; fenced: boolean };
+export type Line = { id: string; at: string; who: "me" | "agent" | "other" | "note"; name: string; text: string; fenced: boolean; /** An agent reply the owner marked "Not right". */ corrected: boolean };
 
 export function lineOf(c: CommentView): Line {
-  const base = { id: c.id, at: c.createdAt, name: c.author.name, text: c.body };
+  const base = { id: c.id, at: c.createdAt, name: c.author.name, text: c.body, corrected: c.corrected };
   if (c.kind === "notice" || c.author.kind === "system" || c.author.kind === "schedule") return { ...base, who: "note", fenced: false };
   if (c.author.kind === "me") return { ...base, who: "me", fenced: false };
   if (c.author.kind === "agent") return { ...base, who: "agent", fenced: false };
@@ -56,9 +56,10 @@ export const agentReplies = (t: Pick<Thread, "comments">) => t.comments.filter((
 export type Live = "working" | "queued" | "failed" | "asking" | "idle";
 export function liveOf(t: Pick<Thread, "working" | "attempts" | "waiting">): Live {
   const latest = t.attempts[0];
+  // A parked attempt has no end yet, but it is waiting on the owner's reply: show the reply form, not "working".
+  if (t.waiting?.kind === "reply" && t.waiting.toOwner) return "asking";
   if ((latest && !latest.endedAt) || (t.working && !t.working.queued)) return "working";
   if (t.working?.queued) return "queued";
-  if (t.waiting?.kind === "reply" && t.waiting.toOwner) return "asking";
   if (latest?.state === "failed") return "failed";
   return "idle";
 }

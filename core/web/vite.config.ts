@@ -22,5 +22,5 @@ export default defineConfig({
   // cssTarget: browsers with native light-dark() (2024), so the theme tokens (ui/tokens.css) resolve where they are used and
   // a [data-theme] subtree can force a theme; the polyfill would fix each token at :root.
   build: { outDir: "dist", emptyOutDir: true, sourcemap: false, cssTarget: ["chrome123", "edge123", "firefox120", "safari17.5"] },
-  server: { port: 5173, strictPort: true, proxy: { "/api": proxy, "/mcp": proxy, "/oauth2": proxy, "/.well-known": proxy, "/v1": proxy } },
+  server: { port: Number(process.env.BOARD_PORT ?? 5173), strictPort: true, proxy: { "/api": proxy, "/mcp": proxy, "/oauth2": proxy, "/.well-known": proxy, "/v1": proxy, "/c": proxy } },
 });

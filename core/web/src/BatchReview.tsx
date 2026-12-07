@@ -36,9 +36,6 @@ export function BatchReview({ rows, onClose, onDecided, onSignIn }: { rows: Card
     }
     setBusy(false);
   };
-  // Everything went through: the sheet has nothing left to show.
-  if (rows.length > 0 && open.length === 0) queueMicrotask(onClose);
-
   return (
     <Dialog
       open

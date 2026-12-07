@@ -4,16 +4,18 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { resetAskForTest } from "../src/AskAiden";
+import { openAsk, resetAskForTest } from "../src/AskAiden";
 import { EarlierChat } from "../src/ChatPane";
+import { clearCache } from "../src/cache";
 import { resetEventsForTest } from "../src/events";
 import { answer, home, key, mountApp, settle, unmountApp } from "./app-fixture";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const comment = (id: string, who: "me" | "agent" | "connector", body: string, at = "2026-12-06T08:00:00Z") => ({
-  id, body, kind: "comment", author: { kind: who, name: who === "me" ? "You" : who === "agent" ? "Aiden" : "Slack" }, untrusted: who !== "me", createdAt: at,
+  id, body, kind: "comment", author: { kind: who, name: who === "me" ? "You" : who === "agent" ? "Aiden" : "Slack" }, untrusted: who !== "me", corrected: false, createdAt: at,
 });
 const thread = (o: Record<string, unknown> = {}) => ({
   id: "t-chat", identifier: "WOR-1", title: "Chat with Aiden", status: "open", priority: "none", labels: [], assignee: "a1", assigneeName: "Aiden", description: "", bucket: null, lane: null,
@@ -41,6 +43,7 @@ afterEach(() => {
   FakeSource.all = [];
   resetAskForTest();
   resetEventsForTest();
+  clearCache();
   localStorage.clear();
 });
 
@@ -98,10 +101,10 @@ describe("Ask Aiden", () => {
     await type(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "Thanks");
     await enter(el.querySelector("#ask-aiden textarea")!);
     await settle();
-    expect(sent.find((s) => s.path === "/api/agents/chief-of-staff/chat" && s.method === "POST")?.body).toEqual({ body: "Thanks" });
+    expect(sent.find((s) => s.path === "/api/agents/chief-of-staff/chat" && s.method === "POST")?.body).toEqual({ body: "Thanks", request: expect.stringMatching(UUID) });
     await act(async () => el.querySelector<HTMLButtonElement>('#ask-aiden [aria-label="Earlier chats"]')!.click());
     const row = el.querySelector<HTMLAnchorElement>("#ask-aiden .ask-row")!;
-    expect(row.getAttribute("href")).toBe("#/agents/chief-of-staff/c/t-old");
+    expect(row.getAttribute("href")).toBe("#/agents/t/chief-of-staff/c/t-old");
     expect(row.textContent).toContain("Planning the quarter");
   });
 
@@ -110,7 +113,7 @@ describe("Ask Aiden", () => {
     await type(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "@Max look at #821");
     await enter(el.querySelector("#ask-aiden textarea")!);
     await settle();
-    expect(sent.find((s) => s.path === "/api/agents/max/chat" && s.method === "POST")?.body).toEqual({ body: "look at #821" });
+    expect(sent.find((s) => s.path === "/api/agents/max/chat" && s.method === "POST")?.body).toEqual({ body: "look at #821", request: expect.stringMatching(UUID) });
     expect(sent.some((s) => s.path === "/api/agents/chief-of-staff/chat" && s.method === "POST")).toBe(false);
     expect(el.querySelector("#ask-aiden")?.textContent).toContain("hi Max");
   });
@@ -128,6 +131,102 @@ describe("Ask Aiden", () => {
     expect(calls.indexOf("/api/tasks/t-chat/attachments")).toBeGreaterThanOrEqual(0);
     expect(calls.indexOf("/api/tasks/t-chat/attachments")).toBeLessThan(calls.indexOf("/api/agents/chief-of-staff/chat"));
     expect(sent.find((s) => s.path === "/api/tasks/t-chat/attachments")?.body).toMatchObject({ name: "build.log", mime: "text/plain", data: btoa("log") });
+  });
+});
+
+describe("sending", () => {
+  it("keeps the words in the saved draft when the send fails, even after the chat was switched away from", async () => {
+    const { el } = await open({ thread: thread() }, (path, method) => (path === "/api/agents/chief-of-staff/chat" && method === "POST" ? answer({ code: "boom", why: "down" }, 500) : undefined));
+    await type(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "do not lose me");
+    await enter(el.querySelector("#ask-aiden textarea")!);
+    await settle();
+    expect(localStorage.getItem("draft:t-chat")).toBe("do not lose me");
+    expect(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!.value).toBe("do not lose me");
+  });
+  it("refuses an @teammate handoff that carries files, before uploading anything", async () => {
+    const { el, sent } = await open({ thread: thread() });
+    const input = el.querySelector<HTMLInputElement>('#ask-aiden input[type="file"]')!;
+    Object.defineProperty(input, "files", { value: [new File(["x"], "a.csv")], configurable: true });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    await type(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "@Max review this");
+    await enter(el.querySelector("#ask-aiden textarea")!);
+    await settle();
+    expect(sent.some((s) => s.method === "POST" && /chat$|attachments$/.test(s.path))).toBe(false);
+    expect(el.querySelector("#ask-aiden .composer-note")?.textContent).toContain("Files can't go with");
+  });
+});
+
+describe("sending exactly once", () => {
+  const chatPosts = (sent: { path: string; method: string; body: unknown }[]) => sent.filter((s) => s.path === "/api/agents/chief-of-staff/chat" && s.method === "POST").map((s) => s.body as { body: string; request: string });
+  it("resends one request id when the same words are sent again after a failure, and makes a new one for the next message", async () => {
+    let calls = 0;
+    const { el, sent } = await open({ thread: thread() }, (path, method) => (path === "/api/agents/chief-of-staff/chat" && method === "POST" && ++calls === 1 ? answer({ code: "boom", why: "down" }, 500) : undefined));
+    const box = () => el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!;
+    await type(box(), "pay the invoice");
+    await enter(box());
+    await settle();
+    await enter(box());
+    await settle();
+    await type(box(), "and the next one");
+    await enter(box());
+    await settle();
+    const [first, retry, next] = chatPosts(sent);
+    expect(first!.request).toMatch(UUID);
+    expect(retry).toEqual({ body: "pay the invoice", request: first!.request });
+    expect(next!.request).not.toBe(first!.request);
+  });
+});
+
+describe("Stop", () => {
+  const working = () => thread({ comments: [comment("c1", "me", "go")], attempts: [{ id: "at1", agent: "Aiden", state: "running", startedAt: new Date().toISOString(), endedAt: null, why: null }], lane: "working" });
+  it("stops the run through the task's stop route", async () => {
+    const state = { thread: working() };
+    const { el, sent } = await open(state, (path, method) => (path === "/api/tasks/t-chat/stop" && method === "POST" ? (state.thread = thread({ comments: [comment("c1", "me", "go")] }), answer({ stopped: true })) : undefined));
+    const stop = [...el.querySelectorAll<HTMLButtonElement>("#ask-aiden .live-row.working button")].find((b) => b.textContent === "Stop")!;
+    await act(async () => stop.click());
+    await settle();
+    expect(sent.filter((s) => s.path === "/api/tasks/t-chat/stop" && s.method === "POST")).toHaveLength(1);
+    expect(el.querySelector("#ask-aiden .live-row.working")).toBeNull();
+  });
+  it("says plainly why a run waiting on a delivery was not stopped", async () => {
+    const { el } = await open({ thread: working() }, (path, method) => (path === "/api/tasks/t-chat/stop" && method === "POST" ? answer({ code: "delivery_pending", why: "resolve the delivery this task waits on first" }, 409) : undefined));
+    await act(async () => [...el.querySelectorAll<HTMLButtonElement>("#ask-aiden .live-row.working button")].find((b) => b.textContent === "Stop")!.click());
+    await settle();
+    expect(el.querySelector("#ask-aiden .live-row .q-error")?.textContent).toBe("resolve the delivery this task waits on first");
+    expect(el.querySelector("#ask-aiden .live-row.working")).not.toBeNull();
+  });
+});
+
+describe("Not right", () => {
+  const withReply = () => thread({ comments: [comment("c1", "me", "go"), comment("c2", "agent", "Done: sent the invoice.", "2026-12-06T08:01:00Z")] });
+  it("files a correction on the reply from an inline box, tied to that reply", async () => {
+    const { el, sent } = await open({ thread: withReply() }, (path, method) => (path === "/api/tasks/t-chat/not-right" && method === "POST" ? answer({ task: "t-chat", comment: "c3" }) : undefined));
+    const reply = el.querySelector("#ask-aiden .msg.agent")!;
+    await act(async () => [...reply.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Not right")!.click());
+    const input = reply.querySelector<HTMLInputElement>(".not-right input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "It went to the wrong client");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => [...reply.querySelectorAll<HTMLButtonElement>(".not-right button")].find((b) => b.textContent === "Send")!.click());
+    await settle();
+    expect(sent.find((s) => s.path === "/api/tasks/t-chat/not-right")?.body).toEqual({ text: "It went to the wrong client", reply: "c2" });
+    expect(reply.querySelector(".not-right")).toBeNull();
+    expect(reply.textContent).toContain("has your correction");
+  });
+  it("keeps the words and says why when the correction is refused", async () => {
+    const { el } = await open({ thread: withReply() }, (path, method) => (path === "/api/tasks/t-chat/not-right" && method === "POST" ? answer({ code: "not_found", why: "that reply is gone" }, 404) : undefined));
+    const reply = el.querySelector("#ask-aiden .msg.agent")!;
+    await act(async () => [...reply.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Not right")!.click());
+    const input = reply.querySelector<HTMLInputElement>(".not-right input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "wrong");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => [...reply.querySelectorAll<HTMLButtonElement>(".not-right button")].find((b) => b.textContent === "Send")!.click());
+    await settle();
+    expect(reply.querySelector<HTMLInputElement>(".not-right input")!.value).toBe("wrong");
+    expect(reply.querySelector("[role=alert]")?.textContent).toBe("that reply is gone");
   });
 });
 
@@ -190,10 +289,93 @@ describe("what the thread shows", () => {
 
   it("shows a pending card in the thread and a reply form when the agent waits on the owner", async () => {
     const decision = { id: "w1", decision: { id: "d1", state: "pending", digest: "sha", expiresAt: "2026-12-07T00:00:00Z" }, task: null, agent: { key: "max", name: "Max" }, connection: "slack", tool: "post_message", state: "awaiting_decision", decidedBy: null, via: null, reason: null, outcome: null, createdAt: "2026-12-06T08:00:00Z" };
-    const state = { thread: thread({ comments: [comment("c1", "agent", "Which channel?")], decisions: [decision], waiting: { kind: "reply", since: "2026-12-06T08:00:00Z", toOwner: true } }) };
+    const state = { thread: thread({ comments: [comment("c1", "agent", "Which channel?")], decisions: [decision], waiting: { kind: "reply", wait: "w-ask", since: "2026-12-06T08:00:00Z", toOwner: true } }) };
     const { el } = await open(state);
     expect(el.querySelector("#ask-aiden .approval-list")?.textContent).toContain("post message");
     expect(el.querySelector("#ask-aiden .qform")).not.toBeNull();
+  });
+
+  const asking = () => thread({ comments: [comment("c1", "agent", "Which channel?")], waiting: { kind: "reply", wait: "w-ask", since: "2026-12-06T08:00:00Z", toOwner: true } });
+  const typeAnswer = async (el: Element, text: string) => {
+    const form = el.querySelector("#ask-aiden .qform")!;
+    const input = form.querySelector<HTMLInputElement>("input.q-own")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => [...form.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Send answer")!.click());
+    await settle();
+  };
+  it("sends the answer with the wait it answers", async () => {
+    const { el, sent } = await open({ thread: asking() }, (path, method) => (path === "/api/tasks/t-chat/comments" && method === "POST" ? answer({ task: "t-chat", comment: "c9" }) : undefined));
+    await typeAnswer(el, "#ops");
+    expect(sent.find((s) => s.path === "/api/tasks/t-chat/comments")?.body).toEqual({ body: "#ops", wait: "w-ask" });
+  });
+  it("says a replaced question changed and reads the thread again", async () => {
+    const { el, sent } = await open({ thread: asking() }, (path, method) => (path === "/api/tasks/t-chat/comments" && method === "POST" ? answer({ code: "stale", why: "no longer waits" }, 409) : undefined));
+    const reads = sent.filter((s) => s.path === "/api/tasks/t-chat" && s.method === "GET").length;
+    await typeAnswer(el, "#ops");
+    expect(el.textContent).toContain("This question changed: read the new one");
+    expect(sent.filter((s) => s.path === "/api/tasks/t-chat" && s.method === "GET").length).toBeGreaterThan(reads);
+  });
+  it("labels a reply the owner marked not right", async () => {
+    const marked = { ...comment("c2", "agent", "Sent it to Acme."), corrected: true };
+    const { el } = await open({ thread: thread({ comments: [comment("c1", "me", "go"), marked] }) });
+    const reply = el.querySelector("#ask-aiden .msg.agent")!;
+    expect(reply.querySelector(".ui-tag")?.textContent).toBe("Not right");
+    expect([...reply.querySelectorAll("button")].some((b) => b.textContent === "Not right")).toBe(false);
+  });
+});
+
+describe("a chat that doesn't exist yet", () => {
+  const fresh = { ...agent("chief-of-staff", "Aiden"), hasChat: false, teammate: { job: "Chief of staff", sample: "", staff: [], face: null } };
+  const freshAgents = { roster: [fresh], attention: { failed: [], idle: [], behind: [] } };
+
+  it("offers the composer, and the first message makes the chat and opens its thread", async () => {
+    const state = { made: false, thread: thread({ comments: [comment("c1", "me", "hello")] }) };
+    stubGlobal("EventSource", FakeSource);
+    const { el, sent } = await mountApp("#/", (path, method) => {
+      if (path === "/api/agents") return answer(freshAgents);
+      if (path === "/api/agents/chief-of-staff/chats") return answer({ current: state.made ? "t-chat" : null, earlier: [] });
+      if (path === "/api/agents/chief-of-staff/chat" && method === "POST") return (state.made = true, answer({ task: "t-chat", comment: "c1" }));
+      if (path === "/api/tasks/t-chat") return answer(state.thread);
+      return undefined;
+    });
+    await key("j", { metaKey: true });
+    await settle();
+    const box = el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!;
+    expect(box).not.toBeNull();
+    await type(box, "hello");
+    await enter(box);
+    await settle();
+    expect(sent.find((s) => s.path === "/api/agents/chief-of-staff/chat")?.body).toMatchObject({ body: "hello" });
+    expect(el.querySelector("#ask-aiden")?.textContent).toContain("hello");
+    expect(sent.some((s) => s.path === "/api/tasks/t-chat")).toBe(true);
+  });
+
+  it("puts a prefilled message in the composer even when the chat list is still loading at the first click", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    stubGlobal("EventSource", FakeSource);
+    const { el } = await mountApp("#/", (path) => {
+      if (path === "/api/agents") return answer(freshAgents);
+      if (path === "/api/agents/chief-of-staff/chats") return gate.then(() => answer({ current: null, earlier: [] }));
+      return undefined;
+    });
+    await act(async () => openAsk({ text: "Draft the board update" }));
+    await settle();
+    expect(el.querySelector("#ask-aiden textarea")).toBeNull();
+    release();
+    await settle();
+    expect(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")?.value).toBe("Draft the board update");
+  });
+
+  it("appends a prefilled message (a module's) to Aiden's unsent draft, never over it", async () => {
+    localStorage.setItem("draft:first:chief-of-staff", "my own words");
+    const { el } = await mountApp("#/", routes({ thread: thread() }, (path) => (path === "/api/agents/chief-of-staff/chats" ? answer({ current: null, earlier: [] }) : undefined)));
+    await act(async () => openAsk({ text: "From the module" }));
+    await settle();
+    expect(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")?.value).toBe("my own words\n\nFrom the module");
   });
 });
 
