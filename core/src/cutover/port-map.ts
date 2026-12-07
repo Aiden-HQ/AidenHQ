@@ -580,8 +580,13 @@ function mapAgents(L: Obj, f: Findings, out: Obj, assets: string[]): void {
       const hours = a.heartbeat === true ? 4 : typeof a.heartbeat === "number" && HEARTBEAT_HOURS.includes(a.heartbeat) ? a.heartbeat : undefined;
       const routines = isObj(out.routines) ? out.routines : (out.routines = {});
       const name = `${key}-check-in`;
-      if (hours === undefined) f.add("todo", ["agents", key, "heartbeat"], `heartbeat ${JSON.stringify(a.heartbeat)} is not true or a number of hours that divides 24`, `declare the routine ${name} with the schedule you want`);
-      else {
+      // A legacy routine of that name is the module's own check-in, and it stands for the heartbeat.
+      if (isObj(L.routines) && L.routines[name] !== undefined) f.note(["agents", key, "heartbeat"], `heartbeat is the module's own routine ${name}`, "nothing to do");
+      else if (hours === undefined) {
+        f.add("todo", ["agents", key, "heartbeat"], `heartbeat ${JSON.stringify(a.heartbeat)} is not true or a number of hours that divides 24`, `declare the routine ${name} with the schedule you want`);
+        // The marker keeps the manifest from loading until a person picks the schedule.
+        if (routines[name] === undefined) routines[name] = { ...checkIn(key, 4), schedules: [{ schedule: todo(`legacy heartbeat ${JSON.stringify(a.heartbeat)}: write ${name}'s cron schedule`), timezone: "${settings.timezone}" }] };
+      } else {
         if (routines[name] === undefined) routines[name] = checkIn(key, hours);
         f.note(["agents", key, "heartbeat"], `heartbeat becomes the routine ${name} (every ${hours} hour${hours === 1 ? "" : "s"}, concurrency skip_if_active)`, "nothing to do");
       }

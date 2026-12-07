@@ -174,7 +174,7 @@ test("a hand-written manifest that is not YAML needs an agent; the other modules
   expect(ported.map((m) => [m.module, m.state])).toEqual([["digest", "ported"], ["done", "needs_agent"], ["notes", "ported"], ["relay", "needs_agent"]]);
 });
 
-test("a heartbeat of some hours keeps its interval; one that does not divide the day needs an agent", () => {
+test("a heartbeat of some hours keeps its interval; one that does not divide the day needs an agent and never loads", async () => {
   const instance = temp("inst-");
   const agent = (heartbeat: string) => `agents:\n  bot:\n    name: Bot\n    title: A bot.\n    description: A bot.\n    heartbeat: ${heartbeat}\n`;
   write(instance, { "modules/two/module.yaml": `name: two\ntitle: Two\ndescription: Two.\n${agent("2")}`, "modules/two/agents/bot/AGENTS.md": "Hi." });
@@ -182,9 +182,23 @@ test("a heartbeat of some hours keeps its interval; one that does not divide the
   expect(portLocalModules(instance, scratch, OFFICIAL).map((m) => m.state)).toEqual(["ported"]);
   const two = Bun.YAML.parse(readFileSync(join(scratch, "modules/two/manifest.yaml"), "utf8")) as { routines: Record<string, { schedules: { schedule: string; label: string }[] }> };
   expect(two.routines["bot-check-in"]?.schedules[0]).toMatchObject({ schedule: expect.stringMatching(/^\d+ \*\/2 \* \* \*$/), label: "every 2 hours" });
+  // A module's own routine of that name stands for the heartbeat, whatever its value.
+  const own = temp("inst-");
+  write(own, { "modules/own/module.yaml": `name: own\ntitle: Own\ndescription: Own.\n${agent("5")}routines:\n  bot-check-in:\n    title: Check in\n    agent: bot\n    description: Check in.\n    schedules:\n      - { schedule: "0 9 * * *" }\n`, "modules/own/agents/bot/AGENTS.md": "Hi." });
+  expect(portLocalModules(own, temp("scratch-"), OFFICIAL).map((m) => m.state)).toEqual(["ported"]);
   const odd = temp("inst-");
   write(odd, { "modules/odd/module.yaml": `name: odd\ntitle: Odd\ndescription: Odd.\n${agent("5")}`, "modules/odd/agents/bot/AGENTS.md": "Hi." });
-  expect(portLocalModules(odd, temp("scratch-"), OFFICIAL).map((m) => m.state)).toEqual(["needs_agent"]);
+  const oddScratch = temp("scratch-");
+  expect(portLocalModules(odd, oddScratch, OFFICIAL).map((m) => m.state)).toEqual(["needs_agent"]);
+  // Its manifest carries the marker where the loader reads it, so it is refused until a person writes the schedule.
+  const w = await world({});
+  cleanups.push(() => w.close());
+  await w.agent("chief-of-staff");
+  const run = temp("run-");
+  await loadModules(w.core.store, w.ws, { official: temp("official-"), local: join(oddScratch, "modules") }, { settings: { get: () => undefined }, bundles: { lib: run, out: join(run, "bundles"), sdk: join(run, "sdk.js"), builder: join(run, "bundle.ts") }, sandbox: { unavailable: "no worker" }, decl: { seed: seedDefault, timezone: "UTC", now: () => new Date() } });
+  const [row] = await w.q("select state, why from core.modules where workspace_id = $1 and name = 'odd'", [w.ws]);
+  expect(row?.state).toBe("refused");
+  expect(String(row?.why)).toContain("routines.bot-check-in.schedules.0.schedule: unfinished port step");
 });
 
 test("legacy's plain-English schedules become the cron lines legacy ran; one cron can't say needs an agent", async () => {
