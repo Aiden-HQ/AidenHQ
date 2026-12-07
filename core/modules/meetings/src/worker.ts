@@ -1,4 +1,5 @@
 import { defineModule } from "@aidenhq/core-sdk";
+import legacyImport from "./legacy-import.ts";
 import { sourceOps } from "./source.ts";
 import { meetingsTools } from "./tools.ts";
 
@@ -81,7 +82,7 @@ export const DECLARED = {
     },
     meeting_publish: {
       description:
-        "Publish a matched source's meeting note from your extraction (summary, decisions, actions with owner and deadline, open questions, context, people, topics). Leave extraction out only for a document with no usable text (a stub note) or to re-render the stored one. An off-calendar meeting takes a short title. Publishing again replaces the note; each action keeps its key for the life of the meeting.",
+        "Publish a matched source's meeting note from your extraction (summary, decisions, actions with owner and deadline, open questions, context, people, topics). Leave extraction out only for a document with no usable text (a stub note), to re-render the stored one, or when source_read says `draft_kept` (publishes the extraction already kept for this revision). An off-calendar meeting takes a short title. Publishing again replaces the note; each action keeps its key for the life of the meeting.",
       input_schema: obj({ source_id: id, extraction, title: text(120) }, ["source_id"]),
     },
     meeting_note_correct: {
@@ -114,5 +115,5 @@ export const DECLARED = {
 export default defineModule({
   tools: { meetings: meetingsTools },
   hooks: { tools: () => DECLARED },
-  ops: sourceOps,
+  ops: { ...sourceOps, legacy_import: legacyImport },
 });

@@ -21,7 +21,8 @@ export type SandboxOpts = {
   scope: Pick<PushScope, "listed" | "agentsOrgs">;
   // The publish rules' facts: the product and instance repos, the platform role and where security fixes open PRs.
   // Absent, sessions run and nothing is pushed: pushes need the install's protected repos named.
-  publish?: Omit<PushScope, "listed" | "agentsOrgs">;
+  // `holderTools`: absent, the loaded modules' `publish_scope` holder tools.
+  publish?: Omit<PushScope, "listed" | "agentsOrgs" | "holderTools"> & Partial<Pick<PushScope, "holderTools">>;
   // Who owns a branch's open PRs (3b's code host and Ship); absent, any open PR refuses the push.
   facts?: PublishFacts;
   price: GatewayDeps["price"];

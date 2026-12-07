@@ -28,6 +28,8 @@ calls:
   as: inbox-agent
   google_workspace: [gmail_label]
 migrations: true
+legacy_import:
+  files: [data/modules/intake/intake/intake.db]
 worker: { entry: src/worker.ts }
 # Every item of every source Intake's agent may read, and the core's task closes (a closed task closes its conversations).
 subscribes:

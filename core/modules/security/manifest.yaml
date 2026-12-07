@@ -88,6 +88,11 @@ calls:
   as: security-watch
   security: [security_record_scan]
   app_auditor: [get_job_status, get_findings]
+# Security work (a task Security Watch created or holds, itself or an ancestor) publishes branches and PRs only where
+# security fix PRs may go (a maintained repo that turns them on, or, unlisted, the agents orgs): the kernel enforces it
+# before any push or PR leaves (legacy security-prs.ts).
+publish_scope:
+  holder_tool: security.finding_verdict
 # The mirror of mod_security.findings and zerowire: tables and views are in src/source.ts.
 sources:
   security:

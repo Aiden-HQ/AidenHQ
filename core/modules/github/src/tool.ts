@@ -11,7 +11,8 @@ export type Write = {
   plan(a: unknown, c: Ctx): Promise<PlanResult>;
   // Before signing (`hook:args`): settles what the reviewer should see (exact label names, the commit a review is pinned
   // to, owner data taken out of public text), or refuses.
-  args?(a: Record<string, unknown>, c: Ctx): Promise<Record<string, unknown>>;
+  // `recheck`: the kernel asks again right before sending, with the stored arguments (a `recheck: true` tool).
+  args?(a: Record<string, unknown>, c: Ctx, recheck: boolean): Promise<Record<string, unknown>>;
 };
 
 export const read = <S extends z.ZodType>(description: string, input: S, run: (a: z.infer<S>, c: Ctx) => Promise<unknown>): Read => ({ description, input, run: (a, c) => run(input.parse(a), c) });
@@ -19,5 +20,5 @@ export const write = <S extends z.ZodType>(
   description: string,
   input: S,
   plan: (a: z.infer<S>, c: Ctx) => Promise<PlanResult>,
-  args?: (a: z.infer<S>, c: Ctx) => Promise<Record<string, unknown>>,
-): Write => ({ description, input, plan: (a, c) => plan(input.parse(a), c), ...(args ? { args: (a, c) => args(input.parse(a), c) } : {}) });
+  args?: (a: z.infer<S>, c: Ctx, recheck: boolean) => Promise<Record<string, unknown>>,
+): Write => ({ description, input, plan: (a, c) => plan(input.parse(a), c), ...(args ? { args: (a, c, recheck) => args(input.parse(a), c, recheck) } : {}) });
