@@ -1,4 +1,4 @@
-export { CHAT_HISTORY, OUTCOME_TOOLS, contextStep, ensureContext, loadContext, readContext, THREAD_MAX, toolView, type ContextDeps } from "./context.ts";
+export { CHAT_HISTORY, contextStep, ensureContext, loadContext, readContext, THREAD_MAX, toolView, type ContextDeps } from "./context.ts";
 export { cap, fence, FENCE_CLOSE, FENCE_OPEN, stripHidden } from "./fence.ts";
 export { loadPrompts, PROMPT_IDS, PROMPTS_DIR } from "./prompts.ts";
 export type { PromptId, Prompts } from "./prompts.ts";

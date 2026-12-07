@@ -7,17 +7,15 @@ import { isOwnerPrincipal, scopeOf } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import type { Prompts } from "./prompts.ts";
-import { PromptApplies, render, ToolView, type Context, type Facts, type Item, type Line, type ModulePrompt } from "./render.ts";
+import type { CoreToolView } from "./core-kit.ts";
+import { PromptApplies, render, suspends, ToolView, type Context, type Facts, type Item, type Line, type ModulePrompt } from "./render.ts";
 import type { SkillIndex } from "./skills.ts";
-import { GRANTED_TOOLS, SETTLER_TOOLS } from "./core-sets.ts";
 
 // The context shell: one read transaction loads what a work item's first attempt renders, and the rendered text is
 // persisted once per work item, so every attempt of the item (engine retries, P5, a contract successor) sends the same
 // bytes. [R:core.context-per-item]
 
 export const THREAD_MAX = 40;
-// The core tools a recipe run keeps whatever its scope names: how it reports and ends.
-export const OUTCOME_TOOLS: ReadonlySet<string> = new Set(["report", "task_close"]);
 export const CHAT_HISTORY = 20;
 const CHAT_WINDOW_MS = 86_400_000;
 
@@ -28,7 +26,7 @@ export type ContextDeps = {
   // The names of the loaded modules, for prompts' `modules` selector: the module host's `loaded()`.
   modules(): string[];
   // The core tools (connection `core`), always offered unless a recipe scope leaves them out.
-  coreTools(): ToolView[];
+  coreTools(): CoreToolView[];
   attests(connection: string): boolean;
   now(): Date;
   log(msg: string, fields?: Record<string, unknown>): void;
@@ -131,13 +129,12 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
   const scope = await scopeOf(tx, ref.ws, item.work_item);
   // A recipe run is offered what its scope names plus its outcome tools; owner chat is never offered a destructive tool or
   // the coding tool (that work goes to a self-task, so the chat never waits on a decision or a box). [R:core.no-chat-suspension]
-  const waits = (t: ToolView) => t.access === "destructive" || (t.connection === "code" && t.tool === "code_session");
+  const waits = (t: ToolView) => t.access === "destructive" || suspends(t);
+  const inScope = (t: ToolView) => scope === null || scope.includes(`${t.connection}.${t.tool}`);
   // A granted local core tool comes with the grants above; the settler's own tools also come to the settler.
   const held = new Set(granted.map((t) => `${t.connection}.${t.tool}`));
-  const local = d.coreTools().filter((t) => !GRANTED_TOOLS.has(t.tool) || (agent.settler && SETTLER_TOOLS.has(t.tool) && !held.has(`core.${t.tool}`)));
-  const tools = [...granted, ...local].filter(
-    (t) => (scope === null || scope.includes(`${t.connection}.${t.tool}`) || (t.connection === "core" && OUTCOME_TOOLS.has(t.tool))) && !(chat && waits(t)),
-  );
+  const local = d.coreTools().filter((l) => !l.granted || (agent.settler && l.settler && !held.has(`core.${l.view.tool}`)));
+  const tools = [...granted.filter(inScope), ...local.filter((l) => l.outcome || inScope(l.view)).map((l) => l.view)].filter((t) => !(chat && waits(t)));
   const names = new Set<string>();
   for (const t of tools) {
     if (names.has(t.name)) throw new Error(`two tools are offered as ${t.name}`);

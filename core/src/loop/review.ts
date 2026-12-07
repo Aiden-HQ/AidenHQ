@@ -1,12 +1,12 @@
 import { z } from "zod";
 import { Actor, type AttemptRef, type Authority, type Input, type WorkspaceId } from "../kinds/index.ts";
-import { ModelError, modelCall, Turn, type Models, type TurnRequest } from "../models/index.ts";
-import { TASK_USD, type BilledOpts } from "../policy/index.ts";
+import { ModelError, type Models, type TurnRequest } from "../models/index.ts";
 import type { Store } from "../store/index.ts";
 import type { ReviewHook } from "../writes/index.ts";
 import { cap, fence, stripHidden } from "./fence.ts";
 import type { Prompts } from "./prompts.ts";
-import { billingPorts } from "./tools.ts";
+import { billedTurn } from "./billing.ts";
+import type { BilledCall } from "./core-kit.ts";
 
 // The reviewer of destructive writes (malice only, owner 2026-11-22): one checker call per try, billed to the attempt
 // running the review step and stored with its settlement, so a rerun buys nothing twice. A provider failure or an answer
@@ -26,7 +26,6 @@ const TASK_MAX = 12_000;
 // A verdict is one short JSON object.
 const VERDICT_TOKENS = 2_000;
 
-type BilledCall = <T>(ref: AttemptRef, step: string, o: BilledOpts<T>) => Promise<T>;
 // `dayStart` is the owner's day boundary, the window a standing task's spend counts in.
 export type ReviewerDeps = { store: Store; models: Models; prompts: Prompts; billedCall: BilledCall; dayStart(now: Date): Date; now(): Date };
 
@@ -175,22 +174,12 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
     let k = (await stored(TRIES)) ? TRIES : 1;
     let failure = "";
     for (; k <= TRIES; k++) {
-      let turn: z.infer<typeof Turn>;
-      const ports = billingPorts(d.store, ref.ws);
-      try {
-        // Priced only when a new call is needed: a stored verdict replays whatever the catalog says now.
-        const est = (await stored(k)) ? { usd: 0, maxOutput: VERDICT_TOKENS } : d.models.estimateUsd(req, TASK_USD);
-        turn = await d.billedCall(ref, step(k), {
-          schema: Turn,
-          estimateUsd: est.usd,
-          ...(taskSince ? { taskSince } : {}),
-          call: modelCall(d.models, { ...req, maxOutput: est.maxOutput }, ports),
-        });
-      } catch (err) {
-        // Only the provider's failure is the reviewer's own; policy, billing and storage failures end the step as usual.
-        ports.rethrow();
-        if (!(err instanceof ModelError)) throw err;
-        failure = err.message.slice(0, 300);
+      // Priced only when a new call is needed: a stored verdict replays whatever the catalog says now.
+      const estimate = (await stored(k)) ? { usd: 0, maxOutput: VERDICT_TOKENS } : undefined;
+      // Only the provider's failure is the reviewer's own; policy, billing and storage failures end the step as usual.
+      const turn = await billedTurn(d, ref, step(k), req, { taskSince, ...(estimate ? { estimate } : {}) });
+      if (turn instanceof ModelError) {
+        failure = turn.message.slice(0, 300);
         continue;
       }
       const v = turn.kind === "final" ? verdictOf(turn.text) : undefined;

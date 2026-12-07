@@ -1,11 +1,11 @@
 import { z } from "zod";
-import { TaskId, type AttemptRef } from "../kinds/index.ts";
+import { TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import type { Models } from "../models/index.ts";
 import { PolicyRefused, type BilledOpts } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import type { Prompts } from "./prompts.ts";
-import type { Facts } from "./render.ts";
+import type { Facts, ToolView } from "./render.ts";
 import type { SkillIndex } from "./skills.ts";
 
 import type { IsolatedRun } from "./pdf.ts";
@@ -54,3 +54,38 @@ export const refOf = (a: AttemptCtx): AttemptRef => ({ ws: a.ws, agent: a.agent,
 // Thrown inside a local step when the attempt lost its task: the run ends as superseded, and nothing acts.
 export const stale = () => new PolicyRefused("stale_authority", "this attempt no longer holds the task");
 export const Num = z.number().int().positive();
+
+/** One core tool (connection `core`): how it is offered, and what the loop knows about it beyond its handler. */
+export type CoreToolDecl = {
+  access: "read" | "write";
+  fenced: boolean;
+  text: string;
+  /** Offered only to an agent whose module grants it (`core: [<tool>]`), like any connection's tool. */
+  granted?: true;
+  /** Also offered to the fleet's settler (the agent of the module providing fleet_ops). */
+  settler?: true;
+  /** A recipe run is offered it whatever its scope names: how a run reports or ends. */
+  outcome?: true;
+  /** A run's own status call: an engineer run whose only calls were these made no work. */
+  status?: true;
+};
+/** One call of a core tool: its environment, the attempt, and `name`, the step the call is journaled under. */
+export type CoreCall = {
+  e: ToolEnv;
+  a: AttemptCtx;
+  store: Store;
+  ws: WorkspaceId;
+  name: string;
+  tool: string;
+  granted: boolean;
+  settler: boolean;
+  /** A read journaled as the call's step, so a replay sees the same answer. */
+  read<T>(fn: (tx: Tx) => Promise<T>): Promise<T>;
+};
+export type CoreTool = CoreToolDecl & { schema: z.ZodObject; run(c: CoreCall, raw: unknown): Promise<CoreResult> };
+/** A core tool whose handler gets its arguments parsed by its own schema. */
+export function coreTool<S extends z.ZodObject>(d: CoreToolDecl & { schema: S; run(c: CoreCall, p: z.infer<S>): Promise<CoreResult> }): CoreTool {
+  return { ...d, run: (c, raw) => d.run(c, d.schema.parse(raw)) };
+}
+/** A core tool as the context offers it: its view, and who is offered it beyond a recipe's scope. */
+export type CoreToolView = { view: ToolView; granted: boolean; settler: boolean; outcome: boolean };
