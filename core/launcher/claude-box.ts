@@ -196,6 +196,7 @@ export function claudeBox(d: Deps) {
     // Never a word of the process's streams in the launcher's log: they are the owner's conversation and login.
     const pid = pidFile();
     const child = spawn("docker", claudeExec(run, box, pid), { stdio: ["pipe", "pipe", "pipe"] });
+    const startedAt = Date.now();
     child.stdin.on("error", () => undefined);
     let done = false;
     const end = (code: number | null) => {
@@ -209,15 +210,18 @@ export function claudeBox(d: Deps) {
     child.on("close", (code) => end(code));
     // The kernel never half-closes: its end is a cancelled call or a replaced login. The run ends in the box, then its
     // docker CLI.
-    // A cancel just after the run began may come before its pid file: it waits for the file (or the run's own end).
+    // A cancel just after the run began may come before its pid file: it waits for the file and signals it. That wait ends a
+    // little after the run's own in-box timeout must have ended it, so a docker exec that never writes its pid (or a hung
+    // daemon) cannot keep the CLI and its poller alive; the in-box `timeout` is the backstop by then.
+    const giveUpAt = startedAt + (LIFE_S[run.op] + 30) * 1_000;
     let cancelling = false;
     const cancel = () => {
       if (done || cancelling) return;
       cancelling = true;
       void (async () => {
-        // Until the run ends on its own: its docker CLI stays up meanwhile, so the run is either signalled or already over.
-        while (!done) {
-          if ((await docker(["exec", box, "test", "-s", pid])).exitCode === 0) {
+        while (!done && Date.now() < giveUpAt) {
+          // A poll of its own is bounded too: a hung daemon answers neither way and must not hold the loop.
+          if ((await docker(["exec", box, "test", "-s", pid], { timeoutMs: 30_000 })).exitCode === 0) {
             await signal(box, pid);
             break;
           }
