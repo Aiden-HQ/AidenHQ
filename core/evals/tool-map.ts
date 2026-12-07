@@ -252,14 +252,14 @@ function shellMap(cmd: string): Mapped {
 }
 
 // Legacy `task_wait` by what it waited for: a question (`for`) is `ask`, another task (`on.task`) `task_block`, a time (or
-// an older tape's string `on`, which legacy ran as a timer) `remind_at`. A wait on a pull request, issue or commit
-// (`on.ref`) is the github module's `github_wait`; a commit (`on.sha`) has no core tool.
+// an older tape's string `on`, which legacy ran as a timer) `remind_at`. A wait on a pull request or issue (`on.ref`) or on
+// a commit (`on.sha`, which the github module's wait takes as `repo` and `sha`) is the github module's `github_wait`.
 function taskWait(args: unknown): Mapped {
   const a = z.looseObject({ for: z.unknown().optional(), on: z.unknown().optional() }).safeParse(args).data;
   if (a?.for !== undefined) return { kind: "core", tool: "ask" };
   if (a?.on === undefined) return { kind: "core", tool: "remind_at" };
   if (typeof a.on === "string") return { kind: "core", tool: "remind_at" };
-  return z.looseObject({ task: z.unknown() }).safeParse(a.on).success ? { kind: "core", tool: "task_block" } : (z.looseObject({ ref: z.unknown() }).safeParse(a.on).success ? { kind: "connection", connection: GITHUB, tool: "github_wait" } : { kind: "unmapped", why: "paperclip_tasks.task_wait_on_github" });
+  return z.looseObject({ task: z.unknown() }).safeParse(a.on).success ? { kind: "core", tool: "task_block" } : (z.union([z.looseObject({ ref: z.unknown() }), z.looseObject({ sha: z.unknown() })]).safeParse(a.on).success ? { kind: "connection", connection: GITHUB, tool: "github_wait" } : { kind: "unmapped", why: "paperclip_tasks.task_wait_on_github" });
 }
 
 // Legacy `self_change` by what it changed: the owner profile is `record_decision`, the agent's own rules `self_change`; skills

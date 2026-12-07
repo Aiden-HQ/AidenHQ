@@ -11,7 +11,7 @@ import { startCore } from "../src/runtime/index.ts";
 import { migrate, openStore } from "../src/store/index.ts";
 import { assign, comment, createAgent, createTask, enqueue, type W } from "../src/work/index.ts";
 import type { Executor, ToolPorts } from "../src/writes/index.ts";
-import { createdBy, legacyNumber, tapeTasks, taskAt, type EvalCase, type Store, type TapeCall, type TaskSeen } from "./cases.ts";
+import { createdBy, legacyNumber, sized, tapeTasks, taskAt, type EvalCase, type Store, type StoreRead, type TapeCall, type TaskSeen } from "./cases.ts";
 import type { ModuleTool, ShippedAgent } from "./schemas.ts";
 import { action, sideEffect, toolMap, writes } from "./tool-map.ts";
 
@@ -162,10 +162,6 @@ const INLINE_READS: Record<string, (batch: Batch, q: Query) => Promise<string>> 
   },
 };
 
-// Arguments that size or format an answer, not what it is about: a read that differs only in them is the same read.
-const SIZING = new Set(["limit", "max_results", "num_results", "response_format", "format"]);
-const sized = (args: unknown): unknown =>
-  args && typeof args === "object" && !Array.isArray(args) ? Object.fromEntries(Object.entries(args).filter(([k]) => !SIZING.has(k))) : (args ?? null);
 // A read of who someone is (a person's profile, the owner's account) changes rarely and carries no messages: any recording
 // answers it. A chat's info is not one (its unread count and mute state change).
 const STATIC_READ = /(_profile|_owner|whoami)$/;
@@ -189,19 +185,6 @@ function latest(list: readonly StoreRead[] | undefined, at: number, tool: string
   return after.length && (noArgs(args) || STATIC_READ.test(tool)) ? after.reduce((a, b) => (b.at < a.at ? b : a)).result : undefined;
 }
 
-type StoreRead = { at: number; args: string; result: string };
-/** Every connection read in the store's tapes, by tool, with its record's time and its arguments but sizing. */
-export function storeReads(jobs: readonly { rec: { at: number; expected: { tape?: readonly TapeCall[] | undefined } } }[]): Map<string, StoreRead[]> {
-  const out = new Map<string, StoreRead[]>();
-  for (const { rec } of jobs)
-    for (const c of rec.expected.tape ?? []) {
-      const m = toolMap(c.tool, c.args);
-      if (m.kind !== "connection" || writes(m.tool) || c.error || c.result === undefined) continue;
-      const name = `${m.connection}.${m.tool}`;
-      out.set(name, [...(out.get(name) ?? []), { at: rec.at, args: canonicalJson(sized(c.args)), result: c.result }]);
-    }
-  return out;
-}
 
 /** A running replay world: one database, one core, one replayed agent, its standing or case tasks. */
 async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; clock: { at: number } }) {
@@ -344,8 +327,9 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   // The legacy tasks a case names (its prompt, its tape's arguments and answers) and those its tape read, under their legacy
   // numbers, as the store last saw each at or before the case (its own tape's answers first): the new run sees the world
   // the legacy run saw. A number no recording describes is a stub, so it exists. Assigned to the owner: seeding wakes no one.
-  // Legacy numbers already given to a task (or to the case's own task).
+  // Legacy numbers already given to a task (or to the case's own task), and those made as stubs, still waiting for a recording.
   const legacy = new Set<number>();
+  const stubbed = new Set<number>();
   const seed = async (c: Pick<EvalCase, "tape" | "at" | "refs">): Promise<number[]> => {
     const own = new Map<number, Omit<TaskSeen, "at">>();
     // A task the recorded run created did not exist when it began: the new run starts without it.
@@ -354,13 +338,13 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
       if (created.has(t.number)) continue;
       const old = own.get(t.number);
       const done = t.done ?? old?.done;
-      const assignee = t.assignee ?? old?.assignee;
+      const assignee = t.assignee !== undefined ? t.assignee : old?.assignee;
       own.set(t.number, {
         number: t.number,
         title: t.title || old?.title || "",
         body: t.body || old?.body || "",
         ...(done !== undefined ? { done } : {}),
-        ...(assignee ? { assignee } : {}),
+        ...(assignee !== undefined ? { assignee } : {}),
         markers: [...new Set([...(old?.markers ?? []), ...(t.markers ?? [])])],
         lines: [...(old?.lines ?? []), ...(t.lines ?? [])],
       });
@@ -371,15 +355,28 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     for (const number of [...new Set([...own.keys(), ...c.refs])]) {
       const seen = d.tasks ? taskAt({ tasks: d.tasks }, number, c.at) : undefined;
       const mine = own.get(number);
-      const f = { title: mine?.title || seen?.title || "", body: mine?.body || seen?.body || "", done: mine?.done ?? seen?.done ?? false, assignee: mine?.assignee ?? seen?.assignee, markers: [...new Set([...(seen?.markers ?? []), ...(mine?.markers ?? [])])], lines: mine?.lines?.length ? mine.lines : (seen?.lines ?? []) };
+      const f = { title: mine?.title || seen?.title || "", body: mine?.body || seen?.body || "", done: mine?.done ?? seen?.done ?? false, assignee: mine?.assignee !== undefined ? mine.assignee : seen?.assignee, markers: [...new Set([...(seen?.markers ?? []), ...(mine?.markers ?? [])])], lines: mine?.lines?.length ? mine.lines : (seen?.lines ?? []) };
       if (legacy.has(number)) {
         // Seeded by an earlier case: only what it lacked is filled in, never what the replay changed since.
         await q("update core.tasks set title = $3 where workspace_id = $1 and number = $2 and title = 'Task ' || $2 and $3 <> ''", [ws, number, f.title]);
         await q("update core.tasks set body = $3 where workspace_id = $1 and number = $2 and body = '' and $3 <> ''", [ws, number, f.body]);
+        // A stub now recorded, in part or whole: its markers, its state and its assignee as each recording shows them, where
+        // the replay left the stub's own. Each later recording fills in more.
+        if (stubbed.has(number) && (mine || seen)) {
+          const id = (await q("select id from core.tasks where workspace_id = $1 and number = $2", [ws, number]))[0]?.id;
+          if (!id) continue;
+          for (const m of f.markers) await q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, m, id]);
+          if (f.done) await q("update core.tasks set status = 'done' where id = $1 and status = 'open'", [id]);
+          const to = f.assignee ? (await q("select id from core.agents where key = $1", [f.assignee]))[0]?.id : undefined;
+          if (to) await q("update core.tasks set assignee_agent_id = $2, assignee_user_id = null where id = $1 and assignee_user_id = $3", [id, to, user]);
+        }
         continue;
       }
       legacy.add(number);
-      if (!mine && !seen) stubs.push(number);
+      if (!mine && !seen) {
+        stubs.push(number);
+        stubbed.add(number);
+      }
       // A replay-made task holding the number steps aside: the number means the legacy task.
       await q("update core.tasks set number = (select max(number) + 1 from core.tasks where workspace_id = $1) where workspace_id = $1 and number = $2", [ws, number]);
       const id = await tx((x) => createTask(x, { title: f.title || `Task ${number}`, body: f.body, assignee: { user }, by, authority: "owner", ...(f.markers.length ? { markers: f.markers } : {}) }));

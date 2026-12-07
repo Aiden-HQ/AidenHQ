@@ -49,11 +49,13 @@ export function agentGrants(modulesDir: string, agent: string): Map<string, Gran
   return undefined;
 }
 
+const ToolLists = z.looseObject({ read: z.array(z.string()).default([]), write: z.array(z.string()).default([]), destructive: z.array(z.string()).default([]), named: z.array(z.string()).default([]) });
 const AgentDecl = z.looseObject({ skills: z.array(z.string()).optional(), connections: z.record(z.string(), z.unknown()).optional() });
 const ModuleManifest = z.looseObject({
   name: z.string().optional(),
   agents: z.record(z.string(), AgentDecl).optional(),
   agent_skills: z.record(z.string(), z.array(z.string())).optional(),
+  connections: z.record(z.string(), z.looseObject({ tools: ToolLists.optional() })).optional(),
   default_grants: z.array(z.looseObject({ tools: z.array(z.string()), when: z.record(z.string(), z.unknown()).optional() })).optional(),
   prompts: z.array(z.looseObject({ id: z.string(), file: z.string().optional(), text: z.string().optional(), order: z.string().optional(), when: z.unknown().optional(), unless: z.unknown().optional() })).optional(),
 });
@@ -105,6 +107,20 @@ export function defaultGrants(modulesDir: string, fields: Record<string, unknown
       return !other && Object.entries(want).every(([k, v]) => fields[k] === v) ? g.tools : [];
     }),
   );
+}
+
+/** Each connection's tools as its module's manifest tags them (read, write, destructive; named ones come only by name). */
+export type TaggedTool = { tool: string; access: "read" | "write" | "destructive"; named: boolean };
+export function connectionTools(modulesDir: string): Map<string, TaggedTool[]> {
+  const out = new Map<string, TaggedTool[]>();
+  for (const m of manifests(modulesDir))
+    for (const [name, c] of Object.entries(m.manifest.connections ?? {})) {
+      if (!c.tools) continue;
+      const named = new Set(c.tools.named);
+      const row = (access: TaggedTool["access"]) => (tool: string) => ({ tool, access, named: named.has(tool) });
+      out.set(name, [...c.tools.read.map(row("read")), ...c.tools.write.map(row("write")), ...c.tools.destructive.map(row("destructive"))]);
+    }
+  return out;
 }
 
 /** The loaded modules' names, for prompts' `modules` selector. */

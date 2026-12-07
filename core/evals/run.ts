@@ -11,8 +11,8 @@ import { action, effectful, writes } from "./tool-map.ts";
 import { AGENTS, buildCases, coreUsed, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
 import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
 import { closedOnEvidence, MIN_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
-import { agentGrants, defaultGrants, moduleNames, moduleTools, shippedAgent, shippedPrompts, type ModuleTool } from "./schemas.ts";
-import { evalDatabases, replayAiden, storeReads, replayIntake, type AidenReplay, type CaseRun, type OpenTask } from "./tape.ts";
+import { agentGrants, connectionTools, defaultGrants, moduleNames, moduleTools, shippedAgent, shippedPrompts, type ModuleTool } from "./schemas.ts";
+import { evalDatabases, replayAiden, replayIntake, type AidenReplay, type CaseRun, type OpenTask } from "./tape.ts";
 
 // The recorded-task eval: `bun run eval --workload intake|aiden --from YYYY-MM-DD --to YYYY-MM-DD [--model <id|role>,…]
 // [--limit n]`. It runs only on the owner's Mac, from the private fixture store, on OpenRouter with ZDR and the capped eval
@@ -161,19 +161,29 @@ const workText = (c: EvalCase) =>
   ].join("\n\n");
 
 /**
- * The tools the agent holds as its module ships it: each granted connection the install had connected (one any recorded
- * run called), its listed tools, or for `read`/`write` the tools seen on it of that class; recorded argument shapes give a
- * schema where no module declares one. With no module defining the agent, every tool it was seen to call.
+ * The tools the agent holds as its module ships it, as the module loader expands them: a listed tool by name; `read` the
+ * connection's unnamed read tools, `write` those and its write tools, by the manifest's access tags (named and destructive
+ * ones only by name). A connection whose manifest tags no tools (a passed-through MCP server) expands over the tools seen
+ * on it, by verb. A tool counts only where the install has it: its connection was called in a recording, or a loaded
+ * module's worker declares it. Recorded argument shapes give a schema where no module declares one. With no module
+ * defining the agent, every tool it was seen to call.
  */
-function offered(grants: ReturnType<typeof agentGrants>, defaults: readonly string[], own: ReadonlyMap<string, unknown[]>, seen: ReadonlyMap<string, unknown[]>): Map<string, unknown[]> {
+export function offered(o: { grants: ReturnType<typeof agentGrants>; defaults: readonly string[]; own: ReadonlyMap<string, unknown[]>; seen: ReadonlyMap<string, unknown[]>; declared: ReadonlyMap<string, ModuleTool>; tagged: ReadonlyMap<string, readonly { tool: string; access: string; named: boolean }[]> }): Map<string, unknown[]> {
+  const { grants, defaults, own, seen, declared, tagged } = o;
   if (!grants) return new Map(own);
   const connected = new Set([...seen.keys()].map((n) => n.slice(0, n.indexOf("."))));
+  const installed = (name: string) => connected.has(name.slice(0, name.indexOf("."))) || declared.has(name);
   const out = new Map<string, unknown[]>();
-  for (const name of defaults) if (connected.has(name.slice(0, name.indexOf(".")))) out.set(name, seen.get(name) ?? []);
+  const add = (name: string) => {
+    if (installed(name)) out.set(name, seen.get(name) ?? []);
+  };
+  for (const name of defaults) add(name);
   for (const [conn, g] of grants) {
-    if (conn === "core" || !connected.has(conn)) continue;
-    if (Array.isArray(g)) for (const t of g) out.set(`${conn}.${t}`, seen.get(`${conn}.${t}`) ?? []);
-    else for (const [name, ex] of seen) if (name.startsWith(`${conn}.`) && (g === "write" || !writes(name.slice(conn.length + 1)))) out.set(name, ex);
+    if (conn === "core") continue;
+    const tags = tagged.get(conn);
+    const all = tags ? tags.map((t) => t.tool) : [...seen.keys()].filter((n) => n.startsWith(`${conn}.`)).map((n) => n.slice(conn.length + 1));
+    const pick = Array.isArray(g) ? g : tags ? tags.filter((t) => !t.named && (t.access === "read" || (g === "write" && t.access === "write"))).map((t) => t.tool) : all.filter((t) => g === "write" || !writes(t));
+    for (const t of pick) add(`${conn}.${t}`);
   }
   return out;
 }
@@ -246,9 +256,9 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
     declared,
     // The core tools its module grants; an agent no module defines keeps those its recorded calls map to.
     core: [...new Set([...(Array.isArray(coreGrant) ? coreGrant : []), ...defaults.flatMap((t) => (t.startsWith("core.") ? [t.slice(5)] : [])), ...(grants ? [] : coreUsed(store, agent))])],
-    reads: storeReads(store.jobs),
+    reads: store.reads,
     team: [...store.team].sort(),
-    tools: offered(grants, defaults.filter((t) => !t.startsWith("core.")), vocabulary(store, agent), store.seen),
+    tools: offered({ grants, defaults: defaults.filter((t) => !t.startsWith("core.")), own: vocabulary(store, agent), seen: store.seen, declared, tagged: connectionTools(modulesDir) }),
     tasks: store.tasks,
     ...(shipped ? { shipped, prompts: shippedPrompts(modulesDir), modules: moduleNames(modulesDir) } : {}),
     log,
@@ -299,8 +309,12 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
           const judged = new Map<string, boolean>();
           const reasons = new Map<string, JudgeVerdict>();
           let unscoredItems = 0;
+          // The reads the deciding batch could not answer go with its decision, as on Aiden's side.
+          const unread = new Map(r1.runs.map((r) => [r.id, r.misses]));
           await pool(toJudge(refs.items, got1), o.concurrency ?? 4, async (it: ItemRef) => {
-            const v = await judge(m1, { id: it.item, work: `One incoming item to triage:\n${refText.get(it.item) ?? ""}`, today: `Decision: ${it.reference}`, now: `Decision: ${got1.get(it.item) ?? "missing"}` });
+            const misses = [...new Set(unread.get(it.run) ?? [])];
+            const now = [`Decision: ${got1.get(it.item) ?? "missing"}`, ...(misses.length ? [`Could not read (not_recorded): ${misses.join("; ")}`] : [])].join("\n");
+            const v = await judge(m1, { id: it.item, work: `One incoming item to triage:\n${refText.get(it.item) ?? ""}`, today: `Decision: ${it.reference}`, now });
             // A verdict the judge never gave counts as a miss, and is reported as unscored.
             if (!v) unscoredItems++;
             else reasons.set(it.item, v);
