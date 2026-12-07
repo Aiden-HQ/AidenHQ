@@ -5,9 +5,9 @@
 import { createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { ACCOUNT_TOOL, AccountAnswer, argsDigest, AUTH_META, SEND_AUTH_TTL_MS, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer, writeDigest } from "@aidenhq/core-sdk/adapter";
+import { ACCOUNT_TOOL, AccountAnswer, argsDigest, AUTH_META, PAIR_CANCEL_TOOL, PAIR_START_TOOL, PAIR_STATUS_TOOL, PAIR_SUBMIT_TOOL, PairStarted, PairStatus, SEND_AUTH_TTL_MS, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer, UNPAIR_TOOL, writeDigest } from "@aidenhq/core-sdk/adapter";
 import { z } from "zod";
-import type { WorkspaceId } from "../kinds/index.ts";
+import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor } from "../writes/index.ts";
 import type { Vault } from "./moddb.ts";
@@ -30,7 +30,21 @@ export type AdapterClientOpts = {
   timeoutMs?: number;
   now?: () => number;
 };
+/**
+ * How the owner links their own account (the SDK's `aidenhq_pair_*` tools): the adapter holds the vendor's session and
+ * every code or password goes to it alone. A refusal carries the adapter's own words for the owner, or says it could not be reached.
+ */
+export type AdapterPairing = {
+  start(connection: string, args?: { phone?: string }): Promise<PairStarted | Refusal>;
+  status(connection: string): Promise<PairStatus | Refusal>;
+  /** The two-step password (or any value the step asked for). */
+  submit(connection: string, value: string): Promise<{ ok: true } | Refusal>;
+  cancel(connection: string): Promise<{ ok: true } | Refusal>;
+  /** Signs the account out at the vendor and forgets the session. */
+  unpair(connection: string): Promise<{ ok: true } | Refusal>;
+};
 export type AdapterClient = Executor & {
+  pair: AdapterPairing;
   /** The account the adapter is signed in as now, or undefined when it is signed out or cannot be reached. */
   account(connection: string): Promise<string | undefined>;
   status: NonNullable<Executor["status"]>;
@@ -46,6 +60,9 @@ const SERVICE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 // Longer than an adapter's own vendor wait (Telegram's send waits up to 60 s for its confirmation).
 const CALL_MS = 120_000;
 const READ_MS = 30_000;
+// A pairing read answers at once; starting waits for the vendor's first step, and signing out for the vendor's logout.
+const PAIR_READ_MS = 15_000;
+const PAIR_START_MS = 60_000;
 const SETTLE_POLL_MS = 1_000;
 
 const WriteRow = z.object({
@@ -198,7 +215,27 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
     return rows[0] === undefined ? undefined : WriteRow.parse(rows[0]);
   }
 
+  // One pairing call. The adapter's tool error is words made for the owner; a call that could not be made says so.
+  async function pairCall<T>(connection: string, tool: string, args: Record<string, unknown>, answer: z.ZodType<T>, timeoutMs: number): Promise<T | Refusal> {
+    const at = o.locate(connection);
+    if (!at) return refuse("no_adapter", `no adapter serves ${connection}: it is not placed on this install`);
+    const r = await call({ url: at.url, bearer: bearer(at.service), tool, args, timeoutMs });
+    if ("error" in r) return refuse("adapter_unreachable", `${connection}'s adapter could not be reached: ${r.error.slice(0, 200)}`);
+    const failed = z.object({ isError: z.literal(true), content: z.array(z.object({ text: z.string().optional() })) }).safeParse(r.result);
+    if (failed.success) return refuse("adapter_refused", (failed.data.content[0]?.text ?? "the adapter refused").slice(0, 300));
+    const a = answer.safeParse(answerText(r.result));
+    return a.success ? a.data : refuse("adapter_unreadable", `${connection}'s adapter answered with something this kernel can't read`);
+  }
+  const done = z.object({ ok: z.literal(true) });
+
   return {
+    pair: {
+      start: (c, args = {}) => pairCall(c, PAIR_START_TOOL, args, PairStarted, PAIR_START_MS),
+      status: (c) => pairCall(c, PAIR_STATUS_TOOL, {}, PairStatus, PAIR_READ_MS),
+      submit: (c, value) => pairCall(c, PAIR_SUBMIT_TOOL, { value }, done, PAIR_READ_MS),
+      cancel: (c) => pairCall(c, PAIR_CANCEL_TOOL, {}, done, PAIR_READ_MS),
+      unpair: (c) => pairCall(c, UNPAIR_TOOL, {}, done, PAIR_START_MS),
+    },
     async account(connection) {
       const at = o.locate(connection);
       if (!at) return undefined;

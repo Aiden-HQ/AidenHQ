@@ -71,7 +71,6 @@ const Auth = z.union([
   }),
   z.strictObject({ header: text, secret: text, prefix: z.string().optional() }),
   z.strictObject({ path_token: text }),
-  z.strictObject({ pairing: z.enum(["qr", "phone"]) }),
   // Signs in through another connection of the same module and sends its token (GitHub's REST and MCP connections).
   z.strictObject({ credential: name }),
 ]);
@@ -244,6 +243,8 @@ const Signin = z.strictObject({
   missing: text,
   stopped: text,
   disconnect: z.boolean().optional(),
+  // An adapter's sign-in that can also link by a code typed in the vendor's app for the owner's number, instead of a QR code.
+  phone: z.boolean().optional(),
 }).superRefine((s, ctx) => {
   const first = (s.callback_path ?? `/${s.id}/callback`).split("/")[1] ?? "";
   if (RESERVED_SEGMENTS.has(first)) ctx.addIssue({ code: "custom", path: [s.callback_path ? "callback_path" : "id"], message: `a callback under /${first}/ would shadow the kernel's own routes: pick another path` });
@@ -274,7 +275,9 @@ const SourceEntry = z.strictObject({
       challenge: z.literal("slack-url-verification").optional(),
     })
     .optional(),
-  summon: z.strictObject({ react: text }).optional(),
+  // `react`: the write tool that adds the source's own acknowledgement of a summons (Slack's 👀). A source with no such thing
+  // (mail) declares `summon: {}`: its summonses are filed without a reaction.
+  summon: z.strictObject({ react: text.optional() }).optional(),
 });
 
 // A module's grant on one connection: `read` (its read tools), `write` (reads and writes) or a list of tools; named and
@@ -326,9 +329,11 @@ const Routine = z.strictObject({
   after_setup: z.boolean().optional(),
   trial: z.boolean().optional(),
   model: text.optional(),
-  // Keys a later phase owns: its concurrency policy, live vs scheduled wake, its run/not-run selector and legacy webhook.
+  // `skip_if_active` and `coalesce_if_active`: a scheduled slot files nothing while an earlier run of the routine is still
+  // running (every slot carries the same task, so coalescing it into the open run is skipping it); `always_enqueue` files it.
+  concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(),
+  // Keys a later phase owns: live vs scheduled wake, its run/not-run selector and legacy webhook.
   // Accepted typed-loose (the `Later` pattern) so every module ports; each owner replaces its entry with a strict schema.
-  concurrency: z.string().optional(),
   wake: z.string().optional(),
   when: z.record(z.string(), z.unknown()).optional(),
   webhook: z.union([z.boolean(), z.string()]).optional(),
@@ -529,7 +534,16 @@ export const Manifest = z.strictObject({
     const c = m.connections?.[def.connection];
     if (!c) ctx.addIssue({ code: "custom", path: ["sources", s, "connection"], message: `source ${s} names connection ${def.connection}, which this module does not declare` });
     for (const t of def.reads) if (c && !c.tools.read.includes(t)) ctx.addIssue({ code: "custom", path: ["sources", s, "reads"], message: `${t} is not a read tool of connection ${def.connection}` });
+  }  // One summon policy per connection: the router resolves a message's reaction from its connection, so two sources on one
+  // connection may not declare it differently (a reaction-less one would shadow the other's check).
+  const summoners = new Map<string, string>();
+  for (const [s, def] of Object.entries(m.sources ?? {})) {
+    if (!def.summon) continue;
+    const first = summoners.get(def.connection);
+    if (first !== undefined) fail(["sources", s, "summon"], `sources ${first} and ${s} both declare summon on connection ${def.connection}: declare it on one`);
+    summoners.set(def.connection, s);
   }
+
 });
 export type Manifest = z.infer<typeof Manifest>;
 

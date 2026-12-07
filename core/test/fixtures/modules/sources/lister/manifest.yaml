@@ -1,0 +1,11 @@
+protocol: 2
+name: lister
+title: Lister
+description: A test source that lists a vendor's items over the kernel's HTTP, page by page, for the tape replay tests.
+worker: { entry: src/main.ts }
+connections:
+  lister:
+    transport: { kind: http, base: "https://vendor.test/api", auth: { header: authorization, secret: token, prefix: "Bearer " } }
+    tools: { read: [items] }
+sources:
+  listed: { connection: lister }

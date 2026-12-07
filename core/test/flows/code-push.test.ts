@@ -6,7 +6,8 @@ import { z } from "zod";
 import { AttemptId, type TaskId } from "../../src/kinds/index.ts";
 import { fileVault } from "../../src/modhost/index.ts";
 import { computersOpts } from "../../src/runtime/index.ts";
-import { codeHostFor, codePush, gitCache, launcherClient, localCodeHost, openPrFacts, publishParts, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
+import { codeHostFor, codePush, gitCache, launcherClient, localCodeHost, openPrFacts, proposalRefusal, publishParts, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
+import { secretIn } from "../../src/sources/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { comment, createTask, grant, type AttemptCtx } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
@@ -139,20 +140,20 @@ const tip = async (r: Rig, branch: string, repo = "demo") => {
 // An agent granted both pushes whose body files the given calls on its first work item, keeping each result by name.
 async function pusher(r: Rig, key = "eng") {
   const a = await r.x.agent(key);
-  for (const t of ["push", "push_reviewed", "code_session"]) await r.x.tx((x) => grant(x, a, "code", t));
+  for (const t of ["push", "push_reviewed", "code_session", "propose_module"]) await r.x.tx((x) => grant(x, a, "code", t));
   const got = new Map<string, ToolResult>();
-  const calls: { name: string; tool: string; session: string }[] = [];
+  const calls: { name: string; tool: string; args: unknown }[] = [];
   r.x.bodies.set(a, async (ctx: AttemptCtx) => {
-    for (const c of calls.splice(0)) got.set(c.name, await ctx.tool(c.name, { connection: "code", tool: c.tool, args: { session: c.session } }));
+    for (const c of calls.splice(0)) got.set(c.name, await ctx.tool(c.name, { connection: "code", tool: c.tool, args: c.args }));
     return {};
   });
   const task = await r.x.task(a);
   await r.x.settled(task);
   const number = z.coerce.number().parse((await r.x.q("select number from core.tasks where id = $1", [task]))[0].number);
   // Runs the calls on a fresh work item of the task.
-  const push = async (...cs: { name: string; tool?: string; session: string }[]) => {
+  const push = async (...cs: ({ name: string; tool?: string; session: string } | { name: string; tool: string; args: unknown })[]) => {
     const n = (await r.x.attempts(task)).length;
-    calls.push(...cs.map((c) => ({ name: c.name, tool: c.tool ?? "push", session: c.session })));
+    calls.push(...cs.map((c) => ({ name: c.name, tool: c.tool ?? "push", args: "args" in c ? c.args : { session: c.session } })));
     await r.x.tx((x) => comment(x, task, { body: "push", by: r.x.owner }));
     await until("the push attempt", async () => (await r.x.q("select 1 from core.attempts where task_id = $1 and state <> 'running'", [task])).length > n || undefined, 30_000);
   };
@@ -409,3 +410,96 @@ test("a reviewed push with a binary file is refused, and an unreviewed one lands
   expect(code(p.got.get("b"))).toBe("ok");
   expect(await tip(r, `agent/${p.number}/bin`)).toBe(head);
 }, 60_000);
+
+test("a module proposal writes only its module path at its base", async () => {
+  const r = await setup();
+  const p = await pusher(r);
+  const inst = join(r.remotes, "instance.git");
+  const main = async () => (await git(r.dir, "--git-dir", inst, "rev-parse", "main")).trim();
+  const base = await main();
+  const kit = { "manifest.yaml": "protocol: 2\nname: kit\ntitle: Kit\ndescription: A proposed module.\n", "skills/hello/SKILL.md": "# hello\n", "src/client.ts": "const token = context.account.accessToken;\n" };
+  const proposal = (o: object = {}) => ({ name: "kit", base, files: kit, plan: "Add kit.", ...o });
+  await p.push(
+    { name: "outside", tool: "propose_module", args: proposal({ files: { ...kit, "../../instance.yaml": "x" } }) },
+    { name: "secret", tool: "propose_module", args: proposal({ files: { ...kit, "x.ts": `const k = "${"sk-or-" + "a".repeat(40)}";` } }) },
+    { name: "bearer", tool: "propose_module", args: proposal({ files: { ...kit, "x.ts": `headers["Authorization"] = "Bearer ${"q".repeat(32)}";` } }) },
+    { name: "hosted", tool: "propose_module", args: proposal({ files: { ...kit, "manifest.yaml": `protocol: 2\nname: kit\ntitle: K\ndescription: K.\nhosts: ["https://${"sk-or-" + "b".repeat(40)}@x.io"]\n` } }) },
+    { name: "stale", tool: "propose_module", args: proposal({ base: "1".repeat(40) }) },
+    { name: "misnamed", tool: "propose_module", args: proposal({ files: { ...kit, "manifest.yaml": "protocol: 2\nname: other\ntitle: O\ndescription: O.\n" } }) },
+  );
+  expect(code(p.got.get("misnamed"))).toBe("bad_proposal");
+  expect(code(p.got.get("outside"))).toBe("bad_proposal");
+  expect(code(p.got.get("secret"))).toBe("bad_proposal");
+  expect(code(p.got.get("bearer"))).toBe("bad_proposal");
+  expect(JSON.stringify(p.got.get("hosted"))).not.toContain("sk-or-");
+  expect(code(p.got.get("stale"))).toBe("base_moved");
+  expect(await main()).toBe(base);
+  await p.push({ name: "ok", tool: "propose_module", args: proposal() });
+  expect(code(p.got.get("ok"))).toBe("ok");
+  const landed = await main();
+  expect(await git(r.dir, "--git-dir", inst, "rev-parse", `${landed}^`)).toBe(base);
+  expect((await git(r.dir, "--git-dir", inst, "diff", "--name-only", base, landed)).split("\n").sort()).toEqual(["modules/kit/PLAN.md", "modules/kit/manifest.yaml", "modules/kit/skills/hello/SKILL.md", "modules/kit/src/client.ts"]);
+  // The write bound the commit before sending, and status finds it in history even after the main moved on.
+  const [row] = await r.x.q("select effect_key, args from core.writes where connection = 'code' and tool = 'propose_module' and state = 'delivered'");
+  expect(row.args.expected).toBe(landed);
+  // Main moves past the proposal: a child commit on top of it.
+  const clone = join(r.dir, "inst-clone");
+  await git(r.dir, "clone", "-q", inst, clone);
+  await git(clone, "commit", "-q", "--allow-empty", "-m", "later");
+  await git(clone, "push", "-q", "origin", "HEAD:main");
+  expect(await main()).not.toBe(landed);
+  const exec = codePush({ store: r.x.core.store, git: gitCache(r.dir, r.codeHost), codeHost: r.codeHost, launcher: launcherClient({ url: r.launcherUrl, key: () => "k" }), facts: openPrFacts(r.codeHost), scope: { ...r.scope, ...r.publish } }).executor;
+  expect(await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toMatchObject({ state: "delivered" });
+  // A proposal on the old base now is refused, and a plain push to the instance repo stays refused.
+  const moved = await main();
+  // The same proposal again (a retry after a lost answer) is delivered by the commit already in history: nothing new lands.
+  await p.push({ name: "repeat", tool: "propose_module", args: proposal() });
+  expect(code(p.got.get("repeat"))).toBe("ok");
+  expect(await main()).toBe(moved);
+  await p.push({ name: "again", tool: "propose_module", args: proposal({ plan: "Again." }) });
+  expect(code(p.got.get("again"))).toBe("base_moved");
+  expect(await main()).toBe(moved);
+  // A task that ran code from outside the repository proposes nothing.
+  await r.x.db.owner.pool.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'test') on conflict do nothing", [r.x.ws, p.task]);
+  await p.push({ name: "untrusted", tool: "propose_module", args: proposal({ base: moved, plan: "Untrusted." }) });
+  expect(code(p.got.get("untrusted"))).toBe("untrusted_session");
+  expect(await main()).toBe(moved);
+}, 60_000);
+
+test("an official module's name is never proposed", async () => {
+  const r = await setup();
+  const p = await pusher(r);
+  await r.x.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded') on conflict do nothing", [r.x.ws]);
+  const base = (await git(r.dir, "--git-dir", join(r.remotes, "instance.git"), "rev-parse", "main")).trim();
+  await p.push({ name: "o", tool: "propose_module", args: { name: "github", base, files: { "manifest.yaml": "protocol: 2\nname: github\ntitle: G\ndescription: G.\n" }, plan: "x" } });
+  expect(code(p.got.get("o"))).toBe("official_module");
+}, 60_000);
+
+test("the proposal credential check: literals refused, references and the modules' own files pass, in linear time", async () => {
+  const base = "a".repeat(40);
+  // A manifest names its secrets and endpoints in credential-named fields; code names them in property reads.
+  expect(proposalRefusal({ name: "hubspot", base, files: { "manifest.yaml": await Bun.file(join(import.meta.dir, "../../modules/hubspot/manifest.yaml")).text() }, plan: "x" })).toBeUndefined();
+  for (const lit of [`const password = "correct_horse_battery";`, "secret: slack_live_bot_token_value", `token = "AbCdEfGh.IjKlMnOpQr"`, `Authorization: Bearer ${"q".repeat(24)}`]) expect(secretIn(lit)).toBe(true);
+  for (const ref of ["token = page.nextPageToken", "Token: z.string().optional()", "secret: ${process.env.X}", `token: "{{ .Values.token }}"`]) expect(secretIn(ref)).toBe(false);
+  // In a manifest only the fields that name a secret or an endpoint are exempt, quoted or not; a setting's default holds its value.
+  const kit = (extra: string) => proposalRefusal({ name: "kit", base, files: { "manifest.yaml": `protocol: 2\nname: kit\ntitle: K\ndescription: K.\n${extra}` }, plan: "x" })?.why ?? "";
+  expect(kit("settings:\n  hub:\n    default:\n      secret: Hunter2Hunter2Hunter2\n")).toContain("credential");
+  expect(kit("settings:\n  hub:\n    default:\n      password: 1234567890123456\n")).toContain("credential");
+  expect(kit("# token: Hunter2Hunter2Hunter2\n")).toContain("credential");
+  expect(kit("settings:\n  hub:\n    default:\n      password: |\n        Hunter2Hunter2Hunter2\n")).toContain("credential");
+  expect(kit("secrets:\n  service_api_token:\n    header: authorization\n    hosts: [api.example.com]\n")).toBe("");
+  expect(kit("settings:\n  hub:\n    default:\n      token_usage: Show the monthly usage\n")).not.toContain("credential");
+  expect(kit(`connections:\n  c:\n    transport:\n      auth:\n        secret: "telegram_notify_bot_token"\n        oauth:\n          endpoints:\n            token: "https://oauth2.googleapis.com/token"\n`)).not.toContain("credential");
+  expect(kit("connections:\n  c:\n    transport:\n      auth:\n        oauth:\n          endpoints:\n            token: https://u:Hunter2Hunter2Hunter2@h.io/t\n")).toContain("credential");
+  for (const f of new Bun.Glob("modules/*/**/*.{ts,yaml,md,json}").scanSync({ cwd: join(import.meta.dir, "../.."), onlyFiles: true })) {
+    if (f.includes("node_modules")) continue;
+    const text = await Bun.file(join(import.meta.dir, "../..", f)).text();
+    const name = f.split("/")[1] ?? "";
+    const why = f.endsWith("/manifest.yaml") ? (proposalRefusal({ name, base, files: { "manifest.yaml": text }, plan: "x" })?.why ?? "") : secretIn(text) ? "credential" : "";
+    expect([f, why.includes("credential")]).toEqual([f, false]);
+  }
+  const fill = (unit: string) => unit.repeat(Math.ceil(400_000 / unit.length));
+  const started = performance.now();
+  for (const text of [fill("x-"), fill("token-"), fill("a="), `token${" ".repeat(400_000)}`, fill("eyJaaaaaaaa-"), `Bearer${" ".repeat(400_000)}`]) secretIn(text);
+  expect(performance.now() - started).toBeLessThan(2_000);
+});

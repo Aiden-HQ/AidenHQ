@@ -1,17 +1,19 @@
 // The adapter's session store, kept current from wa's events: every kept message, edit, revoke, chat and contact change commits in one
 // SQLite transaction, and the caller (wa.ts) acks the event to WhatsApp only after this returns, so WhatsApp redelivers anything lost in a
 // crash. This is only what the read tools and the send checks need; turning events into the warehouse and the kernel's event log is the
-// source's (phase 4).
+// source's: each change also queues a normalized update for it in the same transaction.
 import { dropped, kindOf, stripDevice, storesChat, type Aliases, type Excluded, type Me, type Msg } from "./filter.js";
 import type { Store } from "./store.js";
+import type { Chat, Update } from "./updates.js";
 import type { WaClient, WaEvent } from "./wa.js";
 
 const DAY = 86_400;
 const secs = (ts: number) => (ts > 1e12 ? Math.floor(ts / 1000) : ts);
 
-export function createEvents(o: { store: Store; aliases: Aliases; excluded: Excluded; me: () => Me | undefined; wa: () => WaClient | undefined; backfillDays?: number; now?: () => number; log: { warn(f: object, m: string): void } }) {
+export function createEvents(o: { store: Store; feed: { push(update: Update): void }; aliases: Aliases; excluded: Excluded; agentSends?: Set<string>; me: () => Me | undefined; wa: () => WaClient | undefined; backfillDays?: number; now?: () => number; log: { warn(f: object, m: string): void } }) {
   const { store, aliases, excluded } = o;
   const { canon } = aliases;
+  const { feed } = o;
   const db = store.db;
   const now = o.now ?? Date.now;
   const q = {
@@ -21,6 +23,9 @@ export function createEvents(o: { store: Store; aliases: Aliases; excluded: Excl
     tombstone: db.prepare(`INSERT OR IGNORE INTO message (chat, id, ts, deleted) VALUES (?, ?, ?, 1)`),
     revoke: db.prepare(`UPDATE message SET text = NULL, deleted = 1 WHERE chat = ? AND id = ?`),
     hasName: db.prepare(`SELECT name FROM chat WHERE jid = ?`),
+    chat: db.prepare(`SELECT name, kind, muted_until, archived, member_count FROM chat WHERE jid = ?`),
+    contact: db.prepare(`SELECT name, push_name FROM contact WHERE jid = ?`),
+    parent: db.prepare(`SELECT from_me, quoted_id FROM message WHERE chat = ? AND id = ?`),
     upChat: db.prepare(`INSERT INTO chat (jid, name, kind) VALUES (?, ?, ?) ON CONFLICT (jid) DO UPDATE SET name = COALESCE(excluded.name, chat.name)`),
     setMute: db.prepare(`INSERT INTO chat (jid, kind, muted_until) VALUES (?, ?, ?) ON CONFLICT (jid) DO UPDATE SET muted_until = excluded.muted_until`),
     setArchive: db.prepare(`INSERT INTO chat (jid, kind, archived) VALUES (?, ?, ?) ON CONFLICT (jid) DO UPDATE SET archived = excluded.archived`),
@@ -29,6 +34,23 @@ export function createEvents(o: { store: Store; aliases: Aliases; excluded: Excl
     upContact: db.prepare(`INSERT INTO contact (jid, name, push_name) VALUES (?, ?, ?) ON CONFLICT (jid) DO UPDATE SET name = COALESCE(excluded.name, contact.name), push_name = COALESCE(excluded.push_name, contact.push_name)`),
   };
   const fetching = new Set<string>();
+
+  /** A chat as the source needs it: its name (a DM's is the contact's), and whether it is muted now. */
+  function facts(jid: string): Chat {
+    const c = q.chat.get(jid) as { name: string | null; kind: string; muted_until: number; archived: number; member_count: number | null } | undefined; // as: the columns selected
+    const k = kindOf(jid) === "dm" ? (q.contact.get(jid) as { name: string | null; push_name: string | null } | undefined) : undefined; // as: the columns selected
+    const muted = !!c && (c.muted_until === -1 || c.muted_until > now() / 1000);
+    return { jid, type: kindOf(jid), name: c?.name ?? k?.name ?? k?.push_name ?? null, muted, archived: !!c?.archived, member_count: c?.member_count ?? null };
+  }
+  const contactName = (jid: string | null) => {
+    const k = jid ? (q.contact.get(jid) as { name: string | null; push_name: string | null } | undefined) : undefined; // as: the columns selected
+    return k?.name || k?.push_name || null;
+  };
+  const chatUpdate = (jid: string) => feed.push({ kind: "chat", chat: facts(jid) });
+  const userUpdate = (jid: string) => {
+    const k = q.contact.get(jid) as { name: string | null; push_name: string | null } | undefined; // as: the columns selected
+    feed.push({ kind: "user", jid, name: k?.name ?? null, push_name: k?.push_name ?? null });
+  };
 
   /** A group's name and size, asked of wa once for a group stored without a name. */
   function fetchGroup(jid: string): void {
@@ -42,6 +64,7 @@ export function createEvents(o: { store: Store; aliases: Aliases; excluded: Excl
         store.tx(() => {
           if (typeof r.name === "string") q.setName.run(r.name, jid);
           if (Array.isArray(r.members)) q.setMembers.run(jid, r.members.length);
+          chatUpdate(jid);
         }),
       )
       .catch((err) => o.log.warn({ err: String(err).slice(0, 200) }, "group info unread"))
@@ -55,65 +78,122 @@ export function createEvents(o: { store: Store; aliases: Aliases; excluded: Excl
         if (storesChat(jid, excluded, canon)) continue;
         db.prepare(`DELETE FROM message WHERE chat = ?`).run(jid);
         db.prepare(`DELETE FROM chat WHERE jid = ?`).run(jid);
+        // Queued updates too, under the address they were queued under (a LID, before its pair with this number was known).
+        for (const j of [jid, ...aliases.lidsOf(jid)]) db.prepare(`DELETE FROM updates WHERE json_extract(body, '$.chat.jid') = ?`).run(j);
       }
     });
 
-  function message(d: Msg): boolean {
+  type Kept = { id: string; sender: string | null; from_me: boolean; ts: number; text: string | null; quoted: string | null; media_kind: string | null; mentions: string[]; forwarded: boolean };
+  /** A stored message as an update, inside the transaction that stored it. */
+  function queue(chat: string, m: Kept, history: boolean, agentSent: boolean): void {
+    // The reply chain's root: the quoted message's own quoted message, and so on up to a message that quotes none.
+    let root = m.quoted;
+    for (let n = 0; root && n < 50; n++) {
+      const up = (q.parent.get(chat, root) as { quoted_id: string | null } | undefined)?.quoted_id; // as: the columns selected
+      if (!up) break;
+      root = up;
+    }
+    const me = o.me();
+    const owner = new Set([me?.jid, me?.lid].filter((j): j is string => !!j).flatMap((j) => [canon(j), stripDevice(j)]));
+    feed.push({
+      kind: "message", chat: facts(chat), message_id: m.id, at: new Date(m.ts * 1000).toISOString(), sender: m.sender, sender_name: contactName(m.sender), outgoing: m.from_me, from_owner: m.from_me && !m.forwarded, text: m.text, media_kind: m.media_kind,
+      reply_to_message_id: m.quoted, thread_root_id: root, mentions_me: m.mentions.some((j) => owner.has(canon(j))),
+      replies_to_me: m.quoted !== null && (q.parent.get(chat, m.quoted) as { from_me: number } | undefined)?.from_me === 1, history, agent_sent: agentSent, // as: the columns selected
+    });
+  }
+
+  function message(d: Msg, history = false): boolean {
     if (dropped(stripDevice(d.chat)) || !d.id) return false;
     aliases.learn(d.chat, d.chat_alt);
     aliases.learn(d.sender, d.sender_alt);
     purgeExcluded();
     const chat = canon(d.chat);
-    if (!storesChat(chat, excluded, canon)) return false;
-    if (d.reaction) return false; // reactions are not read here
+    // The owner-only group the notices go to is the channel's, never the source's.
+    if (!storesChat(chat, excluded, canon) || chat === store.getKv("aiden_chat")) return false;
+    if (d.reaction) {
+      const { target, emoji } = d.reaction;
+      if (q.stored.get(chat, target)) store.tx(() => feed.push({ kind: "reaction", chat: facts(chat), message_id: target, reactor: canon(d.sender), emoji }));
+      return false;
+    }
     // A revoke that arrives before its message (history is still coming) leaves a tombstone, so the message never shows once it lands.
-    if (d.is_revoke && d.revoke_target) return store.tx(() => (q.tombstone.run(chat, d.revoke_target!, secs(d.ts)), Number(q.revoke.run(chat, d.revoke_target!).changes) > 0));
-    if (d.is_edit && d.edit_target) return store.tx(() => Number(q.edit.run(d.text ?? null, d.ts, chat, d.edit_target!, d.ts).changes) > 0);
+    if (d.is_revoke && d.revoke_target) {
+      return store.tx(() => {
+        q.tombstone.run(chat, d.revoke_target!, secs(d.ts));
+        const had = Number(q.revoke.run(chat, d.revoke_target!).changes) > 0;
+        if (had) feed.push({ kind: "revoke", chat: facts(chat), message_id: d.revoke_target!, lids: aliases.lidsOf(chat) });
+        return had;
+      });
+    }
+    if (d.is_edit && d.edit_target) {
+      return store.tx(() => {
+        const changed = Number(q.edit.run(d.text ?? null, d.ts, chat, d.edit_target!, d.ts).changes) > 0;
+        if (changed) feed.push({ kind: "edit", chat: facts(chat), message_id: d.edit_target!, text: d.text ?? null, at: new Date(secs(d.ts) * 1000).toISOString() });
+        return changed;
+      });
+    }
     const text = typeof d.text === "string" && d.text !== "" ? d.text : null;
     const sender = d.from_me && o.me()?.jid ? canon(o.me()!.jid) : canon(d.sender);
     const kind = kindOf(chat);
+    const quoted = d.quoted_id || null;
     const kept = store.tx(() => {
-      if (!q.msg.run(chat, d.id, sender, d.from_me ? 1 : 0, secs(d.ts), text, d.quoted_id || null, d.media_kind || null).changes) return false;
+      if (!q.msg.run(chat, d.id, sender, d.from_me ? 1 : 0, secs(d.ts), text, quoted, d.media_kind || null).changes) return false;
       q.upChat.run(chat, null, kind);
+      queue(chat, { id: d.id, sender, from_me: d.from_me, ts: secs(d.ts), text, quoted, media_kind: d.media_kind || null, mentions: d.mentions ?? [], forwarded: !!d.forwarded }, history, o.agentSends?.delete(`${chat}:${d.id}`) ?? false);
       return true;
     });
     if (kept && kind === "group") fetchGroup(chat);
     return kept;
   }
 
+  /** An agent's own send, which the sender has just stored: queued once (its echo then finds it stored), as a row and never an event. */
+  const sent = (chat: string, m: { id: string; sender: string | null; ts: number; text: string | null; quoted: string | null }) =>
+    store.tx(() => queue(chat, { ...m, from_me: true, media_kind: null, mentions: [], forwarded: false }, false, true));
+
   /** Applies one event; the return value is whether a live message was kept. */
-  return function handle(e: WaEvent): boolean {
+  function handle(e: WaEvent): boolean {
     const d = e.data ?? {};
     switch (e.event) {
       case "message":
         return message(d as Msg); // as: wa's message event carries a Msg (wa/events.go)
       case "history": {
         const floor = now() / 1000 - (o.backfillDays ?? 30) * DAY;
-        for (const m of (Array.isArray(d.messages) ? d.messages : []) as Msg[]) if (secs(m.ts) >= floor) message(m); // as: wa's history event carries Msgs
+        for (const m of (Array.isArray(d.messages) ? d.messages : []) as Msg[]) if (secs(m.ts) >= floor) message(m, true); // as: wa's history event carries Msgs
         return false;
       }
       case "mute":
       case "archive": {
         const chat = canon(String(d.chat));
         if (dropped(chat) || !storesChat(chat, excluded, canon)) return false;
-        if (e.event === "mute") q.setMute.run(chat, kindOf(chat), Number(d.until) || 0);
-        else q.setArchive.run(chat, kindOf(chat), d.on ? 1 : 0);
+        store.tx(() => {
+          if (e.event === "mute") q.setMute.run(chat, kindOf(chat), Number(d.until) || 0);
+          else q.setArchive.run(chat, kindOf(chat), d.on ? 1 : 0);
+          chatUpdate(chat);
+        });
         return false;
       }
       case "contact":
       case "push_name": {
         const jid = canon(String(d.jid));
-        if (dropped(jid) || !storesChat(jid, excluded, canon) || typeof d.name !== "string") return false;
-        q.upContact.run(jid, e.event === "contact" ? d.name : null, e.event === "push_name" ? d.name : null);
+        const name = d.name;
+        if (dropped(jid) || !storesChat(jid, excluded, canon) || typeof name !== "string") return false;
+        store.tx(() => {
+          q.upContact.run(jid, e.event === "contact" ? name : null, e.event === "push_name" ? name : null);
+          userUpdate(jid);
+          if (q.hasName.get(jid)) chatUpdate(jid);
+        });
         return false;
       }
       case "group_members": {
         const chat = canon(String(d.jid));
         if (dropped(chat) || !storesChat(chat, excluded, canon)) return false;
-        q.setMembers.run(chat, Array.isArray(d.members) ? d.members.length : 0);
+        store.tx(() => {
+          q.setMembers.run(chat, Array.isArray(d.members) ? d.members.length : 0);
+          chatUpdate(chat);
+        });
         return false;
       }
     }
     return false;
-  };
+  }
+  return Object.assign(handle, { sent });
 }

@@ -11,7 +11,7 @@ import { appSources, mountAppCalls, mountSignin, startModuleHost, type ModuleHos
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
-import { applySchema, connectAccount, disconnectAccount, dueSources, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
+import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
 import { CODE, codePush, codeSession, gitCache, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, sandboxRoutes, startReconciler, stopSandbox, type CodeHost, type CodeSession, type GatewayDeps, type SessionHarness } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
@@ -93,16 +93,16 @@ type CoreDeps = {
   // Kernel-composed receipts allowed as system writes, such as the summon reaction.
   systemTools?: readonly { connection?: string; tool: string }[];
   // The source runner without the module host (tests): the loaded sources (their declarations are applied as schemas at
-  // start), the port that runs their ops, and what decides bulk-off streams (default: bulk off, every loaded module
-  // enabled, no app sources). With the module host and no `sources`, every source a loaded module declares runs on its
-  // worker. Absent both, no source runs.
+  // start) and the port that runs their ops. With the module host and no `sources`, every source a loaded module declares
+  // runs on its worker. Absent both, no source runs.
   sources?: {
     ws: WorkspaceId;
-    loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: { react: string } }[];
+    loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: { react?: string | undefined } }[];
     calls: SourceCalls;
     vault: Vault;
-    needs?: SourceNeeds;
   };
+  // What decides bulk-off streams (default: bulk off, every loaded module enabled, no app sources).
+  sourceNeeds?: SourceNeeds;
   // Module subscriber code and `calls` lists for a build without the module host (tests, with `sources`, whose workspace
   // they serve); absent, the host's.
   consumer?: Pick<ConsumerPorts, "subscribers" | "callsOf">;
@@ -264,7 +264,7 @@ export async function startCore(
   let writes: Writes | undefined;
   for (const src of sourceList.values()) {
     if (src.summon && !reactionAllowed(host, src)) {
-      console.error(`runtime: source ${src.decl.name}'s summon reaction ${src.summon.react} is not a write tool of ${src.connection}; summons are off for it`);
+      console.error(`runtime: source ${src.decl.name}'s summon reaction ${String(src.summon.react)} is not a write tool of ${src.connection}; summons are off for it`);
       const { summon: _off, ...rest } = src;
       sourceList.set(src.decl.name, rest);
     }
@@ -274,10 +274,12 @@ export async function startCore(
     return src?.summon ? { src, react: src.summon.react } : undefined;
   };
   // The summon reaction of every loaded source is a kernel receipt.
-  const systemTools = [...(deps.systemTools ?? []), ...[...sourceList.values()].flatMap((x) => (x.summon ? [{ connection: x.connection, tool: x.summon.react }] : []))];
+  const systemTools = [...(deps.systemTools ?? []), ...[...sourceList.values()].flatMap((x) => (x.summon?.react ? [{ connection: x.connection, tool: x.summon.react }] : []))];
   const summonCheck: SourceCalls["summonCheck"] = runSources ? (...a) => runSources.calls.summonCheck(...a) : async () => {
     throw new Error("no source runs in this build");
   };
+  // The accounts signed in to a connection, for the sources on it; undefined when it signs nobody in.
+  const signedIn: SignedIn = async (c) => (host?.credentials.signsIn(c) ? (await host.credentials.accounts(c)).map((a) => a.account) : undefined);
   const opened = deps.reopen ? deps.reopen.whenOpen() : Promise.resolve();
   const started = await startEngine(
     store,
@@ -314,9 +316,9 @@ export async function startCore(
       );
       const summon = settleSummon({ ...work, store, summonOf, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x) });
       if (!runSources) return { attempt, summon };
-      const s: SourcesDeps = { store, engine, calls: runSources.calls, needs: deps.sources?.needs ?? loadedModules, now: base.now, attests, source: (n) => sourceList.get(n), loaded: () => [...sourceList.values()] };
+      const s: SourcesDeps = { store, engine, calls: runSources.calls, needs: deps.sourceNeeds ?? loadedModules, now: base.now, attests, source: (n) => sourceList.get(n), loaded: () => [...sourceList.values()] };
       sourcesDeps = s;
-      return { attempt, summon, source: sourceHandler(s) };
+      return { attempt, summon, source: sourceHandler(s), accounts: accountsHandler(s, signedIn) };
     },
     { leaseSeconds: deps.leaseSeconds ?? 120, retry: deps.retry ?? ATTEMPT_RETRY, ...(deps.reopen ? { open: opened } : {}) },
   );
@@ -355,11 +357,28 @@ export async function startCore(
         )
       : undefined;
   if (host) await syncSubscribers(store, host.registry.ws, host);
-  const router = startRouter({ ...work, store, summonOf, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE) });
+  const router = startRouter({
+    ...work,
+    store,
+    summonOf,
+    signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE),
+    ...(sd ? { accountsChanged: async (tx: Tx, ws: WorkspaceId, connection: string, position: bigint) => void (await spawnAccountsSync(started.engine, tx, ws, connection, position.toString())) } : {}),
+  });
   // The lease keeper starts a source's `listen`, which takes vendor traffic: a held kernel starts none (it opens with the writers).
   const gatedListeners = sd ? gateListeners(sd) : undefined;
   const startWriters = () => {
     gatedListeners?.open();
+    // Once at start, each source connection's accounts against its sign-ins (a sign-in saved or removed while no
+    // kernel ran), as retried runs.
+    if (sd && host) {
+      const ws = host.registry.ws;
+      const boot = crypto.randomUUID();
+      void store
+        .tx(async (tx) => {
+          for (const c of new Set(sd.loaded().map((l) => l.connection))) await spawnAccountsSync(started.engine, tx, ws, c, `start:${boot}:${c}`);
+        })
+        .catch((err: unknown) => console.error("sources: the start-up account sync could not be queued", err));
+    }
     const scheduler = startScheduler(store, work, {
       reconcile: async () => {
         await reconcileSpend(store, deps.trueUp);
@@ -392,7 +411,11 @@ export async function startCore(
             });
         }
       },
-      ...(sd ? { due: () => dueSources(sd) } : {}),
+      ...(sd
+        ? {
+            due: () => dueSources(sd),
+          }
+        : {}),
       ...(sd || reconciler
         ? {
             retain: async () => {

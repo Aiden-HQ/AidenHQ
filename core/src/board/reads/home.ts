@@ -3,12 +3,12 @@ import type { UserId, WorkspaceId } from "../../kinds/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { StatusFacts } from "../ports.ts";
 import type { GetStarted, Home, NeedRow, Question, SinceItem, Today, Waiting } from "../contract.ts";
-import { roster } from "./agents.ts";
+import { recommended, roster } from "./agents.ts";
 import { decisionRows } from "./decisions.ts";
 import { Day, identifier, iso, Num } from "./common.ts";
 
 const PER_CARD = 10;
-const NeedsRow = z.object({ kind: z.enum(["answer", "approval", "open", "failed", "delivery"]), id: z.string(), since: z.date(), task_id: z.string().nullable(), number: Num.nullable(), title: z.string().nullable(), agent_key: z.string().nullable(), agent_name: z.string().nullable(), extra: z.string().nullable(), total: Num });
+const NeedsRow = z.object({ kind: z.enum(["answer", "approval", "open", "failed", "delivery"]), id: z.string(), since: z.date(), task_id: z.string().nullable(), number: Num.nullable(), title: z.string().nullable(), agent_key: z.string().nullable(), agent_name: z.string().nullable(), extra: z.string().nullable(), wait: z.string().nullable(), total: Num });
 
 // Not snoozed: a snooze names `task:<id>` or `decision:<id>` until a time.
 const awake = (ref: string) => `not exists (select 1 from core.snoozes z where z.workspace_id = $1 and z.user_id = $2 and z.ref = ${ref} and z.until > $3)`;
@@ -20,24 +20,25 @@ const NEEDS = `with n as (
     select 'answer' as kind, t.id::text as id, t.updated_at as since, t.id as task_id, t.number, t.title, g.key as agent_key, g.name as agent_name,
       -- The question is the comment the open ask posted (its effect's ref), not whatever an agent said since.
       (select c.body from core.effects e join core.comments c on c.workspace_id = e.workspace_id and c.id::text = e.ref_id
-        where e.workspace_id = t.workspace_id and e.kind = 'ask' and c.task_id = t.id order by e.at desc limit 1) as extra
+        where e.workspace_id = t.workspace_id and e.kind = 'ask' and c.task_id = t.id order by e.at desc limit 1) as extra,
+      t.waiting_on->>'wait' as wait
     from core.tasks t left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
     where t.workspace_id = $1 and t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'owner' and t.merged_into is null and ${awake("'task:' || t.id")}
     union all
-    select 'approval', d.id::text, w.created_at, t.id, t.number, t.title, g.key, g.name, w.id::text
+    select 'approval', d.id::text, w.created_at, t.id, t.number, t.title, g.key, g.name, w.id::text, null
     from core.decisions d join core.writes w on w.workspace_id = d.workspace_id and w.id = d.write_id
       left join core.tasks t on t.workspace_id = d.workspace_id and t.id = coalesce(d.task_id, w.task_id) left join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id
     where d.workspace_id = $1 and d.state = 'pending' and d.expires_at > $3 and ${awake("'decision:' || d.id")}
     union all
-    select 'open', t.id::text, t.updated_at, t.id, t.number, t.title, null, null, null
+    select 'open', t.id::text, t.updated_at, t.id, t.number, t.title, null, null, null, null
     from core.tasks t where t.workspace_id = $1 and t.assignee_user_id = $2 and t.status = 'open' and 'needs-response' = any(t.labels) and t.merged_into is null and ${awake("'task:' || t.id")}
     union all
-    select 'failed', t.id::text, coalesce(f.at, t.updated_at), t.id, t.number, t.title, g.key, g.name, f.why
+    select 'failed', t.id::text, coalesce(f.at, t.updated_at), t.id, t.number, t.title, g.key, g.name, f.why, null
     from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id join core.agents g on g.workspace_id = p.workspace_id and g.id = p.agent_id
       left join lateral (select coalesce(a.ended_at, a.started_at) as at, a.why from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id and a.state = 'failed' order by a.started_at desc limit 1) f on true
     where p.workspace_id = $1 and p.failed_rev is not null and p.live_run is null and t.status = 'open' and t.created_by->>'kind' = 'user' and t.merged_into is null and ${awake("'task:' || t.id")}
     union all
-    select 'delivery', t.id::text, t.updated_at, t.id, t.number, t.title, g.key, g.name, t.waiting_on->>'write'
+    select 'delivery', t.id::text, t.updated_at, t.id, t.number, t.title, g.key, g.name, t.waiting_on->>'write', null
     from core.tasks t left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
     where t.workspace_id = $1 and t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'delivery' and t.merged_into is null and ${awake("'task:' || t.id")}
   ) select *, count(*) over () as total from n order by since desc, id offset $4 limit $5`;
@@ -81,7 +82,7 @@ export async function needs(tx: Tx, ws: WorkspaceId, user: UserId, now: Date, pa
       if (decision) out.push({ kind: "approval", id: r.id, since, task, agent, decision });
     } else if (task && r.kind === "answer") {
       const form = askForm(r.extra ?? "");
-      out.push({ kind: "answer", id: r.id, since, task, agent, question: { text: form.text, untrusted: true }, options: form.options, questions: form.questions });
+      out.push({ kind: "answer", id: r.id, wait: r.wait ?? "", since, task, agent, question: { text: form.text, untrusted: true }, options: form.options, questions: form.questions });
     }
     else if (task && r.kind === "open") out.push({ kind: "open", id: r.id, since, task, agent });
     else if (task && agent && r.kind === "failed") out.push({ kind: "failed", id: r.id, since, task, agent, why: r.extra ? { text: r.extra, untrusted: true } : null });
@@ -145,18 +146,24 @@ async function since(tx: Tx, ws: WorkspaceId, user: UserId): Promise<Home["since
 }
 
 const Look = z.enum(["none", "running", "done", "failed"]);
-async function getStarted(tx: Tx, ws: WorkspaceId, user: UserId, f: StatusFacts): Promise<GetStarted> {
-  // The recommended teammate is the first enabled agent that holds a tool on a source the owner has connected. Its step is
-  // done once it has run; its first look is the latest run of the trial its setup filed (marker `run:trial:<routine>`).
-  const { rows } = await tx.query(
-    `select g.key, g.name, exists (select 1 from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id) as ran,
-       coalesce((select case a.state when 'running' then 'running' when 'done' then 'done' else 'failed' end from core.attempts a
-         join core.task_markers m on m.workspace_id = a.workspace_id and m.task_id = a.task_id and m.marker like 'run:trial:%'
-         where a.workspace_id = g.workspace_id and a.agent_id = g.id order by a.started_at desc limit 1), 'none') as look from core.agents g
-     where g.workspace_id = $1 and g.enabled and exists (select 1 from core.grants x where x.workspace_id = g.workspace_id and x.agent_id = g.id and x.connection = any($2)) order by g.key limit 1`,
-    [ws, f.connected],
+async function getStarted(tx: Tx, ws: WorkspaceId, user: UserId, f: StatusFacts, order: string[] | undefined): Promise<GetStarted> {
+  // The recommended teammate ranks by its module's `first`, then by key (the roster's own order); its step is done once it
+  // has run, and its first look is the latest run of the trial its setup filed (marker `run:trial:<routine>`).
+  const pick = await recommended(tx, ws, f.connected, order);
+  const t = z.object({ key: z.string(), name: z.string(), ran: z.boolean(), look: Look }).safeParse(
+    pick
+      ? (
+          await tx.query(
+            `select g.key, g.name, exists (select 1 from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id) as ran,
+               coalesce((select case a.state when 'running' then 'running' when 'done' then 'done' else 'failed' end from core.attempts a
+                 join core.task_markers m on m.workspace_id = a.workspace_id and m.task_id = a.task_id and m.marker like 'run:trial:%'
+                 where a.workspace_id = g.workspace_id and a.agent_id = g.id order by a.started_at desc limit 1), 'none') as look from core.agents g
+             where g.workspace_id = $1 and g.key = $2`,
+            [ws, pick.key],
+          )
+        ).rows[0]
+      : undefined,
   );
-  const t = z.object({ key: z.string(), name: z.string(), ran: z.boolean(), look: Look }).safeParse(rows[0]);
   const skipped = new Set(z.array(z.string()).catch([]).parse((await tx.query("select skipped from core.get_started where workspace_id = $1 and user_id = $2", [ws, user])).rows[0]?.skipped));
   const state = (done: boolean, id: string) => (done ? ("done" as const) : skipped.has(id) ? ("skipped" as const) : ("todo" as const));
   const steps = [
@@ -175,7 +182,7 @@ async function brief(tx: Tx, ws: WorkspaceId): Promise<Home["brief"]> {
   return r.success ? { task: r.data.id, identifier: identifier(r.data.number) } : undefined;
 }
 
-type HomeIn = { ws: WorkspaceId; user: UserId; now: Date; status?: StatusFacts | undefined; today?: Today | undefined };
+type HomeIn = { ws: WorkspaceId; user: UserId; now: Date; status?: StatusFacts | undefined; today?: Today | undefined; order?: string[] | undefined };
 export async function homeRead(tx: Tx, i: HomeIn): Promise<Home> {
   const n = await needs(tx, i.ws, i.user, i.now);
   const b = await brief(tx, i.ws);
@@ -188,7 +195,7 @@ export async function homeRead(tx: Tx, i: HomeIn): Promise<Home> {
     waiting: await waiting(tx, i.ws, i.user, i.now),
     since: await since(tx, i.ws, i.user),
     ...(i.today ? { today: i.today } : {}),
-    ...(i.status ? { getStarted: await getStarted(tx, i.ws, i.user, i.status) } : {}),
+    ...(i.status ? { getStarted: await getStarted(tx, i.ws, i.user, i.status, i.order) } : {}),
     team,
   };
 }

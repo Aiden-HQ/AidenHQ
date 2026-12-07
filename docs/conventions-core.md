@@ -83,7 +83,9 @@ cite them) for any change under `core/`.
   the vendor call, so a replay, a duplicate or a restart never calls the vendor twice and a send cut off mid-call stays
   `unknown`. A write approved for one account is refused once the adapter is signed in as another (`SendAuth.account`), and an
   adapter that sends as the owner's own account paces its actions (`sendPacer`: 30 an hour, one per chat per 10 s). Adapters hold
-  only the public key and their own session; every call carries the adapter's own bearer.
+  only the public key and their own session; every call carries the adapter's own bearer. An adapter whose vendor pushes
+  (a chat account) keeps a durable queue of normalized updates (`updateFeed`) that its module's source reads as a token
+  cursor through a `named` tool; the read with `after` is the acknowledgement, so rows go only after the kernel committed.
   Enforced by: `core/test/restart/signed-send.test.ts`, and each adapter's `test/signed.test.ts` (over its real server).
 - **[R:core.one-executor]** Every vendor write, whatever its origin, is sent by the module host's one executor. It
   re-reads the write row, recomputes its digest, checks a signing tool's field against the signature recorded at
@@ -202,3 +204,6 @@ cite them) for any change under `core/`.
   `reportStatus` (which appends `connection.status`), and "what to do" is derived once by the pure `connectionView`. Every
   surface (Connections, the banner, Get started, the owner MCP) reads that row. Enforced by:
   `core/test/flows/connection-status.test.ts`.
+- **[R:core.migration-order]** The migrator applies every unapplied migration in number order, even one numbered below the
+  newest applied (lanes merge in parallel), and refuses one whose applied file was edited; numbers are unique. Enforced by:
+  `core/test/flows/store.test.ts`, `core/test/flows/migrations.test.ts`.

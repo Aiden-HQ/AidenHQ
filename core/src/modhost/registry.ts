@@ -42,9 +42,10 @@ const bySegments = (a: string, b: string): number => {
   for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return (x[i] ?? "") < (y[i] ?? "") ? -1 : 1;
   return x.length - y.length;
 };
-export function treeDigest(files: { path: string; bytes: Buffer }[]): string {
+// `bytes` may be read lazily, so a large folder is hashed one file at a time.
+export function treeDigest(files: { path: string; bytes: Buffer | (() => Buffer) }[]): string {
   const h = createHash("sha256");
-  for (const f of [...files].sort((a, b) => bySegments(a.path, b.path))) h.update(f.path).update("\0").update(f.bytes).update("\0");
+  for (const f of [...files].sort((a, b) => bySegments(a.path, b.path))) h.update(f.path).update("\0").update(typeof f.bytes === "function" ? f.bytes() : f.bytes).update("\0");
   return h.digest("hex");
 }
 

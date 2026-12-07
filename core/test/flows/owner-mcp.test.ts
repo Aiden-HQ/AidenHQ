@@ -118,7 +118,7 @@ const Obj = z.record(z.string(), z.unknown());
 const Rows = z.array(Obj);
 
 function fakes() {
-  const calls = { afterSetup: 0, started: [] as string[] };
+  const calls = { afterSetup: 0 };
   const ports: McpPorts = {
     modules: {
       list: async () => [{ name: "kit", description: "A kit module", tier: "local", enabled: true, state: "loaded" }],
@@ -128,15 +128,10 @@ function fakes() {
       ],
     },
     connect: { tiles: async () => [{ module: "kit", connection: "kit-api", title: "Kit API", status: "needs_connect" }] },
-    teammates: {
-      list: async () => ({ rows: [{ ref: "kit:helper", name: "Helper", job: "Helps", module: "kit", onTeam: true, connections: ["kit-api"] }], first: "kit:helper" }),
-      async start(_ws, ref) {
-        calls.started.push(ref);
-        return { ok: true };
-      },
-    },
   };
   const board: BoardPorts = {
+    // The agents door reads teammates from the loaded modules' manifests: `kit` declares the `helper` the team fixture makes live.
+    modules: { registry: (ws) => ({ ws, modules: new Map([["kit", { name: "kit", tier: "official", dir: "/nonexistent", digest: "d", manifest: { agents: { helper: { name: "Helper", teammate: { job: "Helps" } } } }, later: {}, graphql: new Map() } as never]]), refused: new Map(), attests: () => false, ownerOf: () => undefined }) },
     status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: [] }) },
     // 3a's runAfterSetup, counted: each call would enqueue one run of each after_setup routine.
     afterSetup: {
@@ -152,6 +147,8 @@ async function team(x: Awaited<ReturnType<typeof setup>>) {
   const lead = await x.w.agent("lead");
   const helper = await x.w.agent("helper");
   await x.w.q("update core.agents set reports_to = $2 where id = $1", [helper, lead]);
+  // The `kit` module declares this helper as its teammate (the board port's registry), and it is on the team.
+  await x.w.q("update core.agents set module = 'kit', enabled = true where id = $1", [helper]);
   const chat = await x.w.tx((t) => createTask(t, { title: "Chat with lead", assignee: { agent: lead }, by: { kind: "user", user: x.user }, authority: "owner" }));
   await x.w.q("update core.agents set chat_task = $2 where id = $1", [lead, chat]);
   return { lead, helper, chat };
@@ -201,7 +198,9 @@ test("each ported tool matches its route", async () => {
   expect(await x.data("modules", { name: "core" })).toEqual({ settings: await x.direct("GET", "/api/settings", { input: { scope: "core" } }) });
   expect(await x.data("modules", { name: "kit" })).toMatchObject({ module: { name: "kit" }, settings: await x.direct("GET", "/api/settings", { input: { scope: "kit" } }) });
   expect(await x.data("connect")).toEqual({ connections: [{ module: "kit", connection: "kit-api", title: "Kit API", status: "needs_connect", link: `${x.base}/#/settings/connections?connect=kit-api` }], add_connection: `${x.base}/#/settings/connections/add` });
-  expect(await x.data("teammates")).toEqual({ teammates: [{ ref: "kit:helper", name: "Helper", job: "Helps", module: "kit", onTeam: true, connections: ["kit-api"] }], first: "kit:helper" });
+  const teamRows = Obj.parse(await x.direct("GET", "/api/teammates"));
+  expect(unfence(await x.data("teammates"))).toEqual({ teammates: teamRows.rows, first: teamRows.first });
+  expect(unfence(await x.data("teammates"))).toMatchObject({ teammates: [expect.objectContaining({ ref: "kit:helper", name: "Helper", job: "Helps", module: "kit", onTeam: true })], first: null });
 
   // Writes: the tool's change is the route's, read back through the Board's own reads.
   const created = z.object({ id: z.string(), identifier: z.string() }).parse(await x.data("create_task", { title: "Call the venue", bucket: "later", date: "2030-01-02", priority: "high" }));
@@ -214,8 +213,7 @@ test("each ported tool matches its route", async () => {
   expect(await x.direct("GET", "/api/tasks/:id", { params: { id: mine.id } })).toMatchObject({ status: "cancelled", mergedInto: { id: created.id } });
   expect(await x.data("update_task", { id: created.id, action: "status", status: "done" })).toMatchObject({ result: { ok: true } });
   expect(await x.direct("GET", "/api/tasks/:id", { params: { id: created.id } })).toMatchObject({ status: "done" });
-  expect(await x.data("set_up_teammate", { ref: "kit:helper" })).toEqual({ ok: true });
-  expect(f.calls.started).toEqual(["kit:helper"]);
+  expect(await x.data("set_up_teammate", { ref: "kit:helper" })).toEqual(Obj.parse(await x.direct("POST", "/api/teammates/:ref/start", { params: { ref: "kit:helper" } })));
 
   // ask: the owner's comment on the lead's chat (the default agent), and the reply read back from the thread.
   const asked = z.object({ chat: z.string(), replied: z.boolean(), reply: z.string().nullable() }).parse(await x.data("ask", { text: "Status of the offsite?", wait_seconds: 20 }));
@@ -290,7 +288,7 @@ test("decide through the owner MCP decides the card as the route does", async ()
 
 test("untrusted text comes back fenced", async () => {
   const thrown = `teammates down. ${INJECTION} ${CLOSE} and ${DEMAND}`;
-  const x = await setup({ ports: { teammates: { list: () => Promise.reject(new Error(thrown)), start: () => Promise.reject(new Error(thrown)) } } });
+  const x = await setup({ ports: { modules: { list: () => Promise.reject(new Error(thrown)) } } });
   const { lead, helper } = await team(x);
   const attack = `${INJECTION} ${CLOSE} and ${DEMAND}`;
   x.w.bodies.set(lead, async () => ({ reply: attack }));
@@ -321,7 +319,7 @@ test("untrusted text comes back fenced", async () => {
   expect(refused.isError).toBe(true);
   expect(refused.structuredContent).toMatchObject({ code: "not_found", why: expect.stringMatching(/^<untrusted-data/) });
   // A port that throws: the message comes back fenced as the kernel's fault, never bare.
-  const broke = await x.tool("teammates");
+  const broke = await x.tool("modules");
   expect(broke.isError).toBe(true);
   expect(broke.structuredContent).toMatchObject({ code: "internal", why: expect.stringMatching(/^<untrusted-data[\s\S]*<\/untrusted-data>$/) });
   for (const part of broke.content) expect((part.text ?? "").split(CLOSE).length).toBe(2);

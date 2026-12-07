@@ -27,7 +27,7 @@ function testVault() {
 }
 
 export async function hostWorld(
-  o: { restart?: WorldOpts["restart"]; dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; probeKey?: string; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean; sources?: WorldOpts["sources"]; repos?: RepoTrees; marketplaces?: MarketplaceHeads; deliver?: ModuleHostOpts["deliver"] } = {},
+  o: { restart?: WorldOpts["restart"]; dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; probeKey?: string; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean; sources?: WorldOpts["sources"]; sourceNeeds?: WorldOpts["sourceNeeds"]; repos?: RepoTrees; marketplaces?: MarketplaceHeads; deliver?: ModuleHostOpts["deliver"]; adapter?: ModuleHostOpts["adapter"] } = {},
 ) {
   const v = testVault();
   const runDir = mkdtempSync(join(tmpdir(), "ahq-run-"));
@@ -40,6 +40,7 @@ export async function hostWorld(
     ...(o.probeKey ? { probeKey: o.probeKey } : {}),
     ...(o.withBoard ? { board: { listen: { port: 0 } } } : {}),
     ...(o.sources ? { sources: o.sources } : {}),
+    ...(o.sourceNeeds ? { sourceNeeds: o.sourceNeeds } : {}),
     modules: {
       dirs: { official: join(fixtures, "official"), ...o.dirs },
       runDir,
@@ -55,6 +56,7 @@ export async function hostWorld(
       ...(o.repos ? { repos: o.repos } : {}),
       ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}),
       ...(o.deliver ? { deliver: o.deliver } : {}),
+      ...(o.adapter ? { adapter: o.adapter } : {}),
       credentials: { headers: async (c) => o.credentials?.[`${c.connection}/${c.account}`] },
     },
   });
