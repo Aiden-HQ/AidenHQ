@@ -38,6 +38,8 @@ export interface ReleaseSource {
   ciGreen(sha: string): Promise<boolean>;
   /** A release asset's bytes. */
   asset(release: string, file: string): Promise<Uint8Array>;
+  /** The names of the distro's published `core-*` releases that are not pre-releases, newest first. */
+  graduated(): Promise<string[]>;
 }
 
 export type VerifyCtx = {
@@ -181,6 +183,11 @@ export function github(get: typeof fetch = fetch): ReleaseSource {
       const runs = (Array.isArray(r.check_runs) ? r.check_runs : []).filter(isRecord).filter((c) => isRecord(c.app) && c.app.slug === "github-actions");
       const latest = runs.sort((a, b) => str(b.started_at).localeCompare(str(a.started_at)))[0];
       return latest?.status === "completed" && latest.conclusion === "success";
+    },
+    async graduated() {
+      const r = await call(`https://api.github.com/repos/${DISTRO}/releases?per_page=30`, "application/vnd.github+json");
+      const list: unknown = r ? await r.json() : [];
+      return (Array.isArray(list) ? list : []).filter(isRecord).filter((x) => x.draft === false && x.prerelease === false && typeof x.tag_name === "string" && /^core-/.test(x.tag_name)).map((x) => String(x.tag_name));
     },
     async asset(release, file) {
       const r = await call(`https://github.com/${DISTRO}/releases/download/${release}/${file}`, "application/octet-stream");

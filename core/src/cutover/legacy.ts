@@ -89,6 +89,22 @@ export function sqliteFiles(root: string): string[] {
   return out.sort();
 }
 
+/** Every `state.json` under `data/`, relative to the root: the JSON state some legacy services keep instead of a store. */
+export function stateFiles(root: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name);
+      const st = statSync(p, { throwIfNoEntry: false });
+      if (st?.isDirectory()) walk(p);
+      else if (st?.isFile() && name === "state.json") out.push(relative(root, p));
+    }
+  };
+  const data = join(root, "data");
+  if (existsSync(data)) walk(data);
+  return out.sort();
+}
+
 export type ReadOnlyPg = { rows<T>(schema: z.ZodType<T>, sql: string, params?: unknown[]): Promise<T[]>; end(): Promise<void> };
 
 /**

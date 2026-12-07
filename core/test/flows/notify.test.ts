@@ -187,7 +187,9 @@ test("slack and push deliver notices", async () => {
   await notice(x, { kind: "alert", text: "Prod is *down*." });
   await pass(x);
   expect((await notices(x))[0]?.state).toBe("queued");
-  await x.db.owner.pool.query('insert into "mod_slack".owner (user_id, channel) values ($1, $2)', ["U0OWNER1", "D0OWNER1"]);
+  // The owner pairs: the kernel records who, and the module the DM they paired in.
+  await x.db.owner.pool.query("insert into core.connection_owners (workspace_id, connection, identity) values ($1, 'slack', 'U0OWNER1')", [x.ws]);
+  await x.db.owner.pool.query('insert into "mod_slack".owner_dm (owner, channel) values ($1, $2)', ["U0OWNER1", "D0OWNER1"]);
   await x.q("update core.notices set next_at = now() where workspace_id = $1", [x.ws]);
   await pass(x);
   expect((await notices(x))[0]?.state).toBe("delivered");

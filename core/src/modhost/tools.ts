@@ -8,7 +8,6 @@ import type { Credentials } from "./host-api.ts";
 import type { Mcp } from "./mcp.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { ADDED_MODULE, RAW_TOOLS, rawGet, rawPlan } from "./raw-http.ts";
-import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./render-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { ownerOnly } from "./setup.ts";
@@ -43,7 +42,7 @@ type ToolHost = {
   refresh(o?: { live: boolean; module?: string; connection?: string }): Promise<void>;
   stop(): Promise<void>;
 };
-type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; timeoutOf(connection: string): number; adapterAccount?: (connection: string) => Promise<string | undefined> };
+type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; timeoutOf(connection: string): number; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }> };
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const sizeOf = (v: unknown) => Buffer.byteLength(typeof v === "string" ? v : JSON.stringify(v ?? null));
@@ -299,18 +298,22 @@ export function createToolHost(d: Deps): ToolHost {
       }
       case "mcp": {
         const r = await d.mcp.request(c.connection, bound.account, "tools/call", { name: c.tool, arguments: p.args }, { write: false, timeoutMs: left(b, c.connection), ...signal });
-        // A vendor that echoes the call's credential headers never hands them to the agent.
-        const secrets = o.c.transport.auth === "none" ? [] : secretsOf(await d.credentials.headers(bound).catch(() => undefined));
-        if (r.kind === "ok") out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: redactText(mcpText(r.result), secrets) } : { kind: "ok", result: redactValue(isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result), secrets) };
+        // The client has already redacted the vendor's answer of the credential it sent.
+        if (r.kind === "ok") out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: mcpText(r.result) } : { kind: "ok", result: isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result) };
         else if (r.kind === "too_big") return c.uncapped ? { kind: "failed", error: `oversized: ${c.connection}.${c.tool} answered ${r.bytes} bytes, too many for one read` } : { kind: "ok", result: oversized(c.connection, c.tool, r.bytes) };
         else if (r.kind === "rpc_error") out = { kind: "failed", error: `${c.connection} refused the call (${r.code}): ${r.message}` };
-        else if (r.kind === "http") out = { kind: "failed", error: `${c.connection} answered ${r.status}: ${redactText(r.body, secrets)}` };
+        else if (r.kind === "http") out = { kind: "failed", error: `${c.connection} answered ${r.status}: ${r.body.slice(0, 2000)}` };
         else if (r.kind === "session_ended") out = { kind: "failed", error: `${c.connection} ended the session` };
         else out = { kind: "failed", error: `${c.connection}: ${r.why}` };
         break;
       }
-      case "adapter":
-        return refuse("not_wired", `${c.connection} is an adapter connection: its reads go through the adapter client`);
+      case "adapter": {
+        if (!d.adapterRead) return refuse("not_wired", `${c.connection} is an adapter connection: its reads go through the adapter client`);
+        const r = await d.adapterRead(c.connection, c.tool, p.args, left(b, c.connection));
+        if (!r.ok) out = { kind: "failed", error: `${c.connection}: ${r.error}` };
+        else out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: mcpText(r.result) } : { kind: "ok", result: isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result) };
+        break;
+      }
       default: {
         const never: never = o.c.transport;
         return never;

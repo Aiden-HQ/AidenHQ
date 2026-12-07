@@ -18,17 +18,16 @@ import type { SkillIndex } from "./skills.ts";
 // The core tools (connection `core`): tasks, reports, memory, skills, reminders, the advisor and fan-out. Each is a
 // local action keyed by its step name, so a replay acts once; reads are steps too, so a replay sees the same answer.
 
-export const ADVICE_MAX = 5;
-export const FANOUT_ITEMS = 25;
-const FANOUT_ITEM_CHARS = 8_000;
 // `notify_recent` pages: at most this many notices, whole, in a reply of at most this many characters.
 const RECENT_PAGE = 50;
 const RECENT_PAGE_CHARS = 12_000;
 const RECENT_ENTRY_CHARS = 6_000;
+// Items per fan-out: bounds the combined reply (this many results of FANOUT_RESULT_MAX), which re-enters the run's context whole.
+export const FANOUT_ITEMS = 25;
+// Fan-out calls at once: the host's model concurrency.
 export const FANOUT_AT_ONCE = 8;
 export const CHECK_AFTER_MS = 30 * 60_000;
-const QUESTION_MAX = 2_000;
-const ADVICE_CONTEXT_MAX = 24_000;
+// What re-enters the run's context: an answer, a fan-out result and a task list are each trimmed so one tool result can't fill the window.
 const ADVICE_MAX_CHARS = 6_000;
 const FANOUT_RESULT_MAX = 2_000;
 const LIST_MAX = 50;
@@ -50,7 +49,7 @@ export type ToolEnv = {
   scope: string[] | null;
   taskSince?: Date;
   // Rebuilt in the same order on every replay, so they count what the journal holds.
-  counters: { advice: number; created: number };
+  counters: { created: number };
 };
 // `error` marks the core's own typed error, which is never fenced; anything else a fenced tool returns is.
 type CoreResult = { text: string; error?: true; close?: Status; note?: string };
@@ -86,8 +85,8 @@ const Schemas = {
   memory_note: z.object({ fact: z.string().min(1), src: z.string().min(1) }),
   memory_forget: z.object({ fact: z.string().min(1) }),
   skill_read: z.object({ id: z.string().min(1), ref: z.string().optional() }),
-  advisor_ask: z.object({ question: z.string().min(1).max(QUESTION_MAX), context: z.string().max(ADVICE_CONTEXT_MAX).optional() }),
-  fanout_map: z.object({ instruction: z.string().min(1).max(4_000), items: z.array(z.string().max(FANOUT_ITEM_CHARS)).min(1).max(FANOUT_ITEMS) }),
+  advisor_ask: z.object({ question: z.string().min(1), context: z.string().optional() }),
+  fanout_map: z.object({ instruction: z.string().min(1), items: z.array(z.string()).min(1).max(FANOUT_ITEMS) }),
 } as const;
 type Name = keyof typeof Schemas;
 const isName = (n: string): n is Name => Object.hasOwn(Schemas, n);
@@ -113,7 +112,7 @@ const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fence
   memory_note: { access: "write", fenced: false, text: "Remember one fact or lesson as a plain statement (at most 500 characters), with its source (a task id or an https link)." },
   memory_forget: { access: "write", fenced: false, text: "Forget every remembered fact containing this text, for good." },
   skill_read: { access: "read", fenced: false, text: "Load one of your skills by id (or one of its references) and follow it." },
-  advisor_ask: { access: "read", fenced: false, text: "Ask a stronger model for advice on a hard call (at most 5 per run): the question, and the context it needs." },
+  advisor_ask: { access: "read", fenced: false, text: "Ask a stronger model for advice on a hard call: the question, and the context it needs." },
   fanout_map: { access: "read", fenced: false, text: "Run one instruction over up to 25 items in parallel on a fast model with no tools; each item's answer comes back in order." },
 };
 
@@ -384,8 +383,6 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
     }
     case "advisor_ask": {
       const p = Schemas.advisor_ask.parse(raw);
-      if (e.counters.advice >= ADVICE_MAX) return error("advisor_limit", `at most ${ADVICE_MAX} advisor questions per run`);
-      e.counters.advice++;
       const r = await sideCall(e, `${name}:advice`, "advisor", e.prompts.advisor.text, `${p.question}${p.context ? `\n\n${fence(p.context, "context")}` : ""}`);
       return "failed" in r ? error("advisor_failed", r.failed) : ok(cap(r.text, ADVICE_MAX_CHARS));
     }

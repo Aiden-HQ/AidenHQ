@@ -458,4 +458,4 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     readSandboxToken: (token: string): { id: SandboxId; gen: number } | undefined => boxes.read(token),
   };
 }
-export { cookieValue, createOidc, type Oidc, type OidcRefusal, type OidcSettings } from "./oidc.ts";
+export { cookieValue, createOidc, type OidcRefusal, type OidcSettings } from "./oidc.ts";

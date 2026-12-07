@@ -70,7 +70,6 @@ const Id = z.string();
 // An ISO instant on the wire.
 const At = z.string();
 export type Bucket = z.infer<typeof Bucket>;
-export const BUCKETS: Bucket[] = Bucket.options;
 export const Lane = z.enum(["working", "needs_you", "blocked", "queued", "done_today"]);
 export type Lane = z.infer<typeof Lane>;
 const TaskStatus = z.enum(["open", "waiting_owner", "done", "cancelled"]);

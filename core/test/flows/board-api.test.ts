@@ -256,8 +256,8 @@ test("Run now is idempotent per click", async () => {
   expect((await run(randomUUID())).status).toBe(200);
   expect((await x.call("POST", "/api/schedules/:id/run", { params: { id: randomUUID() }, input: { request: randomUUID() } })).status).toBe(404);
 
-  // The schedule's own rules hold on create and on change: no more often than every 15 minutes, and a real zone.
-  expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "* * * * *", tz: "UTC" } })).body).toMatchObject({ code: "invalid" });
+  // The schedule's own rules hold on create and on change: five cron fields (no seconds), and a real zone.
+  expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "* * * * * *", tz: "UTC" } })).body).toMatchObject({ code: "invalid" });
   expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "0 9 * * *", tz: "Nowhere/Land" } })).body).toMatchObject({ code: "invalid" });
   // A second call changes the existing schedule through its settings subjects, as any save does.
   expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "30 7 * * 1", tz: "Asia/Dubai" } })).body).toMatchObject({ schedule });

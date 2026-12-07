@@ -63,7 +63,7 @@ async function waitReady(probe: Probe, url: string, ms: number, accept: (r: Repl
 }
 
 /** Verifies one mode's real route; the URL it returns is the one safe to print. */
-export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: number } = {}): Promise<RouteResult> {
+export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: number; gate?: boolean } = {}): Promise<RouteResult> {
   const wait = o.waitMs ?? WAIT_MS;
   const fail = (hop: string): RouteResult => ({ ok: false, hop });
   // What this kernel itself answers at /ready (its release and install id): a name that points at another AidenHQ's tunnel or
@@ -87,7 +87,7 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
       if (!ready(await waitReady(probe, "http://127.0.0.1:3121/ready", wait))) return fail("local: the board did not answer on 127.0.0.1:3121");
       const bh = await boardHop(probe, "http://127.0.0.1:3121", "local");
       if (bh) return fail(bh);
-      const gh = await gateHop(probe, "local");
+      const gh = o.gate === false ? null : await gateHop(probe, "local");
       if (gh) return fail(gh);
       const cb = await callbackHop(probe, "http://localhost:3121");
       if (cb) return fail(cb);
@@ -100,7 +100,7 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
       if (!ours(r)) return fail(ready(r) ? elsewhere("public", e.ip) : answered(r) ? `public: ${e.ip}:443 answered ${r.status}` : /certificate|TLS|SSL|verify/i.test(r.error) ? `public: no certificate for ${e.ip} after ${Math.round(wait / 1000)} s (is 443 blocked upstream?)` : `public: ${e.ip}:443 not reachable from this host`);
       const bh = await boardHop(probe, `https://${e.ip}`, "public");
       if (bh) return fail(bh);
-      const gh = await gateHop(probe, "public");
+      const gh = o.gate === false ? null : await gateHop(probe, "public");
       if (gh) return fail(gh);
       // The sign-in name has its own certificate, ordered after the IP's: it gets its own wait before a callback is judged.
       const sr = await waitReady(probe, `https://${signinHost(e.ip)}/ready`, wait, ours);
@@ -116,7 +116,7 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
       if (!ours(r)) return fail(ready(r) ? elsewhere("tailscale", e.name) : `tailscale: ${e.name} did not answer`);
       const bh = await boardHop(probe, `https://${e.name}`, "tailscale");
       if (bh) return fail(bh);
-      const gh = await gateHop(probe, "tailscale");
+      const gh = o.gate === false ? null : await gateHop(probe, "tailscale");
       if (gh) return fail(gh);
       const cb = await callbackHop(probe, `https://${e.name}`);
       if (cb) return fail(cb);
@@ -128,7 +128,7 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
       if (!ours(r)) return fail(ready(r) ? elsewhere("cloudflare", `board.${e.domain}`) : answered(r) && (r.status === 530 || /1033|tunnel/i.test(r.body)) ? "cloudflare: tunnel not connected" : `cloudflare: board.${e.domain} did not answer`);
       const bh = await boardHop(probe, board, "cloudflare");
       if (bh) return fail(bh);
-      const gh = await gateHop(probe, "cloudflare");
+      const gh = o.gate === false ? null : await gateHop(probe, "cloudflare");
       if (gh) return fail(gh);
       const cb = await callbackHop(probe, `https://signin.${e.domain}`);
       if (cb) return fail(cb);
