@@ -267,7 +267,7 @@ const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
 const fileLine = (f: Finding) => code(`${f.path.split("/").pop()}:${f.line}`);
 
 /** The review ready to post. `place`: thread anchors (default: each on its own lines, as a preview shows); `earlier`: findings an earlier review already opened a thread for (not reposted; value is the thread link); `links`: posted threads' links (known once posted: the body is then updated); `gated`: merges wait on code review. Each finding appears once: a table row linking its thread, or with no thread a collapsed block. */
-export function renderReview(r: Review, run: string, opts: { place?: ReadonlyMap<string, Anchor>; earlier?: ReadonlyMap<string, string>; links?: ReadonlyMap<string, string>; gated?: boolean; card?: boolean; scale?: number; tier?: NoticeArgs["tier"]; tier_why?: string; first?: boolean } = {}): { summary: string; comments: Placed[]; listed: Finding[] } {
+export function renderReview(r: Review, run: string, opts: { place?: ReadonlyMap<string, Anchor>; earlier?: ReadonlyMap<string, string>; links?: ReadonlyMap<string, string>; detail?: ReadonlySet<string>; gated?: boolean; card?: boolean; scale?: number; tier?: NoticeArgs["tier"]; tier_why?: string; first?: boolean } = {}): { summary: string; comments: Placed[]; listed: Finding[] } {
   const { earlier = new Map<string, string>(), links = new Map<string, string>() } = opts;
   const ranked = [...r.findings].sort((a, b) => ORDER.indexOf(a.severity) - ORDER.indexOf(b.severity));
   const place = opts.place ?? new Map(ranked.map((f): [string, Anchor] => [f.id, f.end_line && f.end_line > f.line ? { line: f.end_line, start_line: f.line } : { line: f.line }]));
@@ -307,9 +307,15 @@ export function renderReview(r: Review, run: string, opts: { place?: ReadonlyMap
   ];
   if (important.length) lines.push("", table(important));
   if (notes.length) lines.push("", "**Design notes (not blocking)**", "", ...notes.map((f) => `- ${fileLine(f)} **${plain(f.title, 160)}**: ${plain(f.why.slice("[design note] ".length), 400)}`));
-  // Without a thread (in no changed file): the first few with reasoning, the rest named, to stay within GitHub's and the card's size.
-  for (const f of listed.slice(0, LISTED_MAX)) lines.push("", `<details><summary>${ICON[f.severity]} ${plain(f.title, 160)} ${code(`${f.path}:${f.line}`)}</summary>\n\n${plain(f.why, 800)}${f.evidence ? `\n\n${fence(redact(f.evidence).slice(0, EVIDENCE_MAX))}` : ""}\n\n**Fix brief:** ${plain(f.fix_brief, 500)}\n\n</details>`);
-  if (listed.length > LISTED_MAX) lines.push("", `<details><summary>${listed.length - LISTED_MAX} more without a thread</summary>\n\n${listed.slice(LISTED_MAX, LISTED_MAX + 40).map((f) => `- ${ICON[f.severity]} ${plain(f.title, 160)} ${code(`${f.path}:${f.line}`)}`).join("\n")}${listed.length > LISTED_MAX + 40 ? "\n- \u2026" : ""}\n\n</details>`);
+  // Without a thread (in no changed file, or its comment was refused): the first few with reasoning, the rest named, to stay within GitHub's and the card's size. A finding the post named in `detail` (a refused line comment) keeps its reasoning past that limit: the body is the only place it is explained.
+  const detailed = listed.filter((f) => opts.detail?.has(f.id));
+  const named = listed.filter((f) => !opts.detail?.has(f.id));
+  const block = (f: Finding) => `<details><summary>${ICON[f.severity]} ${plain(f.title, 160)} ${code(`${f.path}:${f.line}`)}</summary>\n\n${plain(f.why, 800)}${f.evidence ? `\n\n${fence(redact(f.evidence).slice(0, EVIDENCE_MAX))}` : ""}\n\n**Fix brief:** ${plain(f.fix_brief, 500)}\n\n</details>`;
+  for (const f of detailed) lines.push("", block(f));
+  const rest = named.slice(0, Math.max(0, LISTED_MAX - detailed.length));
+  for (const f of rest) lines.push("", block(f));
+  const more = named.slice(rest.length);
+  if (more.length) lines.push("", `<details><summary>${more.length} more without a thread</summary>\n\n${more.slice(0, 40).map((f) => `- ${ICON[f.severity]} ${plain(f.title, 160)} ${code(`${f.path}:${f.line}`)}`).join("\n")}${more.length > 40 ? "\n- \u2026" : ""}\n\n</details>`);
   if (r.stale_guidance.length) lines.push("", `<details><summary>Guidance this change may make stale</summary>\n\n${r.stale_guidance.map((s) => `- ${plain(s, 300)}`).join("\n")}\n\n</details>`);
   // The Commands block is on a pull request's first review only; the engine and cost are on the board, not in the comment.
   if (opts.first) lines.push("", opts.card ? "[AidenHQ's fixed Commands help: the comments people on the pull request may write to ask for another review]" : commandsBlock());

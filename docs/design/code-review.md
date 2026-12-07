@@ -308,9 +308,12 @@ changed; the acknowledgement is left to the newer head), while a run whose PR mo
   2026-11-25). They stay on the board's Reviews page and in the run's record; the summary counts them in one line
   (`N smaller notes on the board`). `max_nits` is a board-only setting now: how many nits a run keeps.
   A thread sits on its lines when they are on the reviewed diff, else on the nearest diff line of its file
-  (saying where it really is), else a file comment (a file GitHub shows no patch for). Only a finding in no changed file has no
-  thread; it is a collapsed block in the summary instead. A finding an earlier review already opened a thread for isn't posted
-  again. Each comment has a severity marker, a collapsed "why flagged" and "Copy as fix brief".
+  (saying where it really is), else a file comment (a file GitHub shows no patch for). The diff is the PR's current merge base
+  to the reviewed commit, never the review's stored base (`base.sha` goes stale once Ship merges main in). The review body is
+  created first, without comments, then each line comment is its own request: a path or line GitHub refuses (422) drops that
+  finding from the inline set, and the body carries it instead, so one bad anchor never refuses the review. Only a finding in no
+  changed file has no thread; it is a collapsed block in the summary instead. A finding an earlier review already opened a
+  thread for isn't posted again. Each comment has a severity marker, a collapsed "why flagged" and "Copy as fix brief".
 - **The summary scans at a glance**: the title `Aiden review · Haiku 5.5 (medium)` (the model's short name and effort), one line
   of counts (on a gated repo's mandatory review, whether it blocks the merge), the important findings as a table (severity,
   title linking to its thread, `file:line`), the smaller-notes line, the Commands block (a collapsed line) on a PR's first review only,
