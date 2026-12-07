@@ -727,10 +727,10 @@ export class MeetingService {
       if (eventsById.get(id)?.series_id !== undefined) return false;
       if (this.occurrenceHasAnotherSource(s, id)) return false;
       if (ev.endMs! - Date.parse(eventsById.get(id)!.end) > FIRST_WRITE_MAX_LAG_MS) return false;
-      // Only a later meeting can be the revision target; one sharing the document's title or people is
-      // plausible, while an unrelated event that merely falls in the mtime window is not.
+      // Only a later meeting can be the revision target, and it needs title evidence: an unrelated event
+      // that merely shares an attendee and falls in the mtime window never overrides a real attachment.
       const start = Date.parse(eventsById.get(id)!.start);
-      return !candidates.some((c) => c.event_id !== id && Date.parse(c.start) > start && c.components.title + c.components.attendees >= 10);
+      return !candidates.some((c) => c.event_id !== id && Date.parse(c.start) > start && c.components.title > 0 && c.components.title + c.components.attendees >= 10);
     };
     const keep = (c: ScoredCandidate): boolean => edited.has(c.event_id) || attached(c.event_id);
     // The title names another day than the edit: keep only the occurrences the edit time itself fits,

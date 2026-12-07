@@ -822,6 +822,49 @@ describe("a recurring series document's revision resolves to its own occurrence"
     expect(m.event_id).toBe("evt_cascade");
   });
 
+  it("keeps an attached event when a weaker later event only shares an attendee (AidenHQ#3282)", async () => {
+    const env = makeEnv({ cfg: { timezone: "America/Los_Angeles" } });
+    env.now.ms = Date.parse("2025-10-24T20:00:00Z");
+    const notes = env.app.meetings.storeDriveDocument({
+      file_id: "drive_notes_3282",
+      title: "Internal Cascade working session - 2025/10/23 14:57 PDT - Notes by Gemini",
+      modified_time: "2025-10-24T11:26:00-07:00",
+      version: "V1",
+      content: CONTENT,
+    }) as { source_id: string };
+    const session = event({
+      id: "evt_cascade",
+      title: "Internal Cascade working session",
+      start: "2025-10-23T15:00:00-07:00",
+      end: "2025-10-23T16:00:00-07:00",
+      attendees: people("Alex", "Dana Example"),
+      attachments: [
+        {
+          title: "Internal Cascade working session - Notes by Gemini",
+          file_id: "drive_notes_3282",
+          url: "https://docs.google.com/document/d/drive_notes_3282",
+        },
+      ],
+    });
+    const later = event({
+      id: "evt_later",
+      title: "Something else",
+      start: "2025-10-24T11:00:00-07:00",
+      end: "2025-10-24T12:00:00-07:00",
+      attendees: people("Dana Example"),
+    });
+
+    const m = (await env.app.meetings.match({
+      source_id: notes.source_id,
+      calendar_status: "ok",
+      events: [session, later],
+      hints: { title_guesses: ["Internal Cascade working session"], people: ["Dana Example"] },
+    })) as { status: string; event_id?: string };
+
+    expect(m.status).toBe("matched");
+    expect(m.event_id).toBe("evt_cascade");
+  });
+
   it("does not let the attachment win when a later occurrence of the same series fits the edit", async () => {
     const env = makeEnv();
     env.now.ms = Date.parse("2026-12-08T16:00:00+01:00");

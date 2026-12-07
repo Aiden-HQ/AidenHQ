@@ -348,7 +348,7 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
   if (sole) {
     const e = events.get(sole.event_id);
     const start = e ? Date.parse(e.start) : 0;
-    const later = candidates.some((c) => c.event_id !== sole.event_id && Date.parse(c.start) > start && c.components.title + c.components.attendees >= 10);
+    const later = candidates.some((c) => c.event_id !== sole.event_id && Date.parse(c.start) > start && c.components.title > 0 && c.components.title + c.components.attendees >= 10);
     if (e && e.series_id === undefined && lagFits(e) && !later && !(await otherSource(sole.event_id))) attached.add(sole.event_id);
   }
   const keep = (c: ScoredCandidate) => edited.has(c.event_id) || attached.has(c.event_id);
