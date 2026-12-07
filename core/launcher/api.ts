@@ -9,8 +9,8 @@ import type { Config } from "./config.ts";
 import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { ensureAppNetwork, memberHosts, removeAppNetwork } from "./appnet.ts";
-import { appNetwork, appVolume, baseDir, type Ctx, imagesDir, inDir, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
-import { type AppSpec, type AppStatus, BuildResult, CheckpointManifest, CheckResult, containerName, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
+import { appNetwork, appVolume, baseDir, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
+import { type AppSpec, type AppStatus, appRunId, BuildResult, CheckpointManifest, CheckResult, containerName, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 
 class Problem extends Error {
@@ -52,6 +52,7 @@ function walkClean(dir: string) {
 
 const PROGRESS_BYTES = 256 * 1024;
 const LINE_MAX = 16 * 1024;
+const AppExec = z.object({ gen: z.number().int().positive(), script: z.string().regex(/^[a-z0-9][a-z0-9:_-]{0,63}$/), timeoutMs: z.number().int().min(1000).max(600_000) }).strict();
 const TermJson = z.object({ username: z.string().min(1), credential: z.string().min(1) });
 const CKPT_FILES = ["state.bundle", "harness.tar", "manifest.json"];
 // A `docker run` may pull its image first.
@@ -102,6 +103,16 @@ export async function loadBuild(state: string, b: Box): Promise<{ tag: string | 
   return imported();
 }
 
+// Jobs long past their deadline: their caller has read the answer or given up. Each container and run folder goes, so a
+// caller that died mid-run leaks neither (an app network's few addresses included).
+export async function sweepJobs(state: string, list: Box[], now: number): Promise<void> {
+  for (const b of list) {
+    if (b.kind !== "job" || b.deadline === null || b.deadline + JOB_KEEP_MS > now) continue;
+    await removeBox(b.name);
+    rmSync(runDir(state, b.id), { recursive: true, force: true });
+  }
+}
+
 export function controlServer(cfg: Config, runtime: string) {
   const ctx = (): Ctx => ({ state: cfg.state, runtime, network: cfg.network.name, boxUrl: cfg.boxUrl, user: `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`, now: Date.now() });
   const latest = (list: Box[]) => list.sort((a, b) => b.gen - a.gen)[0];
@@ -125,8 +136,8 @@ export function controlServer(cfg: Config, runtime: string) {
     rmSync(out, { recursive: true, force: true });
     rmSync(loadedMarker(cfg.state, id, gen), { force: true });
     mkdirSync(out, { recursive: true });
-    // The builder runs as its own uid, so its out folder must let it write.
-    if (kind === "build") chmodSync(out, 0o777);
+    // The builder and a job run as uids of their own, so their out folder must let them write.
+    if (kind === "build" || kind === "job") chmodSync(out, 0o777);
     mkdirSync(inDir(cfg.state, id), { recursive: true });
     if (kind === "claude") mkdirSync(loginDir(cfg.state), { recursive: true, mode: 0o700 });
     return out;
@@ -263,7 +274,10 @@ export function controlServer(cfg: Config, runtime: string) {
       if (same && same.state !== "created") return view(same);
       // A repo image is local only: one Docker lost is refused (the kernel falls back to the computer image), never pulled
       // from a registry. Any other missing image is pulled, and a failed pull is retried.
-      if ((spec.kind === "session" || spec.kind === "check") && (await docker(["image", "inspect", spec.image])).exitCode !== 0) {
+      // A job joins an app's network only while the app has one: the launcher never makes one for it.
+      if (spec.kind === "job" && spec.network !== "boxes" && (await docker(["network", "inspect", appNetwork(appRunId(spec.network.app))])).exitCode !== 0)
+        throw new Problem(409, "no_app_network", `app ${spec.network.app} has no network: it isn't running`);
+      if ((spec.kind === "session" || spec.kind === "check" || spec.kind === "job") && (await docker(["image", "inspect", spec.image])).exitCode !== 0) {
         if (spec.image.startsWith(REPO_IMAGE)) throw new Problem(400, "no_image", `${spec.image} is not in Docker`);
         const p = await docker(["pull", spec.image], { timeoutMs: RUN_MS });
         if (p.exitCode !== 0) throw new Problem(503, "busy", `pulling ${spec.image}: ${p.stderr.trim().slice(0, 300)}`);
@@ -287,6 +301,15 @@ export function controlServer(cfg: Config, runtime: string) {
       for (const b of kept) await stopBox(b.name);
       for (const b of have.filter((x) => !kept.includes(x))) await rmBox(b.name);
       const out = freshOut(id, gen, spec.kind);
+      if (spec.kind === "job") {
+        // The input may carry a short-lived credential: a file only the job and the launcher read, gone with the run.
+        const file = join(inDir(cfg.state, id), "input.json");
+        writeFileSync(file, spec.input, { mode: 0o444 });
+        chmodSync(file, 0o444);
+        chmodSync(inDir(cfg.state, id), 0o755);
+        // Only the launcher passes through the run folder on the host; the job sees its mounts whatever this mode is.
+        chmodSync(runDir(cfg.state, id), 0o700);
+      }
       if (spec.kind === "session") {
         const resume = spec.sessionJson.resumeFrom;
         if (resume) await stageCheckpoint(id, gen, resume.sandbox, resume.checkpoint);
@@ -413,6 +436,8 @@ export function controlServer(cfg: Config, runtime: string) {
     else if (b.state === "exited" && b.kind === "check") {
       const timedOut = b.deadline !== null && b.finishedAt !== null && Date.parse(b.finishedAt) > b.deadline;
       record = CheckResult.parse({ exitCode: timedOut ? null : b.exitCode, timedOut, verdict: ownText(out, "verdict.json", 64 * 1024), result: ownText(out, "result.json", RESULT_MAX), log: await logs(b.name) });
+    } else if (b.state === "exited" && b.kind === "job") {
+      record = JobResult.parse({ exitCode: b.exitCode, timedOut: b.deadline !== null && b.finishedAt !== null && Date.parse(b.finishedAt) > b.deadline, log: await logs(b.name) });
     } else if (b.state === "exited" && b.kind === "build") {
       const built = await serial(b.id, () => loadBuild(cfg.state, b));
       record = BuildResult.parse({ exitCode: b.exitCode, tag: built.tag, log: `${built.why ? `${built.why}\n` : ""}${await logs(b.name)}` });
@@ -476,7 +501,7 @@ export function controlServer(cfg: Config, runtime: string) {
       if (r.exitCode === 0 || /No such image/i.test(r.stderr)) return json(res, 200, { removed: ref });
       throw new Problem(409, "in_use", r.stderr.trim().slice(0, 300));
     }
-    const r = /^\/runs\/([^/]+)(?:\/(context|result|progress|app|logs|files\/.+))?$/.exec(p);
+    const r = /^\/runs\/([^/]+)(?:\/(context|result|progress|app|logs|exec|files\/.+))?$/.exec(p);
     if (!r) throw new Problem(404, "not_found");
     const id = RunId.parse(r[1]), sub = r[2];
     if (m === "PUT" && !sub) return json(res, 200, await put(id, JSON.parse((await body(req, JSON_MAX)).toString("utf8"))));
@@ -485,6 +510,15 @@ export function controlServer(cfg: Config, runtime: string) {
       const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
       const mode = url.searchParams.get("purge") === "1" ? "purge" : url.searchParams.get("remove") === "1" ? "remove" : "stop";
       return json(res, 200, await serial(id, () => stop(id, gen, mode)));
+    }
+    if (m === "POST" && sub === "exec") {
+      const a = AppExec.parse(JSON.parse((await body(req, JSON_MAX)).toString("utf8")));
+      const run = latest(await boxes(id));
+      if (!run || run.kind !== "app" || run.state !== "running" || run.gen !== a.gen) throw new Problem(409, "not_running", `app run ${id} is not running generation ${a.gen}`);
+      // Argv only, no shell. `timeout` runs inside the container and kills the script's whole process group at the deadline
+      // (killing the docker CLI alone leaves the script running); npm's cache goes to /tmp (an app's rootfs is read-only).
+      const r = await docker(["exec", "-e", "npm_config_cache=/tmp/.npm", "-e", "npm_config_update_notifier=false", run.name, "timeout", "-k", "10", String(Math.ceil(a.timeoutMs / 1000)), "npm", "run", a.script], { timeoutMs: a.timeoutMs + 20_000, max: 16 * 1024 });
+      return json(res, 200, { exitCode: r.timedOut ? null : r.exitCode, timedOut: r.timedOut || r.exitCode === 124, output: Array.from((r.stdout + r.stderr).replaceAll("\0", "")).slice(-16 * 1024).join("") });
     }
     if (m !== "GET" || !sub) throw new Problem(404, "not_found");
     const b = latest(await boxes(id));

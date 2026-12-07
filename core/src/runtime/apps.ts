@@ -1,8 +1,13 @@
+import { lookup as dnsLookup } from "node:dns/promises";
 import { z } from "zod";
-import { AppSpec, type AppPort } from "../../launcher/protocol.ts";
+import { AppSpec, JOB_INPUT_MAX, type AppPort } from "../../launcher/protocol.ts";
+import type { JobPort } from "../sandbox/index.ts";
+import { agentSigner, IDENTITY_HEADER, READ_ONLY_MEMBER } from "./app-identity.ts";
+import { plainPath, publicUrl, type Lookup } from "./app-render.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import type { Store } from "../store/index.ts";
+import type { AppTransport } from "./apps-data.ts";
 
 // The apps platform's host functions (phase 3b Task 9): the declared apps run on the deploy port (`AppPort`, the
 // launcher's `app` kind). The app's spec is assembled here from its live declaration and the vault, never from the
@@ -13,9 +18,17 @@ export type AppImages = { image(app: { name: string; repo?: string; path?: strin
 export type AppsHost = {
   ws: WorkspaceId;
   store: Store;
-  vault: { get(name: string): string | undefined };
+  vault: { get(name: string): string | undefined; put(name: string, value: string): void };
   port: AppPort;
+  // One-shot jobs (the launcher's `job` kind) and the image a page render runs (the computer image: agent-browser and its
+  // Chrome); absent either, `apps.render` answers that this install renders no pages.
+  jobs?: JobPort;
+  renderImage?: string;
+  // How a web page's host resolves for the public-address check (default: the system resolver).
+  lookup?: Lookup;
   images?: AppImages;
+  // How the apps platform's data tools reach an app's own API (`app_query`, `app_api`); absent, a plain fetch to its address.
+  transport?: AppTransport;
   // The app-facing address of the kernel's caller route (`/apps/v1`), through the gate; absent, an app with `calls` starts without it.
   toolsUrl?: string;
   // The database an app's own login connects to, and the host name its network gives Postgres.
@@ -49,6 +62,10 @@ const DEFAULT_GRACE_S = 60;
 const START_WINDOW_MS = 45_000;
 // Docker's graceful stop of the replaced container (up to 30 s) and the new one's run.
 const CUTOVER_MS = 45_000;
+// Page renders at once, install-wide: each is a browser.
+const RENDERS_MAX = 2;
+const RENDER_SCRIPT_MAX = 256 * 1024;
+const RENDER_RESULT_MAX = 8 * 1024 * 1024;
 const megabytes = (memory: string) => Number(memory.slice(0, -1)) * (memory.endsWith("g") ? 1024 : 1);
 
 // The container port and health path from `health.url` (an in-container address); `port` is the host side.
@@ -185,6 +202,112 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     await d.store.pool.query("update core.apps set address = $3, gen = $4 where workspace_id = $1 and name = $2 and (gen is null or gen <= $4)", [d.ws, a.name, s.address, a.gen]);
     await host.apps.activate(a.name, a.gen);
     return { routed: a.gen, address: s.address };
+  });
+  // Any agent may look at an app it was granted a viewing tool for (the kernel checked that grant); an app's own call only
+  // at itself. The app must be enabled and routed. Answers the caller's key.
+  const viewer = async (call: LiveCall, name: string) => {
+    const who = await callerOf(call);
+    if (who.app !== undefined && who.app !== name) throw new HostRefused(`app ${who.app} looks only at itself, not at app ${name}`);
+    const { rows } = await d.store.pool.query(
+      `select a.decl, a.address from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+       where a.workspace_id = $1 and a.name = $2 and a.enabled`,
+      [d.ws, name],
+    );
+    if (!rows[0]) throw new HostRefused(`no enabled app ${name}: app_list names them`);
+    return { key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional() }).parse(rows[0].decl), address: z.string().nullable().parse(rows[0].address) };
+  };
+  // What a page check plans from: whether the app runs healthy, where its health answers, whether people open it, its agent API's paths.
+  add("apps.facts", App, async (call, a) => {
+    const v = await viewer(call, a.name);
+    const s = await d.port.status(a.name);
+    return { name: a.name, running: v.address !== null, healthy: s?.healthy === true, state: s?.state ?? null, health_path: v.decl.health?.url ? healthOf(v.decl).health : null, expose: v.decl.expose === true, api_paths: v.decl.api?.paths ?? [] };
+  });
+  // One page render (or page probe) in the computer image: the module's script on the app's own network, signed in as a
+  // member that may only read, or on the boxes network for a public web page. The kernel decides the network and the
+  // identity, and the identity never comes back: it is written only into the job's input and redacted from its answer.
+  let renders = 0;
+  const waiting: (() => void)[] = [];
+  // A render waits for a slot at most this long, so a backlog never launches browsers for calls that already gave up.
+  const SLOT_WAIT_MS = 30_000;
+  const slot = async () => {
+    if (renders < RENDERS_MAX) renders++;
+    else {
+      let turn: () => void = () => undefined;
+      const got = await new Promise<boolean>((ok) => {
+        turn = () => ok(true);
+        waiting.push(turn);
+        setTimeout(() => ok(false), SLOT_WAIT_MS);
+      });
+      if (!got) {
+        const i = waiting.indexOf(turn);
+        if (i >= 0) waiting.splice(i, 1);
+        // Handed the slot just as the wait ran out: pass it on.
+        else (waiting.shift() ?? (() => void renders--))();
+        throw new HostRefused("the renderer is busy with other pages: try again in a minute");
+      }
+    }
+    return () => {
+      const next = waiting.shift();
+      if (next) next();
+      else renders--;
+    };
+  };
+  const Render = z.strictObject({
+    script: z.string().min(1).max(RENDER_SCRIPT_MAX),
+    input: z.record(z.string(), z.unknown()),
+    timeout_s: z.number().int().min(5).max(120),
+    target: z.union([z.strictObject({ app: NAME, path: z.string().max(2000) }), z.strictObject({ url: z.string() })]),
+  });
+  add("apps.render", Render, async (call, a) => {
+    if (!d.jobs || !d.renderImage) throw new HostRefused("this install renders no pages: it has no computer image");
+    let at: { url: string; origin: string; network: "boxes" | { app: string }; as?: { app: string; key: string } };
+    if ("app" in a.target) {
+      const path = (() => {
+        try {
+          return plainPath(a.target.path);
+        } catch (e) {
+          throw new HostRefused(e instanceof Error ? e.message : String(e));
+        }
+      })();
+      const v = await viewer(call, a.target.app);
+      if (!v.address) throw new HostRefused(`app ${a.target.app} isn't running: deploy or restart it first`);
+      const origin = `http://${v.address}`;
+      at = { url: `${origin}${path}`, origin, network: { app: a.target.app }, as: { app: a.target.app, key: v.key } };
+    } else {
+      await callerOf(call);
+      let u: URL;
+      try {
+        u = await publicUrl(a.target.url, d.lookup ?? (async (h) => dnsLookup(h, { all: true })));
+      } catch (e) {
+        throw new HostRefused(e instanceof Error ? e.message : String(e));
+      }
+      at = { url: u.href, origin: u.origin, network: "boxes" };
+    }
+    if (JSON.stringify(a.input).length > JOB_INPUT_MAX - 4096) throw new HostRefused("the render's input is too large");
+    const done = await slot();
+    let secret: string | undefined;
+    const redact = (s: string) => (secret ? s.replaceAll(secret, "***") : s);
+    try {
+      // Minted once the render has its slot, so its five minutes cover the render, never the wait.
+      secret = at.as ? agentSigner(d.vault)(at.as.app, at.as.key, READ_ONLY_MEMBER) : undefined;
+      const input = JSON.stringify({ ...a.input, url: at.url, origin: at.origin, ...(secret ? { headers: { [IDENTITY_HEADER]: secret } } : {}) });
+      const r = await d.jobs.run({ image: d.renderImage, command: ["node", "-e", a.script], input, timeoutMs: a.timeout_s * 1000, network: at.network, resultMax: RENDER_RESULT_MAX });
+      const raw = r.output === null ? null : redact(r.output);
+      let result: unknown = null;
+      if (raw !== null) {
+        try {
+          result = JSON.parse(raw);
+        } catch {
+          // ignore: an answer that isn't JSON is no answer; the log says why
+          result = null;
+        }
+      }
+      return { result, exit_code: r.exitCode, timed_out: r.timedOut, log: redact(r.log).slice(-2000) };
+    } catch (e) {
+      throw new Error(redact(e instanceof Error ? e.message : String(e)));
+    } finally {
+      done();
+    }
   });
   add("apps.stop", Gen, async (call, a) => {
     await live(call, a.name);

@@ -1,4 +1,5 @@
 import { z, type HostApi, type PlanRequest } from "@aidenhq/core-sdk";
+import { readAgain } from "./api.ts";
 
 // GitHub as module code reaches it: reads through the kernel's `http.fetch` with the connection's credential (the kernel
 // picks the token: today the owner's sign-in, later the instance's GitHub App where it is installed), GraphQL reads as the
@@ -74,14 +75,14 @@ export type GitHub = {
   download(url: string, headers?: Record<string, string>): Promise<{ status: number; headers: Record<string, string>; body: string }>;
 };
 
-const GraphqlAnswer = z.object({ data: z.unknown().optional(), errors: z.array(z.object({ message: z.string().optional() }).loose()).optional() }).loose();
+const GraphqlAnswer = z.object({ data: z.unknown().optional(), errors: z.array(z.object({ message: z.string().optional(), type: z.string().optional() }).loose()).optional() }).loose();
 const HEADERS = { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" };
 
 export function client(ctx: HostApi, api: Api): GitHub {
   const raw = async (path: string, query: Record<string, string | number> = {}) => {
     const url = new URL(`${api.rest}${path}`);
     for (const [k, v] of Object.entries(query)) url.searchParams.set(k, String(v));
-    return ctx.http.fetch({ url: url.toString(), credential: true, headers: HEADERS });
+    return readAgain(() => ctx.http.fetch({ url: url.toString(), credential: true, headers: HEADERS }));
   };
   return {
     api,
@@ -94,10 +95,13 @@ export function client(ctx: HostApi, api: Api): GitHub {
     },
     raw: (path) => raw(path),
     async graphql(document, variables) {
-      const r = await ctx.http.fetch({ url: `${api.rest}/graphql`, method: "POST", credential: true, headers: HEADERS, graphql: { document, variables } });
+      // Every document is a query (writes are plans the kernel sends), so a request-level 5xx is read again.
+      const r = await readAgain(() => ctx.http.fetch({ url: `${api.rest}/graphql`, method: "POST", credential: true, headers: HEADERS, graphql: { document, variables } }));
       const body = GraphqlAnswer.safeParse(parse(r.body));
       const data = body.success ? body.data.data : undefined;
       const errors = body.success ? (body.data.errors ?? []) : [];
+      // A pull request, issue or repository GitHub says isn't there (deleted, or never was) is a permanent answer, never retried.
+      if (r.status < 300 && errors.length && errors.every((e) => e.type === "NOT_FOUND")) throw new Refused(`not found on GitHub: ${errors.map((e) => e.message).join("; ").slice(0, 200)}`);
       if (r.status >= 300 || !data || errors.length) throw new Error(`GitHub GraphQL (${document}): ${r.status >= 300 ? `${r.status} ` : ""}${errors.map((e) => e.message).join("; ").slice(0, 300) || "no data"}`);
       // as: the answer to the module's own fixed query document, whose selection is the caller's type.
       return data as never;

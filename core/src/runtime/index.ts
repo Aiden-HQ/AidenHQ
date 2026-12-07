@@ -7,13 +7,14 @@ import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import { resultText, type HostPorts } from "../loop/index.ts";
 import { refuse, WorkspaceId, type Actor, type AttemptRef, type Refusal, type SandboxId } from "../kinds/index.ts";
-import { appSources, appUrl, createGate, identityKeys, mountAppCalls, mountSetup, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { appSources, appUrl, asText, createGate, identityKeys, mountAppCalls, mountSetup, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
-import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, reviewWrapper, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
+import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
+import { validZone } from "../schedule/index.ts";
 import { importBody } from "../cutover/index.ts";
-import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
+import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
 import { checkResult, CODE, codePush, codeSession, gitCache, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type SessionHarness } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
@@ -22,16 +23,20 @@ import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { SandboxOpts } from "./computers.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 import { bindAppHostFns, retireApps, type AppsHost } from "./apps.ts";
+import { bindAppDataHostFns } from "./apps-data.ts";
+import { mountAppRequests } from "./app-requests.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
-import { bindCodeHostFns, moduleFacts } from "./codehost.ts";
+import { bindCodeHostFns, moduleFacts, securityPrsFrom } from "./codehost.ts";
 
 export { declsOf, type BoardOpts } from "./board.ts";
 export { retireApps, type AppImages } from "./apps.ts";
+export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app-api.ts";
+export type { AppTransport } from "./apps-data.ts";
 // The launcher's deploy port, for the kernel entry to bind (only loop and runtime import the sandbox module).
-export { launcherApps } from "../sandbox/index.ts";
+export { launcherApps, launcherClient, launcherJobs } from "../sandbox/index.ts";
 export { workerSourceCalls } from "./sources.ts";
-export { moduleFacts } from "./codehost.ts";
+export { moduleFacts, securityPrsFrom } from "./codehost.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined> };
@@ -91,7 +96,7 @@ type CoreDeps = {
   // runs on its worker. Absent both, no source runs.
   // The apps platform's deploy port (the launcher's `app` kind), its image builder and the app-facing caller address;
   // absent, the `apps.*` host functions are not registered and no app runs.
-  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl">;
+  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl" | "transport" | "jobs" | "renderImage" | "lookup">;
   sources?: {
     ws: WorkspaceId;
     loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: { react?: string | undefined } }[];
@@ -173,7 +178,7 @@ export async function startCore(
   const identity = createIdentity(store, deps.secret);
   // Absent an explicit port, settings read the module host started below (none: the core alone).
   let loadedHost: ModuleHost | undefined;
-  const ports = deps.settings ?? (deps.modules ? registrySettingsPorts(() => loadedHost) : NO_MODULES);
+  const ports = deps.settings ?? (deps.modules ? registrySettingsPorts(deps.modules.ws, () => loadedHost) : NO_MODULES);
   const settings = createSettings(store, ports, deps.now ?? (() => new Date()));
   await store.tx((tx) => installCoreTools(tx));
   const view = await startSettingsView(store, settings.catalog);
@@ -186,24 +191,54 @@ export async function startCore(
   };
   const providersWs = deps.modules?.ws ?? deps.board?.ws;
   if (providersWs) await seedProviders(store, providersWs);
-  const host = deps.modules
+  const mods = deps.modules;
+  const host = mods
     ? await startModuleHost(store, {
         ...(boardHttps ? { board: boardHttps } : {}),
-        ...deps.modules,
+        // Settings as saved now (a test may hand its own view); the host serves a module only its own keys.
+        settings: {
+          get: (module, key) => {
+            // A key the catalog gives another module (a duplicate declaration) reads as this module's own default.
+            const owner = settings.catalog(mods.ws).decl(key)?.module;
+            if (owner !== undefined && owner !== module) return undefined;
+            return asText(view.get(mods.ws, key));
+          },
+        },
+        ...mods,
         databaseUrl: cfg.databaseUrl,
         admin: () => openStore(cfg, { role: "owner" }),
         limits,
         mint: identity.mintCapToken,
         verify: identity.verifyCapToken,
+        // The loader writes manifest values through settings (a saved value is kept) and takes the install's timezone
+        // from its saved row.
+        seed: seedDefault,
+        // A stored zone that no longer reads as one (saved before validation) runs as UTC rather than refusing modules.
+        timezone: async () => {
+          const v = (await store.pool.query("select value from core.settings where workspace_id = $1 and key = 'timezone'", [mods.ws])).rows[0]?.value;
+          return typeof v === "string" && validZone(v) ? v : "UTC";
+        },
       })
     : undefined;
   loadedHost = host;
-  if (host) bindSettingsHostFns(host, settings, host.registry.ws);
+  if (host) {
+    const ws = host.registry.ws;
+    bindSettingsHostFns(host, settings, ws);
+    // A loaded module's own setting, saved: its connections read it again. The install's timezone: its routines move.
+    const failed = (err: unknown) => console.error("runtime: applying a settings change to the modules failed", err);
+    view.onChange((w, keys) => {
+      if (w !== ws) return;
+      if (keys.includes("timezone")) void host.timezoneChanged().catch(failed);
+      if (keys.some((k) => host.registry.modules.has(settings.catalog(ws).decl(k)?.module ?? ""))) void host.settingsChanged().catch(failed);
+    });
+  }
   const sb = deps.sandbox;
   // The holder tools every loaded module's `publish_scope` names, read live so an enabled or removed module counts at once.
   const holderTools = sb?.publish?.holderTools ?? (() => [...(host?.registry.modules.values() ?? [])].flatMap((m) => (m.manifest.publish_scope ? [m.manifest.publish_scope.holder_tool] : [])));
   // Without the install's publish settings (the protected repos) no PR opens, as no push lands.
-  if (host) bindCodeHostFns(host, store, host.registry.ws, sb?.publish ? { ...sb.publish, holderTools, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs } : undefined);
+  // A maintained repo's `security_prs` entry decides where security fixes open PRs; the install's list covers the rest.
+  const publish = sb?.publish ? { ...sb.publish, securityPrs: securityPrsFrom(host, sb.publish.securityPrs) } : undefined;
+  if (host) bindCodeHostFns(host, store, host.registry.ws, publish && sb ? { ...publish, holderTools, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs } : undefined);
   const git = sb ? gitCache(sb.dataDir, sb.codeHost) : undefined;
   const launcher = sb ? launcherClient({ url: sb.launcher.url, key: sb.launcher.key }) : undefined;
   const now = deps.now ?? (() => new Date());
@@ -227,7 +262,7 @@ export async function startCore(
   const hostTools = host?.tools ?? deps.tools;
   const push =
     sb?.publish && git && launcher
-      ? codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? (host ? moduleFacts(host, sb.codeHost) : openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, holderTools } })
+      ? codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? (host ? moduleFacts(host, sb.codeHost) : openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, ...(publish ? { securityPrs: publish.securityPrs } : {}), holderTools } })
       : undefined;
   const noCode = { kind: "refused" as const, code: "not_wired", why: "pushes need the computers launcher and the install's publish settings" };
   const tools: ToolPorts = {
@@ -268,6 +303,9 @@ export async function startCore(
   }
   const srcCfg = deps.sources ?? (host && deps.modules ? { ws: host.registry.ws, vault: deps.modules.vault, calls: workerSourceCalls(host), loaded: [] } : undefined);
   const schemaDeps = srcCfg ? { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store, vault: srcCfg.vault } : undefined;
+  if (host && deps.apps && deps.modules && schemaDeps) {
+    bindAppDataHostFns(host, { ws: host.registry.ws, store, vault: deps.modules.vault, port: deps.apps.port, reader: warehouseReader(schemaDeps), ...(deps.apps.transport ? { transport: deps.apps.transport } : {}) });
+  }
   if (srcCfg && schemaDeps) {
     for (const l of srcCfg.loaded) {
       const decl = await applySchema(schemaDeps, srcCfg.ws, l.module, l.decl);
@@ -595,6 +633,7 @@ export async function startCore(
       write: (call) => w.moduleWrite(ws, call),
       effectKey: appEffectKey,
     });
+    if (gateDeps) mountAppRequests(http, { fromGate: gate.isGate, gate: gateDeps, host, work });
   }
   const reader = runSources && schemaDeps ? sourceReader(schemaDeps) : undefined;
   const listeners = gatedListeners?.listeners;
@@ -602,7 +641,10 @@ export async function startCore(
     if (host) bindSourceHostFns(host, { ...sd, ws: runSources.ws, holder: listeners.holder, reader });
     if (http) mountWebhooks(http, { ...sd, ws: runSources.ws, vault: runSources.vault });
   }
-  const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(gate ? { appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) } } : {}), ...(sd ? { sources: { resync: (ws, source, account, scope) => resync(sd, ws, source, account, scope) } } : {}) }, deps.board) : undefined;
+  // Q6: one poisoned or skipped event delivered again (an agent's input, or a module handler's run). Held until the
+  // reopen row exists, so nothing is delivered while the kernel is gated.
+  const replaySubscription = (ws: WorkspaceId, sub: string, position: bigint, by: Actor) => (writers ? writers.consumer.replay(ws, sub, position, by) : Promise.resolve(refuse("held", "the kernel is held until it reopens")));
+  const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(deps.modules ? { vault: deps.modules.vault } : {}), ...(notices ? { notices } : {}), ...(gate ? { appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) } } : {}), sources: { ...(sd ? { resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(sd, ws, source, account, scope) } : {}), replay: replaySubscription } }, deps.board) : undefined;
   if (http && sb && git && reconciler) {
     const routes = sandboxRoutes(store, {
       launcherKey: sb.launcher.key,
@@ -643,9 +685,7 @@ export async function startCore(
         }
       : {}),
     subscriptions: {
-      // Q6: one poisoned or skipped event delivered again (an agent's input, or a module handler's run). Held until the
-      // reopen row exists, so nothing is delivered while the kernel is gated.
-      replay: (ws, sub, position, by) => (writers ? writers.consumer.replay(ws, sub, position, by) : Promise.resolve(refuse("held", "the kernel is held until it reopens"))),
+      replay: replaySubscription,
     },
     async pass() {
       await writers?.consumer.pass();

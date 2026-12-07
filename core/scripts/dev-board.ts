@@ -5,7 +5,9 @@
 // the database.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
@@ -30,7 +32,10 @@ if (!existsSync(`${web}node_modules`) && spawnSync("bun", ["install", "--frozen-
 // The board's public origin is Vite's, so the kernel's same-origin check accepts the proxied writes.
 // The real module host over the official modules (core/modules, scripts/dev-modules.ts), so Agents, Connections and Hire show what an install shows.
 // Nothing connects: credentials resolve to none, so every connection stays not connected unless the seed marks it.
-const w = await hostWorld({ withBoard: { listen: { port: kernelPort, hostname: "127.0.0.1" }, origin: VITE }, dirs: { official: devModulesDir() } });
+const scratch = mkdtempSync(join(tmpdir(), "ahq-dev-library-"));
+// The Library and the module host share one root and cache, as the kernel gives them.
+const library = { root: join(scratch, "modules"), fetch: { cacheDir: join(scratch, "cache") } };
+const w = await hostWorld({ withBoard: { listen: { port: kernelPort, hostname: "127.0.0.1" }, origin: VITE, library }, pins: library, dirs: { official: devModulesDir() } });
 // From here every exit, a failed start or Ctrl-C mid-seed included, closes the world and drops its database.
 const children: ChildProcess[] = [];
 let stopping = false;
