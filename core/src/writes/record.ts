@@ -103,8 +103,7 @@ const DecisionRow = z.object({
   expires_at: z.date(),
 });
 type DecisionRow = z.infer<typeof DecisionRow>;
-// A write's approval: its one decision row (unique per write), read on the digest it was asked about. `lapsed`: past its
-// deadline by the database's clock.
+// A write's approval: its one decision row (unique per write). `lapsed`: past its deadline by the database's clock.
 const Approval = DecisionRow.extend({ lapsed: z.boolean() });
 const Decided = z.object({ decision: z.enum(["approve", "reject", "expired"]) });
 const Resolved = z.object({ outcome: z.enum(["delivered", "failed"]) });
@@ -178,8 +177,12 @@ const lockTask = (tx: Tx, ws: WorkspaceId, task: TaskId) => tx.query("select 1 f
 // An approval is a task state plus a decision row. The row is the truth; the write's `awaiting_decision` follows
 // it, moved only by `ask` and `answered`, and every check of whether a write is asked about or approved reads the row.
 async function approvalOf(tx: Tx, ws: WorkspaceId, w: { id: string; digest: string }): Promise<z.infer<typeof Approval> | undefined> {
-  const { rows } = await tx.query("select *, expires_at <= now() as lapsed from core.decisions where workspace_id = $1 and write_id = $2 and digest = $3", [ws, w.id, w.digest]);
-  return rows[0] ? Approval.parse(rows[0]) : undefined;
+  const { rows } = await tx.query("select *, expires_at <= now() as lapsed from core.decisions where workspace_id = $1 and write_id = $2", [ws, w.id]);
+  if (!rows[0]) return undefined;
+  const approval = Approval.parse(rows[0]);
+  // A write's digest never changes, so a decision on another digest is corruption: nothing about it may count or send.
+  if (approval.digest !== w.digest) throw new Error(`decision ${approval.id} is bound to another request than write ${w.id}`);
+  return approval;
 }
 
 async function loadWrite(tx: Tx, ws: WorkspaceId, id: string): Promise<WriteRow> {
@@ -637,7 +640,7 @@ export function createWrites(d: WriteDeps) {
                 "update core.decisions set state = 'pending', decided_by = null, via = null, expires_at = now() + make_interval(secs => $3) where workspace_id = $1 and id = $2 and state = 'approved' and expires_at <= now()",
                 [a.ws, approval.id, d.decisionExpiry],
               );
-              if (!reopened.rowCount) throw new Error(`decision ${approval.id} moved while its lapsed approval was reopened`);
+              if (!reopened.rowCount) return refuse("conflict", "the carried approval moved while it was being reopened");
               await ask(tx, a.ws, w, { decision: approval.id, task: a.task, origKey: approval.origin_key, actor: agent, waits: { kind: "hold" }, row: { kind: "reopened" } });
               return refuse("expired", "the approval carried from before the cutover expired: the owner is asked again");
             }
