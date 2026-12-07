@@ -359,6 +359,27 @@ test("ship:stop pauses it, an assignee changes nothing, and a non-member's /ship
   expect(await feed(h, event("check_run.completed", { head: "h7", prs: [9] }))).toEqual([]);
 });
 
+test("a PR resumed from the stop label stops saying Ship is paused at its next round", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  // Red checks, so the hand-off posts a line of its own rather than the merge's.
+  await h.facts({ checks: { state: "red", failing: 1 } });
+  await feed(h, event("pull_request.labeled", { number: 9, label: "ship", actor: "maya" }));
+  expect(String((await rows(h, "select said from mod_ship.adoptions"))[0]?.said)).not.toContain("paused");
+  await h.facts({ labels: ["ship:stop"], checks: { state: "red", failing: 1 } });
+  await feed(h, event("pull_request.labeled", { number: 9, label: "ship:stop", actor: "maya" }));
+  expect(String((await rows(h, "select said from mod_ship.adoptions"))[0]?.said)).toContain("paused on this pull request");
+  // The label is taken off and a fix round follows: the paused note is replaced, not left standing.
+  await h.facts({ labels: [], checks: { state: "red", failing: 1 } });
+  const resumed = await feed(h, event("pull_request.unlabeled", { number: 9, label: "ship:stop" }));
+  expect(calls(resumed, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("taking this pull request to merge") })]);
+  // The fix itself has no line of its own: the note it left stands, so nothing is posted twice.
+  await h.facts({ head: "h5", labels: [], checks: { state: "red", failing: 1 } });
+  await feed(h, event("check_run.completed", { head: "h5", prs: [9] }));
+  await pastGrace(h);
+  expect(calls(await feed(h, event("check_run.completed", { head: "h5", prs: [9] })), "pr_note")).toEqual([]);
+});
+
 test("a resync and the tick round the PRs waiting on time: a refused merge is asked again with no event of its own", async () => {
   h = await shipWorld();
   await h.setting("ship", ship);
