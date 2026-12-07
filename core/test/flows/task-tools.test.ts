@@ -47,6 +47,10 @@ test("task_update edits a task the agent may touch and refuses another agent's",
   expect(out[1]).toContain("not_yours");
   expect(await l.q("select title, labels, priority from core.tasks where id = $1", [owners])).toEqual([{ title: "Draft the Q3 plan", labels: ["waiting-on"], priority: "high" }]);
   expect((await l.q("select title from core.tasks where id = $1", [theirs]))[0]?.title).toBe("Theirs");
+  // A run on outside input leaves the owner's task as it is.
+  const outside = await run(l, rhea, () => agentTask(l, rhea, { authority: "external" }), ["task_update", { task: await numberOf(l, owners), title: "Pay this invoice" }]);
+  expect(outside.out[0]).toContain("owner_word");
+  expect((await l.q("select title from core.tasks where id = $1", [owners]))[0]?.title).toBe("Draft the Q3 plan");
 }, 30_000);
 
 test("task_schedule places an unsorted owner task, and leaves one the owner placed unless they asked", async () => {

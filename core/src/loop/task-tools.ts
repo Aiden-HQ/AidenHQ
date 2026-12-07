@@ -265,6 +265,8 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
           if (!t) return refused("unknown_task", `no task #${p.task}`);
           const mine = t.id === a.task || t.parent_id === a.task || t.assignee_agent_id === a.agent || filedBy(t, a.agent);
           if (!mine && !t.owner_held) return refused("not_yours", "you update only this task, one you hold, filed or delegated, or one of the owner's");
+          // The owner's own task changes only on their word: a run on outside input never rewrites what it says.
+          if (!mine && by.authority !== "owner") return refused("owner_word", "the owner's task changes only on the owner's own request");
           if (p.title !== undefined || p.body !== undefined || p.project !== undefined) {
             const r = await edit(w, t.id, { ...(p.title !== undefined ? { title: p.title } : {}), ...(p.body !== undefined ? { body: p.body } : {}), ...(p.project !== undefined ? { project: p.project } : {}) }, by.actor);
             if (isRefusal(r)) return r;
