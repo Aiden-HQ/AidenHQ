@@ -9,7 +9,7 @@ import { SOURCES_SQL, sourcesProvisioner } from "./warehouse-sources.js";
 import { APP_SOURCES_SQL, appLogins, appSourcesProvisioner } from "./app-sources.js";
 import { createEngine, NOTHING_STARTED, type Engine, type ProbeOutcome } from "./deploy.js";
 import { composeRuntime, type Runtime } from "./runtime.js";
-import type { kubeRuntime } from "./kube-runtime.js";
+import { NoPod, type kubeRuntime } from "./kube-runtime.js";
 import { apiTarget, SEND_SCRIPT, targetContainer, TIMEOUT_MS, type ApiRequest, type Resolve, type Send } from "./api.js";
 import { AGENT_TIMEOUT_MS, CHECK_SCRIPT, CHECK_TIMEOUT_MS, agentProbeScope, identityProbeArgs, identityDoors, mergeScans, noHttpSurface, processUids, identityPorts, identityProbes, unprobedServices, judgeAgent, judgePage, plan, probeResult, type Declared, type Kind, type PageFacts, type PortAnswers, type ProbeResult } from "./checks.js";
 import { MANIFEST_FILE, parseManifest } from "./manifest.js";
@@ -153,10 +153,14 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
    * call at all, so a hosted failure without a class is the platform's too.
    */
   const couldNotRun = async (err: unknown): Promise<boolean> => {
+    if (err instanceof NoPod) return false; // the app's pod is gone: its outage, not a failure to query the platform
     if (/^PROBE (\S+)$/m.test(probeSignal(err).stdout)) return false;
     return cfg.kube ? true : !(await daemonAnswers());
   };
 
+  // The app's own answer, from the probe's `HTTP <status>` line: an error, and hosted (the probe never follows a redirect) a
+  // 3xx too, which is its response. Composed, a followed redirect never surfaces a 3xx, so only 4xx/5xx count.
+  const STATUS = cfg.kube ? /^HTTP ([345]\d\d)$/ : /^HTTP ([45]\d\d)$/;
   const probe = async (app: App): Promise<ProbeOutcome> => {
     const started = Date.now();
     let ok = false;
@@ -170,10 +174,14 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
           (o) => (failures.delete(app.name), o),
           async (err: unknown) => {
             const { stdout, code, killed } = probeSignal(err);
-            // The probe's own exit 2 with `HTTP <status>`: the app answered with an error (never app text: a status code only).
-            const status = code === 2 ? /^HTTP ([45]\d\d)$/.exec(stdout.trim())?.[1] : undefined;
+            // The probe's own exit 2 with `HTTP <status>`: the app answered with an error and, hosted (where the probe never
+            // follows a redirect), with a 3xx, which is its response too. Composed, a followed redirect never surfaces a 3xx.
+            const status = code === 2 ? STATUS.exec(stdout.trim())?.[1] : undefined;
             if (status) failures.set(app.name, { why: `health answered HTTP ${status}`, appSide: true });
-            else if (await couldNotRun(err)) {
+            else if (err instanceof NoPod) {
+              // The app has no running pod (exited, evicted, CrashLoopBackOff): its outage, with the class an exited container raises.
+              failures.set(app.name, { why: `health probe failed: ${String(err.message).slice(0, 200)}`, appSide: false });
+            } else if (await couldNotRun(err)) {
               fault = faultReason(err); // not an app answer: records no `ok = false`
               failures.set(app.name, { why: fault, appSide: false });
               return undefined;

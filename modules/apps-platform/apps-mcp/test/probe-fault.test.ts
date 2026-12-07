@@ -1,9 +1,11 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { healthTick } from "../src/loops.js";
 import { createPlatform } from "../src/platform.js";
+import { NoPod } from "../src/kube-runtime.js";
 
 const quiet = { warn: () => {}, info: () => {} };
 
@@ -110,4 +112,49 @@ describe("app-side failures still raise their incidents", () => {
     await healthTick(p, quiet);
     expect(p.store.openIncident("notes")).toMatchObject({ kind: "exited", detail: "container web exited code 1" });
   });
+});
+
+// Finding bdc8fdb: a hosted app whose pod exited or CrashLoopBackOff'd has no running pod (`kube.address()` throws NoPod).
+// That is the app's own outage, never a platform fault, so it raises `exited` and reads unhealthy, not unknown.
+it("a hosted app with no running pod reads as an app outage, not a platform fault", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "probe-nopod-"));
+  const registryPath = join(dir, "apps.modules.yaml");
+  writeFileSync(registryPath, "apps:\n  - { name: notes, repo: example-org/notes, owner: a, description: d, health: { url: http://web:8080/health, grace_sec: 0 } }\n");
+  // A minimal hosted runtime: address() throws the app's missing pod (NoPod); containers() has no running containers.
+  const kube = {
+    address: async () => { throw new NoPod("notes has no running pod at 12345678"); },
+    containers: async () => [{ Service: "web", State: "exited", ExitCode: 1 }],
+  };
+  const p = createPlatform(
+    { registryPath, appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir }, kube, exec: async () => { throw new Error("no docker"); } } as never,
+    quiet,
+  );
+  p.store.addDeploy({ app: "notes", sha: "a".repeat(40), images_json: "[]", by: "reconcile", at: 0, status: "healthy", detail: "" });
+  await healthTick(p, quiet);
+  expect(p.store.openIncident("notes")).toMatchObject({ kind: "exited", detail: "container web exited code 1" });
+  expect(await p.status(p.find("notes"))).toMatchObject({ state: "unhealthy", healthy: false });
+});
+
+// Finding 189b138: hosted, the probe never follows a redirect, and `HTTP 302` is the app's own answer. It is an app-side
+// response (unhealthy), not a platform fault (unknown). The real hosted probe runs here: node -e PROBE <url> manual.
+it("a hosted probe's redirect is the app's response, not a platform fault", async () => {
+  const server = createServer((_req, res) => { res.writeHead(302, { location: "/login" }); res.end(); });
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  const port = (server.address() as { port: number }).port;
+  const dir = mkdtempSync(join(tmpdir(), "probe-302-"));
+  try {
+    const registryPath = join(dir, "apps.modules.yaml");
+    writeFileSync(registryPath, `apps:\n  - { name: notes, repo: example-org/notes, owner: a, description: d, health: { url: http://127.0.0.1:${port}/health, grace_sec: 0 } }\n`);
+    // Hosted: address() returns the pod's IP, which here is loopback so the real probe reaches the local server.
+    const p = createPlatform(
+      { registryPath, appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir }, kube: { address: async () => "127.0.0.1" }, exec: async () => { throw new Error("no docker"); } } as never,
+      quiet,
+    );
+    p.store.addDeploy({ app: "notes", sha: "a".repeat(40), images_json: "[]", by: "reconcile", at: 0, status: "healthy", detail: "" });
+    await healthTick(p, quiet);
+    expect(p.store.openIncident("notes")).toMatchObject({ kind: "unhealthy", detail: "health answered HTTP 302" });
+    expect(await p.status(p.find("notes"))).toMatchObject({ state: "unhealthy" });
+  } finally {
+    await new Promise<void>((ok) => server.close(() => ok()));
+  }
 });
