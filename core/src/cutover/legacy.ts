@@ -86,6 +86,10 @@ function isSqlite(path: string): boolean {
   }
 }
 /** Every SQLite file under `data/`, relative to the root, so the census sees stores the map does not name. */
+// scripts/restore.sh moves what a restore replaced to `data/.pre-restore-<stamp>`: a copy, never a live store, and it may hold another
+// user's files (a Postgres data directory), so the walks never enter it.
+const ASIDE = /^\.pre-restore-/;
+
 export function sqliteFiles(root: string): string[] {
   const out: string[] = [];
   const walk = (dir: string) => {
@@ -93,7 +97,7 @@ export function sqliteFiles(root: string): string[] {
       const p = join(dir, name);
       const st = statSync(p, { throwIfNoEntry: false });
       if (!st) continue;
-      if (st.isDirectory()) walk(p);
+      if (st.isDirectory()) { if (!ASIDE.test(name)) walk(p); }
       else if (st.isFile() && STORE_FILE.test(name) && isSqlite(p)) out.push(relative(root, p));
     }
   };
@@ -109,7 +113,7 @@ export function stateFiles(root: string): string[] {
     for (const name of readdirSync(dir)) {
       const p = join(dir, name);
       const st = statSync(p, { throwIfNoEntry: false });
-      if (st?.isDirectory()) walk(p);
+      if (st?.isDirectory()) { if (!ASIDE.test(name)) walk(p); }
       else if (st?.isFile() && name === "state.json") out.push(relative(root, p));
     }
   };

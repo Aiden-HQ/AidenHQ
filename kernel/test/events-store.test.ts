@@ -32,10 +32,10 @@ test("a batch commits together; a repeated (id, release) is a duplicate; another
   } finally { await db.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("an existing readers table gains read_at without losing its cursors; only a row with evidence of a read is backfilled", async () => {
+test("an existing readers table gains read_at and skipped_acked without losing its cursors; only a row with evidence of a read is backfilled", async () => {
   const dir = mkdtempSync(join(tmpdir(), "events-store-"));
   try {
-    // An events.db an earlier release wrote: no read_at column, rows created at the tail and never read, a skipped range, an acknowledged range.
+    // An events.db an earlier release wrote: no read_at or skipped_acked column, rows created at the tail and never read, a skipped range, an acknowledged range.
     const old = new DatabaseSync(join(dir, "old.db"));
     old.exec(`PRAGMA journal_mode = WAL;
       CREATE TABLE readers (reader TEXT PRIMARY KEY, sel TEXT, acked INTEGER NOT NULL, at INTEGER NOT NULL, gap_at INTEGER, gap_why TEXT, skipped INTEGER NOT NULL DEFAULT 0);
@@ -48,22 +48,24 @@ test("an existing readers table gains read_at without losing its cursors; only a
     old.close();
     const db = openEventsDb({ file: join(dir, "old.db") });
     try {
-      const get = (reader: string) => db.call<{ acked: number; read_at: number | null }>("reader.get", { reader });
+      const get = (reader: string) => db.call<{ acked: number; read_at: number | null; skipped: number; skipped_acked: number }>("reader.get", { reader });
       // Both cursors survive the ALTER. A row with evidence of a read is backfilled to that time; every other pre-upgrade row is
       // `0` (unknown: the upgrade cannot tell "never read" from "read, then fell behind"), never NULL (which means provably never read).
-      assert.deepEqual(await get("module:design:apps"), { reader: "module:design:apps", sel: "h1", acked: 40, at: 1000, gap_at: null, gap_why: null, skipped: 0, read_at: 0 });
+      assert.deepEqual(await get("module:design:apps"), { reader: "module:design:apps", sel: "h1", acked: 40, at: 1000, gap_at: null, gap_why: null, skipped: 0, skipped_acked: 0, read_at: 0 });
       // A skipped range is not an acknowledgement: it advances the cursor and counts a skip, but proves no read, so the row stays
       // unknown (it was read when `read_at` is absent from the upgrade, and a legacy row cannot tell a skip from a read).
-      assert.deepEqual(await get("module:ship:github"), { reader: "module:ship:github", sel: "h2", acked: 12, at: 2000, gap_at: null, gap_why: null, skipped: 1, read_at: 0 });
+      assert.deepEqual(await get("module:ship:github"), { reader: "module:ship:github", sel: "h2", acked: 12, at: 2000, gap_at: null, gap_why: null, skipped: 1, skipped_acked: 0, read_at: 0 });
       assert.equal((await get("module:intake:star")).read_at, 3100, "a range it acknowledged proves a read");
       assert.equal((await get("module:design:github")).read_at, 0, "a range that never advanced its cursor is unknown, not a read");
       // A pre-upgrade gap is preserved with the row still unknown: its note is not retracted (the Steward reports it that day), and no
       // new retention gap is recorded for it, so a false gap an earlier pass wrote clears with the tidy instead of re-filing forever.
-      assert.deepEqual(await get("module:ship:issues"), { reader: "module:ship:issues", sel: "h5", acked: 20, at: 5000, gap_at: 5500, gap_why: "retention", skipped: 0, read_at: 0 });
+      assert.deepEqual(await get("module:ship:issues"), { reader: "module:ship:issues", sel: "h5", acked: 20, at: 5000, gap_at: 5500, gap_why: "retention", skipped: 0, skipped_acked: 0, read_at: 0 });
       assert.equal((await get("module:ship:prs")).read_at, 0);
-      // An ack after the upgrade marks the row read too.
+      // An ack after the upgrade marks the row read too, and baselines the skip it counted: only a later skip reports.
       await db.call("range.ack", { id: "r1", through: 5 });
-      assert.notEqual((await get("module:ship:github")).read_at, null);
+      const acked = await get("module:ship:github");
+      assert.notEqual(acked.read_at, null);
+      assert.deepEqual([acked.skipped, acked.skipped_acked], [1, 1], "the acknowledged skip stays counted, but is no longer open");
     } finally { await db.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

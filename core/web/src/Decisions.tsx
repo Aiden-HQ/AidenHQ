@@ -7,7 +7,7 @@ import { useEvents } from "./events";
 import { Explain } from "./Explain";
 import { CardListSkeleton } from "./Skeleton";
 import { StatusDot, type StatusTone } from "./ui/StatusDot";
-import { ago, stampOpts } from "./util";
+import { ago, stamp } from "./util";
 
 /** The most `/api/writes` returns; it has no cursor, so older records are out of reach. */
 const DECISIONS_LIMIT = 200;
@@ -104,7 +104,7 @@ function Row({ r, onSignIn }: { r: DecisionRow; onSignIn: () => void }) {
         <span className="history-who">{r.agent?.name ?? "Someone"}</span>
         <span className="history-what">{r.task?.title ?? what}</span>
         <span className="history-target">{what}{r.decidedBy ? ` · decided by ${r.decidedBy}` : ""}</span>
-        <span className="time" title={new Date(r.createdAt).toLocaleString(undefined, stampOpts())}>{ago(r.createdAt)}</span>
+        <span className="time" title={stamp(r.createdAt)}>{ago(r.createdAt)}</span>
       </button>
       {open && (
         <div className="history-cards">

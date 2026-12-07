@@ -157,6 +157,9 @@ export const LEGACY_UNITS: readonly string[] = [
   // Folded into the updater (phase 6's computer-net.sh runs at every `serve` start): the legacy unit goes.
   "aidenhq-computer-net.service",
   "aidenhq-apply-recover.service",
+  // Legacy apps-mcp's Docker socket proxy: the new core reaches Docker its own way.
+  "aidenhq-docker-proxy.service",
+  "aidenhq-docker-proxy.socket",
   "aidenhq-backup.service",
   "aidenhq-backup.timer",
   "aidenhq-host-metrics.service",

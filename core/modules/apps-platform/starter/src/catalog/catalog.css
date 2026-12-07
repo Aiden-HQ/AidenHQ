@@ -5,16 +5,7 @@
 @import "@fontsource-variable/inter";
 @import "../styles/tokens.css";
 @import "../styles/shadcn.css";
-@import "../styles/presets/crisp.css";
-@import "../styles/presets/polished.css";
-@import "../styles/presets/editorial.css";
-@import "../styles/presets/dense.css";
-@import "../styles/presets/ops.css";
-@import "../styles/presets/indigo.css";
-@import "../styles/presets/soft.css";
-@import "../styles/presets/slate.css";
-@import "../styles/presets/minimal.css";
-@import "../styles/presets/graphite.css";
+@import "../styles/presets.css";
 
 :root {
   --font: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;

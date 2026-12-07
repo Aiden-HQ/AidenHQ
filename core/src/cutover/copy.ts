@@ -77,13 +77,24 @@ function copyEditedNotes(stagedStore: string, vault: string, to: string): number
   return Object.keys(kept).length;
 }
 
-export async function stageCopy(o: CopyOpts): Promise<{ stores: number; files: number; logs: number; notes: number }> {
+type Staged = { stores: number; files: number; logs: number; notes: number };
+
+// The copy holds legacy's private stores: nothing in it is readable by anyone but its owner (the verb hands it to the kernel).
+// The mask is the copy's alone: left on, it would make every directory the process makes afterwards (a test worker's fixtures) 0700.
+export async function stageCopy(o: CopyOpts): Promise<Staged> {
+  const prior = process.umask(0o077);
+  try {
+    return await copyStaged(o);
+  } finally {
+    process.umask(prior);
+  }
+}
+
+async function copyStaged(o: CopyOpts): Promise<Staged> {
   // A copy that lands in (or holds) the checkout would replace legacy's own stores: refuse before touching anything.
   const inside = (a: string, b: string) => a === b || a.startsWith(b + sep);
   for (const [a, b] of [[o.to, o.from], [o.from, o.to], ...(o.logsTo && o.logsFrom ? [[o.logsTo, o.logsFrom], [o.logsTo, o.from]] : [])] as const)
     if (inside(resolve(a), resolve(b))) throw new Error(`the copy's destination ${a} overlaps ${b}`);
-  // The copy holds legacy's private stores: nothing in it is readable by anyone but its owner (the verb hands it to the kernel).
-  process.umask(0o077);
   const out = { stores: 0, files: 0, logs: 0, notes: 0 };
   for (const rel of sqliteFiles(o.from).filter(read)) {
     const to = join(o.to, rel);
