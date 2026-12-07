@@ -181,12 +181,16 @@ function OwnerPairing({ connection, onDone }: { connection: string; onDone: () =
   const [expired, setExpired] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Each mint retires the one before it: only the newest answer may show its code.
+  const latest = useRef(0);
   const mint = useCallback(async () => {
+    const mine = ++latest.current;
     setBusy(true);
     setError("");
     try {
       const before = (await connectionsApi.ownerPaired(connection)).paired_at;
       const r = await connectionsApi.ownerPairMint(connection);
+      if (mine !== latest.current) return;
       setExpired(false);
       setPair({ code: r.code, ...(r.link ? { link: r.link } : {}), ...(r.command ? { command: r.command } : {}), ends: Date.parse(r.expires_at), ...(before ? { before } : {}) });
     } catch (e) {

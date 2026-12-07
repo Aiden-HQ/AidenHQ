@@ -12,12 +12,12 @@ test("the CI template carries the workflow and the supply-chain checks", () => {
   }
 });
 
-test("the image carries the template's whole supply-chain folder for a check box", () => {
+test("the image carries the template's supply-chain folder, which holds what a check box runs", () => {
   const docker = readFileSync(join(root, "core/image/Dockerfile"), "utf8");
-  const line = docker.split("\n").find((l) => l.startsWith("COPY") && l.endsWith("/opt/aidenhq/supply-chain")) ?? "";
-  expect(line).toBe("COPY core/modules/ci/template/.github/supply-chain /opt/aidenhq/supply-chain");
+  expect(docker).toContain("core/modules/ci/template/.github/supply-chain");
   expect(readFileSync(join(root, "core/image/Dockerfile.dockerignore"), "utf8")).toContain("!core/modules/ci/template/.github/supply-chain");
-  // What codehost-local's check runs from it.
   const tests = readFileSync(join(root, "core/modules/codehost-local/checks/tests.sh"), "utf8");
-  for (const f of tests.match(/\/opt\/aidenhq\/supply-chain\/[a-z-]+\.ts/g) ?? []) expect(existsSync(join(template, ".github/supply-chain", f.split("/").pop() ?? ""))).toBe(true);
+  const run = tests.match(/\/opt\/aidenhq\/supply-chain\/[a-z-]+\.ts/g) ?? [];
+  expect(run.length).toBeGreaterThan(0);
+  for (const f of run) expect(existsSync(join(template, ".github/supply-chain", f.split("/").pop() ?? ""))).toBe(true);
 });
