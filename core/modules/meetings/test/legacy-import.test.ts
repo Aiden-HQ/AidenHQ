@@ -108,3 +108,31 @@ test("a draft kept on a revision after a failed vault write is carried to its me
   const [m] = await store(h, "select extraction->>'summary' as summary, note from mod_meetings.meetings where id = 'evt-9'");
   expect(m).toEqual({ summary: "Budget agreed.", note: null });
 });
+
+test("a draft on a revision not yet matched is kept on its source, and a publish of the revision uses it", async () => {
+  h = await meetingsWorld();
+  const mini = buildLegacyMini({ stores: [MEETINGS_DB] });
+  close = () => mini.close();
+  const ins = (table: string, row: Record<string, string | number | null>) => mini.insert(MEETINGS_DB, table, row);
+  ins("drive_registrations", { file_id: "doc-7", revision: "r1", content: TEXT, updated_at: at });
+  ins("sources", {
+    id: "s7", source_type: "google_drive", external_id: "doc-7", content_hash: sha(TEXT), revision: 1, modified_at: at, first_seen_at: at, status: "pending",
+    metadata_json: JSON.stringify({ filename: "Rematch", drive: { version: "r1" }, pending_extraction: { extraction: JSON.stringify(EXTRACTION), hash: "h" } }),
+  });
+  // Migration 5 deleted the link: no meeting holds the draft.
+  expect(await legacyInvoke(h, "meetings", mini.root, [MEETINGS_DB])).toMatchObject({ ok: true });
+  expect(await store(h, "select id, draft->>'summary' as summary from mod_meetings.sources")).toEqual([{ id: "doc-7@" + sha(TEXT).slice(0, 12), summary: "Budget agreed." }]);
+  expect(await store(h, "select count(*)::int n from mod_meetings.meetings")).toEqual([{ n: 0 }]);
+});
+
+test("a task completed before the cutover with only a marker still counts as a filed action", async () => {
+  h = await meetingsWorld();
+  const mini = legacy();
+  const KEY = "b".repeat(12);
+  const result = await legacyInvoke(h, "meetings", mini.root, [MEETINGS_DB], { tasks: { "legacy-issue-1": "42" }, markers: { [`meeting:evt-1:${KEY}`]: "17", [`meeting:evt-unknown:${KEY}`]: "18", "source:other": "19" } });
+  expect(result).toMatchObject({ ok: true, value: { counts: { action_markers: 1 } } });
+  expect(await store(h, "select meeting_id, key, task from mod_meetings.actions_filed order by key")).toEqual([
+    { meeting_id: "evt-1", key: "a".repeat(12), task: "42" },
+    { meeting_id: "evt-1", key: KEY, task: "17" },
+  ]);
+});

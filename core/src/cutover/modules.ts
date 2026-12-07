@@ -6,7 +6,8 @@ import { z } from "zod";
 import { KIND, listed } from "./idmap.ts";
 import { sqliteFiles, stateFiles } from "./legacy.ts";
 import { importSourceState, type SourceScopeState } from "./cursors.ts";
-import { declares, moduleOwners } from "./map.ts";
+import { declares, importStop, moduleOwners, OWED_BY_PORT } from "./map.ts";
+import { enqueueRoutineWork } from "../work/index.ts";
 import type { Counts, ModuleImports, StepCtx } from "./step.ts";
 
 // Module legacy state (plan Task 7). A module that carries state out of a legacy store declares `legacy_import: { files }` in
@@ -38,6 +39,7 @@ const Result = z.object({
     )
     .default([]),
   dropped: z.array(z.object({ table: z.string(), why: z.string() })).default([]),
+  work: z.array(z.object({ agent: z.string(), routine: z.string(), key: z.string(), body: z.unknown() })).default([]),
   obligations: z.array(z.object({ legacyRef: z.string(), key: z.string(), state: z.string(), file: z.string(), dueAt: z.coerce.date().optional() })).default([]),
 });
 
@@ -84,7 +86,7 @@ function snapshot(from: string, to: string, tables: string[] | "all"): void {
   }
 }
 
-async function idmaps(ctx: StepCtx): Promise<{ tasks: Record<string, string>; numbers: Record<string, string>; agents: Record<string, string> }> {
+async function idmaps(ctx: StepCtx): Promise<{ tasks: Record<string, string>; numbers: Record<string, string>; agents: Record<string, string>; markers: Record<string, string> }> {
   const { rows } = await ctx.owner.pool.query("select kind, legacy_id, new_id from cutover.idmap where workspace_id = $1 and kind in ($2, $3)", [ctx.ws, KIND.task, KIND.agent]);
   const of = (kind: string) => Object.fromEntries(rows.filter((r) => r.kind === kind).map((r) => [String(r.legacy_id), String(r.new_id)]));
   const tasks = of(KIND.task);
@@ -92,7 +94,9 @@ async function idmaps(ctx: StepCtx): Promise<{ tasks: Record<string, string>; nu
   const n = await ctx.owner.pool.query("select id::text, number::text from core.tasks where workspace_id = $1 and id = any($2::uuid[])", [ctx.ws, Object.values(tasks)]);
   const number = new Map(n.rows.map((r) => [String(r.id), String(r.number)]));
   const numbers = Object.fromEntries(Object.entries(tasks).flatMap(([legacy, id]) => (number.has(id) ? [[legacy, number.get(id) ?? ""]] : [])));
-  return { tasks, numbers, agents: of(KIND.agent) };
+  // The markers the imported tasks carry, with each task's number (a marker's task may be long closed).
+  const m = await ctx.owner.pool.query("select k.marker, t.number::text from core.task_markers k join core.tasks t on t.workspace_id = k.workspace_id and t.id = k.task_id where k.workspace_id = $1 and k.task_id = any($2::uuid[])", [ctx.ws, Object.values(tasks)]);
+  return { tasks, numbers, agents: of(KIND.agent), markers: Object.fromEntries(m.rows.map((r) => [String(r.marker), String(r.number)])) };
 }
 
 /** Runs every loaded module's `legacy_import` over snapshots of the legacy tables it owns. */
@@ -106,9 +110,21 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
   const port = ctx.modules;
   if (!port) throw new Error(`the legacy stores of ${[...owned.keys()].join(", ")} need their modules' legacy_import, and no module host was given to the import`);
   const maps = await idmaps(ctx);
-  for (const [module, stores] of owned) {
+  for (const [module, all] of owned) {
     const stage = port.stage(module);
     const declared = port.files(module);
+    // A module whose port has not landed its importer: its stores are listed as owed, never thrown on (the census stops the cutover by name).
+    let stores = all;
+    if (OWED_BY_PORT[module]) {
+      const missing = stage ? all.filter((s) => !declares(declared, s.rel)) : all;
+      if (missing.length) {
+        await ctx.store.tx(async (tx) => {
+          for (const s of missing) await listed(tx, ctx.ws, "tail", { kind: "module-store", ref: s.rel, why: `${importStop(module)}: not imported` });
+        });
+        stores = all.filter((s) => !missing.includes(s));
+        if (!stores.length) continue;
+      }
+    }
     // A store a module owns and has no importer for would be carried by nobody: stop, naming both.
     for (const s of stores) if (!declares(declared, s.rel)) throw new Error(`module ${module} owns legacy store ${s.rel} but declares no legacy_import for it`);
     if (!stage) throw new Error(`module ${module} is not loaded: its legacy stores cannot be imported`);
@@ -152,6 +168,13 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
         }
         for (const a of accounts.values()) await importSourceState(tx, ctx.ws, a, ctx.now());
       });
+      // Work the module's backlog needs now (it is idempotent: the input is keyed). A routine that may not run is listed.
+      for (const wk of r.work) {
+        if (!ctx.work) throw new Error(`module ${module}'s legacy import files work for ${wk.agent}, and no work engine was given to the import`);
+        const work = ctx.work;
+        const why = await ctx.store.tx((tx) => enqueueRoutineWork({ ...work, tx, ws: ctx.ws }, { ...wk, module }));
+        if (why) await ctx.store.tx((tx) => listed(tx, ctx.ws, "tail", { kind: "module-work", ref: `${module}:${wk.key}`, why: `not filed: ${why}` }));
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

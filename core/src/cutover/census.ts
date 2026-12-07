@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { declares as covers, EVENT_RELEASES, JSON_STATE, moduleOwners, READER, REQUESTER_KINDS, STORE_PREFIXES, STORES, WAREHOUSE_IGNORED, WAREHOUSE_SCHEMAS } from "./map.ts";
+import { declares as covers, EVENT_RELEASES, importStop, JSON_STATE, moduleOwners, READER, REQUESTER_KINDS, STORE_PREFIXES, STORES, WAREHOUSE_IGNORED, WAREHOUSE_SCHEMAS } from "./map.ts";
 import { openSqlite, readOnlyPg, sqliteFiles, stateFiles, type LegacySources, type Sqlite } from "./legacy.ts";
 
 export type Unclassified = { store: string; table: string };
@@ -77,7 +77,7 @@ function undeclared(dbs: Map<string, Sqlite>, declares?: (module: string) => rea
   return [...dbs.keys()].flatMap((store) =>
     moduleOwners(store)
       .filter((o) => !covers(declares(o.module), store))
-      .map((o) => ({ store, table: `legacy_import:${o.module}` })),
+      .map((o) => ({ store, table: importStop(o.module) })),
   );
 }
 
@@ -86,7 +86,7 @@ function jsonCensus(root: string, declares?: (module: string) => readonly string
   const files = stateFiles(root).filter((f) => !STORE_PREFIXES.some((p) => f.startsWith(p.prefix)));
   return [
     ...files.filter((f) => !(f in JSON_STATE)).map((store) => ({ store, table: "*" })),
-    ...(declares ? files.flatMap((store) => moduleOwners(store).filter((o) => !covers(declares(o.module), store)).map((o) => ({ store, table: `legacy_import:${o.module}` }))) : []),
+    ...(declares ? files.flatMap((store) => moduleOwners(store).filter((o) => !covers(declares(o.module), store)).map((o) => ({ store, table: importStop(o.module) }))) : []),
   ];
 }
 

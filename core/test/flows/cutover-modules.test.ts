@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { census, importModuleStores, pgDumpSchema, type ModuleImports, type StepCtx } from "../../src/cutover/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
+import { syncRoutineSubscription, Selector } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { buildLegacyMini, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
 
@@ -22,9 +23,9 @@ afterEach(async () => {
 type Call = { module: string; input: { files: { rel: string; path: string }[]; idmap: { tasks: Record<string, string>; agents: Record<string, string> } } };
 
 // A module host that answers `legacy_import` with a scripted result, recording what the op was handed.
-async function setup(result: unknown) {
+async function setup(result: unknown, extra: string[] = []) {
   const w = await world();
-  const mini = buildLegacyMini({ stores: [INTAKE] });
+  const mini = buildLegacyMini({ stores: [INTAKE, ...extra] });
   mini.insert(INTAKE, "meta", { k: "cursor", v: "7" });
   open = { w, mini };
   const dir = mkdtempSync(join(tmpdir(), "legacy-stage-"));
@@ -164,7 +165,7 @@ describe("cutover module imports", () => {
     put("data/modules/other/other/state.json", "{}");
     const found = await census(s.ctx.src, { declares: (m) => (m === "intake" ? [INTAKE] : undefined) });
     // Ship owns its file and declares nothing; the Steward's is retired by design; an unmapped one is named.
-    expect(found.unclassified).toContainEqual({ store: "data/modules/ship/ship/state.json", table: "legacy_import:ship" });
+    expect(found.unclassified).toContainEqual({ store: "data/modules/ship/ship/state.json", table: "legacy_import:ship: owed by the Ship port" });
     expect(found.unclassified).toContainEqual({ store: "data/modules/other/other/state.json", table: "*" });
     expect(found.unclassified.filter((u) => u.store.includes("fleet-steward"))).toEqual([]);
     const staged: string[] = [];
@@ -180,6 +181,59 @@ describe("cutover module imports", () => {
     };
     await importModuleStores(s.ctx);
     expect(staged).toEqual(['{"records":{}}']);
+  });
+
+  test("ship and maintainer state owed by their port is a named stop, and the import lists it without throwing", async () => {
+    const s = await setup(RESULT);
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    for (const m of ["ship", "maintainer"]) {
+      mkdirSync(join(s.mini.root, `data/modules/${m}/${m}`), { recursive: true });
+      writeFileSync(join(s.mini.root, `data/modules/${m}/${m}/state.json`), "{}");
+    }
+    const found = await census(s.ctx.src, { declares: (m) => (m === "intake" ? [INTAKE] : undefined) });
+    expect(found.unclassified).toContainEqual({ store: "data/modules/ship/ship/state.json", table: "legacy_import:ship: owed by the Ship port" });
+    expect(found.unclassified).toContainEqual({ store: "data/modules/maintainer/maintainer/state.json", table: "legacy_import:maintainer: owed by the Maintainer port" });
+    await importModuleStores(s.ctx);
+    const rep = await s.w.q("select ref, why from cutover.report where kind = 'module-store' order by ref");
+    expect(rep.map((r) => r.ref)).toEqual(["data/modules/maintainer/maintainer/state.json", "data/modules/ship/ship/state.json"]);
+    expect(String(rep[0]?.why)).toContain("owed by the Maintainer port");
+  });
+
+  test("the Slack store: the pairing is the core's, the rest is a named stop owed by the Slack port", async () => {
+    const SLACK = "data/modules/slack/slack-live/slack-live.sqlite";
+    const s = await setup(RESULT, [SLACK]);
+    s.mini.insert(SLACK, "pair_owner", { id: 1, user_id: "U0OWNER", channel: "D1", paired_at: 1 });
+    const found = await census(s.ctx.src, { declares: (m) => (m === "intake" ? [INTAKE] : undefined) });
+    expect(found.unclassified).toContainEqual({ store: SLACK, table: "legacy_import:slack: owed by the Slack port, #3089" });
+    await importModuleStores(s.ctx);
+    expect((await s.w.q("select ref, why from cutover.report where kind = 'module-store'"))).toEqual([{ ref: SLACK, why: "legacy_import:slack: owed by the Slack port, #3089: not imported" }]);
+    // Only the intake store reached a module.
+    expect(s.calls.map((c) => c.module)).toEqual(["intake"]);
+  });
+
+  test("work a module's backlog needs is filed on its event routine as an external input of its own routine", async () => {
+    const s = await setup({ ...RESULT, work: [{ agent: "ada", routine: "intake.intake-work", key: "import:judgment", body: { kind: "intake.judgment", text: "Judge." } }, { agent: "ada", routine: "intake.missing", key: "import:x", body: {} }] });
+    s.ctx.work = { engine: s.w.core.engine, now: () => new Date(), attests: () => false };
+    const sched = z.string().parse((await s.w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key, paused) values ($1, $2, $3, null, null, $4, 'intake', 'intake.intake-work', false) returning id", [s.w.ws, s.agent, JSON.stringify({ title: "Intake" }), new Date(8.64e15)]))[0]?.id);
+    await s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: "intake.intake-work", agent: s.agent, filter: Selector.parse({ connection: "intake", kind: ["work"] }), schedule: sched }));
+    await importModuleStores(s.ctx);
+    const inputs = await s.w.q("select authority, body from core.inputs where key = 'import:judgment'");
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]).toMatchObject({ authority: "external", body: { kind: "subscriber", module: "intake", body: { kind: "intake.judgment" } } });
+    // A routine that does not exist is listed, never thrown on; a second import files nothing again.
+    expect((await s.w.q("select ref, why from cutover.report where kind = 'module-work'")).map((r) => r.ref)).toEqual(["intake:import:x"]);
+    await importModuleStores(s.ctx);
+    expect(await s.w.q("select 1 from core.inputs where key = 'import:judgment'")).toHaveLength(1);
+  });
+
+  test("a module's import never files work on another module's routine", async () => {
+    const s = await setup({ ...RESULT, work: [{ agent: "ada", routine: "other.watch", key: "import:y", body: {} }] });
+    s.ctx.work = { engine: s.w.core.engine, now: () => new Date(), attests: () => false };
+    const sched = z.string().parse((await s.w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key, paused) values ($1, $2, $3, null, null, $4, 'other', 'other.watch', false) returning id", [s.w.ws, s.agent, JSON.stringify({ title: "Other" }), new Date(8.64e15)]))[0]?.id);
+    await s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: "other.watch", agent: s.agent, filter: Selector.parse({ connection: "other", kind: ["work"] }), schedule: sched }));
+    await importModuleStores(s.ctx);
+    expect(await s.w.q("select 1 from core.inputs where key = 'import:y'")).toHaveLength(0);
+    expect((await s.w.q("select why from cutover.report where kind = 'module-work'")).map((r) => String(r.why))).toEqual(["not filed: no event routine other.watch of module intake for agent ada"]);
   });
 
   test("owed outbox rows of every source adapter are counted for verification", async () => {

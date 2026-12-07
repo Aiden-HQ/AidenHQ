@@ -73,9 +73,9 @@ export default legacyImport("meetings", async (run) => {
       const title = md.filename ?? md.title_hint ?? fileId;
       const hints = { ...(md.title_hint ? { title_hint: md.title_hint } : {}), ...(md.date_hint ? { date_hint: md.date_hint } : {}), ...(md.start_hint ? { start_hint: md.start_hint } : {}) };
       const { rowCount } = await q.query(
-        `insert into sources (id, file_id, version, account, title, modified_at, web_link, content, content_hash, hints, status, detail, attempts, user_note, first_seen_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13, $14, $15) on conflict (file_id, content_hash) do nothing`,
-        [id, fileId, md.drive?.version ?? String(r.modified_at), md.drive?.account ?? null, title, r.modified_at ?? r.first_seen_at, md.drive?.web_link ?? null, doc, r.content_hash, JSON.stringify(hints), status, r.status_detail ?? null, r.attempts, md.user_note ?? null, r.first_seen_at],
+        `insert into sources (id, file_id, version, account, title, modified_at, web_link, content, content_hash, hints, status, detail, attempts, user_note, first_seen_at, draft)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13, $14, $15, $16::jsonb) on conflict (file_id, content_hash) do nothing`,
+        [id, fileId, md.drive?.version ?? String(r.modified_at), md.drive?.account ?? null, title, r.modified_at ?? r.first_seen_at, md.drive?.web_link ?? null, doc, r.content_hash, JSON.stringify(hints), status, r.status_detail ?? null, r.attempts, md.user_note ?? null, r.first_seen_at, md.pending_extraction ? JSON.stringify(md.pending_extraction.extraction) : null],
       );
       n("sources", rowCount);
       sources.set(String(r.id), { id, file_id: fileId, title, ...(md.drive?.web_link ? { web_link: md.drive.web_link } : {}), status, ...(md.pending_extraction ? { draft: md.pending_extraction.extraction } : {}) });
@@ -95,7 +95,8 @@ export default legacyImport("meetings", async (run) => {
     const behind = (legacyMeeting: string) => links.filter((l) => String(l.meeting_id) === legacyMeeting).flatMap((l) => sources.get(String(l.source_id)) ?? []);
     for (const m of meetingRows) {
       const id = String(m.calendar_event_id);
-      // The meeting's own extraction, else the draft a vault retry kept on one of its revisions.
+      // The meeting's own extraction, else the draft a vault retry kept on one of its revisions (a revision not yet matched
+      // keeps it on its source row, where a publish of that revision reuses it).
       const x = m.extraction_json ? Extraction.parse(JSON.parse(String(m.extraction_json))) : behind(String(m.id)).find((b) => b.draft)?.draft;
       const keyed = x && { ...x, actions: x.actions.map((a) => ({ ...a, key: a.key ?? actionKey(a.owner, a.action) })) };
       const published = Boolean(m.canonical_note_hash && keyed);
@@ -140,6 +141,15 @@ export default legacyImport("meetings", async (run) => {
         const task = run.idmap.tasks[String(r.issue_id)] ?? String(r.issue_ref ?? r.issue_id);
         n("external_tasks", (await q.query("insert into actions_filed (meeting_id, key, task, at) values ($1, $2, $3, $4) on conflict (meeting_id, key) do nothing", [meeting, a[2], task, r.created_at])).rowCount);
       } else if (r.status !== "resolved") owe(marker, `task:${marker}`, `external_task.${String(r.kind)}.${String(r.status)}`);
+    }
+    // Legacy's meeting-actions skill filed through `task_create` and left only a marker on the task (`meeting:<event>:<key>`
+    // once imported), however long ago the task was completed: every such marker is a filed action, so a republished
+    // meeting never files it again.
+    for (const [marker, number] of Object.entries(run.idmap.markers)) {
+      const a = /^meeting:(.+):([0-9a-f]+)$/.exec(marker);
+      const meeting = a?.[1];
+      if (!a || !meeting || !ids.has(meeting)) continue;
+      n("action_markers", (await q.query("insert into actions_filed (meeting_id, key, task) values ($1, $2, $3) on conflict (meeting_id, key) do nothing", [meeting, a[2], number])).rowCount);
     }
   });
 

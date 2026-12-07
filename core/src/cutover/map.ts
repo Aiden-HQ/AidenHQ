@@ -92,7 +92,8 @@ export const STORES: Record<string, Record<string, Fate>> = {
   },
   "data/modules/owner-channel/notify/notify.sqlite": { told: HISTORY, kv: mod("owner-channel"), waiting: mod("owner-channel") },
   "data/modules/dispatch/dispatch/dispatch.sqlite": allOf(["delivered", "escalated", "greeted", "seen", "stopped", "summarized", "turns"], mod("dispatch")),
-  "data/modules/slack/slack-live/slack-live.sqlite": allOf(["events", "kv", "notify_sent", "outbox", "pair_codes", "pair_events", "pair_owner", "pair_wrong", "thread", "urgent_dms"], mod("slack")),
+  // The owner's pairing is the core's (`pairings`); the rest is the Slack module's, owed by its port (OWED_BY_PORT).
+  "data/modules/slack/slack-live/slack-live.sqlite": { pair_owner: imp("identity"), ...allOf(["events", "kv", "notify_sent", "outbox", "pair_codes", "pair_events", "pair_wrong", "thread", "urgent_dms"], mod("slack")) },
   "data/modules/owner-channel/slack-live/slack-live.sqlite": allOf(["events", "kv", "notify_sent", "thread", "urgent_dms"], mod("owner-channel")),
   "data/modules/channel-telegram/telegram/telegram.sqlite": allOf(["events", "kv", "notify_sent", "pair_code", "thread", "urgent_dms"], mod("channel-telegram")),
   "data/modules/telegram/telegram-live/telegram-live.sqlite": allOf(
@@ -161,6 +162,19 @@ export const WAREHOUSE_IGNORED = ["public"] as const;
  * dropped (Task 4, "imported grants never widen").
  */
 export const TOOL_RENAMES: Record<string, string> = {};
+
+/**
+ * Modules whose legacy state the map names but whose `legacy_import` their port has not landed yet: the census reports each
+ * such store as a named stop and the import lists it instead of failing. The cutover does not run until every one is ported.
+ */
+export const OWED_BY_PORT: Record<string, string> = {
+  maintainer: "the Maintainer port",
+  ship: "the Ship port",
+  slack: "the Slack port, #3089",
+};
+
+/** The text a census stop names a module's un-imported store by. */
+export const importStop = (module: string): string => `legacy_import:${module}${OWED_BY_PORT[module] ? `: owed by ${OWED_BY_PORT[module]}` : ""}`;
 
 /** The modules a legacy store's tables go to: per module the tables it owns, or `all` for a store a module owns whole. */
 export function moduleOwners(store: string): { module: string; tables: string[] | "all" }[] {

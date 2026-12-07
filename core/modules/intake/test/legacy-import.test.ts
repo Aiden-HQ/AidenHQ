@@ -57,3 +57,14 @@ test("legacy state imports and re-imports idempotently", async () => {
   await run(h, mini.root);
   expect(await state(h)).toEqual(after);
 });
+
+test("the imported backlog is filed once for judgment, and an owner's item keeps its flag", async () => {
+  h = await intakeWorld();
+  const mini = legacy();
+  const at = Date.parse("2026-12-01T10:00:00Z");
+  mini.insert(INTAKE_DB, "pending", { id: "slack:own", conv: "slack:C1:own", refs: JSON.stringify({ ...JSON.parse(ev("own")), from_owner: true }), bytes: 10, low: 0, state: "queued", batch: null, at });
+  const out = await run(h, mini.root);
+  const { work } = (out as { value: { work: { agent: string; routine: string; key: string }[] } }).value;
+  expect(work.map((w) => [w.agent, w.routine, w.key])).toEqual([["inbox-agent", "intake.intake-work", "import:judgment"]]);
+  expect((await rows(h, "select id, owner from intake.items order by id")).map((r) => [r.id, r.owner])).toEqual([["slack:o", false], ["slack:own", true], ["slack:q", false]]);
+});

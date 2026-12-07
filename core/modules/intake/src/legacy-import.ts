@@ -3,6 +3,7 @@
 // effects of the legacy kernel writer have no counterpart here (every write is a keyed effect of the subscriber now).
 import { legacyImport, legacyTime, z, type LegacyResult } from "@aidenhq/core-sdk";
 import { asEv } from "./store.ts";
+import { AGENT, JUDGE, ROUTINE } from "./subscriber.ts";
 
 export const INTAKE_DB = "data/modules/intake/intake/intake.db";
 const iso = (ms: unknown) => legacyTime(ms) ?? new Date(0).toISOString();
@@ -14,6 +15,7 @@ export default legacyImport("intake", async (run) => {
   const src = run.store(INTAKE_DB);
   const counts: Record<string, number> = {};
   const obligations: NonNullable<LegacyResult["obligations"]> = [];
+  let queued = false;
   if (!src) return { counts };
   const n = (table: string, k = 1) => void (counts[table] = (counts[table] ?? 0) + k);
   await run.db.tx(async (q) => {
@@ -49,7 +51,11 @@ export default legacyImport("intake", async (run) => {
     // Items still waiting for judgment stay queued: the next judgment run offers them with any new ones.
     for (const r of src.rows("select id, conv, refs, low, state, at from pending where state in ('queued', 'offered')")) {
       const ev = asEv(JSON.parse(String(r.refs)));
-      if (ev) n("pending", (await q.query("insert into items (id, conv, ev, low, at) values ($1, $2, $3::jsonb, $4, $5) on conflict (id) do nothing", [r.id, r.conv, JSON.stringify(ev), r.low === 1, iso(r.at)])).rowCount);
+      if (ev) {
+        const owner = ev.from_owner === true;
+        queued = true;
+        n("pending", (await q.query("insert into items (id, conv, ev, low, owner, at) values ($1, $2, $3::jsonb, $4, $5, $6) on conflict (id) do nothing", [r.id, r.conv, JSON.stringify(ev), r.low === 1, owner, iso(r.at)])).rowCount);
+      }
       obligations.push({ legacyRef: String(r.id), key: `pending:${String(r.id)}`, state: `pending.${String(r.state)}`, file: INTAKE_DB });
     }
   });
@@ -62,5 +68,7 @@ export default legacyImport("intake", async (run) => {
     { table: "meta", why: "the legacy event cursor is the core's reader position; day 0 is carried" },
     { table: "outbox", why: "legacy kernel writes are reported as owed, not replayed" },
   ];
-  return { counts, obligations, dropped };
+  // The backlog is judged now, not when a new item next arrives. The run is external, which sees every queued item (only an owner-authority run is limited to the owner's).
+  const work = queued ? [{ agent: AGENT, routine: ROUTINE, key: "import:judgment", body: JUDGE }] : [];
+  return { counts, obligations, dropped, work };
 });
