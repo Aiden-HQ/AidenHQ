@@ -26,12 +26,17 @@ function setup(exec: (args: string[]) => Promise<string>) {
 const dockerDown = async (): Promise<string> => {
   throw Object.assign(new Error("docker run --rm --pull never failed: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"), { stdout: "", killed: false });
 };
-const healthyProbe = async (): Promise<string> => "null"; // PROBE's stdout: no checks
+// The probe's answer now goes in a file (one-shot.ts), so a healthy run writes PROBE's `null` there and prints nothing.
+const healthyProbe = (args: string[]): Promise<string> => {
+  const env = args[args.indexOf("-e") + 1]!;
+  writeFileSync(env.slice(env.indexOf("=") + 1), "null");
+  return Promise.resolve("");
+};
 
 describe("a probe that couldn't run", () => {
   it("opens no incident, reads unknown, not unhealthy, and a later probe returns it to healthy", async () => {
     let down = true;
-    const p = setup((args) => (args[0] === "run" ? (down ? dockerDown() : healthyProbe()) : Promise.reject(new Error("no docker"))));
+    const p = setup((args) => (args[0] === "run" ? (down ? dockerDown() : healthyProbe(args)) : args[0] === "wait" ? Promise.resolve("0") : Promise.reject(new Error("no docker"))));
     await healthTick(p, quiet);
     // The platform fault: no per-app incident, and the app is unknown (the containers' own reading would fail too).
     expect(p.store.openIncident("notes")).toBeUndefined();
@@ -48,7 +53,7 @@ describe("a probe that couldn't run", () => {
 
   it("leaves an existing incident as it is and starts no rollback streak", async () => {
     let down = false;
-    const p = setup((args) => (args[0] === "run" ? (down ? dockerDown() : healthyProbe()) : Promise.reject(new Error("no docker"))));
+    const p = setup((args) => (args[0] === "run" ? (down ? dockerDown() : healthyProbe(args)) : args[0] === "wait" ? Promise.resolve("0") : Promise.reject(new Error("no docker"))));
     await healthTick(p, quiet);
     // An auto-deployed app whose earlier, app-side failures the watch is counting; the fault must not extend that streak.
     p.store.addDeploy({ app: "notes", sha: "b".repeat(40), images_json: "[]", by: "auto-deploy", at: Date.now() - 60_000, status: "healthy", detail: "" });

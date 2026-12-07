@@ -4,7 +4,7 @@
 // real one-shot argv (the app_api, identity and render helpers included) against a fake daemon behind a proxyd-shaped
 // forwarder; the stand-in Docker CLI behaves like the real one on the attach (the fixture's header says how).
 import { execFile, spawn } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import { createServer, connect, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "bun:test";
 import { SEND_SCRIPT } from "../src/api.js";
 import { IDENTITY_SCRIPT, identityProbeArgs } from "../src/checks.js";
-import { oneShotInput, oneShotName, oneShotRun } from "../src/one-shot.js";
+import { oneShotAnswer, oneShotInput, oneShotName, oneShotRun } from "../src/one-shot.js";
 import { createPlatform } from "../src/platform.js";
 import { BROWSER_IMAGE, renderArgs } from "../src/view.js";
 
@@ -23,7 +23,7 @@ const ID = "a".repeat(64);
 const frame = (t: number, s: string) => { const b = Buffer.from(s); const h = Buffer.alloc(8); h[0] = t; h.writeUInt32BE(b.length, 4); return Buffer.concat([h, b]); };
 const body = (req: import("node:http").IncomingMessage) => new Promise<string>((ok) => { let s = ""; req.on("data", (d) => (s += d)).on("end", () => ok(s)); });
 
-interface Fake { id: string; name: string; cmd: string[]; done: Promise<void>; code?: number; out: string; err: string; closed: boolean }
+interface Fake { id: string; name: string; cmd: string[]; env: string[]; done: Promise<void>; code?: number; out: string; err: string; closed: boolean }
 /** A fake daemon: create/start/wait/logs/remove over ordinary HTTP, and the attach upgrade over a hijack. The container's
  * command runs locally (the helpers are node scripts), and its output is what `logs` serves. */
 function fakeDaemon(path: string) {
@@ -35,14 +35,15 @@ function fakeDaemon(path: string) {
     if (p === "/version" || p === "/_ping") { res.writeHead(200, { "content-type": "application/json" }); return res.end(JSON.stringify({ ApiVersion: "1.52", Version: "29.10.1", Os: "linux", Arch: "amd64", Experimental: false, MinAPIVersion: "1.24" })); }
     if (req.method === "POST" && p === "/containers/create") {
       const name = url.searchParams.get("name") || ID;
-      const c: Fake = { id: ID, name, cmd: (JSON.parse(sent) as { Cmd: string[] }).Cmd, done: Promise.resolve(), out: "", err: "", closed: false };
+      const cfg = JSON.parse(sent) as { Cmd: string[]; Env: string[] };
+      const c: Fake = { id: ID, name, cmd: cfg.Cmd, env: cfg.Env ?? [], done: Promise.resolve(), out: "", err: "", closed: false };
       cs.set(name, c); cs.set(ID, c);
       res.writeHead(201, { "content-type": "application/json" }); return res.end(JSON.stringify({ Id: ID, Warnings: [] }));
     }
     let m = /^\/containers\/([^/]+)\/start$/.exec(p);
     if (m && req.method === "POST") {
       const c = cs.get(decodeURIComponent(m[1]!)); if (!c) { res.writeHead(404); return res.end("{}"); }
-      const [cmd, ...args] = c.cmd; const child = spawn(cmd!, args, { stdio: ["ignore", "pipe", "pipe"] });
+      const [cmd, ...args] = c.cmd; const child = spawn(cmd!, args, { env: { ...process.env, ...Object.fromEntries(c.env.map((e) => { const i = e.indexOf("="); return [e.slice(0, i), e.slice(i + 1)]; })) }, stdio: ["ignore", "pipe", "pipe"] });
       child.stdout.on("data", (d) => (c.out += d)); child.stderr.on("data", (d) => (c.err += d));
       c.done = new Promise<void>((ok) => child.on("close", (code) => { c.code = code ?? 0; ok(); }));
       res.writeHead(204); return res.end();
@@ -127,12 +128,25 @@ describe("a one-shot's answer through the Docker socket proxy", () => {
   it("a renderer's real argv returns its complete answer through the forwarder", async () => {
     const { dir, docker, close } = await rig();
     const script = 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(JSON.stringify({ rendered: r.url, status: 200 }));';
+    const withOneShot = `const VARS = {};\n${readFileSync(fileURLToPath(new URL("../src/scripts/one-shot.cjs", import.meta.url)), "utf8")}${script}`;
     const input = oneShotInput(dir, JSON.stringify({ url: "http://127.0.0.1:8080/" }), "render");
     try {
-      const out = await oneShotRun(docker, renderArgs(`container:${ID}`, BROWSER_IMAGE, script, input.path), oneShotName("render"), { timeout: 20_000 });
+      const out = await oneShotRun(docker, renderArgs(`container:${ID}`, BROWSER_IMAGE, withOneShot, input.path, input.answerMount), oneShotName("render"), input.answer, { timeout: 20_000 });
       expect(JSON.parse(out)).toEqual({ rendered: "http://127.0.0.1:8080/", status: 200 });
     } finally {
       input.cleanup();
+      await close();
+    }
+  });
+
+  it("a helper that crashes is an error, never an empty success", async () => {
+    const { dir, docker, close } = await rig();
+    try {
+      const answer = oneShotAnswer(dir, "probe");
+      await expect(oneShotRun(docker, ["run", "--rm", "fakeimg", "node", "-e", 'process.stderr.write("boom"); process.exit(3)'], oneShotName("crash"), answer.answer, { timeout: 20_000 }))
+        .rejects.toThrow(/one-shot helper exited 3 without writing an answer/);
+      answer.cleanup();
+    } finally {
       await close();
     }
   });
@@ -141,13 +155,27 @@ describe("a one-shot's answer through the Docker socket proxy", () => {
     const { dir, docker, close } = await rig();
     const file = oneShotInput(dir, JSON.stringify({ ports: [], ips: [], probes: [], tls: false }), "identity");
     try {
-      const out = await oneShotRun(docker, identityProbeArgs("fakeimg", ID, process.getuid?.() ?? 1000, file.path), oneShotName("identity"), { timeout: 60_000 });
+      const out = await oneShotRun(docker, identityProbeArgs("fakeimg", ID, process.getuid?.() ?? 1000, file.path, file.answerMount), oneShotName("identity"), file.answer, { timeout: 60_000 });
       expect(JSON.parse(out)).toEqual({ sockets: [], denied: [] });
     } finally {
       file.cleanup();
       await close();
     }
   });
+});
+
+it("leaves no killed run's files behind: a staged call prunes an orphan older than any run", async () => {
+  const { dir, close } = await rig();
+  try {
+    mkdirSync(join(dir, ".platform", ".one-shot"), { recursive: true, mode: 0o700 });
+    const old = join(dir, ".platform", ".one-shot", "orphan.answer");
+    writeFileSync(old, "stale");
+    utimesSync(old, new Date(Date.now() - 2 * 3_600_000), new Date(Date.now() - 2 * 3_600_000));
+    oneShotInput(dir, "{}", "send").cleanup();
+    expect(existsSync(old)).toBe(false);
+  } finally {
+    await close();
+  }
 });
 
 it("never touches Docker's hijacked attach: every one-shot call is an ordinary request", () => {

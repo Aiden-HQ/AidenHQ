@@ -381,9 +381,9 @@ function strongestRaw(seen: (PortAnswers["raw"] | undefined)[]): PortAnswers["ra
  * as: a process's /proc/<pid>/fd is readable by its own uid, so no ptrace or DAC capability is needed (DAC_READ_SEARCH
  * would re-open open_by_handle_at, a container-escape primitive). A process no scan could read fails the gate.
  */
-export function identityProbeArgs(image: string, id: string, uid: number, input?: string): string[] {
+export function identityProbeArgs(image: string, id: string, uid: number, input?: string, answer?: string[]): string[] {
   const mount = input ? ["--mount", `type=bind,source=${input},target=${input},readonly`] : [];
-  return ["run", "--rm", ...mount, "--pull", "never", "--user", `${uid}:${uid}`, "--network", `container:${id}`, "--pid", `container:${id}`, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "128m", image, "node", "-e", IDENTITY_SCRIPT, ...(input ? [input] : [])];
+  return ["run", "--rm", ...mount, ...(answer ?? []), "--pull", "never", "--user", `${uid}:${uid}`, "--network", `container:${id}`, "--pid", `container:${id}`, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "128m", image, "node", "-e", IDENTITY_SCRIPT, ...(input ? [input] : [])];
 }
 
 export const probeResult = (probe: Kind, path: string, findings: Finding[]): ProbeResult => ({ probe, path, ok: !findings.some((f) => f.hard), findings: findings.slice(0, 10) });

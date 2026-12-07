@@ -21,13 +21,14 @@ const VALUE = new Set(["--name", "--mount", "--pull", "--network", "--user", "--
 const BOOL = new Set(["-d", "--detach", "--rm", "-i", "--interactive", "--init", "--read-only", "--no-healthcheck"]);
 
 const parseRun = (tokens) => {
-  const flags = { detach: false, stdin: false, name: null };
+  const flags = { detach: false, stdin: false, name: null, env: [] };
   let image, cmd;
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
     if (t === "-d" || t === "--detach") { flags.detach = true; continue; }
     if (t === "-i" || t === "--interactive") { flags.stdin = true; continue; }
     if (t === "--rm") continue;
+    if (t === "-e" || t === "--env") { flags.env.push(tokens[++i]); continue; }
     if (BOOL.has(t)) continue;
     if (VALUE.has(t)) { if (t === "--name") flags.name = tokens[++i]; else i++; continue; }
     if (t.startsWith("--") && t.includes("=")) continue;
@@ -52,7 +53,7 @@ const main = async () => {
   if (group === "run") {
     const r = parseRun(rest);
     if (!r.image) die("run needs an image");
-    const created = await call("POST", `/v1.57/containers/create?name=${encodeURIComponent(r.name ?? "")}`, JSON.stringify({ Image: r.image, Cmd: r.cmd, AttachStdin: r.stdin, AttachStdout: !r.detach, AttachStderr: !r.detach, OpenStdin: r.stdin, Tty: false }));
+    const created = await call("POST", `/v1.57/containers/create?name=${encodeURIComponent(r.name ?? "")}`, JSON.stringify({ Image: r.image, Cmd: r.cmd, Env: r.env, AttachStdin: r.stdin, AttachStdout: !r.detach, AttachStderr: !r.detach, OpenStdin: r.stdin, Tty: false }));
     if (created.status !== 201) die(`create: ${created.body}`);
     const id = JSON.parse(created.body).Id;
     const started = await call("POST", `/v1.57/containers/${id}/start`);
