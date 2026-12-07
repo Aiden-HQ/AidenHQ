@@ -22,7 +22,7 @@ const feed = async (x: ShipWorld, ...events: unknown[]) => (await op(x, "subscri
 const rows = async (x: ShipWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
 const ship = { defaults: "cautious", repos: { [REPO]: "cautious" } };
 // Ship's own merge at one head: the code host's gated write, as a call effect.
-const merge = (n: number, head: string) => expect.objectContaining({ kind: "call", connection: "github", tool: "pr_merge", args: { repo: REPO, number: n, head } });
+const merge = (n: number, head: string) => expect.objectContaining({ kind: "call", connection: "github", tool: "pr_merge", args: { repo: REPO, number: n, head, ask: expect.stringMatching(/^ship:/) } });
 
 test("an adopted PR merges once green and its fixes go through code_session", async () => {
   h = await shipWorld();

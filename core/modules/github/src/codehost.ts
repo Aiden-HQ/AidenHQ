@@ -123,6 +123,7 @@ const mergeInput = z.object({
   head: z.string().regex(SHA).describe("The head commit the merge is for (40 hex): it merges only while the PR is still at it"),
   method: z.enum(["squash", "merge", "rebase"]).optional().describe("Set by the code host from what the repository allows"),
   mark: z.string().regex(MARK).optional().describe("Set by the code host"),
+  ask: z.string().min(1).max(100).optional().describe("A module's own name for this ask (its event position): its merge's mark is its own"),
 });
 const closeInput = z.object({ repo: repoArg, number });
 const branchInput = z.object({ repo: repoArg, branch: branchArg, tip: z.string().regex(SHA).optional().describe("Set by the code host") });
@@ -226,9 +227,9 @@ export const codehostWrites: Record<string, Write> = {
       if (d.do !== "merge") throw new Refused(`${d.do === "done" ? "done" : d.do}: ${owner}/${name}#${a.number} ${d.why}`);
       // The mark is how a lost answer is proved this task's merge, never another actor's. The recheck before sending keeps
       // the decided mark, whoever sends it (a chat's self-task resuming the owner's decision).
-      // A module's own merge has no task: its intent call's id makes each write's mark its own (a retry at the same head is
-      // another write, never proved by this one's merge); the stored mark is kept on recheck and replay.
-      const mark = recheck && a.mark ? a.mark : markOf(ctx.call.ref?.task ?? `module:${ctx.call.id}`, `${owner}/${name}`, a.number, a.head);
+      // A module's own merge has no task: its `ask` makes each write's mark its own (a retry at the same head is another
+      // write, never proved by this one's merge) and the same on a replay of that write.
+      const mark = recheck && a.mark ? a.mark : markOf(ctx.call.ref?.task ?? `module:${a.ask ?? ""}`, `${owner}/${name}`, a.number, a.head);
       return { ...a, repo: `${owner}/${name}`, method: d.method, mark };
     },
   ),

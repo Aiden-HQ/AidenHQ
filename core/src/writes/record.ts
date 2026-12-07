@@ -827,7 +827,7 @@ export function createWrites(d: WriteDeps) {
   // keyed by the app's own request id; `live` re-reads the app's entry wherever the grant is checked.
   // `gated`: a destructive tool gated in code by its own check, made again right before sending (its owner's `tools.gated`,
   // listed under the calling module's own `calls`): it goes with no review, its check being the gate.
-  async function moduleWrite(ws: WorkspaceId, w: ToolCall & { module: string; agent: string; authority: Authority; key: string; gated?: boolean; pausedBy?: string | undefined; app?: { name: string; live(tx: Tx): Promise<Refusal | undefined> } }): Promise<ToolResult> {
+  async function moduleWrite(ws: WorkspaceId, w: ToolCall & { module: string; agent: string; authority: Authority; key: string; gated?: boolean; pausedBy?: { key: string; default: boolean } | undefined; app?: { name: string; live(tx: Tx): Promise<Refusal | undefined> } }): Promise<ToolResult> {
     const call = { connection: w.connection, tool: w.tool, args: w.args };
     const authorizeAgent = d.authorizeAgent;
     if (!authorizeAgent) return refuse("not_wired", "module calls are not wired in this build");
@@ -837,8 +837,8 @@ export function createWrites(d: WriteDeps) {
       if (gone) return gone;
       // The module's own kill switch (`calls.paused_by`), read at intent and again right before sending.
       if (w.pausedBy) {
-        const { rows } = await tx.query("select value from core.settings where workspace_id = $1 and key = $2", [ws, w.pausedBy]);
-        if (rows[0]?.value === true) return refuse("paused", `${w.module} is paused (${w.pausedBy}): its own writes wait for the resume`);
+        const { rows } = await tx.query("select value from core.settings where workspace_id = $1 and key = $2", [ws, w.pausedBy.key]);
+        if ((rows.length ? rows[0]?.value : w.pausedBy.default) === true) return refuse("paused", `${w.module} is paused (${w.pausedBy.key}): its own writes wait for the resume`);
       }
       const v = await authorizeAgent(tx, ws, { module: w.module, agent: w.agent }, call, w.authority);
       if (v.kind === "refused") return v;

@@ -199,7 +199,7 @@ async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Settings, cfg:
     // The code host's merge, bound to this head: its own merge rule (the gate this verdict came from) is checked again at
     // intent and right before sending, so Ship makes it as a module write with no agent and no review (`tools.gated`).
     await q("update adoptions set merge_asked = $3, merge_asked_at = now() where repo = $1 and number = $2", [repo, n, f.head]);
-    return [{ position: e.position, kind: "call", connection: MERGE.connection, tool: MERGE.tool, args: { repo: e.repo, number: n, head: f.head } }];
+    return [{ position: e.position, kind: "call", connection: MERGE.connection, tool: MERGE.tool, args: { repo: e.repo, number: n, head: f.head, ask: `ship:${e.position}` } }];
   }
   if (d.kind === "fix") {
     const task = fixTask(e, n, at, d.fix, s);
