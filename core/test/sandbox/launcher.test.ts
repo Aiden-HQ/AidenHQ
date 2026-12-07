@@ -280,6 +280,53 @@ test("forwarder holds through a kernel restart", async () => {
   expect(await (await file(id, "model.json")).json()).toMatchObject({ status: 200 });
 }, 120_000);
 
+// [R:core.box-no-credentials] for the Claude harness: the owner's plan login lives in the launcher's claude-login folder, which
+// only the claude box mounts. A session box running the claude harness, and a model check, see their sandbox token and nothing of
+// the login or the launcher's key: not in their environment, not in any mount. The harness's calls go to the kernel with that token.
+test("a claude-harness session and a model check hold no credential but their own sandbox token", async () => {
+  const canary = `plan-login-canary-${RUN}`;
+  const login = join(state, "claude-login");
+  mkdirSync(login, { recursive: true, mode: 0o700 });
+  writeFileSync(join(login, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: canary, refreshToken: canary } }));
+  const mounts = (id: string) =>
+    sh("docker", ["inspect", "-f", "{{range .Mounts}}{{.Source}}|{{.Destination}}\n{{end}}", `aidenhq-sbx-${id}-g1`]).split("\n").filter(Boolean).map((l) => l.split("|") as [string, string]);
+  const clean = (env: Record<string, string>, id: string) => {
+    expect(env["AIDENHQ_SANDBOX_TOKEN"]).toBe(`token-${id}`); // the scan sees the one credential the box has
+    for (const [k, x] of Object.entries(env)) {
+      expect(`${k}=${x}`).not.toContain(canary);
+      expect(`${k}=${x}`).not.toContain(KEY);
+      if (/KEY|TOKEN|SECRET/.test(k)) expect([k, x]).toEqual([k, `token-${id}`]);
+    }
+  };
+
+  const id = `${RUN}h`;
+  const before = kernel.seen.length;
+  const run = session(id, "env;messages;sleep=60");
+  if (run.spec.kind !== "session") throw new Error("not a session");
+  await put(id, { ...run, spec: { ...run.spec, sessionJson: { ...run.spec.sessionJson, harness: "claude" } } });
+  await until("the session's messages call", async () => (await file(id, "messages.json")).status === 200 || undefined, 60_000);
+  clean(await (await file(id, "env.json")).json(), id);
+  const m = mounts(id);
+  expect(m.map(([, d]) => d).sort()).toEqual(["/aidenhq-in", "/aidenhq-out", "/etc/resolv.conf"]);
+  for (const [src] of m) expect(src).not.toContain("claude-login");
+  const calls = kernel.seen.slice(before).filter((x) => x.url === "/sandbox/api/v1/messages");
+  expect(calls.map((x) => x.headers.authorization)).toEqual([`Bearer token-${id}`]);
+
+  const cid = `${RUN}hc`;
+  const ctx = mkdtempSync(join(tmpdir(), "ahq-ctx-"));
+  mkdirSync(join(ctx, "ws"));
+  expect((await api(`/runs/${cid}/context`, { method: "PUT", body: tarOf(ctx) })).status).toBe(200);
+  const probe = `require("node:fs").writeFileSync("/aidenhq-out/env.json", JSON.stringify(process.env)); setTimeout(() => {}, 60000)`;
+  expect((await put(cid, PutRun.parse({ gen: 1, spec: { kind: "check", image: IMAGE, command: ["bun", "-e", probe], timeoutMs: 120_000, readOnly: true, token: `token-${cid}` } }))).status).toBe(200);
+  await until("the check's env", async () => (await file(cid, "env.json")).status === 200 || undefined, 60_000);
+  clean(await (await file(cid, "env.json")).json(), cid);
+  const cm = mounts(cid);
+  expect(cm.map(([, d]) => d).sort()).toEqual(["/aidenhq-out", "/etc/resolv.conf", "/workspace"]);
+  for (const [src] of cm) expect(src).not.toContain("claude-login");
+  rmSync(ctx, { recursive: true, force: true });
+  rmSync(join(login, ".credentials.json"));
+}, 180_000);
+
 test("files never escape the run folder", async () => {
   const id = `${RUN}f`;
   // A result.json that is a link to a valid result on the host is no result, and no checkpoint or progress is read through a link.
