@@ -16,11 +16,16 @@ import { Markdown } from "./markdown";
 import { QUERIES, chatsQuery, threadQuery, useQuery } from "./queries";
 import { SkeletonLines } from "./Skeleton";
 import { Face, Tag } from "./ui";
-import { MAX_FILE, clockTime as clock, dayWords, elapsed, fileSize, stamp } from "./util";
+import { MAX_FILE, clockTime as clock, elapsed, fileSize, stamp } from "./util";
 
 type Toast = (text: string) => void;
 
-const dayLabel = dayWords;
+function dayLabel(iso: string): string {
+  const d = new Date(iso);
+  if (d.toDateString() === new Date().toDateString()) return "Today";
+  if (d.toDateString() === new Date(Date.now() - 86_400_000).toDateString()) return "Yesterday";
+  return d.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
+}
 
 /** Whom "@" offers: the agents with a chat. */
 export function useMates(onSignIn: () => void): Mate[] {

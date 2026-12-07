@@ -131,8 +131,7 @@ export function FirstRun({ token }: { token: string }) {
     setStep(2);
   });
   const finish = run(async () => {
-    // The install's timezone starts as the browser's: the board and chat then read one clock (Settings changes it).
-    const f = await post("/v1/firstrun/finish", { token, password, totp_code: code, openrouter_key: key, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+    const f = await post("/v1/firstrun/finish", { token, password, totp_code: code, openrouter_key: key });
     if (!f.ok) {
       // A wrong code or password sends the owner back to the step that asked for it; the link stays valid.
       if (f.status === 401) {

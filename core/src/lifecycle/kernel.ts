@@ -3,13 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, type Config } from "../config/index.ts";
 import { firstRunRoutes, search } from "../board/index.ts";
-import { type UserId, WorkspaceId } from "../kinds/index.ts";
+import { WorkspaceId } from "../kinds/index.ts";
 import { kernelFacts } from "./facts.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { adapterClient, detectSandbox, fileVault, isolatedRunner, netPolicy, ownServiceUrl, placeLocal, type Registry } from "../modhost/index.ts";
 import { keyCheck, markSignedOut, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox } from "../models/index.ts";
-import type { Settings, SettingsView } from "../settings/index.ts";
+import type { SettingsView } from "../settings/index.ts";
 import { computersOpts, installApps, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
@@ -66,15 +66,6 @@ async function openRouterAccepts(key: string): Promise<boolean> {
   } catch {
     return true;
   }
-}
-
-/** The install's timezone from the owner's browser, only while the setting was never saved (a first run, never a choice made since). */
-async function setZoneOnce(settings: Settings, ws: WorkspaceId, user: UserId, zone: string): Promise<void> {
-  const subject = { kind: "setting" as const, key: "timezone" };
-  const [row] = await settings.read(ws, [subject]);
-  if (!row || row.overridden) return;
-  const saved = await settings.ownerSave(ws, user, [{ subject, value: zone, base: row.rev }], "board");
-  if ("kind" in saved) throw new Error(saved.why);
 }
 
 /** `aidenhq kernel`: a held kernel that reports `prepared`, opens when its release has a reopen row, and drains on SIGTERM. */
@@ -200,7 +191,7 @@ export async function runKernel(env: Env): Promise<void> {
     appsGate: { ...(env.AIDENHQ_APP_ORIGIN ? { appOrigin: env.AIDENHQ_APP_ORIGIN } : {}), ...(env.AIDENHQ_GATE_URL ? { url: env.AIDENHQ_GATE_URL } : {}) },
     ...(env.AIDENHQ_PROBE_KEY ? { probeKey: env.AIDENHQ_PROBE_KEY } : {}),
     // The Board is the listener: its API, the sign-in callbacks, first run and the built web (core/web/dist in the image).
-    board: { ws, library, stream: loop.stream, models, search: { embed: (texts, x) => models.embed(texts, x), models, ready: (what) => gate.isOpen() && (what === "summary" || !keyed || Boolean(vault.get(keyed.secret))) }, providers: [{ id: "openrouter", label: "OpenRouter", terms: openrouter.terms, key: Boolean(keyed) }, { id: "chatgpt", label: "ChatGPT", terms: chatgpt.terms }, ...(claude ? [{ id: "claude" as const, label: "Claude", terms: claude.terms }] : [])], provider, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault, verifyKey: openRouterAccepts, keyKept: () => provider(p.store).test(p.ws, "openrouter").then(() => undefined), setTimezone: (user, zone) => setZoneOnce(p.settings, p.ws, user, zone), admit: async (own) => (own !== p.ws ? undefined : (await p.store.tx((tx) => p.settings.login(tx, p.ws))).oidc ? { kind: "refused" as const, code: "oidc_only", why: "this install signs in through its identity provider" } : undefined) }), ...(env.AIDENHQ_BOARD_ORIGIN ? { origin: env.AIDENHQ_BOARD_ORIGIN } : {}), listen: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0", webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname } },
+    board: { ws, library, stream: loop.stream, models, search: { embed: (texts, x) => models.embed(texts, x), models, ready: (what) => gate.isOpen() && (what === "summary" || !keyed || Boolean(vault.get(keyed.secret))) }, providers: [{ id: "openrouter", label: "OpenRouter", terms: openrouter.terms, key: Boolean(keyed) }, { id: "chatgpt", label: "ChatGPT", terms: chatgpt.terms }, ...(claude ? [{ id: "claude" as const, label: "Claude", terms: claude.terms }] : [])], provider, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault, verifyKey: openRouterAccepts, keyKept: () => provider(p.store).test(p.ws, "openrouter").then(() => undefined), admit: async (own) => (own !== p.ws ? undefined : (await p.store.tx((tx) => p.settings.login(tx, p.ws))).oidc ? { kind: "refused" as const, code: "oidc_only", why: "this install signs in through its identity provider" } : undefined) }), ...(env.AIDENHQ_BOARD_ORIGIN ? { origin: env.AIDENHQ_BOARD_ORIGIN } : {}), listen: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0", webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname } },
     // GitHub writes and repository reads go as the install's App where it covers them (docs/design/github-identity.md).
     modules: { ws, adapter, mints: installApps(vault), pins: library, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
   });

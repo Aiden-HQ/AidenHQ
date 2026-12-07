@@ -21,14 +21,14 @@ afterEach(async () => {
   w = undefined;
 });
 
-async function setup(o: { after?: FirstRunDeps["after"]; now?: () => Date; verifyKey?: FirstRunDeps["verifyKey"]; keyKept?: FirstRunDeps["keyKept"]; setTimezone?: FirstRunDeps["setTimezone"] } = {}) {
+async function setup(o: { after?: FirstRunDeps["after"]; now?: () => Date; verifyKey?: FirstRunDeps["verifyKey"]; keyKept?: FirstRunDeps["keyKept"]} = {}) {
   const db = await withDb();
   const ws = WorkspaceId.parse(crypto.randomUUID());
   await db.store.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws]));
   const identity = createIdentity(db.store, (n) => `${n}-test-secret-0123456789abcdef0123456789`);
   const vault = new Map<string, string>();
   const puts: string[] = [];
-  const routes = firstRunRoutes({ store: db.store, identity, ws, vault: { put: (n, v) => (vault.set(n, v), puts.push(n)), get: (n) => vault.get(n) }, ...(o.verifyKey ? { verifyKey: o.verifyKey } : {}), ...(o.keyKept ? { keyKept: o.keyKept } : {}), ...(o.setTimezone ? { setTimezone: o.setTimezone } : {}), ...(o.after ? { after: o.after } : {}), ...(o.now ? { now: o.now } : {}) });
+  const routes = firstRunRoutes({ store: db.store, identity, ws, vault: { put: (n, v) => (vault.set(n, v), puts.push(n)), get: (n) => vault.get(n) }, ...(o.verifyKey ? { verifyKey: o.verifyKey } : {}), ...(o.keyKept ? { keyKept: o.keyKept } : {}), ...(o.after ? { after: o.after } : {}), ...(o.now ? { now: o.now } : {}) });
   const call = async (method: string, path: string, body?: unknown) => {
     const r = routes.find((x) => x.method === method && x.path === path);
     if (!r || !isRaw(r)) throw new Error(`no route ${method} ${path}`);
@@ -307,30 +307,26 @@ test("aidenhq setup-link starts over for an owner who never enrolled, and leaves
   expect((await cli(w.db, ["reset", "member@example.com"])).code).not.toBe(0);
 }, 90_000);
 
-test("the key the owner pastes is checked and reported once saved, and the browser's zone is offered for the install; a recovery that pastes no key checks none", async () => {
+test("the key the owner pastes is checked and reported once saved; a recovery that pastes no key checks none", async () => {
   const kept: number[] = [];
-  const zones: { owner: string; zone: string }[] = [];
-  w = await setup({ keyKept: async () => void kept.push(w?.puts.length ?? -1), setTimezone: async (owner, zone) => void zones.push({ owner, zone }) });
+  w = await setup({ keyKept: async () => void kept.push(w?.puts.length ?? -1) });
   const token = await w.link();
   await w.account(token);
   const t = await w.totp(token);
-  // A zone that is no IANA name is dropped, never saved.
-  const done = await w.finish(token, await code(String(t.body.uri)), { timezone: "Not/AZone" });
+  const done = await w.finish(token, await code(String(t.body.uri)));
   expect(done.status).toBe(200);
-  expect(zones).toEqual([]);
   // The key was in the vault before it was checked.
   expect(kept).toEqual([1]);
   expect(await w.identity.resetAuthenticator(EMAIL)).toBe(true);
   const user = (await w.owners())[0]?.id;
   const again = new URL(`http://x${(await issueSetupLink(w.db.store, w.ws, { email: EMAIL, pendingUser: user })).path}`).searchParams.get("token") ?? "";
   const t2 = await w.totp(again);
-  expect((await w.finish(again, await code(String(t2.body.uri)), { openrouter_key: undefined, timezone: "Asia/Dubai" })).status).toBe(200);
+  expect((await w.finish(again, await code(String(t2.body.uri)), { openrouter_key: undefined })).status).toBe(200);
   expect(kept).toEqual([1]);
-  expect(zones).toEqual([{ owner: String(user), zone: "Asia/Dubai" }]);
 }, 60_000);
 
-test("a failed check of the key or a failed zone save never undoes a finished first run", async () => {
-  w = await setup({ keyKept: async () => { throw new Error("check down"); }, setTimezone: async () => { throw new Error("no save"); } });
+test("a failed check of the key never undoes a finished first run", async () => {
+  w = await setup({ keyKept: async () => { throw new Error("check down"); } });
   const token = await w.link();
   const done = await w.run(token);
   expect(done.status).toBe(200);

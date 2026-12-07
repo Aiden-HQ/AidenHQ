@@ -21,7 +21,7 @@ import { ConnectionsView } from "./Connections";
 import { ReconnectBanner } from "./ReconnectBanner";
 import { TaskPage } from "./Drawer";
 import { SetupFlow } from "./SetupFlow";
-import { setDisplayZone, setTimeFormat, useMedia } from "./util";
+import { setTimeFormat, useMedia } from "./util";
 import { BottomBar, Palette, PhoneSub, SubNav, TopNav, hrefOf, reconnectLine, type NavView } from "./Shell";
 import { TasksPage, TasksTabs, keepTab } from "./Tasks";
 import { useTasks } from "./tasks-state";
@@ -362,7 +362,6 @@ export function App() {
   // live dot and spend. Every view's state words read times in its timezone (ui/TaskState.tsx).
   const board = tasks.board;
   setBoardTimezone(board?.timezone);
-  setDisplayZone(board?.timezone);
   setTimeFormat(board?.timeFormat);
 
   // The cache (cache.ts) belongs to the signed-in account; adopting another account empties it, so the board is read again.

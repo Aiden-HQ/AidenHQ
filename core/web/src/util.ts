@@ -1,6 +1,6 @@
-export { clockOpts, clockText, displayZone, setDisplayZone, setTimeFormat, stampOpts } from "./time-format.js";
+export { clockOpts, clockText, setTimeFormat, stampOpts } from "./time-format.js";
 import { useEffect, useState } from "react";
-import { clockOpts, displayZone, stampOpts } from "./time-format.js";
+import { clockOpts, stampOpts } from "./time-format.js";
 import type { Assignee, Bucket, Card } from "./types.js";
 
 export function ago(iso: string, now = Date.now()): string {
@@ -9,7 +9,7 @@ export function ago(iso: string, now = Date.now()): string {
   if (s < 3600) return `${Math.floor(s / 60)}m`;
   if (s < 86_400) return `${Math.floor(s / 3600)}h`;
   if (s < 7 * 86_400) return `${Math.floor(s / 86_400)}d`;
-  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: displayZone() });
+  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 /** "5m ago", or the date ("Nov 18") once `ago` has fallen back to one. */
@@ -36,7 +36,7 @@ export function when(iso: string): string {
 }
 
 /** The clock time of an instant in the owner's format ("8:00 AM"), in `timeZone` when given. */
-export const clockTime = (iso: string | Date, timeZone?: string) => new Date(iso).toLocaleTimeString(undefined, { ...clockOpts(), ...(timeZone ? { timeZone } : {}) });
+export const clockTime = (iso: string | Date, timeZone?: string) => new Date(iso).toLocaleTimeString(undefined, { ...clockOpts(), timeZone });
 
 /** An instant to the second, for a tooltip ("11/27/2026, 8:00:05 PM"). */
 export const stamp = (iso: string) => new Date(iso).toLocaleString(undefined, stampOpts());
@@ -72,18 +72,8 @@ export function matches(card: Card, q: string): boolean {
 
 /** "Oct 15" for a YYYY-MM-DD date (as written) or an instant (local). */
 export function shortDate(d: string): string {
-  // A date as written has no zone to convert (noon, read back in the browser's own); an instant is on the install's calendar.
-  if (/^\d{4}-\d{2}-\d{2}$/.test(d)) return new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-  return new Date(d).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: displayZone() });
-}
-
-/** "Today", "Yesterday" or "Monday, Dec 7" for an instant, on the install's calendar (never the browser's). */
-export function dayWords(iso: string, now = new Date()): string {
-  const zone = displayZone();
-  const day = todayIn(zone, new Date(iso));
-  if (day === todayIn(zone, now)) return "Today";
-  if (day === addDays(todayIn(zone, now), -1)) return "Yesterday";
-  return new Date(iso).toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric", timeZone: zone });
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(d) ? new Date(`${d}T12:00:00`) : new Date(d);
+  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 /** Paperclip's limit for one attached file. */
