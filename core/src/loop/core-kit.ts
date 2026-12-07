@@ -9,6 +9,7 @@ import type { Facts, ToolView } from "./render.ts";
 import type { SkillIndex } from "./skills.ts";
 
 import type { IsolatedRun } from "./pdf.ts";
+import type { ShellPort } from "../sandbox/index.ts";
 // What every core tool's handler shares: its environment, its result and the task lookups by number.
 
 export type BilledCall = <T>(ref: AttemptRef, step: string, o: BilledOpts<T>) => Promise<T>;
@@ -54,6 +55,8 @@ export type ToolEnv = {
   searchTasks?: TaskSearch;
   // The updater's view of the live deploy; absent where the install has no updater (a development run).
   deploy?: DeployPort;
+  // The agent's shell (setting `agent_shell`, on a host with a launcher); absent, the `shell` tool is not offered.
+  shell?: ShellPort;
   // Rebuilt in the same order on every replay, so they count what the journal holds.
   counters: { created: number };
 };
@@ -88,6 +91,8 @@ export type CoreToolDecl = {
   outcome?: true;
   /** A run's own status call: an engineer run whose only calls were these made no work. */
   status?: true;
+  /** Offered only where the core has the agent's shell (the run's `shell` port). */
+  shell?: true;
 };
 /** One call of a core tool: its environment, the attempt, and `name`, the step the call is journaled under. */
 export type CoreCall = {
@@ -108,4 +113,4 @@ export function coreTool<S extends z.ZodObject>(d: CoreToolDecl & { schema: S; r
   return { ...d, run: (c, raw) => d.run(c, d.schema.parse(raw)) };
 }
 /** A core tool as the context offers it: its view, and who is offered it beyond a recipe's scope. */
-export type CoreToolView = { view: ToolView; granted: boolean; settler: boolean; outcome: boolean };
+export type CoreToolView = { view: ToolView; granted: boolean; settler: boolean; outcome: boolean; shell: boolean };

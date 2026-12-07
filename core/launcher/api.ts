@@ -10,7 +10,7 @@ import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
 import { appNetwork, appVolume, baseDir, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
-import { APP_BODY_CAP, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStatus, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
+import { APP_BODY_CAP, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStatus, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SHELL_OUTPUT_MAX, ShellExec, SYFT_IMAGE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 import { claudeBox, EXEC_ROUTE } from "./claude-box.ts";
 import { ciNetworkReady, runnerBusy, startRunner } from "./runner.ts";
@@ -321,7 +321,7 @@ export function controlServer(cfg: Config, runtime: string) {
     const onApp = spec.kind === "job" && spec.network !== "boxes" ? ("app" in spec.network ? spec.network.app : spec.network.canary) : undefined;
     if (onApp !== undefined && (await docker(["network", "inspect", appNetwork(appRunId(onApp))])).exitCode !== 0)
       throw new Problem(409, "no_app_network", `app ${onApp} has no network: it isn't running`);
-    if ((spec.kind === "session" || spec.kind === "check" || spec.kind === "job") && (await docker(["image", "inspect", spec.image])).exitCode !== 0) {
+    if ((spec.kind === "session" || spec.kind === "check" || spec.kind === "job" || spec.kind === "shell") && (await docker(["image", "inspect", spec.image])).exitCode !== 0) {
       if (spec.image.startsWith(REPO_IMAGE)) throw new Problem(400, "no_image", `${spec.image} is not in Docker`);
       const p = await docker(["pull", spec.image], { timeoutMs: RUN_MS });
       if (p.exitCode !== 0) throw new Problem(503, "busy", `pulling ${spec.image}: ${p.stderr.trim().slice(0, 300)}`);
@@ -354,6 +354,8 @@ export function controlServer(cfg: Config, runtime: string) {
       // Only the launcher passes through the run folder on the host; the job sees its mounts whatever this mode is.
       chmodSync(runDir(cfg.state, id), 0o700);
     }
+    // A shell's files come with its context; one sent none still gets an empty folder, never one Docker makes as root.
+    if (spec.kind === "shell") mkdirSync(inDir(cfg.state, id), { recursive: true });
     if (spec.kind === "session") {
       const resume = spec.sessionJson.resumeFrom;
       if (resume) await stageCheckpoint(id, gen, resume.sandbox, resume.checkpoint);
@@ -366,7 +368,7 @@ export function controlServer(cfg: Config, runtime: string) {
       mkdirSync(join(out, "home"), { recursive: true });
       chmodSync(join(out, "home"), 0o777);
     }
-    const token = spec.kind === "session" || spec.kind === "check" ? spec.token : undefined;
+    const token = spec.kind === "session" || spec.kind === "check" || spec.kind === "shell" ? spec.token : undefined;
     const envFile = token ? join(cfg.state, "env", `${id}-g${gen}.env`) : undefined;
     if (envFile && token) {
       mkdirSync(join(cfg.state, "env"), { recursive: true, mode: 0o700 });
@@ -663,7 +665,7 @@ export function controlServer(cfg: Config, runtime: string) {
       const keep = url.searchParams.getAll("keep").map((k) => z.string().regex(/^sha256:[0-9a-f]{64}$/).parse(k));
       return json(res, 200, { removed: await builds.prune(ImageApp.parse(ai[1]), keep) });
     }
-    const r = /^\/runs\/([^/]+)(?:\/(context|result|progress|app|logs|exec|request|files\/.+))?$/.exec(p);
+    const r = /^\/runs\/([^/]+)(?:\/(context|result|progress|app|logs|exec|shell|request|files\/.+))?$/.exec(p);
     if (!r) throw new Problem(404, "not_found");
     const id = RunId.parse(r[1]), sub = r[2];
     if (id === cfg.claudeRun) throw new Problem(404, "not_found");
@@ -693,6 +695,23 @@ export function controlServer(cfg: Config, runtime: string) {
       // (killing the docker CLI alone leaves the script running); npm's cache goes to /tmp (an app's rootfs is read-only).
       const r = await docker(["exec", "-e", "npm_config_cache=/tmp/.npm", "-e", "npm_config_update_notifier=false", run.name, "timeout", "-k", "10", String(Math.ceil(a.timeoutMs / 1000)), "npm", "run", a.script], { timeoutMs: a.timeoutMs + 20_000, max: 16 * 1024 });
       return json(res, 200, { exitCode: r.timedOut ? null : r.exitCode, timedOut: r.timedOut || r.exitCode === 124, output: Array.from((r.stdout + r.stderr).replaceAll("\0", "")).slice(-16 * 1024).join("") });
+    }
+    if (m === "POST" && sub === "shell") {
+      const a = ShellExec.parse(JSON.parse((await body(req, JSON_MAX)).toString("utf8")));
+      const run = latest(await boxes(id));
+      if (!run || (run.kind !== "shell" && run.kind !== "session") || run.state !== "running" || run.gen !== a.gen) throw new Problem(409, "not_running", `run ${id} is not a running shell at generation ${a.gen}`);
+      // `timeout` runs inside the box and kills the command's whole process group (setsid) at the deadline; the docker CLI's own
+      // limit is the backstop. stdin is closed, so a command that reads it ends at once.
+      const secs = Math.ceil(a.timeoutMs / 1000), began = Date.now();
+      // stderr joins stdout in the box, so the two stay in the order they were written.
+      // A session's shell works in its repo; an agent's shell in its scratch.
+      const r = await docker(["exec", "-w", run.kind === "session" ? "/workspace/repo" : "/workspace", run.name, "timeout", "-k", "5", String(secs), "setsid", "bash", "-lc", `exec 2>&1\n${a.cmd}`], { timeoutMs: a.timeoutMs + 20_000, max: SHELL_OUTPUT_MAX * 4 });
+      const late = Date.now() - began >= a.timeoutMs;
+      const all = Array.from((r.stdout + r.stderr).replaceAll("\0", ""));
+      const cut = all.length > SHELL_OUTPUT_MAX;
+      // The head and the tail: a long listing keeps its start, a failing build its error.
+      const output = cut ? `${all.slice(0, SHELL_OUTPUT_MAX / 2).join("")}\n[… ${all.length - SHELL_OUTPUT_MAX} characters cut …]\n${all.slice(-SHELL_OUTPUT_MAX / 2).join("")}` : all.join("");
+      return json(res, 200, { exitCode: r.timedOut ? null : r.exitCode, timedOut: r.timedOut || (late && (r.exitCode === 124 || r.exitCode === 137)), output, cut });
     }
     if (m === "POST" && sub === "request") {
       const a = AppRequestBody.parse(JSON.parse((await body(req, APP_REQUEST_MAX)).toString("utf8")));

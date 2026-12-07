@@ -15,7 +15,7 @@ import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { validZone } from "../schedule/index.ts";
 import { importBody } from "../cutover/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
-import { checkResult, CODE, codePush, codeSession, gitCache, localChanges, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type GitCache, type SessionHarness } from "../sandbox/index.ts";
+import { agentShell, checkResult, CODE, codePush, codeSession, gitCache, localChanges, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type GitCache, type SessionHarness, type ShellPort } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
@@ -54,7 +54,7 @@ type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, 
 type CoreDeps = {
   // A scripted body (tests), or `loop`, which builds the body and its siblings once the store exists.
   body?: AttemptBody;
-  loop?(x: { store: Store; billing: Billing; host?: HostPorts; code?: CodeSession }): LoopParts;
+  loop?(x: { store: Store; billing: Billing; host?: HostPorts; code?: CodeSession; shell?: { port: ShellPort; on(ws: WorkspaceId): boolean } }): LoopParts;
   secret(name: string): string;
   now?(): Date;
   attests?(connection: string): boolean;
@@ -171,7 +171,7 @@ export async function startCore(
   http?: Http;
   sources?: SourcesApi;
   subscriptions: SubscriptionsApi;
-  sandbox?: { code: CodeSession; stop: typeof stopSandbox; pass(): Promise<void>; wake(): void; checks: Checks; prebuild(): Promise<void> };
+  sandbox?: { code: CodeSession; shell: ShellPort; stop: typeof stopSandbox; pass(): Promise<void>; wake(): void; checks: Checks; prebuild(): Promise<void> };
   pass(): Promise<void>;
   pause(): void;
   close(): Promise<void>;
@@ -289,7 +289,17 @@ export async function startCore(
     sb && git && launcher
       ? codeSession({ store, codeHost: sb.codeHost, git, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, limits, launcher, boxUrl: sb.launcher.boxUrl, baseImage: sb.image, now, ...(sb.harness ? { harness: sb.harness } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) })
       : undefined;
-  const loop = deps.loop?.({ store, billing, ...(host ? { host: { modules: host.loaded, skills: host.skills, setupGuide: (module) => setupGuide({ flows: (m) => setupFlows(host, m), connection: (m) => declsOf(host.registry.modules.values(), boardHttps ? new URL(boardHttps) : undefined).find((c) => c.module === m && c.signin)?.name, status: host.signin.status }, module, new URL(deps.board?.origin ?? "http://localhost").host) } } : {}), ...(code ? { code } : {}) });
+  // A skill's folder by id: the module host's skill index, only for its own workspace (another workspace's box never gets its files).
+  const skillDirOf =
+    sb?.skillDir ??
+    ((ws: WorkspaceId, id: string) => {
+      const f = host && host.registry.ws === ws ? host.skills().get(id)?.file : undefined;
+      return f ? dirname(f) : undefined;
+    });
+  // Each agent's shell (setting `agent_shell`): a box on the launcher, moved by the reconciler started below.
+  let wakeReconciler = () => {};
+  const shell = sb && launcher ? { port: agentShell({ store, launcher, skillDir: skillDirOf, wake: () => wakeReconciler(), now }), on: (ws: WorkspaceId) => view.get(ws, "agent_shell") === true } : undefined;
+  const loop = deps.loop?.({ store, billing, ...(shell ? { shell } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, setupGuide: (module) => setupGuide({ flows: (m) => setupFlows(host, m), connection: (m) => declsOf(host.registry.modules.values(), boardHttps ? new URL(boardHttps) : undefined).find((c) => c.module === m && c.signin)?.name, status: host.signin.status }, module, new URL(deps.board?.origin ?? "http://localhost").host) } } : {}), ...(code ? { code } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
   // An imported write's self-task runs its obligation, every other task the loop.
@@ -496,13 +506,7 @@ export async function startCore(
             engine: started.engine,
             mint: identity.mintSandboxToken,
             // The module host's skill index by default: an agent's skills reach its harness.
-            skillDir:
-              sb.skillDir ??
-              ((ws, id) => {
-                // Only the module host's own workspace: another workspace's session never gets its skill files.
-                const f = host && host.registry.ws === ws ? host.skills().get(id)?.file : undefined;
-                return f ? dirname(f) : undefined;
-              }),
+            skillDir: skillDirOf,
             image: sb.image,
             git,
             // Empty when the vault has none: the check then ends with no receipt, said loudly.
@@ -524,6 +528,7 @@ export async function startCore(
           { backstopMs: sb.backstopMs ?? 5000 },
         )
       : undefined;
+  if (reconciler) wakeReconciler = () => reconciler.wake();
   // The self-hosted CI runners, behind the same reopen gate: a held core never registers runners beside legacy's.
   const runners = host && launcher && sb ? startCiRunners({ store, host, ws: host.registry.ws, view, launcher, whenOpen: () => opened, productRepo: () => sb.publish?.productRepo?.() ?? undefined, ...(sb.githubApi ? { api: sb.githubApi } : {}) }) : undefined;
   // Repo images on their schedule, behind the same reopen gate; the computer image is every repo image's base.
@@ -739,10 +744,11 @@ export async function startCore(
     ...(deps.updates ? { updates: deps.updates } : {}),
     ...(sd && listeners ? { sources: sourcesApi(sd, listeners) } : {}),
     ...(http ? { http } : {}),
-    ...(code && reconciler
+    ...(code && reconciler && shell
       ? {
           sandbox: {
             code,
+            shell: shell.port,
             stop: stopSandbox,
             pass: reconciler.pass,
             wake: reconciler.wake,

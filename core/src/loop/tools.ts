@@ -16,6 +16,7 @@ import type { Facts, ToolView } from "./render.ts";
 import { billedTurn } from "./billing.ts";
 import { coreTool, error, Num, ok, refOf, stale, taskByNumber, type CoreResult, type CoreTool, type CoreToolView, type ToolEnv } from "./core-kit.ts";
 import { TASK_TOOLS } from "./task-tools.ts";
+import { SHELL_OUTPUT_MAX, ShellRun } from "../../launcher/protocol.ts";
 
 export { refOf, type BilledCall, type Status, type ToolEnv } from "./core-kit.ts";
 
@@ -28,6 +29,29 @@ const RECENT_PAGE_CHARS = 12_000;
 const RECENT_ENTRY_CHARS = 6_000;
 // Items per fan-out: bounds the combined reply (this many results of FANOUT_RESULT_MAX), which re-enters the run's context whole.
 export const FANOUT_ITEMS = 25;
+// A file tool's text, under the shell's one-argument limit once encoded.
+const FILE_TOOL_MAX = 80_000;
+// The file tools as one python3 program in the box (no single quote in it: it goes in one); the arguments travel base64-encoded.
+const FILE_OP = `import sys,json,base64,os
+a=json.loads(base64.b64decode(sys.argv[1]))
+p=a["path"]
+if a["op"]=="write":
+  d=os.path.dirname(p)
+  if d: os.makedirs(d,exist_ok=True)
+  open(p,"w").write(a["content"]); print("wrote "+p)
+else:
+  t=open(p).read(); n=t.count(a["old"])
+  if n!=1: print("old text found %d times in %s: give a snippet that occurs once" % (n,p)); sys.exit(1)
+  open(p,"w").write(t.replace(a["old"],a["new"],1)); print("edited "+p)`;
+async function fileOp(e: ToolEnv, a: ToolEnv["a"], name: string, op: Record<string, string>): Promise<CoreResult> {
+  const shell = e.shell;
+  if (!shell) return error("unavailable", "this install has no agent shell");
+  const arg = Buffer.from(JSON.stringify(op)).toString("base64");
+  const r = ShellRun.parse(await a.step(name, () => shell.exec(a, `python3 -c '${FILE_OP}' ${arg}`, 60)));
+  return r.exitCode === 0 ? ok(r.output.trim()) : error("file_failed", r.output.trim().slice(0, 2_000));
+}
+// The longest command the model may ask for: it sets each one's own timeout (a fixed one makes it poll).
+const SHELL_TIMEOUT_MAX_S = 600;
 // Fan-out calls at once: the host's model concurrency.
 const FANOUT_AT_ONCE = 8;
 const CHECK_AFTER_MS = 30 * 60_000;
@@ -269,6 +293,31 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       return ok(z.array(z.string()).parse(rows).join("\n") || (p.closed ? "No task carries that marker." : "No open task carries that marker."));
     },
   }),
+  shell: coreTool({
+    access: "read", fenced: true, shell: true,
+    text: `Run a bash command in your own sandbox: grep, jq, sed, awk, curl, git, gh (reads only), python3, pdftotext and the like. Read-only at /aidenhq-in: your skills (skills/<id>/), your memory (memory.md) and this task's files (task/). /workspace is your scratch for this run; the Internet is open. It can't send, post, push, merge or change settings: do those with your tools. Set \`timeout_s\` to what the command needs (at most ${SHELL_TIMEOUT_MAX_S}); output over ${SHELL_OUTPUT_MAX / 1024} KB keeps its start and end.`,
+    schema: z.object({ cmd: z.string().min(1).max(20_000), timeout_s: z.number().int().min(1).max(SHELL_TIMEOUT_MAX_S) }),
+    run: async ({ e, a, name }, p) => {
+      const shell = e.shell;
+      if (!shell) return error("unavailable", "this install has no agent shell");
+      // A step, so a replay reads the stored output and never runs the command twice.
+      const r = ShellRun.parse(await a.step(name, () => shell.exec(a, p.cmd, p.timeout_s)));
+      const how = r.timedOut ? `timed out after ${p.timeout_s} s` : `exit ${String(r.exitCode)}`;
+      return ok(`${how}${r.cut ? ", output cut in the middle" : ""}\n${r.output}`);
+    },
+  }),
+  file_write: coreTool({
+    access: "write", fenced: false, granted: true, shell: true,
+    text: "Write a whole file in your shell's sandbox (a path relative to its working folder, or absolute), making its folders.",
+    schema: z.object({ path: z.string().min(1).max(500), content: z.string().max(FILE_TOOL_MAX) }),
+    run: ({ e, a, name }, p) => fileOp(e, a, name, { op: "write", path: p.path, content: p.content }),
+  }),
+  file_edit: coreTool({
+    access: "write", fenced: false, granted: true, shell: true,
+    text: "Replace one exact snippet of a file in your shell's sandbox with new text. `old` must occur exactly once: include enough lines around it.",
+    schema: z.object({ path: z.string().min(1).max(500), old: z.string().min(1).max(FILE_TOOL_MAX / 2), new: z.string().max(FILE_TOOL_MAX / 2) }),
+    run: ({ e, a, name }, p) => fileOp(e, a, name, { op: "edit", path: p.path, old: p.old, new: p.new }),
+  }),
   task_attachment: coreTool({
     access: "read", fenced: true,
     text: "A task's attached files by task number: without `file` the list (name, type, size); with a file's name or id its text, when the file is text. A long list or text comes in pages: pass the `from` the last page names.",
@@ -469,10 +518,11 @@ export function coreTools(): CoreToolView[] {
     granted: t.granted === true,
     settler: t.settler === true,
     outcome: t.outcome === true,
+    shell: t.shell === true,
   }));
 }
-/** The local core tools every run of an agent is offered (before a recipe scope), by name. */
-export const offeredCore = (settler: boolean): string[] => [...CORE_TOOLS].filter(([, t]) => !t.granted || (settler && t.settler)).map(([n]) => n);
+/** The local core tools every run of an agent is offered (before a recipe scope), by name; the shell only where it is on. */
+export const offeredCore = (settler: boolean): string[] => [...CORE_TOOLS].filter(([, t]) => !t.shell && (!t.granted || (settler && t.settler))).map(([n]) => n);
 
 /** Writes the granted local core tools' rows (idempotent, at each start), so a module grants them like any connection's tools. */
 export async function installLocalTools(tx: Tx): Promise<void> {

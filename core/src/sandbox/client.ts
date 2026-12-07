@@ -1,6 +1,6 @@
 import { open, rm } from "node:fs/promises";
 import { z } from "zod";
-import { PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
+import { PutRun, RunResult, RunView, ShellExec, ShellRun } from "../../launcher/protocol.ts";
 
 // The kernel's typed client of the launcher's control API (`core/launcher/api.ts`). Every answer is parsed with the
 // shared protocol; a launcher that cannot be reached throws, and the reconciler tries again on its next tick.
@@ -21,6 +21,8 @@ export type LauncherClient = {
   file(id: string, path: string, max: number): Promise<Uint8Array | undefined>;
   // Removes a tagged image; false when Docker keeps it because a container still uses it.
   removeImage(ref: string): Promise<boolean>;
+  // One command in a running shell box; `not_running` while the box is not (yet) running that generation.
+  shell(id: string, exec: ShellExec): Promise<ShellRun | { notRunning: string }>;
   // The same file streamed into `dest`: false when absent or larger than `max` (the partial file is removed).
   save(id: string, path: string, max: number, dest: string): Promise<boolean>;
 };
@@ -30,12 +32,12 @@ const Problem = z.object({ error: z.string(), message: z.string().optional() });
 
 export function launcherClient(o: { url: string; key(): string; fetchImpl?: typeof fetch }): LauncherClient {
   const base = o.url.replace(/\/$/, "");
-  const call = async (method: string, path: string, body?: BodyInit, type?: string) => {
+  const call = async (method: string, path: string, body?: BodyInit, type?: string, timeoutMs = TIMEOUT_MS) => {
     const res = await (o.fetchImpl ?? fetch)(`${base}${path}`, {
       method,
       headers: { authorization: `Bearer ${o.key()}`, ...(type ? { "content-type": type } : {}) },
       ...(body === undefined ? {} : { body }),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     return res;
   };
@@ -80,6 +82,15 @@ export function launcherClient(o: { url: string; key(): string; fetchImpl?: type
       if (res.status === 404) return undefined;
       if (!res.ok) return fail(`GET /runs/${id}/result`, res);
       return RunResult.parse(await res.json());
+    },
+    async shell(id, exec) {
+      const res = await call("POST", `${path(id)}/shell`, JSON.stringify(ShellExec.parse(exec)), "application/json", exec.timeoutMs + 30_000);
+      if (res.ok) return ShellRun.parse(await res.json());
+      if (res.status === 409) {
+        const p = Problem.safeParse(await res.json().catch(() => undefined));
+        return { notRunning: p.success ? (p.data.message ?? p.data.error) : "not running" };
+      }
+      return fail(`POST /runs/${id}/shell`, res);
     },
     async removeImage(ref) {
       const res = await call("DELETE", `/images/${encodeURIComponent(ref)}`);

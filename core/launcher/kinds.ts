@@ -82,6 +82,17 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
     ];
   }
 
+  if (spec.kind === "shell") {
+    // An agent's shell: the computer image idling (the real sleep: the image's own refuses long ones) until the kernel stops it.
+    // Its files are its run's `in` folder, read-only; /workspace is the container's own. Its token reaches the box listener's
+    // read routes only (the gh wrapper's repo-narrowed read token), never a vendor credential [R:core.box-no-credentials].
+    const env = { AIDENHQ_GATEWAY_URL: c.boxUrl, HOME: "/workspace/.home", GIT_TERMINAL_PROMPT: "0" };
+    return [
+      ...head(spec.limits), ...(c.envFile ? ["--env-file", c.envFile] : []), ...Object.entries(env).flatMap(([k, x]) => ["-e", `${k}=${x}`]), "-w", "/workspace",
+      ...v(resolv, `${inn}:/aidenhq-in:ro`), "--entrypoint", "/usr/bin/sleep", spec.image, "infinity",
+    ];
+  }
+
   if (spec.kind === "check") {
     if (spec.judge !== undefined && !JUDGE.test(spec.judge)) throw new Refused(`judge "${spec.judge}" is not a folder name`);
     if (spec.judge === "ws") throw new Refused("judge ws is the workspace");

@@ -1,7 +1,7 @@
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { Actor, Input, modelToolName, TOOL_NAME, toolUnavailable, type AttemptRef, type UserId } from "../kinds/index.ts";
+import { Actor, Input, modelToolName, TOOL_NAME, toolUnavailable, type AttemptRef, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { view as memoryView } from "../memory/index.ts";
 import { isOwnerPrincipal, scopeOf } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -27,6 +27,8 @@ export type ContextDeps = {
   modules(): string[];
   // The core tools (connection `core`), always offered unless a recipe scope leaves them out.
   coreTools(): CoreToolView[];
+  // Whether the workspace's agents have a shell (setting `agent_shell`, with a launcher); absent, none do.
+  shellOn?(ws: WorkspaceId): boolean;
   attests(connection: string): boolean;
   now(): Date;
   log(msg: string, fields?: Record<string, unknown>): void;
@@ -133,7 +135,8 @@ async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<
   const inScope = (t: ToolView) => scope === null || scope.includes(`${t.connection}.${t.tool}`);
   // A granted local core tool comes with the grants above; the settler's own tools also come to the settler.
   const held = new Set(granted.map((t) => `${t.connection}.${t.tool}`));
-  const local = d.coreTools().filter((l) => !l.granted || (agent.settler && l.settler && !held.has(`core.${l.view.tool}`)));
+  const shell = d.shellOn?.(ref.ws) === true;
+  const local = d.coreTools().filter((l) => (!l.shell || shell) && (!l.granted || (agent.settler && l.settler && !held.has(`core.${l.view.tool}`))));
   const tools = [...granted.filter(inScope), ...local.filter((l) => l.outcome || inScope(l.view)).map((l) => l.view)].filter((t) => !(chat && waits(t)));
   const names = new Set<string>();
   for (const t of tools) {

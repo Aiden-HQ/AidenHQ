@@ -174,6 +174,12 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     max: 64,
     whole: true,
   },
+  agent_shell: {
+    title: "Agent shell",
+    doc: "Every agent gets a `shell` tool: bash in a sandbox of its own (gVisor, on the computers' network: the public Internet only), with its skills, memory and the task's files read-only and a scratch folder. Its one credential reads GitHub repos the install reaches; sends, pushes, merges and settings stay the agents' gated tools. Needs the computers launcher. docs/adr/0024-agent-shell.md.",
+    type: "boolean",
+    default: false,
+  },
   summon: {
     title: "Summon agents",
     doc: "Summon a teammate from your own chats: \"cc Aria\", \"@Aria\" or \"Aria@AidenHQ\" in a message you write on a connected account (Slack, Telegram, or an email you send from your connected Gmail, in your own words above any quoted history) gives that teammate the message and the conversation as a task, and it answers there from your account, signed as itself (agent_signature; in email, a reply-all in the thread). Off: those messages go to triage like any other. docs/superpowers/specs/2026-11-28-summon-agents-design.md.",

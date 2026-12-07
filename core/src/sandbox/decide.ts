@@ -129,6 +129,8 @@ export function desiredRun(row: DesiredRow, owner: ItemOwner | null, now: Date):
       return { run: true, why: null };
     case "check":
     case "build":
+    // A shell's deadline moves with each command (sandbox/shell.ts): an idle one stops.
+    case "shell":
       return pastDeadline(0) ? { run: false, why: "deadline" } : { run: true, why: null };
     case "claude":
       return { run: true, why: null };

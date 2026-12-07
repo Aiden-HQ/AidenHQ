@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { cpSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 import { BuildResult, CheckResult, CONTEXT_MAX, redactTokens, SessionResult, SessionSpec, type LaunchSpec, type Limits, type RunView } from "../../launcher/protocol.ts";
 import type { Engine } from "../engine/index.ts";
@@ -48,6 +48,8 @@ type ReconcileDeps = {
 };
 
 const SESSION_LIMITS: Limits = { memoryMb: 8192, cpus: 4, pids: 4096 };
+// An agent's shell: reads, greps and small scripts, never a build.
+export const SHELL_LIMITS: Limits = { memoryMb: 1024, cpus: 1, pids: 512 };
 const LOCK = "select pg_try_advisory_lock(hashtext('sandbox-reconciler')) as ok";
 const UNLOCK = "select pg_advisory_unlock(hashtext('sandbox-reconciler'))";
 const RECORD_DAYS = 62;
@@ -58,7 +60,7 @@ const DAY = 86_400_000;
 const Row = z.object({
   workspace_id: WorkspaceId,
   id: SandboxId,
-  kind: z.enum(["session", "check", "build", "claude"]),
+  kind: z.enum(["session", "check", "build", "claude", "shell"]),
   state: z.enum(["launching", "running", "stopping"]),
   gen: z.number(),
   relaunches: z.number(),
@@ -139,7 +141,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     // Running computers per workspace: rows the launcher has a container for, whatever their kind.
     const busy = new Map<string, number>();
     // A row whose launch the launcher is still staging (images, a base) holds a computer too.
-    for (const r of live) if (runs.get(r.id)?.state === "running" || [...contexted].some((k) => k.startsWith(`${r.id}:`))) busy.set(r.workspace_id, (busy.get(r.workspace_id) ?? 0) + 1);
+    // A shell is not a computer: it idles at tens of megabytes and never waits for one.
+    for (const r of live) if (r.kind !== "shell" && (runs.get(r.id)?.state === "running" || [...contexted].some((k) => k.startsWith(`${r.id}:`)))) busy.set(r.workspace_id, (busy.get(r.workspace_id) ?? 0) + 1);
     for (const r of live) {
       try {
         await one(r, runs.get(r.id), busy);
@@ -193,7 +196,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       if (e.kind === "ensure" || e.kind === "relaunch") {
         // A box waits for a computer, a relaunch too (its last one is gone); it stays launching until one frees.
         // A run already staging holds its computer (counted above) and goes on to start on it.
-        const held = contexted.has(`${r.id}:${e.gen}`);
+        const held = contexted.has(`${r.id}:${e.gen}`) || r.kind === "shell";
         if (!held && (busy.get(r.workspace_id) ?? 0) >= d.computersMax(r.workspace_id)) continue;
         const out = await ensure(r, e.gen);
         if (!held && (out === true || (out === false && contexted.has(`${r.id}:${e.gen}`)))) busy.set(r.workspace_id, (busy.get(r.workspace_id) ?? 0) + 1);
@@ -205,6 +208,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   async function ensure(r: Row, gen: number): Promise<boolean | "refused"> {
     if (r.kind === "check") return ensureCheck(r, gen);
     if (r.kind === "build") return ensureBuild(r, gen);
+    // A shell's files were sent with its row (sandbox/shell.ts), before the run: its folder is bound when the box starts.
+    if (r.kind === "shell") return launch_(r, gen, { kind: "shell", image: d.image(), token: d.mint(r.id, gen), limits: SHELL_LIMITS });
     if (r.kind !== "session") return false;
     const { rows } = await store.pool.query("select spec, image from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3", [r.workspace_id, r.id, gen]);
     if (!rows[0]) return false;
@@ -442,15 +447,16 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
 }
 
 // Retention (E7): a terminal work item's session rows go with its metadata (62 days), check and build rows after 14 days,
-// and the launcher purges their run folders first.
+// shell rows (a run's scratch box) after a day, and the launcher purges their run folders first.
 export async function sandboxRetention(store: Store, launcher: LauncherClient, now: Date, batch = 500): Promise<void> {
   const { rows } = await store.pool.query(
     `select s.workspace_id, s.id, s.gen from core.sandboxes s left join core.work_items wi on wi.workspace_id = s.workspace_id and wi.id = s.work_item
      where s.state in ('exited', 'collected') and (
        (s.kind = 'session' and wi.state in ('done', 'abandoned') and wi.ended_at < $1 and s.ended_at < $1)
-       or (s.kind in ('check', 'build') and s.ended_at < $2))
+       or (s.kind in ('check', 'build') and s.ended_at < $2)
+       or (s.kind = 'shell' and s.ended_at < $4))
      limit $3`,
-    [new Date(now.getTime() - RECORD_DAYS * DAY), new Date(now.getTime() - RUN_DAYS * DAY), batch],
+    [new Date(now.getTime() - RECORD_DAYS * DAY), new Date(now.getTime() - RUN_DAYS * DAY), batch, new Date(now.getTime() - DAY)],
   );
   for (const r of rows) {
     await launcher.stop(z.string().parse(r.id), z.number().parse(r.gen), "purge");
@@ -535,7 +541,8 @@ async function run(argv: string[]): Promise<void> {
   if (code !== 0) throw new Error(`${argv[0] ?? ""} failed: ${err.trim().slice(0, 300)}`);
 }
 
-async function contextTar(skills: string[], dirOf: (id: string) => string | undefined): Promise<Uint8Array<ArrayBuffer>> {
+/** A box's `in` folder as a tar: `skills/<id>/` (each skill's folder), then `files`, each at its relative path. */
+export async function contextTar(skills: string[], dirOf: (id: string) => string | undefined, files: Record<string, string | Uint8Array> = {}): Promise<Uint8Array<ArrayBuffer>> {
   const root = mkdtempSync(join(tmpdir(), "ahq-ctx-"));
   try {
     mkdirSync(join(root, "skills"));
@@ -544,7 +551,12 @@ async function contextTar(skills: string[], dirOf: (id: string) => string | unde
       // Regular files and folders only: the launcher refuses a link in a context, and a skill's link is never followed.
       if (dir) cpSync(dir, join(root, "skills", id), { recursive: true, filter: (src) => !lstatSync(src).isSymbolicLink() });
     }
-    const p = Bun.spawn(["tar", "-cf", "-", "-C", root, "skills"], { stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH ?? "", COPYFILE_DISABLE: "1" } });
+    for (const [rel, body] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, rel)), { recursive: true });
+      writeFileSync(join(root, rel), body);
+    }
+    const top = ["skills", ...new Set(Object.keys(files).map((rel) => rel.split("/")[0] ?? rel))];
+    const p = Bun.spawn(["tar", "-cf", "-", "-C", root, ...top], { stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH ?? "", COPYFILE_DISABLE: "1" } });
     const [bytes, err, code] = await Promise.all([new Response(p.stdout).arrayBuffer(), new Response(p.stderr).text(), p.exited]);
     if (code !== 0) throw new Error(`the context could not be packed: ${err.trim().slice(0, 300)}`);
     return new Uint8Array(bytes);

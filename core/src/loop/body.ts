@@ -15,7 +15,7 @@ import { createProgress } from "./progress.ts";
 import { cap, fence } from "./fence.ts";
 import { parse, type ParseTurn } from "./parse.ts";
 import { suspends, type Item, type ToolView } from "./render.ts";
-import type { CodeSession } from "../sandbox/index.ts";
+import type { CodeSession, ShellPort } from "../sandbox/index.ts";
 import type { DeployPort, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
 import type { StreamBus } from "./stream.ts";
 import { billedTurn } from "./billing.ts";
@@ -64,6 +64,7 @@ type BodyDeps = ContextDeps & {
   fetchPage?: PageFetch;
   searchTasks?: TaskSearch;
   deploy?: DeployPort;
+  shell?: ShellPort;
 };
 
 const AgentRow = z.object({ chat: z.boolean(), models: z.unknown(), skills: z.array(z.string()), standing: z.boolean(), every: z.unknown(), executor: z.object({ model: z.string().optional(), effort: z.string().optional(), provider: z.string().optional() }).nullable() });
@@ -150,6 +151,8 @@ export function createBody(d: BodyDeps): AttemptBody {
     try {
       await contextStep(a, store, d);
       const ctx = await store.tx((tx) => readContext(tx, a));
+      // The shell boots beside the first model call, so it is up, or nearly, by the first command.
+      if (d.shell && ctx.tools.some((t) => t.connection === "core" && t.tool === "shell")) d.shell.boot(a);
       const input: Item[] = [...ctx.input];
 
       // Whether a tool other than the run's own status calls went through (a resumed approved write counts), for the engineer's no-work check.
@@ -190,6 +193,7 @@ export function createBody(d: BodyDeps): AttemptBody {
         ...(d.fetchPage ? { fetchPage: d.fetchPage } : {}),
         ...(d.searchTasks ? { searchTasks: d.searchTasks } : {}),
         ...(d.deploy ? { deploy: d.deploy } : {}),
+        ...(d.shell ? { shell: d.shell } : {}),
         counters: { created: 0 },
       };
 
@@ -359,6 +363,7 @@ export function createBody(d: BodyDeps): AttemptBody {
     } finally {
       clearTimeout(ack);
       d.stream.done(a);
+      await d.shell?.end(a).catch((e: unknown) => d.log("loop: the shell did not stop", { error: String(e) }));
     }
   };
 }

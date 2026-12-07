@@ -4,7 +4,7 @@ import { z } from "zod";
 // The one contract shared by the kernel, the launcher and the in-box runner. Every body that crosses a process boundary
 // is parsed with one of these schemas; the types are derived from them.
 
-export const SandboxKind = z.enum(["session", "check", "build", "claude"]);
+export const SandboxKind = z.enum(["session", "check", "build", "claude", "shell"]);
 export type SandboxKind = z.infer<typeof SandboxKind>;
 
 export const RunId = z.string().regex(/^[a-z0-9_-]{1,64}$/, "a run id is 1-64 of [a-z0-9_-]");
@@ -249,11 +249,24 @@ export const LaunchSpec = z.discriminatedUnion("kind", [
   // `base`: an image of the launcher's Docker the Dockerfile builds `FROM base` (laid as an OCI layout: a build box reaches no registry).
   z.object({ kind: z.literal("build"), builder: z.string().min(1), tag: z.string().min(1), timeoutMs: z.number().int().positive(), base: z.string().min(1).optional() }).strict(),
   z.object({ kind: z.literal("claude"), image: z.string().min(1), limits: Limits }).strict(),
+  // An agent's shell (core/src/sandbox/shell.ts): the computer image idle on the boxes network, its run's `in` folder read-only
+  // at /aidenhq-in, and commands sent by `POST /runs/:id/shell`. Its one credential is its sandbox token (the gh wrapper's reads).
+  // The kernel stops it when its run ends or it sits idle (its row's deadline).
+  z.object({ kind: z.literal("shell"), image: z.string().min(1), token: z.string().min(1), limits: Limits }).strict(),
   AppSpec.extend({ kind: z.literal("app") }).strict(),
   JobSpec,
   RunnerSpec,
 ]);
 export type LaunchSpec = z.infer<typeof LaunchSpec>;
+
+// One command in a running shell (or session) box: bash -lc in /workspace, killed with its process group at the timeout.
+export const SHELL_OUTPUT_MAX = 64 * 1024;
+// One argument to `bash -lc`: under Linux's 128 KiB limit for a single argument (a file write's content travels in it).
+export const SHELL_CMD_MAX = 120_000;
+export const ShellExec = z.object({ gen: z.number().int().positive(), cmd: z.string().min(1).max(SHELL_CMD_MAX), timeoutMs: z.number().int().positive().max(10 * 60_000) }).strict();
+export type ShellExec = z.infer<typeof ShellExec>;
+export const ShellRun = z.object({ exitCode: z.number().int().nullable(), timedOut: z.boolean(), output: z.string(), cut: z.boolean() }).strict();
+export type ShellRun = z.infer<typeof ShellRun>;
 
 export const PutRun = z.object({ gen: z.number().int().positive(), spec: LaunchSpec }).strict();
 export type PutRun = z.infer<typeof PutRun>;

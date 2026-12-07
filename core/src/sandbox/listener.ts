@@ -152,9 +152,9 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
   // pull requests (read), an hour at most, the exception [R:core.box-no-credentials] names. Refused for a caller that holds
   // code from outside the repository (`untrusted`, read again after the mint), for a repo outside the scope, and for org `local`.
   // The answer is never logged.
+  // An agent's shell asks too (the gh wrapper): its reads are the same repo-narrowed, read-only token.
   const gitToken = box(async (who, req) => {
-    const s = session(who);
-    if (!s || who.c.untrusted) return status(403, "forbidden");
+    if ((!session(who) && who.c.kind !== "shell") || who.c.untrusted) return status(403, "forbidden");
     const body: unknown = await req.json().catch(() => undefined);
     const repo = typeof body === "object" && body !== null && "repo" in body && typeof body.repo === "string" ? body.repo.trim() : "";
     try {
