@@ -2,15 +2,14 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { toolsOf, type AgentDecl, type Manifest } from "@aidenhq/core-sdk";
-import { coincide, isRefusal, parseSchedule, refusalText } from "./schedule.ts";
 import { z } from "zod";
-import { AgentId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, errText, type WorkspaceId } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
 import { applies, loadSkills, type SkillIndex } from "../loop/index.ts";
 import type { Tx } from "../store/index.ts";
 import { readTeams, retractRoutineSubscriptions, type TeamMember, Selector, syncRoutineSubscription } from "../work/index.ts";
 import type { LoadedModule } from "./module.ts";
-import { nextSlot, validCron, validZone } from "../schedule/index.ts";
+import { coincide, cronProblem, nextSlot, validZone } from "../schedule/index.ts";
 
 // The loader of a module's declarations (agents, grants, routines, recipes, skills, prompts, labels, points), the same
 // for every tier. [R:core.module-powers]
@@ -44,7 +43,7 @@ const refuse = (why: string): never => {
 };
 
 // The web connection's tools (loop/web.ts), which a recipe's `web_search: true` adds to its run's tools.
-export const WEB_SEARCH = "web.search";
+const WEB_SEARCH = "web.search";
 const WEB_FETCH = "web.fetch";
 // The coding tools (the core's `code` connection, sandbox/session.ts) an untrusted (third-party) module's agent never holds.
 const NEVER_UNTRUSTED = new Set(["code.code_session", "code.push", "code.push_reviewed", "code.propose_module", "code.library_change"]);
@@ -72,7 +71,7 @@ function skillsOf(all: ReadonlyMap<string, LoadedModule>, own: LoadedModule): Sk
       for (const [id, s] of loadSkills([{ module: m.name, dir: m.dir }])) index.set(id, s);
     } catch (err) {
       // The module's own broken skill refuses it; another's refuses only that module, at its own load.
-      if (m.name === own.name) refuse(err instanceof Error ? err.message : String(err));
+      if (m.name === own.name) refuse(errText(err));
     }
   }
   return index;
@@ -347,13 +346,10 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     if (inherited.includes(true) && inherited.includes(false)) refuse(`${at}: its schedules mix the install's timezone with a named one; give a routine one zone`);
     const lines: { cron: string | null; tz: string | null }[] = [];
     for (const s of r.schedules ?? []) {
-      const p = parseSchedule(s.schedule, "24h");
-      if (isRefusal(p)) return refuse(`${at}: ${refusalText(p)}`);
-      const tz = zoneOf(s.timezone, o, at);
-      for (const cron of p.crons) {
-        if (!validCron(cron)) refuse(`${at}: the scheduler can't run ${cron}`);
-        lines.push({ cron, tz });
-      }
+      const cron = s.schedule.trim().split(/\s+/).join(" ");
+      const why = cronProblem(cron);
+      if (why) refuse(`${at}: ${why}`);
+      lines.push({ cron, tz: zoneOf(s.timezone, o, at) });
     }
     if (new Set(lines.map((l) => l.tz)).size > 1) refuse(`${at}: its schedules name different time zones; give a routine one zone`);
     // Two lines firing at one instant would file the routine's task twice.
@@ -409,11 +405,9 @@ async function writeTicks(c: Load, m: LoadedModule, o: DeclOpts) {
   const names: string[] = [];
   for (const [tname, t] of Object.entries(m.manifest.ticks ?? {})) {
     const at = `tick ${tname}`;
-    const p = parseSchedule(t.schedule, "24h");
-    if (isRefusal(p)) return refuse(`${at}: ${refusalText(p)}`);
-    if (p.crons.length !== 1) refuse(`${at}: a tick has one schedule line`);
-    const cron = p.crons[0] ?? refuse(`${at}: a tick has one schedule line`);
-    if (!validCron(cron)) refuse(`${at}: the scheduler can't run ${cron}`);
+    const cron = t.schedule.trim().split(/\s+/).join(" ");
+    const why = cronProblem(cron);
+    if (why) refuse(`${at}: ${why}`);
     const tz = zoneOf(t.timezone, o, at);
     names.push(tname);
     await tx.query(
@@ -446,12 +440,12 @@ function pointSchema(owner: LoadedModule, point: string): z.ZodType {
     raw = JSON.parse(readFileSync(inside(owner, decl.schema, `point ${owner.name}.${point}'s schema`), "utf8"));
   } catch (err) {
     if (err instanceof Refused) throw err;
-    return refuse(`point ${owner.name}.${point}'s schema ${decl.schema} is not JSON: ${err instanceof Error ? err.message : String(err)}`);
+    return refuse(`point ${owner.name}.${point}'s schema ${decl.schema} is not JSON: ${errText(err)}`);
   }
   try {
     return z.fromJSONSchema(z.record(z.string(), z.unknown()).parse(raw));
   } catch (err) {
-    return refuse(`point ${owner.name}.${point}'s schema ${decl.schema} is not a JSON Schema the core reads: ${err instanceof Error ? err.message : String(err)}`);
+    return refuse(`point ${owner.name}.${point}'s schema ${decl.schema} is not a JSON Schema the core reads: ${errText(err)}`);
   }
 }
 
@@ -600,7 +594,7 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
         // The grant editor's own limit, so Reset and Undo can always restore the seeded list.
         if (list.length > 500) throw new Refused(`${c} grants ${list.length} tools; a grant holds at most 500`);
       } catch (err) {
-        if (mine) throw new Refused(`agent ${a.key}: ${err instanceof Error ? err.message : String(err)}`);
+        if (mine) throw new Refused(`agent ${a.key}: ${errText(err)}`);
         continue;
       }
       held.set(c, new Set([...(held.get(c) ?? []), ...list]));

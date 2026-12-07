@@ -37,7 +37,7 @@ routines:
     title: Standup draft
     agent: assistant
     schedules:
-      - schedule: every weekday at 8:45
+      - schedule: "45 8 * * 1-5"
     description: |
       Today is {{date}}, now {{timestamp}}. Draft the owner's standup update for the last working day (on a Monday: since Friday morning).
       Repositories to cover: ${settings.standup_draft_repos} (empty: every repository the owner touched).

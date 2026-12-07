@@ -8,6 +8,7 @@ import { SignInUnavailable } from "./oauth.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { hasSettingRef } from "./registry.ts";
+import { errText } from "../kinds/index.ts";
 
 // The kernel's one MCP client: the SDK's `Client` over Streamable HTTP, one session per (connection, account), created
 // lazily. Its fetch is the net policy with the kernel-held credential, so no module ever holds it. The SDK says only that
@@ -83,7 +84,6 @@ type Wire = {
 };
 type Session = { client: Client; transport: StreamableHTTPClientTransport };
 
-const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const ok = (status: number) => status >= 200 && status <= 299;
 
 export function createMcp(d: { target(connection: string): McpTarget | undefined; credentials: Credentials; net: NetPolicy }): Mcp {

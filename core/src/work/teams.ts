@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AgentId, type TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, isMap, type TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { agentTextProblem } from "../text/index.ts";
 
@@ -23,7 +23,6 @@ const LOAD_MIN = 1;
 /** Continuity: a member that worked on the task's parent, or finished a task naming one of its repos, within this window. */
 const CONTINUITY_DAYS = 7;
 
-const isMap = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 
 function memberProblems(where: string, m: unknown, named: boolean): string[] {
   if (!isMap(m)) return [`${where}: a map of ${MEMBER_FIELDS.join(", ")}`];

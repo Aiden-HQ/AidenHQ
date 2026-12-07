@@ -8,7 +8,7 @@ import { MIGRATION_FILE, type Store } from "../store/index.ts";
 const CHANNEL = "core_meta_reopened";
 const BACKSTOP_MS = 2_000;
 
-export type Lifecycle = {
+type Lifecycle = {
   readonly release: string;
   /** Migrations were a no-op, the sandbox works and startup checks passed; writers are still held. */
   isPrepared(): boolean;
