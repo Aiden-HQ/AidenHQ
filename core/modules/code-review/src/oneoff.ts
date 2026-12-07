@@ -51,8 +51,13 @@ export async function oneoff(input: unknown, ctx: HostApi) {
   const entry = cfg.repos.find((r) => r.repo === repo);
   const asker = ctx.call.ref?.task ?? null;
   const out = await ctx.db.tx(async (tx) => {
-    // A PR code review never saw gets its row; each run carries the base its own read found.
-    await tx.query("insert into prs (repo, number, head, base_ref, open, merged) values ($1, $2, $3, $4, $5, $6) on conflict (repo, number) do nothing", [repo, number, pr.head, pr.base_ref, pr.open, pr.merged]);
+    // A PR code review never saw gets its row, an unwatched one's kept to the live read (no feed moves it); a watched one's is
+    // the feed's. Each run carries the base its own read found.
+    await tx.query(
+      `insert into prs (repo, number, head, base_ref, open, merged) values ($1, $2, $3, $4, $5, $6)
+       on conflict (repo, number) do update set head = excluded.head, base_ref = excluded.base_ref, open = excluded.open, merged = excluded.merged where not $7::boolean`,
+      [repo, number, pr.head, pr.base_ref, pr.open, pr.merged, entry !== undefined],
+    );
     // Locked, so two identical asks at once find one run between them.
     const row = (await tx.query("select tier, tier_head, tier_config from prs where repo = $1 and number = $2 for update", [repo, number])).rows[0];
     const tier = entry && row?.tier_head === pr.head && row.tier_config === entry.hash ? tierOf(entry, text(row.tier)) : undefined;
