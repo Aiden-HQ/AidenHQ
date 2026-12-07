@@ -135,7 +135,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
        left join core.agents g on g.workspace_id = wi.workspace_id and g.id = wi.agent_id
        left join core.pending p on p.workspace_id = wi.workspace_id and p.agent_id = wi.agent_id and p.task_id = wi.task_id and p.item = wi.id
        where s.state in ('launching', 'running', 'stopping')
-       order by s.queued_at, s.id`,
+       order by (s.state = 'launching') desc, s.queued_at, s.id`,
     );
     const live = rows.map((r) => Row.parse(r));
     const runs = new Map((await d.launcher.runs()).map((v) => [v.id, v]));
@@ -143,14 +143,28 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const busy = new Map<string, number>();
     // A row whose launch the launcher is still staging (images, a base) holds a computer too.
     for (const r of live) if (runs.get(r.id)?.state === "running" || [...contexted].some((k) => k.startsWith(`${r.id}:`))) busy.set(r.workspace_id, (busy.get(r.workspace_id) ?? 0) + 1);
+    // A box committed while the pass runs is reached at once: launching rows go first, and the rest of a pass gives way to a
+    // row that was not in this one's read (its NOTIFY has kicked the next pass, which starts with it).
+    const seen = new Set(live.map((r) => r.id));
+    let settled = true;
     for (const r of live) {
+      if (r.state !== "launching" && (await newlyLaunching(seen))) {
+        settled = false;
+        break;
+      }
       try {
         await one(r, runs.get(r.id), busy);
       } catch (e) {
         console.error(`sandbox: ${r.id} could not be reconciled`, e);
       }
     }
+    if (!settled) return void loop.kick();
     await removeFinished();
+  }
+
+  async function newlyLaunching(seen: Set<string>): Promise<boolean> {
+    const { rows } = await store.pool.query("select id from core.sandboxes where state = 'launching'");
+    return rows.some((r) => !seen.has(String(r.id)));
   }
 
   async function one(r: Row, view: RunView | undefined, busy: Map<string, number>) {
@@ -428,6 +442,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       try {
         // A bounded batch per hold of the lock, so a backlog never keeps stops and launches waiting.
         await sandboxRetention(store, d.launcher, d.now(), RETAIN_BATCH);
+        await reclaimVolumes(store, d.launcher, d.now(), RETAIN_BATCH);
       } finally {
         await lock.query(UNLOCK).catch(() => undefined);
       }
@@ -468,6 +483,38 @@ export async function sandboxRetention(store: Store, launcher: LauncherClient, n
   for (const r of rows) {
     await launcher.stop(z.string().parse(r.id), z.number().parse(r.gen), "purge");
     await store.pool.query("delete from core.sandboxes where workspace_id = $1 and id = $2", [r.workspace_id, r.id]);
+  }
+}
+
+// Agent volumes (legacy's engine homes, workspaces.ts): a task's volume goes 1 day after its task closed with no run started
+// since, or after 3 idle days (its last box's end) whatever the task's state. Never while any of its boxes is launching,
+// running or stopping: each is checked again under the volume's lock, which a launch on the volume takes too. The rows
+// then lose their `volume`, so the task's next run starts a fresh thread (agent-run.ts threadOf). Legacy's tighter limits
+// under disk pressure are the host's to do (Docker's own prune), not this pass's.
+const VOLUME_IDLE_DAYS = 3;
+const VOLUME_CLOSED_DAYS = 1;
+const LIVE = "('launching', 'running', 'stopping')";
+export async function reclaimVolumes(store: Store, launcher: LauncherClient, now: Date, batch = 500): Promise<void> {
+  const { rows } = await store.pool.query(
+    `select v.workspace_id, v.volume from (
+       select workspace_id, volume, task_id, bool_or(state in ${LIVE}) as live, max(created_at) as started, max(coalesce(ended_at, updated_at)) as ended
+       from core.sandboxes where volume is not null group by workspace_id, volume, task_id) v
+     left join core.tasks t on t.workspace_id = v.workspace_id and t.id = v.task_id
+     where not v.live and (
+       v.ended < $1
+       or (t.status in ('done', 'cancelled') and t.updated_at < $2 and v.started <= t.updated_at))
+     limit $3`,
+    [new Date(now.getTime() - VOLUME_IDLE_DAYS * DAY), new Date(now.getTime() - VOLUME_CLOSED_DAYS * DAY), batch],
+  );
+  for (const r of rows) {
+    const ws = z.string().parse(r.workspace_id), volume = z.string().parse(r.volume);
+    await store.tx(async (tx) => {
+      await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [volume]);
+      if ((await tx.query(`select 1 from core.sandboxes where workspace_id = $1 and volume = $2 and state in ${LIVE}`, [ws, volume])).rowCount) return;
+      // Docker keeps a volume a container still mounts: left for the next pass.
+      if (!(await launcher.removeVolume(volume))) return;
+      await tx.query("update core.sandboxes set volume = null where workspace_id = $1 and volume = $2", [ws, volume]);
+    });
   }
 }
 

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import type { TaskId } from "../../src/kinds/index.ts";
 import { codexOutcome } from "../../src/loop/index.ts";
-import { codeHostFor, localCodeHost } from "../../src/sandbox/index.ts";
+import { codeHostFor, launcherClient, localCodeHost, reclaimVolumes } from "../../src/sandbox/index.ts";
 import { comment, resumeWait, startChat } from "../../src/work/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
@@ -155,3 +155,32 @@ test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a no
   // A stop another actor made (the owner's Stop, a reassignment) is said where it happened.
   expect(codexOutcome(end("stopped", "", null, "stopped"), s)).toEqual({});
 });
+
+test("a chat's run carries the owner-day window, and a task whose volume was reclaimed starts a fresh thread", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  const made = await l.tx((x) => startChat(x, agent, l.owner, "hello"));
+  if ("code" in made) throw new Error(made.why);
+  const chat = await box(l, made.task, 1);
+  const since = async (id: string) => (await l.q("select e.since from core.spend e join core.sandboxes b on b.envelope = e.id where b.id = $1", [id]))[0]?.since as Date | null;
+  const day = await since(chat.id);
+  expect(day).toBeInstanceOf(Date);
+  expect(day!.getTime()).toBeLessThanOrEqual(Date.now());
+  expect(Date.now() - day!.getTime()).toBeLessThan(25 * 3_600_000);
+  await ends(l, chat, { exit: "done", final: "Hi.", harnessSession: "c-1" });
+
+  // An ordinary task keeps the whole-life cap.
+  const task = await l.task(agent, { title: "Check" });
+  const first = await box(l, task, 1);
+  expect(await since(first.id)).toBeNull();
+  await ends(l, first, { exit: "done", final: "Done.", harnessSession: "t-1" });
+  await l.settled(task);
+  // Idle for four days: the volume is reclaimed, and the thread it held with it.
+  await l.db.owner.tx((t) => t.query("update core.sandboxes set ended_at = now() - interval '4 days', updated_at = now() - interval '4 days' where task_id = $1", [task]));
+  await reclaimVolumes(l.core.store, launcherClient({ url: stubLauncher(), key: () => "k" }), new Date());
+  expect((await l.q("select volume from core.sandboxes where task_id = $1", [task]))[0]?.volume).toBeNull();
+  await l.tx((x) => comment(x, task, { body: "Again", by: l.owner }));
+  const second = await box(l, task, 2);
+  expect(second.spec.fresh).toBe(true);
+  expect(second.volume).toBe(first.volume);
+}, 30_000);
