@@ -13,9 +13,9 @@ import { velocityFetch } from "./velocity.ts";
 //   velocity:<repo>  pull requests with reviews, timeline, size, checks, comments, threads and files: 365 days of history
 // Mapping only: the host owns the store, cursors, backoff and history. `config` says what to cover; `http` is the host's.
 
-// The feature modules whose enablement needs the feed: code review (repos listed for review), Ship, the Maintainer and approval carry-forward.
-// Everything else ingests only with the connection's bulk toggle on.
-const FEED_REQUIRED_BY = ["code-review", "ship", "maintainer", "approval-carry"];
+// The feature modules whose enablement needs the feed: code review (repos listed for review), Ship, the Maintainer, approval
+// carry-forward, and the chief of staff (its github_wait ends on the feed). Everything else ingests only with the connection's bulk toggle on.
+const FEED_REQUIRED_BY = ["code-review", "ship", "maintainer", "approval-carry", "chief-of-staff"];
 const FEED_EVERY_MS = 30_000;
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 const REPO = /^[\w.-]+\/[\w.-]+$/;

@@ -42,6 +42,8 @@ export const STEPS: ((gh: FakeGithub) => void)[] = [
     gh.head(REPO, H2, 2);
     gh.head(REPO, H3, 3);
     gh.head(REPO, TIP1, 0);
+    // The default branch's move from TIP0 to TIP1 brought one commit before its tip.
+    gh.set(`/repos/${REPO}/compare/${TIP0}...${TIP1}`, { commits: [{ sha: "c".repeat(40) }, { sha: TIP1 }] });
   },
   // PR 1 moves to a new head and is retitled, PR 2 is ready, PR 3 was merged (it left the open list).
   (gh) => {

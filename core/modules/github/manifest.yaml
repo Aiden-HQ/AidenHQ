@@ -605,8 +605,8 @@ connections:
         - search_users
       write: []
       destructive: []
-# `github_wait`'s end: a pull request or issue the feed saw close or merge, or the push or merge that makes a commit the
-# default branch's, comments on the task waiting on it.
+# `github_wait`'s end: a pull request or issue the feed saw close or merge, or the default branch's move that brought a
+# commit, comments on the task waiting on it.
 subscribes:
   github:
     handler: on_wait

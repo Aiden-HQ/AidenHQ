@@ -4,7 +4,7 @@ import { configOf } from "./source-op.ts";
 import { read, type Read } from "./tool.ts";
 
 // `github_wait`: the task waits for a pull request or issue to close (a merge is a close), or for a commit to reach the
-// default branch. The feed event that ends it (a close; for a commit, the push or merge that makes it the default branch's) comes to
+// default branch. The feed event that ends it (a close, or the default branch's move that brought the commit) comes to
 // `onWait`, which comments on the task with what happened: that comment wakes its agent, as any comment does. A wait on
 // something already done answers at once and arms nothing; one on a repo the change feed does not watch is refused, since
 // nothing would report it.
@@ -21,7 +21,7 @@ const said = (repo: string, n: number, s: Seen) => `GitHub: ${repo}#${n} ${s.pr 
 
 export const waitReads: Record<string, Read> = {
   github_wait: read(
-    "Wait for a pull request or issue to close or merge (its URL, or owner/repo#number), or for a commit to land on the repository's default branch (`repo` and `sha`; the feed sees the commit a push or a merge leaves at the tip, so for one of several commits pushed together set remind_at instead): you run again on this task when it does, with a comment saying which. If it already has, the answer says so now and nothing is armed. For a repo the change feed does not watch it says so; read it again on a reminder (remind_at) there. After arming, end your turn.",
+    "Wait for a pull request or issue to close or merge (its URL, or owner/repo#number), or for a commit to land on the repository's default branch (`repo` and `sha`): you run again on this task when it does, with a comment saying which. If it already has, the answer says so now and nothing is armed. For a repo the change feed does not watch it says so; read it again on a reminder (remind_at) there. After arming, end your turn.",
     z.object({ ...ref, sha: z.string().regex(/^[0-9a-fA-F]{7,40}$/, "sha is a commit, 7 to 40 hex characters").transform((s) => s.toLowerCase()).optional() }),
     async (a, { gh, ctx }) => {
       const task = ctx.call.ref?.task;
@@ -76,13 +76,11 @@ const Ev = z.object({
   position: z.string(),
   kind: z.string(),
   at: z.string().optional(),
-  body: z.object({ resource: z.string(), data: z.object({ number: z.number().int().optional(), merged: z.boolean().optional(), change: z.string().optional(), state_reason: z.string().nullable().optional(), closed_at: z.string().optional(), after: z.string().optional(), merge_sha: z.string().nullable().optional() }).loose().optional() }).loose(),
+  body: z.object({ resource: z.string(), data: z.object({ number: z.number().int().optional(), merged: z.boolean().optional(), change: z.string().optional(), state_reason: z.string().nullable().optional(), closed_at: z.string().optional(), after: z.string().optional(), commits: z.array(z.string()).optional() }).loose().optional() }).loose(),
 });
 
 /** The feed's closes (a PR closed or merged, an issue closed, the code host's own merge or close) end the waits armed before
- * them. A commit wait ends when the commit becomes the default branch's tip (a push, the only branch the feed follows) or a
- * merged PR's merge commit: a subscriber reaches no GitHub, so a commit landing in the middle of a multi-commit push is not
- * seen (squash and merge-queue merges each make one commit, and legacy matched the merge commit alone). */
+ * them; a push (the default branch's move, the only branch the feed follows) ends the commit waits on any commit it brought. */
 export async function onWait(input: unknown, ctx: HostApi): Promise<Effect[]> {
   const events = z.object({ events: z.array(z.unknown()) }).parse(input).events.flatMap((v) => {
     const e = Ev.safeParse(v);
@@ -109,9 +107,11 @@ export async function onWait(input: unknown, ctx: HostApi): Promise<Effect[]> {
         const rows = (await q("delete from task_waits where repo = $1 and number = $2 and ($3::timestamptz is null or date_trunc('second', armed_at) <= $3) returning task", [repo, d.number, when])).rows;
         for (const r of rows) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: said(e.body.resource, d.number, { merged, reason: d.state_reason, pr }) });
       }
-      const commit = e.kind === "push" ? d?.after : e.kind === "pull_request.closed" && d?.merged === true ? d.merge_sha : undefined;
-      if (commit) {
-        const rows = (await q("delete from task_sha_waits where repo = $1 and lower($2) like sha || '%' returning task, sha", [e.body.resource.toLowerCase(), commit])).rows;
+      if (e.kind === "push" && d?.after) {
+        // A push the feed logged before the wait was armed is not its end (the branch may have moved back since).
+        const when = e.at && !Number.isNaN(Date.parse(e.at)) ? new Date(e.at) : null;
+        const brought = [...new Set([...(d.commits ?? []), d.after].map((c) => c.toLowerCase()))];
+        const rows = (await q("delete from task_sha_waits w where repo = $1 and exists (select 1 from unnest($2::text[]) c where c like w.sha || '%') and ($3::timestamptz is null or armed_at <= $3) returning task, sha", [e.body.resource.toLowerCase(), brought, when])).rows;
         for (const r of rows) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: landed(e.body.resource, String(r.sha)) });
       }
       await q("insert into wait_deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(effects)]);

@@ -117,6 +117,12 @@ test("the feed's events match the legacy feed's on three reads of one repo", asy
     }
     // Beyond legacy, an edit says what changed (title or base).
     for (const e of got) if (e.kind === "pull_request.edited" && e.data) delete e.data.changed, delete e.data.base_ref_before;
+    // Beyond legacy, a push lists the commits the branch's move brought (a commit wait ends on any of them).
+    const push = got.find((e) => e.kind === "push");
+    if (push?.data) {
+      expect(push.data.commits).toEqual(["c".repeat(40), "e".repeat(40)]);
+      delete push.data.commits;
+    }
     expect(got.map(norm)).toEqual((golden[i] ?? []).map(norm));
   }
 });
@@ -189,6 +195,8 @@ test("the feed also reads the repos approval-carry enabled, so the module receiv
   const scopes = z.array(z.object({ scope: z.string(), requiredBy: z.array(z.string()).optional() })).parse(await sourceOp("github.scopes", { account: "a" }, ctx));
   expect(scopes.map((s) => s.scope).sort()).toEqual(["feed:o/enabled", "feed:o/r"]);
   expect(scopes.every((s) => s.requiredBy?.includes("approval-carry"))).toBe(true);
+  // The chief of staff's github_wait ends on the feed, so the feed runs while it is on.
+  expect(scopes.every((s) => s.requiredBy?.includes("chief-of-staff"))).toBe(true);
 });
 
 test("a change of approval-carry's settings for a repo is announced as a resync, once, so the module judges its open PRs again", async () => {
