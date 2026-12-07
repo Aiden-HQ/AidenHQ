@@ -39,6 +39,8 @@ export const MUTATIONS = {
   UPDATE_REFS: `mutation($input: UpdateRefsInput!) { updateRefs(input: $input) { clientMutationId } }`,
   /** target: the PR `id` */
   DEQUEUE: `mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { mergeQueueEntry { state } } }`,
+  /** target: input.pullRequestId (the queue entry is bound to input.expectedHeadOid; an App can't use the async merge REST API for the queue) */
+  ENQUEUE: `mutation($input: EnqueuePullRequestInput!) { enqueuePullRequest(input: $input) { mergeQueueEntry { id } } }`,
   /** target: the org project `project` */
   ADD_PROJECT_ITEM: `mutation($project: ID!, $content: ID!) { addProjectV2ItemById(input: { projectId: $project, contentId: $content }) { item { id } } }`,
   /** target: the org project `project` */

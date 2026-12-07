@@ -728,7 +728,7 @@ test("an enqueue GitHub didn't answer is reconciled by reading the queue entry, 
   queue.lands = false;
   const lost = await run("k-00000000000000d2", "github.enqueue", { repo: REPO, number: 7, head: c1, generation: 2, attempt: 2, base: "main" });
   assert.equal(lost.ok, false);
-  assert.match(lost.text, /^ship-tier-pending: .*didn't answer the enqueue request/);
+  assert.match(lost.text, /^ship-tier-pending: .*didn't take the enqueue request/);
   assert.equal(sent, 2);
   // GitHub still counts an earlier commit's approval, but none is on this head: not queued, asked again once there is one.
   queue.review = { reviewDecision: "APPROVED", latestOpinionatedReviews: { nodes: [{ state: "APPROVED", authorCanPushToRepository: true, author: { __typename: "User", login: "maria" }, commit: { oid: "e".repeat(40) } }] } };
@@ -761,6 +761,13 @@ test("a refusal after an earlier attempt landed is read back as queued, never a 
   const out = await run("k-00000000000000e3", "github.enqueue", { repo: REPO, number: 7, head: c1, generation: 2, attempt: 2, base: "main" });
   assert.equal(out.ok, true, out.text);
   assert.match(out.text, /in the merge queue at/);
+});
+
+test("a GraphQL rate limit on the enqueue is a wait, never a refusal", async (t) => {
+  const { c1, run } = await setup(t, { enqueue: () => ({ status: 200, body: { errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] } }) });
+  const out = await run("k-00000000000000e5", "github.enqueue", { repo: REPO, number: 7, head: c1, generation: 2, attempt: 1, base: "main" });
+  assert.equal(out.ok, false, out.text);
+  assert.match(out.text, /^ship-tier-pending: /);
 });
 
 test("a head that moved is refused before any request", async (t) => {
