@@ -87,7 +87,8 @@ function localRoot(files: Record<string, string> = {}): string {
 }
 // Pins `notes` at an instance commit with that folder's digest, as phase 5's local fetch saves it.
 async function pin(w: HostWorld, inst: Instance, sha: string, path = "modules/notes") {
-  const fetched = await fetchLocal({ cacheDir: mkdtempSync(join(tmpdir(), "ahq-fetch-")), credentialHelper: "!false" }, mkdtempSync(join(tmpdir(), "ahq-pins-")), { url: join(inst.root, "bare", "instance.git") }, path.split("/")[1] ?? "", sha);
+  const scratch = mkdtempSync(join(tmpdir(), "ahq-pin-"));
+  const fetched = await fetchLocal({ cacheDir: join(scratch, "cache"), credentialHelper: "!false" }, join(scratch, "root"), { url: join(inst.root, "bare", "instance.git") }, path.split("/")[1] ?? "", sha).finally(() => rmSync(scratch, { recursive: true, force: true }));
   const digest = "refused" in fetched ? fail(fetched.refused) : fetched.digest;
   await w.q("update core.modules set source = $2 where workspace_id = $1 and name = 'notes'", [w.ws, JSON.stringify({ repo: "local/instance", path, sha, digest })]);
 }
