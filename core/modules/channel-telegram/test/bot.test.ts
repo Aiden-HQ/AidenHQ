@@ -5,9 +5,10 @@ import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { TaskId } from "../../../src/kinds/index.ts";
+import { AgentId, TaskId } from "../../../src/kinds/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
+import { chat } from "../src/chat.ts";
 import { listen, type ListenHost } from "../src/updates.ts";
 
 const here = new URL("..", import.meta.url).pathname;
@@ -124,6 +125,30 @@ test("the owner's messages land on Aiden's chat, or the named agent's, as the ow
   await message(x, { text: "@ghost hi" });
   await settle(x, "the refusal is recorded", async () => (await x.q("select 1 from core.dispositions where why like '%agent ghost has no chat%'")).length === 1);
 }, 60_000);
+
+test("the owner's /stop ends the live run on Aiden's chat, or the named agent's", async () => {
+  h = await botWorld();
+  const x = h;
+  const chatOfAiden = await chatOf(x, "chief-of-staff");
+  const aiden = z.object({ id: AgentId }).parse((await x.q("select id from core.agents where key = 'chief-of-staff'"))[0]).id;
+  const gate = Promise.withResolvers<void>();
+  x.bodies.set(aiden, async () => (await gate.promise, {}));
+  await message(x, { text: `/start ${await pair(x)}` });
+  await message(x, { text: "Draft the plan" });
+  await settle(x, "Aiden's chat run is live", async () => (await x.attempts(await chatOfAiden())).some((a) => a.state === "running"));
+  await message(x, { text: "/stop@my_aiden_bot" });
+  await settle(x, "the run is stopped", async () => (await x.attempts(await chatOfAiden())).some((a) => a.state === "superseded"));
+  gate.resolve();
+  expect((await x.q("select body from events.log where kind = 'stop.outcome'")).map((r) => r.body.outcome)).toEqual(["stopped"]);
+}, 60_000);
+
+test("/stop maps to a stop effect for Aiden or the named agent; a forwarded /stop is passed-on text", () => {
+  const ev = (text: string, data?: Record<string, unknown>) => ({ position: "1", kind: "message", actor: { attestedOwner: true }, body: { text, ...(data ? { data } : {}) } });
+  expect(chat([ev("/stop")])).toEqual([{ kind: "stop", position: "1", agent: "chief-of-staff" }]);
+  expect(chat([ev("/stop @engineer")])).toEqual([{ kind: "stop", position: "1", agent: "engineer" }]);
+  expect(chat([ev("/stop", { forwarded_from: "Dana" })])[0]).toMatchObject({ kind: "reply" });
+  expect(chat([ev("/stopping now")])[0]).toMatchObject({ kind: "reply" });
+});
 
 test("listen long-polls, pushes each update with its account and confirms only a committed batch, until its lease ends", async () => {
   const ctrl = new AbortController();

@@ -500,6 +500,36 @@ test("a reply to an agent's chat lands on its chat task, and names one target", 
     expect((await s.w.q("select why from core.dispositions where outcome = 'refused'")).map((r) => String(r.why))).toEqual([expect.stringContaining("names one task"), expect.stringContaining("names one task")]);
   }));
 
+test("an owner's stop ends the live run on that agent's chat only, once, and its receipt reaches its own module", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("aide");
+    const gate = Promise.withResolvers<void>();
+    s.w.bodies.set(agent, async () => (await gate.promise, {}));
+    const chat = await s.w.task(agent, { title: "Chat with aide" });
+    await s.w.q("update core.agents set chat_task = $2 where id = $1", [agent, chat]);
+    await until("the chat's run is live", async () => (await s.w.attempts(chat)).length === 1);
+    const sub = await s.sub();
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "stop", position: e.position, agent: (e.body as { text: string }).text }));
+    // Not the owner's word, and an agent with no chat: both refused, and the run goes on.
+    await s.post({ id: "t1", text: "aide" });
+    await s.post({ id: "t2", text: "nobody", owner: true });
+    await drained(s, sub);
+    expect((await s.w.attempts(chat))[0]).toMatchObject({ state: "running" });
+    await s.post({ id: "t3", text: "aide", owner: true });
+    await drained(s, sub);
+    expect((await s.w.attempts(chat))[0]).toMatchObject({ state: "superseded", why: "stopped by the owner" });
+    gate.resolve();
+    // With no live run left, a second stop is idle; a replay of the one that stopped stops nothing and adds no receipt.
+    await s.post({ id: "t4", text: "aide", owner: true });
+    await drained(s, sub);
+    expect(await s.w.core.subscriptions.replay(s.w.ws, sub, await s.position("t3"), s.w.owner)).toBeUndefined();
+    await drained(s, sub);
+    const outcomes = await s.w.q("select source, body from events.log where kind = 'stop.outcome' order by position");
+    expect(outcomes.map((o) => [o.source, o.body.outcome])).toEqual([["watcher", "refused"], ["watcher", "refused"], ["watcher", "stopped"], ["watcher", "idle"]]);
+    expect(outcomes[0]?.body.why).toContain("does not carry the owner's authority");
+    expect(outcomes[1]?.body.why).toContain("agent nobody has no chat");
+  }));
+
 test("module code reads a source only as its owner or through a designated read grant; emitted events by producer", () =>
   run(async (s) => {
     await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "chat", filter: { connection: CONN, resource: "*" } }, { handler: "notes", filter: { connection: "watcher", resource: "*", kind: ["note.made"] } }]));

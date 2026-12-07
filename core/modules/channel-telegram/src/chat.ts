@@ -1,8 +1,9 @@
 // The owner's messages from the paired chat, handed to an agent's chat as the owner's own words (the `reply` effect with
 // `agent`): `@<agent key> …` starts with that agent, anything else goes to Aiden. A forward's text is someone else's: it
-// lands as passed-on text, fenced with who sent it, before the owner's fixed line.
+// lands as passed-on text, fenced with who sent it, before the owner's fixed line. `/stop` (or `/stop @<agent key>`) stops the
+// live run on that agent's chat (the `stop` effect), Aiden's by default.
 type Delivered = { position: string; kind: string; actor: unknown; body: unknown };
-type Effect = { kind: "reply"; position: string; agent: string; body: string; passed?: string };
+type Effect = { kind: "reply"; position: string; agent: string; body: string; passed?: string } | { kind: "stop"; position: string; agent: string };
 
 const AIDEN = "chief-of-staff";
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -17,6 +18,12 @@ export function chat(events: Delivered[]): Effect[] {
     if (typeof data.forwarded_from === "string") {
       // Who sent it first is someone else's words too: it stays inside the fenced text, and the owner's line is fixed.
       out.push({ kind: "reply", position: e.position, agent: AIDEN, body: "I forwarded you the message above.", passed: `Forwarded from ${data.forwarded_from}:\n\n${text}` });
+      continue;
+    }
+    // Telegram may add the bot's name to a command (`/stop@my_bot`).
+    const stop = /^\/stop(?:@\w+)?(?:\s+@([a-z0-9][a-z0-9_-]{0,63}))?$/.exec(text);
+    if (stop) {
+      out.push({ kind: "stop", position: e.position, agent: stop[1] ?? AIDEN });
       continue;
     }
     const to = /^@([a-z0-9][a-z0-9_-]{0,63})(?:\s+([\s\S]*))?$/.exec(text);

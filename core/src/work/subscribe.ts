@@ -6,7 +6,7 @@ import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 import { serialPass } from "./loop.ts";
 import { matches, Selector, type SelectedEvent } from "./selector.ts";
-import { applyPending, authorityFor, chatTask, comment, createTask, emit, enqueue, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, authorityFor, chatTask, claimEffect, comment, createTask, emit, enqueue, recordEffect, stop, type W, type WorkDeps } from "./tasks.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
 // pending event (a summoned conversation's) is flagged for module subscribers, which still see it.
@@ -46,6 +46,10 @@ export const Effect = z.discriminatedUnion("kind", [
   // owner's chat message to that agent, on its chat task, as the Board's chat posts it. `passed` is someone else's text
   // the owner passed on (a forward): it lands first, as its own comment from the connection, not the owner, so it is fenced.
   z.strictObject({ kind: z.literal("reply"), position, task: TaskId.optional(), agent: z.string().min(1).optional(), wait: z.string().min(1).optional(), body: z.string().min(1).max(100_000), passed: z.string().min(1).max(100_000).optional() }),
+  // The owner's own `/stop` from a source: stops the live run on that agent's chat task (never another task), under the same
+  // owner attestation as `reply`. Its outcome comes back to the module alone, as its own `stop.outcome` event
+  // (`{ position, task, outcome: "stopped" | "idle" | "refused", why? }`).
+  z.strictObject({ kind: z.literal("stop"), position, agent: z.string().min(1) }),
   z.strictObject({ kind: z.literal("emit"), position, event: z.string().min(1).max(200), body: z.unknown() }),
   z.strictObject({ kind: z.literal("call"), position, connection: z.string().min(1), tool: z.string().min(1), args: z.unknown() }),
 ]);
@@ -82,9 +86,10 @@ const ModuleSub = z.object({
 const BATCH = 100;
 // The kernel events a subscriber may read: the task lifecycle, with its public body.
 const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.done", "task.cancelled"]);
-// A module's reply receipt reaches only that module's own subscriptions.
+// A module's reply and stop receipts reach only that module's own subscriptions.
 const RECEIPT = "reply.outcome";
-const receipt = (e: Pick<Logged, "kind" | "actor" | "sourceId">) => e.kind === RECEIPT && emitted(e);
+const STOP_RECEIPT = "stop.outcome";
+const receipt = (e: Pick<Logged, "kind" | "actor" | "sourceId">) => (e.kind === RECEIPT || e.kind === STOP_RECEIPT) && emitted(e);
 
 // An event routine runs only while its schedule row allows: not paused, its agent enabled, every connection it needs
 // connected. Its events batch to the earliest cron slot of its lines (none: as they arrive). `s` is the subscription.
@@ -631,6 +636,21 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         if (e.passed !== undefined && ev.actor.kind === "connector") await comment(w, task, { body: e.passed, by: { ...ev.actor, attestedOwner: false }, effect: { key: `${rk}:passed`, item }, hold: true });
         await comment(w, task, { body: e.body, by: ev.actor, effect: { key: rk, item }, hold: true });
         await outcome({ outcome: "applied" });
+        break;
+      }
+      case "stop": {
+        const owner = ev.actor.kind === "connector" && owns(ev.actor.connection) && (await authorityFor(w, ev.actor)) === "owner";
+        // One stop per event and ordinal: a replay of an event whose stop already ran stops nothing newer.
+        const sk = `sub:${s.id}:${e.position}:${n}:stop`;
+        if (!(await claimEffect(w, sk, item, "stop")).fresh) break;
+        const chat = owner ? await w.tx.query("select chat_task from core.agents where workspace_id = $1 and key = $2 and enabled", [w.ws, e.agent]) : undefined;
+        const task = TaskId.nullable().catch(null).parse(chat?.rows[0]?.chat_task ?? null);
+        const done = owner && task ? await stop(w, task, ev.actor) : undefined;
+        const why = !owner ? "its event does not carry the owner's authority" : !task ? `agent ${e.agent} has no chat` : typeof done === "object" ? done.why : undefined;
+        const outcome = why ? "refused" : done ? "stopped" : "idle";
+        if (why) await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: stop refused: ${why}`, position: BigInt(e.position) });
+        await recordEffect(w, sk, outcome);
+        await append(w.tx, w.ws, { source: s.module, sourceId: `${sk}:${outcome}`, kind: STOP_RECEIPT, actor: { kind: "system" }, body: { position: e.position, task, outcome, ...(why ? { why } : {}) } });
         break;
       }
       case "emit":
