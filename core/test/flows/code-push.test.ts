@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { AttemptId, type TaskId } from "../../src/kinds/index.ts";
-import { codeHostFor, codePush, gitCache, launcherClient, localCodeHost, openPrFacts, publishParts, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
-import type { ToolResult } from "../../src/writes/index.ts";
+import { codeHostFor, codePush, gitCache, launcherClient, localCodeHost, openPrFacts, proposalRefusal, publishParts, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
 import { secretIn } from "../../src/sources/index.ts";
+import type { ToolResult } from "../../src/writes/index.ts";
 import { comment, createTask, grant, type AttemptCtx } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -405,9 +405,6 @@ test("a module proposal writes only its module path at its base", async () => {
   expect(code(p.got.get("outside"))).toBe("bad_proposal");
   expect(code(p.got.get("secret"))).toBe("bad_proposal");
   expect(code(p.got.get("bearer"))).toBe("bad_proposal");
-  // A manifest declares secrets by name and names its endpoints: neither is a credential.
-  expect(secretIn("secret: slack_live_bot_token\nid_secret: google_client_id\ntoken: https://oauth2.googleapis.com/token\nsecrets:\n  slack_live_bot_token:\n")).toBe(false);
-  expect(secretIn(`token: https://x:${"p".repeat(20)}@h.io/t`)).toBe(true);
   expect(JSON.stringify(p.got.get("hosted"))).not.toContain("sk-or-");
   expect(code(p.got.get("stale"))).toBe("base_moved");
   expect(await main()).toBe(base);
@@ -451,3 +448,20 @@ test("an official module's name is never proposed", async () => {
   await p.push({ name: "o", tool: "propose_module", args: { name: "github", base, files: { "manifest.yaml": "protocol: 2\nname: github\ntitle: G\ndescription: G.\n" }, plan: "x" } });
   expect(code(p.got.get("o"))).toBe("official_module");
 }, 60_000);
+
+test("the proposal credential check: literals refused, references and the modules' own files pass, in linear time", async () => {
+  const base = "a".repeat(40);
+  // A manifest names its secrets and endpoints in credential-named fields; code names them in property reads.
+  expect(proposalRefusal({ name: "hubspot", base, files: { "manifest.yaml": await Bun.file(join(import.meta.dir, "../../modules/hubspot/manifest.yaml")).text() }, plan: "x" })).toBeUndefined();
+  for (const lit of [`const password = "correct_horse_battery";`, "secret: slack_live_bot_token_value", `token = "AbCdEfGh.IjKlMnOpQr"`, `Authorization: Bearer ${"q".repeat(24)}`]) expect(secretIn(lit)).toBe(true);
+  for (const ref of ["token = page.nextPageToken", "Token: z.string().optional()", "secret: ${process.env.X}", `token: "{{ .Values.token }}"`]) expect(secretIn(ref)).toBe(false);
+  for (const f of new Bun.Glob("modules/*/**/*.{ts,yaml,md,json}").scanSync({ cwd: join(import.meta.dir, "../.."), onlyFiles: true })) {
+    if (f.includes("node_modules")) continue;
+    const text = await Bun.file(join(import.meta.dir, "../..", f)).text();
+    expect([f, secretIn(text, { assignments: !f.endsWith("/manifest.yaml") })]).toEqual([f, false]);
+  }
+  const fill = (unit: string) => unit.repeat(Math.ceil(400_000 / unit.length));
+  const started = performance.now();
+  for (const text of [fill("x-"), fill("token-"), fill("a="), `token${" ".repeat(400_000)}`, fill("eyJaaaaaaaa-"), `Bearer${" ".repeat(400_000)}`]) secretIn(text);
+  expect(performance.now() - started).toBeLessThan(2_000);
+});

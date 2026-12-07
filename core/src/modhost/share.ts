@@ -111,7 +111,8 @@ export function exportTree(module: string, entries: TreeEntry[], s: Sensitive): 
   const otherPaths = s.others.map((o) => `modules/${o.name}/`);
   const repo = s.repo.toLowerCase();
 
-  // A proposal's PLAN.md (sandbox/propose.ts) is the instance's record of why, not part of the package.
+  // A proposal's PLAN.md (sandbox/propose.ts) is the instance's record of why: not shared, but part of the folder's digest.
+  const plan = entries.find((e) => e.path === "PLAN.md" && e.bytes);
   const kept = entries.filter((e) => !e.path.split("/").includes("node_modules") && e.path !== "PLAN.md");
   const scan = (file: string, text: string): Finding[] => {
     const out: Finding[] = [];
@@ -176,7 +177,7 @@ export function exportTree(module: string, entries: TreeEntry[], s: Sensitive): 
   for (const f of files) findings.push(...scan(f.path, f.text));
   const unique = [...new Map(findings.map((f) => [`${f.file}|${f.rule}|${f.detail}`, f])).values()];
   if (unique.length) return { findings: unique };
-  return { files: files.map((f) => ({ path: f.path, text: f.text })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)), digest: `sha256:${treeDigest(files)}` };
+  return { files: files.map((f) => ({ path: f.path, text: f.text })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)), digest: `sha256:${treeDigest(plan?.bytes ? [...files, { path: plan.path, bytes: plan.bytes }] : files)}` };
 }
 
 const SHA = z.string().regex(/^[0-9a-f]{40}$/);

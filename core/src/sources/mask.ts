@@ -4,6 +4,7 @@
 // request's key passes it before it is looked up, so both sides match.
 export const MASK = "[secret masked]";
 
+const JWT = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
 const PATTERNS: RegExp[] = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
   /\bPrivateKey\s*=\s*[A-Za-z0-9+/]{42,44}={0,2}/gi, // WireGuard (also PresharedKey below)
@@ -17,7 +18,7 @@ const PATTERNS: RegExp[] = [
   /\bxapp-[A-Za-z0-9-]{10,}/g,
   /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
   /\bAIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g,
-  /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, // JWT
+  JWT,
   /\b\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/g, // Telegram bot token
 ];
 
@@ -49,18 +50,58 @@ export function maskSecrets(text: string, found?: (original: string) => void): s
     .replace(JSON_SECRET, (_m, name: string, value: string) => `${name}"${hide(value.slice(1, -1))}"`);
 }
 
-// Code or a placeholder naming a credential is not one: `token: ${process.env.GITHUB_TOKEN}`, `password: <your-password>`,
-// `secret: "{{ .Values.secret }}"`, `api_key: config.apiKey` (legacy kernel/src/mask-secrets.ts); nor is a manifest's
-// secret name (`secret: slack_bot_token`) or a plain endpoint (`token: https://oauth2.googleapis.com/token`).
-const REFERENCE = /^(?:[a-z][a-z0-9]*(?:_[a-z0-9]+)+$|https?:\/\/[^\s@?#]+$|\$\{[^{}]*\}$|\$[A-Z_][A-Z0-9_]*$|\$\(|%[A-Za-z_]\w*%|\{\{|<[^<>]*>$|(?:process|import|os|env|config|settings|options|props|this|ctx|context|secrets|secret|vars)\.[A-Za-z_$][\w$.]*$)/;
-const isReference = (value: string) => REFERENCE.test(/^["'`]/.test(value) ? value.slice(1, -1) : value);
+// A placeholder naming a credential is not one: `token: ${process.env.GITHUB_TOKEN}`, `password: <your-password>`,
+// `secret: "{{ .Values.secret }}"` (legacy kernel/src/mask-secrets.ts); nor, unquoted, is code reading one:
+// `api_key: config.apiKey`, `token = page.nextPageToken`, `Token: z.string().optional()`.
+const PLACEHOLDER = /^(?:(?:\$\{[^{}]*\}|\\[nrt]|[^\w\s${}])+$|\$[A-Z_][A-Z0-9_]*$|\$\(|%[A-Za-z_]\w*%|\{\{|<[^<>]*>$)/;
+const PROPERTY = /^[A-Za-z_$][\w$]*(?:\([^()]*\))*(?:\??\.[A-Za-z_$][\w$]*(?:\([^()]*\))*)+(?:\(.*)?$/;
+const isReference = (value: string) => (/^["'`]/.test(value) ? PLACEHOLDER.test(value.slice(1, -1)) : PLACEHOLDER.test(value) || PROPERTY.test(value));
 
-/** Whether text holds a literal credential (legacy's gate on proposed code): a known key shape, or a bearer/basic value
- *  or an assignment to a credential name whose value is not a reference. */
-export function secretIn(text: string): boolean {
-  if (PATTERNS.some((p) => new RegExp(p.source, p.flags.replace("g", "")).test(text))) return true;
-  // A value on the next line is a YAML block (`secrets:` then its keys), not the one assigned.
-  for (const m of text.matchAll(ASSIGNMENT)) if (!m[1]?.includes("\n") && !isReference(m[2] ?? "")) return true;
+// ASSIGNMENT's matches, found in linear time on agent-supplied text: one attempt per name run that holds a credential word
+// (ASSIGNMENT itself retries its leading class at every word boundary of a run, which is quadratic).
+const CREDENTIAL_WORD = /password|passwd|secret|token|api[_-]?key/gi;
+const ASSIGNED = /[A-Za-z0-9_-]*["'`]?\s*[:=]\s*("[^"\n]{16,}"|'[^'\n]{16,}'|`[^`\n]{16,}`|[^\s"'`,;]{16,})/y;
+const NAME_RUN = /[A-Za-z0-9_-]*/y;
+function* assignedValues(text: string): Generator<string> {
+  const word = new RegExp(CREDENTIAL_WORD);
+  const assigned = new RegExp(ASSIGNED);
+  const run = new RegExp(NAME_RUN);
+  while (word.exec(text)) {
+    assigned.lastIndex = word.lastIndex;
+    const m = assigned.exec(text);
+    if (m) {
+      yield m[1] ?? "";
+      word.lastIndex = assigned.lastIndex;
+    } else {
+      // Every later credential word in this run ends at the same place and fails the same way.
+      run.lastIndex = word.lastIndex;
+      run.exec(text);
+      word.lastIndex = run.lastIndex;
+    }
+  }
+}
+
+// JWT's test in linear time: only a run's first `eyJ` is tried (a later one in the same run spans less of it).
+function jwtIn(text: string): boolean {
+  const start = /\beyJ/g;
+  const run = new RegExp(NAME_RUN);
+  const rest = /\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8}/y;
+  while (start.exec(text)) {
+    run.lastIndex = start.lastIndex;
+    run.exec(text);
+    rest.lastIndex = run.lastIndex;
+    if (run.lastIndex - start.lastIndex >= 8 && rest.test(text)) return true;
+    start.lastIndex = run.lastIndex;
+  }
+  return false;
+}
+
+/** Whether text holds a literal credential (legacy's gate on proposed code): a known key shape, a bearer or basic value, or
+ *  (unless `assignments` is false) an assignment to a credential name whose value is not a reference. A module manifest is
+ *  scanned without assignments: its credential-named fields hold secret names and endpoints by contract. */
+export function secretIn(text: string, o: { assignments?: boolean } = {}): boolean {
+  if (jwtIn(text) || PATTERNS.some((p) => p !== JWT && new RegExp(p.source, p.flags.replace("g", "")).test(text))) return true;
   for (const m of text.matchAll(BEARER)) if (!isReference(m[2] ?? "")) return true;
+  if (o.assignments !== false) for (const v of assignedValues(text)) if (!isReference(v)) return true;
   return false;
 }
