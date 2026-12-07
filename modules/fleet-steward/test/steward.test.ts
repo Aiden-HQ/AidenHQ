@@ -914,6 +914,13 @@ test("a cut-only scope whose last counted pass was complete quotes no shortfall"
   assert.match(cut!.reason, /the rate reserve ended this pass/);
 });
 
+test("a scope whose writer never records completion says so instead of calling its latest pass a cut", () => {
+  const [silent] = shortScopes([{ source: "security", scope: "image:acme/board:local", total: null, fetched: null, short: false,
+    latest_at: "2026-12-07T09:00:00Z", latest_finished: false, reports_completion: false, last_finished_at: null }]);
+  assert.match(silent!.reason, /the writer does not record completion; the latest pass at 2026-12-07T09:00:00\.000Z wrote its rows without a finished marker/);
+  assert.doesNotMatch(silent!.reason, /was cut/);
+});
+
 test("a short scope with no cut detail records that rather than inventing a reason, and fences a quoted one", () => {
   const [bare] = shortScopes([{ source: "hubspot", scope: "contacts", total: 5000, short: true, fetched: 200, latest_at: "2026-12-06T09:00:00Z", latest_finished: false }]);
   assert.match(bare!.reason, /the latest pass at .* was cut for a reason not recorded/);
