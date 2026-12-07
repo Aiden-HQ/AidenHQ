@@ -461,16 +461,17 @@ test("a resync clears a run of refusals still under the bound, so the next refus
     await s.w.q(
       `update core.source_scopes set state = 'live', auth = '{"cause":"sso","message":"Access blocked by SAML SSO","url":"https://github.com/orgs/o/sso","fails":2,"walk":"live"}', fails = 2 where scope = 'c1'`,
     );
-    // The owner fixes the SSO and clicks Resync: the run is cleared, so a later refusal starts the count over.
-    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
-    const cleared = await s.scope();
-    expect(cleared.auth).toBeNull();
-    expect(cleared.state).toBe("live");
-    // One refusal after the owner's fix is the first, not the third: the scope keeps its cadence, no 30-minute backoff.
+    // The owner fixes the SSO and clicks Resync: the run is cleared, so a later refusal starts the count over. The resync
+    // makes the scope due at once, so its next vendor answer (one refusal) is scripted first and that pass is the one awaited.
     const sso = { cause: "sso" as const, message: "Access blocked by SAML SSO", url: "https://github.com/orgs/o/sso" };
     v.script.push(() => ({ needsAuthorization: sso }));
-    await s.nextPass("c1");
-    const after = await s.scope();
+    const before = Number((await s.scope()).runs);
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    // One refusal after the owner's fix is the first, not the third: the scope keeps its cadence, no 30-minute backoff.
+    const after = await until("the pass after the resync", async () => {
+      const r = await s.scope();
+      return Number(r.runs) > before && r.live_run === null && r;
+    });
     expect(after.auth).toMatchObject({ fails: 1 });
     expect(after.state).not.toBe("needs_authorization");
     expect(new Date(after.next_at).getTime() - s.now().getTime()).toBeLessThan(2 * MIN);

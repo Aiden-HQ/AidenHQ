@@ -56,6 +56,8 @@ test("a signed button press and slash command become slack.action and slack.comm
   // first reconcile makes the worker learn which Slack team it is.
   await h.db.owner.pool.query("insert into core.connection_accounts (workspace_id, connection, account, is_default) values ($1, 'slack', $2, true) on conflict do nothing", [h.ws, ACCOUNT]);
   await h.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'slack', $2, '2020-01-01') on conflict do nothing", [h.ws, ACCOUNT]);
+  // The scheduler's own reconcile ran once at start, before these rows existed, and next runs a minute on: ask for it now.
+  expect(await h.core.sources?.reconcile(h.ws, "slack", ACCOUNT)).toBeUndefined();
   await until("the worker learns the account's team", async () => (await h?.db.owner.pool.query("select 1 from mod_slack.teams where account = $1 and team = $2", [ACCOUNT, TEAM]))?.rowCount === 1);
   // An account that signed in to the team earlier and is no longer reconciled (alphabetically first) does not take its events.
   await h.db.owner.pool.query("insert into mod_slack.teams (account, team, learned_at) values ('aaa-gone', $1, now() - interval '1 day')", [TEAM]);
