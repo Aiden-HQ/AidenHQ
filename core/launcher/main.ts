@@ -8,6 +8,7 @@ import { loadConfig, type Config } from "./config.ts";
 import { boxes, docker } from "./docker.ts";
 import { boxServer } from "./forward.ts";
 import { joinMembers } from "./appnet.ts";
+import { retireOldRunners } from "./runner.ts";
 import { Hint, LABEL, LAUNCHER_HEADER } from "./protocol.ts";
 
 const SWEEP_MS = 5000;
@@ -69,6 +70,7 @@ const sweep = async (cfg: Config) => {
   const list = await boxes();
   for (const b of list) if (b.state === "running" && b.deadline !== null && b.deadline < Date.now()) await docker(["kill", b.name]);
   await sweepJobs(cfg.state, list, Date.now());
+  await retireOldRunners(list, cfg.ciRunnerImage);
   await joinMembers(cfg.apps.members);
 };
 

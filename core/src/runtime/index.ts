@@ -30,6 +30,7 @@ import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
 import { bindBoxOps } from "./box-ops.ts";
 import { bindCodeHostFns, bindRepairFn, moduleFacts, securityPrsFrom } from "./codehost.ts";
 import { bindCheckFns, bindLocalRepoFns, type Checks } from "./checks.ts";
+import { registerRunnerOps, startCiRunners } from "./ci-runners.ts";
 
 export { declsOf, type BoardOpts } from "./board.ts";
 export { retireApps, type AppImages } from "./apps.ts";
@@ -252,6 +253,7 @@ export async function startCore(
   if (host) bindCodeHostFns(host, store, host.registry.ws, publish && sb ? { ...publish, holderTools, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs } : undefined);
   const git = sb ? gitCache(sb.dataDir, sb.codeHost) : undefined;
   if (host && git && sb) bindRepairFn(host, git, sb.scope.listed);
+  if (host) registerRunnerOps(host);
   const launcher = sb ? launcherClient({ url: sb.launcher.url, key: sb.launcher.key }) : undefined;
   const now = deps.now ?? (() => new Date());
   // Check runs (phase 6), served to the modules that declare `checks:` (and the local code host's merges) through the host API.
@@ -492,6 +494,8 @@ export async function startCore(
           { backstopMs: sb.backstopMs ?? 5000 },
         )
       : undefined;
+  // The self-hosted CI runners, behind the same reopen gate: a held core never registers runners beside legacy's.
+  const runners = host && launcher && sb ? startCiRunners({ store, host, ws: host.registry.ws, view, launcher, whenOpen: () => opened, ...(sb.githubApi ? { api: sb.githubApi } : {}) }) : undefined;
   // Repo images on their schedule, behind the same reopen gate; the computer image is every repo image's base.
   const prebuilder =
     sb && launcher && git
@@ -679,7 +683,11 @@ export async function startCore(
       tools: readTools(store, tools, limits),
       render: resultText,
       gateway: { limits, price: sb.price, openrouterKey: sb.openrouterKey, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}), ...(sb.upstream ? { upstream: sb.upstream } : {}) },
-      wake: reconciler.wake,
+      // A box's container ended: the sandbox reconciler looks, and a runner's slot starts its next runner.
+      wake: () => {
+        reconciler.wake();
+        runners?.wake();
+      },
       ...(boxOp ? { boxOp } : {}),
     });
     // The listener's reopen gate answers 503 before it is open: nothing bills spend from a held kernel, and the harness retries.
@@ -695,6 +703,7 @@ export async function startCore(
     view,
     ...(host ? { modules: host } : {}),
     ...(boxOp ? { boxOp } : {}),
+    ...(runners ? { runners } : {}),
     ...(notices ? { notices } : {}),
     ...(sd && listeners ? { sources: sourcesApi(sd, listeners) } : {}),
     ...(http ? { http } : {}),
@@ -728,6 +737,7 @@ export async function startCore(
       await board?.close();
       await prebuilder?.close();
       await reconciler?.close();
+      await runners?.close();
       await writers?.hostApply.close();
       await view.close();
       await writers?.consumer.close();

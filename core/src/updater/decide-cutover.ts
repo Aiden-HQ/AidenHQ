@@ -223,6 +223,9 @@ type CheckedFacts = {
   warehouseReadOnly: boolean;
   /** Legacy compose services in the new core's project that hold a name the held core starts before reopen. */
   clashes: string[];
+  /** The CI runners legacy keeps enabled while its ci module is on, and whether the target release ships their image. */
+  ciRunners?: number;
+  runnerImage?: boolean;
 };
 
 /** The host-side reasons `checked` stops (the release and owner verdict comes from the importer). Empty: go on. */
@@ -244,5 +247,58 @@ export function checkedProblems(f: CheckedFacts): string[] {
   if (f.frozen) out.push("legacy is already frozen: run aidenhq-freeze off first");
   if (f.warehouseReadOnly) out.push("the legacy warehouse is already read-only: reset its default_transaction_read_only first");
   if (f.clashes.length) out.push(`legacy compose services clash with the new core's: ${f.clashes.join(", ")}`);
+  if ((f.ciRunners ?? 0) > 0 && f.runnerImage === false) out.push(`legacy runs ${f.ciRunners} CI runners, but the target release ships no ci-runner image: private repositories' CI would stop`);
+  return out;
+}
+
+// ---- the CI runners (legacy `aidenhq-ci-runner@[<org>-]<n>` user units; the new core's `ci_runners` setting)
+
+/** What legacy's instance says about its runners: whether its ci module is on, the fleet org and the other orgs' runner group. */
+export type CiFacts = { enabled: boolean; fleetOrg: string | null; group: string };
+export type RunnerCount = { org: string; count: number };
+export const RUNNER_UNIT = /^aidenhq-ci-runner@(.+)\.service$/;
+// A GitHub organization or user name, as the setting stores it.
+const ORG = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
+
+/**
+ * Each org's enabled runner units, exactly as legacy ran them: `@<n>` serves the fleet org, `@<org>-<n>` that org (an org name may
+ * hold dashes: the number is after the last one). Enabled is what the owner declared, whether the unit runs, waits out a refused
+ * token (activating) or failed. Fleet units without a fleet org, and ids that name no org, are `unnamed`: legacy could not run them.
+ * The one conversion the dry run, `checked` and every import stage use.
+ */
+export function ciRunnerCounts(units: readonly LegacyUnit[], fleetOrg: string | null): { counts: RunnerCount[]; unnamed: number } {
+  const by = new Map<string, RunnerCount>();
+  let unnamed = 0;
+  for (const u of units) {
+    const id = u.scope === "user" && u.enabled ? RUNNER_UNIT.exec(u.name)?.[1] : undefined;
+    if (id === undefined) continue;
+    const org = /^\d+$/.test(id) ? fleetOrg : (/^(.+)-\d+$/.exec(id)?.[1] ?? null);
+    if (!org || !ORG.test(org)) {
+      unnamed++;
+      continue;
+    }
+    const k = org.toLowerCase();
+    const c = by.get(k) ?? { org, count: 0 };
+    c.count++;
+    by.set(k, c);
+  }
+  const fleet = fleetOrg?.toLowerCase();
+  const counts = [...by.values()].sort((a, b) => (a.org.toLowerCase() === fleet ? -1 : b.org.toLowerCase() === fleet ? 1 : a.org.localeCompare(b.org)));
+  return { counts, unnamed };
+}
+
+/** The `ci_runners` value for these counts ("" for none). */
+export const ciRunnersValue = (counts: readonly RunnerCount[]): string => counts.map((c) => `${c.org}:${c.count}`).join(" ");
+
+/** The dry run's lines for the runners: each org with its count and the runner group it registers in. */
+export function ciRunnerLines(units: readonly LegacyUnit[], ci: CiFacts): string[] {
+  const { counts, unnamed } = ciRunnerCounts(units, ci.fleetOrg);
+  const total = counts.reduce((n, c) => n + c.count, 0) + unnamed;
+  if (!ci.enabled) return total ? [`ci runners: legacy's ci module is off, so its ${total} enabled runner units are not carried`] : [];
+  if (!total) return ["ci runners: legacy has none enabled"];
+  const fleet = ci.fleetOrg?.toLowerCase();
+  const group = (org: string) => (org.toLowerCase() === fleet ? "Default group" : ci.group ? `group ${ci.group}` : "no runner group set: they wait for ci_org_runner_group");
+  const out = counts.map((c) => `ci runners: ${c.org} x${c.count} (${group(c.org)})`);
+  if (unnamed) out.push(`ci runners: ${unnamed} runner units name no org legacy could serve (no github_fleet_org for @<n>): not carried`);
   return out;
 }

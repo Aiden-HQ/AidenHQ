@@ -27,6 +27,7 @@ export { globRe, KeptEntry, REPAIR_LOCKS, type RepairAsk, type RepairMerge } fro
 export { type GatewayDeps } from "./gateway.ts";
 export { readTools, type ReadTool, type ReadTools } from "./tools.ts";
 export { launcherApps } from "./apps.ts";
+export { desiredRunners, mintRunnerToken, RunnerPlan, startRunners, type Mint, type RunnerDeps } from "./runners.ts";
 export { sandboxRoutes, type SandboxDeps, type SandboxRoute } from "./listener.ts";
 export { launcherClient, type LauncherClient } from "./client.ts";
 export { launcherJobs, type JobOutcome, type JobPort, type JobRun } from "./job.ts";

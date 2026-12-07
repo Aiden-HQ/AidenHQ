@@ -19,6 +19,9 @@ import type { Host } from "./run.ts";
 export type Result = { code: number; out: string; err: string };
 /** One process to run. `stdinFile` feeds it a file and `stdoutFile` receives its output (a dump is never held in memory). `env` adds
  * variables to the child's environment: a secret a child passes on by name (`docker ... -e NAME`) never appears in any argv. */
+/** computer-net.sh's environment for the CI runners' network: legacy aidenhq-ci's values, the ones the launcher checks
+ * (launcher/runner.ts CI_NET, a test keeps them equal); no host port, no app bridges. */
+export const CI_NET_ENV: Record<string, string> = { NET: "aidenhq-ci", BRIDGE: "ahq-ci", SUBNET: "10.231.4.0/24", GATEWAY: "10.231.4.1", GATEWAY_PORT: "", APP_BRIDGES: "", TABLE: "aidenhq_ci" };
 export type Exec = (argv: string[], o?: { stdinFile?: string; stdoutFile?: string; timeoutMs?: number; env?: Record<string, string> }) => Promise<Result>;
 
 export const exec: Exec = async (argv, o = {}) => {
@@ -150,6 +153,8 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     const script = o.computerNet ?? join(paths.opt, "computer-net.sh");
     if (!o.computerNet) writeWhole(script, computerNetScript, 0o755);
     await ok(["bash", script], "the computers network");
+    // The CI runners' network (legacy aidenhq-ci's values, so a migrated host's is adopted): nothing on the host open to it, no app rules.
+    await ok(["bash", script], "the CI runners' network", { env: CI_NET_ENV });
   }
 
   // Seed the kernel's own secrets, provision the container-mounted vault files, learn the workspace an adapter needs, write the compose file and the manifest it is for.

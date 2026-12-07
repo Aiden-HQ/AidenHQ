@@ -45,6 +45,8 @@ export function legacyConnections(root: string, legacy: z.infer<typeof GrantsJso
   const installed = z.object({ mcp_servers: z.record(z.string(), z.unknown()).optional() }).parse(existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : {});
   return new Set([...Object.keys(installed.mcp_servers ?? {}), ...Object.values(legacy.agents).flatMap((g) => Object.keys(g.tools))]);
 }
+/** The `ci_runners` value the cutover verb passes: space-separated `org:count` (the verb's own check is the same). */
+export const CI_RUNNERS = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}:[1-9][0-9]{0,2}( [A-Za-z0-9][A-Za-z0-9-]{0,38}:[1-9][0-9]{0,2})*$/;
 /** Legacy settings whose default the new core changed: an install that never set one ran legacy's default, which is carried. */
 export const LEGACY_DEFAULTS: Record<string, unknown> = { primer_mode: "self-host" };
 /** Legacy `settings.edge` fields the new core keeps as settings of its own, each as that setting's value. */
@@ -203,6 +205,16 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   for (const key of Object.keys(edge).filter((k) => !(k in EDGE_SETTINGS))) {
     counts.legacy++;
     list("setting", `edge.${key}`, EDGE_DROPPED[key] ?? "no setting of the new core holds it: not carried", "edge");
+  }
+  // Legacy's CI runners: not an instance setting but the runner units the host had enabled, counted per org by the cutover verb.
+  if (ctx.ciRunners) {
+    counts.legacy++;
+    if (!catalog.decl("ci_runners")) list("setting", "ci_runners", `no module declares ci_runners in the new core: legacy's runners (${ctx.ciRunners}) are not carried`, "unknown_key");
+    else {
+      const r = await saveIfDiffers(ctx, { kind: "setting", key: "ci_runners" }, ctx.ciRunners);
+      if (r === "saved") counts.imported++;
+      else if (typeof r === "object" && "refused" in r) list("setting", "ci_runners", r.refused, "refused");
+    }
   }
   // Each app's own state (its share, secrets and volume) is the tail's `apps` step, which lists every app.
 

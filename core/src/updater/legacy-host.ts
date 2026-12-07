@@ -4,7 +4,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
-import { type AppHostFacts, type ConnectionHostFacts, type LegacyContainer, type LegacyUnit, isLegacyUnit } from "./decide-cutover.ts";
+import { type AppHostFacts, type CiFacts, type ConnectionHostFacts, type LegacyContainer, type LegacyUnit, RUNNER_UNIT, isLegacyUnit } from "./decide-cutover.ts";
 import { type Exec, exec as realExec } from "./host.ts";
 import { holdLock } from "./state.ts";
 
@@ -54,6 +54,11 @@ export interface LegacyHost {
   status(): Promise<FreezeStatus>;
   /** Ids of the jobs the legacy kernel holds admitted or running. */
   runningJobs(): Promise<string[]>;
+  /** Legacy's ci module on or off (config/modules.json), its fleet org and other orgs' runner group (instance.yaml settings). */
+  ciFacts(): Promise<CiFacts>;
+  /** One pass of the CI runners' drain (legacy fleet-pause): every runner unit up whose container runs no job (no `Runner.Worker`)
+   * is stopped, never disabled; with `force` the busy ones too. `busy`: the units that had a job. Rollback starts them again. */
+  drainRunners(force: boolean): Promise<{ stopped: string[]; busy: string[] }>;
   /** Stops every legacy container that acts on what it reads, keeping the push transports, Paperclip, the warehouse and the agents' computers. */
   stopWriters(): Promise<void>;
   /** Paperclip's database read-only and its other sessions ended (its UI and API take no write the dump would miss), with
@@ -107,6 +112,15 @@ export const RESET_SQL = "DO $$BEGIN EXECUTE format('ALTER DATABASE %I RESET def
 export const WRITABLE_SESSION = "-c default_transaction_read_only=off";
 
 const DRAIN_KILL_GRACE_MS = 10_000;
+// Docker's answer for an id it no longer has.
+const GONE = /no such (object|container)/i;
+const readJsonFile = (file: string): unknown => {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+};
 const KERNEL_EXIT_MS = 10 * 60_000;
 const PC_PG = ["-h", "127.0.0.1", "-p", "54329", "-U", "paperclip", "-d", "paperclip"];
 
@@ -172,14 +186,16 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       if (ours) out.push({ id, name: cname, project, service, running: state === "running", restart: "" });
     }
     if (!out.length) return out;
-    const policies = await ok(["docker", "inspect", "--format", "{{.Id}}\t{{.HostConfig.RestartPolicy.Name}}\t{{.HostConfig.RestartPolicy.MaximumRetryCount}}", ...out.map((c) => c.id)], "reading restart policies");
+    // An ephemeral runner container (`--rm`) may be gone since the listing: it is dropped, never a failure.
+    const policies = await run(["docker", "inspect", "--format", "{{.Id}}\t{{.HostConfig.RestartPolicy.Name}}\t{{.HostConfig.RestartPolicy.MaximumRetryCount}}", ...out.map((c) => c.id)]);
+    if (policies.code !== 0 && !GONE.test(policies.err)) throw new Error(`reading restart policies failed (exit ${policies.code}): ${(policies.err || policies.out).trim().slice(0, 400)}`);
     const policy = new Map<string, string>();
     for (const line of policies.out.split("\n")) {
       const [id, name, retries] = line.split("\t");
       // `--restart` takes on-failure's retry limit after a colon; the other policies have none.
-      if (id && name) policy.set(id, name === "on-failure" && retries && retries !== "0" ? `${name}:${retries}` : name);
+      if (id) policy.set(id, name === "on-failure" && retries && retries !== "0" ? `${name}:${retries}` : (name ?? ""));
     }
-    return out.map((c) => ({ ...c, restart: policy.get(c.id) ?? "" }));
+    return out.flatMap((c) => (policy.has(c.id) || policies.code === 0 ? [{ ...c, restart: policy.get(c.id) ?? "" }] : []));
   }
 
   const warehouse = (rec: LegacyRecord) => {
@@ -214,9 +230,18 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     return pc;
   };
 
-  const stop = async (ids: string[]) => {
-    if (ids.length) await ok(["docker", "stop", ...ids], "stopping legacy containers");
+  // A container listed a moment ago may be gone by now (an ephemeral CI runner removes itself when its job ends): a failed call is
+  // made again on the ids still present, and fails only when one of those fails.
+  const onPresent = async (argv: string[], ids: string[], what: string) => {
+    if (!ids.length) return;
+    if ((await run([...argv, ...ids])).code === 0) return;
+    const present = new Set((await containers()).map((c) => c.id));
+    const left = ids.filter((id) => present.has(id));
+    if (left.length) await ok([...argv, ...left], what);
   };
+  const stop = (ids: string[]) => onPresent(["docker", "stop"], ids, "stopping legacy containers");
+  // A policy is turned off only where there is one: an ephemeral runner's `--rm` container has none, and Docker refuses to set one on it.
+  const restartOff = (cs: LegacyContainer[], what: string) => onPresent(["docker", "update", "--restart=no"], cs.filter((c) => c.restart !== "no").map((c) => c.id), what);
   const unitsBy = (rec: LegacyRecord, scope: LegacyUnit["scope"], pick: (u: LegacyUnit) => boolean = () => true) => rec.units.filter((u) => u.scope === scope && pick(u)).map((u) => u.name);
   const envOf = () => (existsSync(join(root, ".env")) ? readFileSync(join(root, ".env"), "utf8") : "");
   const envValue = (key: string) => [...envOf().matchAll(new RegExp(`^\\s*${key}=["']?([^"'\\n]+)["']?\\s*$`, "gm"))].pop()?.[1]?.trim();
@@ -304,7 +329,8 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         // A template (`name@.service`) is not a unit that runs: its instances are.
         for (const n of (await listNames(scope)).filter((n) => isLegacyUnit(n) && !n.includes("@."))) {
           const enabled = (await run([...c, "is-enabled", n])).out.trim() === "enabled";
-          const active = (await run([...c, "is-active", n])).out.trim() === "active";
+          // A unit waiting out a refused token in its ExecStartPre (a CI runner) is activating: it runs, and rollback starts it again.
+          const active = ["active", "activating", "reloading"].includes((await run([...c, "is-active", n])).out.trim());
           out.push({ name: n, scope, enabled, active });
         }
       }
@@ -415,6 +441,25 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     freeze: (on) => freezeCli(on ? "on" : "off"),
     status: () => freezeCli("status"),
     runningJobs: async () => (await jobs()).map((j) => j.id),
+    async ciFacts() {
+      const modules = z.array(z.object({ name: z.string(), enabled: z.boolean() }).loose()).catch([]).parse(readJsonFile(join(root, "config", "modules.json")));
+      const set = envValue("AIDENHQ_INSTANCE_DIR");
+      const file = set ? join(isAbsolute(set) ? set : join(root, set), "instance.yaml") : null;
+      const settings = z.object({ settings: z.record(z.string(), z.unknown()).nullish() }).loose().catch({}).parse(file && existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : {}).settings ?? {};
+      const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+      return { enabled: modules.some((m) => m.name === "ci" && m.enabled), fleetOrg: text(settings.github_fleet_org) || null, group: text(settings.ci_org_runner_group) };
+    },
+    async drainRunners(force) {
+      const c = await ctl("user");
+      const listed = await ok([...c, "list-units", "--all", "--no-legend", "--plain", "aidenhq-ci-runner@*"], "listing the legacy CI runner units");
+      const up = listed.out.split("\n").map((l) => l.trim().split(/\s+/)).filter(([u, , active]) => u && RUNNER_UNIT.test(u) && ["active", "activating", "reloading"].includes(active ?? "")).map(([u]) => u ?? "");
+      const busy: string[] = [];
+      // Only a job starts Runner.Worker; an idle runner has just Runner.Listener. The container is named by ops/ci-runner.sh.
+      for (const u of up) if (/Runner\.Worker/.test((await run(["docker", "top", u.replace(RUNNER_UNIT, "aidenhq-ci-runner-$1")])).out)) busy.push(u);
+      const stopped = force ? up : up.filter((u) => !busy.includes(u));
+      if (stopped.length) await ok([...c, "stop", ...stopped], "stopping legacy CI runner units");
+      return { stopped, busy };
+    },
     async stopWriters() {
       await stop((await containers()).filter((c) => c.running && !INGRESS.has(c.service) && !isWarehouse(c) && !isPaperclip(c) && !isComputer(c)).map((c) => c.id));
     },
@@ -452,9 +497,10 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         const names = unitsBy(rec, scope);
         if (names.length) await ok([...(await ctl(scope)), "disable", "--now", ...names], `stopping legacy ${scope} units`);
       }
-      const ids = (await containers()).filter((c) => !isWarehouse(c)).map((c) => c.id);
-      if (ids.length) await ok(["docker", "update", "--restart=no", ...ids], "turning legacy restart policies off");
-      await stop(ids);
+      // Listed after the units stopped: a runner unit's last container may have gone with it.
+      const left = (await containers()).filter((c) => !isWarehouse(c));
+      await restartOff(left, "turning legacy restart policies off");
+      await stop(left.map((c) => c.id));
       // The unit stops when its wrapper exits; the kernel itself drains its writes first. The tail reads its stores after that.
       for (let waited = 0; await kernelRunning(); waited += 2_000) {
         if (waited >= KERNEL_EXIT_MS) throw new Error("the legacy kernel is still draining after 10 minutes");
@@ -496,11 +542,9 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       }
       // A legacy apply queued behind the lock this process holds would run once it exits: end it now.
       await ok([...(await ctl("user")), "stop", "aidenhq-apply-*"], "ending queued legacy applies");
-      const still = (await containers()).map((c) => c.id);
-      if (still.length) {
-        await ok(["docker", "update", "--restart=no", ...still], "removing legacy restart policies");
-        await stop(still);
-      }
+      const still = await containers();
+      await restartOff(still, "removing legacy restart policies");
+      await stop(still.map((c) => c.id));
     },
     async delete(rec) {
       const home = join("/home", await userName());
@@ -513,12 +557,11 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         for (const n of new Set(names.map((n) => n.replace(/@[^.]+\./, "@.")))) rmSync(join(dir, n), { force: true });
         await ok([...c, "daemon-reload"], `reloading ${scope} units`);
       }
-      const ids = (await containers()).map((c) => c.id);
-      if (ids.length) await ok(["docker", "rm", "-f", ...ids], "removing legacy containers");
+      await onPresent(["docker", "rm", "-f"], (await containers()).map((c) => c.id), "removing legacy containers");
     },
     async restore(rec) {
       const present = new Set((await containers()).map((c) => c.id));
-      for (const c of rec.containers.filter((c) => present.has(c.id) && c.restart)) await ok(["docker", "update", `--restart=${c.restart}`, c.id], `restoring ${c.name}'s restart policy`);
+      for (const c of rec.containers.filter((c) => present.has(c.id) && c.restart && c.restart !== "no")) await ok(["docker", "update", `--restart=${c.restart}`, c.id], `restoring ${c.name}'s restart policy`);
       const start = rec.containers.filter((c) => c.running && present.has(c.id)).map((c) => c.id);
       if (start.length) await ok(["docker", "start", ...start], "starting legacy containers");
       for (const scope of scopes) {

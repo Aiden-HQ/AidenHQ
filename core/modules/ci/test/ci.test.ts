@@ -1,77 +1,54 @@
 import { afterEach, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { parseManifest } from "@aidenhq/core-sdk";
-import { parse } from "yaml";
-import { ciWorld, type CiWorld } from "./world.ts";
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+import { plan } from "../src/plan.ts";
 
-let h: CiWorld | undefined;
+// The ci module through the production settings binding: the real module, a stand-in github (its `requires`), settings
+// saved as the owner saves them, and the plan read as the kernel's runner reconciler reads it (`runners:plan`).
+const here = new URL("..", import.meta.url).pathname;
+
+function root(): string {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-ci-"));
+  cpSync(here, join(dir, "ci"), { recursive: true, filter: (p) => !p.includes("/test") });
+  mkdirSync(join(dir, "github"), { recursive: true });
+  writeFileSync(join(dir, "github", "manifest.yaml"), "protocol: 2\nname: github\ntitle: github\ndescription: A stand-in for the github module.\n");
+  return dir;
+}
+
+let h: HostWorld | undefined;
 afterEach(async () => {
   await h?.close();
   h = undefined;
 });
 
-let pos = 100;
-const changed = () => ({ position: String(pos++), source: "core", kind: "settings.changed", actor: { kind: "owner" }, body: { subjects: ["ci_runners"] } });
-async function sync(x: CiWorld, event = changed()) {
-  const r = await x.host.workers.invoke("ci", "subscriber:ci.sync", { events: [event] }, 20_000);
-  if (!("ok" in r)) throw new Error(`subscriber failed: ${r.why}`);
-  return Array.isArray(r.value) ? r.value : [];
+async function set(w: HostWorld, key: string, value: unknown) {
+  const [cur] = await w.core.settings.read(w.ws, [{ kind: "setting", key }]);
+  const r = await w.core.settings.save(w.ws, { changes: [{ subject: { kind: "setting", key }, value, base: cur?.rev ?? 0 }], by: { kind: "system" }, authority: "owner", via: "board" });
+  if ("kind" in r) throw new Error(`saving ${key}: ${r.why}`);
 }
-const runners = async (x: CiWorld) => (await x.db.owner.pool.query("select org, state from mod_ci.runners order by org")).rows;
-const plan = async (x: CiWorld) => {
-  const r = await x.host.workers.invoke("ci", "tool:ci.ci_runners", {}, 20_000, { bound: { connection: "ci", account: "default" } });
-  return "ok" in r ? r.value : r.why;
-};
+async function planOf(w: HostWorld) {
+  const r = await w.host.workers.invoke("ci", "runners:plan", {}, 20_000);
+  if (!("ok" in r)) throw new Error(`runners:plan failed: ${r.why}`);
+  return r.value;
+}
 
-test("runner registers for a listed repo and is removed when unlisted", async () => {
-  h = await ciWorld({ ci_runners: 0, ci_runner_repos: "Aiden-HQ/AidenHQ other-org/app", ci_org_runner_group: "aidenhq", github_fleet_org: "aidenhq-alpha" });
-  // A fresh install runs no runner: nothing is asked for while the slots are zero.
-  expect(await sync(h)).toEqual([]);
-  expect(await runners(h)).toEqual([]);
-
-  h.settings.ci_runners = 2;
-  const delivered = changed();
-  const first = await sync(h, delivered);
-  // The same delivery again (a crash before the checkpoint) returns the same requests.
-  expect(await sync(h, delivered)).toEqual(first);
-  // The fleet org joins its Default group; another org's runners register only into the restricted group.
-  expect(first.map((e) => e.args)).toEqual([{ org: "aidenhq-alpha" }, { org: "Aiden-HQ", runner_group: "aidenhq" }, { org: "other-org", runner_group: "aidenhq" }]);
-  expect(first.every((e) => e.kind === "call" && e.connection === "github" && e.tool === "runner_registration_token")).toBe(true);
-  expect(await runners(h)).toEqual([
-    { org: "Aiden-HQ", state: "requested" },
-    { org: "aidenhq-alpha", state: "requested" },
-    { org: "other-org", state: "requested" },
-  ]);
-  // A token lasts an hour: the next CI setting change asks for fresh ones, while a change to another module's setting asks for nothing.
-  expect((await sync(h)).length).toBe(3);
-  expect(await sync(h, { ...changed(), body: { subjects: ["timezone"] } })).toEqual([]);
-  expect(await plan(h)).toMatchObject({ slots: 2, group: "aidenhq", waiting: [] });
-
-  // Unlisting a repo's org removes its registration and asks for nothing new for it.
-  h.settings.ci_runner_repos = "Aiden-HQ/AidenHQ";
-  expect((await sync(h)).map((e) => e.args.org)).toEqual(["aidenhq-alpha", "Aiden-HQ"]);
-  expect(await runners(h)).toEqual([
-    { org: "Aiden-HQ", state: "requested" },
-    { org: "aidenhq-alpha", state: "requested" },
-    { org: "other-org", state: "removed" },
-  ]);
-  // Back to zero slots: every registration is removed.
-  h.settings.ci_runners = 0;
-  expect(await sync(h)).toEqual([]);
-  expect((await runners(h)).every((r) => r.state === "removed")).toBe(true);
-  // An org that comes back asks again.
-  h.settings.ci_runners = 1;
-  h.settings.ci_runner_repos = "other-org/app";
-  expect((await sync(h)).map((e) => e.args.org)).toEqual(["aidenhq-alpha", "other-org"]);
-  // No row holds a token, only the org and the state.
-  expect(Object.keys((await runners(h))[0] ?? {})).toEqual(["org", "state"]);
+test("the plan is the owner's settings, read through the production binding", async () => {
+  h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000 });
+  if (!h.host.registry.modules.has("ci")) throw new Error(`ci did not load: ${JSON.stringify([...h.host.registry.refused])}`);
+  // A fresh install runs no runner.
+  expect(await planOf(h)).toEqual({ runners: [], group: "", repos: ["Aiden-HQ/AidenHQ", "Aiden-HQ/aidenhq-distro"] });
+  await set(h, "ci_runners", "aidenhq-alpha:4 Aiden-HQ:1 other:0");
+  await set(h, "ci_org_runner_group", "ex44");
+  await set(h, "ci_runner_repos", "Aiden-HQ/AidenHQ");
+  expect(await planOf(h)).toEqual({ runners: [{ org: "aidenhq-alpha", slots: 4 }, { org: "Aiden-HQ", slots: 1 }], group: "ex44", repos: ["Aiden-HQ/AidenHQ"] });
+  // A value the setting's pattern refuses never lands.
+  const [cur] = await h.core.settings.read(h.ws, [{ kind: "setting", key: "ci_runners" }]);
+  const bad = await h.core.settings.save(h.ws, { changes: [{ subject: { kind: "setting", key: "ci_runners" }, value: "org:4; rm -rf /", base: cur?.rev ?? 0 }], by: { kind: "system" }, authority: "owner", via: "board" });
+  expect("kind" in bad).toBe(true);
 });
 
-test("another org's runners wait for their restricted group and are never registered into a Default group", async () => {
-  h = await ciWorld({ ci_runners: 1, ci_runner_repos: "other-org/app", ci_org_runner_group: "", github_fleet_org: "aidenhq-alpha" });
-  expect((await sync(h)).map((e) => e.args)).toEqual([{ org: "aidenhq-alpha" }]);
-  expect(await plan(h)).toMatchObject({ waiting: ["other-org"] });
-  h.settings.ci_org_runner_group = "restricted";
-  expect((await sync(h)).map((e) => e.args)).toEqual([{ org: "aidenhq-alpha" }, { org: "other-org", runner_group: "restricted" }]);
-  expect(await plan(h)).toMatchObject({ waiting: [] });
+test("plan: last entry per org wins, zero asks for none, malformed entries and repos are skipped", () => {
+  expect(plan({ runners: "a:1 B:2 a:3 c:0 bad", repos: "o/r nope x/y", group: " g " })).toEqual({ runners: [{ org: "a", slots: 3 }, { org: "B", slots: 2 }], group: "g", repos: ["o/r", "x/y"] });
 });

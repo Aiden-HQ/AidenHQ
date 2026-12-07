@@ -10,9 +10,10 @@ import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { ensureAppNetwork, memberHosts, removeAppNetwork } from "./appnet.ts";
 import { appNetwork, appVolume, baseDir, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
-import { type AppSpec, type AppStatus, appRunId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
+import { type AppSpec, type AppStatus, type RunnerSpec, appRunId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 import { claudeBox, EXEC_ROUTE } from "./claude-box.ts";
+import { ciNetworkReady, runnerBusy, startRunner } from "./runner.ts";
 
 class Problem extends Error {
   status: number;
@@ -128,7 +129,7 @@ export function controlServer(cfg: Config, runtime: string) {
 
   const dir = (b: Box) => outDir(cfg.state, b.id, b.gen);
   const hasResult = (b: Box) => (b.kind === "session" ? has(dir(b), "result.json") : b.state === "exited");
-  const view = (b: Box): RunView => ({ id: b.id, gen: b.gen, state: b.state === "created" ? "missing" : b.state, exitCode: b.exitCode, oom: b.oom, hasResult: hasResult(b), startedAt: b.startedAt, finishedAt: b.finishedAt });
+  const view = (b: Box): RunView => ({ id: b.id, gen: b.gen, state: b.state === "created" ? "missing" : b.state, exitCode: b.exitCode, oom: b.oom, hasResult: hasResult(b), startedAt: b.startedAt, finishedAt: b.finishedAt, ...(b.kind === "runner" ? { config: b.config } : {}) });
 
   // A fresh out folder for this generation, made by the launcher alone.
   const freshOut = (id: string, gen: number, kind: string) => {
@@ -281,6 +282,7 @@ export function controlServer(cfg: Config, runtime: string) {
     const same = have.find((b) => b.gen === gen);
     // A container that never started (the launch was cut off) is removed and run again.
     if (same && same.state !== "created") return view(same);
+    if (spec.kind === "runner") return launchRunner(id, gen, spec, have);
     // A repo image is local only: one Docker lost is refused (the kernel falls back to the computer image), never pulled
     // from a registry. Any other missing image is pulled, and a failed pull is retried.
     // A job joins an app's network only while the app has one: the launcher never makes one for it.
@@ -354,6 +356,27 @@ export function controlServer(cfg: Config, runtime: string) {
     const made = latest(await boxes(id));
     if (!made) throw new Problem(500, "docker_run_failed", "the container is gone");
     if (app) for (const g of listConfined(join(runDir(cfg.state, id), "app"), "")) if (g !== `g${gen}`) rmSync(join(runDir(cfg.state, id), "app", g), { recursive: true, force: true });
+    return view(made);
+  }
+
+  // A runner: the launcher's own image, only on a CI network that is exactly computer-net.sh's; an earlier container of the
+  // run (exited, or never started) is removed first. `--rm` takes the container when its one job ends.
+  async function launchRunner(id: string, gen: number, spec: RunnerSpec, have: Box[]) {
+    const image = cfg.ciRunnerImage;
+    if (!image) throw new Problem(409, "no_runner_image", "this release has no CI runner image");
+    if (!(await ciNetworkReady())) throw new Problem(503, "busy", "the CI network is not in place (the updater makes it with its firewall rule)");
+    if ((await docker(["image", "inspect", image])).exitCode !== 0) {
+      const p = await docker(["pull", image], { timeoutMs: RUN_MS });
+      if (p.exitCode !== 0) throw new Problem(503, "busy", `pulling ${image}: ${p.stderr.trim().slice(0, 300)}`);
+    }
+    for (const b of have) await rmBox(b.name);
+    try {
+      await startRunner({ state: cfg.state, id, gen, spec, image, timeoutMs: RUN_MS });
+    } catch (e) {
+      throw new Problem(500, "docker_run_failed", e instanceof Error ? e.message : String(e));
+    }
+    const made = latest(await boxes(id));
+    if (!made) throw new Problem(500, "docker_run_failed", "the runner container is gone");
     return view(made);
   }
 
@@ -528,7 +551,17 @@ export function controlServer(cfg: Config, runtime: string) {
       if ((await boxes(id)).some((b) => b.kind === "claude")) throw new Problem(404, "not_found");
       const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
       const mode = url.searchParams.get("purge") === "1" ? "purge" : url.searchParams.get("remove") === "1" ? "remove" : "stop";
-      return json(res, 200, await serial(id, () => stop(id, gen, mode)));
+      // `idle=1`: a runner running a job keeps it (409), so a plan change never cancels a job; it is replaced when the job ends.
+      const idle = url.searchParams.get("idle") === "1";
+      return json(
+        res,
+        200,
+        await serial(id, async () => {
+          const run = latest(await boxes(id));
+          if (idle && run?.kind === "runner" && run.state === "running" && (await runnerBusy(run.name))) throw new Problem(409, "busy", `runner ${id} is running a job`);
+          return stop(id, gen, mode);
+        }),
+      );
     }
     if (m === "POST" && sub === "exec") {
       const a = AppExec.parse(JSON.parse((await body(req, JSON_MAX)).toString("utf8")));

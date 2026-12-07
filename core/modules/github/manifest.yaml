@@ -525,6 +525,14 @@ settings:
     default: []
     writers:
       - owner
+  # The org the fleet's repositories live in. The self-hosted CI runners serve every repo of it, and only its runners join
+  # its Default runner group.
+  github_fleet_org:
+    title: Fleet's GitHub org
+    default: ""
+    pattern: ^([A-Za-z0-9][A-Za-z0-9-]{0,38})?$
+    writers:
+      - owner
   github_orgs:
     title: Synced organizations and users
     doc: "Organizations and users whose issues, pull requests and Projects boards are copied into the warehouse (bulk ingest)."

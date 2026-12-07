@@ -141,6 +141,9 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
     ];
   }
 
+  // A runner is made with `docker create` and its start file copied in before it starts (runner.ts), never `docker run`.
+  if (spec.kind === "runner") throw new Refused("a runner is started by startRunner");
+
   // claude: the one kind that holds the owner's login, a standing box the kernel's adapter runs `claude` in.
   return [
     ...head(spec.limits), "-e", "HOME=/claude", "-e", "CLAUDE_CONFIG_DIR=/claude", "-w", "/tmp",

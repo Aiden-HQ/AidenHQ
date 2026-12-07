@@ -1,0 +1,179 @@
+import { expect, test } from "bun:test";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { type PutRun, type RunView } from "../../launcher/protocol.ts";
+import { desiredRunners, mintRunnerToken, startRunners, type Mint, type RunnerDeps } from "../../src/sandbox/index.ts";
+import type { Store } from "../../src/store/index.ts";
+
+// The kernel's runner reconciler against a fake launcher and a fake mint: which runners start, which wait, which go, and
+// that a registration token reaches the launcher's start and nothing else.
+
+const ORGS = { fleet: "aidenhq-alpha", trusted: ["Aiden-HQ", "maxsam4"] };
+// The advisory lock is always free here: one reconciler.
+const store = { pool: { connect: async () => ({ query: async () => ({ rows: [{ ok: true }] }), release: () => undefined }) } } as unknown as Store;
+
+function fakeLauncher() {
+  const runs = new Map<string, RunView & { busy?: boolean }>();
+  const puts: { id: string; body: PutRun }[] = [];
+  const removed: string[] = [];
+  return {
+    runs,
+    puts,
+    removed,
+    api: {
+      runs: async () => [...runs.values()].map(({ busy: _b, ...v }) => v),
+      put: async (id: string, body: PutRun) => {
+        puts.push({ id, body });
+        const v: RunView = { id, gen: body.gen, state: "running", exitCode: null, oom: false, hasResult: false, startedAt: null, finishedAt: null, config: body.spec.kind === "runner" ? body.spec.config : null };
+        runs.set(id, v);
+        return v;
+      },
+      removeIdle: async (id: string) => {
+        if (runs.get(id)?.busy) return false;
+        runs.delete(id);
+        removed.push(id);
+        return true;
+      },
+    },
+  };
+}
+
+function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<Mint> } = {}) {
+  const l = fakeLauncher();
+  let clock = 1_000_000;
+  const needs: { org: string; need: unknown }[] = [];
+  const logs: string[] = [];
+  let tokens = 0;
+  const r = startRunners(
+    {
+      store,
+      launcher: l.api,
+      plan: o.plan ?? (async () => ({ runners: [{ org: "aidenhq-alpha", slots: 2 }, { org: "Aiden-HQ", slots: 1 }], group: "ex44", repos: ["Aiden-HQ/AidenHQ"] })),
+      orgs: async () => ORGS,
+      mint: o.mint ?? (async () => ({ token: `TOKEN${++tokens}abcdefgh` })),
+      need: async (org, need) => void needs.push({ org, need }),
+      raisedOrgs: async () => [],
+      whenOpen: async () => undefined,
+      now: () => clock,
+    },
+    { backstopMs: 3_600_000 },
+  );
+  return { l, r, needs, logs, advance: (ms: number) => (clock += ms) };
+}
+
+test("each org's runners start with their own token, group and allow list; the fleet org's join its Default group", async () => {
+  const w = world();
+  await w.r.pass();
+  expect(w.l.puts.map((p) => p.id)).toEqual(["ci-aidenhq-alpha-1", "ci-aidenhq-alpha-2", "ci-aiden-hq-1"]);
+  const specs = w.l.puts.map((p) => p.body.spec);
+  expect(specs.map((s) => (s.kind === "runner" ? [s.org, s.group ?? null, s.allowed] : null))).toEqual([
+    ["aidenhq-alpha", null, ["aidenhq-alpha/*", "Aiden-HQ/AidenHQ"]],
+    ["aidenhq-alpha", null, ["aidenhq-alpha/*", "Aiden-HQ/AidenHQ"]],
+    ["Aiden-HQ", "ex44", ["aidenhq-alpha/*", "Aiden-HQ/AidenHQ"]],
+  ]);
+  // One mint per container started (legacy: one per job), never one token shared.
+  expect(new Set(specs.map((s) => (s.kind === "runner" ? s.token : ""))).size).toBe(3);
+  // Running runners are left alone.
+  await w.r.pass();
+  expect(w.l.puts.length).toBe(3);
+  // A runner's job ended (its container is gone): the next one starts.
+  w.l.runs.delete("ci-aidenhq-alpha-2");
+  await w.r.pass();
+  expect(w.l.puts.at(-1)?.id).toBe("ci-aidenhq-alpha-2");
+  await w.r.close();
+});
+
+test("an org the install doesn't trust, or another org without a group, gets no runner and the owner is told", () => {
+  const plan = { runners: [{ org: "stranger", slots: 2 }, { org: "Aiden-HQ", slots: 1 }, { org: "aidenhq-alpha", slots: 1 }], group: "", repos: [] };
+  const d = desiredRunners(plan, ORGS);
+  expect(d.want.map((x) => x.id)).toEqual(["ci-aidenhq-alpha-1"]);
+  expect(d.refused.map((x) => x.org)).toEqual(["stranger", "Aiden-HQ"]);
+  // No plan (the ci module off): nothing runs.
+  expect(desiredRunners(undefined, ORGS)).toEqual({ want: [], refused: [] });
+});
+
+test("a plan change replaces idle runners and leaves a busy one its job; a removed org's runners go", async () => {
+  let runners = [{ org: "aidenhq-alpha", slots: 2 }];
+  let repos = ["Aiden-HQ/AidenHQ"];
+  const w = world({ plan: async () => ({ runners, group: "ex44", repos }) });
+  await w.r.pass();
+  const busy = w.l.runs.get("ci-aidenhq-alpha-1");
+  if (busy) busy.busy = true;
+  repos = [];
+  await w.r.pass();
+  // The idle one was replaced under the new allow list; the busy one keeps its job.
+  expect(w.l.removed).toEqual(["ci-aidenhq-alpha-2"]);
+  const last = w.l.puts.at(-1)?.body.spec;
+  expect(last?.kind === "runner" ? last.allowed : []).toEqual(["aidenhq-alpha/*"]);
+  expect(w.l.runs.has("ci-aidenhq-alpha-1")).toBe(true);
+  runners = [];
+  if (busy) busy.busy = false;
+  await w.r.pass();
+  expect(w.l.runs.size).toBe(0);
+  await w.r.close();
+});
+
+test("a plan that can't be read stops nothing", async () => {
+  let fail = false;
+  const w = world({ plan: async () => (fail ? Promise.reject(new Error("worker down")) : { runners: [{ org: "aidenhq-alpha", slots: 1 }], group: "", repos: [] }) });
+  await w.r.pass();
+  fail = true;
+  await w.r.pass();
+  expect(w.l.removed).toEqual([]);
+  expect(w.l.runs.size).toBe(1);
+  await w.r.close();
+});
+
+test("a refused mint backs off 1 s doubling to a minute, tells the owner of a missing permission, and clears when it mints", async () => {
+  let refuse: Mint | undefined = { refused: "scope", why: "403: Must have admin rights" };
+  let asked = 0;
+  const w = world({ plan: async () => ({ runners: [{ org: "aidenhq-alpha", slots: 1 }], group: "", repos: [] }), mint: async () => (asked++, refuse ?? { token: "TOKENabcdefghij" }) });
+  await w.r.pass();
+  expect(asked).toBe(1);
+  expect(w.needs).toEqual([{ org: "aidenhq-alpha", need: { label: "CI runners for aidenhq-alpha", value: expect.stringContaining("admin:org") } }]);
+  // Within the wait: no second mint.
+  await w.r.pass();
+  expect(asked).toBe(1);
+  const waits = [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000];
+  for (const ms of waits) {
+    w.advance(ms - 1);
+    await w.r.pass();
+    const before = asked;
+    w.advance(1);
+    await w.r.pass();
+    expect(asked).toBe(before + 1);
+  }
+  // Told once, not on every refusal.
+  expect(w.needs.length).toBe(1);
+  refuse = undefined;
+  w.advance(60_000);
+  await w.r.pass();
+  expect(w.l.puts.length).toBe(1);
+  expect(w.needs.at(-1)).toEqual({ org: "aidenhq-alpha", need: null });
+  await w.r.close();
+});
+
+test("mintRunnerToken asks GitHub as the owner, and neither credential leaves in an error", async () => {
+  const seen: { url: string; auth: string | undefined; method: string }[] = [];
+  let answer: [number, unknown] = [201, { token: "AREGTOKEN0123456789", expires_at: "2026-12-07T13:00:00Z" }];
+  const server = http.createServer((req, res) => {
+    seen.push({ url: req.url ?? "", auth: req.headers.authorization, method: req.method ?? "" });
+    res.writeHead(answer[0], { "content-type": "application/json" }).end(JSON.stringify(answer[1]));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const api = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    expect(await mintRunnerToken({ org: "Aiden-HQ", bearer: async () => "gho_owner", api })).toEqual({ token: "AREGTOKEN0123456789" });
+    expect(seen[0]).toEqual({ url: "/orgs/Aiden-HQ/actions/runners/registration-token", auth: "Bearer gho_owner", method: "POST" });
+    answer = [403, { message: "Must have admin rights to Repository. gho_owner" }];
+    const r = await mintRunnerToken({ org: "Aiden-HQ", bearer: async () => "gho_owner", api });
+    expect(r).toEqual({ refused: "scope", why: "403: Must have admin rights to Repository. <redacted>" });
+    answer = [500, { message: "boom" }];
+    expect(await mintRunnerToken({ org: "Aiden-HQ", bearer: async () => "gho_owner", api })).toEqual({ refused: "other", why: "500: boom" });
+    expect(await mintRunnerToken({ org: "Aiden-HQ", bearer: async () => undefined, api })).toEqual({ refused: "scope", why: "GitHub isn't connected" });
+    // An org name that isn't one never reaches GitHub.
+    await expect(mintRunnerToken({ org: "../repos/x", bearer: async () => "gho_owner", api })).rejects.toThrow();
+  } finally {
+    server.close();
+  }
+});

@@ -63,7 +63,7 @@ export { asEnv, moduleServices, ownServiceUrl, SERVICE_CORE_SETTINGS, serviceSet
 export { mountSignin, type Signin } from "./signin.ts";
 export { PAIR_CODE_MS, type Pairing } from "./pairing.ts";
 export { exportTree, shareFns, type Exported, type Finding, type MarketplaceHeads, type RepoTrees, type Sensitive } from "./share.ts";
-export { reportModuleStatus, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
+export { reportModuleStatus, reportNeed, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
 export { oversized } from "./tools.ts";
 export { normaliseToolSchema } from "./tool-schema.ts";
 export { HostRefused, type HostFn, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";

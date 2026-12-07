@@ -168,6 +168,29 @@ export const JobSpec = z
   .strict();
 export type JobSpec = z.infer<typeof JobSpec>;
 
+// A self-hosted GitHub Actions runner (the ci module's): one fresh container per job from the launcher's own runner image
+// (LAUNCHER_CI_RUNNER_IMAGE, the release's), on the CI network, that registers ephemerally with `token` and runs one job.
+// `token` is the org's one-hour registration token: it reaches the container only as a file copied in before it starts,
+// which the entrypoint deletes before registering, never as argv, env, a label or a mount. `config` names the rest of the
+// spec (the kernel's fingerprint), so a runner started under an older plan is found and replaced while idle.
+export const RUNNER_PREFIX = "ci-";
+export const RunnerOrg = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/, "a GitHub org");
+export const RunnerSpec = z
+  .object({
+    kind: z.literal("runner"),
+    org: RunnerOrg,
+    // The runner group it joins; absent only for the fleet org's (its Default group): the kernel decides.
+    group: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}$/).optional(),
+    // The job-started hook's allow list: `owner/*` or `owner/name`.
+    allowed: z.array(z.string().regex(/^[A-Za-z0-9._-]{1,100}\/(\*|[A-Za-z0-9._-]{1,100})$/)).min(1).max(200),
+    token: z.string().regex(/^[A-Za-z0-9_.-]{10,200}$/, "a registration token"),
+    config: z.string().regex(/^[0-9a-f]{16,64}$/),
+  })
+  .strict();
+export type RunnerSpec = z.infer<typeof RunnerSpec>;
+/** A runner's run id: `ci-<org lower-cased>-<slot>`, inside RunId's 64 characters for any org name GitHub allows. */
+export const runnerRunId = (org: string, slot: number) => RunId.parse(`${RUNNER_PREFIX}${RunnerOrg.parse(org).toLowerCase()}-${slot}`);
+
 export const LaunchSpec = z.discriminatedUnion("kind", [
   z
     .object({
@@ -204,6 +227,7 @@ export const LaunchSpec = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("claude"), image: z.string().min(1), limits: Limits }).strict(),
   AppSpec.extend({ kind: z.literal("app") }).strict(),
   JobSpec,
+  RunnerSpec,
 ]);
 export type LaunchSpec = z.infer<typeof LaunchSpec>;
 
@@ -220,6 +244,8 @@ export const RunView = z
     hasResult: z.boolean(),
     startedAt: z.string().nullable(),
     finishedAt: z.string().nullable(),
+    // A runner's `config` (RunnerSpec): what it was started with, so the kernel replaces one started under an older plan.
+    config: z.string().nullable().optional(),
   })
   .strict();
 export type RunView = z.infer<typeof RunView>;

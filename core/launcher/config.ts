@@ -31,6 +31,8 @@ const Env = z.object({
   LAUNCHER_CLAUDE_IMAGE: z.string().min(1).optional(),
   // The claude box's run id (its container is aidenhq-sbx-<id>-g<n>); a test launcher names its own.
   LAUNCHER_CLAUDE_RUN: z.string().regex(/^[a-z0-9_-]{1,64}$/).default("claude"),
+  // The release's CI runner image (core/modules/ci/runner): the runners run it (the kernel never names it). Unset: no runners.
+  LAUNCHER_CI_RUNNER_IMAGE: z.string().regex(/@sha256:[0-9a-f]{64}$/, "an image pinned by digest").optional(),
 });
 
 const addr = (v: string) => {
@@ -56,6 +58,7 @@ export function loadConfig(env: Record<string, string | undefined>) {
     runtime: e.SANDBOX_RUNTIME,
     claudeImage: e.LAUNCHER_CLAUDE_IMAGE,
     claudeRun: e.LAUNCHER_CLAUDE_RUN,
+    ciRunnerImage: e.LAUNCHER_CI_RUNNER_IMAGE,
     apps: { members: parseMembers(e.LAUNCHER_APP_MEMBERS), pool: parsePool(e.LAUNCHER_APP_POOL) },
     network: { name: e.LAUNCHER_NETWORK, bridge: e.LAUNCHER_NET_BRIDGE, subnet: e.LAUNCHER_NET_SUBNET, gateway: e.LAUNCHER_NET_GATEWAY },
   };

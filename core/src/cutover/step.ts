@@ -37,7 +37,7 @@ export type StepCtx = { store: Store; owner: Store; ws: WorkspaceId; src: Legacy
  * `runnerLogs`: the staged legacy runner logs (run transcripts); `legacyVault`: a copy of legacy's vault, `vault` the new
  * one it maps into and `credentials` the module host's entries that carry legacy's sign-ins and keys (the tail stage).
  */
-export type ExtraCtx = { runnerLogs?: string; legacyVault?: string; vault?: { get(name: string): string | undefined; put(name: string, value: string): void }; credentials?: CredentialsPort; appHost?: AppHostFacts };
+export type ExtraCtx = { runnerLogs?: string; legacyVault?: string; vault?: { get(name: string): string | undefined; put(name: string, value: string): void }; credentials?: CredentialsPort; appHost?: AppHostFacts; ciRunners?: string };
 /** What the host tells the import about legacy's apps (names only): `apps.ts` `AppHost`. */
 export type AppHostFacts = { secrets: string[]; volumes: { app: string; name: string; kind: "volume" | "dir"; target: string | null }[] };
 export type ImportStep = { name: string; stage: Stage; run(ctx: StepCtx): Promise<Counts> };

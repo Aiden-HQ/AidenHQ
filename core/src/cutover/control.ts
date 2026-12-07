@@ -15,6 +15,7 @@ import { AppHost, appsPlan, legacyApps, loadedApps, type AppPlan } from "./apps.
 import { carriedStates, type CarriedState } from "./credentials.ts";
 import { checkRelease } from "./decide.ts";
 import { importLegacy } from "./import.ts";
+import { CI_RUNNERS } from "./settings.ts";
 import { LEGACY_RELEASE } from "./map.ts";
 import type { CredentialsPort, ImportReport, ModuleImports } from "./step.ts";
 
@@ -41,6 +42,8 @@ export const ImportRequest = z.object({
   legacyVault: z.string().optional(),
   owner: z.string().optional(),
   appHost: AppHost.optional(),
+  // Legacy's CI runners per org (`org:count …`), counted by the cutover verb from the runner units legacy had enabled.
+  ciRunners: z.string().regex(CI_RUNNERS).optional(),
 });
 export type ImportRequest = z.infer<typeof ImportRequest>;
 /** `/apps`: each legacy app of the staged root and what carries into the apps the held kernel loaded. */
@@ -104,6 +107,7 @@ export async function runStage(d: ControlDeps, r: ImportRequest): Promise<Import
       vault: d.vault,
       credentials: d.credentials,
       ...(r.appHost ? { appHost: r.appHost } : {}),
+      ...(r.ciRunners ? { ciRunners: r.ciRunners } : {}),
     });
   } finally {
     if (copy) rmSync(copy, { recursive: true, force: true });
