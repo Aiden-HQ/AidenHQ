@@ -1,6 +1,6 @@
 // Keeps the `aidenhq/review` commit status of each head in step with its verdict. A state change (a review recorded, posted or
 // failed, a finding answered, a push) announces the head with a module event; this subscriber turns each announced head into
-// one `github_commit_status` call effect, only when the verdict's status differs from the last one asked for.
+// one `github_commit_status` call effect.
 import type { HostApi } from "@aidenhq/core-sdk";
 import { gatesAny, readConfig, type Entry } from "./config.ts";
 import { statusOf, verdict } from "./rubric.ts";
@@ -26,13 +26,10 @@ export async function headOf(tx: Tx, at: Ref): Promise<string | undefined> {
   return typeof h === "string" ? h : undefined;
 }
 
-/** The one status call a head's verdict owes now: none when the repo is not gated, nothing is known, or it was already asked for. */
+/** The status call a head's verdict owes now: none when the repo is not gated or nothing is known. Every state change asks again, so a write GitHub refused is repaired by the next one. */
 export async function statusCall(tx: Tx, entry: Entry | undefined, at: Ref & { head: string }, position: string): Promise<CallEffect[]> {
   const status = entry && gatesAny(entry) ? statusOf(verdict(await factsFor(tx, entry, at, at.head))) : undefined;
   if (!status) return [];
-  const last = (await tx.query("select state, description from statuses where repo = $1 and head = $2", [at.repo, at.head])).rows[0];
-  if (last?.state === status.state && last.description === status.description) return [];
-  await tx.query("insert into statuses (repo, head, state, description) values ($1, $2, $3, $4) on conflict (repo, head) do update set state = excluded.state, description = excluded.description", [at.repo, at.head, status.state, status.description]);
   return [{ position, kind: "call", connection: "github", tool: "github_commit_status", args: { repo: at.repo, sha: at.head, context: CONTEXT, state: status.state, description: status.description } }];
 }
 

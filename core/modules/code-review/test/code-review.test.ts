@@ -141,7 +141,7 @@ test("each head's aidenhq/review status is set when its verdict changes, and onl
   expect(status).toHaveLength(1);
   expect(status[0]).toMatchObject({ tool: "github_commit_status", args: { sha: A, context: "aidenhq/review", state: "pending", description: "code review is running" } });
   // A state change announces the head, and the module's own subscriber turns it into the next status (through the event log).
-  const last = async (state: string) => until(`status ${state}`, async () => (await rows(h!, `select state, description from ${T}.statuses`)).find((r) => r.state === state));
+  const last = async (state: string) => until(`status ${state}`, async () => (await h!.db.owner.pool.query("select args->>'state' as state, args->>'description' as description from core.writes where tool = 'github_commit_status' order by created_at desc")).rows.find((r) => r.state === state));
   expect(await tool(h, "code_review_record", { run, result: { findings: [imp("f1")] } })).toMatchObject({ ok: { filed: 1 } });
   expect(await tool(h, "code_review_posted", { run, state: "posted" })).toMatchObject({ ok: { state: "posted" } });
   expect(await last("failure")).toEqual({ state: "failure", description: "1 important finding open" });
