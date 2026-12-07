@@ -96,7 +96,7 @@ async function setup(p: (typeof providers)[number], o: { expiresIn?: number } = 
   const mod = realModule(p.module, v.base);
   h = await hostWorld({
     dirs: { official: mod.root },
-    http: true,
+    withBoard: true,
     net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true, lookup: async () => [{ address: "127.0.0.1", family: 4 }] }),
   });
   const w = h;
@@ -104,19 +104,22 @@ async function setup(p: (typeof providers)[number], o: { expiresIn?: number } = 
   const http = w.core.http;
   if (!http) throw new Error("no http listener");
   const cookie = await ownerCookie(w);
-  const post = (path: string, body: unknown) => fetch(`${http.url}${path}`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body) });
+  const post = (path: string, body: unknown) => fetch(`${http.url}${path}`, { method: "POST", headers: { cookie, origin: http.url, "content-type": "application/json" }, body: JSON.stringify(body) });
   const status = (c: string) => w.q("select status, problem from core.connections where workspace_id = $1 and name = $2", [w.ws, c]).then((r) => r[0]);
-  // The owner starts the sign-in on the Connections door's route; the vendor approves; the browser lands with no session.
+  // The owner starts the sign-in the way the Connections door does (POST /api/connections/:id/connect); the vendor approves;
+  // the browser lands with no session, and a loopback return is finished by pasting its address into Test.
+  const connect = async (connection: string, extra: Obj = {}) => obj(await (await post(`/api/connections/${connection}/connect`, { returnTo: "/#/connections", ...extra })).json());
   const authorize = async (connection: string) => {
-    const started: unknown = await (await post(`/c/${connection}/auth/start`, {})).json();
-    const url = obj(started).url;
+    const started = await connect(connection);
+    const url = started.url;
     if (typeof url !== "string") throw new Error(`start failed: ${JSON.stringify(started)}`);
     const back = new URL((await fetch(url, { redirect: "manual" })).headers.get("location") ?? "");
-    return { start: new URL(url), back };
+    return { start: new URL(url), back, paste: started.paste };
   };
-  const land = (back: URL) => fetch(`${http.url}${back.pathname}${back.search}`, { redirect: "manual" });
+  const land = async (connection: string, a: { back: URL; paste?: unknown }) =>
+    a.paste === "url" ? post(`/api/connections/${connection}/test`, { url: a.back.toString() }) : fetch(`${http.url}${a.back.pathname}${a.back.search}`, { redirect: "manual" });
   const device = async (connection: string) => {
-    const started = obj(await (await post(`/c/${connection}/auth/start`, {})).json());
+    const started = await connect(connection);
     const code = obj(started.device).code;
     if (typeof code !== "string") throw new Error(`no device code: ${JSON.stringify(started)}`);
     v.approve(code);
@@ -151,7 +154,8 @@ for (const p of providers) {
       expect(s.v.stats.deviceClients).toHaveLength(1);
     } else {
       // Redirect: the authorize URL the owner is sent to.
-      const { start, back } = await s.authorize(connection);
+      const started = await s.authorize(connection);
+      const { start, back } = started;
       const want = `${SIGNIN_LOOPBACK}${callbackPath ?? `/${id}/callback`}`;
       expect(start.searchParams.get("redirect_uri")).toBe(want);
       expect(start.searchParams.get("response_type")).toBe("code");
@@ -164,7 +168,7 @@ for (const p of providers) {
       for (const sc of scopesOf(s.mod.manifest, connection)) expect(asked).toContain(sc);
       // Exchange: the callback redeems the code with the PKCE verifier and saves the token.
       expect(back.searchParams.get("state")).toBe(start.searchParams.get("state"));
-      expect((await s.land(back)).status).toBe(200);
+      expect((await s.land(connection, started)).status).toBe(200);
       expect(s.v.stats.register).toBe(mode === "dynamic" ? 1 : 0);
     }
     expect(await s.status(connection)).toEqual({ status: "connected", problem: null });
@@ -184,13 +188,13 @@ for (const p of providers) {
     // Reconnect works from there.
     s.v.cfg.revoked = false;
     if (p.device) await s.device(connection);
-    else expect((await s.land((await s.authorize(connection)).back)).status).toBe(200);
+    else expect((await s.land(connection, await s.authorize(connection))).status).toBe(200);
     expect((await s.status(connection))?.status).toBe("connected");
 
     // Disconnect: the owner's route revokes the grant at the vendor (RFC 7009), then forgets the sign-in locally.
     const held = z.object({ refresh_token: z.string() }).parse(JSON.parse(readFileSync(s.tokenFile(connection), "utf8")));
     expect(s.v.stats.revoked).toEqual([]);
-    expect(await (await s.post(`/c/${connection}/auth/disconnect`, { account: "default" })).json()).toEqual({ ok: true, revoked: true });
+    expect(await (await s.post(`/api/connections/${connection}/disconnect`, { account: "default" })).json()).toEqual({ ok: true, revoked: true });
     expect(s.v.stats.revoked).toContain(held.refresh_token);
     expect(await s.status(connection)).toEqual({ status: "needs_connect", problem: null });
     expect(await s.w.host.credentials.get(connection)).toBeUndefined();

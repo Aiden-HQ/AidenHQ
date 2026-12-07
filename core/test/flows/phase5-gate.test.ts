@@ -119,14 +119,15 @@ test.skipIf(!browser)(
     await receipt(a).getByText("Daily spend limit: 50 → 1").waitFor();
     expect(await dayLimit()).toBe(1);
     expect((await modelStep(0.9))?.state).toBe("done");
-    expect((await modelStep(0.2))?.why).toContain("spend_limit");
+    // Over the saved limit by itself, so the check does not depend on what the first step spent today.
+    expect((await modelStep(1.5))?.why).toContain("spend_limit");
 
     // Undo on the receipt: the old limit is live again for the next step.
     await receipt(a).getByRole("button", { name: "Undo" }).click();
     await receipt(a).waitFor({ state: "detached" });
     expect(await dayLimit()).toBe(50);
     await shows(spendInput(a), "50");
-    expect((await modelStep(0.2))?.state).toBe("done");
+    expect((await modelStep(1.5))?.state).toBe("done");
 
     // The same card in a second page, edited before the first saves: its save is on a stale base.
     const b = await ctx!.newPage();
