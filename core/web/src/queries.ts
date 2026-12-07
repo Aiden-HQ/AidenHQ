@@ -81,6 +81,7 @@ export const VIEW_CHUNKS = {
   agentPage: () => import("./AgentPage"),
   modulePage: () => import("./ModulePage"),
   moduleView: () => import("./ModuleView"),
+  appsPage: () => import("./modules/apps-platform/page"),
   run: () => import("./Run"),
   design: () => import("./Design"),
   teammates: () => import("./Team"),

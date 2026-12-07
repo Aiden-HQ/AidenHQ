@@ -175,8 +175,11 @@ cite them) for any change under `core/`.
   by: `core/test/flows/identity.test.ts`, `core/test/flows/sandbox-gateway.test.ts`.
 - **[R:core.box-no-credentials]** No vendor credential ever enters a box: repos arrive as kernel-made bundles, reads go
   through granted read tools, and writes go through write tools (`code.push`), where the kernel pushes what the session
-  left. An untrusted session (its task's code came from outside the repository) gets no read tools and is never pushed.
-  Enforced by: `core/test/flows/sandbox-gateway.test.ts`, `core/test/flows/code-push.test.ts`. See ADR 0022.
+  left. The one exception is a box's `gh` (legacy parity): per call it is handed the code
+  host's token narrowed to one repo in the legacy scope (never the instance repo) and to contents and pull requests
+  read, one hour at most, only into the real gh process's environment and only while the session is trusted
+  (`/sandbox/git-token`); it is never a write token. An untrusted session (its task's code came from outside the repository) gets no read tools and is never pushed.
+  Enforced by: `core/test/flows/sandbox-gateway.test.ts`, `core/test/flows/code-push.test.ts`, `core/test/sandbox/tools.test.ts`. See ADR 0022.
 - **[R:core.repo-declares-computer]** A repo's coding environment and evidence are declared in its own
   `.aidenhq/computer.yaml`, read at launch from the default-branch head; the core assumes no repo, toolchain or host.
   Enforced by: `core/test/flows/sandbox-decide.test.ts`, `core/test/sandbox/code-session.test.ts`.
