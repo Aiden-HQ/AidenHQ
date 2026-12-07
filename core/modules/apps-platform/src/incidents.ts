@@ -26,9 +26,18 @@ export async function raise(ctx: HostApi, app: string, kind: string, detail: str
   return rows[0] !== undefined;
 }
 
-/** The `app_incident` tool: the health tick's outage, raised through a call of the module's own so its event is the connection's. `gen` is the generation the tick saw: an app redeployed or mid-deploy since is not judged on that look. */
+/**
+ * The `app_incident` tool: the health tick's outage, or the reconcile pass's deploy that never got running, raised through a call
+ * of the module's own so its event is the connection's. `gen` is the generation the tick saw: an app redeployed or mid-deploy
+ * since is not judged on that look.
+ */
 export async function appIncident(input: unknown, ctx: HostApi): Promise<unknown> {
-  const a = z.object({ app: z.string().min(1).max(64), kind: z.enum(["unhealthy", "exited"]), detail: z.string().min(1).max(200), gen: z.number().int() }).parse(input);
+  const a = z
+    .union([
+      z.object({ app: z.string().min(1).max(64), kind: z.enum(["unhealthy", "exited"]), detail: z.string().min(1).max(200), gen: z.number().int() }),
+      z.object({ app: z.string().min(1).max(64), kind: z.literal("build_failed"), detail: z.string().min(1).max(200), gen: z.undefined().optional() }),
+    ])
+    .parse(input);
   // The generation the look saw is checked in the insert itself: stale, nothing opens (a row already waiting to be published still is).
   const opened = await raise(ctx, a.app, a.kind, a.detail, a.gen);
   return opened ? { opened: true } : { opened: false };

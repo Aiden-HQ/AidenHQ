@@ -113,7 +113,7 @@ checks:
       - aidenhq-sbom
       - bun
       - /aidenhq-judge/scan.ts
-    # The launcher stages an SBOM of every running image beside the repo's (aidenhq-sbom writes the batch scan.ts reads).
+    # The launcher stages an SBOM of the host's OS packages and of every running image beside the repo's (aidenhq-sbom writes the batch scan.ts reads).
     images: true
     timeout_min: 180
     title: scan what runs for known vulnerabilities

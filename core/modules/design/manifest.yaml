@@ -126,6 +126,7 @@ agents:
         - github_whoami
         - github_issue_read
         - github_search_issues
+        - github_wait
       core?:
         - fleet_catalog
     max_parallel: 2

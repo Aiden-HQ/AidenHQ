@@ -52,7 +52,8 @@ export const applies = (p: PromptApplies, a: AgentView) => holds(p.when ?? {}, a
 
 export type Facts = { ownerName: string; timezone: string; timeFormat: "12h" | "24h"; agentsOrgs: string[] };
 // A thread line or input, classified by the shell from its verified author: only the owner principal is a user turn.
-export type Line = { from: "owner" | "self" | "other"; label: string; sender: string; text: string };
+// `operator`: the owner's operator (their own Claude) posted it for them, as code recorded from how it came in.
+export type Line = { from: "owner" | "self" | "other"; label: string; sender: string; text: string; operator?: boolean };
 export type ModulePrompt = { module: string; id: string; text: string; first: boolean; applies: PromptApplies };
 
 export type Context = {
@@ -67,6 +68,8 @@ export type Context = {
   facts: Facts;
   now: Date;
   memory: string;
+  // The owner's decisions block (settings' ownerDecisionsBlock), "" when there are none.
+  decisions: string;
   // `about`: the task a side chat is about; the owner asks, and nothing here is that task's own work.
   task: { title: string; body: string; parent?: { title: string; body: string }; about?: { title: string; body: string } };
   thread: Line[];
@@ -101,7 +104,7 @@ export function render(c: Context, o: { chat: boolean }): { instructions: string
   const line = (l: Line): Item => {
     switch (l.from) {
       case "owner":
-        return user(l.text);
+        return user(l.operator ? `[Posted for ${owner} by their operator]\n${l.text}` : l.text);
       case "self":
         return { role: "assistant", content: l.text };
       case "other":
@@ -112,16 +115,24 @@ export function render(c: Context, o: { chat: boolean }): { instructions: string
       }
     }
   };
+  const input = [...contextBlocks(c).map(user), ...c.thread.map(line), ...c.inputs.map(line)];
+  return { instructions, input, tools };
+}
+
+/**
+ * The context a run reads before its thread, one block per message: the facts line, the owner's decisions, memory and
+ * the task. `render` puts one user message per block before the thread; anything else that renders a run's context reads
+ * these same blocks, so a line added here reaches every run.
+ */
+export function contextBlocks(c: Context): string[] {
   const taskText = (t: { title: string; body: string }) => cap(`Title: ${t.title}\n\n${stripHidden(t.body).trim()}`, TASK_MAX);
   const task = [`## Task\n\n${fence(taskText(c.task), "TASK")}`, c.task.parent ? `## The task this is part of\n\n${fence(taskText(c.task.parent), "PARENT")}` : "", c.task.about ? `## The task the owner is asking about\n\n${fence(taskText(c.task.about), "ABOUT")}` : ""];
-  const input = [
-    user(factsLine(c.facts, c.now)),
-    user(`## Memory\n\n${fence(c.memory.trim() || "Nothing yet.", "memory")}`),
-    user(task.filter(Boolean).join("\n\n")),
-    ...c.thread.map(line),
-    ...c.inputs.map(line),
+  return [
+    factsLine(c.facts, c.now),
+    ...(c.decisions ? [c.decisions] : []),
+    `## Memory\n\n${fence(c.memory.trim() || "Nothing yet.", "memory")}`,
+    task.filter(Boolean).join("\n\n"),
   ];
-  return { instructions, input, tools };
 }
 
 // The owner, time and org lines (legacy handbook readInstructions), with the render time.

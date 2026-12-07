@@ -23,11 +23,13 @@ export function createProgress(o: { now(): Date; windowMs?: number; reads?: numb
       activity = what;
       reads.clear();
     },
-    /** A read, named by its tool and exact arguments. */
-    read(tool: string, args: unknown) {
+    /** A read, named by its tool and exact arguments; answers how often it has now been made since the last write. */
+    read(tool: string, args: unknown): number {
       const key = `${tool} ${JSON.stringify(args)}`;
-      reads.set(key, (reads.get(key) ?? 0) + 1);
+      const n = (reads.get(key) ?? 0) + 1;
+      reads.set(key, n);
       activity = tool;
+      return n;
     },
     /** Runs `fn`, whose time does not count as idle. */
     async waiting<T>(fn: () => Promise<T>): Promise<T> {

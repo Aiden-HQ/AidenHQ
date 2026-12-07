@@ -19,5 +19,8 @@
 .st-device + .st-device { border-top: 1px solid var(--border); }
 .st-device-name { font-weight: 600; }
 .st-device > .btn { margin-left: auto; }
+.st-device-acts { margin-left: auto; display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .st-steps-list { margin: 0; padding-left: 20px; display: grid; gap: 6px; font-size: var(--text-base); }
 .st-steps-list code { overflow-wrap: anywhere; }
+
+.st-suggest { margin-left: 8px; font-size: var(--text-sm); overflow-wrap: anywhere; text-align: left; }

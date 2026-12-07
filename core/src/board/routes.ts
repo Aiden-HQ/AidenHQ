@@ -4,9 +4,9 @@ import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type Wo
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
-import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, markRead, merge, order, plan, RECORD_DAYS, recur, reopen, retry, runNow, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, stop, stopRun, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, markRead, merge, order, plan, RECORD_DAYS, recur, reopen, retry, runNow, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, tips, stop, stopRun, type Plan, type W } from "../work/index.ts";
 import {
-  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskEdit, TaskMerge, TaskOrder, Ordered, TaskPlan, Chats, CostLedger, CostsWindow, CostTop, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
+  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, GetStartedTips, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskEdit, TaskMerge, TaskOrder, Ordered, TaskPlan, Chats, CostLedger, CostsWindow, CostTop, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   ChatsPage, ChatSettle, ChatSettled, NewChat, NewChatOut, SideChat, SideChatAsk, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
   AgentMemory, AgentStop, AgentStopped, ConnectionAccess, ModuleContents, Scorecard, Teammates, TeammateStarted,
 } from "./contract.ts";
@@ -172,7 +172,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
             const on = await tx.query("select waiting_on->>'wait' as wait from core.tasks where workspace_id = $1 and id = $2 and waiting_on->>'kind' = 'reply' and waiting_on->'requester'->>'kind' = 'owner' for no key update", [ctx.ws, t.id]);
             if (on.rows[0]?.wait !== ctx.input.wait) return refuse("stale", "this question was already answered or replaced");
           }
-          return { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by, ...(key ? { effect: { key, item: key } } : {}) }) };
+          return { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by, operator: ctx.via === "mcp", ...(key ? { effect: { key, item: key } } : {}) }) };
         }),
     }),
     route({
@@ -615,7 +615,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           if (!t) return notFound("chat");
           // A resent send claims the same key, so it returns the message it already posted.
           const key = ctx.input.request ? `chat:${t.id}:${ctx.input.request}` : undefined;
-          return { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by, ...(key ? { effect: { key, item: key } } : {}) }) };
+          return { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by, operator: ctx.via === "mcp", ...(key ? { effect: { key, item: key } } : {}) }) };
         }),
     }),
     // The agent page's Memory block: what the agent's memory holds, read-only (its memory tools change it).
@@ -801,6 +801,14 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: GetStartedSkip,
       output: Ok,
       handle: (ctx) => asOwner(ctx, (tx, o) => skipStep(w(tx, ctx.ws), o.user, ctx.input.step, ctx.input.skipped)),
+    }),
+    route({
+      method: "POST",
+      path: "/api/get-started/tips",
+      auth: "session",
+      input: GetStartedTips,
+      output: Ok,
+      handle: (ctx) => asOwner(ctx, (tx, o) => tips(w(tx, ctx.ws), o.user, ctx.input)),
     }),
     route({
       method: "GET",

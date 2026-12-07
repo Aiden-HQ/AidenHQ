@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { createUpdateLoop, updaterClient, type FullClient, type UpdateTarget } from "../../src/lifecycle/index.ts";
+import { fileDeploySettled } from "../../src/events/index.ts";
+import { createUpdateLoop, PRODUCT_REPO, updaterClient, type Deployed, type FullClient, type UpdateTarget } from "../../src/lifecycle/index.ts";
 import { Refused, createApi, fileStore, type Available, type Config } from "../../src/updater/index.ts";
 import { settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 import { PREVIOUS, TARGET, h, memFs, state } from "../updater/world.ts";
@@ -15,12 +16,12 @@ const SHA = h("9");
 const DIR = "/var/lib/aidenhq/updater";
 
 // The kernel's client talking to the real updater API handler in-process (the socket carries the same HTTP).
-function pair(o: { applied?: Config[]; available?: Available | null; updateStarted?: string[]; running?: string; failed?: { last: "pulled" | "prepared"; attempt?: string; at?: string }; retries?: Record<string, { attempts: number; at: string; after: string }> } = {}) {
+function pair(o: { applied?: Config[]; available?: Available | null; updateStarted?: string[]; running?: string; phase?: "good" | "failed"; settled?: boolean; failed?: { last: "pulled" | "prepared"; attempt?: string; at?: string }; retries?: Record<string, { attempts: number; at: string; after: string }> } = {}) {
   const fs = memFs([]);
   const at = o.failed?.attempt ?? "2026-12-06T00:00:00.000Z";
   const current = o.failed
     ? state("failed", { to: TARGET, from: PREVIOUS, why: "pull: connection reset", last: o.failed.last, attempt: at, at: o.failed.at ?? at })
-    : state("good", { to: o.running ? { ...PREVIOUS, release: o.running } : PREVIOUS, from: null, settled: true });
+    : state(o.phase ?? "good", { to: o.running ? { ...PREVIOUS, release: o.running } : PREVIOUS, from: null, settled: o.settled ?? true });
   fs.files.set(`${DIR}/state.json`, JSON.stringify(current));
   if (o.retries) fs.files.set(`${DIR}/retries.json`, JSON.stringify(o.retries));
   const store = fileStore(DIR, fs);
@@ -61,7 +62,7 @@ test("saving auto_update off through the revision API pushes the host config onc
   await until("the revision to settle", async () => (await w?.q("select host_state from core.revisions where id = $1", [applied[0]?.revision]))?.[0]?.host_state === "applied" || undefined);
 }, 30_000);
 
-function loop(p: ReturnType<typeof pair>, o: { auto?: boolean; now?: string; verdict?: "approve" | "reject"; failOpen?: boolean; filed?: boolean; refused?: { release: string; manifestSha256: string; kernel: string } } = {}, shared = new Set<string>()) {
+function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boolean; now?: string; verdict?: "approve" | "reject"; failOpen?: boolean; filed?: boolean; refused?: { release: string; manifestSha256: string; kernel: string } } = {}, shared = new Set<string>()) {
   const told: string[] = [];
   const reviewed: UpdateTarget[] = [];
   const seen = shared;
@@ -71,6 +72,7 @@ function loop(p: ReturnType<typeof pair>, o: { auto?: boolean; now?: string; ver
     review: async (t) => (reviewed.push(t), o.verdict === "reject" ? { decision: "reject", reason: "posts the vault" } : { decision: "approve", reason: "clean", ...(o.failOpen ? { failOpen: true } : {}) }),
     owner: { once: async (id, text) => void told.push(`${id}|${text}`) },
     host: { alert: async (id, text) => (told.push(`host:${id}|${text}`), o.filed ?? true) },
+    deployed: async (e) => void o.deployed?.push(e),
     refusals: {
       has: async (sha) => seen.has(sha),
       add: async (t) => void seen.add(t.manifestSha256),
@@ -207,6 +209,7 @@ test("auto-update turned off while the review runs: nothing is started", async (
     review: async () => ((auto = false), { decision: "approve", reason: "clean" }),
     owner: { once: async () => {} },
     host: { alert: async () => true },
+    deployed: async () => {},
     refusals: { has: async () => false, add: async () => {}, latest: async () => undefined },
     autoUpdate: () => auto,
     timezone: () => "Asia/Dubai",
@@ -339,4 +342,26 @@ test("an accepted push whose answer can't be read stays pending; a refusal fails
   const push = { revision: "r1", auto_update: "off" as const, timezone: null, exposure: null, foreign_enabled: [], foreign_env: {}, module_services: [] };
   await expect(answer(200, null).config(push)).rejects.toThrow("can't be read");
   expect(await answer(422, null).config(push)).toMatchObject({ revision: "r1", state: "failed" });
+});
+
+test("a running, settled, healthy release is told once as deploy.settled; a failed or unsettled one says nothing", async () => {
+  const told: Deployed[] = [];
+  const good = loop(pair({ available: null }), { deployed: told, now: "2026-12-07T10:00:00Z" });
+  await good.l.tick();
+  expect(told).toEqual([{ release: PREVIOUS.release, product: PREVIOUS.kernel, previous: null, at: new Date("2026-12-07T10:00:00Z"), repo: PRODUCT_REPO }]);
+  const quiet: Deployed[] = [];
+  await loop(pair({ available: null, phase: "failed" }), { deployed: quiet }).l.tick();
+  await loop(pair({ available: null, settled: false }), { deployed: quiet }).l.tick();
+  expect(quiet).toEqual([]);
+});
+
+test("deploy.settled is one event per release however often it is filed", async () => {
+  w = await settingsWorld({});
+  const e = { release: PREVIOUS.release, product: PREVIOUS.kernel, previous: null, at: new Date("2026-12-07T10:00:00Z"), repo: PRODUCT_REPO };
+  await fileDeploySettled(w.core.store, w.ws, e);
+  await fileDeploySettled(w.core.store, w.ws, { ...e, at: new Date("2026-12-07T11:00:00Z") });
+  await fileDeploySettled(w.core.store, w.ws, { ...e, release: "core-2026.12.20", product: TARGET.kernel, previous: PREVIOUS.kernel });
+  const rows = await w.q("select source_id, body from events.log where workspace_id = $1 and kind = 'deploy.settled' order by position", [w.ws]);
+  expect(rows.map((r) => r.source_id)).toEqual([`deploy.settled:${PREVIOUS.release}`, "deploy.settled:core-2026.12.20"]);
+  expect(rows[0]?.body).toEqual({ release: PREVIOUS.release, product: PREVIOUS.kernel, previous: null, at: "2026-12-07T10:00:00.000Z", repo: PRODUCT_REPO });
 });

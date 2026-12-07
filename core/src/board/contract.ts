@@ -37,7 +37,8 @@ export const Enrolled = z.object({ uri: z.string() });
 export const PasswordChange = z.object({ current: z.string().max(1024), password: z.string().max(1024) });
 
 // --- People ---
-export const Person = z.object({ id: z.string(), email: z.string(), name: z.string(), role: z.enum(["owner", "member"]), disabled: z.boolean() });
+/** `enrolled`: the account has confirmed an authenticator (a member signs in with it; until then they enrol at the sign-in page). */
+export const Person = z.object({ id: z.string(), email: z.string(), name: z.string(), role: z.enum(["owner", "member"]), disabled: z.boolean(), enrolled: z.boolean() });
 export const People = z.object({ people: z.array(Person) });
 // A second person, as a member: they enrol an authenticator, then sign in with the password and its code.
 export const PersonAdd = z.object({ email: z.string().max(320), name: z.string().trim().min(1).max(100), password: z.string().max(1024) });
@@ -47,6 +48,8 @@ export const PersonChange = z.object({ disabled: z.boolean() });
 /** An invitation for one address: a link the owner passes on, which that person opens to choose their name and password, once, before it expires. */
 export const InviteCreate = z.object({ email: z.string().max(320) });
 export const Invite = z.object({ link: z.string(), expires: z.string() });
+/** A member's new password, with the one-time link the owner gave them. */
+export const PasswordReset = z.object({ code: z.string().min(1).max(1000), password: z.string().max(1024) });
 export const InviteAccept = z.object({ code: z.string().min(1).max(1000), name: z.string().trim().min(1).max(100), password: z.string().max(1024) });
 
 // --- Tasks: fields, search (Task 5) and the board (Task 7) ---
@@ -291,6 +294,8 @@ export const GetStarted = z.object({
   /** `look`: the recommended teammate's first look (its latest run). */
   teammate: FaceRef.extend({ look: z.enum(["none", "running", "done", "failed"]) }).nullable(),
   reach: z.object({ set: z.boolean(), transports: z.array(z.string()) }),
+  /** Home's Tips: all hidden, or single tips dismissed (by id). */
+  tips: z.object({ hidden: z.boolean(), dismissed: z.array(z.string()) }),
 });
 export type GetStarted = z.infer<typeof GetStarted>;
 export const Home = z.object({
@@ -313,6 +318,8 @@ export const HomeSnooze = z.object({ ref: z.string().max(80), until: z.iso.datet
 export const Needs = z.object({ total: z.number(), rows: z.array(NeedRow) });
 export const NeedsPage = z.object({ offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(100).default(50) });
 // The model step can't be skipped: nothing runs without one.
+// Hide or bring back all Tips, or dismiss one of them.
+export const GetStartedTips = z.object({ hidden: z.boolean().optional(), dismiss: z.string().regex(/^[a-z][a-z0-9-]{0,30}$/).optional() }).refine((t) => (t.hidden === undefined) !== (t.dismiss === undefined), "name one thing: hidden or dismiss");
 export const GetStartedSkip = z.object({ step: z.enum(["teammate", "reach"]), skipped: z.boolean().default(true) });
 // The newest event position the owner has seen.
 export const HomeSeen = z.object({ position: z.string().regex(/^\d{1,18}$/) });
@@ -359,6 +366,8 @@ export const SettingRow = z.object({
   decl: SettingDeclWire.optional(),
   /** False while a `when` condition is unmet. */
   active: z.boolean(),
+  /** An address guessed for this setting from the owner's email domain (its `suggest` filled in), when it fits the setting's pattern. */
+  suggestion: z.string().optional(),
   host: z.enum(["pending", "applied", "failed", "waiting_updater"]).optional(),
   /** Why the host apply failed, when it did. */
   hostDetail: z.string().optional(),
@@ -846,6 +855,26 @@ export const ConnectionTile = z.object({
   usedBy: z.array(z.object({ agent: FaceRef, writes: z.boolean() })),
 });
 export type ConnectionTile = z.infer<typeof ConnectionTile>;
+/**
+ * One warehouse source's scope as the owner reads it: what it last brought in (`polledAt`) and how it stands. `behind`: a live scope that
+ * has not polled for much longer than its cadence; `gap`: a range the vendor no longer lists is unresolved; `resync`: the owner may press Resync
+ * (it restarts a scope behind its cursor, walks a gap, or clears a refused authorisation). Messages from the vendor are data.
+ */
+export const SourceRow = z.object({
+  source: z.string(),
+  account: z.string(),
+  scope: z.string(),
+  state: z.enum(["starting", "history", "live", "needs_resync", "needs_authorization"]),
+  polledAt: At.nullable(),
+  fails: z.number(),
+  error: Fenced.nullable(),
+  auth: z.object({ cause: z.string(), message: Fenced, url: z.string().optional() }).nullable(),
+  behind: z.boolean(),
+  gap: z.boolean(),
+  resync: z.boolean(),
+});
+export type SourceRow = z.infer<typeof SourceRow>;
+export const SourceRows = z.object({ sources: z.array(SourceRow) });
 /** `key`: the provider takes a pasted key (`POST /api/models/providers/:id/key`); otherwise it signs in through Connect. */
 const ProviderTile = z.object({ id: z.enum(["openrouter", "chatgpt", "claude"]), label: z.string(), terms: z.string(), connection: z.string(), view: ConnectionStateView, account: z.string().nullable(), key: z.boolean() });
 // --- Connections the owner adds (an MCP server or an HTTP API) ---

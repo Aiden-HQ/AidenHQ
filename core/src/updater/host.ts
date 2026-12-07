@@ -104,6 +104,8 @@ export type DockerHostOpts = {
   mirror?: string;
   /** Bytes of free disk a mirror load must leave (default the health loop's reserve); tests set 0. */
   mirrorReserve?: number;
+  /** The wait after a failed pull attempt (default 1 s then 2 s, each with up to 50% jitter); tests replace the sleep. */
+  pullBackoff?: (attempt: number) => Promise<void>;
   now?(): number;
 } & Pick<Host, "verifyRoute" | "exposeLocal" | "selfReplace">;
 
@@ -112,6 +114,8 @@ const ident = (s: string) => {
   return s;
 };
 const POLL_MS = 2_000;
+// A pull is retried this many times in all: a reset partway through a layer is transient, and containerd resumes what it has.
+const PULL_ATTEMPTS = 3;
 // The label core/image/Dockerfile puts on the computer image (and the launcher's other locally built images).
 const KEEP_LABEL = "aidenhq.keep";
 
@@ -171,6 +175,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
   const dumpFile = join(paths.dumps, "pre-upgrade.dump");
   const partial = `${dumpFile}.partial`;
   const now = o.now ?? (() => Date.now());
+  const backoff = o.pullBackoff ?? ((attempt: number) => new Promise<void>((r) => setTimeout(r, 2 ** (attempt - 1) * 1_000 * (1 + Math.random() * 0.5))));
 
   const ok = async (argv: string[], what: string, x: Parameters<Exec>[1] = {}) => {
     const r = await run(argv, x);
@@ -356,9 +361,24 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       return `sha256:${createHash("sha256").update(readFileSync(process.execPath)).digest("hex")}`;
     },
 
+    // One image at a time, each attempt a whole pull: containerd keeps the layers it already has, so a retry resumes rather
+    // than restarts. The last attempt's stderr is what the refusal carries, so a reset is named as the reason.
     async pull(images) {
       if (o.mirror) return fromMirror(images);
-      for (const image of images) await ok(["docker", "pull", "--quiet", image], `pulling ${image}`);
+      for (const image of images) {
+        let failed: CommandFailed | undefined;
+        for (let attempt = 1; attempt <= PULL_ATTEMPTS; attempt++) {
+          const r = await run(["docker", "pull", "--quiet", image]);
+          if (r.code === 0) { failed = undefined; break; }
+          failed = failure(`pulling ${image}`, r);
+          if (attempt < PULL_ATTEMPTS) {
+            console.error(`updater: pulling ${image} failed (attempt ${attempt}/${PULL_ATTEMPTS}, exit ${r.code}): ${outputTail(r, 200)}; retrying`);
+            await backoff(attempt);
+          }
+        }
+        if (failed) throw failed;
+        console.error(`updater: pulled ${image}`);
+      }
     },
 
     async stop() {

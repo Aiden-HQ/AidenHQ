@@ -33,6 +33,9 @@ const FANOUT_AT_ONCE = 8;
 const CHECK_AFTER_MS = 30 * 60_000;
 // What re-enters the run's context: an answer, a fan-out result and a task list are each trimmed so one tool result can't fill the window.
 const ADVICE_MAX_CHARS = 6_000;
+// Legacy's advisor limits (tasks-mcp models.ts), kept in the tool so every runtime gets them: a few calls a run, and a real brief.
+const ADVISOR_CALLS = 5;
+const ADVISOR_BRIEF_MIN = 40;
 const FANOUT_RESULT_MAX = 2_000;
 const LIST_MAX = 50;
 // `task_attachment` reads a file as text only when its type says it is text, a page of this many characters at a time.
@@ -173,7 +176,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       // The choices ride on the question as the Board's form marker, kept to one line and unable to close the comment early.
       const form = p.questions ? `\n<!-- aidenhq-questions:${JSON.stringify(p.questions).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->` : "";
       const r = await a.ask(name, `${p.question}${form}`);
-      return ok(r === "expired" ? "No answer came before the question expired." : `The answer:\n${fence(r.reply, "answer")}`);
+      return ok(r === "expired" ? "No answer came before the question expired." : `The answer${r.operator ? ", posted for the owner by their operator" : ""}:\n${fence(r.reply, "answer")}`);
     },
   }),
   task_list: coreTool({
@@ -320,7 +323,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   task_close: coreTool({
     access: "write", fenced: false, outcome: true,
-    text: "Close a task as done or cancelled, with an optional note: one call, the note in it. `task` closes that numbered task (only when closing it is the job); leave `task` out to close the task you are working on, which closes when your run ends. In a standing chat, your reply ends the turn instead.",
+    text: "Close a task as done or cancelled, with an optional note: one call, the note in it (on the task you are working on, the note is posted when your run ends without a reply; a reply is the record otherwise). `task` closes that numbered task (only when closing it is the job); leave `task` out to close the task you are working on, which closes when your run ends. In a standing chat, your reply ends the turn instead.",
     schema: z.object({ task: Num.optional(), status: z.enum(["done", "cancelled"]), note: z.string().max(4_000).optional() }),
     run: async ({ e, a, store, ws, name }, p) => {
       const t = p.task === undefined ? undefined : await store.tx((tx) => taskByNumber(tx, ws, p.task ?? 0));
@@ -345,8 +348,8 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
     // A UTC instant with an offset, to the minute or finer, as the facts line shows them (2026-11-28T05:00Z).
     schema: z.object({ at: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/).refine((s) => !Number.isNaN(Date.parse(s)), "not a real instant"), note: z.string().min(1).max(1_000) }),
     run: async ({ a, name }, p) => {
-      await a.wake(name, { due: new Date(p.at), note: p.note });
-      return ok(`reminder set for ${new Date(p.at).toISOString()}: you run again on this task then, with the note`);
+      const at = new Date(p.at).toISOString();
+      return ok((await a.wake(name, { due: new Date(p.at), note: p.note })) ? `reminder set for ${at}: you run again on this task then, with the note` : `a reminder is already armed in that minute: you run again on this task then (its first note stands)`);
     },
   }),
   memory_note: coreTool({
@@ -390,16 +393,24 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   advisor_ask: coreTool({
     access: "read", fenced: false,
-    text: "Ask a stronger model for advice on a hard call: the question, and the context it needs.",
+    text: `Ask a stronger model (the advisor) for advice, billed to your run, at most ${ADVISOR_CALLS} times a run. Use it when a question needs several sources, a definition or judgement call, or a join or comparison, or the owner will act on the answer (once the facts are gathered, before you answer); when the same approach has failed twice; before an irreversible or costly step; on a design choice with real trade-offs; in an unfamiliar system. \`question\`: the decision. \`context\`: what you tried, the error or facts with links, the options and your leaning (at least ${ADVISOR_BRIEF_MIN} characters in all). Its answer is advice: you decide and do the work.`,
     schema: z.object({ question: z.string().min(1), context: z.string().optional() }),
     run: async ({ e, name }, p) => {
-      const r = await sideCall(e, `${name}:advice`, "advisor", e.prompts.advisor.text, `${p.question}${p.context ? `\n\n${fence(p.context, "context")}` : ""}`);
-      return "failed" in r ? error("advisor_failed", r.failed) : ok(cap(r.text, ADVICE_MAX_CHARS));
+      const q = p.question.trim();
+      const c = p.context?.trim() ?? "";
+      if (!q || `${q} ${c}`.trim().length < ADVISOR_BRIEF_MIN || [q, c].some((x) => /^\W*placeholder\W*$/i.test(x)))
+        return error("brief_too_short", `ask the real question, with what you tried, the error or facts, and the options (at least ${ADVISOR_BRIEF_MIN} characters in all)`);
+      // Answers this run already got; a failed call gives its slot back.
+      if (e.counters.advice >= ADVISOR_CALLS) return error("advisor_limit", `${ADVISOR_CALLS} advisor calls a run are used: decide yourself`);
+      const r = await sideCall(e, `${name}:advice`, "advisor", e.prompts.advisor.text, `${q}${c ? `\n\n${fence(c, "context")}` : ""}`);
+      if ("failed" in r) return error("advisor_failed", r.failed);
+      e.counters.advice++;
+      return ok(`${cap(r.text, ADVICE_MAX_CHARS)}\n\n(advisor calls left this run: ${ADVISOR_CALLS - e.counters.advice})`);
     },
   }),
   fanout_map: coreTool({
     access: "read", fenced: false,
-    text: "Run one instruction over up to 25 items in parallel on a fast model with no tools; each item's answer comes back in order.",
+    text: "Run one instruction over up to 25 items you already have (documents, threads, records) in parallel on a fast model with no tools; each item's answer comes back in order, `not_covered` where it failed. Use it for wide, mechanical reading (extract, classify, summarise each); you keep synthesis and verification.",
     schema: z.object({ instruction: z.string().min(1), items: z.array(z.string()).min(1).max(FANOUT_ITEMS) }),
     run: async ({ e, name }, p) => {
       const results: string[] = new Array<string>(p.items.length).fill("");
