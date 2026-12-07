@@ -39,6 +39,8 @@ export type AppsHost = {
   appUrls?: () => Promise<Map<string, string>>;
   // Files a write as a module's own agent, outside any call (the deploy that waited on its build, once it is built).
   moduleWrite?: (w: { module: string; agent: string; connection: string; tool: string; args: Record<string, unknown>; key: string }) => Promise<unknown>;
+  /** Whether a module write under this key was ever recorded. */
+  filed?: (module: string, key: string) => Promise<boolean>;
   // Pull request previews (app-previews.ts): the instance's agents orgs (an app's repository there gets previews) and a setting's value.
   agentsOrgs?: () => string[];
   setting?: (key: string) => unknown;
@@ -212,6 +214,9 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     if (typeof as !== "string" || !d.moduleWrite) throw new HostRefused("this install files no deploy once its build ends");
     const key = `deploy-built:${a.req}:${a.attempt}`;
     if (watching.has(key)) return { watching: true };
+    // Filed before and not watched now: that filing ended, or a restart cut it off mid-send (never sent again), and the ask
+    // is still there, so it takes a new attempt.
+    if (await d.filed?.(call.module.name, key)) return { filed: true };
     watching.add(key);
     const file = d.moduleWrite;
     const decl = async () => (await d.store.pool.query("select decl from core.apps where workspace_id = $1 and name = $2 and enabled", [d.ws, a.name])).rows[0]?.decl;

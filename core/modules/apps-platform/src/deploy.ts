@@ -1,4 +1,4 @@
-import { CLAIM_STALE_S, close } from "./incidents.ts";
+import { CLAIM_STALE_S, close, raise } from "./incidents.ts";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { LIVE_KEPT_MS } from "./builds.ts";
 import { summary } from "./checks.ts";
@@ -286,7 +286,8 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
   const waited = isMap(input) && input.waited === true && typeof input.req === "string" ? input.req : undefined;
   const req = waited ?? crypto.randomUUID();
   const superseded = { ok: false, app: name, superseded: true, detail: `a newer deploy of ${name} was asked for since: it runs instead` };
-  const drop = () => ctx.db.query("delete from pending_deploys where app = $1 and req = $2", [name, req]);
+  // Whether this ask was still the app's newest (its row, now gone).
+  const drop = async () => ((await ctx.db.query("delete from pending_deploys where app = $1 and req = $2 returning app", [name, req])).rows.length > 0);
   // Only a caller that may act on the app touches its asks (the kernel's check, before anything is recorded).
   try {
     await ctx.host("apps.status", { name });
@@ -305,10 +306,10 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
   }
   let image = given;
   let commit = sha ?? null;
-  // No agent reads a waited deploy's answer: its incident says why it didn't run.
+  // A build that failed, and any waited deploy that didn't run (no agent reads its answer), is the app's incident: open
+  // until a healthy deploy closes it, where the app builder looks. An ask a newer one replaced says nothing.
   const failed = async (kind: string, detail: string) => {
-    await drop();
-    if (waited) await ctx.events.append({ kind: "app.incident", sourceId: `build:${name}:${req}`, body: { app: name, kind, detail } });
+    if ((await drop()) && (waited || kind === "build_failed")) await raise(ctx, name, kind, detail);
     return { ok: false, app: name, detail };
   };
   // Handed to the kernel: deployed once built, in a call of its own (a full budget for health and rollback).

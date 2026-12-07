@@ -215,7 +215,7 @@ test("a built deploy that finds the app busy waits for the next tick, then deplo
   expect(a.fake.starts[0]?.spec.image).toBe(LOCAL);
 }, 90_000);
 
-test("a pinned deploy a restart cut off before its hand-off is handed by the tick, and deploys once built", async () => {
+test("a pinned deploy a restart cut off before its hand-off is handed by the tick and deploys once built, never held for the owner a second time", async () => {
   const LOCAL = `sha256:${"f".repeat(64)}`;
   const images: AppImages = {
     image: async (_app, sha) => ({ image: LOCAL, sha: sha ?? "d".repeat(40) }),
@@ -225,6 +225,8 @@ test("a pinned deploy a restart cut off before its hand-off is handed by the tic
   };
   const a = await runWorld({ images });
   h = a;
+  // Autonomy off: the ask itself went through it; its continuation is not held again.
+  await a.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'autonomy', $2) on conflict (workspace_id, key) do update set value = excluded.value", [a.ws, JSON.stringify("off")]);
   // As the call left it: the commit pinned, never handed, its call long over.
   await a.db.owner.pool.query("insert into \"mod_apps-platform\".pending_deploys (app, req, sha, since) values ('dash', $2, $1, now() - interval '7 minutes')", ["d".repeat(40), crypto.randomUUID()]);
   await a.tick();
