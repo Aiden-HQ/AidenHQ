@@ -68,7 +68,31 @@ describe("import verification", () => {
     await open.q("delete from core.push_subscriptions");
     await open.q("delete from core.connection_owners");
     const detail = (await verify(open)).checks.find((c) => c.name === "permissions")?.detail ?? "";
-    for (const part of ["differs from legacy", "web push https://push.example.test/d1", "channel pairing USLACK"]) expect(detail).toContain(part);
+    for (const part of ["differs from legacy", "web push d1: no subscription", "channel pairing USLACK"]) expect(detail).toContain(part);
+  });
+
+  test("a lost task mapping fails references", async () => {
+    open = await importedWorld();
+    await open.q("delete from cutover.idmap where kind = 'task'");
+    await breaks(open, "references", `task ${open.pc.issue}: not imported`);
+  });
+
+  test("Web Push keys that differ from legacy fail permissions", async () => {
+    open = await importedWorld();
+    await open.q("update core.push_subscriptions set p256dh = 'other'");
+    await breaks(open, "permissions", "web push d1: its keys differ");
+  });
+
+  test("a held original routed for delivery fails offsets", async () => {
+    open = await importedWorld();
+    open.mini.exec(KERNEL.replace("kernel/kernel", "kernel/events"), "update events set held = 1 where seq = 11");
+    await breaks(open, "offsets", "event 11: a held original routed for delivery");
+  });
+
+  test("a carried warehouse table that vanished fails the warehouse check", async () => {
+    open = await importedWorld();
+    await open.owner.pool.query("drop table src_tst.item");
+    await breaks(open, "warehouse", "src_tst.item");
   });
 
   test("a reader that moved off its translated position fails offsets", async () => {

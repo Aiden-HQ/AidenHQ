@@ -9,6 +9,7 @@ import { census } from "./census.ts";
 import { legacyReaders, translatedPosition } from "./cursors.ts";
 import { withSqlite, type LegacySources } from "./legacy.ts";
 import { DROP_REASONS } from "./map.ts";
+import { companies } from "./tasks.ts";
 import { GrantsJson, legacyConnections, readJson, renamed } from "./settings.ts";
 import { warehouseDiff } from "./warehouse.ts";
 
@@ -23,6 +24,7 @@ export type VerifyDeps = { vault?: { get(name: string): string | undefined }; no
 
 const AUTH = "data/kernel/auth/auth.db";
 const KERNEL = "data/kernel/kernel.db";
+const EVENTS = "data/kernel/events.db";
 const PUSH = "data/modules/channel-push/push/push.sqlite";
 const PAIRING = "data/modules/slack/slack-live/slack-live.sqlite";
 // The steps whose counts are one legacy row to one imported or dropped row. The others report effects (a grant saved, a
@@ -79,6 +81,9 @@ const references: Check = async (c) => {
       else if ((await c.rows(Id, `select id from ${table} where workspace_id = $1 and id::text = $2 and task_id::text = $3`, [c.ws, row, task])).length === 0) problems.push(`${kind} ${l.id}: not on the task its legacy row was on`);
     }
   };
+  // Every issue of the instance's own company is carried (archived companies are the documented drop).
+  const { active } = await companies({ owner: c.store, src: c.src });
+  for (const i of await c.rows(Id, `select id::text as id from ${pcName(c)}.issues where company_id = $1`, [active.id])) if (!mapped.has(`task:${i.id}`)) problems.push(`task ${i.id}: not imported`);
   const L = z.object({ id: z.string(), issue: z.string() });
   await on("comment", "core.comments", await c.rows(L, `select id::text as id, issue_id::text as issue from ${pcName(c)}.issue_comments where deleted_at is null`));
   await on("attachment", "core.attachments", await c.rows(L, `select id::text as id, issue_id::text as issue from ${pcName(c)}.issue_attachments`));
@@ -95,7 +100,7 @@ const permissions: Check = async (c) => {
   const legacy = await withSqlite(c.src.root, [AUTH, PUSH, PAIRING], async (dbs) => ({
     owners: dbs.get(AUTH)?.rows(Id, `select id from "user" where owner = 1`) ?? [],
     passwords: dbs.get(AUTH)?.rows(z.object({ id: z.string(), password: z.string() }), `select userId as id, password from account where providerId = 'credential' and password is not null and accountId = userId`) ?? [],
-    endpoints: dbs.get(PUSH)?.rows(z.object({ endpoint: z.string() }), "select endpoint from device").map((d) => d.endpoint) ?? [],
+    devices: dbs.get(PUSH)?.rows(z.object({ id: z.string(), endpoint: z.string(), p256dh: z.string(), auth: z.string() }), "select id, endpoint, p256dh, auth from device") ?? [],
     paired: dbs.get(PAIRING)?.rows(z.object({ user_id: z.string() }), "select user_id from pair_owner").map((p) => p.user_id) ?? [],
   }));
   const owners = await c.rows(Id, "select id::text as id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null", [c.ws]);
@@ -106,8 +111,13 @@ const permissions: Check = async (c) => {
     if (mapped?.id !== owners[0]?.id) problems.push(`owner: ${owners[0]?.id} is not the legacy owner ${legacyOwner.id}`);
     problems.push(...(await signInProblems(c, owners[0]?.id ?? "", legacy.passwords.find((p) => p.id === legacyOwner.id)?.password)));
   }
-  const have = new Set((await c.rows(z.object({ endpoint: z.string() }), "select endpoint from core.push_subscriptions where workspace_id = $1", [c.ws])).map((r) => r.endpoint));
-  problems.push(...legacy.endpoints.filter((e) => !have.has(e)).map((e) => `web push ${e}: no subscription in the new core`));
+  // By subscription id, never printing key material.
+  const have = new Map((await c.rows(z.object({ endpoint: z.string(), p256dh: z.string(), auth: z.string() }), "select endpoint, p256dh, auth from core.push_subscriptions where workspace_id = $1", [c.ws])).map((r) => [r.endpoint, r]));
+  for (const d of legacy.devices) {
+    const got = have.get(d.endpoint);
+    if (!got) problems.push(`web push ${d.id}: no subscription in the new core`);
+    else if (got.p256dh !== d.p256dh || got.auth !== d.auth) problems.push(`web push ${d.id}: its keys differ from legacy`);
+  }
   const principals = new Set((await c.rows(Id, "select identity as id from core.connection_owners where workspace_id = $1", [c.ws])).map((r) => r.id));
   problems.push(...legacy.paired.filter((p) => !principals.has(p)).map((p) => `channel pairing ${p}: no paired owner with that identity`));
   problems.push(...(await c.rows(Id, `select id::text as id from auth.session`)).map((s) => `session ${s.id}: sessions are not carried`));
@@ -172,7 +182,7 @@ const history: Check = async (c) => {
   const queued = await c.rows(Id, `${OWNED} select p.task_id::text as id from core.pending p where p.workspace_id = $1 and p.revision > p.acked and p.task_id not in (select id from mine) and not exists (select 1 from keyed k where k.agent_id = p.agent_id and k.task_id = p.task_id)`, [c.ws]);
   problems.push(...queued.map((p) => `task ${p.id}: queued with no obligation`));
   // Imported events carry their route; the rest are owner notices, settings revisions and the import's own self-tasks.
-  const events = await c.rows(Pair, `${OWNED} select l.position::text as a, l.kind as b from events.log l where l.workspace_id = $1 and l.source <> 'import' and l.kind <> 'settings.changed'
+  const events = await c.rows(Pair, `${OWNED} select l.position::text as a, l.kind as b from events.log l where l.workspace_id = $1 and l.source <> 'import' and l.kind not in ('settings.changed', 'module.changed')
     and not exists (select 1 from core.event_routes r where r.workspace_id = l.workspace_id and r.position = l.position)
     and not (l.kind in ('task.created', 'task.waiting_owner') and l.task_id in (select id from selfs))
     and not (l.kind = 'comment.added' and exists (select 1 from core.effects e where e.workspace_id = l.workspace_id and e.effect_key like 'import:%' and e.ref_id = l.body->>'comment'))`, [c.ws]);
@@ -189,7 +199,9 @@ const obligations: Check = async (c) => {
   const held = await c.rows(z.object({ store: z.string(), state: z.string(), n: z.coerce.number() }), "select store, legacy_state as state, count(*) as n from cutover.obligations where workspace_id = $1 group by 1, 2", [c.ws]);
   for (const o of (await census(c.src)).obligations) {
     const n = held.find((h) => h.store === o.store && h.state === o.state)?.n ?? 0;
-    if (n !== o.count) problems.push(`${o.store} ${o.state}: legacy has ${o.count}, obligations ${n}`);
+    // The census reads the lease clock now, the import read it then: a notice in flight at the import may have lapsed since.
+    const inFlight = o.state === "owner_notify.unsent" ? (held.find((h) => h.store === o.store && h.state === "owner_notify.in_flight")?.n ?? 0) : 0;
+    if (o.count < n || o.count > n + inFlight) problems.push(`${o.store} ${o.state}: legacy has ${o.count}, obligations ${n}`);
   }
   const keys = new Set((await c.rows(Id, "select key as id from cutover.obligations where workspace_id = $1", [c.ws])).map((o) => o.id));
   const wakes = await withSqlite(c.src.root, [KERNEL], async (dbs) => dbs.get(KERNEL)?.rows(z.object({ key: z.string() }), "select key from wakes where state in ('open', 'claimed')") ?? []);
@@ -211,6 +223,18 @@ const obligations: Check = async (c) => {
   return problems;
 };
 
+// A held original is never routed for delivery and a hand-back copy is released: the router's decision legacy already made.
+// An event that shares its position with another was dropped on import and has no route of its own.
+async function routeProblems(c: Ctx): Promise<string[]> {
+  const events = await withSqlite(c.src.root, [EVENTS], async (dbs) => dbs.get(EVENTS)?.rows(z.object({ seq: z.number(), held: z.number(), release: z.string() }), "select seq, held, release from events where held = 1 or release = 'reoffer'") ?? []);
+  const routes = new Map((await c.rows(z.object({ seq: z.coerce.number(), route: z.string() }), "select m.legacy_seq as seq, r.route from cutover.seqmap m join core.event_routes r on r.workspace_id = m.workspace_id and r.position = m.position where m.workspace_id = $1 and (select count(*) from cutover.seqmap o where o.workspace_id = m.workspace_id and o.position = m.position) = 1", [c.ws])).map((r) => [r.seq, r.route]));
+  return events.flatMap((e) => {
+    const route = routes.get(e.seq);
+    if (route === undefined) return [];
+    return e.release === "reoffer" ? (route === "released" ? [] : [`event ${e.seq}: a hand-back copy routed as ${route}`]) : route === "deliver" ? [`event ${e.seq}: a held original routed for delivery`] : [];
+  });
+}
+
 // Positions never pass the head, the router has passed every imported event, each of them has its route, copied rows never
 // pass the sequence, and a live account has its scopes.
 const offsets: Check = async (c) => {
@@ -224,6 +248,7 @@ const offsets: Check = async (c) => {
     if (!sub) problems.push(`reader ${r.reader}: no subscription carries it`);
     else if (BigInt(sub.b) !== want.position) problems.push(`reader ${r.reader}: subscription at ${sub.b}, its checkpoint ${r.acked} translates to ${want.position}`);
   }
+  problems.push(...(await routeProblems(c)));
   const [routed] = await c.rows(Num, "select coalesce(max(position), 0) as n from core.event_routes where workspace_id = $1", [c.ws]);
   const [router] = await c.rows(Num, "select coalesce(min(position), -1) as n from core.subscriptions where workspace_id = $1 and owner_kind = 'router'", [c.ws]);
   if ((router?.n ?? -1) < (routed?.n ?? 0)) problems.push(`router: at ${router?.n ?? "no position"}, behind the imported event ${routed?.n ?? 0}`);
