@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { world } from "../../../test/fixture.ts";
 import { memVault } from "../../../test/sources-fixture.ts";
 import { until } from "../../../test/until.ts";
-import { forbiddenNeed } from "../src/api.ts";
+import { authNeed, forbiddenNeed, orgLevelForbidden } from "../src/api.ts";
 import { githubSource } from "../src/source.ts";
 import { config, fakeGithub } from "./fake-github.ts";
 
@@ -478,6 +478,30 @@ test("a GraphQL SSO refusal names the org the query asked for, never a word from
     }
     expect((await s.scope("org:o")).auth).toMatchObject({ cause: "sso", url: "https://github.com/orgs/o/sso" });
   }));
+
+test("a 403 on one repository is that repo's grant, not the credential's; a credential-level 403 is a need", () => {
+  // The App loses access to one repo: a per-repo read 403s and stays an ordinary failed pass, so the owner grants the repo
+  // and the next pass reads it (no whole-scope backoff for a day).
+  expect(authNeed(403, {}, { message: "Resource not accessible by integration" }, "/repos/o/r/actions/runs")).toBeUndefined();
+  expect(authNeed(403, {}, { message: "Resource not accessible by integration" }, "/repos/o/r/pulls/1/files")).toBeUndefined();
+  // A credential-level read (an org, a search, the account) is the sign-in's, so it is a need.
+  expect(authNeed(403, {}, { message: "Resource not accessible by integration" }, "/users/o")).toMatchObject({ cause: "forbidden" });
+  expect(authNeed(403, {}, { message: "Resource not accessible by integration" }, "/search/issues?q=x")).toMatchObject({ cause: "forbidden" });
+});
+
+test("a 404 on an org read is the App not installed; a 404 on a repo or another path is a gone object", () => {
+  const need = authNeed(404, {}, { message: "Not Found" }, "/orgs/o/repos");
+  expect(need).toMatchObject({ cause: "app_not_installed", url: "https://github.com/organizations/o/settings/installations" });
+  expect(authNeed(404, {}, { message: "Not Found" }, "/repos/o/gone")).toBeUndefined();
+  expect(authNeed(404, {}, { message: "Not Found" }, "/users/nobody")).toBeUndefined();
+});
+
+test("a per-repo GraphQL FORBIDDEN stays an ordinary failure; an org-level one is a need", () => {
+  const bare = { type: "FORBIDDEN", message: "Resource not accessible by integration" };
+  expect(orgLevelForbidden(bare, { owner: "o", name: "r" })).toBe(false);
+  expect(orgLevelForbidden(bare, { org: "o" })).toBe(true);
+  expect(orgLevelForbidden({ ...bare, extensions: { saml_failure: true } }, { owner: "o", name: "r" })).toBe(true);
+});
 
 test("a plain GraphQL refusal keeps GitHub's own words and names no org policy page", () => {
   // A board the signed-in user lost access to answers a bare FORBIDDEN: no OAuth policy, no SSO, no IP allow-list. The need

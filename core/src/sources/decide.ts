@@ -152,7 +152,7 @@ export type Step = { state: ScopeState; effects: ScopeEffect[] } | { refused: st
 
 const running = (s: ScopeState) => s.state === "starting" || s.state === "history" || s.state === "live" || s.state === "needs_authorization";
 // A scope past the bound: it waits on the owner and retries only on the backoff (or when they reconnect or reset it).
-export const backedOff = (s: Pick<ScopeState, "auth">) => (s.auth?.fails ?? 0) >= AUTH_FAILS;
+const backedOff = (s: Pick<ScopeState, "auth">) => (s.auth?.fails ?? 0) >= AUTH_FAILS;
 
 export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): Step {
   if (e.kind === "declared") {

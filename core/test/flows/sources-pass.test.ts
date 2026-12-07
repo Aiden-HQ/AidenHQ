@@ -451,6 +451,31 @@ test("a resync after an authorization wait replaces the cursor, never reads the 
     expect((await s.dispositions()).map((d) => d.outcome)).toContain("resynced");
   }), 60_000);
 
+test("a resync clears a run of refusals still under the bound, so the next refusal is not the third", () =>
+  run({ historyDays: 7 }, async (s, v) => {
+    v.earliest = s.now().getTime() - DAY;
+    v.add("c1", "old", s.now().getTime() - 2 * HOUR);
+    await s.connect();
+    await s.idle("c1");
+    // Two SSO refusals sit on a live scope, under the bound: state still `live`, auth.fails 2, at its normal cadence.
+    await s.w.q(
+      `update core.source_scopes set state = 'live', auth = '{"cause":"sso","message":"Access blocked by SAML SSO","url":"https://github.com/orgs/o/sso","fails":2,"walk":"live"}', fails = 2 where scope = 'c1'`,
+    );
+    // The owner fixes the SSO and clicks Resync: the run is cleared, so a later refusal starts the count over.
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    const cleared = await s.scope();
+    expect(cleared.auth).toBeNull();
+    expect(cleared.state).toBe("live");
+    // One refusal after the owner's fix is the first, not the third: the scope keeps its cadence, no 30-minute backoff.
+    const sso = { cause: "sso" as const, message: "Access blocked by SAML SSO", url: "https://github.com/orgs/o/sso" };
+    v.script.push(() => ({ needsAuthorization: sso }));
+    await s.nextPass("c1");
+    const after = await s.scope();
+    expect(after.auth).toMatchObject({ fails: 1 });
+    expect(after.state).not.toBe("needs_authorization");
+    expect(new Date(after.next_at).getTime() - s.now().getTime()).toBeLessThan(2 * MIN);
+  }), 60_000);
+
 test("removed scope with retire: purge deletes its rows; keep keeps them", () =>
   run({ scopes: [{ scope: "c1", retire: "purge" }, { scope: "c2", retire: "keep" }], bulk: true }, async (s, v) => {
     await s.connect();

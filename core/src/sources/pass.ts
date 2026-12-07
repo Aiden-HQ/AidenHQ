@@ -4,7 +4,7 @@ import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/i
 import { refuse, WorkspaceId, type Refusal, type SourceKey } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { applyEffects, CHUNK, commitPage, disposition, loadScope, subjectOf, transition, type LoadedScope } from "./commit.ts";
-import { backedOff, fetchFrom, repairSince, required, walkOf, type ScopeEvent, type Walk } from "./decide.ts";
+import { fetchFrom, repairSince, required, walkOf, type ScopeEvent, type Walk } from "./decide.ts";
 
 type SourceEntry = NonNullable<Manifest["sources"]>[string];
 export type SourceWebhook = NonNullable<SourceEntry["webhook"]>;
@@ -539,10 +539,11 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   const key = keyOf(src, account, scope);
   const s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false }));
   if (!s) return refuse("unknown_scope", "no such scope");
-  // An explicit reset of a scope waiting on the owner to authorize it: it polls again at its normal cadence, nothing else. A
-  // scope partway through a history walk still says `history` while backed off, so the authorization wait, not the state,
-  // decides. `needs_resync` comes first: its cursor must be replaced, never read as a reconnect.
-  if (s.state !== "needs_resync" && (s.state === "needs_authorization" || backedOff(s))) {
+  // An explicit reset of a scope with a stored run of refusals: it polls again at its normal cadence, nothing else. The run
+  // may be under the bound (state still `live`) or backed off, so the wait, not the state, decides; leaving a short run behind
+  // would count the next refusal after the owner's fix as the bound. `needs_resync` comes first: its cursor must be replaced,
+  // never read as a reconnect.
+  if (s.state !== "needs_resync" && s.auth !== null) {
     await resumeAuthorized(deps, ws, source, account, scope);
     return;
   }
