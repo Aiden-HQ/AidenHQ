@@ -413,6 +413,17 @@ describe("several chats", () => {
     expect(sent.find((s) => s.path === "/api/tasks/t-new/comments")?.body).toEqual({ body: "and the date?", request: expect.stringMatching(UUID) });
   });
 
+  it("opens a chat from elsewhere on its conversation, even while the panel shows the chat list", async () => {
+    const made = { id: "t-setup", identifier: "WOR-12", title: "Help me connect my email.", comments: [comment("s1", "me", "Help me connect my email.")] };
+    const { el } = await open({ thread: thread() }, (path) => (path === "/api/tasks/t-setup" ? answer(thread(made)) : undefined));
+    await act(async () => panel(el).querySelector<HTMLButtonElement>('[aria-label="Chats"]')!.click());
+    expect(panel(el).querySelector(".ask-history")).not.toBeNull();
+    await act(async () => openAsk({ chat: "t-setup" }));
+    await settle();
+    expect(panel(el).querySelector(".ask-history")).toBeNull();
+    expect(panel(el).textContent).toContain("Help me connect my email.");
+  });
+
   it("loads older chats on request, a page at a time", async () => {
     const calls: string[] = [];
     const { el } = await open({ thread: thread() }, (path) => {

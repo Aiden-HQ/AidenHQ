@@ -1,9 +1,10 @@
 // Home's setup: the Get started card with one expanding item per thing left, and the Ask Aiden box under it. What is left comes
 // from the kernel's `Home.getStarted`; each item opens the page that does it (Settings, Connections, Agents), so a thing is set
 // up in one place only. "Finish setup" skips what is left (`POST /api/get-started`). Nothing here waits on a model.
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { openAsk } from "./AskAiden";
 import { SignInRequired } from "./kernel";
+import { chatApi, sendRequests } from "./kernel-chat";
 import { homeApi, type GetStarted } from "./kernel-home";
 import { Button, LinkButton, Tag } from "./ui";
 import "./get-started.css";
@@ -46,7 +47,41 @@ function Item({ n, step, title, tag, status, href, open, onToggle, children }: {
   );
 }
 
-function Body({ id, gs }: { id: StepId; gs: GetStarted }) {
+/** Nothing a teammate reads is connected yet: the one action opens a chat in which Aiden walks them through connecting their mail and calendar. */
+function ConnectEmail({ modelReady, onSignIn }: { modelReady: boolean; onSignIn: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  // One request id until the chat lands: a press retried after a lost answer recovers the chat already started.
+  const request = useRef(sendRequests());
+  const start = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const text = "Help me connect my email.";
+      const { task } = await chatApi.start("chief-of-staff", text, request.current.idFor(text));
+      request.current.landed();
+      openAsk({ chat: task });
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      else setError((e as Error).message);
+    }
+    setBusy(false);
+  };
+  return (
+    <>
+      <p className="gs-text">Your team starts with what it can read: your mail and calendar. Aiden walks you through connecting them, one step at a time.</p>
+      <div className="gs-actions">
+        {/* Aiden's chat can't start (he is off, say): the Connections page is the way, so it becomes the one primary action. */}
+        <Button variant={error ? "default" : "primary"} disabled={busy || !modelReady} onClick={() => void start()}>{busy ? "Starting…" : "Connect your email"}</Button>
+        <LinkButton href="#/connections" {...(error ? { variant: "primary" as const } : {})}>Open Connections</LinkButton>
+        {!modelReady && <span className="gs-hint">Connect a model first: Aiden needs one to guide you.</span>}
+      </div>
+      {error && <p className="gs-error" role="alert">{error}</p>}
+    </>
+  );
+}
+
+function Body({ id, gs, onSignIn }: { id: StepId; gs: GetStarted; onSignIn: () => void }) {
   if (id === "model")
     return (
       <>
@@ -63,10 +98,7 @@ function Body({ id, gs }: { id: StepId; gs: GetStarted }) {
         <div className="gs-actions"><LinkButton variant="primary" href={`#/agents/t/${gs.teammate.key}`}>Open {gs.teammate.name}</LinkButton></div>
       </>
     ) : (
-      <>
-        <p className="gs-text">Your team starts with what it can read: your mail and calendar. Connect them and a teammate picks them up.</p>
-        <div className="gs-actions"><LinkButton variant="primary" href="#/connections">Open Connections</LinkButton></div>
-      </>
+      <ConnectEmail modelReady={gs.model.ready} onSignIn={onSignIn} />
     );
   const on = gs.reach.transports[0];
   return (
@@ -125,7 +157,7 @@ export function GetStartedCard({ gs, reload, onSignIn }: { gs: GetStarted; reloa
           return (
           <Item key={s.id} n={i + 1} step={s} title={titleOf(s.id, gs)} open={shown === s.id} onToggle={() => setOpen(shown === s.id ? null : s.id)} tag={s.id === "model" ? "Required" : undefined} status={s.id === "teammate" && gs.teammate && s.state === "done" ? LOOK[gs.teammate.look](gs.teammate.name) : undefined} href={gs.teammate ? `#/agents/t/${gs.teammate.key}` : undefined}>
             {!skippable ? (
-              <Body id={s.id} gs={gs} />
+              <Body id={s.id} gs={gs} onSignIn={onSignIn} />
             ) : s.state === "skipped" ? (
               <>
                 <p className="gs-text">You skipped this. It is here whenever you want it.</p>
@@ -133,7 +165,7 @@ export function GetStartedCard({ gs, reload, onSignIn }: { gs: GetStarted; reloa
               </>
             ) : (
               <>
-                <Body id={s.id} gs={gs} />
+                <Body id={s.id} gs={gs} onSignIn={onSignIn} />
                 <div className="gs-actions"><Button variant="quiet" size="sm" disabled={busy} title="Skip this step: you can still set it up later" onClick={() => void skip(skippable, true)}>Skip this step</Button></div>
               </>
             )}
