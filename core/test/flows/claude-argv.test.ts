@@ -17,7 +17,7 @@ test("the claude harness takes its prompt and steering as stream-json lines, ech
 
 test("the claude harness runs in bypass mode as root too, and reaches only the kernel's gateway with the box token", () => {
   const env = claudeEnv({ PATH: "/bin" }, { kernelUrl: "http://k:8200" } as SessionSpec, "/s", "tok");
-  expect(env).toMatchObject({ IS_SANDBOX: "1", ANTHROPIC_BASE_URL: "http://k:8200/api", ANTHROPIC_AUTH_TOKEN: "tok", CLAUDE_CONFIG_DIR: "/s", PATH: "/bin", CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" });
+  expect(env).toMatchObject({ IS_SANDBOX: "1", ANTHROPIC_BASE_URL: "http://k:8200/api", ANTHROPIC_AUTH_TOKEN: "tok", CLAUDE_CONFIG_DIR: "/s", PATH: "/bin", CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1" });
 });
 
 // [R:core.box-no-credentials]: the real adapter with a stand-in `claude` that reports what it was given and makes one call the way
@@ -34,11 +34,12 @@ test("a claude-harness turn calls the kernel's gateway with the box token, and i
 for await (const _ of console) break; // the one stream-json prompt line
 const e = process.env;
 await fetch(\`\${e.ANTHROPIC_BASE_URL}/v1/messages\`, { method: "POST", headers: { authorization: \`Bearer \${e.ANTHROPIC_AUTH_TOKEN}\` }, body: "{}" });
-const pick = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_DISABLE_ATTACHMENTS", "CLAUDE_CONFIG_DIR"];
+const pick = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_DISABLE_FILE_MENTIONS", "CLAUDE_CONFIG_DIR"];
 await Bun.write(${JSON.stringify(report)}, JSON.stringify(Object.fromEntries(pick.map((k) => [k, e[k] ?? null]))));
 for (const l of [{ type: "system", subtype: "init", session_id: "s1" }, { type: "result", subtype: "success", result: "done" }]) console.log(JSON.stringify(l));
 `);
-  writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec ${process.execPath} ${stub} "$@"\n`);
+  const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+  writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec ${q(process.execPath)} ${q(stub)} "$@"\n`);
   chmodSync(join(bin, "claude"), 0o755);
   // As in a box, whose environment the launcher sets: no vendor key of the host running this test.
   const saved = { PATH: process.env.PATH, ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN: process.env.CLAUDE_CODE_OAUTH_TOKEN };
@@ -54,7 +55,7 @@ for (const l of [{ type: "system", subtype: "init", session_id: "s1" }, { type: 
     void kernel.stop(true);
   }
   expect(seen).toEqual([{ path: "/api/v1/messages", auth: `Bearer ${TOKEN}` }]);
-  expect(JSON.parse(readFileSync(report, "utf8"))).toEqual({ ANTHROPIC_AUTH_TOKEN: TOKEN, ANTHROPIC_API_KEY: null, CLAUDE_CODE_OAUTH_TOKEN: null, CLAUDE_CODE_DISABLE_ATTACHMENTS: "1", CLAUDE_CONFIG_DIR: state });
+  expect(JSON.parse(readFileSync(report, "utf8"))).toEqual({ ANTHROPIC_AUTH_TOKEN: TOKEN, ANTHROPIC_API_KEY: null, CLAUDE_CODE_OAUTH_TOKEN: null, CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1", CLAUDE_CONFIG_DIR: state });
   // The MCP config names the token by its variable; no file in the CLI's config folder holds it.
   for (const f of readdirSync(state, { recursive: true, withFileTypes: true }).filter((d) => d.isFile())) expect(readFileSync(join(f.parentPath, f.name), "utf8")).not.toContain(TOKEN);
 });

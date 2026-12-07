@@ -16,10 +16,11 @@ export function claudeArgv(spec: SessionSpec, mcpConfig: string, resume: string 
 }
 
 // The box is the sandbox: IS_SANDBOX lets Claude Code's bypass mode run as the launcher's uid, which is root in the standard deployment.
-// No `@path` in a prompt (task text is untrusted) is read into the call without a tool call the transcript shows.
+// No `@path` in a prompt (task text is untrusted) is read into the call without a tool call the transcript shows. FILE_MENTIONS,
+// not ATTACHMENTS: that one also drops the skill list and Claude Code's file-change reminders.
 export const claudeEnv = (base: NodeJS.ProcessEnv, spec: SessionSpec, stateDir: string, token: string): NodeJS.ProcessEnv => ({
   ...base, CLAUDE_CONFIG_DIR: stateDir, ANTHROPIC_BASE_URL: `${spec.kernelUrl}/api`, ANTHROPIC_AUTH_TOKEN: token, AIDENHQ_SANDBOX_TOKEN: token, IS_SANDBOX: "1",
-  DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_MAX_RETRIES: "20", CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
+  DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_MAX_RETRIES: "20", CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
 });
 
 type Event = { type?: string; subtype?: string; session_id?: string; result?: string; is_error?: boolean; errors?: unknown[]; message?: { content?: { type?: string; name?: string; text?: string }[] } };

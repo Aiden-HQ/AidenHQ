@@ -353,7 +353,8 @@ async function claudeCode({ prompt, instructions, model, effort, root, base, min
     CLAUDE_CODE_ALWAYS_ENABLE_EFFORT: "1", CLAUDE_CODE_EFFORT_LEVEL: effort,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
     // An `@path` in the PR text is never read into the call: reads go through the repo tools and Bash, which the review watches.
-    CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
+    // FILE_MENTIONS, not ATTACHMENTS: that one also drops the skill list a skill combo needs.
+    CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
     // No CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: on Linux it makes Claude Code require bubblewrap and sandbox every Bash command ("Sandbox is required but failed to initialize"), which gVisor can't start. Bash sees the run's capped token.
     ...gitEnv(), // its Bash's git reads no attributes or config of the branch's (the same diff as ours)
   };

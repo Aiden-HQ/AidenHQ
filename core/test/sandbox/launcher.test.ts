@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,6 +9,7 @@ import { z } from "zod";
 import { loadConfig } from "../../launcher/config.ts";
 import { type AppSpec, Hint, LAUNCHER_HEADER, PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
 import { sweepJobs } from "../../launcher/api.ts";
+import { inDir, outDir } from "../../launcher/kinds.ts";
 import { launcherApps, launcherClient, launcherJobs } from "../../src/sandbox/index.ts";
 import { type ClaudeRun, UserMessage } from "../../launcher/protocol.ts";
 import { createClaude, createModels, launcherClaudeBox } from "../../src/models/index.ts";
@@ -288,8 +289,15 @@ test("a claude-harness session and a model check hold no credential but their ow
   const login = join(state, "claude-login");
   mkdirSync(login, { recursive: true, mode: 0o700 });
   writeFileSync(join(login, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: canary, refreshToken: canary } }));
-  const mounts = (id: string) =>
-    sh("docker", ["inspect", "-f", "{{range .Mounts}}{{.Source}}|{{.Destination}}\n{{end}}", `aidenhq-sbx-${id}-g1`]).split("\n").filter(Boolean).map((l) => l.split("|") as [string, string]);
+  // Each mount is exactly the one the launcher means, and nothing in it holds the login or the launcher's key.
+  const mounts = (id: string, want: Record<string, string>) => {
+    const got = sh("docker", ["inspect", "-f", "{{range .Mounts}}{{.Destination}}|{{.Source}}\n{{end}}", `aidenhq-sbx-${id}-g1`]).split("\n").filter(Boolean).map((l) => l.split("|") as [string, string]);
+    expect(Object.fromEntries(got.map(([d, src]) => [d, realpathSync(src)]))).toEqual(Object.fromEntries(Object.entries(want).map(([d, src]) => [d, realpathSync(src)])));
+    for (const src of Object.values(want)) {
+      const files = statSync(src).isDirectory() ? readdirSync(src, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name)) : [src];
+      for (const f of files) expect(readFileSync(f, "utf8")).not.toMatch(new RegExp(`${canary}|${KEY}`));
+    }
+  };
   const clean = (env: Record<string, string>, id: string) => {
     expect(env["AIDENHQ_SANDBOX_TOKEN"]).toBe(`token-${id}`); // the scan sees the one credential the box has
     for (const [k, x] of Object.entries(env)) {
@@ -298,21 +306,20 @@ test("a claude-harness session and a model check hold no credential but their ow
       if (/KEY|TOKEN|SECRET/.test(k)) expect([k, x]).toEqual([k, `token-${id}`]);
     }
   };
+  const resolv = join(state, "resolv.conf");
 
-  const id = `${RUN}h`;
+  const id = `${RUN}cred`;
   const before = kernel.seen.length;
   const run = session(id, "env;messages;sleep=60");
   if (run.spec.kind !== "session") throw new Error("not a session");
   await put(id, { ...run, spec: { ...run.spec, sessionJson: { ...run.spec.sessionJson, harness: "claude" } } });
   await until("the session's messages call", async () => (await file(id, "messages.json")).status === 200 || undefined, 60_000);
   clean(await (await file(id, "env.json")).json(), id);
-  const m = mounts(id);
-  expect(m.map(([, d]) => d).sort()).toEqual(["/aidenhq-in", "/aidenhq-out", "/etc/resolv.conf"]);
-  for (const [src] of m) expect(src).not.toContain("claude-login");
+  mounts(id, { "/etc/resolv.conf": resolv, "/aidenhq-out": outDir(state, id, 1), "/aidenhq-in": inDir(state, id) });
   const calls = kernel.seen.slice(before).filter((x) => x.url === "/sandbox/api/v1/messages");
   expect(calls.map((x) => x.headers.authorization)).toEqual([`Bearer token-${id}`]);
 
-  const cid = `${RUN}hc`;
+  const cid = `${RUN}credc`;
   const ctx = mkdtempSync(join(tmpdir(), "ahq-ctx-"));
   mkdirSync(join(ctx, "ws"));
   expect((await api(`/runs/${cid}/context`, { method: "PUT", body: tarOf(ctx) })).status).toBe(200);
@@ -320,9 +327,7 @@ test("a claude-harness session and a model check hold no credential but their ow
   expect((await put(cid, PutRun.parse({ gen: 1, spec: { kind: "check", image: IMAGE, command: ["bun", "-e", probe], timeoutMs: 120_000, readOnly: true, token: `token-${cid}` } }))).status).toBe(200);
   await until("the check's env", async () => (await file(cid, "env.json")).status === 200 || undefined, 60_000);
   clean(await (await file(cid, "env.json")).json(), cid);
-  const cm = mounts(cid);
-  expect(cm.map(([, d]) => d).sort()).toEqual(["/aidenhq-out", "/etc/resolv.conf", "/workspace"]);
-  for (const [src] of cm) expect(src).not.toContain("claude-login");
+  mounts(cid, { "/etc/resolv.conf": resolv, "/aidenhq-out": outDir(state, cid, 1), "/workspace": join(inDir(state, cid), "ws") });
   rmSync(ctx, { recursive: true, force: true });
   rmSync(join(login, ".credentials.json"));
 }, 180_000);
