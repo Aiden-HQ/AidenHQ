@@ -466,21 +466,29 @@ describe("the pairing step of a setup flow", () => {
     expect(el.querySelector<HTMLAnchorElement>("a.btn.primary")?.textContent).toBe("Open the DM with @aiden");
   });
 
-  it("a code unused after a minute shows what the module saw and what to check", async () => {
-    // The 2 s polls run at once: the sequence is what is tested, not the clock.
-    const poll = globalThis.setInterval;
-    vi.spyOn(globalThis, "setInterval").mockImplementation(((fn: () => void) => poll(fn, 5)) as never);
-    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
-      "GET /api/connections": () => tiles({ paired: false }),
-      "GET /api/connections/setup/slack": () => flows,
-      "GET /api/connections/slack/owner-pairing": () => ({ paired: false, stalled: { observed: ["The socket to Slack is not connected"] } }),
-      "POST /api/connections/slack/owner-pairing": () => code,
-    });
-    expect(el.textContent).toContain("c0de-c0de");
-    await settle();
-    const hints = el.querySelector(".setup-stalled")?.textContent ?? "";
-    expect(hints).toContain("The socket to Slack is not connected");
-    expect(hints).toContain("A workspace admin has approved the install");
+  it("a code unused after a minute shows what the module saw and what to check, once a poll reports it", async () => {
+    // The 2 s poll runs when the test says so: the hints are hidden until a poll answers a stall.
+    const interval = globalThis.setInterval;
+    const polls: (() => void)[] = [];
+    const spy = vi.spyOn(globalThis, "setInterval").mockImplementation(((fn: () => void, ms?: number) => (ms === 2000 ? (polls.push(fn), 0) : interval(fn, ms))) as never);
+    try {
+      const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
+        "GET /api/connections": () => tiles({ paired: false }),
+        "GET /api/connections/setup/slack": () => flows,
+        "GET /api/connections/slack/owner-pairing": () => ({ paired: false, stalled: { observed: ["The socket to Slack is not connected"] } }),
+        "POST /api/connections/slack/owner-pairing": () => code,
+      });
+      expect(el.textContent).toContain("c0de-c0de");
+      expect(polls).toHaveLength(1);
+      expect(el.querySelector(".setup-stalled")).toBeNull();
+      await act(async () => polls[0]!());
+      await settle();
+      const hints = el.querySelector(".setup-stalled")?.textContent ?? "";
+      expect(hints).toContain("The socket to Slack is not connected");
+      expect(hints).toContain("A workspace admin has approved the install");
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("a connected, paired connection offers Pair again in its details, to the way that holds its pairing", async () => {
