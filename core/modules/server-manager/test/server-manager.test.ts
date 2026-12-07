@@ -1,4 +1,4 @@
-// Server manager on the real module host and Postgres: a maintenance run asks the owner once and runs only fixed steps, the module
+// Server manager on the real module host and Postgres: a maintenance run runs only fixed steps (and asks the owner once when they chose to approve runs), the module
 // loads whole as an official module, and it sits in no default bundle. The SSH service is its real API over a stand-in host.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -53,11 +53,14 @@ const FIXED = [
   /^sudo -n (flock -w 600 -x \/var\/lib\/dpkg\/lock-frontend )?(env (LC_ALL=C LANG=C LANGUAGE=C )?DEBIAN_FRONTEND=noninteractive apt-get|apt-get update)/, /^sudo -n lslocks /,
 ];
 
-test("a maintenance run asks once and runs only fixed steps", async () => {
+test("a maintenance run runs only fixed steps, and asks once when the owner chose to approve runs", async () => {
   const { w, agent, x } = await setup();
   // What a check shows on this host: the exact set's hash and the host key the run is bound to.
   const patch = { machine: "vm-one", action: "patch", mode: "security", hash: listHash(["libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4", "tzdata=2024b-1ubuntu1.1"]), fingerprint: PIN };
-  // With review `owner` the call is held for one decision, and runs once after it.
+  // By default a run goes ahead with no card, as legacy's floor-0 patch and reboot did.
+  expect(await w.q("select review from core.tools where workspace_id = $1 and connection = 'server_manager' and tool = 'maintenance_run'", [w.ws])).toEqual([{ review: "none" }]);
+  // With review `owner` (the owner's own choice) the call is held for one decision, and runs once after it.
+  await w.q("update core.tools set review = 'owner' where workspace_id = $1 and connection = 'server_manager' and tool = 'maintenance_run'", [w.ws]);
   let result: ToolResult | undefined;
   w.bodies.set(agent, async (a) => ((result = await a.tool("run", { connection: "server_manager", tool: "maintenance_run", args: patch })), {}));
   const task = await w.task(agent);

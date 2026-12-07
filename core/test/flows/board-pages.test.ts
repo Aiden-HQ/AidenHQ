@@ -154,11 +154,11 @@ test("frame CSP is exact", async () => {
   expect(await wrong.text()).not.toContain(HTML);
 });
 
-test("undeclared tool refused and destructive tool refused", async () => {
+test("undeclared tool refused", async () => {
   const b = await setup();
   const call = (tool: string) => b.post(`/api/pages/kit/tools/${tool}`, { arguments: {}, request: "req-00000001" });
-  // Not on the page's list, even though its connection serves it; on the list but not served; destructive.
-  const cases: [string, string][] = [["kit_undeclared", "not_declared"], ["kit_ghost", "not_declared"], ["kit_delete", "destructive"]];
+  // Not on the page's list, even though its connection serves it; on the list but not served.
+  const cases: [string, string][] = [["kit_undeclared", "not_declared"], ["kit_ghost", "not_declared"]];
   for (const [tool, code] of cases) {
     const r = await call(tool);
     expect([tool, r.status, (await r.json()).code]).toEqual([tool, 422, code]);
@@ -175,6 +175,14 @@ test("undeclared tool refused and destructive tool refused", async () => {
   expect(b.host.calls).toEqual([]);
   expect(b.executed()).toBe(0);
   expect(await b.writes()).toEqual([]);
+});
+
+test("a page's destructive tool is the owner's own press, sent with no review", async () => {
+  const b = await setup();
+  const r = await b.post("/api/pages/kit/tools/kit_delete", { arguments: {}, request: "req-00000002" });
+  expect(r.status).toBe(200);
+  expect(await b.writes()).toEqual([{ origin: { kind: "owner", user: b.user }, connection: "kit", tool: "kit_delete", state: "delivered" }]);
+  expect(b.executed()).toBe(1);
 });
 
 test("a read tool runs through the host's read path and its proposal is never stored", async () => {

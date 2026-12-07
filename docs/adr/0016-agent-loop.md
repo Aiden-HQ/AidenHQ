@@ -25,7 +25,8 @@ already has a durable attempt (phase 1), a persisted context per work item (ADR 
 - What the lane kept, now in code: the 8 s acknowledgement as a notice that wakes no one, the promise check (at most two
   continuations), the failure reply after the last retry, and the 30-minute check on work filed from chat.
 - No turn deadline and no compaction. A stuck call is cut by the stream's idle timeout, and heartbeats keep the lease.
-  Three malformed turns in a row, or 100 model calls, fail the attempt loudly.
+  Three malformed turns in a row fail the attempt loudly. (A 100-model-call cap was dropped on 2026-12-07 as red tape: 5% of
+  legacy runs used more; the no-progress guard and the spend limits stop a run that goes nowhere.)
 
 ## Consequences
 

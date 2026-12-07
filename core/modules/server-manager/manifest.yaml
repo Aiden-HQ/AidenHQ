@@ -25,7 +25,7 @@ connections:
         - server_manager_host_key_reset
         - server_manager_key_set
         - server_manager_key_clear
-      # A patch or a reboot changes a machine and cannot be undone: the owner approves each run (or turns that off in settings).
+      # A patch or a reboot changes a machine: it runs through fixed steps with no review by default (legacy's floor 0); the owner may choose to approve each run in settings.
       destructive:
         - maintenance_run
       # A check uses a key and reaches a private host, so only a grant that names it gets it.
@@ -62,12 +62,12 @@ settings:
     apply: host
   server_maintenance_review:
     title: Approve each maintenance run
-    doc: "owner: you approve every patch and reboot before it runs (the default). none: runs go ahead on their schedule without asking you."
+    doc: "none: runs go ahead on their schedule through fixed steps (the default). owner: you approve every patch and reboot before it runs."
     type: string
     values:
-      - owner
       - none
-    default: owner
+      - owner
+    default: none
     writers:
       - owner
 migrations: true
@@ -93,7 +93,7 @@ routines:
     agent: server-manager
     description: |
       Today is {{date}}. Call server_manager_due. For each item in `due`, call maintenance_run with exactly that item's `run` (the owner approves
-      each run); tell the owner each of `notes` in one plain line. When nothing is due and there are no notes, finish silently with one line.
+      it first only when they chose to); tell the owner each of `notes` in one plain line. When nothing is due and there are no notes, finish silently with one line.
     concurrency: skip_if_active
     schedules:
       - schedule: "*/15 * * * *"
@@ -109,7 +109,7 @@ agents:
       - server-manager.maintenance
       - tasks.delegate-work
     connections:
-      # Reads, and the one run tool: every maintenance run still asks the owner once (tools.review below).
+      # Reads, and the one run tool: a run asks the owner only when server_maintenance_review is owner (tools.review below).
       server_manager:
         - server_manager_config
         - server_manager_status

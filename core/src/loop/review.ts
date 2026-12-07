@@ -16,7 +16,8 @@ import { billingPorts } from "./tools.ts";
 export const MODEL_CODES = ["clean", "malicious", "secret_exfiltration", "prompt_injection", "private_disclosure"] as const;
 export const MALICE_CODES = ["malicious", "secret_exfiltration", "prompt_injection"] as const;
 const TRIES = 2;
-// A write larger than this is never reviewed by a prefix: the owner decides it.
+// A write, or a run's new input, larger than these is never reviewed by a prefix: it goes back to the agent, which splits
+// the write or makes it from a task of its own whose input is only what the write needs. Never an owner card.
 const WRITE_MAX = 200_000;
 const INPUTS_MAX = 48_000;
 const THREAD_LINES = 20;
@@ -141,7 +142,7 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
       ).rows[0],
     );
     const payload = JSON.stringify({ args: write.args, ...(write.rendered === undefined ? {} : { rendered: write.rendered }) }, null, 1);
-    if (payload.length > WRITE_MAX) return { decision: "escalate", reason: `too_large: the write is ${payload.length} characters, too large to review whole` };
+    if (payload.length > WRITE_MAX) return { decision: "reject", reason: `too_large: the write is ${payload.length} characters, too large to review whole: split it into smaller writes` };
     const action = `${write.connection}.${write.tool}${write.account ? ` on account ${write.account}` : ""}`;
     const listed = await listedFact(d.store, ref.ws, write);
     const taskText = (title: string, body: string) => cap(`Title: ${title}\n\n${stripHidden(body).trim()}`, TASK_MAX);
@@ -149,7 +150,7 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
     // fill what room is left, newest first.
     const inputs = r.inputs.map(inputLine);
     const inputSize = inputs.reduce((n, b) => n + b.shown.length + 2, 0);
-    if (inputSize > INPUTS_MAX) return { decision: "escalate", reason: `too_large: the run's input is ${inputSize} characters, too large to review whole` };
+    if (inputSize > INPUTS_MAX) return { decision: "reject", reason: `too_large: this run's input is ${inputSize} characters, too large to review whole: file the write as its own task (task_create) holding only what it needs, and make it there` };
     const chain = [...newest(await thread(d.store, ref.ws, t.id, write.id), INPUTS_MAX - inputSize), ...inputs];
     const task = taskText(t.title, t.body);
     const parent = t.ptitle !== null ? taskText(t.ptitle, t.pbody ?? "") : undefined;

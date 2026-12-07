@@ -10,7 +10,8 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   owner_email: {
     title: "Board sign-in email",
     doc: "The owner's board account (the only one setup creates, ops/setup.sh).",
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
     required: true,
   },
   timezone: {
@@ -154,7 +155,8 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     doc: "Release installs only (instance.yaml release: from the official distro repo): on, a newer release is verified and installed at night (02:00-05:00, settings.timezone), and rolled back if its health check fails; off, the owner is only told and installs it with Update now (Settings > Instance). An instance that pins product by hand never updates itself. docs/design/release-updates.md.",
     default: "on",
     values: ["on", "off"],
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
     apply: "host",
   },
   spend_day_usd: {
@@ -196,29 +198,32 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     title: "Dead-man check URL",
     doc: "A https:// address the host pings while healthy, so an outside monitor can alert when it stops.",
     type: "url",
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
     apply: "host",
   },
   organisation: {
     title: "Organisation",
     doc: "The organisation whose shared sign-in apps the connections use (an organisation id from the marketplace); empty = your own apps.",
     default: "",
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
   },
   model_provider: {
     title: "Model provider",
     doc: "Which provider runs the agents: openrouter, chatgpt or claude.",
     default: "openrouter",
     values: ["openrouter", "chatgpt", "claude"],
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
   },
   channels: {
     title: "Message channels",
     doc: "The channel modules a notice to the owner tries, in order: the first connected one that delivers it gets it, and the one the owner last wrote from goes first. Unconnected ones are skipped; a silent channel (one that never rings, like WhatsApp on the owner's own account) goes last for decisions and alerts.",
     default: ["slack", "channel-telegram", "channel-push", "whatsapp"],
     pattern: "^[a-z][a-z0-9-]{0,62}$",
-    // Where the owner hears decisions and alerts: a change could silence them, so it is the owner's.
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
   },
   notify_fyi: {
     title: "FYI messages",
@@ -246,7 +251,8 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     doc: "Per-provider model overrides: a map keyed by provider, each with optional default, checker, advisor and chat.",
     type: "object",
     default: {},
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
   },
 };
 

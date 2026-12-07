@@ -9,7 +9,7 @@ import type { ToolResult } from "../writes/index.ts";
 import { startOfDay } from "../notify/index.ts";
 import { ACK, CONTINUE, CONTINUE_TRIES, deferred, PROMISE } from "./chat.ts";
 import { contextStep, readContext, type ContextDeps } from "./context.ts";
-import { MAX_MODEL_CALLS, next, type LoopState } from "./decide.ts";
+import { next, type LoopState } from "./decide.ts";
 import { createProgress } from "./progress.ts";
 import { cap, fence } from "./fence.ts";
 import { parse, type ParseTurn } from "./parse.ts";
@@ -37,7 +37,6 @@ type BodyDeps = ContextDeps & {
   heartbeatMs: number;
   ackAfterMs: number;
   pauseMs?: number;
-  maxModelCalls?: number;
   // The coding tool, when the core runs a launcher: a granted tool whose call spans journal steps and a wait.
   code?: CodeSession;
 };
@@ -188,7 +187,7 @@ export function createBody(d: BodyDeps): AttemptBody {
         }
       };
 
-      const state: LoopState = { modelCalls: 0, malformedInARow: 0, maxModelCalls: d.maxModelCalls ?? MAX_MODEL_CALLS };
+      const state: LoopState = { malformedInARow: 0 };
       let close: Status | undefined;
       let closeNote: string | undefined;
       let m = 0;
@@ -199,7 +198,6 @@ export function createBody(d: BodyDeps): AttemptBody {
         const stalled = progress.check();
         if (stalled) throw new Error(stalled);
         const turn = await call(label);
-        state.modelCalls++;
         const action = next(state, parse(turn, offered));
         switch (action.kind) {
           case "run_tools": {

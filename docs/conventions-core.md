@@ -200,7 +200,7 @@ cite them) for any change under `core/`.
   past the head sends `reset` and the client refetches. A stream ends when its session does. Live chat text is a second,
   per-task stream; the journaled reply is the final rendering. Enforced by: `core/test/flows/board-sse.test.ts`.
 - **[R:core.page-sandbox]** A module page is served only in the sandboxed frame with the exact CSP in
-  `core/src/board/pages.ts`, and calls only the tools its page declares, never a destructive one; a page's write tool is
+  `core/src/board/pages.ts`, and calls only the tools its page declares; a page's write or destructive tool is
   an owner write with a receipt, and a page's settings proposal is inert until the owner saves it, limited to the page's
   own keys. Enforced by: `core/test/flows/board-pages.test.ts`.
 - **[R:core.connection-status]** A connection's status lives in one row of `core.connections`, written only by
