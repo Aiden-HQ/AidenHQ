@@ -235,6 +235,8 @@ export default { tools: { hearer: { look: () => "looked" } }, ops: { source: asy
   expect(await steps([stage(Buffer.from("one").toString("base64")), stage(Buffer.from("two").toString("base64"))])).toEqual([{ ok: { key: "message:7:0" } }, { ok: { key: "message:7:0" } }]);
   expect(await h.q("select module, key, name, convert_from(bytes, 'UTF8') as text from core.staged_files")).toEqual([{ module: "hearer", key: "message:7:0", name: "photo-7.jpg", text: "two" }]);
   expect(await steps([stage(Buffer.from("x").toString("base64"))], false)).toEqual([{ error: expect.stringContaining("only a module's own bound source run stages a file") }]);
+  // The keys of check inputs (`checks.input`) are the kernel's alone.
+  expect(await steps([{ fn: "files.stage", args: { key: "check-input:" + "a".repeat(64), name: "x", mime: "text/plain", data_base64: "eA==" } }])).toEqual([{ error: expect.stringContaining("check input") }]);
   expect(await steps([stage(Buffer.alloc(10 * 1024 * 1024 + 1).toString("base64"))])).toEqual([{ error: expect.stringContaining("a staged file is 1 byte to") }]);
 }, 60_000);
 

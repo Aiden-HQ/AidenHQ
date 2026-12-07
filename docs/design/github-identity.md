@@ -114,10 +114,11 @@ of each approval that write makes is recorded (`service/src/approvals.ts`), and 
 
 ## Merges and the merge queue
 
-Ship merges as the chosen actor (the App where installed with contents write). It enters a merge queue through GraphQL's
-`enqueuePullRequest`, bound to the head by `expectedHeadOid`, as the owner's sign-in (GraphQL has no App route). GitHub's
-asynchronous merge API refuses a GitHub App ("Enqueuer is not authorized to merge"), so it is never used: a PR GitHub counts
-part of a stack, which only that API queues, is held for a person to queue.
+Ship merges and enqueues as the chosen actor (the App where installed with contents write). A queue entry is made with the
+GraphQL `enqueuePullRequest` mutation, bound to the head: GitHub refuses an App the asynchronous merge REST API for the
+queue, and a stacked PR's refusal (only that API queues a stack) is reported as GitHub's own, for a person to act on. A direct merge's asynchronous
+merge requests store the actor key that made them and are read back as that identity, so a request that outlives one
+execution is never read as another.
 
 ## Commits
 

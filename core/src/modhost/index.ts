@@ -27,6 +27,7 @@ import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
 import { answerFns } from "./answers.ts";
 import { stagedFns } from "./staged.ts";
+export { CHECK_INPUT_MAX } from "./staged.ts";
 import { pairing, pairingFns, type Pairing } from "./pairing.ts";
 import { signins, type Signin } from "./signin.ts";
 import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";

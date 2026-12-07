@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append, read, recordNotice, type Logged } from "../events/index.ts";
-import { Actor, AgentId, Authority, refuse, TaskId, WorkspaceId, type Refusal } from "../kinds/index.ts";
+import { Actor, AgentId, Authority, CHECK_INPUT_PREFIX, refuse, TaskId, WorkspaceId, type Refusal } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 import { serialPass } from "./loop.ts";
@@ -833,9 +833,9 @@ export async function retractRoutineSubscriptions(tx: Tx, ws: WorkspaceId, modul
 }
 
 // The files a module's source staged under these keys, attached to the task once per effect and then let go. A key no
-// longer staged (pruned after a day) attaches nothing, and the owner is told.
+// longer staged (pruned after a day) attaches nothing, and the owner is told. A check input (`checks.input`) is never one.
 async function attachStaged(w: W, task: TaskId, module: string, keys: string[], o: { key: string; item: string; by: Actor }): Promise<void> {
-  const { rows } = await w.tx.query("select key, name, mime, bytes from core.staged_files where workspace_id = $1 and module = $2 and key = any($3) order by array_position($3, key)", [w.ws, module, keys]);
+  const { rows } = await w.tx.query("select key, name, mime, bytes from core.staged_files where workspace_id = $1 and module = $2 and key = any($3) and not starts_with(key, $4) order by array_position($3, key)", [w.ws, module, keys, CHECK_INPUT_PREFIX]);
   const files = z.array(z.object({ key: z.string(), name: z.string(), mime: z.string(), bytes: z.instanceof(Buffer) })).parse(rows);
   const fresh = (await w.tx.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, o.key])).rowCount === 0;
   // A file no longer held (its message waited over a day): the owner hears so where they sent it, once.
@@ -843,5 +843,5 @@ async function attachStaged(w: W, task: TaskId, module: string, keys: string[], 
     await recordNotice(w.tx, w.ws, { source: "core", key: `${o.key}:missing`, actor: { kind: "system" }, task, notice: { kind: "reply", text: "A file you sent expired before it reached its task. Please send it again.", dedupe_key: `${o.key}:missing`, via: o.by.connection } });
   }
   await attachOnce(w, task, files, o);
-  await w.tx.query("delete from core.staged_files where workspace_id = $1 and module = $2 and key = any($3)", [w.ws, module, keys]);
+  await w.tx.query("delete from core.staged_files where workspace_id = $1 and module = $2 and key = any($3) and not starts_with(key, $4)", [w.ws, module, keys, CHECK_INPUT_PREFIX]);
 }
