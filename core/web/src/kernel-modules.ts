@@ -1,0 +1,29 @@
+// Agents › Modules, Library, Hire and the module pages in the sidebar, on the kernel's Board API.
+import { kernel, path, type C, type In, type Of } from "./kernel";
+
+export type ModulesList = Of<typeof C.ModulesList>;
+export type ModuleRow = ModulesList["modules"][number];
+export type Listing = ModulesList["library"][number];
+export type MarketplaceRow = Of<typeof C.MarketplaceRow>;
+export type PageRow = Of<typeof C.PageRow>;
+export type ModuleContents = Of<typeof C.ModuleContents>;
+export type SecretMaps = Of<typeof C.SecretMaps>;
+type Saved = Of<typeof C.SettingsSaved>;
+type Ok = Of<typeof C.Ok>;
+
+export const modulesApi = {
+  list: () => kernel.get<ModulesList>("/api/modules"),
+  /** The saved sources, each with its revision (the `base` of a save) and the enabled modules that run from it. Changing one is a save of the `marketplace` subject (settings API). */
+  marketplaces: () => kernel.get<Of<typeof C.Marketplaces>>("/api/marketplaces"),
+  /** A branch or tag of a source's repository (blank: its default branch) as the commit it names now, and that commit's date. Answers 422 `invalid` (a bad address) or `fetch_refused` (it couldn't be read). */
+  resolveMarketplace: (url: string, ref?: string) => kernel.post<Of<typeof C.MarketplaceResolved>>("/api/marketplaces/resolve", { url, ...(ref ? { ref } : {}) } satisfies In<typeof C.MarketplaceResolve>),
+  pages: () => kernel.get<Of<typeof C.PagesList>>("/api/pages"),
+  /** A module page's Contents: its connections, routines (with their revisions) and README. */
+  contents: (name: string) => kernel.get<ModuleContents>(path`/api/modules/${name}/contents`),
+  /** Installs a marketplace listing at its pin and turns it on: a settings revision, so Undo works. */
+  install: (marketplace: string, name: string) => kernel.post<Saved>("/api/library/install", { marketplace, name } satisfies In<typeof C.LibraryInstall>),
+  secretMaps: (page: string) => kernel.get<SecretMaps>(path`/api/pages/${page}/secret-maps`),
+  /** `values` null clears the key; otherwise it is the whole entry (Set and Replace are the same write). */
+  setSecret: (page: string, secret: string, key: string, values: Record<string, string> | null) => kernel.post<Ok>(path`/api/pages/${page}/secret-maps`, { secret, key, values } satisfies In<typeof C.SecretMapInput>),
+  tool: (page: string, tool: string, args: Record<string, unknown>, request?: string) => kernel.post<Of<typeof C.PageToolAnswer>>(path`/api/pages/${page}/tools/${tool}`, { arguments: args, ...(request ? { request } : {}) } satisfies In<typeof C.PageToolInput>),
+};

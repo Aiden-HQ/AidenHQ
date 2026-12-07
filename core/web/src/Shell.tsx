@@ -1,103 +1,118 @@
-// The board's frame: a slim top bar (Home · Tasks · Apps · Team · Insight, then Search ⌘K, Ask Aiden ⌘J and Settings), a
-// section's own page list on its left, the phone's bottom bar, and the ⌘K palette that jumps anywhere from what the board
-// already has cached. Home is the heart: nothing in the frame crowds it. Navigation only: every page is App.tsx's.
+// The board's frame: a slim top bar with the five doors (Home · Tasks · Agents · Connections · Settings), then Search ⌘K and
+// Ask Aiden ⌘J; a door's own pages on its left (on a phone, a strip of chips under the title); the phone's bottom bar with
+// its More sheet; and the ⌘K palette that jumps anywhere from what the board already has cached. Navigation only: every
+// page is App.tsx's.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { load, peek } from "./cache";
+import { peek } from "./cache";
+import { chatApi } from "./kernel-chat";
 import { prefetchView, QUERIES } from "./queries";
 import { CATEGORIES } from "./settings-layout";
 import { openAsk, useAskOpen } from "./AskAiden";
-import type { ChatRow, ModuleRow, PageRow, RosterAgent, SpendNow } from "./types";
-import { Face, Kbd, faceProps } from "./ui";
-import { Icon, type IconName } from "./ui/icons";
+import type { C, Of } from "./kernel";
+import { takesChat, type RosterAgent } from "./kernel-agents";
+import type { ModuleRow } from "./kernel-modules";
+import { Face, Kbd } from "./ui";
+import { Icon, isIcon, type IconName } from "./ui/icons";
 import { THEMES, setTheme, useTheme } from "./ui/theme";
 import { Ticker } from "./ui/Ticker";
 
-export type NavView = "home" | "tasks" | "sessions" | "apps" | "team" | "agents" | "modules" | "library" | "scheduled" | "costs" | "flow" | "decisions" | "settings";
-type Item = { view: NavView; name: string; icon: IconName };
-type Panel = { name: string; label: string; url: string };
+type PageRow = Of<typeof C.PageRow>;
+type SpendNow = Of<typeof C.SpendNow>;
 
-const ITEMS: Item[] = [
-  { view: "home", name: "Home", icon: "brief" },
-  { view: "tasks", name: "Tasks", icon: "tasks" },
-  { view: "sessions", name: "Sessions", icon: "terminal" },
-  { view: "apps", name: "Apps", icon: "apps" },
-  { view: "team", name: "Teammates", icon: "agents" },
-  { view: "agents", name: "All agents", icon: "agents" },
-  { view: "modules", name: "Modules", icon: "modules" },
-  { view: "library", name: "Library", icon: "library" },
-  { view: "scheduled", name: "Scheduled", icon: "calendar" },
-  { view: "costs", name: "Costs", icon: "costs" },
-  { view: "flow", name: "Flow", icon: "flow" },
-  { view: "decisions", name: "Decisions", icon: "approvals" },
-];
-const item = (v: NavView) => ITEMS.find((i) => i.view === v)!;
-const TEAM = "Team";
-/** The top bar's sections; one of several pages opens on its first and lists the rest on its left (SubNav). */
-const SECTIONS: { name: string; views: NavView[] }[] = [
-  { name: "Home", views: ["home"] },
-  { name: "Tasks", views: ["tasks", "scheduled", "sessions"] },
-  { name: "Apps", views: ["apps"] },
-  { name: TEAM, views: ["team", "agents", "modules", "library"] },
-  { name: "Insight", views: ["costs", "flow", "decisions"] },
-];
-const HREF: Record<NavView, string> = {
-  home: "#/",
-  tasks: "#/tasks",
-  sessions: "#/tasks/sessions",
-  apps: "#/apps",
-  team: "#/team",
-  agents: "#/team/agents",
-  modules: "#/team/modules",
-  library: "#/fleet/library",
-  scheduled: "#/tasks/scheduled",
-  costs: "#/insight/costs",
-  flow: "#/insight/flow",
-  decisions: "#/insight/decisions",
-  settings: "#/settings",
+export type NavView = "home" | "tasks" | "scheduled" | "teammates" | "agents" | "hire" | "modules" | "library" | "costs" | "flow" | "decisions" | "connections" | "settings";
+type Item = { name: string; icon: IconName; href: string };
+
+const ITEMS: Record<NavView, Item> = {
+  home: { name: "Home", icon: "brief", href: "#/" },
+  tasks: { name: "Tasks", icon: "tasks", href: "#/tasks" },
+  scheduled: { name: "Scheduled", icon: "calendar", href: "#/tasks/scheduled" },
+  teammates: { name: "Teammates", icon: "agents", href: "#/agents" },
+  agents: { name: "All agents", icon: "agents", href: "#/agents/all" },
+  hire: { name: "Hire", icon: "hire", href: "#/agents/hire" },
+  modules: { name: "Modules", icon: "modules", href: "#/agents/modules" },
+  library: { name: "Library", icon: "library", href: "#/agents/library" },
+  costs: { name: "Costs", icon: "costs", href: "#/agents/costs" },
+  flow: { name: "Flow", icon: "flow", href: "#/agents/flow" },
+  decisions: { name: "Decisions", icon: "approvals", href: "#/agents/decisions" },
+  connections: { name: "Connections", icon: "plug", href: "#/connections" },
+  settings: { name: "Settings", icon: "settings", href: "#/settings" },
 };
-export const hrefOf = (v: NavView) => HREF[v];
-/** A module's page (board.pages): Team lists them after its own, from the modules' declarations. */
-const pageHref = (p: PageRow) => `#/team/m/${p.id}`;
-/** A module page's view is "page": its section is Team. */
-const sectionOf = (view: string) => SECTIONS.find((t) => t.views.includes(view as NavView) || (view === "page" && t.name === TEAM));
-/** The section's pages to list: Sessions only while the sessions module is on. */
-const viewsOf = (sec: { views: NavView[] }, sessions?: boolean) => sec.views.filter((v) => v !== "sessions" || sessions);
+export const hrefOf = (v: NavView) => ITEMS[v].href;
+
+const AGENTS = "Agents";
+/** The five doors; a door's groups are its own pages, listed on its left when it has more than one. Settings keeps its own category nav. */
+export const SECTIONS: { name: string; groups: { label?: string; views: NavView[] }[] }[] = [
+  { name: "Home", groups: [{ views: ["home"] }] },
+  // Scheduled is a tab of Tasks (Tasks.tsx TasksTabs), so the door has no sidebar.
+  { name: "Tasks", groups: [{ views: ["tasks"] }] },
+  {
+    name: AGENTS,
+    groups: [
+      { views: ["teammates", "agents", "hire"] },
+      { label: "Add to your team", views: ["modules", "library"] },
+      { label: "How it's going", views: ["costs", "flow", "decisions"] },
+    ],
+  },
+  { name: "Connections", groups: [{ views: ["connections"] }] },
+  { name: "Settings", groups: [{ views: ["settings"] }] },
+];
+const viewsOf = (sec: (typeof SECTIONS)[number]) => sec.groups.flatMap((g) => g.views);
+/** A module's page (board.pages) lives under Agents. */
+export const pageHref = (p: { id: string }) => `#/agents/m/${p.id}`;
+/** A view's door; a module page's view is "page", under Agents. */
+const sectionOf = (view: string) => SECTIONS.find((s) => viewsOf(s).includes(view as NavView) || (view === "page" && s.name === AGENTS) || (view === "scheduled" && s.name === "Tasks"));
+const iconOf = (p: PageRow): IconName => (isIcon(p.icon) ? p.icon : "modules");
+const byOrder = (pages: PageRow[]) => [...pages].sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
+
+type SideLink = { key: string; name: string; href: string; icon: IconName; on: boolean; view?: NavView };
+/**
+ * The door's sidebar for `view`: its own pages in their groups, then (Agents only) the enabled modules' pages under
+ * "Features". Null when the door has one page, or for Settings (its own category nav).
+ */
+export function sidebarOf(view: string, pages: PageRow[], page?: string): { label?: string; links: SideLink[] }[] | null {
+  const sec = sectionOf(view);
+  if (!sec || viewsOf(sec).length < 2) return null;
+  const groups = sec.groups.map((g) => ({ label: g.label, links: g.views.map((v): SideLink => ({ key: v, view: v, name: ITEMS[v].name, href: ITEMS[v].href, icon: ITEMS[v].icon, on: view === v })) }));
+  if (sec.name !== AGENTS || !pages.length) return groups;
+  // TODO(apps-platform E2): Apps returns as the first Features page when the apps platform module serves its page (R11, 3b).
+  return [...groups, { label: "Features", links: byOrder(pages).map((p) => ({ key: `m-${p.id}`, name: p.title, href: pageHref(p), icon: iconOf(p), on: view === "page" && page === p.id })) }];
+}
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const paletteKey = isMac ? "⌘K" : "Ctrl K";
 export const askKey = isMac ? "⌘J" : "Ctrl J";
+const usd = (n: number) => `$${n.toFixed(2)}`;
 
 /** The chief of staff's face, for Ask Aiden (the roster's front agent; seeded when it isn't loaded yet). */
 function AidenFace({ size }: { size: number }) {
   const roster = peek<{ roster: RosterAgent[] }>(QUERIES.roster.key)?.data.roster ?? [];
   const a = roster.find((r) => r.key === "chief-of-staff");
-  return <Face seed="chief-of-staff" {...faceProps(a?.teammate?.face)} size={size} label={a?.name ?? "Aiden"} />;
+  return <Face seed="chief-of-staff" size={size} label={a?.name ?? "Aiden"} />;
 }
 
-export function TopNav({ view, needs, working, onNav, spend, onPalette, sessions }: {
+export function TopNav({ view, needs, working, onNav, spend, onPalette }: {
   view: string;
-  /** Home's badge: the rows in Needs you. */
+  /** Home's badge: the things that need the owner. */
   needs: number;
-  /** Agent jobs running now: Team's live dot. */
+  /** Agents working now: the Agents door's live dot. */
   working: number;
   onNav: (v: NavView) => void;
-  /** Live sessions (the sessions module is on): Tasks lists the page; undefined: the module is off. */
-  sessions?: { live: number };
+  /** Today's model spend against the day limit, on the Agents door. */
   spend: SpendNow | null | undefined;
   onPalette: () => void;
 }) {
   const askOpen = useAskOpen();
-  const over = !!spend && (spend.day.spent >= spend.day.cap || spend.month.spent >= spend.month.cap);
+  const over = !!spend && spend.day.spent >= spend.day.cap;
   return (
     <header className="topnav">
       <a className="tn-brand" href="#/" onClick={(e) => (e.preventDefault(), onNav("home"))} title="AidenHQ">
         <img src="/icon.png" alt="" />
         <span>AidenHQ</span>
       </a>
-      <nav className="tn-items" aria-label="Sections">
+      <nav className="tn-items" aria-label="Doors">
         {SECTIONS.map((sec) => {
           const on = sectionOf(view) === sec;
-          const first = sec.views[0]!;
+          const first = viewsOf(sec)[0]!;
           return (
             <a
               key={sec.name}
@@ -105,16 +120,16 @@ export function TopNav({ view, needs, working, onNav, spend, onPalette, sessions
               href={hrefOf(first)}
               aria-current={on ? "page" : undefined}
               onClick={(e) => (e.preventDefault(), onNav(first))}
-              onPointerEnter={() => viewsOf(sec, !!sessions).forEach(prefetchView)}
-              onFocus={() => viewsOf(sec, !!sessions).forEach(prefetchView)}
+              onPointerEnter={() => viewsOf(sec).forEach(prefetchView)}
+              onFocus={() => viewsOf(sec).forEach(prefetchView)}
             >
               {sec.name}
-              {/* A count of zero keeps its space, so the item is the width it will be once the first poll answers. */}
-              {first === "home" && <span className="tn-badge" key={needs} hidden={needs === 0} aria-hidden={needs === 0 || undefined} title={`${needs} need${needs === 1 ? "s" : ""} you`}>{needs || 0}</span>}
-              {sec.name === TEAM && working > 0 && <span className="tn-live" title={`${working} agent job${working === 1 ? "" : "s"} running now`}><i /></span>}
-              {sec.name === "Insight" && spend && (
-                <span className={`tn-spend${over ? " over" : ""}`} title={`Model spend today against the day limit; $${spend.month.spent.toFixed(2)} of $${spend.month.cap} this month`}>
-                  <Ticker value={spend.day.spent} format={(n) => `$${n.toFixed(2)}`} />
+              {/* A count of zero keeps its space, so the door is the width it will be once Home answers. */}
+              {first === "home" && <span className="tn-badge" key={needs} hidden={needs === 0} aria-hidden={needs === 0 || undefined} title={`${needs} thing${needs === 1 ? " needs" : "s need"} you`}>{needs || 0}</span>}
+              {sec.name === AGENTS && working > 0 && <span className="tn-live" title={`${working} agent${working === 1 ? "" : "s"} working now`}><i /></span>}
+              {sec.name === AGENTS && spend && (
+                <span className={`tn-spend${over ? " over" : ""}`} title={`Spent today: ${usd(spend.day.spent)} of ${usd(spend.day.cap)}`}>
+                  <Ticker value={spend.day.spent} format={usd} />
                 </span>
               )}
             </a>
@@ -132,61 +147,65 @@ export function TopNav({ view, needs, working, onNav, spend, onPalette, sessions
         <span>Ask Aiden</span>
         <Kbd>{askKey}</Kbd>
       </button>
-      <a className={`tn-icon tn-settings${view === "settings" ? " on" : ""}`} href="#/settings" onClick={(e) => (e.preventDefault(), onNav("settings"))} aria-current={view === "settings" ? "page" : undefined} title="Settings: your profile, agents, connections and the server" aria-label="Settings">
-        <Icon name="settings" />
-        <span className="tn-settings-label">Settings</span>
-      </a>
     </header>
   );
 }
 
-/** The pages of the open section, on its left (Tasks with Sessions, Team, Insight, Apps with panels); nothing for one page. */
-export function SubNav({ view, onNav, panels, pages, page, go, sessions }: { view: string; onNav: (v: NavView) => void; panels: Panel[]; pages: PageRow[]; page?: string; go: (hash: string) => void; sessions?: boolean }) {
-  const sec = sectionOf(view);
-  if (!sec) return null;
-  const views = viewsOf(sec, sessions);
-  const apps = sec.name === "Apps";
-  if (views.length < 2 && !(apps && panels.length) && sec.name !== TEAM) return null;
+/** The open door's pages, on its left (Tasks, Agents with its Features); nothing for a door of one page. */
+export function SubNav({ view, onNav, pages, page, go }: { view: string; onNav: (v: NavView) => void; pages: PageRow[]; page?: string; go: (hash: string) => void }) {
+  const groups = sidebarOf(view, pages, page);
+  if (!groups) return null;
   return (
-    <nav className="subnav" aria-label={sec.name}>
-      <div className="sn-name">{sec.name}</div>
-      {views.map((v) => {
-        const it = item(v);
-        return (
-          <a key={v} className={`sn-item${view === v ? " on" : ""}`} href={hrefOf(v)} title={it.name} aria-current={view === v ? "page" : undefined} onClick={(e) => (e.preventDefault(), onNav(v))} onPointerEnter={() => prefetchView(v)} onFocus={() => prefetchView(v)}>
-            <Icon name={it.icon} />
-            <span className="sn-label">{it.name}</span>
-          </a>
-        );
-      })}
-      {apps &&
-        panels.map((p) => (
-          <a key={p.name} className="sn-item sn-sub" href={p.url} target="_blank" rel="noopener noreferrer" title={`${p.label} opens in a new tab`}>
-            <Icon name="external" size={14} />
-            <span className="sn-label">{p.label}</span>
-          </a>
-        ))}
-      {sec.name === TEAM &&
-        pages.map((p) => {
-          const on = view === "page" && page === p.id;
-          return (
-            <a key={p.id} className={`sn-item${on ? " on" : ""}`} href={pageHref(p)} title={p.title} aria-current={on ? "page" : undefined} onClick={(e) => (e.preventDefault(), go(pageHref(p)))}>
-              <Icon name={p.icon} />
-              <span className="sn-label">{p.title}</span>
+    <nav className="subnav" aria-label={sectionOf(view)?.name}>
+      {groups.map((g, i) => (
+        <div key={g.label ?? i} className="sn-group">
+          {g.label && <div className="sn-name">{g.label}</div>}
+          {g.links.map((l) => (
+            <a
+              key={l.key}
+              className={`sn-item${l.on ? " on" : ""}`}
+              href={l.href}
+              title={l.name}
+              aria-current={l.on ? "page" : undefined}
+              onClick={(e) => (e.preventDefault(), l.view ? onNav(l.view) : go(l.href))}
+              onPointerEnter={() => l.view && prefetchView(l.view)}
+              onFocus={() => l.view && prefetchView(l.view)}
+            >
+              <Icon name={l.icon} />
+              <span className="sn-label">{l.name}</span>
             </a>
-          );
-        })}
+          ))}
+        </div>
+      ))}
     </nav>
   );
 }
 
-/** The phone's sections (V2PhoneHome): Home · Tasks · Ask Aiden (centre) · Team, the rest behind More. */
-export function BottomBar({ view, needs, working, onNav, panels, pages, go, sessions }: { view: string; needs: number; working: number; onNav: (v: NavView) => void; panels: Panel[]; pages: PageRow[]; go: (hash: string) => void; sessions?: boolean }) {
+/** The phone's strip of the open door's own pages (its Features are in More). */
+export function PhoneSub({ view, onNav }: { view: string; onNav: (v: NavView) => void }) {
+  const sec = sectionOf(view);
+  const views = sec ? viewsOf(sec) : [];
+  if (views.length < 2) return null;
+  return (
+    <nav className="phone-sub" aria-label={sec!.name}>
+      {views.map((v) => (
+        <a key={v} className={view === v ? "on" : ""} href={hrefOf(v)} aria-current={view === v ? "page" : undefined} onClick={(e) => (e.preventDefault(), onNav(v))}>
+          {ITEMS[v].name}
+        </a>
+      ))}
+    </nav>
+  );
+}
+
+/** "GitHub needs reconnecting", or how many do: the line under Connections in More. */
+export const reconnectLine = (names: string[]) => (!names.length ? undefined : names.length === 1 ? `${names[0]} needs reconnecting` : `${names.length} connections need reconnecting`);
+
+/** The phone's doors: Home · Tasks · Ask Aiden (centre) · Agents · More (Connections, Settings, Features, the brief and Search). */
+export function BottomBar({ view, needs, working, onNav, pages, page, go, reconnect, onPalette }: { view: string; needs: number; working: number; onNav: (v: NavView) => void; pages: PageRow[]; page?: string; go: (hash: string) => void; /** The reconnect line under Connections. */ reconnect?: string; onPalette: () => void }) {
   const [more, setMore] = useState(false);
   const askOpen = useAskOpen();
-  const team = ["team", "agents", "modules", "library", "page"].includes(view);
-  const inMore = !["home", "tasks", "scheduled", "sessions"].includes(view) && !team;
-  const rest: Item[] = [item("apps"), ...(sessions ? [item("sessions")] : []), item("costs"), item("flow"), item("decisions"), item("agents"), item("modules"), item("library"), item("scheduled"), { view: "settings", name: "Settings", icon: "settings" }];
+  const door = sectionOf(view)?.name;
+  const inMore = door === "Connections" || door === "Settings";
   const tab = (v: NavView, name: string, icon: IconName, on: boolean, extra?: React.ReactNode) => (
     <a className={`bb-item${on ? " on" : ""}`} href={hrefOf(v)} aria-current={on ? "page" : undefined} onClick={(e) => (e.preventDefault(), setMore(false), onNav(v))}>
       <span className="bb-icon">
@@ -196,18 +215,27 @@ export function BottomBar({ view, needs, working, onNav, panels, pages, go, sess
       <span>{name}</span>
     </a>
   );
+  const link = (key: string, name: string, icon: IconName, href: string, on = false, sub?: string) => (
+    <a key={key} className={`sn-item${on ? " on" : ""}`} href={href} aria-current={on ? "page" : undefined} onClick={(e) => (e.preventDefault(), setMore(false), go(href))}>
+      <Icon name={icon} />
+      <span className="sn-label">
+        {name}
+        {sub && <span className="bb-sub">{sub}</span>}
+      </span>
+    </a>
+  );
   return (
     <>
-      <nav className="bottombar" aria-label="Sections">
-        {tab("home", "Home", "brief", view === "home", needs > 0 && <span className="tn-badge">{needs}</span>)}
-        {tab("tasks", "Tasks", "tasks", view === "tasks" || view === "scheduled" || view === "sessions")}
+      <nav className="bottombar" aria-label="Doors">
+        {tab("home", "Home", "brief", door === "Home", needs > 0 && <span className="tn-badge">{needs}</span>)}
+        {tab("tasks", "Tasks", "tasks", door === "Tasks")}
         <button type="button" className={`bb-item bb-ask${askOpen ? " on" : ""}`} aria-expanded={askOpen} aria-controls="ask-aiden" onClick={() => (setMore(false), openAsk({ toggle: true }))}>
           <span className="bb-icon">
             <AidenFace size={28} />
           </span>
           <span>Ask Aiden</span>
         </button>
-        {tab("team", "Team", "agents", team, working > 0 && <span className="bb-live" />)}
+        {tab("teammates", "Agents", "agents", door === AGENTS, working > 0 && <span className="bb-live" />)}
         <button type="button" className={`bb-item${inMore || more ? " on" : ""}`} aria-expanded={more} onClick={() => setMore(!more)}>
           <span className="bb-icon">
             <Icon name="more" size={20} />
@@ -217,25 +245,23 @@ export function BottomBar({ view, needs, working, onNav, panels, pages, go, sess
       </nav>
       {more && (
         <div className="bb-sheet-backdrop" onPointerDown={(e) => e.target === e.currentTarget && setMore(false)}>
-          <div className="bb-sheet" role="dialog" aria-label="More sections">
-            {rest.map((it) => (
-              <a key={it.view} className={`sn-item${view === it.view ? " on" : ""}`} href={hrefOf(it.view)} onClick={(e) => (e.preventDefault(), setMore(false), onNav(it.view))}>
-                <Icon name={it.icon} />
-                <span className="sn-label">{it.name}</span>
-              </a>
-            ))}
-            {pages.map((p) => (
-              <a key={p.id} className="sn-item" href={pageHref(p)} onClick={(e) => (e.preventDefault(), setMore(false), go(pageHref(p)))}>
-                <Icon name={p.icon} />
-                <span className="sn-label">{p.title}</span>
-              </a>
-            ))}
-            {panels.map((p) => (
-              <a key={p.name} className="sn-item" href={p.url} target="_blank" rel="noopener noreferrer">
-                <Icon name="external" />
-                <span className="sn-label">{p.label}</span>
-              </a>
-            ))}
+          <div className="bb-sheet" role="dialog" aria-label="More">
+            {link("connections", "Connections", "plug", hrefOf("connections"), door === "Connections", reconnect)}
+            {link("settings", "Settings", "settings", hrefOf("settings"), door === "Settings")}
+            {pages.length > 0 && (
+              <>
+                <div className="bb-sep" />
+                <h3 className="bb-head">Features</h3>
+                <div className="bb-two">{byOrder(pages).map((p) => link(`m-${p.id}`, p.title, iconOf(p), pageHref(p), view === "page" && page === p.id))}</div>
+              </>
+            )}
+            <div className="bb-sep" />
+            <div className="bb-two">
+              <button type="button" className="sn-item" onClick={() => (setMore(false), onPalette())}>
+                <Icon name="search" />
+                <span className="sn-label">Search</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -262,7 +288,7 @@ function score(s: string, q: string): number {
   return gaps > q.length * 3 ? -1 : 500 - gaps;
 }
 
-export function Palette({ open, onClose, go, roster, apps, onNewTask, tasks = [], sessions }: { sessions?: boolean; open: boolean; onClose: () => void; go: (hash: string) => void; roster: RosterAgent[]; apps: { name: string }[]; onNewTask: () => void; /** Tasks' own entries (Agent work, saved boards, Save board), from cached data. */ tasks?: PaletteEntry[] }) {
+export function Palette({ open, onClose, go, roster, onNewTask, tasks = [] }: { open: boolean; onClose: () => void; go: (hash: string) => void; roster: RosterAgent[]; onNewTask: () => void; /** Tasks' own entries (My tasks, Delegated). */ tasks?: PaletteEntry[] }) {
   const [q, setQ] = useState("");
   const [at, setAt] = useState(0);
   const input = useRef<HTMLInputElement>(null);
@@ -273,17 +299,18 @@ export function Palette({ open, onClose, go, roster, apps, onNewTask, tasks = []
     setAt(0);
     requestAnimationFrame(() => input.current?.focus());
   }, [open]);
-  // Every chat, for search: read on opening (no page loads the fleet-wide list any more); the entries redraw when it lands.
-  const [chatsAt, setChatsAt] = useState(0);
-  useEffect(() => {
-    if (open) void load(QUERIES.chats.key, QUERIES.chats.fetch, QUERIES.chats.persist).then(() => setChatsAt(Date.now()), () => {});
-  }, [open]);
-
   const theme = useTheme();
+  // Earlier conversations, read fresh each time the palette opens (their text is never cached on the device).
+  const [earlier, setEarlier] = useState<{ agent: RosterAgent; id: string; title: string }[]>([]);
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    void Promise.all(roster.filter(takesChat).map((a) => chatApi.chats(a.key).then((c) => c.earlier.map((e) => ({ agent: a, id: e.task.id, title: e.task.title })), () => []))).then((rows) => live && setEarlier(rows.flat()));
+    return () => void (live = false);
+  }, [open, roster]);
   const entries = useMemo<Entry[]>(() => {
     if (!open) return [];
     const nav = (hash: string) => () => (onClose(), go(hash));
-    const chats = peek<{ chats: ChatRow[] }>(QUERIES.chats.key)?.data.chats ?? [];
     const modules = peek<{ modules: ModuleRow[] }>(QUERIES.modules.key)?.data.modules ?? [];
     const pages = peek<{ pages: PageRow[] }>(QUERIES.pages.key)?.data.pages ?? [];
     return [
@@ -291,19 +318,16 @@ export function Palette({ open, onClose, go, roster, apps, onNewTask, tasks = []
       { id: "new-task", kind: "Action", label: "New task", icon: "plus", run: () => (onClose(), onNewTask()) },
       ...THEMES.filter(([t]) => t !== theme).map(([t, name]) => ({ id: `theme-${t}`, kind: "Action", label: t === "system" ? "Use system theme" : `Switch to ${name.toLowerCase()} theme`, icon: "palette" as const, run: () => (onClose(), setTheme(t)) })),
       ...tasks.map((t) => ({ ...t, run: () => (onClose(), t.run()) })),
-      ...ITEMS.filter((i) => i.view !== "sessions" || sessions).map((i) => ({ id: `v-${i.view}`, kind: "Go to", label: i.name, icon: i.icon, run: nav(hrefOf(i.view)) })),
-      ...pages.map((p) => ({ id: `pg-${p.id}`, kind: "Go to", label: p.title, icon: p.icon, run: nav(pageHref(p)) })),
-      { id: "v-settings", kind: "Go to", label: "Settings", icon: "settings", run: nav("#/settings") },
+      ...(Object.entries(ITEMS) as [NavView, Item][]).map(([v, i]) => ({ id: `v-${v}`, kind: "Go to", label: i.name, icon: i.icon, run: nav(i.href) })),
+      ...byOrder(pages).map((p) => ({ id: `pg-${p.id}`, kind: "Go to", label: p.title, icon: iconOf(p), run: nav(pageHref(p)) })),
       ...CATEGORIES.map((c) => ({ id: `s-${c.key}`, kind: "Settings", label: c.name, icon: "settings" as const, run: nav(`#/settings/${c.key}`) })),
-      ...roster.filter((a) => a.key && a.teammate).map((a) => ({ id: `a-${a.key}`, kind: "Teammate", label: `${a.name} · ${a.teammate!.job}`, icon: "agents" as const, run: nav(`#/team/${a.key}`) })),
-      ...roster.filter((a) => a.key && !a.teammate).map((a) => ({ id: `a-${a.key}`, kind: "Agent", label: a.name, icon: "agents" as const, run: nav(`#/team/agents/${a.key}`) })),
-      { id: "brief", kind: "Go to", label: "Today's brief", hint: "b", icon: "brief", run: nav("#/brief") },
-      ...chats.map((c) => ({ id: `c-${c.identifier}`, kind: "Chat", label: c.title, hint: `${c.agent.name} · ${c.identifier}`, icon: "chat" as const, run: nav(`#/t/${c.identifier}`) })),
-      ...apps.map((a) => ({ id: `p-${a.name}`, kind: "App", label: a.name, icon: "apps" as const, run: nav(`#/apps/${a.name}`) })),
-      ...modules.map((m) => ({ id: `m-${m.id}`, kind: "Module", label: m.id, hint: m.description, icon: "modules" as const, run: nav(`#/team/modules/${m.id}`) })),
+      ...roster.filter(takesChat).map((a) => ({ id: `a-${a.key}`, kind: "Teammate", label: a.name, icon: "agents" as const, run: nav(`#/agents/t/${a.key}`) })),
+      ...roster.filter((a) => !takesChat(a)).map((a) => ({ id: `a-${a.key}`, kind: "Agent", label: a.name, icon: "agents" as const, run: nav(`#/agents/all/${a.key}`) })),
+      ...earlier.map((c) => ({ id: `chat-${c.id}`, kind: "Chat", label: c.title, hint: c.agent.name, icon: "chat" as const, run: nav(`#/agents/t/${c.agent.key}/c/${c.id}`) })),
+      ...modules.map((m) => ({ id: `m-${m.name}`, kind: "Module", label: m.title || m.name, hint: m.description, icon: "modules" as const, run: nav(`#/agents/modules/${m.name}`) })),
       { id: "help", kind: "Go to", label: "Keyboard shortcuts", icon: "help", run: nav("#/help") },
     ];
-  }, [open, roster, apps, go, onClose, onNewTask, tasks, sessions, chatsAt, theme]);
+  }, [open, roster, earlier, go, onClose, onNewTask, tasks, theme]);
 
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase();
@@ -335,7 +359,7 @@ export function Palette({ open, onClose, go, roster, apps, onNewTask, tasks = []
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={onKey}
-            placeholder="Jump to a page, teammate, chat or app…"
+            placeholder="Jump to a page, teammate, chat or module…"
             role="combobox"
             aria-expanded="true"
             aria-controls="palette-list"

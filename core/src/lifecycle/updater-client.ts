@@ -3,19 +3,18 @@
 // the kernel; the kernel never runs a host command.
 import { z } from "zod";
 import { inNightWindow } from "../updater/index.ts";
-import type { HostConfig, HostResult, UpdaterClient } from "../settings/index.ts";
+import { HostResult, type HostConfig, type UpdaterClient } from "../settings/index.ts";
 import { reviewUpdate, type OwnerNotice, type Refusals, type UpdateReviewer } from "./review.ts";
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
 const Alert = z.object({ id: z.string(), text: z.string(), at: z.string() });
-const ConfigResult = z.object({ revision: z.string(), state: z.enum(["applied", "failed"]), detail: z.string().optional() }).transform((r): HostResult => ({ revision: r.revision, state: r.state, ...(r.detail === undefined ? {} : { detail: r.detail }) }));
 export const UpdaterStatus = z.object({
   running: z.string().nullable(),
   running_kernel: z.string().nullable(),
   good: z.string().nullable(),
   previous: z.string().nullable(),
   available: Available.nullable(),
-  config: ConfigResult.nullable(),
+  config: HostResult.nullable(),
   phase: z.string(),
   last_run: z.object({ phases: z.record(z.string(), z.number()), error: z.string().optional() }),
   disk: z.object({ free: z.number(), reserve: z.number() }),
@@ -50,8 +49,11 @@ export function updaterClient(call: (method: string, path: string, body?: unknow
       const r = await must("PUT", "/config", { revision, auto_update, timezone, exposure, domain, board_hostname, deadman_url, foreign_enabled, module_services: module_services.map((s) => ({ module: s.module, service: s.service })) });
       // Busy (an update is running): the revision stays pending and the next pass pushes it again.
       if (r.status === 409) throw new Error("the updater is busy with an update; the settings are pushed again at the next pass");
-      const parsed = ConfigResult.safeParse(r.body);
-      return parsed.success ? parsed.data : { revision, state: "failed", detail: `the updater refused the settings (${r.status})` };
+      const parsed = HostResult.safeParse(r.body);
+      if (parsed.success) return parsed.data;
+      // Accepted but unreadable: the updater may have applied it, so the revision stays pending for the status check.
+      if (r.status < 300) throw new Error(`the updater's answer to ${revision} can't be read; its status decides it at the next pass`);
+      return { revision, state: "failed", detail: `the updater refused the settings (${r.status})` };
     },
     async check() {
       return UpdaterStatus.parse((await must("POST", "/check")).body);

@@ -1,8 +1,7 @@
 // The phone app's push helpers (Settings' Phone app card, Home): the board's worker (public/sw.js) and this browser's push
 // subscription. iOS lets a page subscribe only from the tap itself, so the worker and the key are loaded before the tap
 // (`preparePush`) and `subscribeHere` does nothing async before it asks for permission.
-import { api } from "./api";
-import type { PushDevice } from "./types";
+import { pushApi, type PushDevice } from "./kernel-push";
 
 const HERE = "aidenhq.push-device";
 
@@ -40,7 +39,7 @@ export interface Prepared { registration: ServiceWorkerRegistration; key: Uint8A
 
 /** Registers the worker and reads the module's public key and device list, ahead of the tap. */
 export async function preparePush(): Promise<Prepared> {
-  const [registration, list] = await Promise.all([navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready), api.push()]);
+  const [registration, list] = await Promise.all([navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready), pushApi.list()]);
   const pad = "=".repeat((4 - (list.key.length % 4)) % 4);
   const raw = atob((list.key + pad).replace(/-/g, "+").replace(/_/g, "/"));
   // The saved id counts only while this browser still holds a live subscription (a reset permission drops it silently).
@@ -53,13 +52,13 @@ export async function subscribeHere(p: Prepared): Promise<string> {
   const permission = await Notification.requestPermission();
   if (permission !== "granted") throw new Error("Notifications are blocked: allow them for this site in the browser's settings.");
   const sub = await p.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: p.key as BufferSource });
-  const { id } = await api.pushAdd(sub.toJSON(), deviceLabel());
+  const { id } = await pushApi.add(sub.toJSON(), deviceLabel());
   rememberHere(id);
   return id;
 }
 
 export async function removeDevice(id: string): Promise<void> {
-  await api.pushRemove(id);
+  await pushApi.remove(id);
   if (id === hereId()) {
     rememberHere(null);
     const reg = await navigator.serviceWorker?.getRegistration();

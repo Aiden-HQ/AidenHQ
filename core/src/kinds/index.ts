@@ -76,6 +76,25 @@ const fnv64 = (text: string): string => {
  */
 export const serviceName = (module: string, service: string) => `aidenhq-${`${module}-${service}`.slice(0, 30)}-${fnv64(`${module}\0${service}`)}`;
 
+// The updater's settings contract (`PUT /config` and its answer), shared by the kernel and the standalone updater. The
+// kernel sends one revision's host values; the updater answers for exactly that revision.
+export const HostConfig = z.strictObject({
+  revision: z.string().min(1),
+  auto_update: z.enum(["on", "off"]).nullable(),
+  timezone: z.string().nullable(),
+  exposure: z.enum(["public", "tailscale", "cloudflare", "local", "gateway"]).nullable(),
+  domain: z.string().optional(),
+  board_hostname: z.string().optional(),
+  deadman_url: z.string().optional(),
+  // Official modules' foreign runtimes on (the release's `foreign`), by module name.
+  foreign_enabled: z.array(z.string()),
+  // Local and third-party modules' own containers, placed by the updater (phase 3b Task 10).
+  module_services: z.array(ModuleServiceSpec),
+});
+export type HostConfig = z.infer<typeof HostConfig>;
+export const HostResult = z.strictObject({ revision: z.string().min(1), state: z.enum(["applied", "failed"]), detail: z.string().optional() });
+export type HostResult = z.infer<typeof HostResult>;
+
 /**
  * The runtime a module's service gets on a host (owner decision, decisions.md 2026-12-06): a third-party service needs
  * gVisor (runsc) and stays off without it, with the fix; a trusted local one uses runsc when the host has it, else runc.
@@ -98,6 +117,17 @@ export const MarketplacePin = z.strictObject({
   sha: z.string().regex(/^[0-9a-f]{40}$/),
 });
 export type MarketplacePin = z.infer<typeof MarketplacePin>;
+
+/** Whether `tz` is a named IANA zone (Asia/Dubai, UTC), never a numeric offset: Postgres reads offsets with the opposite sign to Intl. */
+export function validZone(tz: string): boolean {
+  if (!/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*$/.test(tz)) return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** A tool's name as a model calls it: `<connection>__<tool>`, 1-64 of a-z, A-Z, 0-9, _ and -. */
 export const TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;

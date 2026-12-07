@@ -1,9 +1,11 @@
 // The one control for answering an agent's questions: chat replies, asks from delegated work and My day's Needs-you rows.
-// A single single-choice question answers on one tap and its typed reply sends on Enter; several questions or a multi-select
+// A single single-choice question answers on one tap; a typed reply sends on Enter or Send; several questions or a multi-select
 // pick, then Send (Enter there sends nothing). Answers are only words: they never approve anything. The control is locked while sending; a failure keeps the typed
 // text and shows under the control.
 import { useState } from "react";
-import type { Question } from "./types";
+
+/** One question an agent asks: its text, the options it offers (the first is its recommendation) and whether several may be picked. */
+export type Question = { question: string; options: string[]; multi?: boolean };
 
 export function AnswerForm({ questions, onAnswer, autoFocus, askedAbove }: { questions: Question[]; onAnswer: (text: string) => Promise<unknown>; autoFocus?: boolean; /** The question is already shown above: a single one drops its own heading. */ askedAbove?: boolean }) {
   const [picked, setPicked] = useState<string[][]>(() => questions.map(() => []));
@@ -62,7 +64,7 @@ export function AnswerForm({ questions, onAnswer, autoFocus, askedAbove }: { que
         </fieldset>
       ))}
       {error && <p className="q-error" role="alert">{error}</p>}
-      {!tap && !typed && (
+      {!tap && (
         <div className="row-end">
           <button className="btn primary" disabled={!ready || state === "sending"} onClick={send}>
             Send {questions.length > 1 ? "answers" : "answer"}

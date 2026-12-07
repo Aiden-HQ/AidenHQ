@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { MarketplaceHeads, ModuleDirs, ModuleHost, ModuleHostOpts, NetPolicy, RepoTrees, Sandbox, Seed, SettingsView } from "../src/modhost/index.ts";
+import type { MarketplaceHeads, ModuleDirs, ModuleHost, ModuleHostOpts, NetPolicy, RepoTrees, Sandbox, SettingsView } from "../src/modhost/index.ts";
 import { fileVault } from "../src/modhost/index.ts";
 import type { Executor, ReviewHook } from "../src/writes/index.ts";
 import { loadConfig } from "../src/config/index.ts";
@@ -27,7 +27,7 @@ function testVault() {
 }
 
 export async function hostWorld(
-  o: { restart?: WorldOpts["restart"]; dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; pathTokens?: Record<string, string>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; probeKey?: string; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean; sources?: WorldOpts["sources"]; sourceNeeds?: WorldOpts["sourceNeeds"]; apps?: WorldOpts["apps"]; repos?: RepoTrees; marketplaces?: MarketplaceHeads; adapter?: ModuleHostOpts["adapter"]; code?: WorldOpts["sandbox"] } = {},
+  o: { restart?: WorldOpts["restart"]; dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; pathTokens?: Record<string, string>; attempts?: number; executor?: Executor; review?: ReviewHook; instance?: { agentRules: Record<string, string> }; http?: boolean; probeKey?: string; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean | NonNullable<WorldOpts["board"]>; sources?: WorldOpts["sources"]; sourceNeeds?: WorldOpts["sourceNeeds"]; apps?: WorldOpts["apps"]; repos?: RepoTrees; marketplaces?: MarketplaceHeads; adapter?: ModuleHostOpts["adapter"]; code?: WorldOpts["sandbox"] } = {},
 ) {
   const v = testVault();
   const runDir = mkdtempSync(join(tmpdir(), "ahq-run-"));
@@ -38,7 +38,7 @@ export async function hostWorld(
     ...(o.review ? { review: o.review } : {}),
     ...(o.http ? { http: { port: 0 } } : {}),
     ...(o.probeKey ? { probeKey: o.probeKey } : {}),
-    ...(o.withBoard ? { board: { listen: { port: 0 } } } : {}),
+    ...(o.withBoard ? { board: o.withBoard === true ? { listen: { port: 0 } } : o.withBoard } : {}),
     ...(o.sources ? { sources: o.sources } : {}),
     ...(o.sourceNeeds ? { sourceNeeds: o.sourceNeeds } : {}),
     ...(o.apps ? { apps: o.apps } : {}),
@@ -50,7 +50,6 @@ export async function hostWorld(
       livenessMs: o.livenessMs ?? 30_000,
       ...(o.sandbox ? { sandbox: o.sandbox } : {}),
       ...(o.net ? { net: o.net } : {}),
-      ...(o.seed ? { seed: o.seed } : {}),
       ...(o.instance ? { instance: o.instance } : {}),
       ...(o.board ? { board: o.board } : {}),
       ...(o.serviceUrl ? { serviceUrl: o.serviceUrl } : {}),

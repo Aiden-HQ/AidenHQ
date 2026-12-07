@@ -51,10 +51,15 @@ truth for each unit of work (spec 4.4). Phase 6 builds the launcher, the compute
 - **The default harness is chosen by measurement.** `core/evals/coding` runs recorded Engineer tasks on a clean checkout of
   each task's base through the real kernel, gateway and image, with Codex and Claude Code on DeepSeek Flash at high
   effort, and grades each result against the merged change (three Luna votes). The rule was fixed before the test run:
-  more passes, and within 2 the lower median cost per job, then wall time.
+  more passes, and within 2 the lower median cost per job, then wall time. A pass needs a `done` session: every check its
+  base's `.aidenhq/computer.yaml` declares ran at the final head on a clean tree. `unverified` (no declared check) never
+  passes, and the report refuses a pick while any item is `unverified`, so a comparison cannot fall to the cost tie-break on
+  the grader's word alone.
   - Result on 24 test items: Claude Code 7 passes, Codex 8; median cost per job $0.040 against $0.047; median wall time
-    351 s against 375 s. The passes are within 2, so cost decides, and Claude Code is the default
-    (`openRouterHarness`). Both adapters stay: passes did not decide, and the difference is not significant.
+    351 s against 375 s. That run is not valid for a pick: box egress was refused and the recorded bases predate the
+    declaration, so no session installed its dependencies or declared a check, and every item ended unverified. Codex, the
+    owner's existing harness, stays the default (`openRouterHarness`) until a rerun with working egress, a declared check at
+    every item's base and a `done` status for each pass applies the rule. Both adapters stay.
   - Not measured yet: today's recorded jobs as an arm and the "matches today" cost gate, the frozen-kernel dependency,
     and the restart trials. Phase 6 does not close on this result alone.
 - **Plan providers.** Each session records the provider it runs on, and the model route picks its upstream by it. Only

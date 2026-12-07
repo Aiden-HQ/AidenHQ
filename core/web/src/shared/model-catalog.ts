@@ -1,13 +1,16 @@
-// The model picker's catalog: the active provider's text models as the kernel's gateway holds them (GET /v1/models/catalog), and the
-// pure rules that turn it into the picker's list (shared with the web app: no node imports here).
+// The model picker's catalog: the active provider's priced models as the kernel serves them (GET /api/models), and the pure rules
+// that turn it into the picker's list (shared with the web app: no node imports here).
 
-/** One model: USD per million tokens, `created` in unix seconds (the gateway's CatalogModel). */
-export interface CatalogModel { id: string; name: string; provider: string; created: number; context: number; in: number; cached_in: number | null; out: number; tools: boolean; reasoning: boolean }
+/** One model: USD per million tokens in, cached in and out (`cachedIn` 0 when it has no cache price), `output` the most a reply may write; `name` what the provider calls it, `created` its release (ISO, null when unknown). */
+export interface CatalogModel { id: string; name: string; in: number; cachedIn: number; out: number; output: number; context: number | null; created: string | null; tools: boolean; reasoning: boolean }
 
 /** What an engine can run, as its module declares it: one provider's models (`provider`), and models that call tools (`tools`). */
 export interface Accepts { provider?: string; tools?: boolean }
 
-export const fits = (m: CatalogModel, a: Accepts = {}) => (!a.provider || m.provider === a.provider) && (!a.tools || m.tools);
+/** A model's provider: the vendor in its id (`~openai/gpt-luna-latest` is openai's). */
+const providerOf = (id: string) => id.replace(/^~/, "").split("/")[0] ?? "";
+
+export const fits = (m: CatalogModel, a: Accepts = {}) => (!a.provider || providerOf(m.id) === a.provider) && (!a.tools || m.tools);
 
 /** The bare id the picker shows: a `~vendor/name-latest` alias without its tilde. */
 export const shortId = (id: string) => id.replace(/^~/, "");
@@ -52,13 +55,13 @@ export function listing({ catalog, recommended, accepts, query, showOlder, curre
   add("Recommended", recommended.filter((id) => !catalog.length || byId.has(id)).map((id) => ({ id, model: byId.get(id) })));
   add("Latest aliases", usable.filter((m) => m.id.startsWith("~")).sort((a, b) => a.id.localeCompare(b.id)).map(row));
 
-  const concrete = usable.filter((m) => !m.id.startsWith("~")).sort((a, b) => b.created - a.created || a.id.localeCompare(b.id));
+  const concrete = usable.filter((m) => !m.id.startsWith("~")).sort((a, b) => (b.created ?? "").localeCompare(a.created ?? "") || a.id.localeCompare(b.id));
   const newest = new Map<string, string>();
   for (const m of concrete) if (!newest.has(family(m.id))) newest.set(family(m.id), m.id);
   const all = showOlder || q.length > 0;
   let older = 0;
-  for (const p of [...new Set(concrete.map((m) => m.provider))].sort()) {
-    const mine = concrete.filter((m) => m.provider === p);
+  for (const p of [...new Set(concrete.map((m) => providerOf(m.id)))].sort()) {
+    const mine = concrete.filter((m) => providerOf(m.id) === p);
     const kept = mine.filter((m) => all || newest.get(family(m.id)) === m.id || seen.has(m.id));
     older += mine.length - kept.length;
     add(p, kept.map(row));
@@ -73,8 +76,6 @@ export const priceText = (m: CatalogModel) => {
   const f = (n: number) => (n === 0 ? "0" : n >= 10 ? String(Math.round(n)) : String(Number(n.toPrecision(2))));
   return `$${f(m.in)} / $${f(m.out)}`;
 };
-/** "400k", "1M". */
-export const contextText = (n: number) => (n >= 1e6 ? `${Number((n / 1e6).toFixed(1))}M` : `${Math.round(n / 1e3)}k`);
 
 /**
  * A router engine stores its models with a prefix (openrouter/z-ai/glm-5.3) where the catalog lists z-ai/glm-5.3: the prefix is
@@ -82,3 +83,6 @@ export const contextText = (n: number) => (n >= 1e6 ? `${Number((n / 1e6).toFixe
  */
 export const prefixOf = (model: string) => model.split("/").slice(0, -2).map((x) => `${x}/`).join("");
 export const bare = (model: string, prefix: string) => (prefix && model.startsWith(prefix) ? model.slice(prefix.length) : model);
+
+/** "400k", "1M". */
+export const contextText = (n: number) => (n >= 1e6 ? `${Number((n / 1e6).toFixed(1))}M` : `${Math.round(n / 1e3)}k`);
