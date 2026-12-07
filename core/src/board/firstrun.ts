@@ -19,7 +19,7 @@ const HASH = /^[0-9a-f]{64}$/;
 
 /** A new setup link: older unconsumed ones stop working. `hash` stores a hash the caller already holds (one-click), `email` binds the
  * account, `pendingUser` resumes an existing account (a reset). Returns the path to open, or none when the caller holds the token. */
-export async function issueSetupLink(store: Store, ws: WorkspaceId, o: { now?: Date; email?: string; hash?: string; pendingUser?: UserId } = {}): Promise<{ path?: string; expiresAt: Date }> {
+export async function issueSetupLink(store: Store, ws: WorkspaceId, o: { now?: Date; email?: string; name?: string; hash?: string; pendingUser?: UserId } = {}): Promise<{ path?: string; expiresAt: Date }> {
   const raw = o.hash === undefined ? randomBytes(32).toString("base64url") : undefined;
   const hash = o.hash ?? hashToken(raw ?? "");
   if (!HASH.test(hash)) throw new Error("a token hash is 64 hex characters (sha256)");
@@ -37,17 +37,17 @@ export async function issueSetupLink(store: Store, ws: WorkspaceId, o: { now?: D
       [ws],
     );
     // A recovery link replaced by a plain one stays a recovery link for the same account: the account's state is not forgotten.
-    const open = (await tx.query("select pending_user, email from core.setup_tokens where workspace_id = $1 and consumed_at is null and recovery limit 1", [ws])).rows[0];
+    const open = (await tx.query("select pending_user, email, name from core.setup_tokens where workspace_id = $1 and consumed_at is null and recovery limit 1", [ws])).rows[0];
     if (open && o.pendingUser === undefined) {
-      o = { ...o, pendingUser: UserId.parse(open.pending_user), ...(o.email === undefined && typeof open.email === "string" ? { email: open.email } : {}) };
+      o = { ...o, pendingUser: UserId.parse(open.pending_user), ...(o.email === undefined && typeof open.email === "string" ? { email: open.email } : {}), ...(o.name === undefined && typeof open.name === "string" ? { name: open.name } : {}) };
     }
     await tx.query("delete from core.setup_tokens where workspace_id = $1 and consumed_at is null", [ws]);
-    await tx.query("insert into core.setup_tokens (workspace_id, hash, expires_at, email, pending_user, recovery) values ($1, $2, $3, $4, $5, $6)", [ws, hash, expiresAt, o.email?.toLowerCase() ?? null, o.pendingUser ?? null, o.pendingUser !== undefined]);
+    await tx.query("insert into core.setup_tokens (workspace_id, hash, expires_at, email, name, pending_user, recovery) values ($1, $2, $3, $4, $5, $6, $7)", [ws, hash, expiresAt, o.email?.toLowerCase() ?? null, o.name?.trim() || null, o.pendingUser ?? null, o.pendingUser !== undefined]);
   });
   return { ...(raw === undefined ? {} : { path: `/setup?token=${raw}` }), expiresAt };
 }
 
-const TokenRow = z.object({ email: z.string().nullable(), pending_user: z.uuid().nullable(), recovery: z.boolean(), expires_at: z.date(), consumed_at: z.date().nullable() });
+const TokenRow = z.object({ email: z.string().nullable(), name: z.string().nullable(), pending_user: z.uuid().nullable(), recovery: z.boolean(), expires_at: z.date(), consumed_at: z.date().nullable() });
 type Token = z.infer<typeof TokenRow>;
 const OwnerRow = z.object({ id: z.uuid(), email: z.string(), enrolled: z.boolean() });
 
@@ -99,7 +99,7 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
     // A competing submission for the same token is refused at once instead of holding a pool connection while it waits.
     try {
       return await d.store.tx(async (tx) => {
-        const { rows } = await tx.query("select email, pending_user, recovery, expires_at, consumed_at from core.setup_tokens where workspace_id = $1 and hash = $2 for update nowait", [d.ws, h]);
+        const { rows } = await tx.query("select email, name, pending_user, recovery, expires_at, consumed_at from core.setup_tokens where workspace_id = $1 and hash = $2 for update nowait", [d.ws, h]);
         const t = rows[0] ? TokenRow.parse(rows[0]) : undefined;
         if (!t || t.consumed_at || t.expires_at.getTime() <= now().getTime()) return USED;
         return fn(tx, t, h);
@@ -123,7 +123,7 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
         const o = await owner(tx);
         if (foreign(o, t) && !(o && t.pending_user === null && !o.enrolled)) return USED;
         // The first unfinished step: no account yet, an account without a confirmed authenticator, or one that only needs `finish`.
-        return { step: t.pending_user === null ? "account" : o?.enrolled ? "finish" : "totp", email: t.email };
+        return { step: t.pending_user === null ? "account" : o?.enrolled ? "finish" : "totp", email: t.email, name: t.name };
       });
       if ("kind" in r) return no(410, r);
       return json(200, r);

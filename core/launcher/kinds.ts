@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { EXTRA } from "./docker.ts";
+import { canaryNetwork } from "./appnet.ts";
 import { appRunId, containerName, LABEL, PLAN_LOGIN, type LaunchSpec, type Limits } from "./protocol.ts";
 
 export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[]; baseDigest?: string };
@@ -131,12 +132,16 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
 
   if (spec.kind === "job") {
     // Nothing of the host but its input (read-only) and its out folder: no secret, socket or workspace; a read-only root
-    // with a small /tmp; no capability, as nobody.
+    // with a small /tmp; no capability, as nobody. A canary's job runs on its own internal network, where `hosts` names the
+    // gate, with a resolver that answers nothing: no name it looks up ever leaves the box.
     const [cmd, ...rest] = spec.command;
+    const canary = spec.network !== "boxes" && "canary" in spec.network;
+    const network = spec.network === "boxes" ? c.network : "canary" in spec.network ? canaryNetwork(id) : appNetwork(appRunId(spec.network.app));
     return [
-      ...head(JOB_LIMITS, { user: JOB_USER, network: spec.network === "boxes" ? c.network : appNetwork(appRunId(spec.network.app)), extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs) } }),
+      ...head(JOB_LIMITS, { user: JOB_USER, network, extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs) } }),
       "--cap-drop", "ALL", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "-e", "HOME=/tmp", "-w", "/tmp",
-      ...v(resolv, `${inn}:/aidenhq-in:ro`, `${out}:/aidenhq-out`),
+      ...(canary ? (c.hosts ?? []).flatMap((h) => ["--add-host", h]) : []),
+      ...v(canary ? `${join(c.state, "resolv-none.conf")}:/etc/resolv.conf:ro` : resolv, `${inn}:/aidenhq-in:ro`, `${out}:/aidenhq-out`),
       "--entrypoint", cmd ?? "", spec.image, ...rest,
     ];
   }

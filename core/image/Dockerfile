@@ -160,14 +160,14 @@ RUN mkdir -p /opt/aidenhq/bin && for c in chromium google-chrome; do printf '#!/
 RUN mkdir -p /workspace && chmod 1777 /workspace
 WORKDIR /workspace
 # ---- Lockfile installs (only each manifest, lockfile and bunfig, so a source change re-runs none) ----
-# ui-review stays in the legacy tree: phase 3b ports it with the UI testing module, and this COPY moves then.
-COPY services/computer/image/ui-review/package.json services/computer/image/ui-review/bun.lock services/computer/image/ui-review/bunfig.toml /opt/aidenhq/ui-review/
+# ui-review: the UI review engine (core/image/ui-review; its job tools are the design module's box ops).
+COPY core/image/ui-review/package.json core/image/ui-review/bun.lock core/image/ui-review/bunfig.toml /opt/aidenhq/ui-review/
 RUN cd /opt/aidenhq/ui-review && bun install --frozen-lockfile --ignore-scripts && bun pm cache rm
 # The runner's one dependency, zod: /opt/aidenhq mirrors core/ (image/runner, launcher/protocol.ts), so the runner's imports resolve unchanged.
 COPY core/image/runtime/package.json core/image/runtime/bun.lock core/image/runtime/bunfig.toml /opt/aidenhq/
 RUN cd /opt/aidenhq && bun install --frozen-lockfile --ignore-scripts && bun pm cache rm
 # ---- The files that change often ----
-COPY services/computer/image/ui-review /opt/aidenhq/ui-review
+COPY core/image/ui-review /opt/aidenhq/ui-review
 COPY --chmod=755 core/image/bin/sleep core/image/bin/aidenhq-browse /opt/aidenhq/bin/
 COPY --chmod=755 core/image/bin/gh /usr/local/bin/gh
 # On the image's own PATH: a check's entrypoint resolves there, not through a login shell.

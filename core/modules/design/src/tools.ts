@@ -19,6 +19,7 @@ export const Inputs = {
   design_pass_start: z.object({ app: str, depth: z.enum(DEPTHS).optional(), mode: z.enum(MODES).optional(), model: str.optional() }),
   design_pass_stop: z.object({ app: str }),
   design_image: z.object({ run: str, name: str, offset: z.number().int().min(0).optional(), length: z.number().int().min(0).optional() }),
+  design_evidence_attach: z.object({ run: str, names: z.array(str).min(1).max(20) }),
 };
 export const DESCRIPTIONS: Record<keyof typeof Inputs, string> = {
   design_run_start: "Start a design run of a target (a URL or repo@commit) for the calling task and agent; returns its run id. For a pass, give its app and the run id the task names (kind pass): that run is yours. Put its evidence with design_evidence_put, then finish it.",
@@ -32,6 +33,7 @@ export const DESCRIPTIONS: Record<keyof typeof Inputs, string> = {
   design_configure: "Propose the apps tested by the UI Reviewer (settings.ui_testing), the whole list: { apps: [{ name, url, repo?, aidenhq_app?, live_mode?, schedule?, day_cap_usd?, spend?, models?, recording? }] }. Checked whole; on the owner's UI testing page it only proposes: the owner's Save applies it.",
   design_pass_start: "Start a UI review pass of a configured app: one task for the UI Reviewer against the app's url (or its repo's default branch, never a PR head). depth (default from the app's spend mode): scan (signed out), signed-in or tester (clicking pass). mode may only narrow the app's live_mode. One pass runs per app; a request while one runs is refused.",
   design_pass_stop: "Stop an app's running pass: it frees the app for a new pass.",
+  design_evidence_attach: "Attach files of your run to your own task (the before|after images your comment shows). It runs in your session's box, `ui-review attach --run <run> <name>...`, so no image passes through you; called here it refuses and says so.",
   design_image: "One evidence file of a run with its media type and size in bytes: a picture or recording as base64 `data`, a .json, .md or .diff file as `text`; with offset and length, only those bytes of it (read a long text file in parts of 10,000 bytes, each from the `next` the last part returned).",
 };
 
@@ -64,6 +66,10 @@ export const designTools: Record<string, (input: unknown, ctx: HostApi) => Promi
   design_image: async (i, ctx) => {
     const a = Inputs.design_image.parse(i);
     return image(ctx.db.query, a.run, a.name, a.offset === undefined && a.length === undefined ? undefined : { offset: a.offset ?? 0, length: a.length ?? Number.MAX_SAFE_INTEGER });
+  },
+  design_evidence_attach: async (i) => {
+    Inputs.design_evidence_attach.parse(i);
+    throw new Error("Refused: attach from your session's box: ui-review attach --run <run> <name>... (the kernel puts the files on your task; no image passes through you)");
   },
   design_apps: async (_i, ctx) => ({ apps: (await appsOf(ctx)).map((a) => ({ name: a.name, url: a.url, ...(a.repo ? { repo: a.repo } : {}), aidenhq_app: a.aidenhq_app === true, live_mode: ceiling(a) })) }),
   design_overview: async (_i, ctx) => {

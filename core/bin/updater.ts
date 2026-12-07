@@ -46,6 +46,7 @@ if (cmd === "selftest") {
   const domain = flag("--domain");
   const hash = flag("--setup-token-hash");
   const email = process.env.AIDENHQ_OWNER_EMAIL;
+  const ownerName = process.env.AIDENHQ_OWNER_NAME?.trim();
   const oneClick = args.includes("--one-click");
   const { Restart } = await import("../src/updater/run.ts");
   const { SelfUpdated } = await import("../src/updater/wire.ts");
@@ -54,7 +55,7 @@ if (cmd === "selftest") {
   const dryRun = args.includes("--dry-run");
   const run = () => install(
     w.installDeps({ ...(release ? { release } : {}), ...(openrouterKey ? { openrouterKey } : {}), tailscale: !args.includes("--no-tailscale") }),
-    { exposure, ...(domain ? { domain } : {}), oneClick, ...(hash ? { setupTokenHash: hash } : {}), dryRun, ...(email ? { ownerEmail: email } : {}), uninstall: args.includes("--uninstall"), ...(release ? { release } : {}) },
+    { exposure, ...(domain ? { domain } : {}), oneClick, ...(hash ? { setupTokenHash: hash } : {}), dryRun, ...(email ? { ownerEmail: email } : {}), ...(ownerName ? { ownerName } : {}), uninstall: args.includes("--uninstall"), ...(release ? { release } : {}) },
   );
   // The installer holds the updater's one lock for every mutation, so it never overlaps the service's own update or settings push. A
   // dry run changes nothing, so it takes no lock and leaves no state directory behind.

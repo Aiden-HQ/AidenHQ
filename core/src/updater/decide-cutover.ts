@@ -150,6 +150,7 @@ export function cutoverResume(s: CutoverState, o: { rollback: boolean }): Resume
 export const LEGACY_UNITS: readonly string[] = [
   "aidenhq-kernel.service",
   "aidenhq-computers.service",
+  // The canary's browser network: the launcher makes one internal network per app_page_canary run (core/launcher/appnet.ts).
   "aidenhq-canary-net.service",
   "aidenhq-apps-tools-net.service",
   "aidenhq-ci-net.service",

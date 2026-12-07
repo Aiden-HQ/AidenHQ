@@ -12,7 +12,7 @@ export default defineModule({
       app_view: (input, ctx) => appView(input, ctx),
       app_check: (input, ctx) => appCheck(input, ctx),
       web_view: (input, ctx) => webView(input, ctx),
-      app_page_canary: () => pageCanary(),
+      app_page_canary: (input, ctx) => pageCanary(input, ctx),
       app_deploy: (input, ctx) => deploy(input, ctx),
       app_restart: (input, ctx) => restart(input, ctx),
       app_rollback: (input, ctx) => rollback(input, ctx),

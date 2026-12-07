@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { pgDumpSchema, TASK_STEPS, teamsFinal, type StepCtx } from "../../src/cutover/index.ts";
+import { agentTextFinal, pgDumpSchema, TASK_STEPS, teamsFinal, type StepCtx } from "../../src/cutover/index.ts";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { close, comment } from "../../src/work/index.ts";
@@ -298,6 +298,10 @@ describe("cutover tasks", () => {
     await issue(s, { n: 22, status: "todo", agent: s.pc.eng });
 
     expect(await teamsFinal(s.ctx)).toEqual({ legacy: 1, imported: 1, dropped: {} });
+    // An instance's own description for an agent carries as an override over the module's text.
+    write("instance/instance.yaml", `${readFileSync(join(s.mini.root, "instance/instance.yaml"), "utf8")}overrides:\n  agents:\n    engineer: { description: "  Handles billing code.  " }\n    ghost: { title: "No such agent" }\n    blank:\n`);
+    expect(await agentTextFinal(s.ctx)).toEqual({ legacy: 2, imported: 1, dropped: { refused: 1 } });
+    expect((await s.w.q("select description from core.agents where key = 'engineer'"))[0]?.description).toBe("Handles billing code.");
     await run(s);
     const [k] = await s.w.q("select id, enabled, module, template from core.agents where workspace_id = $1 and key = 'kenji'", [s.w.ws]);
     expect([k.enabled, k.module, k.template]).toEqual([true, "engineering", "engineer"]);

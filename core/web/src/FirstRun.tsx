@@ -69,7 +69,7 @@ export function FirstRun({ token }: { token: string }) {
     // Another tab submitting a step answers 409 for a moment: the state is asked again, up to a few times.
     const ask = (tries: number): Promise<void> =>
       fetch(`/v1/firstrun/state?token=${encodeURIComponent(token)}`)
-        .then(async (r) => ({ ok: r.ok, status: r.status, body: (await r.json().catch(() => ({}))) as { step?: string; email?: string | null } }))
+        .then(async (r) => ({ ok: r.ok, status: r.status, body: (await r.json().catch(() => ({}))) as { step?: string; email?: string | null; name?: string | null } }))
         .then(async ({ ok, status, body }) => {
           if (status === 409 && tries > 0) {
             await new Promise((r) => setTimeout(r, 1_000));
@@ -80,6 +80,8 @@ export function FirstRun({ token }: { token: string }) {
             setEmail(body.email);
             setBound(true);
           }
+          // The name given at install starts the field; the owner can change it.
+          if (body.name) setName(body.name);
           setStep(body.step === "account" ? 0 : 1);
         });
     void ask(5).catch(() => setStep("gone"));

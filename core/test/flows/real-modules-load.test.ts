@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { cpSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { applies, PromptApplies } from "../../src/loop/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 
 // The product's real core/modules on a fresh database. A module's optional grant on a connection another module
@@ -47,4 +48,15 @@ test("the default bundle boots on its own", async () => {
   expect(rows.length).toBe(bundle.length);
   // The Fleet Steward's `provides: [fleet_ops]` makes its agent the one settler.
   expect(await h.q("select key from core.agents where settler and enabled")).toEqual([{ key: "fleet-steward" }]);
+}, 120_000);
+
+test("the secret-links prompt reaches an agent that can comment, and no other", async () => {
+  h = await hostWorld({ dirs: { official: real } });
+  const row = (await h.q("select text, applies from core.module_prompts where module = 'tasks' and id = 'secret-links'"))[0];
+  expect(String(row?.text)).toContain("[secret masked]");
+  const rule = PromptApplies.parse(row?.applies);
+  const view = (tools: string[]) => ({ tools: new Set(tools), modules: ["tasks"], fields: {} });
+  expect(applies(rule, view(["core.task_comment"]))).toBe(true);
+  expect(applies(rule, view(["slack.slack_send_message"]))).toBe(true);
+  expect(applies(rule, view(["core.task_get"]))).toBe(false);
 }, 120_000);

@@ -34,7 +34,7 @@ export async function saveIfDiffers(ctx: StepCtx, subject: Subject, value: unkno
 // ---- legacy files
 
 const ModulesJson = z.array(z.object({ name: z.string(), enabled: z.boolean() }));
-const Instance = z.object({ settings: z.record(z.string(), z.unknown()).optional(), apps: z.record(z.string(), z.unknown()).optional(), teams: z.record(z.string(), z.unknown()).nullish() });
+const Instance = z.object({ settings: z.record(z.string(), z.unknown()).optional(), apps: z.record(z.string(), z.unknown()).optional(), teams: z.record(z.string(), z.unknown()).nullish(), overrides: z.object({ agents: z.record(z.string(), z.record(z.string(), z.unknown()).nullish()).nullish() }).loose().nullish() });
 export const GrantsJson = z.object({
   agents: z.record(z.string(), z.object({ key: z.string(), tools: z.record(z.string(), z.array(z.string())).default({}) })).default({}),
   routine_keys: z.record(z.string(), z.string()).default({}),
@@ -60,12 +60,13 @@ const EDGE_SETTINGS: Record<string, [string, (v: unknown) => unknown]> = {
   my_apps: ["my_apps", (v) => (v && typeof v === "object" && !Array.isArray(v) && "aud" in v && v.aud == null ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "aud")) : v)],
   // { address, port } in legacy, `<address>:<port>` in the new core (a value that isn't legacy's shape is refused as it is).
   front: ["app_front", (v) => { const f = z.object({ address: z.string(), port: z.number() }).safeParse(v); return f.success ? `${f.data.address}:${f.data.port}` : v; }],
+  // { email, apps } in both: the identity app_page_canary signs in as, and the shared apps it may open.
+  test_user: ["test_user", (v) => v],
 };
 /** Why each other `edge` field is not carried. */
 const EDGE_DROPPED: Record<string, string> = {
   tunnel_id: "legacy's own Cloudflare tunnel for shared apps: the new core runs a tunnel only in its cloudflare exposure, linked by the owner",
   previews: "pull request previews at pr-<n>.<host>: the new core serves no preview hosts",
-  test_user: "the account agents signed in to shared apps as: the new core's app sessions are the owner's own",
 };
 
 export const readJson = <T>(path: string, schema: z.ZodType<T>): T | undefined => (existsSync(path) ? schema.parse(JSON.parse(readFileSync(path, "utf8"))) : undefined);
@@ -118,6 +119,32 @@ export async function teamsFinal(ctx: StepCtx): Promise<Counts> {
     const why = "refused" in r ? r.refused : "the core declares no teams setting";
     await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "setting", ref: "teams", why }));
     dropped(counts, "refused");
+  }
+  return counts;
+}
+
+/**
+ * An instance's own title and description for an agent (`overrides.agents.<key>.title|description`) carry as the same overrides:
+ * the module's text stays the agent's Reset default. After the teams step, so a team member's text lands on its row.
+ */
+export async function agentTextFinal(ctx: StepCtx): Promise<Counts> {
+  const counts = empty();
+  const agents = readInstance(ctx.src.root)?.overrides?.agents ?? {};
+  for (const [key, fields] of Object.entries(agents)) {
+    for (const field of ["title", "description"] as const) {
+      const text = z.string().trim().min(1).safeParse(fields?.[field]);
+      if (!text.success) continue;
+      counts.legacy++;
+      const row = (await ctx.owner.pool.query("select id from core.agents where workspace_id = $1 and key = $2", [ctx.ws, key])).rows[0];
+      const id = AgentId.safeParse(row?.id);
+      const r = id.success ? await saveIfDiffers(ctx, { kind: "agent", agent: id.data, field }, text.data) : { missing: true as const };
+      if (r === "saved" || r === "same") counts.imported++;
+      else {
+        const why = "refused" in r ? r.refused : "the core has no such agent";
+        await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "setting", ref: `overrides.agents.${key}.${field}`, why }));
+        dropped(counts, "refused");
+      }
+    }
   }
   return counts;
 }

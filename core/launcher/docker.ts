@@ -24,7 +24,7 @@ export const docker = (args: string[], o: { timeoutMs?: number; max?: number; st
 // The label names the launcher adds beside protocol.ts's: when a check or build must be killed, and what a build tags.
 // `app` marks an app's own network (appnet.ts); `port` and `health` are where an app's health is probed.
 // `config` and `image` are a runner's: the plan it was started under and the runner image it runs.
-export const EXTRA = { deadline: "aidenhq.deadline", tag: "aidenhq.tag", app: "aidenhq.app", port: "aidenhq.port", health: "aidenhq.health", config: "aidenhq.config", image: "aidenhq.image" } as const;
+export const EXTRA = { deadline: "aidenhq.deadline", tag: "aidenhq.tag", app: "aidenhq.app", port: "aidenhq.port", health: "aidenhq.health", canary: "aidenhq.canary", config: "aidenhq.config", image: "aidenhq.image" } as const;
 
 const Inspect = z.array(
   z.object({

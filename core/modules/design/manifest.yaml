@@ -1,6 +1,6 @@
 # Ported from modules/design/module.yaml (phase 3b Task 7). The Node service is gone: runs and evidence live in mod_design, a pass
 # is a keyed task for the UI Reviewer filed by the subscriber below, and the reviewer drives the live app from a code_session,
-# whose box asks the job tool `login` (src/box.ts). One pass runs per app at a time (a unique slot).
+# whose box asks the job tools `login` and `app-session` (src/box.ts). One pass runs per app at a time (a unique slot).
 protocol: 2
 name: design
 title: Design
@@ -22,6 +22,7 @@ connections:
       write:
         - design_run_start
         - design_evidence_put
+        - design_evidence_attach
         - design_run_finish
         - design_issue_note
         - design_pass_start
@@ -41,6 +42,8 @@ connections:
         none: asks for a pass of a configured app; the task it files stays in the workspace
       design_evidence_put:
         none: stores a run's evidence files in Design's own store; nothing leaves the workspace
+      design_evidence_attach:
+        none: attaches a run's files to the agent's own task; nothing leaves the workspace
       design_run_finish:
         none: records a run's report in Design's own store; nothing leaves the workspace
       design_issue_note:
@@ -51,7 +54,8 @@ connections:
         none: frees an app's pass in Design's own store; nothing leaves the workspace
 secrets:
   ui_logins:
-    # Released by the kernel only to the box of the app's own running pass (src/box.ts): it sends it to no host, so the placeholder host is never reached.
+    # Never released: the kernel signs in with it in a one-shot job for the app's own running pass and hands the box only the
+    # browser's session (src/box.ts). It is sent to no host, so the placeholder host is never reached.
     header: x-ui-login
     hosts:
       - ui-login.invalid
@@ -61,6 +65,7 @@ secrets:
         - { name: login_url, pattern: '^https?://\S+$', maxLength: 500 }
         - { name: username, maxLength: 200 }
         - { name: password, maxLength: 500 }
+        - { name: totp_secret, pattern: '^[A-Za-z2-7 =-]{16,128}$', maxLength: 128, optional: true }
 settings:
   ui_testing:
     title: Apps the UI Reviewer tests
@@ -92,6 +97,7 @@ pages:
           - { name: login_url, label: Login URL, kind: text, maxLength: 500 }
           - { name: username, label: Username, kind: text, maxLength: 200 }
           - { name: password, label: Password, kind: password, maxLength: 500 }
+          - { name: totp_secret, label: TOTP seed (optional), kind: totp, maxLength: 128 }
 agents:
   ui-designer:
     name: UI/UX Designer
@@ -145,6 +151,7 @@ agents:
       design:
         - design_run_start
         - design_evidence_put
+        - design_evidence_attach
         - design_run_finish
         - design_runs
         - design_run
