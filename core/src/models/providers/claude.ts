@@ -412,6 +412,10 @@ export function createClaude(o: ClaudePorts): Provider {
       const kind = known.success ? known.data : kindOf(said);
       return { kind, message: said.slice(0, 500), ...(e.reset_at ? { resetAt: e.reset_at } : {}) };
     },
-    close: drop,
+    // A run that finishes after this never fills the slot again until a new shape is learnt.
+    close() {
+      warmShape = undefined;
+      drop();
+    },
   };
 }

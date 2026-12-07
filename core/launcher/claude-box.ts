@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { type Box, boxes, docker } from "./docker.ts";
@@ -48,17 +49,22 @@ function claudeArgv(r: ClaudeRun): string[] {
 
 // No file a prompt names is attached: the login folder is in reach of the process.
 const ENV = ["-e", "CLAUDE_CODE_DISABLE_ATTACHMENTS=1"];
-// The docker CLI's death leaves an exec'd process running, so each is bounded inside the box: a call may wait in the warm
-// slot (30 min) before its own 20, a login lasts its 10.
+// Each run is bounded inside the box too: a call may wait in the warm slot (30 min) before its own 20, a login lasts its 10.
 const LIFE_S: Record<ClaudeRun["op"], number> = { call: 60 * 60, login: 11 * 60, status: 120, logout: 120 };
 
+// The docker CLI's death leaves an exec'd process running, so each run writes its pid to a file of its own, by which the
+// launcher ends it (`timeout` passes the signal on to claude).
+const pidFile = () => `/tmp/aidenhq-claude-${randomBytes(8).toString("hex")}.pid`;
 /** The whole `docker exec` line for one run in the claude box container `box`. */
-function claudeExec(r: ClaudeRun, box: string): string[] {
+function claudeExec(r: ClaudeRun, box: string, pid: string): string[] {
   return [
     "exec", "-i", ...ENV, ...(r.op === "call" ? ["-e", `CLAUDE_CODE_MAX_OUTPUT_TOKENS=${r.maxOutput}`] : []),
-    box, "timeout", "-k", "10", String(LIFE_S[r.op]), ...claudeArgv(r),
+    box, "sh", "-c", 'echo $$ > "$0" && exec timeout -k 10 "$@"', pid, String(LIFE_S[r.op]), ...claudeArgv(r),
   ];
 }
+/** Ends the run whose pid is in `pid` (if it still runs) and removes the file. */
+const endRun = (box: string, pid: string, kill: boolean) =>
+  docker(["exec", box, "sh", "-c", `${kill ? 'kill -TERM "$(cat "$0")" 2>/dev/null; ' : ""}rm -f "$0"`, pid], { timeoutMs: 30_000 });
 
 // [type u8][length u32 BE][payload]
 const frame = (type: number, payload: Buffer) => {
@@ -146,22 +152,25 @@ export function claudeBox(d: Deps) {
     sockets.add(socket);
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: ${EXEC_UPGRADE}\r\n\r\n`);
     // Never a word of the process's streams in the launcher's log: they are the owner's conversation and login.
-    const child = spawn("docker", claudeExec(run, box), { stdio: ["pipe", "pipe", "pipe"] });
+    const pid = pidFile();
+    const child = spawn("docker", claudeExec(run, box, pid), { stdio: ["pipe", "pipe", "pipe"] });
     child.stdin.on("error", () => undefined);
     let done = false;
     const end = (code: number | null) => {
       if (done) return;
       done = true;
       open--;
+      void endRun(box, pid, false);
       sockets.delete(socket);
       if (!socket.destroyed) socket.end(frame(FRAME.exit, Buffer.from(JSON.stringify({ code }))));
     };
     child.on("error", () => end(1));
     child.on("close", (code) => end(code));
     socket.on("error", () => socket.destroy());
-    // The kernel gone: the docker CLI goes with it (the in-box `timeout` ends the process).
+    // The kernel gone (a cancelled call, a replaced login): the run ends in the box, then its docker CLI.
     socket.on("close", () => {
-      if (!done) child.kill("SIGKILL");
+      if (done) return;
+      void endRun(box, pid, true).finally(() => child.kill("SIGKILL"));
     });
     const send = (type: number) => (b: Buffer) => {
       if (!socket.write(frame(type, b))) {
@@ -177,14 +186,17 @@ export function claudeBox(d: Deps) {
     child.stderr.on("data", send(FRAME.stderr));
     if (run.op === "status" || run.op === "logout") return void (child.stdin.end(), socket.resume());
     // One line from the kernel, checked, then written by the launcher itself and stdin closed.
-    let line = head;
+    const parts: Buffer[] = [];
+    let size = 0;
     const take = (chunk: Buffer) => {
-      line = Buffer.concat([line, chunk]);
-      const nl = line.indexOf(10);
-      if (nl < 0 && line.length <= STDIN_MAX) return;
+      const nl = chunk.indexOf(10);
+      parts.push(nl < 0 ? chunk : chunk.subarray(0, nl));
+      size += nl < 0 ? chunk.length : nl;
+      if (nl < 0 && size <= STDIN_MAX) return;
       socket.off("data", take);
       socket.off("end", eof);
-      child.stdin.end(nl < 0 ? undefined : checked(run, line.subarray(0, nl).toString("utf8")));
+      // A line past the limit is never written: stdin closes empty.
+      child.stdin.end(nl < 0 || size > STDIN_MAX ? undefined : checked(run, Buffer.concat(parts).toString("utf8")));
     };
     const eof = () => {
       socket.off("data", take);
@@ -192,7 +204,7 @@ export function claudeBox(d: Deps) {
     };
     socket.on("data", take);
     socket.on("end", eof);
-    take(Buffer.alloc(0));
+    take(head);
     socket.resume();
   }
 

@@ -629,8 +629,8 @@ export function controlServer(cfg: Config, runtime: string) {
       socket.destroy();
     });
   });
-  server.on("close", () => claude.close());
-  return server;
+  // Upgraded runs are not the server's connections: the launcher ends them itself when it stops.
+  return Object.assign(server, { closeClaude: claude.close });
 }
 
 const RESULT_MAX = 256 * 1024;

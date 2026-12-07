@@ -630,9 +630,13 @@ test("a sign-in shows its address first and takes one pasted code", async () => 
 test("a killed run ends at once, and a new computer image replaces the idle box", async () => {
   const p = claudeClient().spawn({ op: "login" });
   await new Promise((r) => p.stdout.once("data", r));
+  // Ended in the box too, not only its docker CLI.
+  const logins = () => sh("docker", ["exec", "aidenhq-sbx-claude-g1", "sh", "-c", 'for p in /proc/[0-9]*; do tr "\\0" " " < $p/cmdline 2>/dev/null; echo; done']).split("\n").filter((l) => l.includes("claude.ts auth login"));
+  expect(logins()).toHaveLength(1);
   const closed = new Promise((r) => p.on("close", r));
   expect(p.kill()).toBe(true);
   expect(await closed).toBeNull();
+  await until("the login to end in the box", async () => logins().length === 0 || undefined, 30_000);
   const next = `aidenhq-sandbox-fake-app:${RUN}-claude`;
   execFileSync("docker", ["build", "-q", "-t", next, "-"], { input: `FROM ${IMAGE}\nLABEL v=claude\n` });
   appImages.push(next);

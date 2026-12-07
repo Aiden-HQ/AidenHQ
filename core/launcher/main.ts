@@ -95,6 +95,7 @@ async function main() {
     done = true;
     clearInterval(timer);
     events.kill();
+    control.closeClaude();
     control.close();
     box.close();
     control.closeAllConnections();
