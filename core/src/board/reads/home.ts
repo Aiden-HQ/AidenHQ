@@ -147,7 +147,12 @@ async function getStarted(tx: Tx, ws: WorkspaceId, user: UserId, f: StatusFacts,
     { id: "reach" as const, state: state(f.reach.set, "reach") },
   ];
   const finished = (await tx.query("select onboarded_at is not null as done from core.workspaces where id = $1", [ws])).rows[0]?.done === true;
-  return { phase: finished ? "done" : "open", steps, model: f.model, teammate: t.success ? { key: t.data.key, name: t.data.name, look: t.data.look } : null, reach: f.reach };
+  // A live run sleeping off a provider plan limit is the one truth for a quota pause (the same wait record a chat reads); it
+  // overrides the connection rows, which only say ready or not-connected. Home then says so until the cause is fixed.
+  const { rows: waits } = await tx.query("select waiting from core.attempts where workspace_id = $1 and state = 'running' and waiting->'pause'->>'kind' = 'model'", [ws]);
+  const paused = waits.some((w) => z.object({ pause: z.object({ state: z.enum(["quota", "auth"]) }) }).safeParse(w.waiting).data?.pause.state === "quota");
+  const model = paused ? { ...f.model, state: "quota" as const } : f.model;
+  return { phase: finished ? "done" : "open", steps, model, teammate: t.success ? { key: t.data.key, name: t.data.name, look: t.data.look } : null, reach: f.reach };
 }
 
 // Today's brief: the newest open task carrying the board's `daily-brief` label (marking it read closes it).

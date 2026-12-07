@@ -129,6 +129,19 @@ test("since offers reopen on an owner task an agent closed, and Home names today
   expect("brief" in z.object({}).loose().parse((await x.call("GET", "/api/home")).body)).toBe(false);
 });
 
+test("Home says a live provider plan limit is a quota pause, from the run's own wait record", async () => {
+  const x = await open({ ports: { status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: [] }) } } });
+  const agent = await x.agent("asker");
+  const task = await x.task(agent, { title: "A chat" });
+  const state = async () => z.object({ getStarted: z.object({ model: z.object({ state: z.string() }) }) }).parse((await x.call("GET", "/api/home")).body).getStarted.model.state;
+  expect(await state()).toBe("ready");
+  await x.q(
+    "update core.attempts set state = 'running', ended_at = null, waiting = $3 where workspace_id = $1 and task_id = $2",
+    [x.ws, task, JSON.stringify({ kind: "timer", name: "pause:m1:1", expires_at: new Date().toISOString(), pause: { kind: "model", state: "quota", message: "the key's credit or spend limit is reached" } })],
+  );
+  expect(await state()).toBe("quota");
+});
+
 test("Get started: a step skipped and brought back, per user, and the teammate's first look", async () => {
   const x = await open({ ports: { status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: ["gmail"] }) } } });
   const mailer = await x.agent("mailer");

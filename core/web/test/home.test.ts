@@ -302,6 +302,20 @@ describe("Home", () => {
     expect(post(sent, "/api/get-started")).toHaveLength(1);
   });
 
+  it("keeps a model pause on Home after setup, with where to fix it, until the cause is fixed", async () => {
+    const done = (model: { ready: boolean; state: "ready" | "quota" | "auth" }) => ({ phase: "done" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "done" as const }, { id: "reach" as const, state: "done" as const }], model, teammate: null, reach: { set: true, transports: ["slack"] } });
+    const paused = await mount(undefined, () => ({ ...base, getStarted: done({ ready: true, state: "quota" }) }));
+    const card = paused.el.querySelector(".gs-pause")!;
+    expect(card.textContent).toContain("Paused:");
+    expect(card.textContent).toContain("usage or credit limit is reached");
+    expect(card.querySelector("a")?.textContent).toBe("Settings › Model and provider");
+    act(() => root?.unmount());
+    // A ready model shows no pause; Get started is done and stays off Home.
+    const ready = await mount(undefined, () => ({ ...base, getStarted: done({ ready: true, state: "ready" }) }));
+    expect(ready.el.querySelector(".gs-pause")).toBeNull();
+    expect(ready.el.querySelector(".gs-card")).toBeNull();
+  });
+
   it("with nothing connected, the one primary step starts a chat with Aiden and opens it in Ask Aiden; with no model yet it waits", async () => {
     const steps = [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "todo" as const }, { id: "reach" as const, state: "todo" as const }];
     const gs = (ready: boolean) => ({ phase: "open" as const, steps, model: { ready, state: "ready" as const }, teammate: null, reach: { set: false, transports: [] } });

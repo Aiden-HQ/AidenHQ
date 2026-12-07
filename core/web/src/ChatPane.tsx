@@ -277,7 +277,7 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
           </div>
         </div>
         {!atEnd && <button className="jump-end" onClick={toEnd} aria-label="Jump to the latest message">↓</button>}
-        <LiveRow state={state} name={agent.name} since={thread.attempts[0]?.startedAt} why={thread.attempts[0]?.why} streaming={!!stream?.text} retry={retry} stop={stop} decisions={thread.decisions.length} />
+        <LiveRow state={state} name={agent.name} since={thread.attempts[0]?.startedAt} why={thread.attempts[0]?.why} streaming={!!stream?.text} retry={retry} stop={stop} decisions={thread.decisions.length} paused={thread.modelPaused} />
         <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={starters} placeholder={`Message ${agent.name}`} draftKey={`draft:${task}`} mobile={mobile} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} dropZone />
       </section>
       {!mobile && sheet && (
@@ -482,15 +482,28 @@ function NoteFold({ lines, from, until, prefix }: { lines: Line[]; from: string;
 }
 
 /** One live row above the composer: what the agent is doing, or why it stopped. */
-function LiveRow({ state, name, since, why, streaming, retry, stop, decisions }: { state: ReturnType<typeof liveOf>; name: string; since?: string; why?: string | null; streaming: boolean; retry: () => void; /** Resolves with what to tell the owner ("" when it went). */ stop: () => Promise<string>; decisions: number }) {
+function LiveRow({ state, name, since, why, streaming, retry, stop, decisions, paused }: { state: ReturnType<typeof liveOf>; name: string; since?: string; why?: string | null; streaming: boolean; retry: () => void; /** Resolves with what to tell the owner ("" when it went). */ stop: () => Promise<string>; decisions: number; /** A live run sleeping off a provider plan limit or a lost sign-in. */ paused: Thread["modelPaused"] }) {
   const [, tick] = useState(0);
   const [stopping, setStopping] = useState(false);
   const [stopNote, setStopNote] = useState("");
   useEffect(() => {
-    if (state !== "working") return;
+    // A paused run is waiting on the provider, not working: no clock to tick.
+    if (state !== "working" || paused) return;
     const t = setInterval(() => tick((n) => n + 1), 1_000);
     return () => clearInterval(t);
-  }, [state]);
+  }, [state, paused]);
+  // The provider refused the plan or key and the run sleeps for its next try: say why and how to fix it, never "is working".
+  if (state === "working" && paused)
+    return (
+      <div className="live-row paused">
+        <div className="live-line">
+          <b>Paused:</b> <span>{paused.state === "quota" ? `${paused.message} Work resumes by itself when the limit resets or credit is added.` : `${paused.message} Work resumes when the sign-in works again.`}</span>{" "}
+          <a href="#/settings/model">Settings › Model and provider</a>
+          <button className="btn" disabled={stopping} title="End this run: nothing more happens until you write again" onClick={() => (setStopping(true), setStopNote(""), void stop().then(setStopNote).finally(() => setStopping(false)))}>Stop</button>
+        </div>
+        {stopNote && <p className="q-error" role="alert">{stopNote}</p>}
+      </div>
+    );
   if (state === "working")
     return (
       <div className="live-row working">
