@@ -53,7 +53,8 @@ export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>
     codeHost: codeHostFor({ local: localCodeHost(join(o.dataDir, "codehost-local")), github: githubCodeHost((name) => o.vault.get(name)) }),
     localRepos: join(o.dataDir, "codehost-local"),
     dataDir: o.dataDir,
-    scope: { listed: (repo) => repo.startsWith("local/") || o.agentsOrgs().some((org) => repo.startsWith(`${org}/`)), agentsOrgs: o.agentsOrgs },
+    // Never the instance repo, wherever it lives (legacy `reach`): it changes only through apply.
+    scope: { listed: (repo) => repo.toLowerCase() !== env.AIDENHQ_INSTANCE_REPO?.toLowerCase() && (repo.startsWith("local/") || o.agentsOrgs().some((org) => repo.startsWith(`${org}/`))), agentsOrgs: o.agentsOrgs },
     price: (model) => {
       const c = o.models.catalog();
       return c === "cold" ? "cold" : (c.models.find((m) => m.id === model) ?? "unlisted");
