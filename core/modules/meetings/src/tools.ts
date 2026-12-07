@@ -3,7 +3,7 @@
 // on the meeting, and the owner's action items are filed once each. Code makes every matching and dedupe decision; Nora
 // supplies the calendar events and the extraction.
 import { createHash } from "node:crypto";
-import { canonicalJson, type HostApi } from "@aidenhq/core-sdk";
+import { canonicalJson, str, type HostApi } from "@aidenhq/core-sdk";
 import { type Action, type Extraction, hasUsableText, inline, keyedActions, stubExtraction, withoutKeys } from "./extraction.ts";
 import { renderNote } from "./note.ts";
 import { parseMeetDocTitle } from "./parse.ts";
@@ -14,7 +14,6 @@ import type { CalendarEvent, MatchHints, ScoredCandidate, SourceEvidence } from 
 
 type Dict = Record<string, unknown>;
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
 // as: the kernel checked these arguments against the tool's declared input schema (worker.ts) before calling.
 const checked = <T>(v: unknown): T => v as T;
 // as: a publication's actions are the keyed actions this module wrote (saveNote), never another writer's.

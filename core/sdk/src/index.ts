@@ -1,4 +1,5 @@
 export * from "./json.ts";
+export * from "./shape.ts";
 export * from "./manifest.ts";
 export * from "./module.ts";
 export * from "./protocol.ts";

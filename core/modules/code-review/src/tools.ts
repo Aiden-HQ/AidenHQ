@@ -1,6 +1,6 @@
 // The module's tools. Reads answer from its rows; the writes are its own: a check's result and the post's outcome
 // (granted to the PR reviewer), an answer to a finding, and the owner's dismissal.
-import type { HostApi } from "@aidenhq/core-sdk";
+import { text, type HostApi } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { ENGINES, readConfig, type Entry } from "./config.ts";
 import { answer, dismiss, FINDING_ID, SLUG } from "./findings.ts";
@@ -10,7 +10,6 @@ import { announce, headOf } from "./status.ts";
 import { factsFor, failRun, recordReview, runHead, settlePost } from "./state.ts";
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-const text = (v: unknown): string => (typeof v === "string" ? v : "");
 
 async function config(ctx: HostApi) {
   return readConfig(await readSetting(ctx, "code_review"));

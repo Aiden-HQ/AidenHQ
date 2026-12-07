@@ -1,7 +1,7 @@
 // The module's subscriber on the GitHub PR events of the watched repos: it keeps each PR's row, classifies the head's risk
 // tier (no model call), and queues the review runs the tier names for this moment, each as keyed work for the PR reviewer.
 // One review per head, moment and combo: the run id and the delivery position make a replay file nothing twice.
-import type { HostApi } from "@aidenhq/core-sdk";
+import { text, type HostApi } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { label, readConfig, tierOf, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
 import { capped } from "./rubric.ts";
@@ -14,7 +14,6 @@ const OPENS = new Set(["pull_request.opened", "pull_request.ready_for_review", "
 const KINDS = new Set([...OPENS, "pull_request.synchronize", "pull_request.edited", "pull_request.converted_to_draft", "pull_request.closed"]);
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-const text = (v: unknown): string => (typeof v === "string" ? v : "");
 
 export type Effect = { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] };
 type Delivered = { position: string; kind: string; body: unknown };

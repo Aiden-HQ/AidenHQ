@@ -1,15 +1,14 @@
-import { defineModule } from "@aidenhq/core-sdk";
+import { defineModule, objectSchema } from "@aidenhq/core-sdk";
 import { sourceOps } from "./source.ts";
 import { meetingsTools } from "./tools.ts";
 
-const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
 const text = (max: number) => ({ type: "string", maxLength: max });
 const texts = (items: number, max: number) => ({ type: "array", maxItems: items, items: text(max) });
 const id = { type: "string", minLength: 1, maxLength: 300 };
 const offset = { type: "integer", minimum: 0 };
 
-const attendee = obj({ name: text(200), email: text(320), self: { type: "boolean" }, response_status: text(40) });
-const event = obj(
+const attendee = objectSchema({ name: text(200), email: text(320), self: { type: "boolean" }, response_status: text(40) });
+const event = objectSchema(
   {
     id,
     series_id: text(300),
@@ -22,20 +21,20 @@ const event = obj(
     attendees: { type: "array", maxItems: 200, items: attendee },
     location: text(500),
     meet_link: text(500),
-    attachments: { type: "array", maxItems: 50, items: obj({ file_id: text(300), title: text(500), url: text(1000) }) },
+    attachments: { type: "array", maxItems: 50, items: objectSchema({ file_id: text(300), title: text(500), url: text(1000) }) },
     html_link: text(1000),
   },
   ["id", "title", "start", "end", "attendees", "attachments"],
 );
 // The legacy ExtractionSchema's caps (render/extraction.ts), now checked by the kernel before the worker runs.
-const extraction = obj(
+const extraction = objectSchema(
   {
     summary: text(4000),
-    decisions: { type: "array", maxItems: 50, items: obj({ text: text(1000), kind: { enum: ["explicit", "probable"] } }, ["text", "kind"]) },
+    decisions: { type: "array", maxItems: 50, items: objectSchema({ text: text(1000), kind: { enum: ["explicit", "probable"] } }, ["text", "kind"]) },
     actions: {
       type: "array",
       maxItems: 100,
-      items: obj({ owner: { type: ["string", "null"], maxLength: 200 }, action: text(1000), deadline: { type: ["string", "null"], maxLength: 100 }, source_quote: text(1000) }, ["owner", "action", "deadline"]),
+      items: objectSchema({ owner: { type: ["string", "null"], maxLength: 200 }, action: text(1000), deadline: { type: ["string", "null"], maxLength: 100 }, source_quote: text(1000) }, ["owner", "action", "deadline"]),
     },
     open_questions: texts(50, 1000),
     context: texts(50, 1000),
@@ -50,26 +49,26 @@ export const DECLARED = {
     meetings_scan: {
       description:
         "The meeting sources waiting for work, oldest first, each with its next_step: a Drive revision to match (fetch calendar events in its calendar_window as its drive_account, then meeting_match), a matched one to publish, or one waiting on the owner's choice. Page with after = next.",
-      input_schema: obj({ after: { type: "integer", minimum: 0 } }),
+      input_schema: objectSchema({ after: { type: "integer", minimum: 0 } }),
     },
     source_register_drive_document: {
       description:
         "Register a Google Meet transcript or Gemini notes document: Meetings reads it whole from Drive (every page of one revision, as you) and keeps that revision as a source. A new revision of a file replaces its earlier ones still waiting. Answers the source with its next_step.",
-      input_schema: obj({ file_id: id, account: text(320) }, ["file_id"]),
+      input_schema: objectSchema({ file_id: id, account: text(320) }, ["file_id"]),
     },
     source_read: {
       description: "One page of a source's text, fenced as untrusted data. Read on with offset = next_offset until it is null.",
-      input_schema: obj({ source_id: id, offset }, ["source_id"]),
+      input_schema: objectSchema({ source_id: id, offset }, ["source_id"]),
     },
     meeting_match: {
       description:
         "Match a source to its calendar occurrence. Pass the events you listed in its calendar_window (calendar_status unavailable if the calendar could not be read: the source stays pending). Code scores and decides: matched, needs_review with numbered candidates for the owner, or unmatched. Optional hints: other title guesses and people named in the text.",
-      input_schema: obj(
+      input_schema: objectSchema(
         {
           source_id: id,
           calendar_status: { enum: ["ok", "unavailable"] },
           events: { type: "array", maxItems: 200, items: event },
-          hints: obj({ title_guesses: texts(10, 300), people: texts(50, 200) }),
+          hints: objectSchema({ title_guesses: texts(10, 300), people: texts(50, 200) }),
         },
         ["source_id", "calendar_status", "events"],
       ),
@@ -77,36 +76,36 @@ export const DECLARED = {
     meeting_resolve: {
       description:
         "Record the owner's answer for a source that needs review: `pick <n>` (or a candidate's event id), `ignore`, or `unscheduled` with note = who it was with and what it was about, in the owner's words.",
-      input_schema: obj({ source_id: id, choice: text(300), note: text(1000) }, ["source_id", "choice"]),
+      input_schema: objectSchema({ source_id: id, choice: text(300), note: text(1000) }, ["source_id", "choice"]),
     },
     meeting_publish: {
       description:
         "Publish a matched source's meeting note from your extraction (summary, decisions, actions with owner and deadline, open questions, context, people, topics). Leave extraction out only for a document with no usable text (a stub note) or to re-render the stored one. An off-calendar meeting takes a short title. Publishing again replaces the note; each action keeps its key for the life of the meeting.",
-      input_schema: obj({ source_id: id, extraction, title: text(120) }, ["source_id"]),
+      input_schema: objectSchema({ source_id: id, extraction, title: text(120) }, ["source_id"]),
     },
     meeting_note_correct: {
       description: "Correct a published note: replace every occurrence of find (exact text in the note) with replace, in the note and the extraction it came from.",
-      input_schema: obj({ meeting_id: id, find: { type: "string", minLength: 2, maxLength: 500 }, replace: text(500) }, ["meeting_id", "find", "replace"]),
+      input_schema: objectSchema({ meeting_id: id, find: { type: "string", minLength: 2, maxLength: 500 }, replace: text(500) }, ["meeting_id", "find", "replace"]),
     },
     source_mark_failed: {
       description: "Mark a source failed with the reason (a document you could not extract). After three tries a scan stops listing it.",
-      input_schema: obj({ source_id: id, reason: text(500) }, ["source_id", "reason"]),
+      input_schema: objectSchema({ source_id: id, reason: text(500) }, ["source_id", "reason"]),
     },
     meeting_notes_search: {
       description: "Search published meeting notes by words in their title or text, newest first: each with its id and an excerpt.",
-      input_schema: obj({ query: { type: "string", minLength: 2, maxLength: 200 }, limit: { type: "integer", minimum: 1, maximum: 50 } }, ["query"]),
+      input_schema: objectSchema({ query: { type: "string", minLength: 2, maxLength: 200 }, limit: { type: "integer", minimum: 1, maximum: 50 } }, ["query"]),
     },
     meeting_note_read: {
       description: "One page of a published meeting's note, fenced as untrusted data. Read on with offset = next_offset until it is null.",
-      input_schema: obj({ meeting_id: id, offset }, ["meeting_id"]),
+      input_schema: objectSchema({ meeting_id: id, offset }, ["meeting_id"]),
     },
     meeting_actions: {
       description: "A published meeting's action items, each with its key, its task marker, and the task it was already filed as (if any). Pass the event's data.rev as rev to read what that publication announced (without it, the latest). Read on with offset = next_offset and the same rev until there is no next_offset.",
-      input_schema: obj({ meeting_id: id, offset, rev: { type: "integer", minimum: 0 } }, ["meeting_id"]),
+      input_schema: objectSchema({ meeting_id: id, offset, rev: { type: "integer", minimum: 0 } }, ["meeting_id"]),
     },
     meeting_action_filed: {
       description: "Record that a meeting's action (by key) was filed as a task, so it is never filed again.",
-      input_schema: obj({ meeting_id: id, key: { type: "string", minLength: 1, maxLength: 40 }, task: { type: "integer", minimum: 1 } }, ["meeting_id", "key", "task"]),
+      input_schema: objectSchema({ meeting_id: id, key: { type: "string", minLength: 1, maxLength: 40 }, task: { type: "integer", minimum: 1 } }, ["meeting_id", "key", "task"]),
     },
   },
 };

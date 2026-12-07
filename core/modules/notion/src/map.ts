@@ -1,10 +1,8 @@
 // Notion's tool answers as this source reads them. Every shape here comes from Notion's docs (developers.notion.com/guides/mcp), not a
 // live answer: an answer that doesn't have the shape throws ShapeError, which fails the pass loudly, never skips.
-import { ShapeError } from "@aidenhq/core-sdk";
+import { ShapeError, str, obj } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 
-const obj = (v: unknown): Record<string, unknown> | undefined => (typeof v === "object" && v !== null && !Array.isArray(v) ? Object.fromEntries(Object.entries(v)) : undefined);
-const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
 /** An id as Notion writes it with or without dashes, lower case: ids compare equal in either form. */
 export const bare = (id: string) => id.replace(/-/g, "").toLowerCase();
 
