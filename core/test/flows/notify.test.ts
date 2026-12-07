@@ -366,11 +366,17 @@ test("a task's notices go first to the channel the owner's words on it came in t
   expect([await chats(handed), await chats(stranger), await chats()]).toEqual(["/ch-b", "/ch-a", "/ch-a"]);
 }, 60_000);
 
-test("an owner comment a legacy channel labelled still answers on that channel", async () => {
+test("an imported owner comment a legacy channel labelled still answers on that channel; a label typed today is only words", async () => {
   const { x } = await world({ extra: ["channel-telegram"], modules: ["ch-a", "channel-telegram"] });
-  const task = await x.task(await x.agent("chat"));
-  await x.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, 'owner', '[telegram] ping me here')", [x.ws, task, JSON.stringify({ kind: "user", user: x.ownerId })]);
-  await notice(x, { kind: "alert", text: "Done." }, task);
-  await pass(x);
-  expect(paths()).toEqual(["/channel-telegram"]);
+  const [imported, typed] = [await x.task(await x.agent("chat")), await x.task(await x.agent("typed"))];
+  const said = async (task: TaskId) =>
+    (await x.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, 'owner', '[telegram] ping me here') returning id", [x.ws, task, JSON.stringify({ kind: "user", user: x.ownerId })]))[0].id;
+  await x.q("insert into core.effects (workspace_id, effect_key, work_item, kind, ref_id) values ($1, 'import:comment:1', 'import', 'comment', $2)", [x.ws, await said(imported)]);
+  await said(typed);
+  const first = async (task: TaskId) => {
+    await notice(x, { kind: "alert", text: `about ${task}` }, task);
+    await pass(x);
+    return paths().at(-1);
+  };
+  expect([await first(imported), await first(typed)]).toEqual(["/channel-telegram", "/ch-a"]);
 }, 60_000);

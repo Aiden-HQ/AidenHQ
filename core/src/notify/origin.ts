@@ -12,27 +12,34 @@ type Q = Pick<Tx, "query">;
 
 const ownerWord = (a: Actor) => a.kind === "user" || (a.kind === "connector" && a.attestedOwner);
 // Legacy labelled a channel's messages with their channel in the words themselves ("[telegram] …"); the cutover keeps those
-// comments as the owner's own, so the label still says where they came in.
+// comments and task openings as the owner's own, so on an imported one the label still says where it came in (a label a
+// person types on the Board today is only words).
 const LABELLED: Record<string, string> = { telegram: "channel-telegram", slack: "slack", whatsapp: "whatsapp", push: "channel-push" };
 /** The channel module an owner word came in through; null for the Board. */
-const through = (a: Actor, body: string, moduleOf: (connection: string) => string | undefined): string | null =>
-  a.kind === "connector" ? (moduleOf(a.connection) ?? null) : (LABELLED[/^\[(telegram|slack|whatsapp|push)\b/.exec(body.trim())?.[1] ?? ""] ?? null);
+const through = (a: Actor, labelled: string | undefined, moduleOf: (connection: string) => string | undefined): string | null =>
+  a.kind === "connector" ? (moduleOf(a.connection) ?? null) : (LABELLED[/^\[(telegram|slack|whatsapp|push)\b/.exec((labelled ?? "").trim())?.[1] ?? ""] ?? null);
 
 export async function originChannel(q: Q, ws: WorkspaceId, task: TaskId, moduleOf: (connection: string) => string | undefined): Promise<string | null | undefined> {
   let id: string = task;
   for (let depth = 0; depth < DEPTH; depth++) {
-    const t = (await q.query("select parent_id, created_by, body from core.tasks where workspace_id = $1 and id = $2", [ws, id])).rows[0];
+    const t = (
+      await q.query(
+        `select t.parent_id, t.created_by, t.body, exists (select 1 from cutover.idmap m where m.workspace_id = t.workspace_id and m.kind = 'task' and m.new_id = t.id::text) as imported
+         from core.tasks t where t.workspace_id = $1 and t.id = $2`,
+        [ws, id],
+      )
+    ).rows[0];
     if (!t) return undefined;
     const said = await q.query(
-      `select author, body from core.comments where workspace_id = $1 and task_id = $2 and kind = 'comment' and authority = 'owner'
-         and (author->>'kind' = 'user' or (author->>'kind' = 'connector' and author->>'attestedOwner' = 'true')) order by at desc, id desc limit 1`,
+      `select author, body, exists (select 1 from core.effects e where e.workspace_id = c.workspace_id and e.ref_id = c.id::text and e.effect_key like 'import:%') as imported from core.comments c where c.workspace_id = $1 and c.task_id = $2 and c.kind = 'comment' and c.authority = 'owner'
+         and (c.author->>'kind' = 'user' or (c.author->>'kind' = 'connector' and c.author->>'attestedOwner' = 'true')) order by c.at desc, c.id desc limit 1`,
       [ws, id],
     );
     const last = Actor.safeParse(said.rows[0]?.author);
-    if (last.success && ownerWord(last.data)) return through(last.data, String(said.rows[0]?.body ?? ""), moduleOf);
+    if (last.success && ownerWord(last.data)) return through(last.data, said.rows[0]?.imported === true ? String(said.rows[0]?.body ?? "") : undefined, moduleOf);
     const opened = Actor.safeParse(t.created_by);
     // A sub-task's opening is the delegator's brief, whoever filed it; only a top-level task opens on the owner's own words.
-    if (typeof t.parent_id !== "string") return opened.success && ownerWord(opened.data) ? through(opened.data, String(t.body ?? ""), moduleOf) : undefined;
+    if (typeof t.parent_id !== "string") return opened.success && ownerWord(opened.data) ? through(opened.data, t.imported === true ? String(t.body ?? "") : undefined, moduleOf) : undefined;
     const parent = (await q.query("select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [ws, t.parent_id])).rows[0];
     const handedOut = opened.success && (opened.data.kind === "user" || (opened.data.kind === "agent" && opened.data.agent === parent?.assignee_agent_id));
     if (!handedOut) return undefined;

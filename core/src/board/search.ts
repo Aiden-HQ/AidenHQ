@@ -237,13 +237,13 @@ function summaryOf(answer: string): { summary: string; tags: string[] } {
 // its document and its embedding. A failed or refused try leaves the row as it was and tries again after a backoff. A row
 // the pass has not seen yet (no base hash: it was indexed before summaries existed) is read here and counts as unsummarised.
 async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]>, p: SearchPorts, ws: WorkspaceId): Promise<"refused" | undefined> {
-  if (p.ready?.("summary") === false) return;
   if (!s.on()) {
     // Turned off: every row still holding a summary is rebuilt without it.
     const { rows } = await store.pool.query("select task_id from core.task_search where workspace_id = $1 and summary is not null limit $2", [ws, BATCH]);
     for (const r of rows) await store.tx((tx) => indexTask(tx, ws, TaskId.parse(r.task_id), p.model, false));
     return;
   }
+  if (p.ready?.("summary") === false) return;
   const { rows } = await store.pool.query(
     "select task_id, base_hash, summary_tries from core.task_search where workspace_id = $1 and (base_hash is null or base_hash is distinct from summary_of) and (summary_after is null or summary_after <= now()) order by updated_at limit $2",
     [ws, SUMMARY_BATCH],
