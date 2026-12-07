@@ -15,6 +15,8 @@ create table auto_deploys (
 -- A deploy the reconcile pass made (`auto`), and one whose commit opts out of the post-deploy watch's rollback. A generation
 -- the watch rolled back is never a rollback target again.
 alter table deploys add column auto boolean not null default false;
+-- The ask a deploy of the pass's served (its token): a started one settles that ask.
+alter table deploys add column auto_token text;
 -- Whether the generation got a container (a start the launcher refused did not): only a started one settles an auto-deploy.
 alter table deploys add column started boolean not null default true;
 alter table deploys add column no_auto_rollback boolean not null default false;

@@ -122,6 +122,10 @@ export function healthOf(d: Decl): { port: number; health: string } {
 // One stalled launcher request never holds the health look (nor the tick's other work) past its own bound.
 const withTimeout = <T>(p: Promise<T>, who: string) => Promise.race([p, new Promise<never>((_, reject) => void setTimeout(() => reject(new Error(`${who} did not answer in ${HEALTH_LOOK_MS / 1000} s`)), HEALTH_LOOK_MS).unref())]);
 
+const deployBranches = (host: ModuleHost, list: () => Promise<{ repo: string; branch: string }[]>) => host.registerHostFn("codehost.deploy_branches", z.strictObject({}), list, (m) => m.tier !== "third-party");
+/** An install that runs no apps deploys none: the code hosts watch no branch for them. */
+export const bindNoAppHostFns = (host: ModuleHost): void => deployBranches(host, async () => []);
+
 export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   bindLegacyGate(host, d);
   const declared = (m: LoadedModule) => m.manifest.apps_host === true;
@@ -187,7 +191,8 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     await live(call, a.name);
     const s = await d.port.status(a.name);
     if (!a.stats || !s || !d.port.stats) return s;
-    const used = (await d.port.stats().catch((err: unknown) => (console.error(`apps: reading ${a.name}'s CPU and memory failed`, err), {} as Record<string, AppStats>)))[a.name];
+    const none: Record<string, AppStats> = {};
+    const used = (await d.port.stats().catch((err: unknown) => (console.error(`apps: reading ${a.name}'s CPU and memory failed`, err), none)))[a.name];
     return used ? { ...s, stats: used } : s;
   });
   // The periodic health tick's read: every enabled app's launcher status, for no agent (the module's own tick). A launcher that
@@ -242,7 +247,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   // The apps that deploy themselves (the platform's own reconcile pass, for no agent): every enabled app with a repository
   // to build from, not a third-party module's, whose `auto_deploy` is on (default: unless stateful), with its repository
   // (lowercase, as the change feed names it) and branch.
-  add("apps.auto_deploying", z.strictObject({}), async () => {
+  const autoDeploying = async () => {
     const { rows } = await d.store.pool.query(
       `select a.name, a.decl from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled and m.tier <> 'third-party'
        where a.workspace_id = $1 and a.enabled order by a.name`,
@@ -254,7 +259,12 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
       if (!decl.success || !repo || !(decl.data.auto_deploy ?? decl.data.stateful !== true)) return [];
       return [{ app: String(r.name), repo: repo.toLowerCase(), branch: decl.data.branch ?? "main" }];
     });
-  });
+  };
+  add("apps.auto_deploying", z.strictObject({}), autoDeploying);
+  // The branches a code host announces moves of for the apps' auto-deploy (its `push` events), whatever repositories it
+  // watches otherwise: each auto-deploying app's repository and branch.
+  // The local code host announces its own merges: only the other repositories' branches are named.
+  deployBranches(host, async () => [...new Map((await autoDeploying()).filter((a) => !a.repo.startsWith("local/")).map((a) => [`${a.repo}@${a.branch}`, { repo: a.repo, branch: a.branch }])).values()]);
   // Files one of the module's own `apps` calls in the background, as its `calls.as` agent, once per key: a subscriber pass
   // never waits on a deploy's build and health checks. Filed before and not in flight now: that filing ended, or a restart
   // cut it off mid-send (never sent again).

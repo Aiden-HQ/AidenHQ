@@ -67,7 +67,7 @@ const HEALTH_MS = 2000;
 const StatsLine = z.object({ Name: z.string(), CPUPerc: z.string(), MemUsage: z.string() });
 const UNITS: Record<string, number> = { B: 1, KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12, KIB: 1024, MIB: 1024 ** 2, GIB: 1024 ** 3, TIB: 1024 ** 4 };
 /** Docker's human size ("12.5MiB", "1.2GB") in bytes; 0 for one it can't read. */
-export function bytesOf(size: string): number {
+function bytesOf(size: string): number {
   const m = /^([\d.]+)\s*([KMGT]?i?B)$/i.exec(size.trim());
   return m ? Math.round(Number(m[1]) * (UNITS[(m[2] ?? "B").toUpperCase()] ?? 0)) : 0;
 }

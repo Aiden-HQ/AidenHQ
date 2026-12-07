@@ -1,4 +1,4 @@
-import { isoZ, type FetchFrom, type FetchResult, type Json, type ScopeDecl, type StartResult } from "@aidenhq/core-sdk";
+import { isoZ, z, type FetchFrom, type FetchResult, type Json, type ScopeDecl, type StartResult } from "@aidenhq/core-sdk";
 import { client, CursorRejected, NeedsAuthorization, RateLimited, sec, Yield, type Deps, type Gh, type Read, type Tuning } from "./api.ts";
 import { DECL } from "./decl.ts";
 import { eventOf, feedPass, parseState, tokenOf } from "./feed.ts";
@@ -11,6 +11,7 @@ import { velocityFetch } from "./velocity.ts";
 //   feed:<repo>      the change feed's events: a token cursor of ETags, the page cache and prior state in module state
 //   org:<org>        issues, pull requests and Projects boards: a time cursor
 //   velocity:<repo>  pull requests with reviews, timeline, size, checks, comments, threads and files: 365 days of history
+//   branch:<repo>@<branch>  an auto-deploying app's branch (the kernel's `codehost.deploy_branches`): its moves, as `push`
 // Mapping only: the host owns the store, cursors, backoff and history. `config` says what to cover; `http` is the host's.
 
 // The feature modules whose enablement needs the feed: code review (repos listed for review), Ship, the Maintainer, approval
@@ -19,6 +20,8 @@ const FEED_REQUIRED_BY = ["code-review", "ship", "maintainer", "approval-carry",
 const FEED_EVERY_MS = 30_000;
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 const REPO = /^[\w.-]+\/[\w.-]+$/;
+// A branch name git allows (no space, control character or ~^:?*[\\); the URL path encodes it.
+const BRANCH = /^[^\s\x00-\x1f\x7f~^:?*[\\]{1,200}$/;
 const VELOCITY_DAYS = 365;
 // Where org and velocity walks put a live cursor's high: two hours past the `since` they were handed (org.ts, velocity.ts).
 const OVERLAP_MS = 2 * 3_600_000;
@@ -36,6 +39,9 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
       const gh = client(deps, rates, "call");
       const out: ScopeDecl[] = [];
       for (const repo of await deps.config.repos()) if (REPO.test(repo)) out.push({ scope: `feed:${repo.toLowerCase()}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: FEED_REQUIRED_BY });
+      // An app's own branch is read whatever else is watched (a repo the feed also reads announces a default-branch move twice;
+      // the apps platform takes a commit once).
+      for (const b of (await deps.config.deployBranches?.()) ?? []) if (REPO.test(b.repo) && BRANCH.test(b.branch)) out.push({ scope: `branch:${b.repo.toLowerCase()}@${b.branch}`, retire: "purge", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: ["apps-platform"] });
       const orgs = (await deps.config.orgs()).filter((o) => NAME.test(o));
       for (const org of orgs) out.push({ scope: `org:${org.toLowerCase()}`, retire: "keep" });
       const owners = [...new Set([...orgs, ...(await deps.config.coverage()).map((e) => e.split("/")[0] ?? "")].filter((o) => NAME.test(o)))];
@@ -53,14 +59,14 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
 
     // A feed takes its first read as its baseline whatever the start; org and velocity scopes start a time cursor.
     async start(scope: string, since: Date | "now"): Promise<StartResult> {
-      if (scope.startsWith("feed:")) return { kind: "token", token: "" };
+      if (scope.startsWith("feed:") || scope.startsWith("branch:")) return { kind: "token", token: "" };
       return { kind: "time", high: isoZ(since === "now" ? now() : since.getTime()) };
     },
 
     // The kernel hands module state back as it stored it: JSON.
     async fetch(scope: string, from: FetchFrom, mode: "live" | "history", stored: Record<string, unknown>): Promise<FetchResult> {
       // The feed is what Ship and code review act on: it reads like a tool. The warehouse walks are bulk.
-      const gh = client(deps, rates, scope.startsWith("feed:") ? "call" : "bulk");
+      const gh = client(deps, rates, scope.startsWith("feed:") || scope.startsWith("branch:") ? "call" : "bulk");
       const state: Record<string, Json> = JSON.parse(JSON.stringify(stored));
       try {
         return await read(scope, { gh, from, mode, state, now: now() });
@@ -88,6 +94,7 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
     const name = rest.join(":");
     if (kind === "org") return orgFetch(name, r, tuning);
     if (kind === "velocity") return velocityFetch(name, r, tuning);
+    if (kind === "branch") return branchFetch(name, r);
     if (kind !== "feed") throw new Error(`unknown scope ${scope}`);
     // A feed has no history: its first read is its baseline.
     if (r.mode === "history") return { page: { items: [], done: true } };
@@ -108,6 +115,25 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
       },
     };
   }
+}
+
+// One branch's moves (an auto-deploying app's): a conditional read of its head, the first read a baseline. A move is a `push`
+// event like the feed's, for the apps platform's reconcile pass; a branch that is gone says nothing.
+// `n`: the moves seen, so a branch that returns to a commit announces that move again (ids stay stable across a retried read).
+const BranchState = z.object({ tip: z.string().optional(), etag: z.string().optional(), n: z.number().int().default(0) });
+async function branchFetch(name: string, r: Read): Promise<FetchResult> {
+  if (r.mode === "history") return { page: { items: [], done: true } };
+  const at = name.indexOf("@");
+  const repo = name.slice(0, at), branch = name.slice(at + 1);
+  const was = BranchState.catch({ n: 0 }).parse(r.state["branch"] ?? {});
+  const got = await r.gh.read(`/repos/${repo}/branches/${encodeURIComponent(branch)}`, was.etag);
+  if (got.status === 404 || got.status === 304) return { page: { items: [], next: { kind: "token", token: was.tip ?? "" }, done: true } };
+  if (got.status >= 300) throw new Error(`GitHub answered ${got.status} reading ${repo}'s branch ${branch}`);
+  const sha = str(dig(got.body, "commit", "sha"));
+  const moved = Boolean(sha && was.tip && sha !== was.tip);
+  const n = was.n + (moved ? 1 : 0);
+  const items = moved && was.tip ? [{ at: new Date(r.now).toISOString(), events: [eventOf({ resource: repo, id: `${repo}@${branch}:push:${n}`, kind: "push", data: { ref: `refs/heads/${branch}`, before: was.tip, after: sha } })] }] : [];
+  return { page: { items, next: { kind: "token", token: sha || (was.tip ?? "") }, done: true, state: { set: { branch: json({ tip: sha || was.tip, etag: got.etag, n }) } } } };
 }
 
 // What a scope's module state holds is JSON by construction.

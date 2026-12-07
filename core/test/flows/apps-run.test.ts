@@ -66,17 +66,21 @@ afterEach(async () => {
   h = undefined;
 }, 30_000);
 
+// The fakes' branch head: a push moves it (as the code host's branch moves before it announces the move).
+const branch = { head: "a".repeat(40) };
+
 async function runWorld(o: { launcher?: boolean; images?: AppImages } = {}) {
+  branch.head = "a".repeat(40);
   const official = mkdtempSync(join(tmpdir(), "ahq-apps-run-"));
   cpSync(join(RUN, "official"), official, { recursive: true });
   cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
   const fake = fakePort();
   let built = 0;
   const images: AppImages = {
-    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40),
+    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head,
     async image(app, sha) {
       built++;
-      return { image: digest(built), sha: sha ?? "a".repeat(40) };
+      return { image: digest(built), sha: sha ?? branch.head };
     },
   };
   const w = await hostWorld({ livenessMs: 5_000, dirs: { official, local: join(RUN, "local") }, ...(o.launcher === false ? {} : { apps: { port: fake.port, images: o.images ?? images, toolsUrl: "http://gate:3130/apps/v1" } }) });
@@ -488,6 +492,7 @@ async function healthTicks(a: Awaited<ReturnType<typeof runWorld>>) {
   };
 }
 const pushed = async (a: Awaited<ReturnType<typeof runWorld>>, position: number, sha: string, ref = "refs/heads/main") => {
+  if (ref === "refs/heads/main") branch.head = sha;
   const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_github", { events: [{ position: String(position), kind: "push", body: { resource: "Example-Org/Dash", data: { ref, before: "0".repeat(40), after: sha } } }] }, 30_000);
   if (!("ok" in r)) throw new Error(`push: ${JSON.stringify(r)}`);
 };
@@ -497,11 +502,11 @@ test("an app deploys itself once declared and whenever its branch moves; a commi
   const failing = new Set<string>();
   let built = 0;
   const images: AppImages = {
-    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40),
+    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head,
     async image(_app, sha) {
       if (sha && failing.has(sha)) throw new BuildFailed(`the build of ${sha.slice(0, 12)} failed`);
       built++;
-      return { image: digest(built), sha: sha ?? "a".repeat(40) };
+      return { image: digest(built), sha: sha ?? branch.head };
     },
   };
   const a = await runWorld({ images });
@@ -521,13 +526,13 @@ test("an app deploys itself once declared and whenever its branch moves; a commi
   await pushed(a, 2001, "b".repeat(40), "refs/heads/feature");
   expect(await tick()).toEqual([]);
   await pushed(a, 2002, "b".repeat(40));
-  expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", sha: "b".repeat(40), auto: "token" } }]);
+  expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
   expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("b".repeat(40));
   // A commit that never builds: filed again once its call's time is past, three times in all, then one incident.
   failing.add("c".repeat(40));
   await pushed(a, 2003, "c".repeat(40));
   for (let i = 1; i <= 3; i++) {
-    expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", sha: "c".repeat(40), auto: "token" } }]);
+    expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
     // Each failed build counts against the ask, raising nothing itself.
     expect(await mod(a, "select tries from <m>.auto_deploys")).toEqual([{ tries: i }]);
     expect(await mod(a, "select kind from <m>.incidents where closed_at is null")).toEqual([]);
@@ -541,7 +546,15 @@ test("an app deploys itself once declared and whenever its branch moves; a commi
   // An older move delivered late never replaces a newer one.
   await pushed(a, 2004, "d".repeat(40));
   await pushed(a, 1999, "e".repeat(40));
-  expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", sha: "d".repeat(40), auto: "token" } }]);
+  branch.head = "d".repeat(40);
+  expect(await mod(a, "select sha from <m>.auto_deploys")).toEqual([{ sha: "d".repeat(40) }]);
+  // The deploy takes the branch's head as it is then.
+  expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
+  expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("d".repeat(40));
+  // A branch reset to a commit deployed before deploys it again.
+  await pushed(a, 2005, "b".repeat(40));
+  expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
+  expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("b".repeat(40));
 }, 120_000);
 
 test("an auto-deploy whose build a newer push overtook never goes live, and its waiting ask holds nothing up", async () => {
@@ -553,7 +566,7 @@ test("an auto-deploy whose build a newer push overtook never goes live, and its 
   const req = crypto.randomUUID();
   await mod(a, "insert into <m>.pending_deploys (app, req, sha, auto, handed) values ('dash', $1, $2, 'old-token', true)", [req, "a".repeat(40)]);
   await pushed(a, 4001, "b".repeat(40));
-  expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", sha: "b".repeat(40), auto: "token" } }]);
+  expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
   expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("b".repeat(40));
   // A's build ends: its deploy is told a newer one runs instead.
   expect(await a.write("app_deploy", { name: "dash", sha: "a".repeat(40), waited: true, req })).toMatchObject({ ok: false, superseded: true });
@@ -587,11 +600,11 @@ test("a healthy auto-deploy that fails three looks over five minutes is rolled b
   const optOut = new Set<string>();
   let built = 0;
   const images: AppImages = {
-    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40),
+    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head,
     noAutoRollback: async (_app, sha) => optOut.has(sha),
     async image(_app, sha) {
       built++;
-      return { image: digest(built), sha: sha ?? "a".repeat(40) };
+      return { image: digest(built), sha: sha ?? branch.head };
     },
   };
   const a = await runWorld({ images });

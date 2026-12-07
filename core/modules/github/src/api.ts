@@ -8,7 +8,7 @@ export type Http = (req: HttpRequest) => Promise<HttpResponse>;
 // `rates`: the worker's shared record of GitHub's budgets (rate.ts `rates`); a test leaves it out for one of its own.
 export type Deps = { http: Http; now(): number; config: Config; warn?: (message: string) => void; rates?: Rates };
 // What to cover. Read from the module's settings by the worker (settings.read); a test passes lists.
-export type Config = { orgs(): Promise<string[]>; coverage(): Promise<string[]>; repos(): Promise<string[]>; /** The repos whose merge queue the feed reads (the ones approval-carry is on for), each with a key that changes when its settings do: the feed says so (a resync), so the module judges the repo's open PRs again. */ queued?(): Promise<Record<string, string>> };
+export type Config = { orgs(): Promise<string[]>; coverage(): Promise<string[]>; repos(): Promise<string[]>; /** The repos whose merge queue the feed reads (the ones approval-carry is on for), each with a key that changes when its settings do: the feed says so (a resync), so the module judges the repo's open PRs again. */ queued?(): Promise<Record<string, string>>; /** The branches auto-deploying apps build from (the kernel's `codehost.deploy_branches`): the feed announces their moves too. */ deployBranches?(): Promise<{ repo: string; branch: string }[]> };
 
 export class RateLimited extends Error {
   retryAfterMs: number | undefined;

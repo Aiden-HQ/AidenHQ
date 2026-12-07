@@ -685,7 +685,7 @@ settings:
     pattern: ^[A-Za-z0-9_.-]{1,100}(/[A-Za-z0-9_.-]{1,100})?$
   github_repos:
     title: Watched repositories
-    doc: "Repositories whose pull request, issue, check and branch events the change feed reads, for code review, Ship, the Maintainer and the apps' previews and auto-deploy."
+    doc: "Repositories whose pull request, issue, check and branch events the change feed reads, for code review, Ship, the Maintainer and the apps' previews. An auto-deploying app's own branch is read without being listed here."
     type: array
     default: []
     pattern: ^[\w.-]+/[\w.-]+$

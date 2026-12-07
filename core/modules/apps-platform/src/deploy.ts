@@ -1,5 +1,5 @@
 import { CLAIM_STALE_S, close, raise } from "./incidents.ts";
-import { failedTry, isAuto } from "./reconcile.ts";
+import { failedTry, isAuto, stillAuto } from "./reconcile.ts";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { LIVE_KEPT_MS } from "./builds.ts";
 import { summary } from "./checks.ts";
@@ -16,7 +16,8 @@ type Kind = "deploy" | "restart" | "rollback";
 // `full`: a hard finding of any post-deploy check fails the generation (a deploy). `identity`: health decides and only the
 // identity gate acts (a rollback target, whose pages may predate a newer check). `none`: health alone (a restart).
 type Checks = "full" | "identity" | "none";
-type Gen = { image: string; sha: string | null; kind: Kind; checks: Checks; shorter?: number | undefined; endsAt: number; reserveS: number };
+// `token`: the reconcile pass's ask the generation serves, recorded with it so a started one settles the ask.
+type Gen = { image: string; sha: string | null; kind: Kind; checks: Checks; shorter?: number | undefined; endsAt: number; reserveS: number; token?: string | null };
 // `hold`: a rollback target the identity gate refused: it answered without the platform's sign-in (or only with errors), so it is
 // stopped and never a target again. A probe that could not run refuses nothing: the target is routed and recorded "not checked".
 type Outcome = { gen: number; image: string; healthy: boolean; started: boolean; detail?: string; hold?: "unsafe" };
@@ -111,7 +112,7 @@ export async function logs(input: unknown, ctx: HostApi): Promise<unknown> {
 }
 
 // Starts `image` as the app's next generation and waits for it to prove itself: recorded either way, routed when healthy.
-async function run(ctx: HostApi, name: string, { image, sha, kind, checks, shorter, endsAt, reserveS }: Gen): Promise<Outcome> {
+async function run(ctx: HostApi, name: string, { image, sha, kind, checks, shorter, endsAt, reserveS, token = null }: Gen): Promise<Outcome> {
   const { rows } = await ctx.db.query("select coalesce(max(gen), 0) + 1 as gen from deploys where app = $1", [name]);
   let running: Status | null;
   try {
@@ -121,7 +122,7 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, checks, short
   }
   // The running generation may be ahead of this table (a start whose record was lost): never reuse a generation.
   const gen = Math.max(num(rows[0]?.gen ?? 1), (running?.gen ?? 0) + 1);
-  await ctx.db.query("insert into deploys (app, gen, image, sha, kind, state) values ($1, $2, $3, $4, $5, 'starting')", [name, gen, image, sha, kind]);
+  await ctx.db.query("insert into deploys (app, gen, image, sha, kind, state, auto_token) values ($1, $2, $3, $4, $5, 'starting', $6)", [name, gen, image, sha, kind, token]);
   const fail = async (detail: string, started = true, hold?: Outcome["hold"]): Promise<Outcome> => {
     await ctx.db.query("update deploys set state = 'failed', detail = $3, started = $4 where app = $1 and gen = $2", [name, gen, detail.slice(0, 2000), started]);
     return { gen, image, healthy: false, started, detail, ...(hold ? { hold } : {}) };
@@ -323,7 +324,10 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
   // An auto-deploy's failure counts against its ask instead: the reconcile pass raises it after its last try.
   const failed = async (kind: string, detail: string) => {
     const counted = await failedTry(ctx.db.query, name, token);
-    if ((await drop()) && !counted && (waited || kind === "build_failed")) await raise(ctx, name, kind, detail);
+    const mine = await drop();
+    // A superseded auto ask's failure says nothing: the newer ask runs.
+    if (token && !counted) return superseded;
+    if (mine && !counted && (waited || kind === "build_failed")) await raise(ctx, name, kind, detail);
     return { ok: false, app: name, detail };
   };
   // Handed to the kernel: deployed once built, in a call of its own (a full budget for health and rollback).
@@ -366,10 +370,10 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
     // The reconcile pass's own deploy is what the post-deploy watch may roll back, unless its commit opts out. A trailer that
     // can't be read keeps the watch off.
     // An auto ask a newer push replaced (or whose app stopped auto-deploying) never goes live.
-    if (token && !(await isAuto(ctx.db.query, name, token))) return superseded;
+    if (token && !(await stillAuto(ctx, name, token))) return superseded;
     const auto = token !== null;
     const opt = auto && commit ? await ctx.host("apps.no_auto_rollback", { name, sha: commit }).catch((err: unknown) => (console.error(`apps: reading ${name}'s commit trailers failed`, err), { no_auto_rollback: true })) : undefined;
-    const r = await run(ctx, name, { image, sha: commit, kind: "deploy", checks: "full", shorter, endsAt, reserveS: RESERVE_S });
+    const r = await run(ctx, name, { image, sha: commit, kind: "deploy", checks: "full", shorter, endsAt, reserveS: RESERVE_S, token });
     if (!r.healthy) {
       // A start the launcher refused counts against the auto ask like a failed build (a started one settles it).
       if (!r.started) await failedTry(ctx.db.query, name, token);

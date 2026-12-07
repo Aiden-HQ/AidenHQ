@@ -17,7 +17,8 @@ const REFILE_MIN = 6;
 const Auto = z.array(z.object({ app: z.string(), repo: z.string(), branch: z.string() }));
 const Push = z.object({ position: z.string(), kind: z.literal("push"), body: z.object({ resource: z.string(), data: z.object({ ref: z.string(), after: z.string().regex(/^[0-9a-f]{40}$/) }).loose() }).loose() });
 
-/** The code hosts' branch moves: each app built from that repository and branch asks to deploy the new head (a newer move replaces an older ask). */
+/** The code hosts' branch moves: each app built from that repository and branch asks to deploy the new head (a newer move
+ * replaces an older ask; the same commit announced again, by the feed and by the app's own branch read, leaves it as it is). */
 export async function onPush(events: unknown[], ctx: HostApi): Promise<void> {
   const pushes = events.flatMap((e) => {
     const p = Push.safeParse(e);
@@ -31,10 +32,13 @@ export async function onPush(events: unknown[], ctx: HostApi): Promise<void> {
     for (const p of pushes) {
       const repo = p.body.resource.toLowerCase();
       for (const a of apps.filter((x) => x.repo === repo && `refs/heads/${x.branch}` === p.body.data.ref)) {
+        // The commit the app's newest deploy runs already (the same move announced twice): nothing to ask.
+        const newest = (await q("select sha from deploys where app = $1 and kind = 'deploy' and started order by gen desc limit 1", [a.app])).rows[0];
+        if (newest?.sha === p.body.data.after) continue;
         await q(
           `insert into auto_deploys (app, sha, position, token) values ($1, $2, $3, gen_random_uuid()::text)
            on conflict (app) do update set sha = excluded.sha, position = excluded.position, token = excluded.token, tries = 0, filings = 0, filed_at = null
-           where auto_deploys.position < excluded.position`,
+           where auto_deploys.position < excluded.position and auto_deploys.sha is distinct from excluded.sha`,
           [a.app, p.body.data.after, p.position],
         );
       }
@@ -65,7 +69,7 @@ export async function reconcileTick(ctx: HostApi): Promise<void> {
       const app = String(r.app);
       const sha = r.sha === null ? null : String(r.sha);
       const token = String(r.token);
-      if (await settled(q, app, sha)) {
+      if (await settled(q, app, token)) {
         await q("delete from auto_deploys where app = $1", [app]);
         continue;
       }
@@ -83,13 +87,21 @@ export async function reconcileTick(ctx: HostApi): Promise<void> {
       );
       if (busy.rows[0]?.busy === true || r.recent === true) continue;
       const { rows: n } = await q("update auto_deploys set filed_at = now(), filings = filings + 1 where app = $1 returning filings", [app]);
-      // `auto`: the ask's own token, which only this pass knows: the deploy marks itself the pass's (the watch's to roll back) by it.
-      out.push({ tool: "app_deploy", args: { name: app, ...(sha ? { sha } : {}), auto: token }, key: `auto-deploy:${app}:${token}:${Number(n[0]?.filings)}` });
+      // The branch's head when the deploy pins it (legacy deployed the remote head): never an older announced commit, whatever
+      // order the moves were announced in. `auto`: the ask's own token, which only this pass knows: the deploy marks itself the
+      // pass's (the watch's to roll back) by it.
+      out.push({ tool: "app_deploy", args: { name: app, auto: token }, key: `auto-deploy:${app}:${token}:${Number(n[0]?.filings)}` });
     }
     return out;
   });
   // After the pass's own bookkeeping is in: a filing lost to a stop in between is filed again after REFILE_MIN.
   for (const f of files) await ctx.host("apps.file", f).catch((err: unknown) => console.error(`apps: filing ${f.tool} (${f.key}) failed`, err));
+}
+
+/** Whether a deploy ask is still the pass's: its token is the app's current ask's, and the app still deploys itself. */
+export async function stillAuto(ctx: HostApi, app: string, token: string): Promise<boolean> {
+  if (!(await isAuto(ctx.db.query, app, token))) return false;
+  return Auto.parse(await ctx.host("apps.auto_deploying", {})).some((a) => a.app === app);
 }
 
 /** A failed auto-deploy that never got running (a build or host error), counted against its ask; true when the ask was the pass's. */
@@ -98,10 +110,11 @@ export async function failedTry(q: Query, app: string, token: unknown): Promise<
   return (await q("update auto_deploys set tries = tries + 1 where app = $1 and token = $2 returning app", [app, token])).rows.length > 0;
 }
 
-/** Whether a deploy of the ask got running (healthy or not): a started generation of that commit, or for a first deploy any at all. */
-async function settled(q: Query, app: string, sha: string | null): Promise<boolean> {
+/** Whether a deploy of this ask got running (healthy or not): it pinned the branch's head after the ask was made, so a move
+ * since replaced the ask (its token) and is deployed in turn. */
+async function settled(q: Query, app: string, token: string): Promise<boolean> {
   // A generation still starting has not settled anything yet (its deploy is under way).
-  const { rows } = await q("select 1 from deploys where app = $1 and kind = 'deploy' and started and state <> 'starting' and ($2::text is null or sha = $2) limit 1", [app, sha]);
+  const { rows } = await q("select 1 from deploys where app = $1 and kind = 'deploy' and started and state <> 'starting' and auto_token = $2 limit 1", [app, token]);
   return rows.length > 0;
 }
 

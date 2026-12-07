@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Refused, runArgs, type Ctx } from "../../launcher/kinds.ts";
 import { AppSpec } from "../../launcher/protocol.ts";
-import { confinement, Decl } from "../../src/runtime/apps.ts";
+import { AppDecl as Decl, confinement } from "../../src/runtime/index.ts";
 
 // An app's declared `caps` and `isolation` reach its `docker run` line (legacy apps-mcp policy.ts: cap_add, runtime runsc).
 const ctx = (runtime: string): Ctx => ({ state: "/state", runtime, network: "aidenhq-boxes", boxUrl: "http://box", user: "1000:1000", now: 0 });

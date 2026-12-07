@@ -37,8 +37,9 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e)).rep
 
 /** What the preview runs: its parent's declaration with the overrides above (the one place they are made). */
 function previewSpec(decl: Decl, o: { image: string; name: string; url: string; secrets: Record<string, string>; startBy: number }): AppSpec {
-  // Confined as its parent is (previews are never a third-party module's).
-  return AppSpec.parse({ image: o.image, ...healthOf(decl), limits: limitsOf(decl), stateful: false, env: { AIDENHQ_APP: o.name, AIDENHQ_APP_URL: o.url }, secrets: o.secrets, startBy: o.startBy, ...confinement(decl, undefined) });
+  // Isolated as its parent is (previews are never a third-party module's), without its capabilities: unmerged code gets none.
+  const { untrusted } = confinement(decl, undefined);
+  return AppSpec.parse({ image: o.image, ...healthOf(decl), limits: limitsOf(decl), stateful: false, env: { AIDENHQ_APP: o.name, AIDENHQ_APP_URL: o.url }, secrets: o.secrets, startBy: o.startBy, ...(untrusted ? { untrusted } : {}) });
 }
 
 export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
