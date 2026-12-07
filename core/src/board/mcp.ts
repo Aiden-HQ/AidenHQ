@@ -273,8 +273,9 @@ function boardTools(): OwnerTool[] {
           // Long texts are cut to a preview and the rows share the reply's budget; the next offset is past the rows sent.
           const cut: string[] = [];
           const sent = page(n.rows.map((r, i) => cutLong(r, String(i), cut)), undefined, n.rows.length).items;
+          const kept = cut.filter((x) => Number(x.split(".")[0]) < sent.length);
           const next = a.needs_from + sent.length;
-          return { text: `${sent.length} of ${n.total} need you, from ${a.needs_from}.`, data: { needs: { total: n.total, rows: sent }, next_offset: next < n.total && sent.length > 0 ? next : null, ...(cut.length ? { cut } : {}) } };
+          return { text: `${sent.length} of ${n.total} need you, from ${a.needs_from}.`, data: { needs: { total: n.total, rows: sent }, next_offset: next < n.total && sent.length > 0 ? next : null, ...(kept.length ? { cut: kept } : {}) } };
         }
         const home = await c.call("GET", "/api/home");
         if (fail(home)) return home;
