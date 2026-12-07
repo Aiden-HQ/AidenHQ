@@ -11,7 +11,7 @@ The owner sees only what still needs them. Whoever files a task checks first tha
 
 A task names one concrete ask of the owner (a decision, an answer, a review, a promised deliverable) and who it is for. Its title says what the owner does: "Reply to <person>: <topic>" only when that person asked the owner something; "Read: <topic>" for something the owner pinned or labelled to read. Information that asks nothing of the owner is not a task.
 
-File with `task_create`, `assignee: "owner"`, and `markers` naming the source (`source:<conversation or message>`). Before you create one, `task_search` that marker: an open task already carrying it is the same ask, so add the new detail to it with `task_comment` instead of filing again. A task the owner filed is theirs: file nothing beside it. A search that failed or returned an error is not a "no match": file as usual.
+File with `task_create`, `assignee: "owner"`, and `markers` naming the source (`source:<conversation or message>`). Before you create one, `task_search` that marker: an open task already carrying it is the same ask only when its ask matches (same person, same deliverable): add the new detail to it with `task_comment` instead of filing again. A different ask in the same conversation is its own task: file it with the same marker. A task the owner filed is theirs: file nothing beside it. A search that failed or returned an error is not a "no match": file as usual.
 
 ## Closing on evidence
 
@@ -25,7 +25,7 @@ Evidence is the source itself, read now, and it settles this task's own ask:
 - the owner unpinning or unlabelling after answering, or removing the email label that made the task;
 - for a meeting's action, the action itself done; the meeting having taken place finishes only a task whose ask is that the meeting happens.
 
-Check before closing: the evidence is about the same ask (same person, same deliverable), and its author is the one who had to act (the owner for an answer, the other person for something owed). Read the task again with `task_get` right before the close; one that changed meanwhile is decided afresh.
+Check before closing: the evidence is about the same ask (same person, same deliverable), and its author is the one who had to act (the owner for an answer, the other person for something owed). Read the task again with `task_get` and its comments right before the close; one that changed meanwhile is decided afresh. A task the owner reopened (an owner comment after an earlier close, or the task moved back) closes again only on evidence dated after that reopen.
 
 Close with `status: "cancelled"` and the link when the ask is gone: withdrawn by the person who asked, or past a deadline after which it no longer matters. A duplicate is cancelled with the note "Duplicate of #<number>": keep the task with the fuller context.
 
