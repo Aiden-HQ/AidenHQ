@@ -35,9 +35,9 @@ test("every module in core/modules loads in a full registry boot", async () => {
   const notLoaded = rows.filter((r) => r.state !== "loaded").map((r) => `${String(r.name)}: ${String(r.why ?? r.state)}`);
   expect(notLoaded).toEqual([]);
   expect(rows.map((r) => String(r.name)).sort()).toEqual(folders);
-  // An agent's `heartbeat` is its routine: Aiden's checks its open work every 4 hours.
-  const beat = await h.q("select s.cron, s.task_template->>'title' as title, a.key from core.schedules s join core.agents a on a.id = s.agent_id where s.key = 'chief-of-staff.chief-of-staff-heartbeat'");
-  expect(beat).toEqual([{ cron: expect.stringMatching(/^\d+ \*\/4 \* \* \*$/), title: "Heartbeat: Aiden", key: "chief-of-staff" }]);
+  // A check-in is a routine like any other: Aiden's runs every 4 hours.
+  const beat = await h.q("select s.cron, a.key from core.schedules s join core.agents a on a.id = s.agent_id where s.key = 'chief-of-staff.chief-of-staff-check-in'");
+  expect(beat).toEqual([{ cron: "25 */4 * * *", key: "chief-of-staff" }]);
 }, 120_000);
 
 test("the default bundle boots on its own", async () => {

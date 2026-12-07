@@ -41,7 +41,6 @@ calls:
 agents:
   maintainer:
     name: Mia
-    heartbeat: true
     title: Validates issues labelled for a fix on the maintained repos, hands the fixes over, sees each through to its merge and what follows, and waits on a decision for behaviour changes.
     description: Validates issues labelled for a fix on the maintained repositories, hands the fixes to Engineers, follows each through its merge, labels behaviour changes needs-decision and carries out a trusted collaborator's decision.
     reports_to: chief-of-staff
@@ -90,6 +89,13 @@ agents:
         palette: 5
     effort: high
 routines:
+  maintainer-check-in:
+    title: Check in on open work
+    agent: maintainer
+    description: A scheduled check-in on your open work (how you work, "Check-ins").
+    concurrency: skip_if_active
+    schedules:
+      - { schedule: "43 */4 * * *", timezone: "${settings.timezone}", label: every 4 hours }
   maintainer-triage:
     title: "Maintainer: external triage"
     agent: maintainer

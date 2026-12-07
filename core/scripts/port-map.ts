@@ -45,10 +45,11 @@ export const KEY_TABLE: Record<string, string> = {
   jobcaps: "retired: phase 1 trust model", privileged: "retired: product-only host power", board_env: "retired: product-only board power",
 };
 
-const AGENT_KEEP = ["name", "title", "description", "model", "models", "reports_to", "skills", "connections", "max_parallel", "teammate", "heartbeat"] as const;
+const AGENT_KEEP = ["name", "title", "description", "model", "models", "reports_to", "skills", "connections", "max_parallel", "teammate"] as const;
 const AGENT_DROPPED: Record<string, string> = {
   department: "display grouping: the Board derives teams from reports_to",
   timeout_sec: "run limits are the scheduler's lease deadline (phase 1), not an agent key",
+  heartbeat: "a heartbeat is a routine: declare `<key>-check-in` every 4 hours with concurrency skip_if_active",
   graded: "grading is the grading module's event routine on task.closed",
   brief: "the done report is graded by the grading module's event routine on task.closed",
   computer: "an agent computer is launched from the repo's .aidenhq/computer.yaml (phase 6)",

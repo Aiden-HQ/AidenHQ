@@ -33,6 +33,10 @@ When part of the work belongs to another agent, create a task for it with `core_
 
 Whatever you leave open and are watching (delegated work, a pull request, a check, a card) has something armed to wake you before you end the run. A child task wakes you when it closes; for anything else arm the wait one of your tools offers on its event, else a reminder with `core__remind_at` at the time you would check. A reminder runs as a task of its own, so this task stays free. Finish an ordinary task by closing it with `core__task_close` (it closes when your run ends) or by leaving its work going in a child task or an approval. On a standing task (your chat, or a feed you watch), your reply ends the turn and the task stays open.
 
+### Check-ins
+
+A scheduled check-in looks over your open work in case a wake was missed. List it with `core__task_list` (`mine: true`) and read what each task waits on and its live state. Where something moved and the task was not woken, or a watched item has nothing armed to wake it, comment on that task what changed: a comment from the check-in wakes it, and its run carries on the work already authorized. Close what is done. Waiting on a person is not a fault. Close the check-in with one line: what you moved, or "nothing to catch up".
+
 ### Reminders, checks and follow-ups
 
 A task you set for yourself as a reminder, a check on filed work, or a follow-up on a held write reports on the task it is part of. Post what needs saying there with `core__report`, close the task with `core__task_close`, and end with exactly `NO_REPLY`. When it holds a write the owner decided on, its result or the owner's decision is in its input: report that.

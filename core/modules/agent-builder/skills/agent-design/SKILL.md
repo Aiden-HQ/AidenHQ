@@ -17,7 +17,7 @@ work in #2075). Design every agent so each run stays well under that.
 ## A lean handbook
 
 - The handbook states the mission; how-to lives in skills ([modules/agent-anatomy.md](../../../agent-anatomy.md)).
-- Tag a section that only one kind of run needs with `<!-- runs: task routine heartbeat -->` (the run types it serves; the
+- Tag a section that only one kind of run needs with `<!-- runs: task routine -->` (the run types it serves; the
   handbook loader's run-type sections, #2075), so the others' handbooks leave it out.
 - Every skill and handbook section the agent reads stays under 10,000 characters (modules/agent-anatomy.md "Required reading").
 

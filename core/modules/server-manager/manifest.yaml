@@ -98,7 +98,6 @@ subscribes:
 agents:
   server-manager:
     name: Rolf
-    heartbeat: true
     title: Keeps your servers patched; tells you what a run did.
     description: "Server Manager's teammate: reports what a check, patch or reboot did on one machine in plain words, what it did not do and why, and stops there; never types a command at a machine."
     reports_to: chief-of-staff
@@ -146,3 +145,11 @@ pages:
       - servers_machines
       - servers_timezone
       - server_maintenance_review
+routines:
+  server-manager-check-in:
+    title: Check in on open work
+    agent: server-manager
+    description: A scheduled check-in on your open work (how you work, "Check-ins").
+    concurrency: skip_if_active
+    schedules:
+      - { schedule: "52 */4 * * *", timezone: "${settings.timezone}", label: every 4 hours }
