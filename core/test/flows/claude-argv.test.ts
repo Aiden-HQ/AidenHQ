@@ -59,3 +59,41 @@ for (const l of [{ type: "system", subtype: "init", session_id: "s1" }, { type: 
   // The MCP config names the token by its variable; no file in the CLI's config folder holds it.
   for (const f of readdirSync(state, { recursive: true, withFileTypes: true }).filter((d) => d.isFile())) expect(readFileSync(join(f.parentPath, f.name), "utf8")).not.toContain(TOKEN);
 });
+
+// A session on the owner's plan (legacy engine-claude): the login folder is the CLI's config folder, no vendor or gateway variable
+// is set, so the unmodified CLI calls Anthropic itself on that login, held to the session's budget. Its reported cost and its own
+// error text come back for the kernel.
+test("a plan session runs the CLI on the mounted login, with no gateway, and reports its cost and error", async () => {
+  const spec = { model: "sonnet", effort: "medium", kernelUrl: "http://k:8200", plan: { budgetUsd: 5 } } as SessionSpec;
+  expect(claudeArgv(spec, "/s/mcp.json", null).join(" ")).toContain("--max-budget-usd 5");
+  expect(claudeArgv({ ...spec, plan: undefined } as SessionSpec, "/s/mcp.json", null)).not.toContain("--max-budget-usd");
+  const base = { PATH: "/bin", ANTHROPIC_API_KEY: "v", ANTHROPIC_BASE_URL: "http://x", CLAUDE_CODE_OAUTH_TOKEN: "v", OPENROUTER_API_KEY: "tok" };
+  const env = claudeEnv(base, spec, "/s", "tok");
+  expect(env).toMatchObject({ CLAUDE_CONFIG_DIR: "/claude-login", AIDENHQ_SANDBOX_TOKEN: "tok", CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1", IS_SANDBOX: "1" });
+  for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "OPENROUTER_API_KEY"]) expect(env[k]).toBeUndefined();
+
+  const bin = join(tmp, "plan-bin"), login = join(tmp, "plan-login"), state = join(tmp, "plan-state"), report = join(tmp, "plan-report.json");
+  for (const d of [bin, login, state]) mkdirSync(d);
+  const stub = join(tmp, "plan-claude.ts");
+  writeFileSync(stub, `
+for await (const _ of console) break;
+const e = process.env;
+await Bun.write(${JSON.stringify(report)}, JSON.stringify({ config: e.CLAUDE_CONFIG_DIR, base: e.ANTHROPIC_BASE_URL ?? null, argv: process.argv.slice(2) }));
+for (const l of [{ type: "system", subtype: "init", session_id: "s1" }, { type: "result", subtype: "success", is_error: true, result: "Failed to authenticate. API Error: 401 OAuth token has been revoked", total_cost_usd: 0.25 }]) console.log(JSON.stringify(l));
+`);
+  const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+  writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec ${q(process.execPath)} ${q(stub)} "$@"\n`);
+  chmodSync(join(bin, "claude"), 0o755);
+  const saved = { PATH: process.env.PATH, AIDENHQ_CLAUDE_LOGIN: process.env.AIDENHQ_CLAUDE_LOGIN };
+  process.env.PATH = `${bin}:${saved.PATH}`;
+  process.env.AIDENHQ_CLAUDE_LOGIN = login;
+  try {
+    const r = await claude.run(spec, { workdir: tmp, stateDir: state, resume: null, prompt: "go", deadline: new Date(Date.now() + 30_000), token: "tok", abort: new AbortController().signal, progress() {}, log() {} });
+    expect(r).toMatchObject({ exit: "failed", costUsd: 0.25, error: "Failed to authenticate. API Error: 401 OAuth token has been revoked" });
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+  const got = JSON.parse(readFileSync(report, "utf8"));
+  expect(got).toMatchObject({ config: login, base: null });
+  expect(got.argv.join(" ")).toContain("--max-budget-usd 5");
+});

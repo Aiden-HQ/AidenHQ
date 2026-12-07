@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { writeFileSync } from "node:fs";
-import type { SessionSpec } from "../../launcher/protocol.ts";
+import { PLAN_LOGIN, type SessionSpec } from "../../launcher/protocol.ts";
 import { saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
 
 // Claude Code's scheduling, worktree, messaging and remote tools stay off: the kernel owns those.
@@ -12,18 +12,28 @@ const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 // written to disk.
 export function claudeArgv(spec: SessionSpec, mcpConfig: string, resume: string | null): string[] {
   return ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--replay-user-messages", "--verbose", "--mcp-config", mcpConfig, "--strict-mcp-config", "--setting-sources", "",
-    "--tools", TOOLS.join(","), "--permission-mode", "bypassPermissions", "--model", spec.model, ...(EFFORTS.includes(spec.effort) ? ["--effort", spec.effort] : []), ...(resume ? ["--resume", resume] : [])];
+    "--tools", TOOLS.join(","), "--permission-mode", "bypassPermissions", "--model", spec.model, ...(EFFORTS.includes(spec.effort) ? ["--effort", spec.effort] : []), ...(resume ? ["--resume", resume] : []),
+    ...(spec.plan ? ["--max-budget-usd", String(spec.plan.budgetUsd)] : [])];
 }
 
 // The box is the sandbox: IS_SANDBOX lets Claude Code's bypass mode run as the launcher's uid, which is root in the standard deployment.
 // No `@path` in a prompt (task text is untrusted) is read into the call without a tool call the transcript shows. FILE_MENTIONS,
 // not ATTACHMENTS: that one also drops the skill list and Claude Code's file-change reminders.
-export const claudeEnv = (base: NodeJS.ProcessEnv, spec: SessionSpec, stateDir: string, token: string): NodeJS.ProcessEnv => ({
-  ...base, CLAUDE_CONFIG_DIR: stateDir, ANTHROPIC_BASE_URL: `${spec.kernelUrl}/api`, ANTHROPIC_AUTH_TOKEN: token, AIDENHQ_SANDBOX_TOKEN: token, IS_SANDBOX: "1",
-  DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_MAX_RETRIES: "20", CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
-});
+// On the owner's plan (legacy engine-claude): the login folder is the config folder, never a link to its file (a refresh
+// replaces the file and rotates the refresh token), and no vendor variable is set, so the unmodified CLI calls Anthropic on
+// the login itself. AidenHQ never reads, relays or refreshes it.
+const VENDOR_ENV = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "OPENROUTER_API_KEY"];
+export const claudeEnv = (base: NodeJS.ProcessEnv, spec: SessionSpec, stateDir: string, token: string): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = {
+    ...base, AIDENHQ_SANDBOX_TOKEN: token, IS_SANDBOX: "1",
+    DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_MAX_RETRIES: "20", CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
+  };
+  if (!spec.plan) return { ...env, CLAUDE_CONFIG_DIR: stateDir, ANTHROPIC_BASE_URL: `${spec.kernelUrl}/api`, ANTHROPIC_AUTH_TOKEN: token };
+  for (const k of VENDOR_ENV) delete env[k];
+  return { ...env, CLAUDE_CONFIG_DIR: base.AIDENHQ_CLAUDE_LOGIN || PLAN_LOGIN };
+};
 
-type Event = { type?: string; subtype?: string; session_id?: string; result?: string; is_error?: boolean; errors?: unknown[]; message?: { content?: { type?: string; name?: string; text?: string }[] } };
+type Event = { type?: string; subtype?: string; session_id?: string; result?: string; is_error?: boolean; errors?: unknown[]; total_cost_usd?: number; message?: { content?: { type?: string; name?: string; text?: string }[] } };
 
 export const claude: Harness = {
   name: "claude",
@@ -32,7 +42,7 @@ export const claude: Harness = {
     writeFileSync(mcp, JSON.stringify({ mcpServers: { aidenhq: { type: "http", url: `${spec.kernelUrl}/mcp`, headers: { Authorization: "Bearer ${AIDENHQ_SANDBOX_TOKEN}" } } } }), { mode: 0o600 });
     const env = claudeEnv(process.env, spec, o.stateDir, o.token);
     let session: string | null = o.resume;
-    const outcome: { r: { final: string; error: boolean } | null } = { r: null };
+    const outcome: { r: { final: string; error: boolean } | null; cost: number } = { r: null, cost: 0 };
     const proc = startProcess(claudeArgv(spec, mcp, o.resume), {
       ...o,
       cwd: o.workdir,
@@ -49,6 +59,7 @@ export const claude: Harness = {
           // The turn is over: closing stdin ends the stream-json session so the process exits.
           proc.child.stdin?.end();
           outcome.r = { final: String(e.result ?? "") || (e.errors ?? []).map(String).join("; "), error: e.is_error === true || e.subtype !== "success" };
+          if (typeof e.total_cost_usd === "number" && e.total_cost_usd >= 0) outcome.cost = e.total_cost_usd;
         }
         if (e.type === "assistant") {
           for (const c of e.message?.content ?? []) if (c.type === "tool_use" && c.name) o.progress(c.name);
@@ -57,9 +68,11 @@ export const claude: Harness = {
     });
     proc.child.stdin?.write(`${JSON.stringify({ type: "user", message: { role: "user", content: o.prompt } })}\n`);
     const code = await proc.exited;
-    if (proc.timedOut()) return { exit: "timeout", final: "", session };
-    if (outcome.r === null) return { exit: "failed", final: `claude exited (${code}) without a result`, session };
+    // Only a plan session reports its cost: an OpenRouter one is billed by the gateway, call by call.
+    const cost = spec.plan && outcome.cost > 0 ? { costUsd: outcome.cost } : {};
+    if (proc.timedOut()) return { exit: "timeout", final: "", session, ...cost };
+    if (outcome.r === null) return { exit: "failed", final: `claude exited (${code}) without a result`, session, ...cost };
     const { final, error } = outcome.r;
-    return { exit: error ? "failed" : "done", final, session };
+    return { exit: error ? "failed" : "done", final, session, ...cost, ...(error ? { error: final.slice(0, 4000) } : {}) };
   },
 };

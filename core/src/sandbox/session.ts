@@ -3,7 +3,7 @@ import { ComputerYaml, declaredEvidence, SessionResult, SessionSpec } from "../.
 import { append } from "../events/index.ts";
 import { effectKey } from "../engine/index.ts";
 import { SandboxId, refuse, type Actor, type AttemptRef, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
-import { AgentModels, OPENROUTER_PICKS } from "../models/index.ts";
+import { AgentModels, CLAUDE_PICKS, OPENROUTER_PICKS } from "../models/index.ts";
 import { authorize, closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { attachOnce, type AttemptCtx } from "../work/index.ts";
@@ -56,8 +56,8 @@ export const CodeResult = z.object({
 export type CodeResult = z.infer<typeof CodeResult>;
 
 // What the session runs: the harness, its model and effort, and the models it may call. `provider` is where its calls go:
-// OpenRouter until a plan provider's harness arm is measured (spike S8).
-export type SessionHarness = { harness: "codex" | "claude"; model: string; effort: string; models: string[]; provider: "openrouter" };
+// OpenRouter through the box gateway, or `claude`, the owner's Claude plan, which the unmodified CLI calls itself.
+export type SessionHarness = { harness: "codex" | "claude"; model: string; effort: string; models: string[]; provider: "openrouter" | "claude" };
 export type SessionDeps = {
   store: Store;
   codeHost: CodeHost;
@@ -71,7 +71,7 @@ export type SessionDeps = {
   boxUrl: string;
   // The computer image, every repo image's base.
   baseImage(): string;
-  harness?(agent: { models: unknown }): SessionHarness;
+  harness?(agent: { models: unknown }, ws: WorkspaceId): SessionHarness;
   trueUp?: TrueUp;
   now(): Date;
 };
@@ -81,6 +81,13 @@ export type SessionDeps = {
 export function openRouterHarness(agent: { models: unknown }): SessionHarness {
   const pick = AgentModels.safeParse(agent.models).data?.openrouter ?? OPENROUTER_PICKS.default;
   return { harness: "codex", model: pick.model, effort: pick.effort || "high", models: [pick.model], provider: "openrouter" };
+}
+
+// On the owner's Claude plan (the install's model provider is Claude, as legacy engine-claude chose it): Claude Code on the
+// agent's own Claude pick, else the plan's default.
+export function planHarness(agent: { models: unknown }): SessionHarness {
+  const pick = AgentModels.safeParse(agent.models).data?.claude ?? CLAUDE_PICKS.default;
+  return { harness: "claude", model: pick.model, effort: pick.effort || CLAUDE_PICKS.default.effort, models: [pick.model], provider: "claude" };
 }
 
 const SUMMARY_MAX = 4 * 1024;
@@ -231,6 +238,7 @@ export function codeSession(d: SessionDeps): CodeSession {
       let prevUntrusted = false;
       // A continuation resumes the harness's own saved state, so it stays on the harness that wrote it.
       let continuedOn: SessionHarness["harness"] | undefined;
+      let continuedPlan = false;
       let base = args.base ?? branchTip ?? head;
       if (args.continue) {
         // Before anything of that session is read or copied.
@@ -242,6 +250,7 @@ export function codeSession(d: SessionDeps): CodeSession {
         if (spec.data.branch !== args.branch) return refuse("continue_branch", `that session worked on \`${spec.data.branch}\`: continue it there`);
         prevUntrusted = prev.untrusted;
         continuedOn = spec.data.harness;
+        continuedPlan = prev.provider === "claude";
         base = spec.data.base;
         const n = z.object({ checkpoint: z.number().nullable() }).safeParse(prev.result).data?.checkpoint;
         // Checkpoint 0 is none: a session that saved nothing leaves nothing to resume.
@@ -259,13 +268,15 @@ export function codeSession(d: SessionDeps): CodeSession {
       if (foreign) await markUntrusted(tx, a.ws, a.task, `a session started at ${args.base}, outside ${args.repo}'s own branches`);
       const { rows } = await tx.query("select name, models, skills from core.agents where workspace_id = $1 and id = $2", [a.ws, a.agent]);
       const agent = z.object({ name: z.string(), models: z.unknown(), skills: z.array(z.string()) }).parse(rows[0]);
-      const h = (d.harness ?? openRouterHarness)({ models: agent.models });
+      const picked = (d.harness ?? openRouterHarness)({ models: agent.models }, a.ws);
+      // A continuation of an OpenRouter session stays on OpenRouter: its saved state is not in the plan login's folder.
+      const h = continuedOn && !continuedPlan && picked.provider === "claude" ? openRouterHarness({ models: agent.models }) : picked;
       const deadline = new Date(d.now().getTime() + (args.timeoutMin ?? 120) * 60_000);
       const spec = SessionSpec.parse({
         sandbox: id, repo: args.repo, branch: args.branch, base, also, prompt: args.prompt, preamble: "", agent: agent.name,
         harness: continuedOn ?? h.harness, model: h.model, effort: h.effort, models: h.models, skills: agent.skills,
         computer, computerFrom: head, declared: declaredEvidence(computer), deadlineAt: deadline.toISOString(),
-        ...(resumeFrom ? { resumeFrom } : {}), kernelUrl: d.boxUrl,
+        ...(resumeFrom ? { resumeFrom } : {}), kernelUrl: d.boxUrl, ...(h.provider === "claude" ? { plan: { budgetUsd: envelopeUsd } } : {}),
       });
       await tx.query(
         // The repo's newest ready image built on today's computer image, whatever its key: the runner reruns setup when its

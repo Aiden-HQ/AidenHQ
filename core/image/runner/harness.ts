@@ -16,7 +16,7 @@ export type HarnessOpts = {
   progress(line: string): void;
   log(chunk: string): void;
 };
-export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null };
+export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string };
 export type Harness = { name: "codex" | "claude"; run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> };
 
 // An adapter writes the session id here the moment it knows it, so it travels in the checkpoint's harness.tar.

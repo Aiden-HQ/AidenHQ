@@ -1,0 +1,121 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { codeHostFor, localCodeHost } from "../../src/sandbox/index.ts";
+import { grant, type AttemptCtx } from "../../src/work/index.ts";
+import { world, type World } from "../fixture.ts";
+import { until } from "../until.ts";
+
+// A session on the owner's Claude plan (the install's model provider is Claude, as legacy engine-claude chose it): its record and
+// spec say so, its cost comes from what Claude Code reported, and a login Claude Code refused marks the connection needs_connect.
+// Codex on OpenRouter stays the default. The stub launcher answers every session's result with `results[id]`.
+
+let w: World | undefined;
+const cleanup: (() => void | Promise<void>)[] = [];
+afterEach(async () => {
+  await w?.close();
+  w = undefined;
+  for (const f of cleanup.splice(0).reverse()) await f();
+});
+
+const sh = async (cwd: string, ...cmd: string[]) => {
+  const p = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_GLOBAL: "/dev/null" } });
+  if ((await p.exited) !== 0) throw new Error(`${cmd.join(" ")}: ${await new Response(p.stderr).text()}`);
+};
+
+async function setup() {
+  const dir = mkdtempSync(join(tmpdir(), "plan-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const work = join(dir, "work");
+  await sh(dir, "git", "init", "-q", "-b", "main", work);
+  await Bun.write(join(work, "VERSION"), "v0\n");
+  await sh(work, "git", "add", "-A");
+  await sh(work, "git", "commit", "-q", "-m", "c0");
+  await sh(dir, "git", "clone", "-q", "--bare", work, join(dir, "local", "demo.git"));
+  const results = new Map<string, unknown>();
+  const server = Bun.serve({
+    port: 0,
+    fetch(req) {
+      const u = new URL(req.url);
+      if (u.pathname === "/runs") return Response.json([]);
+      const m = /^\/runs\/([^/]+)\/result$/.exec(u.pathname);
+      if (m) return Response.json({ result: results.get(m[1] ?? "") ?? null, checkpoint: null });
+      return req.method === "DELETE" || u.pathname.endsWith("/context") ? Response.json({ ok: true }) : new Response("{}", { status: 503 });
+    },
+  });
+  cleanup.push(() => void server.stop(true));
+  w = await world({
+    sandbox: {
+      launcher: { url: `http://127.0.0.1:${server.port}`, key: () => "launcher-key", boxUrl: "http://10.231.10.1:8200" },
+      codeHost: codeHostFor({ local: localCodeHost(join(dir, "local")) }),
+      dataDir: dir,
+      scope: { listed: (repo) => repo.startsWith("local/"), agentsOrgs: () => [] },
+      price: () => "unlisted",
+      openrouterKey: () => undefined,
+      image: () => "aidenhq-computer:test",
+      backstopMs: 200,
+    },
+  });
+  const x = w;
+  // The owner signed in to Claude an hour ago: the provider can be chosen, and a later refusal is about this login.
+  await x.db.owner.tx(async (tx) => {
+    await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'models', 'official', 'd', 'loaded') on conflict do nothing", [x.ws]);
+    await tx.query("insert into core.connections (workspace_id, name, module, transport, status, account, connected_at) values ($1, 'claude', 'models', '{\"kind\":\"http\"}', 'connected', 'me@x.test', now() - interval '1 hour')", [x.ws]);
+  });
+  const provider = async (value: string) => {
+    const base = Number((await x.core.settings.read(x.ws, [{ kind: "setting", key: "model_provider" }]))[0]?.rev ?? 0);
+    const r = await x.core.settings.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "setting", key: "model_provider" }, value, base }], "board");
+    if ("kind" in r) throw new Error(r.why);
+    await until("the view to read the provider", async () => x.core.view.get(x.ws, "model_provider") === value || undefined);
+  };
+  // One session per task, on a fresh agent; resolves once its row is written.
+  const launch = async (key: string) => {
+    const a = await x.agent(key);
+    await x.tx((t) => grant(t, a, "code", "code_session"));
+    x.bodies.set(a, async (c: AttemptCtx) => {
+      await x.core.sandbox?.code?.run(c, "s", { repo: "local/demo", branch: `agent/t/${key}`, prompt: "p" });
+      return {};
+    });
+    const task = await x.task(a);
+    return until("the session's row", async () => (await x.q("select id, provider, spec, envelope::text as envelope from core.sandboxes where task_id = $1", [task]))[0]);
+  };
+  return { x, results, provider, launch };
+}
+
+const failed = (harnessError: string, costUsd: number) => ({
+  exit: "harness_failed", base: "", head: null, dirty: false, commits: 0, diffstat: { files: 0, added: 0, removed: 0 }, final: harnessError, evidence: [], checkpoint: 0, harnessSession: null, steered: [], why: harnessError, harnessError, costUsd,
+});
+
+test("Codex on OpenRouter stays the default; Claude as the provider puts sessions on the plan", async () => {
+  const { provider, launch } = await setup();
+  const or = await launch("eng1");
+  expect(or.provider).toBe("openrouter");
+  expect(or.spec).toMatchObject({ harness: "codex" });
+  expect(or.spec.plan).toBeUndefined();
+  await provider("claude");
+  const plan = await launch("eng2");
+  expect(plan.provider).toBe("claude");
+  expect(plan.spec).toMatchObject({ harness: "claude", model: "sonnet", effort: "medium", models: ["sonnet"], plan: { budgetUsd: 5 } });
+});
+
+test("a plan session's reported cost is billed, and a login Claude Code refused needs a reconnect", async () => {
+  const { x, results, provider, launch } = await setup();
+  await provider("claude");
+  const row = await launch("eng");
+  results.set(row.id, failed("Failed to authenticate. API Error: 401 OAuth token has been revoked. Please run /login", 0.42));
+  await until("the session to exit", async () => (await x.q("select state from core.sandboxes where id = $1", [row.id]))[0]?.state !== "launching" || undefined, 30_000);
+  await until("the claude connection to need a reconnect", async () => (await x.q("select status from core.connections where workspace_id = $1 and name = 'claude'", [x.ws]))[0]?.status === "needs_connect" || undefined, 10_000);
+  const spent = await x.q("select status, cost_usd::float8 as cost, model from core.spend where parent_id = $1", [row.envelope]);
+  expect(spent).toEqual([{ status: "settled", cost: 0.42, model: "sonnet" }]);
+});
+
+test("a plan session that failed for another reason leaves the login alone", async () => {
+  const { x, results, provider, launch } = await setup();
+  await provider("claude");
+  const row = await launch("eng");
+  // Text from the run itself (a route named /login in the repo) is no refused login: only the harness's own error is read.
+  results.set(row.id, { ...failed("You've hit your session limit", 0), why: "setup failed: GET /login returned 500" });
+  await until("the session to exit", async () => (await x.q("select state from core.sandboxes where id = $1", [row.id]))[0]?.state !== "launching" || undefined, 30_000);
+  expect((await x.q("select status from core.connections where workspace_id = $1 and name = 'claude'", [x.ws]))[0]?.status).toBe("connected");
+});

@@ -31,7 +31,9 @@ export type SandboxOpts = {
   openrouterKey(): string | undefined;
   image(): string;
   skillDir?(ws: WorkspaceId, id: string): string | undefined;
-  harness?(agent: { models: unknown }): SessionHarness;
+  // The harness a session runs; absent, Claude Code on the owner's plan when the install's model provider is Claude, else
+  // Codex on OpenRouter.
+  harness?(agent: { models: unknown }, ws: WorkspaceId): SessionHarness;
   // Phase 5's live `computers_max`; absent, the settings view's value, else the host's memory in GB / 1.5 within 4..64.
   computersMax?(ws: WorkspaceId): number;
   upstream?: string;
@@ -56,7 +58,7 @@ export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>
     // Never the instance repo, wherever it lives (legacy `reach`): it changes only through apply.
     scope: { listed: (repo) => repo.toLowerCase() !== env.AIDENHQ_INSTANCE_REPO?.toLowerCase() && (repo.startsWith("local/") || o.agentsOrgs().some((org) => repo.startsWith(`${org}/`))), agentsOrgs: o.agentsOrgs },
     price: (model) => {
-      // Sessions run on OpenRouter (ADR 0022), whichever provider the agents use.
+      // The box gateway serves OpenRouter sessions only (a plan session calls its vendor itself), whichever provider the agents use.
       const c = o.models.catalog("openrouter");
       return c === "cold" ? "cold" : (c.models.find((m) => m.id === model) ?? "unlisted");
     },

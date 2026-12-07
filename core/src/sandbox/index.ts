@@ -29,7 +29,7 @@ export { launcherApps } from "./apps.ts";
 export { sandboxRoutes, type SandboxDeps, type SandboxRoute } from "./listener.ts";
 export { launcherClient, type LauncherClient } from "./client.ts";
 export { launcherJobs, type JobOutcome, type JobPort, type JobRun } from "./job.ts";
-export { CODE, CodeResult, CodeSessionArgs, codeSession, installCodeTools, markUntrusted, openRouterHarness, sandboxIdOf, stopSandbox, type CodeSession, type SessionDeps, type SessionHarness } from "./session.ts";
+export { CODE, CodeResult, CodeSessionArgs, codeSession, installCodeTools, markUntrusted, openRouterHarness, planHarness, sandboxIdOf, stopSandbox, type CodeSession, type SessionDeps, type SessionHarness } from "./session.ts";
 export { sandboxRetention, SESSION_LIMITS, startReconciler, type ReconcileDeps } from "./reconcile.ts";
 export { checkResult, CheckSpec, runCheck, type CheckRequest, type CheckView } from "./check.ts";
 export { Receipt, resultHash, signReceipt, verifyReceipt, type Binding } from "./receipts.ts";

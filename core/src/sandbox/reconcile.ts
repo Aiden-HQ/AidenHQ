@@ -6,7 +6,8 @@ import { BuildResult, CheckResult, CONTEXT_MAX, SessionResult, SessionSpec, type
 import type { Engine } from "../engine/index.ts";
 import { append } from "../events/index.ts";
 import { SandboxId, TaskId, WorkspaceId } from "../kinds/index.ts";
-import { closeEnvelope, interruptChildren, type TrueUp } from "../policy/index.ts";
+import { claudeErrorKind } from "../models/index.ts";
+import { closeEnvelope, interruptChildren, recordPlanCost, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { resumeWait, serialPass } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
@@ -40,6 +41,9 @@ export type ReconcileDeps = {
   trueUp?: TrueUp;
   // Phase 7's reopen gate: no lock and no launcher call before it resolves.
   whenOpen(): Promise<void>;
+  // A plan session's CLI said the owner's Claude login is no good (revoked or expired): the connection needs a reconnect,
+  // unless the owner signed in again after `startedAt` (epoch ms).
+  planSignedOut?(ws: WorkspaceId, startedAt: number): Promise<void>;
 };
 
 export const SESSION_LIMITS: Limits = { memoryMb: 8192, cpus: 4, pids: 4096 };
@@ -65,6 +69,7 @@ const Row = z.object({
   wait: z.string().nullable(),
   task_id: TaskId.nullable(),
   volume: z.string().nullable(),
+  provider: z.string().nullable(),
   item: z.enum(["open", "done", "abandoned"]).nullable(),
   assigned: z.boolean().nullable(),
   enabled: z.boolean().nullable(),
@@ -117,7 +122,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   async function tick() {
     const { rows } = await store.pool.query(
       `select s.workspace_id, s.id, s.kind, s.state, s.gen, s.relaunches, s.stop_reason, s.queued_at, s.deadline_at, s.spec, s.envelope::text as envelope,
-              s.wait, s.task_id, s.volume,
+              s.wait, s.task_id, s.volume, s.provider,
               case when t.status in ('done', 'cancelled') then 'done' else wi.state end as item,
               t.assignee_agent_id = wi.agent_id as assigned, g.enabled, (p.live_run is not null) as live
        from core.sandboxes s
@@ -299,12 +304,12 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   // The exit transaction: the result, the spend settled and the waiting step resumed, all at once. A check that ran gets
   // its receipt here, signed from the locked row's own spec and the launcher's record, never from what the box said.
   async function exited(r: Row, result: Completion, why: StopReason) {
-    await store.tx(async (tx) => {
+    const moved = await store.tx(async (tx) => {
       const locked = await tx.query(
         "select stop_reason from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3 and state in ('launching', 'running', 'stopping') for update",
         [r.workspace_id, r.id, r.gen],
       );
-      if (!locked.rowCount) return;
+      if (!locked.rowCount) return false;
       // A stop that committed first, or one this pass applied, leaves no receipt.
       const stopped = z.string().nullable().parse(locked.rows[0]?.stop_reason) ?? why;
       const receipt = r.kind === "check" && !stopped ? receiptOf(r, result) : undefined;
@@ -313,6 +318,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
          where workspace_id = $1 and id = $2 and gen = $3 returning wait`,
         [r.workspace_id, r.id, r.gen, JSON.stringify(result), why, receipt ? JSON.stringify(receipt) : null],
       );
+      const plan = r.kind === "session" && r.provider === "claude" ? SessionResult.safeParse(result).data : undefined;
+      if (r.envelope && plan?.costUsd) await recordPlanCost(tx, { ws: r.workspace_id, id: r.envelope }, plan.costUsd, SessionSpec.safeParse(r.spec).data?.model ?? "claude");
       if (r.envelope) await closeEnvelope(tx, { ws: r.workspace_id, id: r.envelope }, d.trueUp ? { trueUp: d.trueUp } : {});
       if (r.kind === "build") {
         // The repo image is ready only when the launcher loaded and tagged it; anything else is failed, with why.
@@ -331,7 +338,13 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       // The wait as it stands now: collect may have moved it to its late wait in the meantime.
       const wait = z.string().nullable().parse(u.rows[0]?.wait);
       if (r.kind === "session" && wait) await resumeWait({ tx, ws: r.workspace_id, engine: d.engine }, wait, { exited: true });
+      return true;
     });
+    // Claude Code's own error text for a refused login (models' `claudeErrorKind`), on a plan session.
+    const error = SessionResult.safeParse(result).data?.harnessError;
+    if (moved && r.kind === "session" && r.provider === "claude" && error && claudeErrorKind(error) === "auth") {
+      await d.planSignedOut?.(r.workspace_id, r.queued_at.getTime()).catch((e: unknown) => console.error("sandbox: recording the Claude sign-out failed", e instanceof Error ? e.message : e));
+    }
   }
 
   // Only a run the launcher saw end has a receipt; a lost run, or one the kernel stopped before it ended, has none (a fail

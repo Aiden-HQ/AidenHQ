@@ -46,6 +46,9 @@ export const declaredEvidence = (c: ComputerYaml): EvidenceName[] => {
 const sha = z.string().regex(/^[0-9a-f]{40}$/, "a full commit sha");
 
 // `session.json`, written by the launcher into the run's out folder and read by the runner.
+/** Where a plan session's box sees the claude box's login folder (legacy engine-claude's mount point). */
+export const PLAN_LOGIN = "/claude-login";
+
 export const SessionSpec = z
   .object({
     sandbox: RunId,
@@ -69,6 +72,9 @@ export const SessionSpec = z
     deadlineAt: z.iso.datetime(),
     resumeFrom: z.object({ sandbox: RunId, checkpoint: z.number().int().nonnegative() }).strict().optional(),
     kernelUrl: z.url(),
+    // On the owner's Claude plan (the owner chose Claude as the model provider): the launcher mounts the plan login and the
+    // unmodified CLI calls Anthropic itself, held to this budget (legacy engine-claude's --max-budget-usd).
+    plan: z.object({ budgetUsd: z.number().positive() }).strict().optional(),
   })
   .strict()
   .refine((s) => [...s.declared].sort().join() === declaredEvidence(s.computer).sort().join(), {
@@ -239,6 +245,11 @@ export const SessionResult = z
     harnessSession: z.string().nullable(),
     steered: z.array(z.string()),
     why: z.string().optional(),
+    // A plan session's cost as Claude Code reports it (an API-equivalent estimate the plan pays).
+    costUsd: z.number().nonnegative().optional(),
+    // The harness's own error text when its run failed (Claude Code's result error, never model output), for the kernel to read
+    // a refused plan login from.
+    harnessError: z.string().max(4000).optional(),
   })
   .strict();
 export type SessionResult = z.infer<typeof SessionResult>;

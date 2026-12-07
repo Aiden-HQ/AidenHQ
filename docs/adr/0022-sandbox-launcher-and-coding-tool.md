@@ -62,9 +62,12 @@ truth for each unit of work (spec 4.4). Phase 6 builds the launcher, the compute
     every item's base and a `done` status for each pass applies the rule. Both adapters stay.
   - Not measured yet: today's recorded jobs as an arm and the "matches today" cost gate, the frozen-kernel dependency,
     and the restart trials. Phase 6 does not close on this result alone.
-- **Plan providers.** Each session records the provider it runs on, and the model route picks its upstream by it. Only
-  OpenRouter's arm exists until spike S8 measures a plan provider's harness. Whatever that arm is, the box keeps only its
-  sandbox token: no plan login or vendor key is mounted or set in a session box ([R:core.box-no-credentials]).
+- **Plan providers.** Each session records the provider it runs on. OpenRouter's sessions call the box gateway with only
+  their sandbox token. When the owner chooses Claude as the model provider, sessions run Claude Code on the owner's plan as
+  legacy engine-claude did (owner, 2026-12-07): the box mounts the claude box's login folder read-write and the unmodified
+  CLI calls Anthropic itself. Anthropic's terms forbid other code intermediating a Claude.ai session token but allow the
+  unmodified binary signed in with the user's own subscription, so AidenHQ never reads, relays or refreshes the login
+  ([R:core.box-no-credentials]'s second exception). Its cost is Claude Code's own estimate, held to the session's budget.
 
 ## Consequences
 
