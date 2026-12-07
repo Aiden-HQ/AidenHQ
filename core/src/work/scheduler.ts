@@ -155,7 +155,27 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
   let lastRetention = 0;
   let lastReconcile = 0;
   let lastStale = 0;
+  let lastBeat = 0;
   let reconciling: Promise<void> | undefined;
+  // The kernel's own liveness, one row per workspace at most a minute apart: `boot` and `uptime_ms` let a fleet read see a
+  // suspend (wall time grew while monotonic time did not) or a restart past the gap it is explaining.
+  const boot = new Date(deps.now().getTime() - process.uptime() * 1000);
+  const beat = async () => {
+    const now = deps.now();
+    if (now.getTime() - lastBeat < 60_000) return;
+    lastBeat = now.getTime();
+    const uptime = Math.round(process.uptime() * 1000);
+    await store.pool.query(
+      `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms)
+       select id, $1, $2, $3 from core.workspaces
+       on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms,
+         jumped_at = case when excluded.boot <> core.kernel_heartbeat.boot then null
+                          when (excluded.at - core.kernel_heartbeat.at) - make_interval(secs => (excluded.uptime_ms - core.kernel_heartbeat.uptime_ms) / 1000.0) > interval '2 minutes'
+                          then excluded.at else core.kernel_heartbeat.jumped_at end
+       where core.kernel_heartbeat.at < excluded.at - interval '1 minute' or core.kernel_heartbeat.boot <> excluded.boot`,
+      [now, boot, uptime],
+    );
+  };
 
   const due = async () => {
     const now = deps.now();
@@ -358,6 +378,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
       await due();
       await schedules();
       await ticks();
+      await beat();
       if (Date.now() - lastStale >= 3_600_000) {
         lastStale = Date.now();
         await stale();
