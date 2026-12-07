@@ -161,3 +161,16 @@ export async function raiseNotices(ctx: HostApi, connection: string, tool: strin
     await ctx.notify(n.text, { key: n.key, kind: n.kind }).catch((err: unknown) => console.error(`${tool}: the owner notice ${n.key} was not delivered, and is offered again on the next read:`, err instanceof Error ? err.message : err));
   }
 }
+
+// The records of an adapter's feed that fit `schema`. One that doesn't is a permanent fault of that record (the adapter wrote it), so it is skipped and
+// reported loudly with its place in the feed, never left to block every record behind it; a failure to read or reach anything stays a thrown error
+// that retries.
+export function parseFeed<T>(records: unknown[], schema: z.ZodType<T>, tool: string): T[] {
+  return records.flatMap((r) => {
+    const p = schema.safeParse(r);
+    if (p.success) return [p.data];
+    const at = z.object({ seq: z.number() }).safeParse(r);
+    console.error(`${tool}: update ${at.success ? at.data.seq : "?"} was skipped, it is not the shape this source reads: ${p.error.issues.slice(0, 3).map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
+    return [];
+  });
+}

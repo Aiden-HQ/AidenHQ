@@ -36,8 +36,8 @@ type HostDeps = {
 
 // A response body fits one protocol frame with room for JSON escaping.
 const MAX_BODY = 6 * 1024 * 1024;
-// Headers a credentialed read may carry: content negotiation, caching, resume points and response preferences (Graph's
-// `Prefer: IdType=ImmutableId`, an event stream's `Last-Event-ID`) and API versions, never routing or method overrides a
+// Headers a credentialed read may carry: content negotiation (OData's `prefer` too: Graph's id type, body format and
+// time zone), caching, a stream's resume point (`last-event-id`) and API versions, never routing or method overrides a
 // vendor might act on.
 const READ_HEADERS = new Set(["accept", "accept-language", "content-type", "user-agent", "if-none-match", "if-modified-since", "range", "prefer", "last-event-id"]);
 const MAX_EVENT = 1024 * 1024;

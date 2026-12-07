@@ -2,7 +2,7 @@
 // committed, which the adapter also takes as the acknowledgement). WhatsApp keeps no server-side history: the last 30 days arrive once, as the
 // link-time history sync, through the same queue (marked `history`), so this source has no history walk of its own. Session notices (a halt
 // WhatsApp caused) are raised first on every read.
-import { feedPage, raiseNotices, readOwn, USERS, type Cursor, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
+import { feedPage, parseFeed, raiseNotices, readOwn, USERS, type Cursor, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
 import { items, Update } from "./map.ts";
 
 const CONNECTION = "whatsapp_account";
@@ -67,10 +67,16 @@ export function whatsapp(now: () => Date = () => new Date()): SourceImpl {
       const f = await feedPage(ctx, CONNECTION, "whatsapp_updates", from.token);
       // A chat's row only once per page, as the updates of one chat come in runs.
       const sent = new Map<string, string>();
-      const ups = await Promise.all(f.updates.map(async (r) => {
-        const u = Update.parse(r);
-        return u.kind === "revoke" && u.lids.length ? { ...u, lids: (await readOwn(ctx, "held", [u.lids, u.message_id])).map((x) => String(x.chat_jid)) } : u;
-      }));
+      // Rows a page writes are not visible to a read of the warehouse until it commits: a revoke sees the addresses this page stored the message under too.
+      const pending = new Set<string>();
+      const ups: Update[] = [];
+      for (const u of parseFeed(f.updates, Update, "whatsapp_updates")) {
+        if (u.kind === "message") pending.add(`${u.chat.jid}\0${u.message_id}`);
+        if (u.kind === "revoke" && u.lids.length) {
+          const held = new Set((await readOwn(ctx, "held", [u.lids, u.message_id])).map((x) => String(x.chat_jid)));
+          ups.push({ ...u, lids: u.lids.filter((l) => held.has(l) || pending.has(`${l}\0${u.message_id}`)) });
+        } else ups.push(u);
+      }
       const out: Item[] = ups.flatMap((u) => items(u, { at })).filter((i) => {
         if (i.table !== "chat") return true;
         const row = JSON.stringify(i.row);

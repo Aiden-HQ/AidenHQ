@@ -93,6 +93,9 @@ The `microsoft_365` connection, tagged in `module.yaml`. It grants no agent anyt
   - `calendar_list_events`, `calendar_get_event`;
   - `onedrive_search`, `onedrive_read_file`: text formats as text; Word, Excel and PowerPoint files as their link and
     metadata. There is no "recent files" tool: Graph's `/me/drive/recent` was retired in November 2026.
+  - `account_info` (new core, `core/modules/microsoft`): the account's name and address from `/me`. It is the connection's
+    health check, covered by the always-granted `User.Read`, so an owner who declined mail or calendar still sees it
+    connected.
 - **Writes**, each `destructive`, so only a grant that names the tool reaches it, and every call is a record the AI reviewer
   decides first:
   - `outlook_send`: a new message, or a reply-all to a message;

@@ -107,6 +107,9 @@ export type ModuleHost = {
   settingsChanged(): Promise<void>;
   credentials: CredentialStore;
   signin: Signin;
+  // The account an adapter connection is linked as, which its sources follow: `[account]` while linked, `[]` once unlinked, undefined
+  // when the connection is not an adapter's or its state is unknown (a failing health read changes nothing).
+  pairedAccounts(connection: string): Promise<string[] | undefined>;
   // Code pairing: the owner's identity on an attesting connection (pairing.ts).
   pairing: Pairing;
   // The runtime's review hook, with each destructive tool's declared `review` applied first.
@@ -483,6 +486,15 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
     credentials: creds,
     signin,
+    async pairedAccounts(connection) {
+      if (registry.ownerOf(connection)?.manifest.connections?.[connection]?.transport.kind !== "adapter") return undefined;
+      const { rows } = await store.pool.query("select status, account from core.connections where workspace_id = $1 and name = $2", [o.ws, connection]);
+      const r = z.object({ status: z.string(), account: z.string().nullable() }).safeParse(rows[0]);
+      if (!r.success) return undefined;
+      if (r.data.status === "connected" && r.data.account) return [r.data.account];
+      // Only an explicit disconnect forgets the account: a connection a recovering module put back to needs_connect keeps it, and its link stands.
+      return r.data.status === "needs_connect" && r.data.account === null ? [] : undefined;
+    },
     pairing: pairing({ store, ws: o.ws, registry }),
     review: (inner) => async (r) => {
       // This host's workspace only; a write it can't find there goes to the owner, the strictest rule.
