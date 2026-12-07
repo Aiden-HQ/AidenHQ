@@ -3,7 +3,7 @@ import { Actor, AgentId, Authority, refuse, type AttemptRef, type Refusal, type 
 import { holds } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { canonicalJson } from "@aidenhq/core-sdk";
-import { FENCE_OPEN } from "@aidenhq/core-sdk/fence";
+import { FENCE_CLOSE, FENCE_OPEN } from "@aidenhq/core-sdk/fence";
 import type { Executor, ToolCall, ToolPorts } from "../writes/index.ts";
 import { rate, validateSettings } from "./authority.ts";
 import { Subject, withDecision } from "./decide.ts";
@@ -19,9 +19,9 @@ const ChangeIn = z.object({ subject: Subject, value: z.unknown(), base: z.number
 const ChangesIn = z.object({ changes: z.array(ChangeIn).min(1).max(50) });
 // One plain line each, so a decision can never add lines or headings to the profile.
 const Line = z.string().trim().max(500).regex(/^[^\n\r]*$/, "one line");
-// The owner's words a decision rests on: as long as the routine-run quote, so a bare phrase never stands in for them.
+// The owner's words a decision rests on: a phrase as long as the routine-run quote, or one whole short message ("Use UTC.").
 const OWNER_WORDS_MIN = 12;
-const DecisionIn = z.object({ decision: Line.min(3), replaces: Line.optional(), owner_words: z.string().trim().min(OWNER_WORDS_MIN).max(2_000) });
+const DecisionIn = z.object({ decision: Line.min(3), replaces: Line.optional(), owner_words: Line.min(2).max(300) });
 // self_change: the caller's typed change to itself. Only its own rules today; a change naming another agent is refused in prepare.
 const SelfIn = z.object({
   changes: z.array(z.object({ kind: z.literal("rules"), agent: z.string().optional(), text: z.string().max(120_000) })).min(1).max(1),
@@ -51,11 +51,22 @@ const changesSchema = {
 
 // Compared with case and runs of white space ignored, so a quote survives the model's re-spacing but never its rewording.
 const plain = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+// The owner's own prose in a message: without hidden comments, fenced data, code blocks and quoted lines.
+const prose = (text: string) =>
+  text
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .split(FENCE_OPEN)
+    .map((part, i) => (i === 0 ? part : part.slice(part.indexOf(FENCE_CLOSE) < 0 ? part.length : part.indexOf(FENCE_CLOSE) + FENCE_CLOSE.length)))
+    .join(" ")
+    .replace(/```[\s\S]*?(```|$)/g, " ")
+    .split("\n")
+    .filter((l) => !/^\s*>/.test(l))
+    .join("\n");
 /**
  * Whether the owner's own words that this attempt's work item received (a comment with owner authority from the owner's account
- * or an attested channel), the task they filed it on, or their answer to its question, contain `quote`: a standing decision rests on what the owner said
- * in this run's input. As with every tool carrying the owner's words, a relayed or operator post (an `aidenhq-` marker) and
- * forwarded or fenced text are never theirs.
+ * or an attested channel), or their answer to its question, contain `quote`: a standing decision rests on what the owner said
+ * in this run's input. As with every tool carrying the owner's words, a relayed or operator post (an `aidenhq-` marker) and a
+ * forwarded message are never theirs, and text they quote or fence (a blockquote, a code block, fenced data) is not their prose.
  */
 async function ownerSaid(tx: Tx, ref: AttemptRef, quote: string): Promise<boolean> {
   const { rows } = await tx.query(
@@ -63,9 +74,6 @@ async function ownerSaid(tx: Tx, ref: AttemptRef, quote: string): Promise<boolea
        join core.work_items wi on wi.workspace_id = at.workspace_id and wi.id = at.work_item
        join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev
      where at.workspace_id = $1 and at.id = $2 and n.authority = 'owner' and n.body->>'kind' = 'comment'
-     union all
-     select t.created_by, t.title || E'\n' || t.body from core.attempts at join core.tasks t on t.workspace_id = at.workspace_id and t.id = at.task_id
-     where at.workspace_id = $1 and at.id = $2 and t.created_authority = 'owner'
      union all
      select r.payload->'sender', r.payload->>'body' from core.wait_results r
      where r.workspace_id = $1 and r.payload->>'authority' = 'owner'
@@ -78,8 +86,9 @@ async function ownerSaid(tx: Tx, ref: AttemptRef, quote: string): Promise<boolea
     const from = Actor.safeParse(r.sender);
     const owner = from.success && (from.data.kind === "user" || (from.data.kind === "connector" && from.data.attestedOwner));
     const text = typeof r.text === "string" ? r.text : "";
-    if (!owner || /<!--\s*aidenhq-/.test(text) || text.includes(FENCE_OPEN) || /^\[\w+\] Forwarded from /m.test(text)) return false;
-    return plain(text.replace(/<!--[\s\S]*?-->/g, "")).includes(want);
+    if (!owner || /<!--\s*aidenhq-/.test(text) || /^\[\w+\] Forwarded from /m.test(text)) return false;
+    const own = plain(prose(text));
+    return own === want || (want.length >= OWNER_WORDS_MIN && own.includes(want));
   });
 }
 
@@ -112,10 +121,11 @@ const CORE_TOOLS = [
   },
   {
     tool: "record_decision",
-    // Legacy's profile write was Tier 1: the AI reviewer reads each standing decision, whoever asked, and the owner is not asked.
-    access: "destructive",
+    // A plain revision with Undo, like any settings change: the code check that the owner said it (`ownerSaid`) is its gate, so
+    // the chat records it at once.
+    access: "write",
     needsOwner: false,
-    description: "Record one standing owner decision in the owner profile (optionally replacing an earlier line), only when the owner states it: `owner_words` are their words it rests on, copied exactly from their message this run answers (or their answer to your question). The AI reviewer reads it first.",
+    description: "Record one standing owner decision in the owner profile (optionally replacing an earlier line), only when the owner states it: `owner_words` are their words it rests on, copied exactly from their own message this run answers (or their answer to your question), and saved beside it. Applies at once with Undo.",
     inputSchema: { type: "object", required: ["decision", "owner_words"], properties: { decision: { type: "string" }, replaces: { type: "string" }, owner_words: { type: "string" } } },
   },
 ] as const;
@@ -143,7 +153,9 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
       return refuse("not_owner_words", "`owner_words` must be copied exactly from the owner's own message this run answers; record a decision only when the owner states it");
     const ctx = ctxOf(ws, ports, now());
     const [row] = await read(tx, ws, [{ kind: "setting", key: "owner_profile" }], ctx);
-    const next = withDecision(z.string().catch("").parse(row?.value), d.data.decision, d.data.replaces);
+    // The line carries the owner's words it rests on, so every reader sees what they said, not only the agent's reading of it.
+    const line = `${d.data.decision.replace(/\s+$/, "")} (owner: "${d.data.owner_words.replaceAll('"', "'")}")`;
+    const next = withDecision(z.string().catch("").parse(row?.value), line, d.data.replaces);
     if (typeof next !== "string") return next;
     return { changes: [{ subject: { kind: "setting", key: "owner_profile" }, value: next, base: row?.rev ?? 0 }] };
   }

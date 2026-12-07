@@ -200,7 +200,8 @@ const LEGACY_DEPLOY = "fleet_steward.fleet_generation_status";
 const GENERATION = /\{"n":(\d+),"at":"([^"]+)","product":"([0-9a-f]+)","health":"(\w+)","reason":(null|"(?:[^"\\]|\\.)*")/g;
 /** A recorded legacy generation read as the core's deploy: the newest generation is the release, the pin past it an update waiting. */
 export function deployOf(recorded: string): Deploy | undefined {
-  const [top, before] = [...recorded.matchAll(GENERATION)];
+  // A refused or failed apply never switched the product: the running release is the newest one that is live or going live.
+  const [top, before] = [...recorded.matchAll(GENERATION)].filter((m) => m[4] === "good" || m[4] === "pending");
   if (!top) return undefined;
   const pin = /"pin":"([0-9a-f]+)"/.exec(recorded)?.[1] ?? null;
   const product = top[3] ?? "";
