@@ -28,12 +28,15 @@ function addressShaped(text: string, at: number, length: number): boolean {
 /** Text as GitHub receives it: invisible format and control characters dropped, so none can hide a match. */
 const normal = (t: string) => t.replace(/[^\P{Cc}\n\t]|\p{Cf}/gu, "");
 
+/** What a caller's own public text may keep (the product's documentation and backplane addresses). */
+type Keep = (found: string) => boolean;
+
 /** The text with instance details removed: longest match first, repeated until none is left (a removed host can expose a
  *  path), by a marker shorter than any match so no field outgrows its limit. */
-export function withoutInstanceDetails(text: string): string {
+export function withoutInstanceDetails(text: string, keep: Keep = () => false): string {
   let out = normal(text);
   for (let i = 0; i < 3; i++) {
-    const found = instanceDetailsIn(out).sort((a, b) => b.length - a.length);
+    const found = instanceDetailsIn(out).filter((f) => !keep(f)).sort((a, b) => b.length - a.length);
     if (!found.length) break;
     out = out.replace(new RegExp(found.map((f) => f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g"), "[x]");
   }
@@ -55,8 +58,8 @@ function rendered(text: string): string {
 }
 
 /** Refuses text that still names the instance, as written or as GitHub displays it (the backstop after `withoutInstanceDetails`); returns the text unchanged. */
-export function noInstanceDetails(text: string, what: string, refuse: (why: string) => never): string {
+export function noInstanceDetails(text: string, what: string, refuse: (why: string) => never, keep: Keep = () => false): string {
   const written = normal(text);
-  const left = [...new Set([...instanceDetailsIn(written), ...instanceDetailsIn(rendered(written))])];
+  const left = [...new Set([...instanceDetailsIn(written), ...instanceDetailsIn(rendered(written))])].filter((f) => !keep(f));
   return left.length ? refuse(`instance details in a GitHub ${what}: ${left.slice(0, 8).join(", ")}. A GitHub thread is outside the instance; leave out its hosts, addresses and paths.`) : text;
 }

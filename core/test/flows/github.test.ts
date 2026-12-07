@@ -126,6 +126,18 @@ test("an issue's body is replaced only on an AidenHQ issue with its marker; labe
   expect(json(labels)).toEqual({ labels: ["stale"] });
 }, 60_000);
 
+test("a product bug report has the instance's home paths taken out of its log and keeps the documentation addresses it reproduces with", async () => {
+  g = await githubWorld();
+  await g.setting("github_product_repo", "acme/product");
+  g.vendor.state.answer = (r) => (path(r) === "/search/issues" ? { status: 200, body: { items: [{ number: 40, html_url: "u", state: "open", body: "x\n\nproduct-bug:route" }] } } : { status: 201, body: { id: 77, html_url: "u" } });
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. route to 203.0.113.9", log: "cannot open /home/ann/app/run.log" };
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:route", title: "Route", body: "Routing fails.", evidence })).toMatchObject({ kind: "ok" });
+  const text = String(json(writes(g)[0]).body);
+  expect(text).toContain("cannot open [x]");
+  expect(text).toContain("route to 203.0.113.9");
+  expect(text).not.toContain("/home/ann");
+}, 60_000);
+
 test("a product bug refuses owner data before anything is sent, and a known fingerprint becomes a comment on its issue", async () => {
   g = await githubWorld();
   await g.setting("github_product_repo", "acme/product");
