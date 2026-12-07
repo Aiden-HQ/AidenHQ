@@ -143,6 +143,7 @@ connections:
             /merge_method: [squash, merge, rebase]
             /commit_message: ["AidenHQ-Merge: [0-9a-f-]{36}"]
       pr_close:
+        recheck: true
         none: closes a pull request; it carries no text
         verify:
           format: json
@@ -152,6 +153,7 @@ connections:
           fixed:
             /state: closed
       branch_delete:
+        recheck: true
         none: deletes a branch; it carries no text
         verify:
           format: json

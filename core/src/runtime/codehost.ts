@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { refuse, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, type ModuleHost } from "../modhost/index.ts";
-import { markUntrusted, openPrFacts, publishScopeRefusal, type CodeHost, type PublishFacts, type PushScope } from "../sandbox/index.ts";
+import { markUntrusted, publishScopeRefusal, unverifiedFacts, type CodeHost, type PublishFacts, type PushScope } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
 
 // The kernel's side of the code host module: who owns a branch's open PRs (`publish_facts`, answered by the module that
@@ -36,7 +36,6 @@ const FactsAnswer = z.strictObject({ adopted: z.boolean().optional(), handoff: z
  * times out or answers out of shape throws: the push is refused, never read as "no open PR".
  */
 export function moduleFacts(host: ModuleHost, codeHost: CodeHost): PublishFacts {
-  const floor = openPrFacts(codeHost);
   return {
     async facts(repo, branch, task) {
       // The open PRs on the branch, read by the kernel: a module vouches for every one of them or for none.
@@ -61,7 +60,7 @@ export function moduleFacts(host: ModuleHost, codeHost: CodeHost): PublishFacts 
       if (ship) return { ship: { ...ship, task } };
       if (answers.some((a) => a.adopted)) return { adopted: true };
       if (answers.some((a) => a.handoff)) return { handoff: true };
-      return floor.facts(repo, branch, task);
+      return unverifiedFacts(open, branch);
     },
   };
 }

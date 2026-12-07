@@ -164,6 +164,9 @@ const Connection = z
       .optional(),
   })
   .superRefine((c, ctx) => {
+    for (const [t, send] of Object.entries(c.sends)) {
+      if (send.recheck && c.transport.kind !== "http") ctx.addIssue({ code: "custom", path: ["sends", t, "recheck"], message: "recheck runs before an http plan is sent: only an http connection's tool can declare it" });
+    }
     const { read, write, destructive, named = [], review = {} } = c.tools;
     const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
     const lists = { read, write, destructive };

@@ -166,7 +166,7 @@ export const codehostWrites: Record<string, Write> = {
       if (!a.method || !a.mark) throw new Refused("the merge was not checked: ask for it again");
       return { requests: [request("PUT", `/repos/${owner}/${name}/pulls/${a.number}/merge`, { sha: a.head, merge_method: a.method, commit_message: a.mark })] };
     },
-    async (a, { gh, ctx }) => {
+    async (a, { gh, ctx }, recheck) => {
       const { owner, name } = splitRepo(a.repo);
       await publishable(ctx, `${owner}/${name}`);
       const state = MergeState.parse(await gh.graphql("merge_state", { owner, name, number: a.number }));
@@ -174,8 +174,10 @@ export const codehostWrites: Record<string, Write> = {
       const pre = decide(state, a.head, Date.now(), "none");
       const d = pre.do === "merge" ? decide(state, a.head, Date.now(), await reviewOf(ctx, `${owner}/${name}`, a.number, a.head)) : pre;
       if (d.do !== "merge") throw new Refused(`${d.do === "done" ? "done" : d.do}: ${owner}/${name}#${a.number} ${d.why}`);
-      // The mark is how a lost answer is proved this task's merge, never another actor's.
-      return { ...a, repo: `${owner}/${name}`, method: d.method, mark: markOf(ctx.call.ref?.task ?? "module", `${owner}/${name}`, a.number, a.head) };
+      // The mark is how a lost answer is proved this task's merge, never another actor's. The recheck before sending keeps
+      // the decided mark, whoever sends it (a chat's self-task resuming the owner's decision).
+      const mark = recheck && a.mark ? a.mark : markOf(ctx.call.ref?.task ?? "module", `${owner}/${name}`, a.number, a.head);
+      return { ...a, repo: `${owner}/${name}`, method: d.method, mark };
     },
   ),
   pr_close: write(
@@ -239,23 +241,24 @@ export async function proveWrite(tool: string, args: unknown, c: Ctx): Promise<P
 const Opened = z.object({ repo: z.string(), head: z.string() });
 const Created = z.looseObject({ number: z.number().int().positive() });
 
-/** `hook:delivered`: a PR GitHub confirmed opening is recorded with its number and the task that opened it. */
-export async function recordDelivered(tool: string, args: unknown, result: unknown, ctx: HostApi): Promise<void> {
+/** `hook:delivered`: a PR GitHub confirmed opening is recorded with its number and the task that opened it (the write's own,
+ *  never the attempt that happened to send it, such as a chat's self-task resuming an owner's decision). */
+export async function recordDelivered(tool: string, args: unknown, result: unknown, task: string | null, ctx: HostApi): Promise<void> {
   if (tool !== "pr_open") return;
   const a = Opened.safeParse(args);
   const pr = Created.safeParse(result);
-  const task = ctx.call.ref?.task;
   if (!a.success || !pr.success || !task) return;
   await ctx.db.query("insert into pr_tasks (repo, number, branch, task_id) values ($1, $2, $3, $4) on conflict (repo, number) do nothing", [a.data.repo.toLowerCase(), pr.data.number, a.data.head, task]);
 }
 
 /**
- * `codehost:facts`: a branch is this task's to push onto only while every open PR on it (`open`, as the kernel read them)
- * is one this task opened. Anything else is the kernel's floor.
+ * `codehost:facts`: a branch is this task's to push onto only while every open PR on it (`open`, as the kernel read them,
+ * each with the repository it targets) is one this task opened in this repository. Anything else is the kernel's floor.
  */
 export async function publishFacts(input: unknown, ctx: HostApi): Promise<{ adopted?: true }> {
-  const q = z.object({ repo: z.string(), branch: z.string(), task: z.string(), open: z.array(z.number().int()) }).parse(input);
-  if (!q.open.length) return {};
-  const { rows } = await ctx.db.query("select number from pr_tasks where repo = $1 and branch = $2 and task_id::text = $3 and number = any($4::int[])", [q.repo.toLowerCase(), q.branch, q.task, q.open]);
-  return rows.length === q.open.length ? { adopted: true } : {};
+  const q = z.object({ repo: z.string(), branch: z.string(), task: z.string(), open: z.array(z.object({ number: z.number().int(), repo: z.string() })) }).parse(input);
+  if (!q.open.length || q.open.some((p) => p.repo.toLowerCase() !== q.repo.toLowerCase())) return {};
+  const numbers = q.open.map((p) => p.number);
+  const { rows } = await ctx.db.query("select number from pr_tasks where repo = $1 and branch = $2 and task_id::text = $3 and number = any($4::int[])", [q.repo.toLowerCase(), q.branch, q.task, numbers]);
+  return rows.length === numbers.length ? { adopted: true } : {};
 }

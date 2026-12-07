@@ -9,7 +9,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { writeDigest } from "@aidenhq/core-sdk";
 import type { Executor, ToolCall } from "../writes/index.ts";
 import type { LauncherClient } from "./client.ts";
-import { repoScope, type CodeHost } from "./codehost.ts";
+import { repoScope, type CodeHost, type OpenPull } from "./codehost.ts";
 import type { GitCache } from "./git.ts";
 import { publishParts, type Branch, type Part, type Ship } from "./publish.ts";
 import { CODE, CodeResult } from "./session.ts";
@@ -58,13 +58,12 @@ const PREFLIGHT_MS = 4 * 60_000;
 // Phase 6's default: an open PR on the branch has an owner nobody can verify until 3b binds the port, so any push onto it
 // is refused as legacy refuses it without Ship.
 export function openPrFacts(codeHost: CodeHost): PublishFacts {
-  return {
-    async facts(repo, branch) {
-      const open = await codeHost.openPulls(repo, branch);
-      const n = open[0];
-      return n === undefined ? {} : { ship: { number: n, generation: 0, expected: "", branch } };
-    },
-  };
+  return { facts: async (repo, branch) => unverifiedFacts(await codeHost.openPulls(repo, branch), branch) };
+}
+/** What the open PRs on a branch say with nobody vouching for them: the first one refuses any push onto it. */
+export function unverifiedFacts(open: OpenPull[], branch: string): Awaited<ReturnType<PublishFacts["facts"]>> {
+  const n = open[0]?.number;
+  return n === undefined ? {} : { ship: { number: n, generation: 0, expected: "", branch } };
 }
 
 // A push lands on the session's own repo and branch; one onto a PR whose head lives elsewhere is 3b's.

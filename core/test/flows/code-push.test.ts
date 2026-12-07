@@ -210,7 +210,7 @@ test("publish rules refuse what legacy refuses", async () => {
 }, 60_000);
 
 test("an open PR inside the namespace needs a verified owner", async () => {
-  const pulls = (local: CodeHost): CodeHost => ({ ...local, openPulls: async () => [5] });
+  const pulls = (local: CodeHost): CodeHost => ({ ...local, openPulls: async () => [{ number: 5, repo: "local/demo" }] });
   const r = await setup({ codeHost: pulls });
   const p = await pusher(r);
   await session(r, { id: "sbx_pr", task: p.task, agent: p.agent, branch: `agent/${p.number}/topic` });

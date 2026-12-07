@@ -36,6 +36,7 @@ type Deps = {
 
 const Row = z.object({
   id: z.string(),
+  task_id: z.string().nullable(),
   origin: z.object({ kind: z.string() }).loose().nullable(),
   // The attempt that claimed the send (the intent's own, a successor's, or a self-task's), and its standing.
   claimant: z.object({ agent: z.string(), task: z.string(), attempt: z.string(), fence: z.number(), authority: Authority }).nullable(),
@@ -150,7 +151,7 @@ export function createExecutor(d: Deps): Executor {
 
   const load = async (id: string): Promise<Row | undefined> => {
     const { rows } = await d.store.pool.query(
-      `select w.id, w.origin, w.connection, w.tool, w.account, w.args, w.rendered, w.digest, w.effect_key, w.authority, w.signed,
+      `select w.id, w.task_id, w.origin, w.connection, w.tool, w.account, w.args, w.rendered, w.digest, w.effect_key, w.authority, w.signed,
               t.tool is not null as offered, t.drift, t.signs,
               case when a.id is null then null else json_build_object('agent', a.agent_id, 'task', a.task_id, 'attempt', a.id, 'fence', a.fence, 'authority', a.authority) end as claimant
        from core.writes w
@@ -190,17 +191,18 @@ export function createExecutor(d: Deps): Executor {
   // A tool that declares `recheck`: its `hook:args` again, with the stored arguments, right before the first request. A
   // refusal, a failure or any change sends nothing; it only ever vetoes, so what is sent stays what was decided.
   async function recheck(r: Row, m: LoadedModule): Promise<string | undefined> {
-    const out = await d.workers.invoke(m.name, "hook:args", { connection: r.connection, tool: r.tool, args: r.args, ...(r.account ? { account: r.account } : {}) }, d.timeoutOf(r.connection), callOpts(r));
+    const out = await d.workers.invoke(m.name, "hook:args", { connection: r.connection, tool: r.tool, args: r.args, ...(r.account ? { account: r.account } : {}), recheck: true }, d.timeoutOf(r.connection), callOpts(r));
     if (!("ok" in out)) return `the last check before sending could not run, so nothing was sent: ${out.why}`;
     if (isMap(out.value) && typeof out.value.refuse === "string") return `no longer allowed, so nothing was sent: ${out.value.refuse}`;
     if (isMap(out.value) && "args" in out.value && !isDeepStrictEqual(out.value.args, r.args)) return "what this write does changed since it was decided, so nothing was sent: ask for it again";
     return undefined;
   }
 
-  // A delivered http write, told to its module (`hook:delivered`) so it can record what the vendor made (a PR's number).
-  // Awaited; a failure is logged and changes nothing about the delivery.
+  // A delivered http write, told to its module (`hook:delivered`) with the task the write is on (never the claimant's,
+  // which may be a self-task resuming it) so it can record what the vendor made (a PR's number). Awaited; a failure is
+  // logged and changes nothing about the delivery.
   async function delivered(r: Row, m: LoadedModule, result: unknown): Promise<void> {
-    const out = await d.workers.invoke(m.name, "hook:delivered", { connection: r.connection, tool: r.tool, args: r.args, result }, d.timeoutOf(r.connection), callOpts(r));
+    const out = await d.workers.invoke(m.name, "hook:delivered", { connection: r.connection, tool: r.tool, args: r.args, result, task: r.task_id }, d.timeoutOf(r.connection), callOpts(r));
     if (!("ok" in out) && out.error !== "no_handler") console.error(`executor: ${r.connection}.${r.tool}'s hook:delivered failed: ${out.why}`);
   }
 

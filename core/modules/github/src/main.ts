@@ -53,16 +53,16 @@ export function github(api: Api): ModuleDef {
       },
       // A write GitHub confirmed: a PR it opened is recorded with its number.
       delivered: async (input, ctx) => {
-        const c = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), result: z.unknown() }).safeParse(input);
-        if (c.success && c.data.connection === CONNECTION) await recordDelivered(c.data.tool, c.data.args, c.data.result, ctx);
+        const c = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), result: z.unknown(), task: z.string().nullable() }).safeParse(input);
+        if (c.success && c.data.connection === CONNECTION) await recordDelivered(c.data.tool, c.data.args, c.data.result, c.data.task, ctx);
         return {};
       },
       args: async (input, ctx) => {
-        const c = z.object({ connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()) }).safeParse(input);
+        const c = z.object({ connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), recheck: z.boolean().optional() }).safeParse(input);
         const fill = c.success && c.data.connection === CONNECTION ? writes[c.data.tool]?.args : undefined;
         if (!c.success || !fill) return {};
         try {
-          return { args: await fill(c.data.args, ctxOf(ctx)) };
+          return { args: await fill(c.data.args, ctxOf(ctx), c.data.recheck === true) };
         } catch (err) {
           if (err instanceof Refused) return { refuse: err.message };
           throw err;

@@ -87,7 +87,7 @@ test("a PR opens from the task's own branch, signed, and records its task once; 
   expect(rows.rows).toEqual([{ repo: "acme/api", number: 7, branch: expect.stringMatching(/^agent\/\d+\/fix$/), task_id: first.task }]);
   // Who owns that branch, as the push gate asks: this task, while every open PR on it is this task's.
   const facts = async (task: string, open: number[]) => {
-    const r = await g!.h.host.workers.invoke("github", "codehost:facts", { repo: "ACME/api", branch: rows.rows[0]?.branch, task, open }, 10_000);
+    const r = await g!.h.host.workers.invoke("github", "codehost:facts", { repo: "ACME/api", branch: rows.rows[0]?.branch, task, open: open.map((number) => ({ number, repo: "acme/api" })) }, 10_000);
     return "ok" in r ? r.value : r.why;
   };
   expect(await facts(first.task, [7])).toEqual({ adopted: true });
@@ -247,15 +247,18 @@ test("publish facts fail closed: an adoption wins, then the task's own PR, else 
     },
   });
   const w = g;
-  const open: Record<string, number[]> = { "agent/1/fix": [7], adopted: [4], taskless: [5], "agent/1/other": [9] };
+  const pr = (number: number, repo = "acme/api") => ({ number, repo });
+  const open: Record<string, { number: number; repo: string }[]> = { "agent/1/fix": [pr(7)], adopted: [pr(4)], taskless: [pr(5)], "agent/1/other": [pr(9)], "agent/1/upstream": [pr(8, "upstream/api")] };
   const codeHost: CodeHost = { reach: async () => true, defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date() }), remote: () => "", openPulls: async (_repo, branch) => open[branch] ?? [] };
   const facts = moduleFacts(w.h.host, codeHost);
   const task = TaskId.parse("00000000-0000-4000-8000-000000000001");
-  await w.h.db.owner.pool.query("insert into mod_github.pr_tasks (repo, number, branch, task_id) values ('acme/api', 7, 'agent/1/fix', $1)", [task]);
+  await w.h.db.owner.pool.query("insert into mod_github.pr_tasks (repo, number, branch, task_id) values ('acme/api', 7, 'agent/1/fix', $1), ('acme/api', 8, 'agent/1/upstream', $1)", [task]);
   expect(await facts.facts("acme/api", "agent/1/fix", task)).toEqual({ adopted: true });
   // The write's task is the kernel's; an adoption naming no task it was filed on refuses.
   expect(await facts.facts("acme/api", "adopted", task)).toEqual({ ship: { number: 4, generation: 2, expected: "e", current: 2, filedOn: ["t1"], task } });
   await expect(facts.facts("acme/api", "taskless", task)).rejects.toThrow(/names no task/);
+  // The same number on a PR into another repository of the network is not this task's.
+  expect(await facts.facts("acme/api", "agent/1/upstream", task)).toMatchObject({ ship: { number: 8 } });
   // The floor: an open PR nobody vouches for.
   expect(await facts.facts("acme/api", "agent/1/other", task)).toMatchObject({ ship: { number: 9 } });
   await w.h.db.owner.pool.query("drop table mod_github.pr_tasks");
@@ -327,4 +330,13 @@ test("a task updates only a PR it opened", async () => {
   const other = await callIn(w, "pr_update", () => ({ repo: "acme/api", number: 7, title: "Taken over" }));
   expect(other.result).toMatchObject({ kind: "refused", why: expect.stringContaining("isn't a pull request this task opened") });
   expect(sent(w).filter((r) => r.method === "PATCH")).toHaveLength(1);
+}, 60_000);
+
+test("a branch deletion whose repo left the install's scope while it waited sends nothing", async () => {
+  let listed = true;
+  g = await githubWorld({ publish: { listed: () => listed }, review: async () => void (listed = false) });
+  const w = g;
+  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api" ? { status: 200, body: { default_branch: "main" } } : { status: 204, body: "" });
+  expect(await w.call("branch_delete", { repo: "acme/api", branch: "agent/3/fix" })).toMatchObject({ kind: "failed", error: expect.stringContaining("not one of this install's repositories") });
+  expect(sent(w)).toHaveLength(0);
 }, 60_000);

@@ -169,8 +169,9 @@ export function decide(s: MergeState, head: string, now: number, review: Review)
   if ((pr.labels?.nodes ?? []).some((l) => l.name === HOLD_LABEL)) return { do: "wait", why: `it carries the \`${HOLD_LABEL}\` label: merged once the label is removed` };
   const rollup = rollupOf(pr);
   if (rollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its head, so not all of them can be read" };
-  if (pr.baseRef?.target?.statusCheckRollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its base, so its aggregate gate can't be ruled out" };
   const all = contextChecks(rollup).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status"));
+  // The base is read only to tell whether an aggregate gate is still to come on a head that lacks it.
+  if (!all.some((c) => c.name === GATE_CHECK) && pr.baseRef?.target?.statusCheckRollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its base, so its aggregate gate can't be ruled out" };
   // The base's rollup has the aggregate gate and the head's does not yet: its jobs are still running.
   const gateComing = names(pr.baseRef?.target?.statusCheckRollup).includes(GATE_CHECK) && !all.some((c) => c.name === GATE_CHECK);
   const named = latestChecks(judgedRuns(all));
