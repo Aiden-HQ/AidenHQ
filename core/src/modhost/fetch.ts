@@ -319,13 +319,13 @@ export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Se
 // A folder's identity (registry.ts `treeDigest`): every file's relative path and bytes; a link or special file anywhere
 // refuses it. The share export digests a local module's pinned files the same way (share.ts `pinDigest`).
 function digestOf(dir: string): string {
-  const files: { path: string; bytes: Buffer }[] = [];
+  const files: { path: string; bytes: () => Buffer }[] = [];
   const walk = (d: string) => {
     for (const name of readdirSync(d)) {
       const p = join(d, name);
       const st = lstatSync(p);
       if (st.isDirectory()) walk(p);
-      else if (st.isFile()) files.push({ path: relative(dir, p), bytes: readFileSync(p) });
+      else if (st.isFile()) files.push({ path: relative(dir, p), bytes: () => readFileSync(p) });
       else throw new Error(`${relative(dir, p)} is not a plain file`);
     }
   };
