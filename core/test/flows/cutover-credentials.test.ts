@@ -84,7 +84,7 @@ afterEach(async () => {
   open = undefined;
 });
 
-async function carry(o: { probe?: (c: string) => { kind: string; error?: string } } = {}) {
+async function carry(o: { probe?: (c: string) => { kind: "ok" | "skipped" | "failed"; why?: string } } = {}) {
   open = await importedWorld();
   const i = open;
   const dir = mkdtempSync(join(tmpdir(), "legacy-vault-"));
@@ -140,7 +140,7 @@ describe("carrying legacy's sign-ins", () => {
     expect(tokenOf(i, "slack_bot", "default")?.access_token).toBe(`xoxb-${SECRET}`);
     expect(i.vault.get("secrets/slack/slack_signing_secret")).toBeUndefined();
     expect(await i.q("select ref, why from cutover.report where kind = 'connection' order by ref")).toEqual([
-      { ref: "glean/default", why: "its address setting is not set in the new core: set it and connect again" },
+      { ref: "glean/default", why: "legacy kept no address for it, and the new connection reads one from the setting glean_mcp_url: set it and connect again" },
       { ref: "google_workspace/b-x.test", why: "legacy itself had it signed out (expired): carried as it was; connect it again" },
       { ref: "google_workspace/default", why: "legacy itself had it signed out (expired): carried as it was; connect it again" },
       { ref: "linear/default", why: "its sign-in is for https://old.linear.example/sse; the new connection reads https://mcp.linear.example/mcp: connect it again" },
@@ -190,7 +190,7 @@ describe("verifying the carried sign-ins", () => {
   });
 
   test("a probe that fails fails verification, unless the import already named the connection to connect again", async () => {
-    const { i, port, run } = await carry({ probe: (c) => (c === "notion" || c === "google_workspace" ? { kind: "failed", error: "401 unauthorized" } : { kind: "ok" }) });
+    const { i, port, run } = await carry({ probe: (c) => (c === "notion" || c === "google_workspace" ? { kind: "failed" as const, why: "401 unauthorized" } : { kind: "ok" as const }) });
     await run();
     const carried = () => credentialsCheck({ ws: i.w.ws, store: i.w.core.store, vault: i.vault, credentials: port, now: () => new Date() });
     const check = (await verifyImport(i.owner, i.src, { vault: i.vault, carried })).checks.find((c) => c.name === "credentials");

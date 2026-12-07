@@ -22,7 +22,7 @@ export function manifestOf(yaml: string): Manifest {
   return p.manifest;
 }
 
-export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault: TestVault; manifests: Manifest[]; probe?: (connection: string) => { kind: string; error?: string } }): Promise<CredentialsPort & { probes: string[] }> {
+export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault: TestVault; manifests: Manifest[]; probe?: (connection: string) => { kind: "ok" | "skipped" | "failed"; why?: string } }): Promise<CredentialsPort & { probes: string[] }> {
   const modules = new Map(d.manifests.map((m) => [m.name, { manifest: m }]));
   const ownerOf = (c: string) => [...modules.values()].find((m) => m.manifest.connections?.[c]);
   // as: the credential store reads only `ownerOf` of the registry and never the network for a save.

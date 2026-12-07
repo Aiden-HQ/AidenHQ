@@ -27,8 +27,12 @@ export type CredentialsPort = {
   binding(connection: string): Binding;
   put(connection: string, account: string, token: StoredToken): Promise<boolean>;
   saveSecret(module: string, name: string, value: string): Promise<{ ok: true } | { kind: "refused"; why: string }>;
-  /** The connection's declared health read, as the owner's own read; never reached for a token about to expire. */
-  probe(connection: string, tool: string, args: unknown): Promise<{ kind: string; error?: string; why?: string }>;
+  /**
+   * The connection's declared health read, as the owner's own read; never reached for a token about to expire. `skipped` when
+   * the kernel did not send it (the tool not listed yet while held, a transport its client does not read): only a vendor's
+   * answer is a failure.
+   */
+  probe(connection: string, tool: string, args: unknown): Promise<{ kind: "ok" | "skipped" | "failed"; why?: string }>;
 };
 export type Binding = Pick<StoredToken, "endpoint" | "resource" | "tenant" | "auth">;
 
@@ -150,15 +154,21 @@ function mismatch(t: LegacyToken, decl: Connection, b: Binding): string | undefi
 }
 
 const SETTING = /^\$\{settings\.([A-Za-z0-9_.-]+)\}$/;
-/** A connection whose address is one setting the install has not set yet: legacy's token names the address it was for. */
-async function fillAddress(ctx: StepCtx, port: CredentialsPort, connection: string, t: LegacyToken): Promise<void> {
+/**
+ * A connection whose address is one setting the install has not set: legacy kept that address in its vault under the
+ * setting's own name (`glean_mcp_url`), which becomes the setting. Returns the setting's name when it is still unset.
+ */
+async function fillAddress(ctx: StepCtx, port: CredentialsPort, dir: string, connection: string): Promise<string | undefined> {
   const raw = [...port.manifests().values()].map((m) => m.connections?.[connection]).find(Boolean);
   const key = raw?.transport.kind === "mcp" ? SETTING.exec(raw.transport.url)?.[1] : undefined;
-  if (!key || port.binding(connection).endpoint || !t.endpoint || !URL.canParse(t.endpoint)) return;
-  const saved = await saveIfDiffers(ctx, { kind: "setting", key }, t.endpoint);
-  if (saved !== "saved") return;
+  if (!key || port.binding(connection).endpoint) return undefined;
+  const file = join(dir, key);
+  const value = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
+  if (!URL.canParse(value)) return key;
+  if ((await saveIfDiffers(ctx, { kind: "setting", key }, value)) !== "saved") return key;
   // The kernel's view of its settings follows the saved row a moment later.
   for (let i = 0; i < 100 && !port.binding(connection).endpoint; i++) await Bun.sleep(100);
+  return port.binding(connection).endpoint ? undefined : key;
 }
 
 /** Legacy connections whose own last state was signed out (`connection_state`, `<connection>:<cause>`): carried, and named to connect again. */
@@ -222,11 +232,11 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
       await list("connection", ref, "its module is not enabled in the new core: enable it and connect it");
       continue;
     }
-    await fillAddress(ctx, port, f.connection, f.token);
+    const unset = await fillAddress(ctx, port, dir, f.connection);
     const b = port.binding(f.connection);
-    if (!b.endpoint) {
+    if (unset || !b.endpoint) {
       drop("no address");
-      await list("connection", ref, "its address setting is not set in the new core: set it and connect again");
+      await list("connection", ref, `legacy kept no address for it, and the new connection reads one from the setting ${unset ?? "its address"}: set it and connect again`);
       continue;
     }
     const wrong = mismatch(f.token, decl, b);
@@ -311,8 +321,8 @@ export async function carriedStates(d: { store: StepCtx["store"]; ws: StepCtx["w
     }
     let r = await d.port.probe(connection, health.tool, health.args ?? {});
     // One retry: a vendor's passing blip is not the carried token's fault.
-    if (r.kind !== "ok") r = await Bun.sleep(2000).then(() => d.port.probe(connection, health.tool, health.args ?? {}));
-    out.push(state(undefined, r.kind === "ok" ? "ok" : `${health.tool} failed: ${(r.error ?? r.why ?? r.kind).slice(0, 200)}`));
+    if (r.kind === "failed") r = await Bun.sleep(2000).then(() => d.port.probe(connection, health.tool, health.args ?? {}));
+    out.push(state(undefined, r.kind === "failed" ? `${health.tool} failed: ${(r.why ?? "").slice(0, 200)}` : r.kind));
   }
   return out;
 }
@@ -330,10 +340,13 @@ export function hostCredentials(host: {
     binding: (connection) => host.credentials.binding(connection),
     put: (connection, account, token) => host.credentials.put(connection, account, token),
     saveSecret: (module, name, value) => host.saveSecret(module, name, value),
-    // A transport the kernel's client does not read yet can't be probed: the bound token stands.
+    // Only a call that reached the vendor answers for the token: a refusal before it (a tool not listed while held, a transport
+    // the client does not read) leaves the bound token standing.
     probe: async (connection, tool, args) => {
       const r = await host.readOwner({ connection, tool, args });
-      return r.kind === "refused" && r.code === "not_wired" ? { kind: "ok" } : r;
+      if (r.kind === "ok") return { kind: "ok" };
+      if (r.kind === "failed") return { kind: "failed", why: r.error ?? "" };
+      return { kind: "skipped", why: r.why ?? r.kind };
     },
   };
 }
