@@ -38,4 +38,6 @@ test("chief-of-staff loads on the first start, after google's tools are publishe
   h = await hostWorld({ dirs: { official: dir } });
   const rows = await h.q("select name, state, why from core.modules where name = any($1) order by name", [["apps-stand-in", "aria", "chief-of-staff", "google", "meetings", "tasks"]]);
   expect(rows.map((r) => `${String(r.name)} ${String(r.state)} ${String(r.why ?? "")}`.trim())).toEqual(["apps-stand-in loaded", "aria loaded", "chief-of-staff loaded", "google loaded", "meetings loaded", "tasks loaded"]);
+  const nora = await h.q("select skills from core.agents where key = 'meetings'");
+  expect(nora[0]?.skills).toContain("tasks.owner-triage");
 });

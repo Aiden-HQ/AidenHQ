@@ -8,6 +8,7 @@ title: Meeting notes
 description: Nora turns your Google Meet transcripts and Gemini notes into meeting notes, and your action items into tasks.
 requires:
   - google
+  - tasks
 connections:
   meetings:
     transport: { kind: worker }
