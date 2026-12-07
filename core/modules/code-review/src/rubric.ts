@@ -54,7 +54,8 @@ export function waitsOn(cfg: TierCfg, rounds: number, runs: Run[], head: string)
   const unsettled = (r: Run) => r.status === "queued" || r.status === "running" || (r.status === "done" && r.posted !== "posted");
   const kept = open.flatMap((o) => (o.r && (standing || unsettled(o.r)) ? [o.r] : []));
   // Any review of an earlier head still running or being posted holds the head too: its findings gate once posted.
-  const holding = newest(runs.filter((r) => r.head !== head && unsettled(r)));
+  // A post GitHub refused on an earlier head holds nothing: it is said on that head, and a review of this one replaces it.
+  const holding = newest(runs.filter((r) => r.head !== head && unsettled(r) && r.posted !== "refused"));
   const out = [...kept, ...atHead.filter((r) => !kept.includes(r)), ...holding.filter((r) => !kept.includes(r))];
   // Without a standing opening review, the opening combos count only where they ran (at this head) or never ran at all.
   return { runs: out, missing: open.filter((o) => !o.r).map((o) => o.c) };

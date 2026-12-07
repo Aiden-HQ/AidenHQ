@@ -8,12 +8,11 @@ import type { Credentials } from "./host-api.ts";
 import type { Mcp } from "./mcp.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { ADDED_MODULE, RAW_TOOLS, rawGet, rawPlan } from "./raw-http.ts";
-import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./render-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { ownerOnly } from "./setup.ts";
 import { normaliseToolSchema } from "./tool-schema.ts";
-import type { InvokeResult, LiveCall, Workers } from "./workers.ts";
+import type { CallBy, InvokeResult, LiveCall, Workers } from "./workers.ts";
 
 // The module host's side of a tool call: `prepare` (refusal, schema, account, the module's `hook:args`), `read` (the
 // transport, `hook:result`, the size cap), and the catalog that keeps each tool's description and schema current and
@@ -35,7 +34,7 @@ type ToolHost = {
   ports: ToolPorts;
   // A read module code makes as its caller: prepared and capped like an agent's, within the caller's own call.
   // `parent` absent: a read on its own (a sign-in's probe), bounded by the connection's timeout only.
-  readFor(ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall): Promise<ToolResult>;
+  readFor(ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall, by?: CallBy): Promise<ToolResult>;
   // Every connection's tool list into the catalog, with the drift rule. `live: false` reads the lists stored last time
   // instead of asking vendors, so a start applies a known drift before it serves anything.
   // `module`: only that module's code connections, whose tools its revision's worker declares (it just went live).
@@ -43,7 +42,7 @@ type ToolHost = {
   refresh(o?: { live: boolean; module?: string; connection?: string }): Promise<void>;
   stop(): Promise<void>;
 };
-type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; timeoutOf(connection: string): number; adapterAccount?: (connection: string) => Promise<string | undefined> };
+type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; timeoutOf(connection: string): number; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }> };
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const sizeOf = (v: unknown) => Buffer.byteLength(typeof v === "string" ? v : JSON.stringify(v ?? null));
@@ -235,21 +234,21 @@ export function createToolHost(d: Deps): ToolHost {
   // A `sweep` read with no account named runs once per connected account, each invocation bound to that account's
   // credential by the kernel, under one shared deadline; every account answers in the merged result, a failure as its
   // labelled error. A tool refused for every account (not offered, not connected) is that refusal.
-  const readIn = async (ref: AttemptRef | undefined, c: ToolCall, b?: Bounds): Promise<ToolResult> => {
+  const readIn = async (ref: AttemptRef | undefined, c: ToolCall, b?: Bounds, by?: CallBy): Promise<ToolResult> => {
     const o = owner(c.connection);
     const named = c.account !== undefined || (isMap(c.args) && c.args.account !== undefined);
-    if (!o || named || o.c.accounts !== "many" || !o.c.tools.sweep?.includes(c.tool)) return readOne(ref, c, b);
+    if (!o || named || o.c.accounts !== "many" || !o.c.tools.sweep?.includes(c.tool)) return readOne(ref, c, b, by);
     // A vendor tool whose own `account` is not the kernel's selector could not be pointed at each account.
     if (o.c.transport.kind === "mcp") {
       const { rows } = await d.store.pool.query("select input_schema from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, c.connection, c.tool]);
-      if (!isSelector(rows[0]?.input_schema)) return readOne(ref, c, b);
+      if (!isSelector(rows[0]?.input_schema)) return readOne(ref, c, b, by);
     }
     const accounts = await d.creds.accounts(c.connection).catch(() => []);
-    if (accounts.length < 2) return readOne(ref, c, b);
+    if (accounts.length < 2) return readOne(ref, c, b, by);
     const end = new AbortController();
     const shared: Bounds = b ?? { deadline: Date.now() + d.timeoutOf(c.connection), signal: end.signal };
     const args = isMap(c.args) ? c.args : {};
-    const each = await Promise.all(accounts.map(async ({ account }) => ({ account, r: await readOne(ref, { ...c, args: { ...args, account } }, shared) })));
+    const each = await Promise.all(accounts.map(async ({ account }) => ({ account, r: await readOne(ref, { ...c, args: { ...args, account } }, shared, by) })));
     const first = each[0]?.r;
     if (first?.kind === "refused" && each.every((e) => e.r.kind === "refused" && e.r.code === first.code)) return first;
     // No account answering is a failure, so a check reading the sweep never takes all-failed as healthy.
@@ -270,7 +269,7 @@ export function createToolHost(d: Deps): ToolHost {
   };
 
   // The transport call, then the module's `hook:result`, then the cap.
-  const readOne = async (ref: AttemptRef | undefined, c: ToolCall, b?: Bounds): Promise<ToolResult> => {
+  const readOne = async (ref: AttemptRef | undefined, c: ToolCall, b?: Bounds, by?: CallBy): Promise<ToolResult> => {
     if (ref && ref.ws !== d.ws) return refuse("other_workspace", "this module host serves another workspace");
     const p = await prepareIn(ref, { ...c, ws: d.ws }, b);
     if ("kind" in p) return p;
@@ -293,24 +292,28 @@ export function createToolHost(d: Deps): ToolHost {
         }
       // falls through: a module's http connection reads through its worker
       case "worker": {
-        const r = await d.workers.invoke(o.m.name, `tool:${c.connection}.${c.tool}`, p.args, left(b, c.connection), { ...(ref ? { ref } : {}), bound, ...signal, read: true });
+        const r = await d.workers.invoke(o.m.name, `tool:${c.connection}.${c.tool}`, p.args, left(b, c.connection), { ...(ref ? { ref } : {}), ...(by ? { by } : {}), bound, ...signal, read: true });
         out = "ok" in r ? { kind: "ok", result: r.value } : invokeFailure(r);
         break;
       }
       case "mcp": {
         const r = await d.mcp.request(c.connection, bound.account, "tools/call", { name: c.tool, arguments: p.args }, { write: false, timeoutMs: left(b, c.connection), ...signal });
-        // A vendor that echoes the call's credential headers never hands them to the agent.
-        const secrets = o.c.transport.auth === "none" ? [] : secretsOf(await d.credentials.headers(bound).catch(() => undefined));
-        if (r.kind === "ok") out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: redactText(mcpText(r.result), secrets) } : { kind: "ok", result: redactValue(isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result), secrets) };
+        // The client has already redacted the vendor's answer of the credential it sent.
+        if (r.kind === "ok") out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: mcpText(r.result) } : { kind: "ok", result: isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result) };
         else if (r.kind === "too_big") return c.uncapped ? { kind: "failed", error: `oversized: ${c.connection}.${c.tool} answered ${r.bytes} bytes, too many for one read` } : { kind: "ok", result: oversized(c.connection, c.tool, r.bytes) };
         else if (r.kind === "rpc_error") out = { kind: "failed", error: `${c.connection} refused the call (${r.code}): ${r.message}` };
-        else if (r.kind === "http") out = { kind: "failed", error: `${c.connection} answered ${r.status}: ${redactText(r.body, secrets)}` };
+        else if (r.kind === "http") out = { kind: "failed", error: `${c.connection} answered ${r.status}: ${r.body.slice(0, 2000)}` };
         else if (r.kind === "session_ended") out = { kind: "failed", error: `${c.connection} ended the session` };
         else out = { kind: "failed", error: `${c.connection}: ${r.why}` };
         break;
       }
-      case "adapter":
-        return refuse("not_wired", `${c.connection} is an adapter connection: its reads go through the adapter client`);
+      case "adapter": {
+        if (!d.adapterRead) return refuse("not_wired", `${c.connection} is an adapter connection: its reads go through the adapter client`);
+        const r = await d.adapterRead(c.connection, c.tool, p.args, left(b, c.connection));
+        if (!r.ok) out = { kind: "failed", error: `${c.connection}: ${r.error}` };
+        else out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: mcpText(r.result) } : { kind: "ok", result: isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result) };
+        break;
+      }
       default: {
         const never: never = o.c.transport;
         return never;
@@ -367,14 +370,14 @@ export function createToolHost(d: Deps): ToolHost {
 
   // A read module code makes lives within its caller's call: never started after it, ended the moment it ends.
   // With no caller (a sign-in's probe), the read runs on its own with the connection's timeout.
-  const readFor = async (ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall): Promise<ToolResult> => {
-    if (!parent) return readIn(ref, c);
+  const readFor = async (ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall, by?: CallBy): Promise<ToolResult> => {
+    if (!parent) return readIn(ref, c, undefined, by);
     if (parent.ended || Date.now() >= parent.deadline) return cancelled();
     const stop = new AbortController();
     const hook = () => stop.abort();
     parent.cleanup.push(hook);
     try {
-      return await readIn(ref, c, { deadline: parent.deadline, signal: stop.signal });
+      return await readIn(ref, c, { deadline: parent.deadline, signal: stop.signal }, by);
     } finally {
       const i = parent.cleanup.indexOf(hook);
       if (i >= 0) parent.cleanup.splice(i, 1);

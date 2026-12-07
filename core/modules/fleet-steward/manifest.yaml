@@ -38,8 +38,7 @@ agents:
       core?: [change_settings, change_authority]
       monitoring?: [alerts, prometheus_query]
       grafana?: read
-      # The apps platform's reads, and its one identity write: confirm or reject a proposed people link.
-      apps?: [app_list, app_status, app_view, warehouse_query, person_identity_decide]
+      apps?: [app_list, app_status, app_logs, app_view, warehouse_query]
       # Where the product-bug issues the Maintainer filed stand; the prefilled link when no Maintainer can file one.
       github?: [github_product_issue_status, github_issue_list, github_issue_read]
       github_report_link?: [github_issue_link]

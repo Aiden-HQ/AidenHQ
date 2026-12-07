@@ -61,8 +61,8 @@ test("every connection granted is one a core module declares, with each tool lis
   for (const [raw, g] of Object.entries(agent.connections ?? {})) {
     const c = raw.replace(/\?$/, "");
     if (c === "core") continue;
-    // `apps` and `ship` are ports still in flight; their grants hold once they land.
-    if (c === "apps" || c === "ship") continue;
+    // Ship's port is still in flight; its grant holds once it lands.
+    if (c === "ship") continue;
     expect([c, declared.has(c)]).toEqual([c, true]);
     if (Array.isArray(g)) for (const t of g) expect([c, t, declared.get(c)?.includes(t)]).toEqual([c, t, true]);
   }
@@ -85,7 +85,7 @@ const caseDir = join(here, "evals/cases");
 
 test("each eval case runs one of the agent's skills and checks only tools it holds", () => {
   const files = readdirSync(caseDir);
-  expect(files.length).toBe(15);
+  expect(files.length).toBe(14);
   for (const f of files) {
     const c = Case.parse(JSON.parse(readFileSync(join(caseDir, f), "utf8")));
     expect(c.name).toBe(f.replace(/\.json$/, ""));

@@ -1,8 +1,8 @@
+import { text, clip } from "@aidenhq/core-sdk";
 // Alertmanager's active alerts, as rows of the `alerts` source and as the filing a delivered alert owes. Pure: no I/O.
 export type Alert = { fingerprint: string; starts_at: string; ends_at: string | null; status: "firing" | "suppressed"; alertname: string; severity: string; summary: string; labels: Record<string, string> };
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-const text = (v: unknown): string => (typeof v === "string" ? v : "");
 const strings = (v: unknown): Record<string, string> => (isMap(v) ? Object.fromEntries(Object.entries(v).flatMap(([k, x]) => (typeof x === "string" ? [[k, x]] : []))) : {});
 const iso = (v: unknown): string | null => {
   const t = typeof v === "string" ? Date.parse(v) : NaN;
@@ -29,7 +29,6 @@ export const alertKey = (a: Pick<Alert, "fingerprint" | "starts_at">): string =>
 
 export const isCritical = (a: Pick<Alert, "severity">): boolean => a.severity === "critical";
 
-const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 export function taskFor(a: Alert): { title: string; body: string } {
   const what = a.summary || a.alertname;

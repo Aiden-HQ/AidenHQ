@@ -144,7 +144,6 @@ export function createOidc(o: OidcDeps) {
     clear: () => `${COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`,
   };
 }
-export type Oidc = ReturnType<typeof createOidc>;
 
 // `amr` values meaning "a password was one of the methods" (RFC 8176 `pwd`).
 const PASSWORD_AMR = new Set(["pwd", "password"]);

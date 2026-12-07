@@ -679,6 +679,30 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
   }
 }
 
+/**
+ * Files one input on an event routine of the importing module's own, for a cutover import, which has no event to take
+ * authority from: the input is always external (the lowest), never what the worker names. Filed once per key whatever
+ * standing task the routine has had. Returns why it was refused (no such agent or routine of the module, or the routine may
+ * not run now), else undefined.
+ */
+export async function enqueueRoutineWork(w: W, b: { agent: string; routine: string; key: string; module: string; body: unknown }): Promise<string | undefined> {
+  const agent = await agentByKey(w, b.agent);
+  const standing = agent
+    ? await w.tx.query(`select s.id, s.agent_id, s.task_id, s.schedule_id, ${ROUTINE_HELD} as held, ${ROUTINE_DUE} as due_at from core.subscriptions s
+         join core.schedules sc on sc.workspace_id = s.workspace_id and sc.id = s.schedule_id and sc.module = $4
+         where s.workspace_id = $1 and s.agent_id = $2 and s.owner_kind = 'agent' and s.routine = $3 for update of s`, [w.ws, agent, b.routine, b.module])
+    : undefined;
+  const sub = standing?.rows[0] ? z.object({ id: z.string(), agent_id: AgentId, task_id: TaskId.nullable(), schedule_id: z.string().nullable(), held: z.boolean(), due_at: z.date().nullable() }).parse(standing.rows[0]) : undefined;
+  if (!agent || !sub) return `no event routine ${b.routine} of module ${b.module} for agent ${b.agent}`;
+  if ((await w.tx.query("select 1 from core.inputs where workspace_id = $1 and agent_id = $2 and key = $3 limit 1", [w.ws, agent, b.key])).rowCount) return undefined;
+  if (sub.held) return `routine ${b.routine} may not run now (paused, its agent off, or a connection it needs disconnected)`;
+  const task = await routineTask(w, sub);
+  if (!task) return `routine ${b.routine} has no standing task`;
+  await enqueue(w, { agent, task, key: b.key, hold: true, ...(sub.due_at ? { due: sub.due_at } : {}), input: { sender: { kind: "system" }, authority: "external", body: { kind: "subscriber", module: b.module, body: b.body } } });
+  await applyPending(w, { agent, task }, { kind: "due", now: w.now() });
+  return undefined;
+}
+
 async function agentByKey(w: W, key: string): Promise<AgentId | undefined> {
   const { rows } = await w.tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [w.ws, key]);
   return rows[0] ? AgentId.parse(rows[0].id) : undefined;

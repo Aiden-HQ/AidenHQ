@@ -2,14 +2,14 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import type { Config } from "./config.ts";
 import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { ensureAppNetwork, memberHosts, removeAppNetwork } from "./appnet.ts";
-import { appNetwork, appVolume, baseDir, type Ctx, imagesDir, inDir, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
+import { appNetwork, appVolume, baseDir, type Ctx, imagesDir, inDir, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
 import { type AppSpec, type AppStatus, BuildResult, CheckpointManifest, CheckResult, containerName, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 
@@ -64,6 +64,44 @@ const AppLabels = z.array(
   }),
 );
 
+// A finished build's image goes into Docker once, tagged: the record names a loaded image, never a tar. The marker that it
+// was imported lives in the launcher's own run folder, since the build's out folder is the builder's to write; the tar is
+// read through one confined descriptor, so a link the builder leaves there never points Docker at another file. An image
+// that cannot be imported is a failed build (its reason first in the log), never a result that retries forever.
+export async function loadBuild(state: string, b: Box): Promise<{ tag: string | null; why?: string }> {
+  const out = outDir(state, b.id, b.gen), marker = loadedMarker(state, b.id, b.gen);
+  if (b.exitCode !== 0 || !b.tag) return { tag: null };
+  const done = () => {
+    rmSync(join(out, "image.tar"), { force: true });
+    rmSync(baseDir(state, b.id), { recursive: true, force: true });
+    return { tag: b.tag };
+  };
+  const imported = () => {
+    mkdirSync(dirname(marker), { recursive: true });
+    writeFileSync(marker, "");
+    return done();
+  };
+  if (existsSync(marker)) return done();
+  let fd: number;
+  try {
+    fd = openConfined(out, "image.tar");
+  } catch (e) {
+    if (e instanceof Missing) return { tag: null, why: "the build left no image" };
+    throw e;
+  }
+  let l;
+  try {
+    l = await docker(["load", "-q"], { timeoutMs: 20 * 60_000, stdin: fd });
+  } finally {
+    closeSync(fd);
+  }
+  const loaded = /Loaded image(?: ID)?: (\S+)/.exec(l.stdout)?.[1];
+  if (l.exitCode !== 0 || !loaded) return { tag: null, why: `the image could not be imported: ${l.stderr.trim() || "docker load named no image"}` };
+  if (loaded !== b.tag && (await docker(["tag", loaded, b.tag])).exitCode !== 0) return { tag: null, why: `the image could not be tagged ${b.tag}` };
+  // The marker first: a restart between the two loads the tar again (idempotent), never reports a loaded image as lost.
+  return imported();
+}
+
 export function controlServer(cfg: Config, runtime: string) {
   const ctx = (): Ctx => ({ state: cfg.state, runtime, network: cfg.network.name, boxUrl: cfg.boxUrl, user: `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`, now: Date.now() });
   const latest = (list: Box[]) => list.sort((a, b) => b.gen - a.gen)[0];
@@ -85,6 +123,7 @@ export function controlServer(cfg: Config, runtime: string) {
   const freshOut = (id: string, gen: number, kind: string) => {
     const out = outDir(cfg.state, id, gen);
     rmSync(out, { recursive: true, force: true });
+    rmSync(loadedMarker(cfg.state, id, gen), { force: true });
     mkdirSync(out, { recursive: true });
     // The builder runs as its own uid, so its out folder must let it write.
     if (kind === "build") chmodSync(out, 0o777);
@@ -214,28 +253,6 @@ export function controlServer(cfg: Config, runtime: string) {
   }
   const baseDigest = (id: string) => z.object({ manifests: z.array(z.object({ digest: z.string() })).min(1) }).parse(JSON.parse(readFileSync(join(baseDir(cfg.state, id), "index.json"), "utf8"))).manifests[0]?.digest ?? "";
 
-  // A finished build's image goes into Docker once (its marker), tagged: the record names a loaded image, never a tar.
-  // An image that cannot be imported is a failed build (its reason first in the log), never a result that retries forever.
-  async function loadBuild(b: Box): Promise<{ tag: string | null; why?: string }> {
-    const out = dir(b);
-    if (b.exitCode !== 0 || !b.tag) return { tag: null };
-    if (existsSync(join(out, "loaded"))) {
-      rmSync(join(out, "image.tar"), { force: true });
-      rmSync(baseDir(cfg.state, b.id), { recursive: true, force: true });
-      return { tag: b.tag };
-    }
-    if (!existsSync(join(out, "image.tar"))) return { tag: null, why: "the build left no image" };
-    const l = await docker(["load", "-q", "-i", join(out, "image.tar")], { timeoutMs: 20 * 60_000 });
-    const loaded = /Loaded image(?: ID)?: (\S+)/.exec(l.stdout)?.[1];
-    if (l.exitCode !== 0 || !loaded) return { tag: null, why: `the image could not be imported: ${l.stderr.trim() || "docker load named no image"}` };
-    if (loaded !== b.tag && (await docker(["tag", loaded, b.tag])).exitCode !== 0) return { tag: null, why: `the image could not be tagged ${b.tag}` };
-    // The marker first: a restart between the two loads the tar again (idempotent), never reports a loaded image as lost.
-    writeFileSync(join(out, "loaded"), "");
-    rmSync(join(out, "image.tar"), { force: true });
-    rmSync(baseDir(cfg.state, b.id), { recursive: true, force: true });
-    return { tag: b.tag };
-  }
-
   async function put(id: string, raw: unknown) {
     const { gen, spec } = PutRun.parse(raw);
     return serial(id, async () => {
@@ -263,6 +280,7 @@ export function controlServer(cfg: Config, runtime: string) {
       }
       // A running app keeps serving until its replacement's image, network, volume and secrets are ready.
       const app = spec.kind === "app" ? await prepareApp(id, gen, spec) : undefined;
+      if (spec.kind === "app" && spec.startBy !== undefined && Date.now() > spec.startBy) throw new Problem(409, "too_late", `the image for run ${id} is ready, but its start window passed: start it again`);
       // A generation that will not stop never runs beside the next (an app's would share its volume). A stopped app is kept
       // until its replacement starts, and started again if it does not; anything else goes now.
       const kept = have.filter((b) => b.kind === "app" && b.state !== "created");
@@ -396,7 +414,7 @@ export function controlServer(cfg: Config, runtime: string) {
       const timedOut = b.deadline !== null && b.finishedAt !== null && Date.parse(b.finishedAt) > b.deadline;
       record = CheckResult.parse({ exitCode: timedOut ? null : b.exitCode, timedOut, verdict: ownText(out, "verdict.json", 64 * 1024), result: ownText(out, "result.json", RESULT_MAX), log: await logs(b.name) });
     } else if (b.state === "exited" && b.kind === "build") {
-      const built = await serial(b.id, () => loadBuild(b));
+      const built = await serial(b.id, () => loadBuild(cfg.state, b));
       record = BuildResult.parse({ exitCode: b.exitCode, tag: built.tag, log: `${built.why ? `${built.why}\n` : ""}${await logs(b.name)}` });
     }
     return { result: record, checkpoint: checkpoint(out) };

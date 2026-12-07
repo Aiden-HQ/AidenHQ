@@ -153,7 +153,7 @@ export function createBody(d: BodyDeps): AttemptBody {
         standing,
         scope,
         ...(taskSince ? { taskSince } : {}),
-        counters: { advice: 0, created: 0 },
+        counters: { created: 0 },
       };
 
       // One model call: a step around policy's paid call. A plan or key limit is journaled as the step's answer, so a

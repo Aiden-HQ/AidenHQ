@@ -1,0 +1,1 @@
+query($owner: String!, $name: String!, $ref: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { target { oid } associatedPullRequests(states: OPEN, first: 1) { nodes { number url body baseRepository { nameWithOwner } } } } } }

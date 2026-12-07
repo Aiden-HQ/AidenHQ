@@ -140,6 +140,8 @@ const LANDED = new Set<string>([
   "voice",
   // Task 11
   "library-hub",
+  // Task 9 (the run path; its other tools land in later PRs)
+  "apps-platform",
   // owner 2026-12-07
   "fleet-steward",
 ]);

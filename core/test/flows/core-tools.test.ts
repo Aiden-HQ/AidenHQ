@@ -199,18 +199,17 @@ test("skill_read serves only the agent's skills", async () => {
   }
 });
 
-test("advisor is limited to 5 per attempt and bills the attempt", async () => {
+test("every advisor question is answered and billed to the attempt", async () => {
   w = await loopWorld();
   const agent = await w.agent("a");
   const asks = Array.from({ length: 6 }, (_, i) => call(`c${i}`, "core__advisor_ask", { question: `q${i}` }));
-  w.replyAs(agent, { events: calls(...asks) }, ...Array.from({ length: 5 }, (_, i) => ({ events: answer(`advice ${i}`) })), { events: answer("NO_REPLY") });
+  w.replyAs(agent, { events: calls(...asks) }, ...Array.from({ length: 6 }, (_, i) => ({ events: answer(`advice ${i}`) })), { events: answer("NO_REPLY") });
   const task = await w.task(agent);
   await w.settled(task);
   const outs = outputs(w.bodies().at(-1));
-  expect(outs.slice(0, 5)).toEqual(["advice 0", "advice 1", "advice 2", "advice 3", "advice 4"]);
-  expect(outs[5]).toStartWith("error: advisor_limit");
+  expect(outs).toEqual(["advice 0", "advice 1", "advice 2", "advice 3", "advice 4", "advice 5"]);
   const run = String((await w.attempts(task))[0]?.id);
-  expect((await w.q("select 1 from core.spend where attempt_id = $1 and step like '%:advice'", [run])).length).toBe(5);
+  expect((await w.q("select 1 from core.spend where attempt_id = $1 and step like '%:advice'", [run])).length).toBe(6);
 });
 
 test("fan-out covers each item once and marks failures", async () => {

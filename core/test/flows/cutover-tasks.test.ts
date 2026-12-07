@@ -131,6 +131,16 @@ describe("cutover tasks", () => {
     expect(report).toContainEqual({ kind: "comment", ref: gone, why: "dropped: deleted on WOR-7" });
   });
 
+  test("a legacy meeting action task keeps the marker Meetings dedupes on", async () => {
+    const s = await setup();
+    await issue(s, { n: 9, status: "done", agent: s.pc.eng, description: "Send the deck\n\n<!-- source:meeting:evt_123@google.com:action:0a1b2c3d4e5f -->" });
+    await run(s);
+    const task = await taskByNumber(s, 9);
+    expect((await s.w.q("select marker from core.task_markers where task_id = $1", [task.id])).map((r) => r.marker)).toEqual(["meeting:evt_123@google.com:0a1b2c3d4e5f"]);
+    await run(s);
+    expect(await s.w.q("select 1 from core.task_markers where task_id = $1", [task.id])).toHaveLength(1);
+  });
+
   test("import is idempotent", async () => {
     const s = await setup();
     const t = await issue(s, { n: 3, status: "todo", agent: s.pc.eng });

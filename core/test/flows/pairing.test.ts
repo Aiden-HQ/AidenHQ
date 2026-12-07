@@ -1,11 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
-import { PAIR_CANCEL_TOOL, PAIR_START_TOOL, PAIR_STATUS_TOOL, PAIR_SUBMIT_TOOL, UNPAIR_TOOL } from "@aidenhq/core-sdk/adapter";
+import { ACCOUNT_TOOL, PAIR_CANCEL_TOOL, PAIR_START_TOOL, PAIR_STATUS_TOOL, PAIR_SUBMIT_TOOL, UNPAIR_TOOL } from "@aidenhq/core-sdk/adapter";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connectionRoutes, isRefusal, refusalBody, statusOf, type ConnectionDecl, type Route } from "../../src/board/index.ts";
 import type { UserId } from "../../src/kinds/index.ts";
 import { adapterClient, type AdapterCall, type AdapterClient } from "../../src/modhost/index.ts";
+import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
+import { grant } from "../../src/work/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 
@@ -102,6 +105,10 @@ function fakeAdapters() {
       case UNPAIR_TOOL:
         a.step = "idle";
         return text({ ok: true });
+      case ACCOUNT_TOOL:
+        return text({ account: service === "tg" ? "telegram:42" : "whatsapp:111" });
+      case "owner":
+        return text({ account: service === "tg" ? "telegram:42" : "whatsapp:111" });
       default:
         return error(`no tool ${c.tool}`);
     }
@@ -121,6 +128,7 @@ async function setup() {
     adapter: {
       execute: (w) => lazy().execute(w),
       account: (c) => lazy().account(c),
+      read: (c, t, a, ms) => lazy().read(c, t, a, ms),
       pair: { start: (c, a) => lazy().pair.start(c, a), status: (c) => lazy().pair.status(c), submit: (c, v) => lazy().pair.submit(c, v), cancel: (c) => lazy().pair.cancel(c), unpair: (c) => lazy().pair.unpair(c) },
     },
   });
@@ -260,6 +268,18 @@ test("a link finished after the Board stopped asking is recorded by the next Con
   expect((await row("pair_tg")).status).toBe("needs_connect");
   expect(await call("POST", CONNECT, { id: "pair_tg", input: {} })).toMatchObject({ status: 422, body: { code: "already_linked" } });
   expect(await row("pair_tg")).toEqual({ status: "connected", account: "telegram:42" });
+});
+
+test("a declared read of an adapter connection goes through the authenticated adapter client, not `not_wired`", async () => {
+  const { w, fake } = await setup();
+  await w.core.store.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
+  const agent = await w.agent("reader");
+  await w.tx((x) => grant(x, agent, "pair_tg", "owner"));
+  const ref = { ws: w.ws, agent: AgentId.parse(agent), task: TaskId.parse(randomUUID()), attempt: AttemptId.parse("run-1"), fence: 1, authority: "owner" as const };
+  const out = await w.host.tools.read(ref, { connection: "pair_tg", tool: "owner", args: {} });
+  expect(out).toMatchObject({ kind: "ok" });
+  expect(JSON.stringify(out)).toContain("telegram:42");
+  expect(fake.log.filter((l) => l.tool === "owner")).toHaveLength(1);
 });
 
 test("a link starts the chat source's account and an unlink stops it", async () => {
