@@ -13,6 +13,7 @@ import { isRefusal, MIN_GAP_MINUTES, maxGapMinutes, minGapOf, parseSchedule, ref
 import { SELECTOR_KEYS, type Selector } from "../kernel/sdk/src/selector.ts";
 import { resolveResource } from "./compiler/authority.ts";
 import { teammateNameProblem } from "../kernel/sdk/src/teammate-name.ts";
+import { agentTextProblem } from "../kernel/src/agent-text.ts";
 import { faceKitProblem, type FaceKit } from "../kernel/sdk/src/face-kit.ts";
 import { MAX_CHECK_MIN, ROUTABLE_CONNECTION } from "../services/computer/lib.ts";
 import { OWNER_TOOLS } from "../services/board/src/mcp-tools.ts";
@@ -42,7 +43,7 @@ export type Obj = Record<string, any>;
 const PROFILES = ["trusted", "untrusted", "code-exec"];
 // handbook_fork: a module agent's handbook is the instance's agents/<key>/AGENTS.md; `connections` merge over the module's before grants resolve.
 // `all`: one install-wide list beside the per-agent ones (overrides.all.skills.add: skills every agent gets).
-const OVERRIDABLE = { all: ["skills"], agents: ["model", "reasoning_effort", "engine", "timeout_sec", "computer", "graded", "heartbeat", "max_parallel", "handbook_fork", "connections", "skills", "name"], routines: ["schedules", "model"] };
+const OVERRIDABLE = { all: ["skills"], agents: ["model", "reasoning_effort", "engine", "timeout_sec", "computer", "graded", "heartbeat", "max_parallel", "handbook_fork", "connections", "skills", "name", "title", "description"], routines: ["schedules", "model"] };
 const kernelJson = (f: string): Obj => JSON.parse(readFileSync(new URL(`../kernel/${f}`, import.meta.url), "utf8"));
 const KERNEL_SETTINGS = kernelJson("settings.json");
 const KERNEL_DEFAULTS = kernelJson("defaults.json");
@@ -1402,6 +1403,13 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
         // A bigger host runs more of one agent's work at once; the computer pool (settings.computers_max) must still cover box agents.
         if (f === "max_parallel" && !(Number.isInteger(v) && v >= 1 && v <= 10)) fail(`override ${kind}.${key}.max_parallel must be 1 to 10`);
         if (f === "name" && !target.teammate) fail(`override agents.${key}.name: only a teammate is renamed`);
+        // How the agent is described and routed: one trimmed line (kernel/src/agent-text.ts), never blank, so neither field can empty the other.
+        if ((f === "title" || f === "description") && kind === "agents") {
+          const bad = agentTextProblem(f, v);
+          if (bad) fail(`override ${kind}.${key}.${f}: ${bad}`);
+          target[f] = String(v).trim();
+          continue;
+        }
         if (kind === "routines" && f === "schedules") scheduleOverrides.add(key);
         target[f] = v;
       }

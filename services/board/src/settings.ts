@@ -107,6 +107,9 @@ interface CompiledRoutine {
 }
 interface CompiledAgent {
   name?: string;
+  /** How the agent is described and routed (module.yaml, its instance override or a team entry). */
+  title?: string;
+  description?: string;
   module?: string;
   /** Set when the instance forked this module agent's handbook (the module blob it was copied from). */
   handbook_fork?: string;
@@ -270,6 +273,8 @@ export function settingsView(s: Sources) {
     return {
       key,
       name: a.name ?? key,
+      title: a.title ?? "",
+      description: a.description ?? "",
       module: a.module ?? "",
       model: a.model ?? "",
       models: a.models ?? [],
@@ -289,7 +294,7 @@ export function settingsView(s: Sources) {
       recurring: (s.recurring ?? []).filter((x) => x.agent === key).map(({ agent: _a, ...r }) => r),
       graded: Boolean(g?.graded),
       roles: a.roles ?? [],
-      defaults: defaultsOf("agents", key, ["model", "reasoning_effort", "heartbeat"]),
+      defaults: defaultsOf("agents", key, ["model", "reasoning_effort", "heartbeat", "title", "description"]),
       connections: Object.keys(a.enabled_tools ?? {}),
     };
   });

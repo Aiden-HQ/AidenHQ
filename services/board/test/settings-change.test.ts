@@ -202,6 +202,23 @@ describe("POST /api/settings/change", () => {
     expect(created.at(-1)!.title).toBe("Settings: rename Tess to Nova");
   });
 
+  it("accepts an agent's routing title and description, and refuses a blank, multiline or over-long one", async () => {
+    const before = created.length;
+    const text = (field: string, value: string) => post({ changes: [{ kind: "agent", agent: "chief-of-staff", field, value }] });
+    const r = await text("title", "  Runs the fleet.  ");
+    expect(r.status).toBe(200);
+    expect(created).toHaveLength(before + 1);
+    expect(created.at(-1)!.title).toBe("Settings: Aiden's title → Runs the fleet.");
+    for (const [field, value, why] of [
+      ["description", "", "non-empty text"],
+      ["title", "one\ntwo", "one line"],
+      ["title", "x".repeat(121), "at most 120 characters"],
+      ["description", "x".repeat(1001), "at most 1,000 characters"],
+    ] as const) expect(await text(field, value), `${field} ${value.length}`).toMatchObject({ status: 400, body: { error: expect.stringContaining(why) } });
+    expect((await text("description", "Runs the fleet and answers for it.")).status).toBe(200);
+    expect(created.at(-1)!.title).toBe("Settings: Aiden's description updated");
+  });
+
   it("needs a signed-in admin", async () => {
     session = { accountId: "u", role: "user" };
     expect((await post({ changes: [{ kind: "setting", key: "autonomy", value: "tier0" }] })).status).toBe(403);

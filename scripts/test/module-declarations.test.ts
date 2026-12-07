@@ -224,3 +224,17 @@ test("a local module's engine runs from the instance checkout at the applied com
   const e = engineEntries("echo", { providers: { engine: [{ kind: "echo", bin: "bin/engine", box: true, gateway: true }] } }, join(inst, "modules/echo"), "/nonexistent/product", { name: "instance", dir: inst });
   assert.deepEqual([e.echo.tree, e.echo.dir, e.echo.bin], ["instance", "modules/echo", "modules/echo/bin/engine"]);
 });
+
+test("teams: a record's defaults and a member's entry carry the routing text onto every member", () => {
+  const teams = { research: { template: "engineering.engineer", defaults: { title: "Research Engineer", description: "Researches an instance's questions." },
+    members: { kai: { name: "Kai" }, mina: { name: "Mina", description: "Mina researches and cites.", title: "Mina" } } } };
+  const r = compile(product, pinst([], owner, { teams })).paperclip;
+  // The team record keeps its template's own routing text; its `defaults` reach every member, as its other fields do.
+  const tpl = r.agents.engineer;
+  assert.notDeepEqual([tpl.title, tpl.description], ["Research Engineer", "Researches an instance's questions."]);
+  assert.deepEqual([r.agents.kai.title, r.agents.kai.description], ["Research Engineer", "Researches an instance's questions."]);
+  assert.deepEqual([r.agents.mina.title, r.agents.mina.description], ["Mina", "Mina researches and cites."], "a member's own text wins over the defaults");
+  const bad = (m: object) => () => compile(product, pinst([], owner, { teams: { research: { ...teams, members: { kai: { name: "Kai", ...m } } } } }));
+  for (const [m, why] of [[{ description: "" }, /non-empty text/], [{ title: "one\ntwo" }, /one line/], [{ description: "x".repeat(1001) }, /at most 1,000 characters/]] as const)
+    assert.throws(bad(m), why, JSON.stringify(m));
+});

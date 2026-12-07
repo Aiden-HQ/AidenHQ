@@ -465,3 +465,22 @@ test("a connection_tools change files the kernel's row write as its own record, 
   // The owner's Connections dialog is the other path: it never takes this kind.
   await assert.rejects(mine(OTHER, [{ kind: "connection_tools", name: "acme", all_read: true }], { board: "ahqu_owner" }), /owner switches a connection's tools in Connections/);
 });
+test("an agent's title and description are checked by the one routing-text rule and written where that agent's fields live", () => {
+  const compiled = { agents: { lead: { name: "Lead" }, engineer: { name: "Engineer", team: { name: "engineering", members: ["kai"] } }, kai: { name: "Kai", member_of: "engineer" } } };
+  const src = { compiled, catalog: [] };
+  const text = (agent, field, value) => ({ kind: "agent", agent, field, value });
+  checkTyped(text("lead", "title", "Fixes the product's code."), src);
+  checkTyped(text("lead", "description", "  Reviews and fixes the product's code.  "), src);
+  for (const [ch, why] of [
+    [text("lead", "description", ""), /non-empty text/],
+    [text("lead", "title", "   "), /non-empty text/],
+    [text("lead", "description", "one\ntwo"), /one line/],
+    [text("lead", "title", "x".repeat(121)), /at most 120 characters/],
+    [text("lead", "description", "x".repeat(1001)), /at most 1,000 characters/],
+  ]) assert.throws(() => checkTyped(ch, src), why, `${ch.field} ${String(ch.value).slice(0, 12)}`);
+  const plan = (changes) => YAML.parse(planFiles(changes, { read: (p) => (p === "instance.yaml" ? "product: x\n" : undefined), localOf: () => undefined, teamOf: (k) => (k === "engineer" ? { team: "engineering", record: true } : k === "kai" ? { team: "engineering", record: false } : undefined), moduleHandbook: () => undefined, bundle: [] }).get("instance.yaml"));
+  const own = plan([text("lead", "title", "  Fixes it.  ")]);
+  assert.equal(own.overrides.agents.lead.title, "Fixes it.", "trimmed into overrides.agents.<key>.title");
+  const team = plan([text("engineer", "description", "Runs the team's code work."), text("kai", "title", "Kai the fixer.")]);
+  assert.deepEqual([team.teams.engineering.defaults.description, team.teams.engineering.members.kai.title, team.overrides], ["Runs the team's code work.", "Kai the fixer.", undefined]);
+});

@@ -35,6 +35,8 @@ function sharedCopies(root = repo) {
   const files = {
   // The secret detector: the board masks what the owner types before it posts it (its own build context, so kernel/src is not importable).
   "kernel/src/mask-secrets.ts": ["services/board/src/mask-secrets.ts"],
+  // An agent's routing text rule: compile and the kernel import it by path, the board holds a copy (its build context can't import kernel/src).
+  "kernel/src/agent-text.ts": ["services/board/src/agent-text.ts"],
   // The reviewer's fence stays a copy: its eval runs as a check job from a bare read-only snapshot of the subject commit (no
   // node_modules, no registry), so its service can't import @aidenhq/sdk from npm.
   "kernel/sdk/src/fence.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/fence.ts"],

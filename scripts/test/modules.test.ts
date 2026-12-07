@@ -393,3 +393,17 @@ test("autonomy: off by default, reaches the compiled config, a bad value fails; 
   const generated = compile(product, pinst([], owner)).generatedSecrets;
   assert.ok(generated.includes("reviewer_key") && !generated.some((g) => /decide_key/.test(g)));
 });
+test("an instance overrides an agent's routing description and title; a blank, multiline or over-long one is refused", () => {
+  const agents = (o: object) => compile(mods, finst(["a"], base, { overrides: { agents: { x: o } } })).paperclip.agents.x;
+  const own = agents({});
+  assert.deepEqual([own.title, own.description], ["Does A", "A fixture agent."]);
+  const mine = agents({ title: "Keeps the fixture's code honest.", description: "  Reviews and fixes the fixture's code.  " });
+  assert.deepEqual([mine.title, mine.description], ["Keeps the fixture's code honest.", "Reviews and fixes the fixture's code."], "trimmed, and the instance's text wins");
+  // One field alone leaves the other as it was: an override never empties a required description or its title default.
+  const desc = agents({ description: "Reviews the fixture's code." });
+  assert.deepEqual([desc.title, desc.description], ["Does A", "Reviews the fixture's code."]);
+  const title = agents({ title: "Fixture reviewer" });
+  assert.deepEqual([title.title, title.description], ["Fixture reviewer", "A fixture agent."]);
+  for (const bad of [{ description: "" }, { description: "   " }, { description: "two\nlines" }, { title: "x".repeat(121) }, { description: "x".repeat(1001) }, { title: 7 }])
+    assert.throws(() => agents(bad), /override agents\.x\.(title|description): (a title|a description) is (non-empty text|one line, without control characters|at most [\d,]+ characters)/, JSON.stringify(bad));
+});

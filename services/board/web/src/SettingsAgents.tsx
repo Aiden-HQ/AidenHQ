@@ -97,8 +97,8 @@ function Edit({ label, current, item, options, models }: { label: string; curren
 
 export function AgentDetails({ a, data, reload }: { a: AgentSettings; data: SettingsData; /** Re-reads settings, dropping any older read still in flight. */ reload?: () => void }) {
   const d = a.defaults ?? {};
-  const agentField = (f: "model" | "reasoning_effort" | "heartbeat" | "max_parallel") => (c: SettingChange) => c.kind === "agent" && c.agent === a.key && c.field === f;
-  const dflt = (f: "model" | "reasoning_effort" | "heartbeat", now: unknown, text: (v: unknown) => ReactNode) =>
+  const agentField = (f: "model" | "reasoning_effort" | "heartbeat" | "max_parallel" | "title" | "description") => (c: SettingChange) => c.kind === "agent" && c.agent === a.key && c.field === f;
+  const dflt = (f: "model" | "reasoning_effort" | "heartbeat" | "title" | "description", now: unknown, text: (v: unknown) => ReactNode) =>
     f in d && d[f] !== undefined && JSON.stringify(d[f] ?? null) !== JSON.stringify(now ?? null) && d[f] !== null
       ? { text: text(d[f]), reset: { item: { kind: "agent" as const, agent: a.key, field: f, value: d[f] as string | number | boolean }, was: now } }
       : null;
@@ -106,12 +106,22 @@ export function AgentDetails({ a, data, reload }: { a: AgentSettings; data: Sett
   const fEffort = useFiled(agentField("reasoning_effort"));
   const fBeat = useFiled(agentField("heartbeat"));
   const fParallel = useFiled(agentField("max_parallel"));
+  const fTitle = useFiled(agentField("title"));
+  const fDesc = useFiled(agentField("description"));
   const hb = a.heartbeatHours ? String(a.heartbeatHours) : "off";
   const routines = a.routines.filter((r) => !r.key.startsWith("heartbeat-"));
   return (
     <div className="st-agent-settings">
       {a.team && <p className="fleet-empty">The {a.team} team: model, effort and parallel jobs here are every member's default; a member's own setting wins.</p>}
       {a.memberOf && <p className="fleet-empty">A team member: these settings are this member's own. The team's defaults are on the team's page.</p>}
+      <Group title="How it is described">
+        <Field title="Title" value={a.title || "the module's"} def={dflt("title", a.title, String)} filed={fTitle}>
+          {() => <Edit label="Title" current={a.title} item={(v) => ({ kind: "agent", agent: a.key, field: "title", value: v })} />}
+        </Field>
+        <Field title="Description" value={a.description || "the module's"} def={dflt("description", a.description, String)} filed={fDesc}>
+          {() => <Edit label="Description" current={a.description} item={(v) => ({ kind: "agent", agent: a.key, field: "description", value: v })} />}
+        </Field>
+      </Group>
       <Group title="How it thinks">
         <Field title="Model" value={<code>{a.model ? modelShort(a.model) : "the runner's"}</code>} def={dflt("model", a.model, (v) => <code>{modelShort(String(v))}</code>)} filed={fModel}>
           {() => <Edit label="Model" current={a.model} item={(v) => ({ kind: "agent", agent: a.key, field: "model", value: v })} models={data.choices.models} />}
