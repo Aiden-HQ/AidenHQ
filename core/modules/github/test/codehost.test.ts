@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
 import { signedClean } from "../src/product.ts";
@@ -775,4 +777,29 @@ test("a failed approval check holds the merge rule like any red check; one still
   expect(await checksHold([{ name: "ci", conclusion: "SUCCESS" }, { name: "aidenhq/approval-holds", conclusion: null as unknown as string }])).toBe(false);
   expect(await checksHold([{ name: "ci", conclusion: "SUCCESS" }, { name: "aidenhq/approval-holds (observe)", conclusion: null as unknown as string }])).toBe(false);
   expect(await checksHold([{ name: "ci", conclusion: null as unknown as string }])).toBe(true);
+});
+
+test("repo_create makes a private repository with a README in an allowed org, and repo_settings turns on deleting merged branches", async () => {
+  g = await githubWorld({ publish: { instanceRepo: "acme/instance", listed: (repo) => repo.startsWith("acme-agents/") } });
+  g.vendor.state.answer = (r) => (r.method === "POST" && path(r) === "/orgs/acme-agents/repos" ? { status: 201, body: { full_name: "acme-agents/tracker" } } : r.method === "PATCH" && path(r) === "/repos/acme-agents/tracker" ? { status: 200, body: {} } : { status: 404 });
+  const made = await callIn(g, "repo_create", () => ({ repo: "acme-agents/tracker" }));
+  expect(made.result).toMatchObject({ kind: "ok" });
+  expect(json(sent(g).find((r) => path(r) === "/orgs/acme-agents/repos"))).toEqual({ name: "tracker", private: true, auto_init: true });
+  const opted = await callIn(g, "repo_settings", () => ({ repo: "acme-agents/tracker" }));
+  expect(opted.result).toMatchObject({ kind: "ok" });
+  expect(json(sent(g).find((r) => path(r) === "/repos/acme-agents/tracker"))).toEqual({ delete_branch_on_merge: true });
+  // Never the instance repository or a repository outside the install's own.
+  expect(await callIn(g, "repo_create", () => ({ repo: "acme/instance" })).then((x) => x.result)).toMatchObject({ kind: "refused" });
+  expect(await callIn(g, "repo_create", () => ({ repo: "stranger/tracker" })).then((x) => x.result)).toMatchObject({ kind: "refused" });
+  expect(sent(g).filter((r) => path(r) === "/orgs/stranger/repos" || path(r) === "/orgs/acme/repos")).toHaveLength(0);
+}, 60_000);
+
+test("no `github: write` grant reaches repo_create or repo_settings: only a grant that names one does", () => {
+  const manifest = z.object({ connections: z.object({ github: z.object({ tools: z.object({ write: z.array(z.string()), destructive: z.array(z.string()), review: z.record(z.string(), z.string()) }) }) }) }).parse(Bun.YAML.parse(readFileSync(join(import.meta.dir, "../manifest.yaml"), "utf8")));
+  const tools = manifest.connections.github.tools;
+  for (const t of ["repo_create", "repo_settings"]) {
+    expect(tools.write).not.toContain(t);
+    expect(tools.destructive).toContain(t);
+    expect(tools.review[t]).toBe("none");
+  }
 });

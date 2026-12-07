@@ -7,7 +7,8 @@ import { z } from "zod";
 // `codehost.ts` appToken and `github-app.ts`), or the bare repos of org `local` for installs without GitHub. Bundles and
 // pushes are made here, never in a box; a box's `gh` is handed only a read token (`pulls`), per call, by the kernel's `/sandbox/git-token`.
 export type CodeHost = {
-  reach(repo: string): Promise<boolean>;
+  // `fresh`: the installation is looked up again (a repository just created may not have been covered when it was last asked about).
+  reach(repo: string, o?: { fresh?: boolean }): Promise<boolean>;
   defaultBranch(repo: string): Promise<string>;
   token(repo: string, access: Access): Promise<{ token: string; expiresAt: Date }>;
   remote(repo: string): string;
@@ -18,14 +19,16 @@ export type CodeHost = {
 // The one way a caller asks for a credential: an access kind, mapped here to the installation token's `permissions` (the
 // local arm needs none). A new caller (the GitHub module's issue, PR and actions writes) adds its kind to this map; there
 // is no second token path. `workflows`: a push that changes `.github/workflows/` (GitHub refuses it with contents alone);
-// `pulls`: reading PRs.
+// `pulls`: reading PRs; `pulls_write`: opening and closing them.
 export type OpenPull = { number: number; repo: string };
-export type Access = "read" | "write" | "workflows" | "pulls";
+export type Access = "read" | "write" | "workflows" | "pulls" | "pulls_write";
 const PERMISSIONS: Record<Access, Record<string, string>> = {
   read: { contents: "read" },
   write: { contents: "write" },
   workflows: { contents: "write", workflows: "write" },
   pulls: { contents: "read", pull_requests: "read" },
+  // An app's pull request from the owner's Claude (publish-app.ts): opened and the earlier ones closed.
+  pulls_write: { contents: "read", pull_requests: "write" },
 };
 
 // `owner/repo`, each part a name GitHub accepts: no `..`, no leading dash or dot.
@@ -175,7 +178,10 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
   };
   return {
     app,
-    reach: async (repo) => (await installation(repo)).id !== null,
+    reach: async (repo, o) => {
+      if (o?.fresh) forget(repo);
+      return (await installation(repo)).id !== null;
+    },
     token,
     async defaultBranch(repo) {
       const [owner, name] = repoParts(repo);
@@ -239,7 +245,7 @@ export function codeHostFor(o: { local: CodeHost; github?: CodeHost }): CodeHost
     return o.github;
   };
   return {
-    reach: async (repo) => (repoParts(repo)[0] === "local" || o.github ? pick(repo).reach(repo) : false),
+    reach: async (repo, ro) => (repoParts(repo)[0] === "local" || o.github ? pick(repo).reach(repo, ro) : false),
     defaultBranch: (repo) => pick(repo).defaultBranch(repo),
     token: (repo, access) => pick(repo).token(repo, access),
     remote: (repo) => pick(repo).remote(repo),

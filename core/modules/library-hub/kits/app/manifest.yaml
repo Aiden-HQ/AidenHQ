@@ -1,0 +1,43 @@
+protocol: 2
+name: "kit"
+title: Kit app
+description: One app and the agent that owns it.
+requires: [chief-of-staff, apps-platform]
+# The app's code is the `app/` folder of the download: its own repository in the agents org, from the app starter, sent with propose_module.
+# Sharing it with people and pinning it in the nav are the owner's settings, never here. An app with no Ask, actions or jobs drops the agent,
+# `routines:` and `actions:`, and sets `owner: app-maintainer`.
+apps:
+  - name: "kit"
+    title: App title # what people see on the Apps page, e.g. Velocity tracker
+    description: What the app is for, in one line.
+    own_repo: AGENTS_ORG/kit # <agents org>/<app repo>
+    branch: main
+    owner: kit-agent
+    port: 8080 # a free host port (no other app's): the host side only
+    health: { url: "http://app:8080/api/health" } # the container side: the starter listens on 8080 whatever `port:` is
+    database: warehouse # its own schema app_<name>; drop it for an app with no data of its own
+    sources: [] # warehouse sources it reads, e.g. [ github ]
+    calls: {} # connection tools its code calls as the app, e.g. { github_official: [ pull_request_read ] }
+    actions: [] # e.g. [ { name: nudge_reviewer, inputs: [ pr ], does: "Ping the requested reviewer about this PR" } ]
+    api: { callers: [kit-agent], paths: [/api/agent] } # the agent's write path into the app (app_api), only under /api/agent
+agents:
+  kit-agent:
+    name: App Agent
+    description: "Owns one app's domain: answers questions asked in the app, carries out its actions and keeps its data current with a daily routine; does not deploy or repair the app (the DevOps Engineer does)."
+    reports_to: chief-of-staff
+    skills: [tasks.delegate-work]
+    connections:
+      apps?: [app_list, app_status, app_view, web_view, warehouse_query, app_requests, app_api]
+    teammate:
+      job: Runs your app
+      sample: "The app's numbers are fresh; two questions answered today."
+      face: { hair: curly, accessory: none, body: notepad, skin: 2, hair_color: 3, palette: 1 }
+routines:
+  kit-agent-daily:
+    title: Refresh the app's data
+    agent: kit-agent
+    description: |
+      Today is {{date}}. Follow "Each run" in your instructions for the app named in your handbook.
+    concurrency: skip_if_active
+    schedules:
+      - { schedule: "0 7 * * *", timezone: "${settings.timezone}", label: "every morning" }
