@@ -1,0 +1,1 @@
+query($owner: String!, $name: String!, $ref: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { associatedPullRequests(states: [OPEN, MERGED], first: 20, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number state baseRefName } } } } }

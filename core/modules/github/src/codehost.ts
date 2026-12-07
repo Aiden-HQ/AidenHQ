@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import { HttpError, Refused, request, splitRepo, UNTRUSTED, type GitHub } from "./client.ts";
-import { checksOf, decide, MergeState, UNCHECKED, type Review } from "./merge-rule.ts";
+import { checksOf, decide, MergeState, UNCHECKED, type Path, type Review } from "./merge-rule.ts";
+import { openMemberComments } from "./member-comments.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { publicText } from "./scrub.ts";
+import { sweepable, sweepView } from "./sweep.ts";
 import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
 // The code host's pull request writes on the github connection, ported from the legacy github service's PR, merge, close
@@ -21,15 +23,19 @@ const number = z.number().int().min(1).max(9_999_999_999);
 const branchArg = z.string().min(1).max(255).regex(/^(?!-|\/)(?!.*\.\.)[^\s~^:?*[\\]+$/, "a branch name");
 
 const Ok = z.object({ ok: z.literal(true) });
-const Verdict = z.union([z.object({ none: z.literal(true) }), z.object({ verdict: z.literal("pass") }), z.object({ verdict: z.literal("wait"), reasons: z.array(z.object({ text: z.string() })) })]);
+// What code review says beside its verdict: its important findings still open and the head's risk tier, when it knows them.
+const Facts = { open_important: z.number().int().min(0).optional(), tier: z.string().optional() };
+const Verdict = z.union([z.object({ none: z.literal(true) }), z.object({ verdict: z.literal("pass"), ...Facts }), z.object({ verdict: z.literal("wait"), reasons: z.array(z.object({ text: z.string() })), ...Facts })]);
+type ReviewView = { review: Review; findings: number | null; tier: string | null };
 
 /** Code review's verdict on the head, through the kernel; an answer out of shape refuses rather than passes. */
-async function reviewOf(ctx: HostApi, repo: string, number: number, head: string): Promise<Review> {
+async function reviewOf(ctx: HostApi, repo: string, number: number, head: string): Promise<ReviewView> {
   const v = Verdict.safeParse(await ctx.host("codehost.review_gate", { repo, number, head }));
   if (!v.success) throw new Refused(`code review's verdict on ${repo}#${number} could not be read: nothing was merged`);
   // No code review module answers (turned off, or failed to load): no verdict, so nothing merges.
-  if ("none" in v.data) return { verdict: "wait", reasons: ["no code review module is on to give its verdict, and merging needs one"] };
-  return v.data.verdict === "pass" ? { verdict: "pass" } : { verdict: "wait", reasons: v.data.reasons.map((r) => r.text) };
+  if ("none" in v.data) return { review: { verdict: "wait", reasons: ["no code review module is on to give its verdict, and merging needs one"] }, findings: null, tier: null };
+  const facts = { findings: v.data.open_important ?? null, tier: v.data.tier ?? null };
+  return v.data.verdict === "pass" ? { review: { verdict: "pass" }, ...facts } : { review: { verdict: "wait", reasons: v.data.reasons.map((r) => r.text) }, ...facts };
 }
 const HostRefusal = z.object({ kind: z.literal("refused"), why: z.string() });
 
@@ -84,6 +90,32 @@ async function branchRef(gh: GitHub, owner: string, name: string, branch: string
   return d.repository.ref ?? undefined;
 }
 
+const Parent = z.looseObject({ repository: z.looseObject({ ref: z.looseObject({ associatedPullRequests: z.looseObject({ nodes: z.array(z.looseObject({ number: z.number(), state: z.string(), baseRefName: z.string() })) }) }).nullable() }).nullable() });
+
+/** How an open PR merges (merge-rule.ts `Path`): its base branch's merge queue, or, on another branch, the PR it is stacked on. */
+async function pathOf(gh: GitHub, owner: string, name: string, s: MergeState): Promise<Path> {
+  const pr = s.repository?.pullRequest;
+  const def = s.repository?.defaultBranchRef?.name;
+  if (!pr || pr.state !== "OPEN" || !def) return { queue: false };
+  if (pr.baseRefName !== def) {
+    const nodes = Parent.parse(await gh.graphql("pr_parent", { owner, name, ref: `refs/heads/${pr.baseRefName}` })).repository?.ref?.associatedPullRequests.nodes ?? [];
+    const open = nodes.find((p) => p.state === "OPEN");
+    // Only a parent merged into the default branch moves the child; one merged anywhere else leaves it where it is.
+    const merged = nodes.find((p) => p.state === "MERGED" && p.baseRefName === def);
+    return { queue: false, parent: open ? { kind: "open", number: open.number } : merged ? { kind: "merged", number: merged.number } : { kind: "none" } };
+  }
+  return { queue: !!s.repository?.mergeQueue };
+}
+
+/** Whether an open PR of the repo uses `branch` as its head (from this repo) or as its base: deleting it would close or orphan one. */
+async function branchInUse(gh: GitHub, owner: string, name: string, branch: string): Promise<boolean> {
+  for (const q of [{ head: `${owner}:${branch}` }, { base: branch }]) {
+    const open = z.array(z.unknown()).parse(await gh.get(`/repos/${owner}/${name}/pulls`, { state: "open", per_page: 1, ...q }));
+    if (open.length) return true;
+  }
+  return false;
+}
+
 async function defaultBranch(gh: GitHub, owner: string, name: string): Promise<string> {
   return (await gh.get<{ default_branch: string }>(`/repos/${owner}/${name}`)).default_branch;
 }
@@ -123,20 +155,38 @@ const mergeInput = z.object({
   head: z.string().regex(SHA).describe("The head commit the merge is for (40 hex): it merges only while the PR is still at it"),
   method: z.enum(["squash", "merge", "rebase"]).optional().describe("Set by the code host from what the repository allows"),
   mark: z.string().regex(MARK).optional().describe("Set by the code host"),
+  via: z.enum(["direct", "queue"]).optional().describe("Set by the code host: a direct merge, or the branch's merge queue"),
 });
 const closeInput = z.object({ repo: repoArg, number });
+const retargetInput = z.object({ repo: repoArg, number, base: branchArg.optional().describe("Set by the code host: the repository's default branch") });
+const commentsArg = z.object({
+  since: z.string().datetime({ offset: true }).describe("Count conversation comments written after this time (when the PR was handed over)"),
+  author: z.string().max(100).optional().describe("A login whose own conversation comments are not counted (the PR's author)"),
+  ignore: z.array(z.string().max(100)).max(50).optional().describe("Logins whose comments neither ask nor answer"),
+});
 const branchInput = z.object({ repo: repoArg, branch: branchArg, tip: z.string().regex(SHA).optional().describe("Set by the code host") });
 
 export const codehostReads: Record<string, Read> = {
+  branch_sweep: read(
+    "The branches of a repository the sweep may delete: each a closed or merged pull request's head branch still at that PR's head, in this repository, not the default branch, used by no open pull request, in a repository that deletes head branches on merge. Delete each with branch_delete at its `tip`.",
+    z.object({ repo: repoArg }),
+    async (a, { gh }) => {
+      const { owner, name } = splitRepo(a.repo);
+      return { branches: sweepable(await sweepView(gh, owner, name)) };
+    },
+  ),
   pr_state: read(
-    "A pull request as the merge rule sees it: open, merged or closed, head commit and branch, draft, from a fork or not, labels, GitHub's merge state, its checks by name (newest run each), and `merge`: what pr_merge would do at its head now (merge, or wait/fail/done with why).",
-    z.object({ repo: repoArg, number }),
+    "A pull request as the merge rule sees it: open, merged or closed, head commit and branch, draft, from a fork or not, labels, GitHub's merge state, its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
+    z.object({ repo: repoArg, number, comments: commentsArg.optional() }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
       const state = await mergeStateOf(gh, owner, name, a.number);
       const pr = state.repository?.pullRequest;
       if (!pr) throw new Refused(`${owner}/${name}#${a.number} not found`);
-      const review = pr.state === "OPEN" ? await reviewOf(ctx, `${owner}/${name}`, a.number, pr.headRefOid) : "unchecked";
+      const open = pr.state === "OPEN";
+      const seen = open ? await reviewOf(ctx, `${owner}/${name}`, a.number, pr.headRefOid) : { review: "unchecked" as const, findings: null, tier: null };
+      const path = open ? await pathOf(gh, owner, name, state) : { queue: false };
+      const comments = a.comments ? await openMemberComments(gh, owner, name, a.number, a.comments) : undefined;
       return {
         untrusted: UNTRUSTED,
         state: pr.state,
@@ -148,7 +198,10 @@ export const codehostReads: Record<string, Read> = {
         labels: (pr.labels?.nodes ?? []).map((l) => l.name),
         merge_state: pr.mergeStateStatus ?? null,
         checks: checksOf(pr),
-        merge: decide(state, pr.headRefOid, Date.now(), review),
+        open_findings: seen.findings,
+        tier: seen.tier,
+        ...(comments ? { member_comments: comments.length, open_comments: comments.slice(0, 50) } : {}),
+        merge: decide(state, pr.headRefOid, Date.now(), seen.review, path),
       };
     },
   ),
@@ -206,25 +259,51 @@ export const codehostWrites: Record<string, Write> = {
     },
   ),
   pr_merge: write(
-    "Merge a pull request at the head you name, once it is ready: open on the default branch, still at that head, every check on the head green, code review's verdict passing it, and GitHub able to merge it. If it isn't ready the call is refused with why (`wait: …` comes right by itself, so ask again later; `fail: …` needs a fix). Nothing here updates, rebases or re-runs a PR.",
+    "Merge a pull request at the head you name, once it is ready: open on the default branch, still at that head, every check on the head green, code review's verdict passing it, and GitHub able to merge it. On a branch whose rules require the merge queue, it enters the queue at that head instead (GitHub merges it once the queue's checks pass). If it isn't ready the call is refused with why (`wait: …` comes right by itself, so ask again later; `fail: …` needs a fix). Nothing here updates, rebases or re-runs a PR.",
     mergeInput,
     async (a) => {
       const { owner, name } = splitRepo(a.repo);
-      if (!a.method || !a.mark) throw new Refused("the merge was not checked: ask for it again");
+      // The queue is entered through GitHub's async merge API, bound to the head; its commit is the queue's, so it carries no mark.
+      if (a.via === "queue") return { requests: [request("PUT", `/repos/${owner}/${name}/pulls/${a.number}/merge-async`, { sha: a.head, merge_action: "merge_queue" })] };
+      if (!a.method || !a.mark || a.via !== "direct") throw new Refused("the merge was not checked: ask for it again");
       return { requests: [request("PUT", `/repos/${owner}/${name}/pulls/${a.number}/merge`, { sha: a.head, merge_method: a.method, commit_message: a.mark })] };
     },
     async (a, { gh, ctx }, recheck) => {
       const { owner, name } = splitRepo(a.repo);
       await publishable(ctx, `${owner}/${name}`);
       const state = await mergeStateOf(gh, owner, name, a.number);
+      const path = await pathOf(gh, owner, name, state);
       // GitHub's side first: a PR that can't merge anyway says why without asking code review.
-      const pre = decide(state, a.head, Date.now(), "unchecked");
-      const d = pre.do === "wait" && pre.why === UNCHECKED ? decide(state, a.head, Date.now(), await reviewOf(ctx, `${owner}/${name}`, a.number, a.head)) : pre;
+      const pre = decide(state, a.head, Date.now(), "unchecked", path);
+      const d = pre.do === "wait" && pre.why === UNCHECKED ? decide(state, a.head, Date.now(), (await reviewOf(ctx, `${owner}/${name}`, a.number, a.head)).review, path) : pre;
       if (d.do !== "merge") throw new Refused(`${d.do === "done" ? "done" : d.do}: ${owner}/${name}#${a.number} ${d.why}`);
+      const { mark: kept, ...rest } = a;
+      if (d.via === "queue") return { ...rest, repo: `${owner}/${name}`, method: d.method, via: d.via };
       // The mark is how a lost answer is proved this task's merge, never another actor's. The recheck before sending keeps
       // the decided mark, whoever sends it (a chat's self-task resuming the owner's decision).
-      const mark = recheck && a.mark ? a.mark : markOf(ctx.call.ref?.task ?? "module", `${owner}/${name}`, a.number, a.head);
-      return { ...a, repo: `${owner}/${name}`, method: d.method, mark };
+      const mark = recheck && kept ? kept : markOf(ctx.call.ref?.task ?? "module", `${owner}/${name}`, a.number, a.head);
+      return { ...rest, repo: `${owner}/${name}`, method: d.method, via: d.via, mark };
+    },
+  ),
+  pr_retarget: write(
+    "Move a stacked pull request onto the repository's default branch once the pull request it stood on merged there (pr_state's `merge.retarget`). Its head stays; bring the default branch into it before it merges.",
+    retargetInput,
+    async (a) => {
+      const { owner, name } = splitRepo(a.repo);
+      if (!a.base) throw new Refused("the retarget was not checked: ask for it again");
+      return { requests: [request("PATCH", `/repos/${owner}/${name}/pulls/${a.number}`, { base: a.base })] };
+    },
+    async (a, { gh, ctx }) => {
+      const { owner, name } = splitRepo(a.repo);
+      await publishable(ctx, `${owner}/${name}`);
+      const state = await mergeStateOf(gh, owner, name, a.number);
+      const pr = state.repository?.pullRequest;
+      if (!pr) throw new Refused(`${owner}/${name}#${a.number} not found`);
+      if (pr.baseRefName === state.repository?.defaultBranchRef?.name) throw new Refused(`${owner}/${name}#${a.number} has nothing to retarget: it is on the default branch`);
+      // Asked at intent and again right before sending: only a PR whose parent merged into the default branch moves.
+      const d = decide(state, pr.headRefOid, Date.now(), "unchecked", await pathOf(gh, owner, name, state));
+      if (d.do !== "wait" || !d.retarget) throw new Refused(`${owner}/${name}#${a.number} has nothing to retarget: ${d.do === "merge" ? "it is on the default branch" : d.why}`);
+      return { ...a, repo: `${owner}/${name}`, base: d.retarget };
     },
   ),
   pr_close: write(
@@ -256,6 +335,7 @@ export const codehostWrites: Record<string, Write> = {
       const tip = (await branchRef(gh, owner, name, a.branch))?.target.oid;
       if (!tip) throw new Refused(`${owner}/${name} has no branch \`${a.branch}\``);
       if (recheck && tip !== a.tip) throw new Refused(`\`${a.branch}\` moved to \`${tip.slice(0, 12)}\` since its deletion was decided: ask again`);
+      if (await branchInUse(gh, owner, name, a.branch)) throw new Refused(`an open pull request uses \`${a.branch}\` as its head or base: it is not deleted`);
       return { ...a, repo: `${owner}/${name}`, tip };
     },
   ),
@@ -301,11 +381,40 @@ export async function proveWrite(tool: string, args: unknown, c: Ctx): Promise<P
 }
 
 const Opened = z.object({ repo: z.string(), head: z.string(), body: z.string() });
+const Merged = z.looseObject({ sha: z.string(), merged: z.literal(true) });
+const Changed = z.object({ repo: z.string(), number: z.number().int() });
+
+/**
+ * The fleet's own PR changes as change-feed events at once, shaped as the feed's (`resource`, `id`, `kind`, `data`), so a
+ * subscriber re-rounds without waiting for the next poll, which announces the same change again under its own id (a
+ * subscriber already treats a change it has seen as no news). A queue entry is not a merge: nothing is said until GitHub
+ * merges it.
+ */
+async function announce(tool: string, args: unknown, result: unknown, ctx: HostApi): Promise<void> {
+  const a = Changed.safeParse(args);
+  if (!a.success) return;
+  const repo = a.data.repo.toLowerCase();
+  const n = a.data.number;
+  const merge = tool === "pr_merge" ? Merged.safeParse(result) : undefined;
+  const head = tool === "pr_merge" ? z.object({ head: z.string() }).safeParse(args).data?.head : undefined;
+  const e =
+    merge?.success ? { id: `${repo}#${n}:closed:fleet:${merge.data.sha}`, kind: "pull_request.closed", data: { number: n, head, merged: true, merge_sha: merge.data.sha, by: "fleet" } }
+    : tool === "pr_close" ? { id: `${repo}#${n}:closed:fleet:${ctx.call.effectKey ?? ctx.call.id}`, kind: "pull_request.closed", data: { number: n, merged: false, merge_sha: null, by: "fleet" } }
+    : tool === "pr_retarget" ? { id: `${repo}#${n}:base:fleet:${ctx.call.effectKey ?? ctx.call.id}`, kind: "pull_request.edited", data: { number: n, base_ref: z.object({ base: z.string() }).safeParse(args).data?.base, by: "fleet" } }
+    : undefined;
+  if (!e) return;
+  // `parent`: the task that opened the PR, when one did, so its journey joins that task's.
+  const { rows } = await ctx.db.query("select task_id::text as task from pr_tasks where repo = $1 and number = $2", [repo, n]);
+  const parent = typeof rows[0]?.task === "string" ? rows[0].task : null;
+  const body = { resource: repo, ...e, data: { ...e.data, subject: `pr:${repo}#${n}`, parent }, url: `https://github.com/${repo}/pull/${n}`, connection: ctx.call.bound?.connection ?? "github", account: ctx.call.bound?.account ?? "default" };
+  await ctx.events.append({ kind: e.kind, sourceId: e.id, body });
+}
 const Created = z.looseObject({ number: z.number().int().positive() });
 
 /** `hook:delivered`: a PR GitHub confirmed opening is recorded with its number and the task that opened it (the write's own,
  *  never the attempt that happened to send it, such as a chat's self-task resuming an owner's decision). */
 export async function recordDelivered(tool: string, args: unknown, result: unknown, task: string | null, ctx: HostApi): Promise<void> {
+  await announce(tool, args, result, ctx);
   if (tool !== "pr_open") return;
   const a = Opened.safeParse(args);
   const pr = Created.safeParse(result);

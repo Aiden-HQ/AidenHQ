@@ -66,7 +66,7 @@ export function moduleFacts(host: ModuleHost, codeHost: CodeHost): PublishFacts 
 }
 
 const ReviewAsk = z.strictObject({ repo: z.string().min(3).max(201), number: z.number().int().positive(), head: z.string().regex(/^[0-9a-f]{40}$/) });
-const ReviewVerdict = z.looseObject({ verdict: z.enum(["pass", "wait"]), reasons: z.array(z.looseObject({ code: z.string(), text: z.string() })) });
+const ReviewVerdict = z.looseObject({ verdict: z.enum(["pass", "wait"]), reasons: z.array(z.looseObject({ code: z.string(), text: z.string() })), open_important: z.number().int().min(0).optional(), tier: z.string().max(40).optional() });
 const PublishCheck = z.strictObject({ repo: z.string().min(3).max(201), branch: z.string().min(1).max(255).optional() });
 const MarkUntrusted = z.strictObject({ task: TaskId, why: z.string().min(1).max(500) });
 
@@ -95,7 +95,8 @@ export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId,
       if (!("ok" in r)) throw new HostRefused(`${m.name} could not give its verdict: ${r.why}`);
       const v = ReviewVerdict.safeParse(r.value);
       if (!v.success) throw new HostRefused(`${m.name}'s verdict is out of shape`);
-      return { verdict: v.data.verdict, reasons: v.data.reasons.map((x) => ({ code: x.code, text: x.text })) };
+      // Its important findings still open and the head's tier, when it says them: facts for the merge's caller, never the verdict.
+      return { verdict: v.data.verdict, reasons: v.data.reasons.map((x) => ({ code: x.code, text: x.text })), ...(v.data.open_important === undefined ? {} : { open_important: v.data.open_important }), ...(v.data.tier === undefined ? {} : { tier: v.data.tier }) };
     },
     codeHost,
   );

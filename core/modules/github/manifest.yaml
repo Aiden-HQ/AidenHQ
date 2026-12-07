@@ -22,7 +22,7 @@ http:
   read_posts:
     - host: api.github.com
       path: /graphql
-      graphql: [project_read, project_meta, issue_closer, review_threads, boards, board_items, pr_window, pr_reviews, pr_timeline, pr_comments, pr_threads, pr_files, pr_checks, commits, releases, deployments, merge_state, branch_prs]
+      graphql: [project_read, project_meta, issue_closer, review_threads, boards, board_items, pr_window, pr_reviews, pr_timeline, pr_comments, pr_threads, pr_files, pr_checks, commits, releases, deployments, merge_state, branch_prs, pr_parent, member_comments, branch_sweep]
 connections:
   github:
     transport:
@@ -60,6 +60,7 @@ connections:
         - github_job_log
         - github_pr_files
         - pr_state
+        - branch_sweep
         - github_pr_threads
         - github_product_issue_status
         - github_issue_list
@@ -70,6 +71,8 @@ connections:
       write:
         - pr_open
         - pr_update
+        # Onto the default branch, once the PR it was stacked on merged there: reversible.
+        - pr_retarget
         # A commit status (code review's aidenhq/review): reversible, set again by the next verdict.
         - github_commit_status
       destructive:
@@ -138,20 +141,32 @@ connections:
           only: { body: [title, body, base] }
       pr_merge:
         recheck: true
-        none: merges a pull request at the head it names; its commit message is the write's own mark, no text
+        none: merges a pull request at the head it names, or puts it in its branch's merge queue at that head; a direct merge's commit message is the write's own mark, no text
         verify:
           format: json
           routes:
             - PUT /repos/[^/]+/[^/]+/pulls/\d+/merge
+            - PUT /repos/[^/]+/[^/]+/pulls/\d+/merge-async
           member:
             - { arg: head, at: /sha, required: true }
-            - { arg: method, at: /merge_method, required: true }
-            - { arg: mark, at: /commit_message, required: true }
-          only: { body: [sha, merge_method, commit_message] }
+            - { arg: method, at: /merge_method }
+            - { arg: mark, at: /commit_message }
+          only: { body: [sha, merge_method, commit_message, merge_action] }
           allowed:
             /sha: ["[0-9a-f]{40}"]
             /merge_method: [squash, merge, rebase]
             /commit_message: ["AidenHQ-Merge: [0-9a-f-]{36}"]
+            /merge_action: [merge_queue]
+      pr_retarget:
+        recheck: true
+        none: moves a pull request onto the repository's default branch; it carries no text
+        verify:
+          format: json
+          routes:
+            - PATCH /repos/[^/]+/[^/]+/pulls/\d+
+          member:
+            - { arg: base, at: /base, required: true }
+          only: { body: [base] }
       pr_close:
         recheck: true
         none: closes a pull request; it carries no text
@@ -319,6 +334,17 @@ connections:
         - search_users
       write: []
       destructive: []
+# The fleet's own PR changes, said at once in the change feed's shape (codehost.ts `announce`).
+events:
+  kinds:
+    - pull_request.closed
+    - pull_request.edited
+# A pull request is one journey, correlated by its subject (pr:<repo>#<n>) and head: opened, then closed or merged.
+journeys:
+  pull_request:
+    label: Pull request
+    start: pull_request.opened
+    end: pull_request.closed
 # Who owns a branch's open PRs (`codehost:facts`), which the kernel's push gate reads.
 provides: [publish_facts]
 sources:

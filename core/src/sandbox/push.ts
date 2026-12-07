@@ -81,7 +81,9 @@ export async function publishScopeRefusal(tx: Tx, ws: WorkspaceId, task: TaskId,
   const listed = scope.securityPrs(repo);
   const open = listed ?? scope.agentsOrgs().some((o) => o.toLowerCase() === repo.split("/")[0]?.toLowerCase());
   if (open) return undefined;
-  const tools = scope.holderTools();
+  // The loaded modules' holder tools and every one ever declared: a holder module that is off or refused leaves its work scoped.
+  const kept = (await tx.query("select holder_tool from core.publish_scopes where workspace_id = $1", [ws])).rows.map((r) => String(r.holder_tool));
+  const tools = [...new Set([...scope.holderTools(), ...kept])];
   if (!tools.length) return undefined;
   const holders = new Set(
     (await tx.query("select agent_id from core.grants where workspace_id = $1 and connection || '.' || tool = any($2::text[])", [ws, tools])).rows.map((r) => String(r.agent_id)),
