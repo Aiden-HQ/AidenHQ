@@ -96,6 +96,12 @@ const main = async () => {
     return 0;
   }
   if (group === "image" && rest[0] === "inspect") { return 0; }
+  if (group === "inspect") {
+    const r = await call("GET", `/v1.57/containers/${rest.at(-1)}/json`);
+    if (r.status === 404) die(`Error: No such container: ${rest.at(-1)}`);
+    process.stdout.write(r.body);
+    return 0;
+  }
   die(`unsupported: ${argv.join(" ")}`);
 };
 main().then((code) => process.exit(code ?? 0), (e) => die(String(e?.message ?? e)));

@@ -178,6 +178,25 @@ it("leaves no killed run's files behind: a staged call prunes an orphan older th
   }
 });
 
+it("a wait that fails with the helper still there is the platform's error, not an empty answer", async () => {
+  const { dir, docker, close } = await rig();
+  const answer = oneShotAnswer(dir, "probe");
+  // `run` works, `wait` drops its connection, and `inspect` still finds the container: the helper may be running, so this
+  // must throw rather than read "no answer" and blame the app.
+  const flaky = (async (args: string[]) => {
+    if (args[0] === "wait") throw new Error("docker wait failed: socket hang up");
+    if (args[0] === "inspect") return "{}";
+    return docker(args);
+  }) as typeof docker;
+  try {
+    await expect(oneShotRun(flaky, ["run", "--rm", "fakeimg", "node", "-e", "setTimeout(() => {}, 60_000)"], oneShotName("slow"), answer.answer, { timeout: 20_000 }))
+      .rejects.toThrow(/socket hang up/);
+  } finally {
+    answer.cleanup();
+    await close();
+  }
+});
+
 it("never touches Docker's hijacked attach: every one-shot call is an ordinary request", () => {
   // The attached `docker run` is the CLI's own choice of transport; what the platform issues must not need it. Every call the
   // runner made above went through the ordinary API — create, start, wait, logs, remove — and never an attach.

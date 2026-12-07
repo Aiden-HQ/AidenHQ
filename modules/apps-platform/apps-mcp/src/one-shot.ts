@@ -80,17 +80,23 @@ export async function oneShotRun(docker: DockerExec, args: string[], name: strin
   const fail = (message: string, code?: number) => Object.assign(new Error(message), { stdout: read(), code, killed: false });
   try {
     await docker(run, { timeout: o.timeout });
-    // A container `--rm` already removed answers 404: it ended, which is what this waits for; the answer file still tells.
-    const code = await docker(["wait", name], { timeout: o.timeout }).then((s) => Number(s.trim()), () => undefined);
+    const code = await docker(["wait", name], { timeout: o.timeout }).then((s) => Number(s.trim()), async (err: Error) => {
+      // `--rm` can remove the container at its exit before `wait` asks, which reads as `no such container`: that is the
+      // outcome this waits for, and the answer file still tells. Any other failure (a dropped connection, the daemon down)
+      // says nothing about the helper and must not be mistaken for it ending: the platform, not the app, failed.
+      const gone = await docker(["inspect", name], { timeout: 10_000 }).then(() => false, (e: Error) => /no such (container|object)/i.test(e.message));
+      if (!gone) throw err;
+      return undefined;
+    });
     if (code !== undefined && Number.isInteger(code) && code !== 0) throw fail(`the one-shot helper exited ${code}${read().trim() ? `: ${read().trim().slice(-600)}` : " without writing an answer"}`, code);
     const text = read();
     try {
       JSON.parse(text);
     } catch {
-      // `docker wait` can lose the race with `--rm` on a helper that failed fast: its own `PROBE <class>` or `HTTP <status>`
-      // line says which exit it meant, so the caller classifies it exactly as the attached run did.
-      const status = code === undefined ? (/^HTTP /m.test(text) ? 2 : 1) : code;
-      throw fail(text.trim() ? `the one-shot helper wrote no parseable answer: ${text.trim().slice(-600)}` : `the one-shot helper ${status ? `exited ${status}` : "ended"} without writing an answer`, status);
+      // A removed container's exit came from `--rm` before `wait` read it: the helper's own `HTTP <status>` (a failed health
+      // answer) or any other output is what it meant to say, so classify it as the attached run did. Nothing written is a crash.
+      const status = code ?? (/^HTTP /m.test(text) ? 2 : 1);
+      throw fail(text.trim() ? `the one-shot helper wrote no parseable answer: ${text.trim().slice(-600)}` : `the one-shot helper exited ${status} without writing an answer`, status);
     }
     return text;
   } finally {
