@@ -1,11 +1,12 @@
 import { z } from "zod";
 import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
-import { AgentId, AttemptId, Authority, Input, TaskId, type Actor, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, AttemptId, Authority, Input, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { admit, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { ToolAttempt, ToolStep } from "../writes/index.ts";
 import { requesterOf, tellRequester } from "./requester.ts";
+import { recordNotice } from "../events/index.ts";
 import {
   applyPending,
   applyTask,
@@ -384,7 +385,10 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               [w.ws, ref.attempt, ref.fence, w.now()],
             );
             if (!done.rowCount) return (await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "a newer run owns this attempt" } : end(w, ref, { state: "refused", why: "stale_authority", actor });
-            if (out.reply) await comment(w, i.task, { body: out.reply, by: actor, effect: key("finish:reply") });
+            if (out.reply) {
+              await comment(w, i.task, { body: out.reply, by: actor, effect: key("finish:reply") });
+              await replyToChannel(w, { agent: i.agent, task: i.task, attempt: ref.attempt, origKey: ctx.origKey }, snap.inputs, out.reply, actor);
+            }
             const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
             // The requesting agent hears the answer in this same transaction; a child ending NO_REPLY tells nobody.
             const requester = out.reply ? await requesterOf(w, i.task) : undefined;
@@ -446,3 +450,30 @@ const OwnerRow = z.object({
   task_id: TaskId.nullable(),
   holds: z.boolean().nullable(),
 });
+
+const NOTICE_MAX = 4_000;
+// An agent's answer on its own chat goes back to the channel the owner asked on: when the owner's last word to this run
+// (an answer to its `ask`, else the last of the inputs it answers, frozen with its item so a retry answers the same) came in
+// through a channel (an attested connection), the answer is a `reply` notice to that connection's channel first, sent at
+// once. A chat the owner keeps on the Board stays there. One notice per run.
+const ownerWord = (a: Actor) => a.kind === "user" || (a.kind === "connector" && a.attestedOwner === true);
+async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: string; origKey: string }, inputs: Input[], reply: string, actor: Actor) {
+  const answered = await w.tx.query("select payload->'sender' as sender from core.wait_results where workspace_id = $1 and starts_with(wait, $2 || ':reply:') and payload ? 'sender' order by at desc limit 1", [w.ws, r.origKey]);
+  const answer = Actor.safeParse(answered.rows[0]?.sender);
+  const asked = answer.success && ownerWord(answer.data) ? answer.data : inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender;
+  if (asked?.kind !== "connector") return;
+  const { rows } = await w.tx.query(
+    "select t.number from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.chat_task = t.id where t.workspace_id = $1 and t.id = $2 and a.id = $3",
+    [w.ws, r.task, r.agent],
+  );
+  if (!rows[0]) return;
+  const where = w.taskLink ? w.taskLink(z.coerce.number().parse(rows[0].number)) : "the Board";
+  const more = `\n\n… the rest is on ${where}`;
+  let cut = reply.slice(0, NOTICE_MAX - more.length);
+  // Never half a surrogate pair: the event's JSON would refuse it.
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+  const text = reply.length > NOTICE_MAX ? `${cut}${more}` : reply;
+  const key = `chat.reply:${r.attempt}`;
+  // Its own dedupe key: two turns answering the same words both reach the owner.
+  await recordNotice(w.tx, w.ws, { source: "core", key, actor, task: r.task, notice: { kind: "reply", text, dedupe_key: key, via: asked.connection } });
+}

@@ -1,6 +1,6 @@
-import type { Cursor, Item, Json, Page } from "@aidenhq/core-sdk";
+import { isoZ, DAY_MS, type Cursor, type Item, type Json, type Page } from "@aidenhq/core-sdk";
 import { sec, type Gh, type Read, type Tuning } from "./api.ts";
-import { dig, isRec, iso, list, str, type Row } from "./json.ts";
+import { dig, isRec, list, str, type Row } from "./json.ts";
 import { completed, previousPaths } from "./complete.ts";
 import { commitRow, deploymentRow, jobRow, prRows, releaseRow, runRow, wholeLists } from "./rows.ts";
 
@@ -21,7 +21,6 @@ const OVERLAP_MS = 2 * 3_600_000;
 const WINDOW_RESULTS = 1000;
 const REFRESH_RUNS = 20;
 const PART_PAGE = 50;
-const DAY = 86_400_000;
 const RUN_DAYS = 147;
 const JOBS_DAYS = 30;
 const JOB_RUNS = 10;
@@ -37,7 +36,7 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
   const [owner = "", name = ""] = repo.split("/");
   const windowEnd = "until" in from ? sec(from.until) : undefined;
   const since = sec(from.since);
-  const high = mode === "live" ? iso(Date.parse(from.since) + OVERLAP_MS) : (windowEnd ?? since);
+  const high = mode === "live" ? isoZ(Date.parse(from.since) + OVERLAP_MS) : (windowEnd ?? since);
   const [kind = "", a = "", b = "", c = "", d = ""] = (from.page ?? "").split("|");
   // The window start a history walk committed, if it lies inside this walk's range (a stale one never steers a later resync).
   const saved = mode === "history" ? str(dig(state, "hist", "from")) : "";
@@ -50,7 +49,7 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
   // start; a live walk's newest pull request (it becomes the cursor's high at the end).
   type Where = { phase: string; hist?: string };
   // `ended` is the phase this page finished: its coverage_repo columns are written. `set` is state kept across walks.
-  const through = windowEnd ?? iso(now);
+  const through = windowEnd ?? isoZ(now);
   // Whether a pull request of this history walk was read partly (a list cut, or GitHub answered some nodes with errors): the
   // walk's details are then not done. Kept in state until the walk ends.
   let gap = mode === "history" && dig(state, "details_gap") === true;
@@ -68,7 +67,7 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
     // The reserve is read after the page's requests: only then has the client seen GitHub's headers.
     const pause = gh.pause();
     const cover = o.ended ? covered(o.ended, o.upper ?? through) : undefined;
-    if (cover && Object.keys(cover).length) items.push({ at: iso(now), table: "coverage_repo", row: { repo, ...cover } });
+    if (cover && Object.keys(cover).length) items.push({ at: isoZ(now), table: "coverage_repo", row: { repo, ...cover } });
     const patch: Record<string, Json> = { ...(mode === "history" ? { phase: at.phase, ...(at.hist ? { hist: { from: at.hist } } : {}), ...(gap ? { details_gap: true } : {}), ...(missing ? { prs_gap: true } : {}), ...(rows.p ? { rows_p: true } : {}), ...(rows.c ? { rows_c: true } : {}) } : top ? { top } : {}), ...o.set };
     // Each walk clears only its own: a live walk ending must not wipe the place a history walk saved for its next page.
     const set = done ? { ...o.set } : patch;
@@ -79,7 +78,7 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
 
   if (phase === "w" || phase === "j") {
     const n = (from.page ? Number(a) : 0) || 1;
-    const floor = [since, iso(now - (phase === "w" ? RUN_DAYS : JOBS_DAYS) * DAY)].sort().at(-1) ?? since;
+    const floor = [since, isoZ(now - (phase === "w" ? RUN_DAYS : JOBS_DAYS) * DAY_MS)].sort().at(-1) ?? since;
     // The runs created in lo..hi: the whole range to begin with, then the halves of one that holds more than a list shows.
     const lo = b || floor;
     const hi = c || through;
@@ -97,7 +96,7 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
     let defaultBranch: string | undefined;
     const open = new Set<string>(prior.slice(REFRESH_RUNS));
     if (phase === "w") {
-      const oldest = iso(now - RUN_DAYS * DAY);
+      const oldest = isoZ(now - RUN_DAYS * DAY_MS);
       for (const id of prior.slice(0, REFRESH_RUNS)) {
         open.add(id);
         const got = await gh.read(`/repos/${repo}/actions/runs/${id}`);
@@ -106,7 +105,7 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
         if (!row || row["status"] === "completed" || str(row["created_at_src"]) < oldest) open.delete(id);
         if (row) items.push({ at: str(row["created_at_src"]), table: "wf_run", row });
         // A run that finished outside the creation window is out of the jobs phase's reach: its jobs are read here.
-        if (row && row["status"] === "completed" && str(row["created_at_src"]) >= iso(now - JOBS_DAYS * DAY)) {
+        if (row && row["status"] === "completed" && str(row["created_at_src"]) >= isoZ(now - JOBS_DAYS * DAY_MS)) {
           defaultBranch ??= str(dig((await gh.get(`/repos/${repo}`)).body, "default_branch"));
           if (row["head_branch"] === defaultBranch) items.push(...(await runJobs(gh, repo, row)));
         }
@@ -128,7 +127,7 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
       if (n === 1 && typeof total === "number" && total > WINDOW_RESULTS) {
         const span = Date.parse(hi) - Date.parse(lo);
         if (span <= 1000) throw new Error(`GitHub lists at most ${WINDOW_RESULTS} workflow runs and ${total} were created at ${lo}: the range cannot be split`);
-        const mid = iso(Date.parse(hi) - Math.floor(span / 2000) * 1000);
+        const mid = isoZ(Date.parse(hi) - Math.floor(span / 2000) * 1000);
         return out(items, cursor(`${phase}|1|${mid}|${hi}${tail}`), false, { phase, hist: committed }, kept());
       }
       const runs = listed.status >= 300 ? [] : list(dig(listed.body, "workflow_runs"));
@@ -147,7 +146,7 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
     }
     if (more) return out(items, cursor(`${phase}|${n + 1}|${lo}|${hi}${tail}`), false, { phase, hist: committed }, kept());
     // A range that was halved goes on with the older rest of it.
-    if (lo > floor) return out(items, cursor(`${phase}|1|${floor}|${iso(Date.parse(lo) - 1000)}${tail}`), false, { phase, hist: committed }, kept());
+    if (lo > floor) return out(items, cursor(`${phase}|1|${floor}|${isoZ(Date.parse(lo) - 1000)}${tail}`), false, { phase, hist: committed }, kept());
     const next = NEXT[phase];
     // The runs of a repo whose Actions can't be listed are not read: its run coverage doesn't advance.
     return out(items, cursor(next ? `${next}|` : undefined, top), !next, { phase: next ?? phase, hist: committed }, { ...(phase === "w" && !listable ? {} : { ended: phase, upper }), ...kept() });
@@ -158,7 +157,7 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
     const doc = DOCUMENT[phase];
     if (!doc) throw new Error(`velocity scope: no page ${from.page ?? phase}`);
     const after = from.page ? a : "";
-    const lower = phase === "d" ? iso(Date.parse(since) - DAY) : since;
+    const lower = phase === "d" ? isoZ(Date.parse(since) - DAY_MS) : since;
     const vars: Record<string, unknown> = { owner, name, first, after: after || null, ...(phase === "c" ? { since, until: windowEnd ?? null } : {}) };
     const r = await gh.graphql(doc, vars);
     const conn = phase === "c" ? dig(r.data, "repository", "defaultBranchRef", "target", "history") : dig(r.data, "repository", phase === "r" ? "releases" : "deployments");
@@ -167,7 +166,7 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
     const items: Item[] = [];
     let oldest = "";
     for (const node of list(dig(conn, "nodes"))) {
-      const at = when(dig(node, phase === "c" ? "committedDate" : "createdAt"), iso(now));
+      const at = when(dig(node, phase === "c" ? "committedDate" : "createdAt"), isoZ(now));
       oldest = oldest && oldest < at ? oldest : at;
       // Newest-first lists run past the window's end (history): what is newer is read by the live walk.
       if (phase !== "c" && windowEnd !== undefined && at > windowEnd) continue;
@@ -204,7 +203,7 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
   for (const first of list(dig(conn, "nodes")).filter((x) => dig(x, "__typename") === "PullRequest")) {
     // The lists GitHub paged are read to their end, so the rows below are the pull request's whole state.
     const node = await completed(gh, repo, first);
-    const updated = when(dig(node, "updatedAt"), iso(now));
+    const updated = when(dig(node, "updatedAt"), isoZ(now));
     if (updated > newest) newest = updated;
     const prs = prRows(repo, node);
     if (prs.some((x) => x.table === "pr_stat")) rows.p = true;
@@ -235,7 +234,7 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
   }
   // The live walk's next read starts from here (two hours behind it), whether or not any pull request changed; from this
   // window's start again when a node in it went unread.
-  top = unread ? start : iso(now);
+  top = unread ? start : isoZ(now);
   return out(items, cursor("c|"), false, { phase: "c", hist: start }, { ended: "p" });
 }
 

@@ -132,6 +132,9 @@ connections:
         none: finishes a file upload the owner's account started; it carries no message text
     attests: true
     accounts: many
+    # The source reads the Web API (slack.com) with the same sign-in the MCP url (mcp.slack.com) uses.
+    hosts:
+      - slack.com
   slack_live:
     transport:
       kind: worker
@@ -208,8 +211,6 @@ connections:
             - POST /api/chat\.postMessage
     channel:
       send: send_notice
-    # The owner's DM with the bot is the owner: pairing records which Slack user that is.
-    attests: true
   # The owner's App Configuration Token (pasted in the setup flow): only the owner's own setup action uses it.
   slack_config:
     title: Slack (app setup)
@@ -257,14 +258,30 @@ connections:
 subscribes:
   slack:
     handler: owner_input
-    filter: { kind: [slack.action, reply.outcome] }
-# A press's own response_url: the edit of the pressed message.
+    filter: { kind: [slack.action, reply.outcome, slack.pair] }
+# The Web API, and a press's own response_url (the edit of the pressed message).
 http:
   hosts: [hooks.slack.com, slack.com]
   read_posts:
     # Reads an app's own manifest for the owner's update, so the settings they chose stay.
     - host: slack.com
       path: /api/apps.manifest.export
+sources:
+  slack:
+    connection: slack
+    reads:
+      - slack_read_channel
+      - slack_read_thread
+    # A message to the bot or a mention of an agent is a summons, filed without a reaction: the router's reaction call passes
+    # its own arguments, which Slack's tools do not take.
+    summon: {}
+    webhook:
+      path: /slack/events
+      verify:
+        scheme: slack-v0
+        header: x-slack-signature
+        secret: slack_signing_secret
+      challenge: slack-url-verification
 settings:
   slack_agent_apps:
     title: Agents with their own Slack app
@@ -275,9 +292,9 @@ settings:
     default: []
   slack_events:
     title: Slack events
-    default: socket
+    doc: "Live Slack events (messages, button presses, slash commands) arrive at the Events API request URL, https://<your public address>/slack/events, so they need a public address for this instance. Socket Mode, which needs no public address, is coming. Without either, Slack is still read by the history sync every 15 minutes."
+    default: http
     values:
-      - socket
       - http
     install: true
   slack_post_channels:
@@ -320,9 +337,10 @@ setup_flows:
       - id: slack_live_bot_token
         kind: paste
         secret: slack_live_bot_token
-      - id: slack_live_app_token
+      # The Signing Secret of the Slack app (Basic Information): the webhook route verifies every delivery with it.
+      - id: slack_signing_secret
         kind: paste
-        secret: slack_live_app_token
+        secret: slack_signing_secret
       - id: pair
         kind: wait
 prompts:
@@ -389,10 +407,11 @@ secrets:
       - slack.com
     shape:
       pattern: ^xoxb-[A-Za-z0-9-]{20,300}$
-  slack_live_app_token:
-    header: authorization
-    prefix: "Bearer "
+  # Only the webhook route's check reads it (src/push.ts); the declaration is what lets the Board save it. It is bound to
+  # Slack's own host like the bot token.
+  slack_signing_secret:
+    header: x-slack-signing-secret
     hosts:
       - slack.com
     shape:
-      pattern: ^xapp-[A-Za-z0-9-]{20,300}$
+      pattern: ^[a-f0-9]{32}$

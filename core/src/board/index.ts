@@ -16,3 +16,4 @@ export { CLAUDE_ACCOUNT, keyCheck, providerSignin, type ProviderSigninDeps } fro
 export { AddedTried, Connections, SigninRoutes } from "./contract.ts";
 export { moduleRoutes, type LibraryPort, type ModulesDeps } from "./modules.ts";
 export { firstRunRoutes, hashToken, issueSetupLink, type FirstRunDeps } from "./firstrun.ts";
+export { taskIdentifier } from "./search.ts";

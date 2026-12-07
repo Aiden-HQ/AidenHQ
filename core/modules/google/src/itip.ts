@@ -2,6 +2,7 @@
 // Read in code, never by a model: UID, RECURRENCE-ID, attendee, answer and times are exactly what the message says. Times are UTC instants.
 
 import { validZone, wallInstant } from "./zones.ts";
+import { isoZ } from "@aidenhq/core-sdk";
 
 export type Itip = {
   method: "REPLY" | "COUNTER";
@@ -39,7 +40,6 @@ function property(line: string): Prop | undefined {
   return { name: parts[0]!.toUpperCase(), params, value: line.slice(colon + 1) };
 }
 
-const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 /** A DATE or DATE-TIME property as a UTC instant: `…Z` is UTC, a TZID is read on that IANA zone's clock, a bare time is UTC, a DATE is its midnight UTC. An unknown zone (Outlook's Windows names) gives no time. */
 function instant(p: Prop | undefined): string | undefined {
@@ -50,10 +50,10 @@ function instant(p: Prop | undefined): string | undefined {
   const zone = p.params.TZID;
   if (!z && zone && p.params.VALUE !== "DATE") {
     if (!validZone(zone)) return undefined;
-    try { return iso(wallInstant(wall, zone)); } catch { return undefined; }
+    try { return isoZ(wallInstant(wall, zone)); } catch { return undefined; }
   }
   const ms = Date.parse(`${wall}Z`);
-  return Number.isNaN(ms) ? undefined : iso(ms);
+  return Number.isNaN(ms) ? undefined : isoZ(ms);
 }
 
 const mailto = (v: string) => v.trim().replace(/^mailto:/i, "").toLowerCase();

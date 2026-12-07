@@ -12,8 +12,10 @@ import { GIB, type Sandbox } from "./sandbox.ts";
 // `no_handler`: the module defines nothing for the op, which an optional hook may leave out.
 type InvokeError = "timeout" | "worker_restarted" | "refused" | "cancelled" | "failed" | "no_handler";
 export type InvokeResult = { ok: true; value: unknown } | { error: InvokeError; why: string };
+/** The agent a call outside any attempt acts as (a module's own write, or a read as an agent's grants). */
+export type CallBy = { module: string; agent: string; app?: string };
 // `read`: the op is a tool call authorized as a read.
-type InvokeOpts = { ref?: AttemptRef; bound?: Bound; execute?: { effectKey: string }; renew?: { everyMs: number; extendMs: number; holds(): boolean }; signal?: AbortSignal; read?: boolean };
+type InvokeOpts = { ref?: AttemptRef; by?: CallBy; bound?: Bound; execute?: { effectKey: string }; renew?: { everyMs: number; extendMs: number; holds(): boolean }; signal?: AbortSignal; read?: boolean };
 const readIn = (m: LoadedModule, op: string) => {
   const [conn = "", tool = ""] = op.startsWith("tool:") ? op.slice(5).split(".") : [];
   const c = m.manifest.connections?.[conn];
@@ -29,6 +31,7 @@ export type LiveCall = {
   op: string;
   deadline: number;
   ref?: AttemptRef;
+  by?: CallBy;
   bound?: Bound;
   // Set when the executor runs the module's own write tool.
   execute?: { effectKey: string };
@@ -373,6 +376,7 @@ export function startWorkers(d: WorkersDeps): Workers {
           op,
           deadline,
           ...(o.ref ? { ref: o.ref } : {}),
+          ...(o.by ? { by: o.by } : {}),
           ...(o.bound ? { bound: o.bound } : {}),
           ...(o.execute ? { execute: o.execute } : {}),
           renewable: Boolean(o.renew),

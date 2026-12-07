@@ -36,6 +36,7 @@ type Deps = {
   adapter?: Executor;
 };
 
+const ModuleOrigin = z.object({ kind: z.literal("module"), module: z.string(), agent: z.string(), app: z.string().optional() }).loose();
 const Row = z.object({
   id: z.string(),
   task_id: z.string().nullable(),
@@ -186,7 +187,10 @@ export function createExecutor(d: Deps): Executor {
   };
   const callOpts = (r: Row) => {
     const ref = refOf(r);
-    return { ...(ref ? { ref } : {}), bound: { connection: r.connection, account: r.account ?? "default" } };
+    // A module's own write outside an attempt acts as the agent it was filed for.
+    const filed = ModuleOrigin.safeParse(r.origin);
+    const by = filed.success ? { module: filed.data.module, agent: filed.data.agent, ...(filed.data.app ? { app: filed.data.app } : {}) } : undefined;
+    return { ...(ref ? { ref } : by ? { by } : {}), bound: { connection: r.connection, account: r.account ?? "default" } };
   };
 
   // A tool that declares `recheck`: its `hook:args` again, with the stored arguments, right before the first request. A
@@ -210,10 +214,8 @@ export function createExecutor(d: Deps): Executor {
   async function worker(r: Row, m: LoadedModule): Promise<Outcome> {
     const done = await receipt(r.effect_key);
     if (done) return { outcome: "delivered", result: capped(done.result, r) };
-    const ref = refOf(r);
     const out = await d.workers.invoke(m.name, `tool:${r.connection}.${r.tool}`, r.args, d.timeoutOf(r.connection), {
-      ...(ref ? { ref } : {}),
-      bound: { connection: r.connection, account: r.account ?? "default" },
+      ...callOpts(r),
       execute: { effectKey: r.effect_key },
     });
     if (!("ok" in out)) {

@@ -1,8 +1,8 @@
-import type { FetchFrom, FetchResult, Json, ScopeDecl, StartResult } from "@aidenhq/core-sdk";
+import { isoZ, type FetchFrom, type FetchResult, type Json, type ScopeDecl, type StartResult } from "@aidenhq/core-sdk";
 import { client, CursorRejected, RateLimited, type Deps, type Gh, type Read, type Tuning } from "./api.ts";
 import { DECL } from "./decl.ts";
 import { eventOf, feedPass, parseState, tokenOf } from "./feed.ts";
-import { dig, isRec, iso, list, str } from "./json.ts";
+import { dig, isRec, list, str } from "./json.ts";
 import { orgFetch } from "./org.ts";
 import { velocityFetch } from "./velocity.ts";
 
@@ -49,7 +49,7 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
     // A feed takes its first read as its baseline whatever the start; org and velocity scopes start a time cursor.
     async start(scope: string, since: Date | "now"): Promise<StartResult> {
       if (scope.startsWith("feed:")) return { kind: "token", token: "" };
-      return { kind: "time", high: iso(since === "now" ? now() : since.getTime()) };
+      return { kind: "time", high: isoZ(since === "now" ? now() : since.getTime()) };
     },
 
     // The kernel hands module state back as it stored it: JSON.
@@ -78,7 +78,7 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
     const pass = await feedPass(r.gh, name, parseState(r.state["feed"]), t);
     // The time of the read, with its milliseconds: an event is news only when it is not before the scope started.
     const at = new Date(t).toISOString();
-    const lost = pass.loss ? { lost: { from: iso(pass.state.base), to: iso(t) } } : {};
+    const lost = pass.loss ? { lost: { from: isoZ(pass.state.base), to: isoZ(t) } } : {};
     // The feed's position (its ETags), as the token cursor carries it.
     const position = tokenOf(pass.state);
     return {

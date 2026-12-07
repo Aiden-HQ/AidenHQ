@@ -15,7 +15,6 @@ import { billingPorts } from "./tools.ts";
 /** The reason codes a verdict carries: the model picks one of `MODEL_CODES`; code sets `reviewer_failed` and `unquoted`. */
 export const MODEL_CODES = ["clean", "malicious", "secret_exfiltration", "prompt_injection", "private_disclosure"] as const;
 export const MALICE_CODES = ["malicious", "secret_exfiltration", "prompt_injection"] as const;
-export const CODE_CODES = ["reviewer_failed", "unquoted", "too_large"] as const;
 const TRIES = 2;
 // A write larger than this is never reviewed by a prefix: the owner decides it.
 const WRITE_MAX = 200_000;
