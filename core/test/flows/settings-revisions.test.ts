@@ -173,6 +173,9 @@ test("a routine with no cron line resumes", async () => {
   const paused = { kind: "schedule" as const, schedule: row.id, field: "paused" as const };
   expect(await x.s.ownerSave(x.ws, x.ownerId, [{ subject: paused, value: false, base: 0 }], "board")).toMatchObject({ rev: { [`schedule:${row.id}:paused`]: 1 } });
   expect((await x.q("select paused, cron from core.schedules where id = $1", [row.id]))[0]).toEqual({ paused: false, cron: null });
+  // It has no time to edit: a cron saved on it is refused, never a schedule that silently stops.
+  const cron = { kind: "schedule" as const, schedule: row.id, field: "cron" as const };
+  expect(await x.s.ownerSave(x.ws, x.ownerId, [{ subject: cron, value: "0 9 * * *", base: 0 }], "board")).toMatchObject({ code: "invalid" });
 });
 
 test("an edited schedule keeps the loader's day rule", async () => {

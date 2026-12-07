@@ -159,6 +159,14 @@ const schedule: SubjectKind = {
     const row = await one(tx, `select ${SCHEDULE_COLUMN[s.field]} as v from core.schedules where workspace_id = $1 and id = $2`, [ws, s.schedule]);
     return row ? { value: row.v } : undefined;
   },
+  // A cron needs a zone and a zone a cron: a one-off or event routine (neither) is given a time only in its manifest.
+  async check(tx, ws, s) {
+    if (s.kind !== "schedule" || s.field === "paused") return undefined;
+    const row = await one(tx, "select cron, tz, paused from core.schedules where workspace_id = $1 and id = $2", [ws, s.schedule]);
+    if (!row) return undefined;
+    const r = ScheduleRow.parse(row);
+    return (s.field === "cron" ? r.tz : r.cron) === null ? refuse("invalid", "this routine runs only when started or on its events: it has no time to change") : undefined;
+  },
   async write(tx, ws, s, v) {
     if (s.kind !== "schedule") return;
     await tx.query(`update core.schedules set ${SCHEDULE_COLUMN[s.field]} = $3 where workspace_id = $1 and id = $2`, [ws, s.schedule, v]);

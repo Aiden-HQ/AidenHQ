@@ -15,7 +15,7 @@ export { catalogOf, type Catalog, type ModuleFacts } from "./catalog.ts";
 export { CORE_SETTINGS } from "./core-settings.ts";
 export { classify, gateOf, numberProblem, SettingDecl, shapeProblem, Subject, subjectKey, urlProblem, validateValue, whenActive, withDecision, type Autonomy, type Rating } from "./decide.ts";
 export { CORE_CONNECTION, installCoreTools } from "./executor.ts";
-export { startHostApply, type HostConfig, type HostResult, type UpdaterClient } from "./host-apply.ts";
+export { HostConfig, HostResult, startHostApply, type UpdaterClient } from "./host-apply.ts";
 export { scheduleProblem, type SettingsPorts } from "./kinds.ts";
 export { moduleScope, signatureOf, startSettingsView, type LoginPolicy, type SettingsView } from "./live.ts";
 export { validZone } from "../schedule/index.ts";
