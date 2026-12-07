@@ -13,7 +13,7 @@
 //   verify --from <legacy root> [--pc-schema s] [--warehouse-url u]   check the imported core against the frozen legacy stores
 //                               (the warehouse URL defaults to AIDENHQ_LEGACY_WAREHOUSE_URL); prints the report JSON,
 //                               writes it to cutover.report, exits 0 only when every check passes
-//   import --check --from <legacy root> --connections <file> [--owner e]   the importer's verdict on a legacy install, read only
+//   import --check --from <legacy root> [--connections <file>] [--owner e]   the importer's verdict on a legacy install, read only
 //   import --stage-copy --from <legacy root> --to <dir> [--runner-logs <dir> --logs-to <dir>] [--notes-from <notes vault>]   copy what the import reads
 //                               (run as legacy's own user)
 //   import --stage pre|final|tail --from <staged root> [--pc-schema s] [--ddl d] [--runner-logs d] [--connections f]
@@ -25,7 +25,7 @@
 //   launcher                    the sandbox launcher (the compose service `launcher`)
 import { loadConfig } from "../src/config/index.ts";
 import { migrationsDir, packagedSchema, probeReady, recordOpen, runKernel, runMigrate, runProvision, runReset, runSetupLink } from "../src/lifecycle/index.ts";
-import { accountsLive, askKernel, checkLegacy, controlSocket, ImportRequest, postReport, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
+import { accountsLive, askKernel, bundledManifests, CarriedStates, checkLegacy, controlSocket, ImportRequest, modulesDir, postReport, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
 import { bwrapSandbox, fileVault } from "../src/modhost/index.ts";
 import { openStore } from "../src/store/index.ts";
 
@@ -104,7 +104,9 @@ switch (cmd) {
     if (!root || !warehouseUrl) throw new Error(`verify needs --from and a warehouse URL (--warehouse-url or AIDENHQ_LEGACY_WAREHOUSE_URL)\n${usage}`);
     const owner = openStore(loadConfig(process.env), { role: "owner" });
     try {
-      const report = await verifyImport(owner, { root, pcSchema: flag("--pc-schema") ?? "cutover_pc", warehouseUrl }, { vault: fileVault(process.env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets") });
+      // The carried sign-ins are checked by the held kernel, which holds the module host they are bound through.
+      const carried = async () => CarriedStates.parse(await askKernel(controlSocket(process.env), "/credentials", {})).carried;
+      const report = await verifyImport(owner, { root, pcSchema: flag("--pc-schema") ?? "cutover_pc", warehouseUrl }, { vault: fileVault(process.env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets"), carried });
       await writeVerifyReport(owner, report);
       console.log(JSON.stringify(report));
       process.exitCode = report.ok ? 0 : 1;
@@ -126,9 +128,13 @@ switch (cmd) {
       }
     } else if (args.includes("--check")) {
       const connections = flag("--connections");
-      if (!from || !warehouseUrl || !connections) throw new Error(`import --check needs --from, --connections and AIDENHQ_LEGACY_WAREHOUSE_URL\n${usage}`);
+      if (!from || !warehouseUrl) throw new Error(`import --check needs --from and AIDENHQ_LEGACY_WAREHOUSE_URL\n${usage}`);
       const owner = flag("--owner");
-      const problems = await checkLegacy({ root: from, pcSchema: "cutover_pc", warehouseUrl }, { connections: readConnections(connections), now: new Date(), ...(owner ? { owner } : {}) });
+      const bundled = bundledManifests(modulesDir(process.env));
+      const problems = [
+        ...bundled.refused.map((r) => `manifest: ${r}`),
+        ...(await checkLegacy({ root: from, pcSchema: "cutover_pc", warehouseUrl }, { manifests: bundled.manifests, now: new Date(), ...(connections ? { connections: readConnections(connections) } : {}), ...(owner ? { owner } : {}) })),
+      ];
       for (const p of problems) console.error(p);
       console.log(JSON.stringify({ ok: problems.length === 0, problems }));
       process.exitCode = problems.length ? 1 : 0;

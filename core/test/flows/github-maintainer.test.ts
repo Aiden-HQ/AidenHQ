@@ -75,6 +75,9 @@ test("a close posts its note signed with the owner's data replaced, then changes
   expect(path(note!)).toBe("/repos/acme/api/issues/7/comments");
   expect(String(json(note).body)).toBe(`Fixed by acme/api#12, reported by [redacted].\n\n${SIGNATURE}`);
   expect(json(patch)).toEqual({ state: "closed", state_reason: "completed" });
+  // The note goes with no AI review: the instance's paths and hosts come out too, before it is signed.
+  expect(await g.call("github_issue_state", { repo: "acme/api", number: 7, state: "closed", reason: "completed", note: "Fixed by acme/api#12; log in /home/ann/app on box1.tail1234.ts.net." })).toMatchObject({ kind: "ok" });
+  expect(String(json(writes(g)[2]).body)).toBe(`Fixed by acme/api#12; log in [x] on [x].\n\n${SIGNATURE}`);
 });
 
 test("a decision comment counts only from a trusted collaborator, after the trusted label, on an unedited issue", async () => {

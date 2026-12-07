@@ -66,7 +66,7 @@ Apps are **shadcn/ui + Tailwind** (Vite + React) from the app starter, themed by
 - **`github`:** `github_issue_read` and `github_search_issues` (an app's PRs and their checks); `github_whoami`.
 - **`apps`:** `app_list`, `app_status`, `app_view` (the live app: an accessibility snapshot and, with `screenshot: true`, the
   first screen at a `width`), `app_check` (the deploy's light checks) and `web_view` (public pages, for references).
-- **Paperclip tasks:** `task_delegate` (Engineers take code from you), `task_files` and `task_file_read` (files people
+- **Tasks:** `task_create` for an Engineer (Engineers take code from you), `task_files` and `task_file_read` (files people
   attached), `task_file_upload` (attach your mockup's files), `task_comment`, `fleet_catalog` (which agent owns an app), and
   the usual reading and status tools.
 - **`notify`:** `kind: decision` when you are blocked on the owner, with `task` set to your current task.
@@ -81,7 +81,7 @@ shows instead.
 credential, so never `curl` an attachment. When `ui-review capture --baseline` needs the screenshots as files on disk, ask
 the requester (or the app's Engineer) to put them in the app's checkout and point `--baseline` at that folder.
 
-Code and setup work (creating a repo, installing, fixing, building an app) is an Engineer's: `task_delegate` it with the full
+Code and setup work (creating a repo, installing, fixing, building an app) is an Engineer's: file it for one with `task_create` and the full
 spec.
 
 ## How you work (a new app, a new screen or a redesign)
@@ -117,7 +117,7 @@ answer on this task; record it with `picked` (the option's name) and `stage: "bu
 5. **Hand off.** Attach the screenshots (named as `ui-review` names them, `<page>-1280-light.png`) and every source file
    needed to rebuild it (the page's `.tsx`, and any shell, `theme.css` or block you changed; as `<file>.txt` if the upload
    refuses the extension). Comment with the file names, the plan, the direction and the interactions that show only in use
-   (hover, focus, what slides or fades). Then delegate the build to an Engineer from this task (`task_delegate`, so your
+   (hover, focus, what slides or fades). Then delegate the build to an Engineer from this task (`task_create` with `parent` this task, so your
    attachments land in its workspace, and this one build is the build): the repo, the mockup's files, where the real data
    comes from and what it means, the dropped, merged and added functions, the interactions, and the done condition: "side by
    side with the mockup's screenshots at the widths and modes they show, the build has the same theme colours, type scale,

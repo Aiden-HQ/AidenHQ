@@ -80,9 +80,9 @@ card for this PR at this head (an older card's outcome is history, though any me
 the landing; no other card's outcome does):
 
 - Outcome names this PR at this head (`merged-prs`): landed, nothing to wait for.
-- `live`, `wakes` true: its outcome is posted to the task and wakes it. End with `task_wait` with an `until` (a card
+- `live`, `wakes` true: its outcome is posted to the task and wakes it. End with `remind_at` a later time to check the card (a card
   closed as `unknown` sends no notice).
-- `live`, `wakes` false, waiting on the reviewer or the owner: end with `task_wait` with an `until`, then check the card.
+- `live`, `wakes` false, waiting on the reviewer or the owner: end with `remind_at` a later time, then check the card.
 - `live`, `wakes` false because it is executing (the run filed it itself): follow it up as below; its outcome reaches no task.
 - `rejected`: a decision, not a failure. Stop; refile only once the owner's condition is met or the owner changes it.
 - No longer `live` with no `merged-prs` naming this head (failed, `unknown` after a restart, closed as stale or expired,
@@ -90,15 +90,15 @@ the landing; no other card's outcome does):
   Still open: fix what the outcome names and file the merge again at that green head. Already merged: done. Never wait on
   such a card.
 - `live` only at an earlier head: it cannot land this head and the watcher treats the PR as merging. End the run with a
-  `task_wait` with an `until`, then check this head again and file its merge if nothing did.
+  `remind_at` a later time, then check this head again and file its merge if nothing did.
 - A Dependabot PR, a notice asking you to merge by hand, or a task whose PR is not its only open one on GitHub (the
   watcher files a merge only for the sole open PR, and otherwise wakes the run to merge explicitly; a repository on this
   server files each change on its own): file it with `aidenhq merge <PR link> <head sha>`, wherever it is.
 - Any other PR with no card at this head: check the PR's real state first (a maintainer may have merged by hand, and the watcher scans only
   open PRs). Merged: done. Open in the product repo or this instance's agents org: the watcher files it once checks are
-  green at the head you published, so end with `task_wait` with an `until` (its **Done** notice wakes you) and file
+  green at the head you published, so end with `remind_at` a later time (its **Done** notice also wakes you) and file
   nothing. Open on a repository on this server: the kernel files it once checks are green, as the task's Tier 1
-  `local-merge` card, so end with `task_wait` with an `until` (the card's outcome wakes you) and file nothing. Open anywhere else
+  `local-merge` card, so end with `remind_at` a later time (the card's outcome also wakes you) and file nothing. Open anywhere else
   the fleet merges (a listed repo): call `aidenhq merge <PR link> <head sha>`, then wait.
 
 A merge the run files itself at Tier 0 wakes nobody and sends no Done notice: follow its card with `task_approvals` until

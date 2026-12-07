@@ -33,17 +33,18 @@ export function publishedText(args: unknown): string[] {
   JSON.parse(JSON.stringify(args ?? null), (k, x) => { if (TEXT_KEYS.has(k)) read(x); return x; });
   return out;
 }
-/** The args with instance details removed from comment text: longest match first, repeated until none is left (a removed host can expose a path), by a marker shorter than any match so no field outgrows its schema limit. */
+/** Every instance detail in `text` replaced, longest match first, repeated until none is left (a removed host can expose a path), by a marker shorter than any match so no field outgrows its schema limit. Nothing else in the text changes. */
+export function withoutInstanceDetailsIn(text: string): string {
+  let out = text;
+  for (let i = 0; i < 3; i++) {
+    const found = instanceDetailsIn(out).sort((a, b) => b.length - a.length);
+    if (!found.length) break;
+    out = out.replace(new RegExp(found.map((f) => f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g"), "[x]");
+  }
+  return out;
+}
+/** The args with instance details removed from comment text (invisible format characters dropped too, so none can hide a match). */
 export function withoutInstanceDetails<T>(args: T): T {
-  const clean = (t: string) => {
-    let out = normal(t);
-    for (let i = 0; i < 3; i++) {
-      const found = instanceDetailsIn(out).sort((a, b) => b.length - a.length);
-      if (!found.length) break;
-      out = out.replace(new RegExp(found.map((f) => f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g"), "[x]");
-    }
-    return out;
-  };
-  const cleanAll = (x: unknown): unknown => (typeof x === "string" ? clean(x) : Array.isArray(x) ? x.map(cleanAll) : x);
+  const cleanAll = (x: unknown): unknown => (typeof x === "string" ? withoutInstanceDetailsIn(normal(x)) : Array.isArray(x) ? x.map(cleanAll) : x);
   return JSON.parse(JSON.stringify(args), (k, x) => (TEXT_KEYS.has(k) ? cleanAll(x) : x));
 }

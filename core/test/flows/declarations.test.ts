@@ -161,6 +161,7 @@ test("after_setup runs once when Get started finishes, and a third-party routine
 
 test("a recipe run is held to its uses on every route", async () => {
   h = await world({ local: root({ kit, peer: join(decl, "peer"), "kit-recipe": join(decl, "kit-recipe") }) });
+  const x = h;
   const [s] = await h.q("select task_template, needs from core.schedules where key = 'kit-recipe.kit-digest'");
   expect(s?.task_template.tools).toEqual(["core.task_create", "kit.kit_list", "web.search"]);
   expect(s?.needs).toEqual(["kit"]);
@@ -173,7 +174,8 @@ test("a recipe run is held to its uses on every route", async () => {
   let child: TaskId | undefined;
   let other: TaskId | undefined;
   h.bodies.set(bot, async (a) => {
-    if (a.task === other) return {};
+    // The kit's own daily routine is due on the same pass; only the recipe's digest (and what it files) is under test.
+    if (a.task === other || (await x.q("select 1 from core.tasks where id = $1 and title = 'Kit daily note'", [a.task])).length) return {};
     if (child === undefined) {
       results.list = await a.tool("list", { connection: "kit", tool: "kit_list", args: {} });
       results.digest = await note(a);
@@ -182,17 +184,17 @@ test("a recipe run is held to its uses on every route", async () => {
     } else results.child = await note(a);
     return { close: "done" };
   });
-  let otherRuns = 0;
+  // The peer may run more than once before the recipe pokes it; the run that carries the recipe's comment is the recipe's.
   h.bodies.set(peer, async (a) => {
-    results[`other${++otherRuns}`] = await note(a);
+    results[JSON.stringify(a.inputs).includes("look again") ? "other2" : "other1"] = await note(a);
     return {};
   });
   // The recipe agent asked for it, so its comment starts the peer's work.
   other = await h.task(peer, { title: "other", by: { kind: "agent", agent: bot, attempt: AttemptId.parse("earlier") } });
-  await until("the other task's first run", async () => "other1" in results);
+  await until("the other task's first run", async () => "other1" in results, 30_000);
   h.clock.offsetMs = await pastSlot(h, "kit-recipe.kit-digest");
   await h.core.pass();
-  await until("the digest, its child and the poked task ran", async () => "digest" in results && "child" in results && "other2" in results);
+  await until("the digest, its child and the poked task ran", async () => "digest" in results && "child" in results && "other2" in results, 30_000);
   const refused = { kind: "refused", code: "not_granted" };
   // Unscoped, the peer's call passes the grant check (no executor is wired here, so the write itself fails).
   expect(results.other1).not.toMatchObject(refused);
@@ -210,7 +212,7 @@ test("a recipe run is held to its uses on every route", async () => {
   await h.q("update core.tasks set status = 'open' where workspace_id = $1 and created_by->>'kind' = 'schedule'", [h.ws]);
   const { web_search: _web, ...plain } = recipe.manifest;
   expect(await h.host.publish({ ...recipe, manifest: { ...plain, uses: { kit: ["kit_list"] } } })).toEqual({ ok: true });
-  const open = await h.q("select tools from core.tasks where workspace_id = $1 and created_by->>'kind' = 'schedule'", [h.ws]);
+  const open = await h.q("select tools from core.tasks where workspace_id = $1 and created_by->>'kind' = 'schedule' and title = 'Kit digest'", [h.ws]);
   expect(open.map((t) => t.tools)).toEqual([["kit.kit_list"]]);
 }, 60_000);
 

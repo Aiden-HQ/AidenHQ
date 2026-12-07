@@ -29,7 +29,9 @@ const DRIFT = "upstream changed: ";
 
 // `account`: the account the kernel fixed for this call (a source reads the account its invocation is bound to); never taken from a worker.
 // `uncapped`: a source's own read, which gets the whole answer (or a machine-readable size failure), never the agent-facing cap notice.
-type ToolCall = { connection: string; tool: string; args: unknown; account?: string; uncapped?: true };
+// `ownTimeout`: the read runs on its connection's own timeout, still cancelled when its parent call ends (a source run's
+// compute read: the listening call's lease deadline moves on renewal, and a snapshot of it would cut a long read short).
+type ToolCall = { connection: string; tool: string; args: unknown; account?: string; uncapped?: true; ownTimeout?: true };
 type Prepared = { args: unknown; account?: string };
 type ToolHost = {
   ports: ToolPorts;
@@ -391,7 +393,7 @@ export function createToolHost(d: Deps): ToolHost {
     const hook = () => stop.abort();
     parent.cleanup.push(hook);
     try {
-      return await readIn(ref, c, { deadline: parent.deadline, signal: stop.signal }, by);
+      return await readIn(ref, c, { deadline: c.ownTimeout ? Date.now() + d.timeoutOf(c.connection) : parent.deadline, signal: stop.signal }, by);
     } finally {
       const i = parent.cleanup.indexOf(hook);
       if (i >= 0) parent.cleanup.splice(i, 1);

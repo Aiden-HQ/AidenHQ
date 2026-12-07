@@ -2,6 +2,7 @@
 // pushes each update with its account; `webhook` maps one: `/start <code>` in a private chat redeems a pairing code, and
 // a message in the owner's paired private chat becomes a `message` event from the owner. Nothing else is kept.
 import type { HostApi, Item, SourceDecl } from "@aidenhq/core-sdk";
+import { mediaOf, type Media } from "./media.ts";
 
 const CONNECTION = "telegram_bot";
 const POLL_S = 25;
@@ -29,12 +30,31 @@ export async function listen(input: unknown, ctx: ListenHost): Promise<void> {
     confirm = undefined;
     for (const update of body.result) {
       if (!isMap(update) || typeof update.update_id !== "number") continue;
+      // A file or voice note in the owner's chat is fetched here, before the update is pushed: the mapping only names it.
+      const media = await ownerMedia(ctx, update);
       // A refused push ends the lease before anything past it is confirmed.
-      const r = await ctx.host("sources.push", { type: "update", payload: { account, update } });
+      const r = await ctx.host("sources.push", { type: "update", payload: { account, update, ...(media ? { media } : {}) } });
       if (!isMap(r) || r.committed !== true) throw new Error(`update ${update.update_id} did not commit: ${JSON.stringify(r).slice(0, 200)}`);
       confirm = String(update.update_id + 1);
     }
   }
+}
+
+// A message's file or voice note, only from the owner's paired private chat (a stranger's never fetches anything).
+async function ownerMedia(ctx: ListenHost, update: Record<string, unknown>): Promise<Media | undefined> {
+  const msg = isMap(update.message) ? update.message : {};
+  const chat = isMap(msg.chat) ? msg.chat : {};
+  if (chat.type !== "private" || !(isMap(msg.voice) || isMap(msg.document) || Array.isArray(msg.photo))) return undefined;
+  const owner = await ctx.host("pairing.owner", { connection: CONNECTION });
+  if (!isMap(owner) || owner.identity !== str(chat.id)) return undefined;
+  return mediaOf(ctx, msg, str(update.update_id), isMap(msg.forward_origin) || isMap(msg.via_bot));
+}
+
+// What `listen` fetched for an update, as the mapping reads it back.
+function mediaIn(v: unknown): Media {
+  if (!isMap(v)) return {};
+  const files = Array.isArray(v.files) ? v.files.filter(isMap).map((f) => ({ key: str(f.key), name: str(f.name) })).filter((f) => f.key && f.name) : [];
+  return { ...(files.length ? { files } : {}), ...(str(v.heard) ? { heard: str(v.heard) } : {}), ...(str(v.say) ? { say: str(v.say) } : {}) };
 }
 
 // A forward's origin as one line: who sent it first, and when.
@@ -71,7 +91,8 @@ export async function webhook(input: unknown, ctx: HostApi): Promise<{ account: 
   // from the events it keeps (history from before a reconnect never counts).
   const sent = typeof msg.date === "number" ? new Date(msg.date * 1000).toISOString() : new Date().toISOString();
   if (!isMap(owner) || owner.identity !== chatId) return { ...none, items: [{ at: sent, events: [{ id: `unpaired:${str(u.update_id)}`, kind: "unpaired", resource: chatId, author: chatId, text: "(an unpaired chat)" }] }] };
-  if (!text) return none;
+  const media = mediaIn(p.media);
+  if (!text && !media.files && !media.heard && !media.say) return none;
   // A forward, or an inline bot's result sent from the owner's chat, is someone else's text.
   const f = isMap(msg.forward_origin) ? msg.forward_origin : isMap(msg.via_bot) ? { sender_user: msg.via_bot } : undefined;
   const at = sent;
@@ -85,6 +106,6 @@ export async function webhook(input: unknown, ctx: HostApi): Promise<{ account: 
     account,
     scope: chatId,
     position,
-    items: [{ at, events: [{ id: `message:${str(u.update_id)}`, kind: "message", resource: chatId, author: from, text, from_owner: true, ...(f ? { data: { forwarded_from: origin(f) } } : thread ? { data: { reply_to: thread } } : {}) }] }],
+    items: [{ at, events: [{ id: `message:${str(u.update_id)}`, kind: "message", resource: chatId, author: from, text, from_owner: true, data: { ...(f ? { forwarded_from: origin(f) } : thread ? { reply_to: thread } : {}), ...media } }] }],
   };
 }

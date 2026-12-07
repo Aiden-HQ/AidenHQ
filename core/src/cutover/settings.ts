@@ -20,7 +20,7 @@ const empty = (): Counts => ({ legacy: 0, imported: 0, dropped: {} });
 const dropped = (c: Counts, why: string) => void (c.dropped[why] = (c.dropped[why] ?? 0) + 1);
 
 /** Saves `value` for one subject when it differs from what the new core holds now; returns whether a revision was written. */
-async function saveIfDiffers(ctx: StepCtx, subject: Subject, value: unknown): Promise<"saved" | "same" | { refused: string } | { missing: true }> {
+export async function saveIfDiffers(ctx: StepCtx, subject: Subject, value: unknown): Promise<"saved" | "same" | { refused: string } | { missing: true }> {
   const s = ctx.settings;
   const [cur] = await s.read(ctx.ws, [subject]);
   if (!cur) return { missing: true };
@@ -33,7 +33,7 @@ async function saveIfDiffers(ctx: StepCtx, subject: Subject, value: unknown): Pr
 // ---- legacy files
 
 const ModulesJson = z.array(z.object({ name: z.string(), enabled: z.boolean() }));
-const Instance = z.object({ settings: z.record(z.string(), z.unknown()).optional(), apps: z.record(z.string(), z.unknown()).optional() });
+const Instance = z.object({ settings: z.record(z.string(), z.unknown()).optional(), apps: z.record(z.string(), z.unknown()).optional(), teams: z.record(z.string(), z.unknown()).nullish() });
 export const GrantsJson = z.object({
   agents: z.record(z.string(), z.object({ key: z.string(), tools: z.record(z.string(), z.array(z.string())).default({}) })).default({}),
   routine_keys: z.record(z.string(), z.string()).default({}),
@@ -59,6 +59,47 @@ export function instanceDir(root: string): string | undefined {
   const dir = m?.[1]?.replace(/^["']|["']$/g, "").trim();
   return dir ? resolve(root, dir) : undefined;
 }
+// ---- teams
+
+const readInstance = (root: string) => {
+  const dir = instanceDir(root);
+  return dir && existsSync(join(dir, "instance.yaml")) ? Instance.parse(Bun.YAML.parse(readFileSync(join(dir, "instance.yaml"), "utf8")) ?? {}) : undefined;
+};
+
+/**
+ * instance.yaml `teams` as the `teams` setting, before the agents and tasks: saving it writes the members as agents of
+ * their template's module, so the agents step maps each legacy member to its own row and its open tasks keep it.
+ */
+export async function teamsFinal(ctx: StepCtx): Promise<Counts> {
+  const counts = empty();
+  const teams = readInstance(ctx.src.root)?.teams;
+  if (!teams) return counts;
+  counts.legacy = Object.keys(teams).length;
+  // A team whose template no new-core module declares is listed and left out; the rest carry. Legacy's `caps` is gone
+  // (one install spend limit).
+  const value: Record<string, unknown> = {};
+  for (const [name, raw] of Object.entries(teams)) {
+    const t = z.object({ template: z.string() }).loose().safeParse(raw);
+    const [module = "", key = ""] = t.success ? t.data.template.split(".") : [];
+    const found = t.success && (await ctx.owner.pool.query("select 1 from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [ctx.ws, key, module])).rowCount;
+    if (!t.success || !found) {
+      await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "team", ref: name, why: "its template is no new-core module agent: not carried" }));
+      dropped(counts, "no_template");
+      continue;
+    }
+    value[name] = Object.fromEntries(Object.entries(t.data).filter(([f]) => f !== "caps"));
+  }
+  if (!Object.keys(value).length) return counts;
+  const r = await saveIfDiffers(ctx, { kind: "setting", key: "teams" }, value);
+  if (r === "saved" || r === "same") counts.imported = Object.keys(value).length;
+  else {
+    const why = "refused" in r ? r.refused : "the core declares no teams setting";
+    await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "setting", ref: "teams", why }));
+    dropped(counts, "refused");
+  }
+  return counts;
+}
+
 // ---- module enablement and owner settings
 
 export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
@@ -85,7 +126,7 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   }
 
   const dir = instanceDir(src.root);
-  const instance = dir && existsSync(join(dir, "instance.yaml")) ? Instance.parse(Bun.YAML.parse(readFileSync(join(dir, "instance.yaml"), "utf8")) ?? {}) : undefined;
+  const instance = readInstance(src.root);
   const catalog = s.catalog(ws);
   for (const [key, value] of Object.entries(instance?.settings ?? {})) {
     counts.legacy++;

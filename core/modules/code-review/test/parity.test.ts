@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
-import { finishCheck, newRuns, reviewWorld, type ReviewWorld } from "./world.ts";
+import { finishCheck, newRuns, postOutcome, reviewWorld, type ReviewWorld } from "./world.ts";
 
 let h: ReviewWorld | undefined;
 afterEach(async () => {
@@ -40,7 +40,7 @@ const runOf = (t: Effect | undefined) => (t?.markers[0] ?? "").replace("review:"
 type Verdict = { verdict: string; reasons: { code: string }[]; open_important: number };
 const gate = async (x: HostWorld, head: string) => ((await tool(x, "code_review_gate", { repo: REPO, number: 7, head })) as { ok: Verdict }).ok;
 const record = (x: HostWorld, run: string, findings: unknown[], fixed: string[] = []) => finishCheck(x, run, { findings, fixed });
-const posted = (x: HostWorld, run: string) => tool(x, "code_review_posted", { run, state: "posted" });
+const posted = (x: HostWorld, run: string) => postOutcome(x, run);
 const imp = (id: string) => ({ id, severity: "important", path: "src/a.ts", line: 3, title: `bug ${id}`, why: "w", evidence: "e" });
 
 // Own means the instance's own login; the footer is text anyone can paste.
@@ -101,7 +101,8 @@ test("a refused post holds the head with not_posted and a failing status", async
   h = await reviewWorld({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
   await record(h, runOf(t), []);
-  expect(await tool(h, "code_review_posted", { run: runOf(t), state: "refused", why: "GitHub refused the review" })).toMatchObject({ ok: { state: "refused" } });
+  await postOutcome(h, runOf(t), "refused", "GitHub refused the review");
+  expect(await rows(h, `select posted, why from ${T}.runs`)).toEqual([{ posted: "refused", why: "GitHub refused the review" }]);
   expect(await gate(h, A)).toMatchObject({ verdict: "wait", reasons: [{ code: "not_posted" }] });
   await until("status failure", async () => (await h!.db.owner.pool.query("select 1 from core.writes where tool = 'github_commit_status' and args->>'state' = 'failure'")).rowCount);
 });

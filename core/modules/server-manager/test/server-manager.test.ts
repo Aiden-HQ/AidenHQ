@@ -1,4 +1,4 @@
-// Server manager on the real module host and Postgres: a maintenance run asks the owner once and runs only fixed steps, the module
+// Server manager on the real module host and Postgres: a maintenance run runs only fixed steps (and asks the owner once when they chose to approve runs), the module
 // loads whole as an official module, and it sits in no default bundle. The SSH service is its real API over a stand-in host.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -12,6 +12,7 @@ import { listHash } from "../service/src/apt.ts";
 import { pendingId } from "../service/src/reboot.ts";
 import { PIN, REBOOT_STATE } from "../service/test/host.ts";
 import { rows, serversWorld, type ServersWorld } from "./world.ts";
+import { validateDecl } from "../../../src/sources/index.ts";
 
 setDefaultTimeout(400_000);
 
@@ -53,11 +54,13 @@ const FIXED = [
   /^sudo -n (flock -w 600 -x \/var\/lib\/dpkg\/lock-frontend )?(env (LC_ALL=C LANG=C LANGUAGE=C )?DEBIAN_FRONTEND=noninteractive apt-get|apt-get update)/, /^sudo -n lslocks /,
 ];
 
-test("a maintenance run asks once and runs only fixed steps", async () => {
-  const { w, agent, x } = await setup();
+test("a maintenance run runs only fixed steps, and asks once when the owner chose to approve runs", async () => {
+  // The owner's setting, read live at each review.
+  let review = "owner";
+  const { w, agent, x } = await setup({ settings: { get: (_m, key) => (key === "server_maintenance_review" ? review : undefined) } });
   // What a check shows on this host: the exact set's hash and the host key the run is bound to.
   const patch = { machine: "vm-one", action: "patch", mode: "security", hash: listHash(["libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4", "tzdata=2024b-1ubuntu1.1"]), fingerprint: PIN };
-  // With review `owner` the call is held for one decision, and runs once after it.
+  // With review `owner` (the owner's own choice) the call is held for one decision, and runs once after it.
   let result: ToolResult | undefined;
   w.bodies.set(agent, async (a) => ((result = await a.tool("run", { connection: "server_manager", tool: "maintenance_run", args: patch })), {}));
   const task = await w.task(agent);
@@ -94,8 +97,8 @@ test("a maintenance run asks once and runs only fixed steps", async () => {
   expect(x.seen.length).toBe(before);
   expect(installs(x)).toHaveLength(1);
 
-  // With review `none` it runs without a card.
-  await w.q("update core.tools set review = 'none' where workspace_id = $1 and connection = 'server_manager' and tool = 'maintenance_run'", [w.ws]);
+  // With review `none` (the default) it runs without a card.
+  review = "none";
   const free = await call(w, agent, "maintenance_run", patch);
   expect(free.result).toMatchObject({ kind: "ok" });
   await settled(w, agent);
@@ -141,6 +144,32 @@ test("the schedule offers a due slot once, never the same slot twice, and a stal
   expect(status.result).toMatchObject({ kind: "ok", result: { servers: [{ name: "vm-one", state: "ok", pending: 3 }] } });
 });
 
+test("upkeep runs in code: a pass with nothing due files nothing, and a due run becomes one task for the agent", async () => {
+  const { w } = await setup({ machines: [{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", quiet_start: "00:00", quiet_end: "00:00", security_minutes: 15, ...ahead() }] });
+  const op = async (name: string, input: unknown, bound = true) => {
+    const r = await w.host.workers.invoke("server-manager", name, input, 200_000, bound ? { bound: { connection: "server_manager", account: "default" } } : {});
+    if (!("ok" in r)) throw new Error(`${name} failed: ${r.why}`);
+    return r.value;
+  };
+  const decl = (await op("source:due.decl", {}, false)) as { decl: unknown };
+  expect(validateDecl(decl.decl)).toMatchObject({ name: "due", tables: [{ name: "pass", announce: { kind: "server_manager.due" } }] });
+  const fetch = async () => ((await op("source:due.fetch", { account: "default", scope: "schedule", from: { since: new Date().toISOString() }, mode: "live" })) as { page: { items: Record<string, unknown>[] } }).page.items;
+  // First seen now: nothing due, no row, so no task and no model run.
+  expect((await fetch()).filter((i) => i.row)).toEqual([]);
+  // Seen three hours ago: its slot is due, one row with the exact run.
+  await rows(w, "update sm.seen set at = now() - interval '3 hours'");
+  const page = await fetch();
+  const row = page.find((i) => i.row)?.row as { id: string; due: { run: Record<string, unknown> }[]; notes: string[] };
+  expect(page).toContainEqual(expect.objectContaining({ table: "pass" }));
+  expect(row.due).toHaveLength(1);
+  expect(row.due[0]?.run).toMatchObject({ machine: "vm-one", action: "patch", mode: "security" });
+  // Its announcement files one task for the Server Manager naming that run; a batch delivered again files nothing new.
+  const event = { position: "77", source: "server-manager", connection: "server_manager", kind: "server_manager.due", actor: { kind: "connector", connection: "server_manager", externalId: "", attestedOwner: false }, body: { resource: row.id, kind: "server_manager.due", data: row } };
+  const first = (await op("subscriber:server-manager.on_due", { events: [event] }, false)) as Record<string, unknown>[];
+  expect(first).toEqual([expect.objectContaining({ kind: "create_task", agent: "server-manager", markers: [`due:${row.id}`], body: expect.stringContaining(JSON.stringify(row.due[0]?.run)) })]);
+  expect(await op("subscriber:server-manager.on_due", { events: [event] }, false)).toEqual(first);
+});
+
 test("a security slot checked while the window is shut waits, is not checked again, and stays due", async () => {
   const at = (plus: number) => { const t = new Date(Date.now() + plus * 60_000); return `${String(t.getUTCHours()).padStart(2, "0")}:${String(t.getUTCMinutes()).padStart(2, "0")}`; };
   const { w, agent, x } = await setup({ machines: [{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", quiet_start: at(120), quiet_end: at(180), security_minutes: 15, ...ahead() }] });
@@ -168,10 +197,18 @@ test("a run still being submitted is never read as cut off; a submitted run the 
 test("a reboot deferred by a closed window keeps its pending id and host key and is offered again when a window opens", async () => {
   const at = (plus: number) => { const t = new Date(Date.now() + plus * 60_000); return `${String(t.getUTCHours()).padStart(2, "0")}:${String(t.getUTCMinutes()).padStart(2, "0")}`; };
   const { w, agent } = await setup({ machines: [{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", quiet_start: at(120), quiet_end: at(180) }] });
-  await w.q("update core.tools set review = 'none' where workspace_id = $1 and connection = 'server_manager' and tool = 'maintenance_run'", [w.ws]);
   const pending = pendingId(REBOOT_STATE);
   const run = await call(w, agent, "maintenance_run", { machine: "vm-one", action: "reboot", pending_id: pending, fingerprint: PIN });
   expect(run.result).toMatchObject({ kind: "ok", result: { refused: "deferred" } });
   expect(await rows(w, "select pending, fingerprint, offered_at from sm.reboots")).toEqual([{ pending, fingerprint: PIN, offered_at: null }]);
   expect(await rows(w, "select state from sm.runs")).toEqual([{ state: "done" }]);
+});
+
+test("a machine that asks before it reboots reboots only from the owner's own press", async () => {
+  const { w, agent } = await setup({ machines: [{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", quiet_start: "00:00", quiet_end: "00:00", reboot_policy: "ask" }] });
+  const task = await w.task(agent);
+  const reboot = { machine: "vm-one", action: "reboot", pending_id: pendingId(REBOOT_STATE), fingerprint: PIN };
+  const asAgent = await w.host.workers.invoke("server-manager", "tool:server_manager.maintenance_run", reboot, 20_000, { bound: { connection: "server_manager", account: "default" }, ref: { ws: w.ws, agent, task, attempt: "a1", fence: 1, authority: "owner" } as never });
+  expect(asAgent).toMatchObject({ why: expect.stringContaining("asks before it reboots") });
+  expect(await rows(w, "select count(*)::int as n from sm.runs")).toEqual([{ n: 0 }]);
 });

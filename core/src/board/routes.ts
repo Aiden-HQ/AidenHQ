@@ -117,6 +117,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           if (i.parent !== undefined && !parent) return notFound("parent task");
           const x = w(tx, ctx.ws);
           const id = await createTask(x, {
+            route: true,
             title: i.title,
             ...(i.body ? { body: i.body } : {}),
             assignee: agent?.success ? { agent: agent.data } : { user: o.user },

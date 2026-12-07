@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ClaudeRun } from "../launcher/protocol.ts";
 
 // The claude box as a process that reads its one stdin message and prints scripted stream-json lines (and stderr), then exits.
 const PRINTER = `
@@ -12,15 +13,13 @@ process.stdin.on("end", () => {
 });
 `;
 
-export type BoxRun = { argv: string[]; env: Record<string, string> };
-
 /** A `spawn` port whose n-th process prints `scripts[n]`. */
 export function fakeBox(scripts: { lines: unknown[]; stderr?: string; code?: number }[]) {
-  const runs: BoxRun[] = [];
+  const runs: ClaudeRun[] = [];
   return {
     runs,
-    spawn(argv: string[], env: Record<string, string>): ChildProcessWithoutNullStreams {
-      runs.push({ argv, env });
+    spawn(run: ClaudeRun): ChildProcessWithoutNullStreams {
+      runs.push(run);
       const s = scripts[runs.length - 1] ?? { lines: [], stderr: "no script", code: 1 };
       return spawn(process.execPath, ["-e", PRINTER, JSON.stringify([s.lines, s.stderr ?? "", s.code ?? 0])], { stdio: "pipe" });
     },

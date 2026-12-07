@@ -257,7 +257,8 @@ export async function cutoverDryRun(d: FactsDeps & { store: CutoverStore; say(li
 
 /**
  * The root verb. The release is named (core releases are not `latest` until our instance has soaked) and verified like any
- * explicit update. A real run needs the operator's connections map (`--connections <file>`): legacy events name no account.
+ * explicit update. The importer derives each legacy event connection's source and account from the release's manifests;
+ * `--connections <file>` overrides an entry.
  */
 export async function cutoverCli(o: { root: string; release: string; owner?: string; connections?: string; rollback: boolean; dryRun: boolean }): Promise<number> {
   const say = (line: string) => console.log(line);
@@ -324,9 +325,8 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
         if (!cur) throw new Refused("no cutover is recorded: there is nothing to roll back");
         return cutover(deps, root, { release: cur.to, manifestSha256: cur.manifestSha256, rollback: o.rollback });
       }
-      // Only a new attempt reads the file: a resume or a rollback never needs it (it may be gone by then).
-      if (!o.connections) throw new Refused("a new cutover needs --connections <file>: each legacy event connection's new source and account");
-      const connections = Connections.parse(JSON.parse(readFileSync(o.connections, "utf8")));
+      // Only a new attempt reads the override: a resume or a rollback never needs it (it may be gone by then).
+      const connections = o.connections ? Connections.parse(JSON.parse(readFileSync(o.connections, "utf8"))) : {};
       const v = await verified();
       return cutover(deps, root, { release: v.manifest, manifestSha256: v.sha256, ...(o.owner ? { owner: o.owner } : {}), connections, rollback: false });
     });

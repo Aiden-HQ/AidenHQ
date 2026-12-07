@@ -24,7 +24,7 @@ A tool that says a connection isn't connected has already told the owner; follow
 ## Primer
 
 Read: `primer_resolve_url` for a link, then `primer_get_version_content` and `primer_get_comments`.
-Publish: `primer_create_document` (`title`, `content`, `format` markdown unless a designed page is asked, inline-CSS html, under 80 KB) or `primer_add_version` (`documentId`, `versionNote` under 500 characters). Update a document you published on this task or one the owner linked and asked you to update, as a new version. Each publish is filed for the AI reviewer; say it is waiting until the outcome (with the link) is posted on the task, and take later document IDs from it. Sharing and deleting happen in Primer. An Engineer's document is theirs to publish: `task_pass_on`.
+Publish: `primer_create_document` (`title`, `content`, `format` markdown unless a designed page is asked, inline-CSS html, under 80 KB) or `primer_add_version` (`documentId`, `versionNote` under 500 characters). Update a document you published on this task or one the owner linked and asked you to update, as a new version. Post the link from a publish's result on the task and take later document IDs from it; a publish that comes back held or refused is reported as it stands. Sharing and deleting happen in Primer. An Engineer's document is theirs to publish: `task_pass_on`.
 
 ## GitHub writes
 
@@ -37,4 +37,4 @@ Publish: `primer_create_document` (`title`, `content`, `format` markdown unless 
 
 ## The board
 
-`task_current`, `task_get`, `task_comments`, `task_search`, `task_update`, `task_comment`, `task_create`, `task_cancel`, `task_handoff`, `task_team`, `task_delegate` (code work only), `task_pass_on`, `task_finish`, `task_files`, `task_file_read`. On the owner's word only: `task_schedule`, `task_recurring`, `task_merge` (skill `task-replies`).
+`task_get`, `task_search`, `task_update`, `task_comment`, `task_create` (for an Engineer: code work only), `task_close`, `task_handoff`, `team`, `task_pass_on`, `task_files`, `task_file_read`. On the owner's word only: `task_schedule`, `task_recurring`, `task_merge` (skill `task-replies`).

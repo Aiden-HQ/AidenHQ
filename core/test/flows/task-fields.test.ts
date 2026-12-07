@@ -138,6 +138,8 @@ test("the stale pass marks once and moves after the next brief", async () => {
   const scheduled = await mine("recurring");
   const deps = { engine: w.core.engine, now: () => new Date(Date.now() + w.clock.offsetMs), attests: () => false };
   const s = startScheduler(w.core.store, deps, { backstopMs: 3_600_000 });
+  // The scheduler's first pass starts at once and runs the stale pass; wait it out so it cannot mark rows mid-setup.
+  await s.pass();
   try {
     await w.q("update core.tasks set updated_at = now() - interval '15 days' where id = any($1::uuid[])", [[t, scheduled]]);
     const sched = (await w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, '{\"title\":\"x\"}', '0 0 * * *', 'UTC', now() + interval '1 day') returning id", [w.ws, await w.agent("s")]))[0].id;
@@ -165,6 +167,7 @@ test("activity after the mention drops it", async () => {
   w = await world();
   const t = await mine("old thing");
   const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => new Date(Date.now() + w.clock.offsetMs), attests: () => false }, { backstopMs: 3_600_000 });
+  await s.pass();
   try {
     await w.q("update core.tasks set updated_at = now() - interval '15 days' where id = $1", [t]);
     await s.stale();

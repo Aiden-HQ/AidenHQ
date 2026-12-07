@@ -5,7 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../../../src/config/index.ts";
-import { fileVault, type ModuleHost } from "../../../src/modhost/index.ts";
+import { fileVault, type ModuleHost, type SettingsView } from "../../../src/modhost/index.ts";
 import { startCore } from "../../../src/runtime/index.ts";
 import { world } from "../../../test/fixture.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
@@ -40,7 +40,7 @@ function root(): string {
 }
 
 // The shared host world with a long attempt lease: a maintenance run is a call that legitimately takes longer than the harness's 30 s.
-async function hostWorld(o: { dirs: { official: string }; livenessMs: number; serviceUrl: () => string }): Promise<HostWorld> {
+async function hostWorld(o: { dirs: { official: string }; livenessMs: number; serviceUrl: () => string; settings?: SettingsView }): Promise<HostWorld> {
   const vaultDir = mkdtempSync(join(tmpdir(), "ahq-vault-"));
   writeFileSync(join(vaultDir, "agent_token_key"), "k".repeat(48), { mode: 0o600 });
   writeFileSync(join(vaultDir, "send_auth_key"), "send-auth-key-0123456789-0123456789", { mode: 0o600 });
@@ -51,8 +51,12 @@ async function hostWorld(o: { dirs: { official: string }; livenessMs: number; se
     livenessMs: o.livenessMs,
     serviceUrl: o.serviceUrl,
     credentials: { headers: async () => undefined },
+    ...(o.settings ? { settings: o.settings } : {}),
   };
-  const w = await world({ leaseSeconds: 300, modules });
+  // No kernel source pass: the upkeep source's checks would race the tests' own calls; a test runs its ops by hand.
+  const noCalls = { scopes: async () => [], start: async () => ({}), fetch: async () => ({}), summonCheck: async () => "ok", webhook: async () => ({}), listen: async () => ({}) };
+  const sources = { loaded: [], calls: noCalls, vault: { get: () => undefined, put: () => undefined } };
+  const w = await world({ leaseSeconds: 300, modules, sources });
   const host: ModuleHost | undefined = w.core.modules;
   if (!host) throw new Error("the module host did not start");
   // A second core on the same database and module dirs: what a restart loads. The caller closes it.
@@ -61,13 +65,14 @@ async function hostWorld(o: { dirs: { official: string }; livenessMs: number; se
       body: async () => ({}),
       secret: () => "test-secret-0123456789-0123456789-0123456789",
       modules: { ...modules, runDir: mkdtempSync(join(tmpdir(), "ahq-run-")), ws: w.ws },
+      sources: { ...sources, ws: w.ws },
     });
   return { ...w, host, vault: { dir: vaultDir, vault: fileVault(vaultDir), put: () => undefined }, runDir: modules.runDir, restart };
 }
 
 export type Seen = { method: string; path: string; fields: string[] };
 
-export async function serversWorld(o: { host?: Parameters<typeof fakeHost>[0]; machines?: Record<string, unknown>[] } = {}) {
+export async function serversWorld(o: { host?: Parameters<typeof fakeHost>[0]; machines?: Record<string, unknown>[]; settings?: SettingsView } = {}) {
   const host = fakeHost(o.host);
   const stateDir = join(host.root, "data");
   const keys = new KeyFiles(stateDir);
@@ -93,7 +98,7 @@ export async function serversWorld(o: { host?: Parameters<typeof fakeHost>[0]; m
       return Response.json(r.body, { status: r.status });
     },
   });
-  const h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000, serviceUrl: () => server.url.href });
+  const h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000, serviceUrl: () => server.url.href, ...(o.settings ? { settings: o.settings } : {}) });
   const refused = h.host.registry.refused.get("server-manager");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("server-manager")) throw new Error(`server-manager did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
   const close = async () => {

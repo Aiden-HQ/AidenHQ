@@ -219,6 +219,7 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
         // The apps' networks join the gate and Postgres by container name; the pool is the one the gate also reads.
         LAUNCHER_APP_MEMBERS: `gate=${GATE_CONTAINER},postgres=${POSTGRES_CONTAINER}`,
         LAUNCHER_APP_POOL: APP_POOL,
+        ...(m.images.computer ? { LAUNCHER_CLAUDE_IMAGE: m.images.computer } : {}),
       },
       volumes: ["/var/run/docker.sock:/var/run/docker.sock", `${paths.data}/launcher:${paths.data}/launcher`],
       logging: log,

@@ -3,7 +3,7 @@
 // `meeting_published` event per note revision, and the owner's actions filed once each. Synthetic documents only.
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
-import { AgentId } from "../../../src/kinds/index.ts";
+import { AgentId, type TaskId } from "../../../src/kinds/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
@@ -45,13 +45,16 @@ const noraId = async (x: HostWorld) => AgentId.parse((await x.q("select id from 
 async function attempt(x: HostWorld, calls: { tool: string; args: unknown; connection?: string }[]): Promise<ToolResult[]> {
   const agent = await noraId(x);
   let out: ToolResult[] | undefined;
+  // Only this task's attempt makes the calls: a task the module's own routine filed meanwhile reaches the same agent and body.
+  const mine = Promise.withResolvers<TaskId>();
   x.bodies.set(agent, async (a) => {
+    if (a.task !== (await mine.promise)) return {};
     const got: ToolResult[] = [];
     for (const c of calls) got.push(await a.tool(`${c.tool}#${step++}`, { connection: c.connection ?? "meetings", tool: c.tool, args: c.args }));
     out = got;
     return {};
   });
-  await x.task(agent);
+  mine.resolve(await x.task(agent));
   return until("Nora's calls to answer", async () => out, 30_000);
 }
 async function run(x: HostWorld, calls: { tool: string; args: unknown; connection?: string }[]): Promise<Dict[]> {

@@ -142,11 +142,15 @@ async function pusher(r: Rig, key = "eng") {
   for (const t of ["push", "push_reviewed", "code_session", "propose_module"]) await r.x.tx((x) => grant(x, a, "code", t));
   const got = new Map<string, ToolResult>();
   const calls: { name: string; tool: string; args: unknown }[] = [];
+  // Only the pusher's own task makes the calls: a task filed for the same agent meanwhile (a security parent) wakes it too.
+  const own = Promise.withResolvers<TaskId>();
   r.x.bodies.set(a, async (ctx: AttemptCtx) => {
+    if (ctx.task !== (await own.promise)) return {};
     for (const c of calls.splice(0)) got.set(c.name, await ctx.tool(c.name, { connection: "code", tool: c.tool, args: c.args }));
     return {};
   });
   const task = await r.x.task(a);
+  own.resolve(task);
   await r.x.settled(task);
   const number = z.coerce.number().parse((await r.x.q("select number from core.tasks where id = $1", [task]))[0].number);
   // Runs the calls on a fresh work item of the task.
@@ -212,10 +216,10 @@ test("the release kernel's computers wiring pushes a session's head to the code 
   // Not `not_wired`: the launcher, the code host and the publish facts all came from the kernel's environment.
   expect(code(p.got.get("p1"))).toBe("ok");
   expect(await tip(r, `agent/${p.number}/topic`)).toBe(head);
-  // And its publish facts hold: the instance repo named in the environment is never pushed to.
+  // And the instance repo named in the environment is outside the scope, so it is never pushed to (the publish rule `instance-repo` is tested below).
   await session(r, { id: "sbx_i", task: p.task, agent: p.agent, repo: "local/instance", branch: `agent/${p.number}/x` });
   await p.push({ name: "p2", session: "sbx_i" });
-  expect(code(p.got.get("p2"))).toBe("instance-repo");
+  expect(code(p.got.get("p2"))).toBe("repo_out_of_scope");
 }, 60_000);
 
 test("publish rules refuse what legacy refuses", async () => {

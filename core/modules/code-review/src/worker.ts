@@ -3,9 +3,9 @@ import { audit } from "./audit.ts";
 import { configure } from "./configure.ts";
 import { overview } from "./overview.ts";
 import page from "./page.html" with { type: "text" };
-import { codeReviewAvailable, codeReviewCatalog, codeReviewCombos, codeReviewConfig, codeReviewDismiss, codeReviewFindings, codeReviewGate, codeReviewPosted, codeReviewResolve, gate } from "./tools.ts";
+import { codeReviewAvailable, codeReviewCatalog, codeReviewCombos, codeReviewConfig, codeReviewDismiss, codeReviewFindings, codeReviewGate, codeReviewResolve, gate } from "./tools.ts";
 import { onCheckFinished } from "./runs.ts";
-import { onHeadChanged, onPullRequest } from "./subscriber.ts";
+import { onHeadChanged, onPostOutcome, onPullRequest } from "./subscriber.ts";
 
 export default defineModule({
   tools: {
@@ -18,7 +18,6 @@ export default defineModule({
       code_review_combos: codeReviewCombos,
       code_review_findings: codeReviewFindings,
       code_review_gate: codeReviewGate,
-      code_review_posted: codeReviewPosted,
       code_review_resolve: codeReviewResolve,
       code_review_dismiss: codeReviewDismiss,
       code_review_audit: audit,
@@ -38,6 +37,7 @@ export default defineModule({
     subscriber: (rest, input, ctx) => {
       if (rest === "code-review.on_pull_request") return onPullRequest(input, ctx);
       if (rest === "code-review.on_head_changed") return onHeadChanged(input, ctx);
+      if (rest === "code-review.on_post_outcome") return onPostOutcome(input, ctx);
       if (rest === "code-review.on_check_finished") return onCheckFinished(input, ctx);
       throw new Error(`code-review has no subscriber ${rest}`);
     },
