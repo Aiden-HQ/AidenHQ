@@ -480,6 +480,26 @@ test("an unbound reply never answers a pending question, and its receipt reaches
     expect((await s.w.q("select 1 from core.comments where task_id = $1 and kind = 'comment'", [task])).length).toBe(1);
   }));
 
+test("a reply to an agent's chat lands on its chat task, and names one target", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("aide");
+    const chat = await s.w.task(agent, { title: "Chat with aide" });
+    await s.w.settled(chat);
+    await s.w.q("update core.agents set chat_task = $2 where id = $1", [agent, chat]);
+    const sub = await s.sub();
+    s.ref.handle = async (events) =>
+      events.map((e) => {
+        const text = (e.body as { text: string }).text;
+        return text === "both" ? { kind: "reply", position: e.position, agent: "aide", task: chat, body: text } : text === "waited" ? { kind: "reply", position: e.position, agent: "aide", wait: "o:reply:q", body: text } : { kind: "reply", position: e.position, agent: "aide", body: text };
+      });
+    await s.post({ id: "a1", text: "both", owner: true });
+    await s.post({ id: "a2", text: "waited", owner: true });
+    await s.post({ id: "a3", text: "hello", owner: true });
+    await drained(s, sub);
+    expect(await s.w.q("select body, authority from core.comments where task_id = $1 and kind = 'comment'", [chat])).toEqual([{ body: "hello", authority: "owner" }]);
+    expect((await s.w.q("select why from core.dispositions where outcome = 'refused'")).map((r) => String(r.why))).toEqual([expect.stringContaining("names one task"), expect.stringContaining("names one task")]);
+  }));
+
 test("module code reads a source only as its owner or through a designated read grant; emitted events by producer", () =>
   run(async (s) => {
     await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "chat", filter: { connection: CONN, resource: "*" } }, { handler: "notes", filter: { connection: "watcher", resource: "*", kind: ["note.made"] } }]));
