@@ -76,6 +76,19 @@ test("saving a team makes its members agents copied from the template, kept thro
   expect((await x.q("select models from core.agents where key = 'kenji'"))[0]?.models).toMatchObject({ openrouter: { model: "x/y", effort: "low" } });
 }, 180_000);
 
+test("a team's defaults and members may describe themselves; a member's text follows the defaults, then the template", async () => {
+  h = await hostWorld({ dirs: { official: real } });
+  const x = h;
+  const text = async (key: string) => (await x.q("select title, description from core.agents where key = $1", [key]))[0];
+  expect(await saveTeams(x.core.settings, x.ws, { engineering: { template: "engineering.engineer", defaults: { description: "Owns the API." }, members: { kenji: { name: "Kenji", title: "API owner" }, amara: { name: "Amara", description: "Owns the web app." } } } })).toMatchObject({ revision: expect.any(String) });
+  const eng = await text("engineer");
+  expect(await text("kenji")).toEqual({ title: "API owner", description: "Owns the API." });
+  expect(await text("amara")).toEqual({ title: eng?.title, description: "Owns the web app." });
+  // The same checks as a save through settings: one line, bounded, non-empty.
+  expect(await saveTeams(x.core.settings, x.ws, ENGINEERING({ kenji: { name: "Kenji", description: "two\nlines" } }))).toMatchObject({ code: "invalid" });
+  expect(await saveTeams(x.core.settings, x.ws, ENGINEERING({ kenji: { name: "Kenji", title: "x".repeat(201) } }))).toMatchObject({ code: "invalid" });
+}, 180_000);
+
 test("work given to the team goes to the repo's owner, else the member with continuity on the parent, else the least loaded", async () => {
   w = await world();
   const x = w;

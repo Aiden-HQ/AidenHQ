@@ -186,7 +186,8 @@ export const JobSpec = z
     command: z.array(z.string()).min(1).max(16),
     input: z.string().max(JOB_INPUT_MAX),
     timeoutMs: z.number().int().positive().max(10 * 60_000),
-    network: z.union([z.literal("boxes"), z.object({ app: AppName }).strict()]),
+    // `canary`: app_page_canary's browser, on a network of its own whose one other member is the gate's test door.
+    network: z.union([z.literal("boxes"), z.object({ app: AppName }).strict(), z.object({ canary: AppName }).strict()]),
   })
   .strict();
 export type JobSpec = z.infer<typeof JobSpec>;

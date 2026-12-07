@@ -79,6 +79,8 @@ async function main() {
   // Docker's embedded DNS fails under gVisor, so boxes resolve through public resolvers.
   mkdirSync(cfg.state, { recursive: true });
   writeFileSync(join(cfg.state, "resolv.conf"), "nameserver 1.1.1.1\nnameserver 8.8.8.8\n");
+  // A canary's browser looks nothing up: its one name (the gate) is a host entry, and this resolver answers nothing.
+  writeFileSync(join(cfg.state, "resolv-none.conf"), "nameserver 127.0.0.1\n");
   // There is no state to load: the scan only proves Docker answers before anything listens.
   const found = await boxes();
 

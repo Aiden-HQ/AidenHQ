@@ -6,6 +6,7 @@ import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { accessView, knownRoles, lockRole, setDefault, setRole, type AccessView } from "./app-roles.ts";
 import type { Vault } from "./moddb.ts";
+import { mountTestSessions, testUserOf } from "./test-sessions.ts";
 
 // The kernel's half of the apps gate (phase 3b Task 9; the gate itself is core/modules/apps-platform/gate). The gate holds no
 // state of its own: it reads the route table here, asks here who a visitor is and their role on an app, redeems the Board's
@@ -83,6 +84,8 @@ export type GateDeps = {
   setting(key: string): unknown;
   // The Board's session from its cookie (owner or member).
   session(cookie: string): Promise<(Session & { id: string }) | undefined>;
+  // A box's read-only session at an app (`ahqb_…`, runtime/app-sessions.ts): the identity to send it, while every check holds.
+  boxSession?(token: string, app: string): Promise<{ identity: string; origin: string; until: number } | undefined>;
   now?(): number;
 };
 
@@ -184,6 +187,8 @@ async function visitorOf(d: GateDeps, q: { host: string; email?: string; session
     user = rows[0] ? UserRow.parse(rows[0]) : undefined;
   }
   if (user && !user.live) return { status: 403, why: "forbidden: this account is disabled" };
+  // The test user (setting test_user) is no visitor here: it signs in only at the canary's test door.
+  if (email === testUserOf(d)?.email) return { status: 403, why: "forbidden: the test user opens apps only through app_page_canary" };
   if (door && user?.role !== "owner") return { status: 403, why: "forbidden: this app opens only for its owner until it is shared" };
   return { user, email, name: user?.name ?? "" };
 }
@@ -347,7 +352,8 @@ export function createGate(d: GateDeps) {
         const app = params.app ?? "";
         if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(app)) return hidden();
         // The header is the credential: without it nothing is relayed (a browser can't add it cross-origin without a preflight).
-        if (!req.headers.get("x-aidenhq-app-session")) return new Response("unauthorized: no app session\n", { status: 401 });
+        // The owner's own sessions only: a box's (`ahqb_`) reaches the gate through the box relay alone.
+        if (!req.headers.get("x-aidenhq-app-session")?.startsWith("ahqs_")) return new Response("unauthorized: no app session\n", { status: 401 });
         const u = new URL(req.url);
         const to = new URL(`${gate}/${(params["*"] ?? "").replace(/^\/+/, "")}${u.search}`);
         if (to.origin !== gate) return hidden();
@@ -374,6 +380,7 @@ export function createGate(d: GateDeps) {
       }
     },
     mount(http: Http) {
+      mountTestSessions(http, d, isGate);
       http.route("GET", "/v1/gate/routes", async (req) => (isGate(req) ? json(200, await gateTable(d)) : hidden()));
       http.route("POST", "/v1/gate/who", async (req) => {
         if (!isGate(req)) return hidden();
@@ -440,6 +447,10 @@ export function createGate(d: GateDeps) {
       http.route("POST", "/v1/gate/app-session", async (req) => {
         if (!isGate(req)) return hidden();
         const q = await bodyOf(req, z.object({ token: z.string(), app: z.string() }));
+        if (q?.token.startsWith("ahqb_")) {
+          const b = await d.boxSession?.(q.token, q.app);
+          return b ? json(200, { ...b, read_only: true }) : json(401, { why: "this app session has ended" });
+        }
         const s = q ? appSessions.get(sha256(q.token)) : undefined;
         if (!q || !s || s.app !== q.app || s.until <= now()) return json(401, { why: "this app session has ended" });
         // Good only while its owner is: a disabled or demoted account ends every app session it holds.

@@ -20,13 +20,13 @@ async function withWorkspace<T>(env: Env, fn: (a: { store: ReturnType<typeof ope
   }
 }
 
-/** `aidenhq setup-link [--hash <sha256 hex>] [--email <e>]`: the one-time `/setup?token=` path, or (with `--hash`, one-click) nothing,
+/** `aidenhq setup-link [--hash <sha256 hex>] [--email <e>] [--name <n>]`: the one-time `/setup?token=` path, or (with `--hash`, one-click) nothing,
  * because only the caller holds the raw token. An owner who never enrolled an authenticator is removed first (a forgotten password
  * at first run, whose link this one replaces), so the new link starts over; an enrolled owner is never touched. */
-export async function runSetupLink(env: Env, o: { hash?: string; email?: string }): Promise<string> {
+export async function runSetupLink(env: Env, o: { hash?: string; email?: string; name?: string }): Promise<string> {
   return withWorkspace(env, async ({ store, ws }) => {
     // issueSetupLink removes an owner whose first run never finished, in the same transaction as the replacement.
-    const l = await issueSetupLink(store, ws, { ...(o.hash ? { hash: o.hash } : {}), ...(o.email ? { email: o.email } : {}) });
+    const l = await issueSetupLink(store, ws, { ...(o.hash ? { hash: o.hash } : {}), ...(o.email ? { email: o.email } : {}), ...(o.name ? { name: o.name } : {}) });
     return l.path ?? "stored";
   });
 }

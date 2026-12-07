@@ -123,6 +123,10 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     if (field === "rules" && text.length > 20_000) return refuse("bad_args", "text must be at most 20,000 characters");
     const subject = { kind: "agent" as const, agent: ref.agent, field };
     const [row] = await read(tx, ref.ws, [subject], ctxOf(ref.ws, ports, now()));
+    // The change is the whole file: a fragment would silently drop the rest of it (the safeguards included). A module agent's blank text is the explicit clear of its instance rules (a clear, not a fragment).
+    const was = z.string().nullable().catch(null).parse(row?.value ?? null) ?? "";
+    if (!(field === "rules" && !text.trim()) && text.length * 2 < was.length)
+      return refuse("bad_args", `the text is under half your current ${field === "rules" ? "rules" : "handbook"}'s ${was.length.toLocaleString("en-US")} characters: a rules change sends the whole file with the one line changed, never only the new section`);
     return { changes: [{ subject, value: field === "rules" && !text.trim() ? null : text, base: row?.rev ?? 0 }] };
   }
 

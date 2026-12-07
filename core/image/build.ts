@@ -5,10 +5,8 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
 const ROOT = join(import.meta.dirname, "..", "..");
-// What core/image/Dockerfile COPYs, as repository paths (ui-review stays in the legacy tree until phase 3b ports it).
-const INPUTS = [
-  "core/image", "core/launcher/protocol.ts", "services/computer/image/ui-review",
-];
+// What core/image/Dockerfile COPYs, as repository paths (core/image holds ui-review too).
+const INPUTS = ["core/image", "core/launcher/protocol.ts"];
 
 function files(path: string): string[] {
   if (!statSync(path).isDirectory()) return [path];

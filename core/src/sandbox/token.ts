@@ -29,7 +29,11 @@ const Row = z.object({
 // [R:core.box-token]. Provenance is read from the work item's own task, so a session row can never name a cleaner one.
 export async function verifySandboxToken(tx: Tx, token: string, read: Identity["readSandboxToken"]): Promise<SandboxCaller | undefined> {
   const claim = read(token);
-  if (!claim) return undefined;
+  return claim ? sandboxCaller(tx, claim) : undefined;
+}
+
+/** The box `claim` names, as its token would resolve now: a box app session (runtime/app-sessions.ts) re-reads it per request. */
+export async function sandboxCaller(tx: Tx, claim: { id: SandboxId; gen: number }): Promise<SandboxCaller | undefined> {
   const { rows } = await tx.query(
     `select s.workspace_id as ws, s.gen, s.kind, s.work_item, s.envelope::text as envelope,
             (s.untrusted or exists (select 1 from core.code_untrusted u where u.workspace_id = s.workspace_id and u.task_id = coalesce(wi.task_id, s.task_id))) as untrusted
