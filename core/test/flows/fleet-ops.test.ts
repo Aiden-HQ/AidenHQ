@@ -402,6 +402,41 @@ test("fleet_status reads a source polling every 15 minutes as on time, not as an
   expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, stalled))).all_sources_silent.items).toEqual([expect.objectContaining({ since: at(900), expected: false })]);
 }, 60_000);
 
+test("fleet_status reads back-to-back on-time passes as no gap, not off the first pass each scope ever made", async () => {
+  w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
+  const worldNow = w;
+  const view = new Date(Date.now() + 7_200_000);
+  const at = (seconds: number) => new Date(view.getTime() - seconds * 1000);
+  const scope = async (source: string, every: number) => {
+    await worldNow.db.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, $2, $2, $3)", [worldNow.ws, source, `src_${source}_silent`]);
+    await worldNow.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'd', 'loaded') on conflict do nothing", [worldNow.ws, source]);
+    await worldNow.db.owner.pool.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $2, '{}', 'connected') on conflict do nothing", [worldNow.ws, source]);
+    await worldNow.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, $2, 'acme', $3)", [worldNow.ws, source, at(3 * 86_400)]);
+    await worldNow.db.owner.pool.query(
+      "insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, $2, 'acme', 'x', 'live', 'keep', '{}', $3, 0, $4, $5)",
+      [worldNow.ws, source, at(3 * 86_400), every, at(-300)],
+    );
+  };
+  await scope("jira", 900_000);
+  await scope("linear", 86_400_000);
+  const pass = (source: string, finished: Date, every: number) =>
+    worldNow.db.owner.pool.query(
+      `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, status, finished, next_at)
+       values ($1, $2, 'acme/x', $3, $4, 0, null, true, $5)`,
+      [worldNow.ws, source, new Date(finished.getTime() - 60_000), finished, new Date(finished.getTime() + every)],
+    );
+  // Jira polls every 15 minutes on time: the 15-minute gaps close exactly at the next scheduled poll, under the 10-minute bound.
+  await pass("jira", at(2100), 900_000);
+  await pass("jira", at(1200), 900_000);
+  await pass("jira", at(300), 900_000);
+  // A daily scope does the same over 24 hours, its newest pass well inside the two-hour look-back.
+  await pass("linear", at(172_800), 86_400_000);
+  await pass("linear", at(86_400), 86_400_000);
+  await pass("linear", at(600), 86_400_000);
+  await worldNow.db.owner.pool.query("insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms) values ($1, $2, $3, $4)", [worldNow.ws, at(30), at(259_200), 259_200_000]);
+  expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([]);
+}, 60_000);
+
 test("fleet_status names a startup gap while a scope's first pass is overdue, and drops it once a pass lands", async () => {
   w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
   const worldNow = w;

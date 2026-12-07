@@ -273,11 +273,13 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
                        -- Only a scope that was eligible across the whole gap counts: a reconnect restarts its start, so a
                        -- deliberate disconnect and reconnect does not pair the passes on either side of it.
                        where e.start_at <= p.starts
-                         and exists (select 1 from passes q1
-                                     where q1.source = e.source and q1.scope = e.run_scope and q1.finished_at <= p.starts
-                                       -- The pass that closed the gap came after the poll the earlier one scheduled, by the bound:
-                                       -- a vendor's retry deadline is no stall while it is still being waited on.
-                                       and p.ends >= coalesce(q1.next_at, q1.finished_at + make_interval(secs => e.every_ms::double precision / 1000.0)) + make_interval(secs => $4))
+                         -- The scope's own latest pass at or before the gap decides it, never an older one: its scheduled
+                         -- poll (cadence, or a vendor's Retry-After) plus the bound must be at or before the closing pass,
+                         -- so a source polling on time is not flagged off the first pass it ever made.
+                         and p.ends >= (select coalesce(q1.next_at, q1.finished_at + make_interval(secs => e.every_ms::double precision / 1000.0))
+                                        from passes q1
+                                        where q1.source = e.source and q1.scope = e.run_scope and q1.finished_at <= p.starts
+                                        order by q1.finished_at desc limit 1) + make_interval(secs => $4)
                          and exists (select 1 from passes q2 where q2.source = e.source and q2.scope = e.run_scope and q2.finished_at >= p.ends))),
        pg as (select pg_postmaster_start_time() as started),
        marks as (select (e->>'at')::timestamptz as at, e->>'kind' as kind from hb cross join lateral jsonb_array_elements(hb.events) e),
