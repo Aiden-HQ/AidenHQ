@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { renderFrontCaddy } from "../../src/updater/caddy.ts";
 import { applyExposure, chooseDefault, exposureStore, Paths, publicIPv4Problem, recoverExposure, renderCaddy, renderCloudflared, switchExposure, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
 
 const modes: Record<string, Exposure> = {
@@ -25,6 +26,14 @@ test("every mode forwards every site to the one kernel listener, and keeps the t
     // The Host header is never rewritten, so the kernel dispatches the board, the sign-in names and the apps by it.
     expect(text).not.toMatch(/header_up Host|\bhost_header\b/i);
   }
+});
+
+test("the front door's Caddy has one plain-http site, to the gate only, with the outside hygiene", () => {
+  const text = renderFrontCaddy();
+  expect(sites(text)).toEqual(["http://:3132"]);
+  expect(/http:\/\/:3132 \{\n\timport gate_outside\n\}/.test(text)).toBe(true);
+  expect(text).toContain("header_up -X-Aidenhq-Gate");
+  expect(text).toContain("auto_https off");
 });
 
 test("every site drops a visitor's gate-secret header", () => {

@@ -10,6 +10,8 @@ export const KERNEL = "kernel:3000";
 // The apps gate is its own official container: app and door hosts, the loopback 3130 and the certificate question go to it.
 export const GATE = "gate:3130";
 export const CLOUDFLARE_PORT = 8080;
+/** The front door Caddy's port (setting app_front): compose publishes the owner's tailnet address and port onto it. */
+export const FRONT_PORT = 3132;
 
 // A DNS name: dot-separated labels of 1 to 63 letters, digits and inner hyphens, 253 characters at most.
 const isHostname = (h: string) => h.length <= 253 && h.split(".").every((l) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(l));
@@ -24,6 +26,20 @@ export function publicIPv4Problem(ip: string): string | null {
   if (a === 100 && b >= 64 && b <= 127) return `${ip} is a carrier-grade NAT address`;
   if (a === 127 || a === 0 || (a === 169 && b === 254) || a >= 224) return `${ip} is not a public unicast address`;
   return null;
+}
+
+/** Where a front door (a hosting platform that signs people in and passes a signed identity header) reaches the gate. */
+export type Front = { address: string; port: number };
+
+/** The setting app_front (`<tailnet IPv4>:<port>`, as legacy's edge.front) as a Front, or the reason it is not one. */
+export function parseFront(v: string): Front | { problem: string } {
+  const m = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(v);
+  const o = (m?.[1] ?? "").split(".").map(Number);
+  // A tailnet address only (100.64.0.0/10): the front door reaches it over the tailnet, and nothing listens on a public interface.
+  if (!m || !isIPv4(m[1] ?? "") || o[0] !== 100 || (o[1] ?? 0) < 64 || (o[1] ?? 0) > 127) return { problem: `app_front ${JSON.stringify(v)} must be a tailnet IPv4 address (100.64.0.0/10) and a port, such as 100.64.0.1:8445` };
+  const port = Number(m[2]);
+  if (port < 1024 || port > 65535 || port === 3121 || port === 3130) return { problem: `app_front's port must be 1024-65535 and not 3121 or 3130 (the board's and the gate's own), not ${port}` };
+  return { address: m[1] ?? "", port };
 }
 
 // Nothing a name or an address carries reaches a config file unchecked.
@@ -178,6 +194,15 @@ https://*.${dashes(e.ip)}.sslip.io {
 }
 `;
   }
+}
+
+/** The front door's own Caddy (compose service `front`, only while app_front is set): its one site goes to the gate, with the
+ * outside hygiene. Its own container, so an address it can't bind never takes the board's Caddy down. */
+export function renderFrontCaddy(): string {
+  return `${HEAD}${off(GLOBAL)}http://:${FRONT_PORT} {
+	import gate_outside
+}
+`;
 }
 
 /** cloudflared's config for a domain: every public name goes to Caddy. The tunnel id comes from the credentials the owner linked. */

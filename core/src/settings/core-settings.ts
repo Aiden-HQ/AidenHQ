@@ -131,6 +131,13 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     when: { app_login: "header-jwt" },
     writers: ["owner"],
   },
+  app_front: {
+    title: "Front door address",
+    doc: "app_login header-jwt: where the front door reaches the apps gate, as <tailnet IPv4>:<port> (such as 100.64.0.1:8445). The server listens there, on its tailnet address only, in every exposure mode; the front door sends each shared host's name and its signed identity header (app_identity). Unset: no front door listener.",
+    pattern: "^100\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}:\\d{4,5}$",
+    writers: ["owner"],
+    apply: "host",
+  },
   computers_max: {
     title: "Computers for agent jobs",
     doc: "How many computers agent jobs run at once, 1 to 64: the kernel's job admission reads it (config/computers.json max). Unset: the host's RAM in GB divided by 1.5, within 4 to 64 (8 GB: 5, 16 GB: 10, 32 GB: 21, 64 GB: 42), worked out when the config is compiled.",

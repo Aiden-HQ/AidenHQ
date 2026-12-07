@@ -81,7 +81,7 @@ test("Slack's events mode is what legacy used: its own slack_events, else legacy
   expect(await socket.w.value("slack_events")).toBe("socket");
 });
 
-test("legacy's front door for shared apps becomes the new core's three settings; what has no home is listed", async () => {
+test("legacy's front door for shared apps becomes the new core's settings; what has no home is listed", async () => {
   const identity = { header: "x-front-identity", issuer: "https://auth.example.test", jwks_url: "https://auth.example.test/jwks", auth_method: "okta" };
   const x = await open({
     instance: `settings:\n  edge:\n    identity: ${JSON.stringify(identity)}\n    team_domain: team.cloudflareaccess.com\n    front: { address: 100.64.0.1, port: 8443 }\n    previews: true\n`,
@@ -91,10 +91,13 @@ test("legacy's front door for shared apps becomes the new core's three settings;
   expect(await x.w.value("app_login")).toBe("access");
   expect(await x.w.value("app_identity")).toEqual(identity);
   expect(await x.w.value("access_team")).toBe("team.cloudflareaccess.com");
-  expect(report.listed.filter((l) => l.ref.startsWith("edge.")).map((l) => l.ref)).toEqual(["edge.front", "edge.previews"]);
+  // The front door's listener: legacy's { address, port } is the new core's `<address>:<port>`, a host setting the updater applies.
+  expect(await x.w.value("app_front")).toBe("100.64.0.1:8443");
+  expect((await x.w.q("select r.host_state from core.revisions r join core.revision_changes c on c.revision_id = r.id where c.subject_key = 'setting:app_front'"))[0]).toEqual({ host_state: "pending" });
+  expect(report.listed.filter((l) => l.ref.startsWith("edge.")).map((l) => l.ref)).toEqual(["edge.previews"]);
   expect(report.listed.some((l) => l.ref === "edge")).toBe(false);
   await x.run();
-  expect((await x.w.q("select 1 from core.revisions")).length).toBe(3);
+  expect((await x.w.q("select 1 from core.revisions")).length).toBe(4);
 });
 
 test("an app_login legacy set is carried as it is, with no edge", async () => {

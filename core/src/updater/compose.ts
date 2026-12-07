@@ -2,6 +2,7 @@
 // paths below, never a setting (spec 4.7); rendering twice with the same input is byte-identical. The body is JSON, which is valid
 // YAML, so the output has one stable shape and the updater needs no YAML library.
 import { z } from "zod";
+import { FRONT_PORT, type Front } from "./caddy.ts";
 import type { CoreManifest } from "./decide.ts";
 
 export type Paths = { opt: string; data: string; secrets: string; dumps: string; run: string };
@@ -37,7 +38,7 @@ const BOX_GATEWAY = "10.231.10.1";
 // rule (one allowed port, 8200) keeps every box out.
 const LAUNCHER_CONTROL_PORT = 8201;
 
-const RESERVED = new Set(["postgres", "kernel", "caddy", "cloudflared", "launcher", "gate"]);
+const RESERVED = new Set(["postgres", "kernel", "caddy", "cloudflared", "launcher", "gate", "front"]);
 // The apps gate: its visitor door is Caddy's upstream (3130), its app door (3131) is reached over the app networks.
 const GATE_CONTAINER = `${PROJECT}-gate-1`;
 const POSTGRES_CONTAINER = `${PROJECT}-postgres-1`;
@@ -144,7 +145,7 @@ function caddy(m: CoreManifest, e: Exposure, paths: Paths): Service {
 }
 
 /** The compose file for one release and one exposure. `foreignEnabled` is what the kernel's `PUT /config` lists. */
-export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; foreignEnabled?: string[]; workspace?: string }, paths: Paths = Paths): string {
+export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; foreignEnabled?: string[]; workspace?: string; front?: Front }, paths: Paths = Paths): string {
   const services: Record<string, Service> = {
     postgres: {
       image: m.images.postgres,
@@ -185,6 +186,18 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
       depends_on: ["kernel"],
       environment: { GATE_KERNEL_URL: `http://kernel:${KERNEL_PORT}`, GATE_POOL: APP_POOL, GATE_SECRET_FILE: "/run/secrets/gate_secret", GATE_KEY_FILE: "/run/secrets/gate_key" },
       volumes: [`${paths.secrets}/gate/secret:/run/secrets/gate_secret:ro`, `${paths.secrets}/identity/gate.pem:/run/secrets/gate_key:ro`],
+      networks: ["internal"],
+      logging: log,
+    };
+  }
+  // A front door (app_front) reaches the gate on the tailnet address it names, in every mode, through its own Caddy: an address that
+  // can't be bound (the tailnet down at boot) stops only this service, never the board.
+  if (o.front) {
+    services.front = {
+      image: m.images.caddy,
+      restart: "unless-stopped",
+      ports: [`${o.front.address}:${o.front.port}:${FRONT_PORT}`],
+      volumes: [`${paths.opt}/Caddyfile.front:/etc/caddy/Caddyfile:ro`],
       networks: ["internal"],
       logging: log,
     };

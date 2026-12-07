@@ -55,7 +55,8 @@ export function identityKeys(vault: Vault): string {
 
 // ---- The route table ----
 
-const Identity = z.object({ header: z.string().regex(/^[a-z0-9-]+$/), issuer: z.url(), jwks_url: z.url(), auth_method: z.string().min(1).optional() });
+// https only, as legacy: a front door's keys and issuer over plain http could be swapped on the way.
+const Identity = z.object({ header: z.string().regex(/^[a-z0-9-]+$/), issuer: z.url({ protocol: /^https$/ }), jwks_url: z.url({ protocol: /^https$/ }), auth_method: z.string().min(1).optional() });
 type Host = { app: string; origin: string; aud?: string; door?: true };
 export type GateTable = {
   login: "password" | "access" | "header-jwt";
