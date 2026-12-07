@@ -4,7 +4,7 @@ import { createOTP } from "@better-auth/utils/otp";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { boardEventOf } from "../../src/board/index.ts";
+import { boardEventOf, firstRunRoutes, issueSetupLink } from "../../src/board/index.ts";
 import { createModels, createOpenRouter } from "../../src/models/index.ts";
 import { fakeServer, listed } from "../fake-openrouter.ts";
 import { world } from "../fixture.ts";
@@ -87,6 +87,49 @@ test("with the module host, 3a's sign-in routes and the Board answer on the same
   expect(await session.json()).not.toHaveProperty("kind");
 });
 
+test("first run is mounted on the Board's listener: a setup link makes the owner, a session and the vault key", async () => {
+  const vault = new Map<string, string>();
+  const w = await world({ board: { listen: { port: 0, hostname: "127.0.0.1" }, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault: { put: (n, v) => void vault.set(n, v), get: (n) => vault.get(n) } }) } });
+  cleanups.push(() => w.close());
+  const http = w.core.http;
+  if (!http) throw new Error("the board option starts the listener");
+  await w.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [w.ownerId]));
+  const link = await issueSetupLink(w.core.store, w.ws, {});
+  const token = new URL(`http://x${link.path}`).searchParams.get("token") ?? "";
+  const post = (path: string, body: object) => fetch(`${http.url}/v1/firstrun/${path}`, { method: "POST", headers: { "content-type": "application/json", origin: http.url }, body: JSON.stringify({ token, ...body }) });
+  expect((await (await fetch(`${http.url}/v1/firstrun/state?token=${token}`)).json())).toMatchObject({ step: "account" });
+  expect((await post("account", { email: owner.email, name: owner.name, password: owner.password })).status).toBe(200);
+  const t = (await (await post("totp", { password: owner.password })).json()) as { uri: string };
+  const totp = await createOTP(base32.decode(new URL(t.uri).searchParams.get("secret") ?? "")).totp();
+  const done = await post("finish", { password: owner.password, totp_code: totp, openrouter_key: "fake-openrouter-key" });
+  expect(done.status).toBe(200);
+  expect(vault.get("openrouter_key")).toBe("fake-openrouter-key");
+  const cookie = done.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");
+  expect((await fetch(`${http.url}/api/session`, { headers: { cookie } })).status).toBe(200);
+});
+
+test("Ask Aiden starts a task for the chief of staff: the first message of a fresh install has somewhere to go", async () => {
+  const w = await world({ board: { listen: { port: 0, hostname: "127.0.0.1" } } });
+  cleanups.push(() => w.close());
+  const http = w.core.http;
+  if (!http) throw new Error("the board option starts the listener");
+  await w.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [w.ownerId]));
+  if (typeof (await w.core.identity.signUp(w.ws, owner, "owner")) !== "string") throw new Error("sign-up failed");
+  const enrolled = await w.core.identity.enrollTotp(owner);
+  if (!("uri" in enrolled)) throw new Error(enrolled.why);
+  const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
+  const signed = await fetch(`${http.url}/api/sign-in`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, totp }) });
+  const cookie = signed.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");
+  const chat = (text: string) => fetch(`${http.url}/api/chats`, { method: "POST", headers: { cookie, origin: http.url, "content-type": "application/json" }, body: JSON.stringify({ text }) });
+  expect((await chat("Note to self: renew the domain")).status).toBe(404);
+  await w.agent("chief-of-staff");
+  const ok = await chat("Note to self: renew the domain\nit lapses on the 12th");
+  expect(ok.status).toBe(200);
+  const { identifier } = (await ok.json()) as { identifier: string };
+  expect(identifier).toMatch(/^[A-Z]+-\d+$/);
+  expect((await w.q("select title, body from core.tasks where workspace_id = $1 order by number desc limit 1", [w.ws]))[0]).toMatchObject({ title: "Note to self: renew the domain", body: "Note to self: renew the domain\nit lapses on the 12th" });
+});
+
 test("Get started reads reach from a loaded owner channel and the model step from the selected provider", async () => {
   // A module whose connection declares `channel`: the owner channel. Needing no sign-in, it loads connected.
   const root = mkdtempSync(join(tmpdir(), "ahq-reach-"));
@@ -110,7 +153,7 @@ connections:
   const http = h.core.http;
   if (!http) throw new Error("the board option starts the listener");
   await h.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [h.ownerId]));
-  if (typeof (await h.core.identity.signUp(h.ws, owner)) !== "string") throw new Error("sign-up failed");
+  if (typeof (await h.core.identity.signUp(h.ws, owner, "owner")) !== "string") throw new Error("sign-up failed");
   const enrolled = await h.core.identity.enrollTotp(owner);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
   const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
@@ -143,7 +186,7 @@ test("the Board lists the active provider's models from its catalog", async () =
   const http = w.core.http;
   if (!http) throw new Error("the board option starts the listener");
   await w.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [w.ownerId]));
-  if (typeof (await w.core.identity.signUp(w.ws, owner)) !== "string") throw new Error("sign-up failed");
+  if (typeof (await w.core.identity.signUp(w.ws, owner, "owner")) !== "string") throw new Error("sign-up failed");
   const enrolled = await w.core.identity.enrollTotp(owner);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
   const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
@@ -178,7 +221,7 @@ pages:
   const http = h.core.http;
   if (!http) throw new Error("the board option starts the listener");
   await h.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [h.ownerId]));
-  const user = await h.core.identity.signUp(h.ws, owner);
+  const user = await h.core.identity.signUp(h.ws, owner, "owner");
   if (typeof user !== "string") throw new Error("sign-up failed");
   const enrolled = await h.core.identity.enrollTotp(owner);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
