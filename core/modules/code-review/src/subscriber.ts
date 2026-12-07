@@ -124,6 +124,8 @@ async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivere
     [p.repo, p.number, p.head, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.merged],
   );
   if (e.kind === "pull_request.closed" || !p.open) return [];
+  // A head the batch's later event has already replaced is neither classified nor reviewed (and takes no push round): the later event is the PR's head.
+  if (overtaken) return [];
   await classifyHead(ctx, tx, entry, p);
   // A draft, and a fork's PR until someone with write access asks, are classified but not reviewed.
   if ((p.draft && !entry.drafts) || (p.fork && entry.forks === "manual")) return [];
@@ -134,8 +136,7 @@ async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivere
   const moment: Moment | undefined = e.kind === "pull_request.synchronize" ? "push" : OPENS.has(e.kind) ? "open" : undefined;
   if (!moment) return [];
   // A push whose own change is the earlier head's (a rebase, a base merge, a deploy commit) is not re-reviewed and spends no push round.
-  // The diff is read live, so an event another push has already overtaken (a later event for this PR in the same batch) is never fingerprinted.
-  const print = overtaken ? null : await patchPrint(ctx, p);
+  const print = await patchPrint(ctx, p);
   const prev = (await tx.query("select patch_head, patch_id from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
   await tx.query("update prs set patch_head = $3, patch_id = $4 where repo = $1 and number = $2", [p.repo, p.number, p.head, print]);
   if (moment === "push" && print && prev?.patch_id === print && typeof prev.patch_head === "string" && prev.patch_head !== p.head) {
@@ -213,6 +214,15 @@ async function onEvent(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delive
   return [...work, ...status];
 }
 
+/** Whether a later event of the batch moves the same PR to another head: the diff read for this one is then the later head's, and this head is never reviewed. */
+function overtaken(events: Delivered[], e: Delivered): boolean {
+  const now = prOf(e.body, e.kind);
+  return events.slice(events.indexOf(e) + 1).some((later) => {
+    const p = prOf(later.body, later.kind);
+    return p !== undefined && now !== undefined && p.repo === now.repo && p.number === now.number && p.head !== now.head;
+  });
+}
+
 export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect)[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered).filter((e) => KINDS.has(e.kind)) : [];
   const cfg = readConfig(await readSetting(ctx, "code_review"));
@@ -226,7 +236,7 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
       }
       const repo = COMMENTS.has(e.kind) ? (isMap(e.body) ? text(e.body.resource).toLowerCase() : "") : prOf(e.body, e.kind)?.repo;
       const entry = cfg.repos.find((r) => r.repo === repo);
-      const mine = COMMENTS.has(e.kind) ? await onComment(tx, entry, e) : await onEvent(ctx, tx, entry, e, events.slice(events.indexOf(e) + 1).some((later) => prOf(later.body, later.kind)?.number === prOf(e.body, e.kind)?.number && prOf(later.body, later.kind)?.repo === prOf(e.body, e.kind)?.repo));
+      const mine = COMMENTS.has(e.kind) ? await onComment(tx, entry, e) : await onEvent(ctx, tx, entry, e, overtaken(events, e));
       await tx.query("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(mine)]);
       out.push(...mine);
     }

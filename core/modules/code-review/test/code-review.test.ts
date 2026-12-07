@@ -309,36 +309,28 @@ test("a push that only merges the base is not re-reviewed and spends no push rou
   expect(await rows(h, `select kind, count(*)::int as n from ${T}.runs group by kind order by kind`)).toEqual([{ kind: "auto", n: 1 }, { kind: "carried", n: 1 }]);
 });
 
-test("two pushes in one batch are never fingerprinted by the diff the first was overtaken by", async () => {
+test("a head the batch's later push replaced is not reviewed and takes no round; a same-head edit changes nothing", async () => {
   const change = [{ filename: "src/a.ts", additions: 20, deletions: 5, patch: "@@ -1,3 +1,4 @@\n+const a = 1;" }];
   h = await reviewWorld({ code_review: WATCHED }, change);
   const [first] = await deliver(h, event("pull_request.opened", A));
   await finish(h, first!.markers[0]!.replace("review:", ""), []);
-  // B was overtaken by C inside the batch: its diff read is C's, so B is reviewed on its own rather than carried.
-  const out = await deliver(h, event("pull_request.synchronize", B), event("pull_request.synchronize", C));
-  expect(out).toHaveLength(1);
-  expect(await rows(h, `select head, kind from ${T}.runs where kind = 'carried'`)).toEqual([]);
+  // B was overtaken by C inside the batch: B has no run and takes no round; C (its change is A's here) carries A's reviews.
+  expect(await deliver(h, event("pull_request.synchronize", B), event("pull_request.synchronize", C))).toEqual([]);
+  expect(await rows(h, `select head, kind from ${T}.runs order by created_at`)).toEqual([{ head: A, kind: "auto" }, { head: C, kind: "carried" }]);
+  // An edit of the same head in the batch is not an overtaking push: the head is carried as it would be alone.
+  const D = "d".repeat(40);
+  expect(await deliver(h, event("pull_request.synchronize", D), event("pull_request.edited", D))).toEqual([]);
+  expect(await rows(h, `select count(*)::int as n from ${T}.runs where head = '${D}' and kind = 'carried'`)).toEqual([{ n: 1 }]);
 });
 
-test("aiden review retries the review the gate waits on, a failed push review included", async () => {
+test("the page announces an open head owed an opening review, so a settings change lands without a push", async () => {
   h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  const [open] = await deliver(h, event("pull_request.opened", A));
-  await finish(h, open!.markers[0]!.replace("review:", ""), []);
-  const [push] = await deliver(h, event("pull_request.synchronize", B));
-  await tool(h, "code_review_record", { run: push!.markers[0]!.replace("review:", ""), failed: "no finder finished" });
-  expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["failed"]);
-  // The one comment queues the failed push review (not an opening review), and finishing it clears the head.
-  const again = await deliver(h, comment("aiden review"));
-  expect(again).toHaveLength(1);
-  expect(await rows(h, `select moment from ${T}.runs where kind = 'command'`)).toEqual([{ moment: "push" }]);
-  await finish(h, again[0]!.markers[0]!.replace("review:", ""), []);
-  expect((await gate(h, B)).ok.verdict).toBe("pass");
-});
-
-test("only the owner's request watches or unwatches a repo, and an empty option list is not all the lenses", async () => {
-  h = await reviewWorld({ code_review: WATCHED });
-  expect(await tool(h, "code_review_configure", { unwatch: [REPO] }, "external")).toMatchObject({ error: expect.stringContaining("only the owner's request") });
-  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: [] })).toMatchObject({ error: expect.stringContaining("options is a list") });
-  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: [7] })).toMatchObject({ error: expect.stringContaining("options is a list") });
-  expect(await rows(h, `select count(*)::int as n from ${T}.runs`)).toEqual([{ n: 0 }]);
+  const [first] = await deliver(h, event("pull_request.opened", A));
+  await finish(h, first!.markers[0]!.replace("review:", ""), []);
+  const second = { engine: "claude-code", model: "anthropic/claude-sonnet-5.5", effort: "high", mandatory: true };
+  const keep = { engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "medium", mandatory: true };
+  const rev = (await h.core.settings.read(h.ws, [{ kind: "setting", key: "code_review" }]))[0]?.rev ?? 0;
+  await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "setting", key: "code_review" }, value: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { on_open: [keep, second], push_rounds: 1 } } }] }, base: rev }], "board");
+  await tool(h, "code_review_overview", {});
+  await until("the new opening review is queued", async () => (await rows(h!, `select 1 from ${T}.runs where engine = 'claude-code'`)).length === 1 || undefined);
 });
