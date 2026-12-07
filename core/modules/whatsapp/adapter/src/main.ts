@@ -5,7 +5,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { adapterGuard, bearerOk, effectLedger, sendPacer } from "@aidenhq/core-sdk/adapter";
+import { adapterGuard, bearerOk, effectLedger, sendPacer, updateFeed } from "@aidenhq/core-sdk/adapter";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createAuth, sessionExists, type Log } from "./auth.js";
 import { createEvents } from "./events.js";
@@ -72,17 +72,19 @@ const auth = createAuth({
   dataDir,
   log,
 });
-const handle = createEvents({ store, aliases: names, excluded, me: auth.me, wa: auth.wa, log });
+const feed = updateFeed(store.db);
+const agentSends = new Set<string>();
+const handle = createEvents({ store, feed, agentSends, aliases: names, excluded, me: auth.me, wa: auth.wa, log });
 void auth.resume();
 // An account's actions keep a pace (30 an hour, one per chat per 10 s): a chat service limits an account that sends too fast.
 const pacer = sendPacer(join(dataDir, "pacing.sqlite"), { capPerHour: 30, gapMs: 10_000 });
-const send = sender({ wa: auth.wa, store, aliases: names, excluded, me: auth.me, pacer });
+const send = sender({ agentSends, onSent: handle.sent, wa: auth.wa, store, aliases: names, excluded, me: auth.me, pacer });
 
 const http = createServer(async (req, res) => {
   if (req.url === "/healthz") return void res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}'); // liveness only: link state is behind the bearer (whatsapp_owner)
   if (!bearerOk(req.headers.authorization, bearer)) return void res.writeHead(401).end();
   if (req.url !== "/mcp") return void res.writeHead(404).end();
-  const server = buildServer({ auth, guard, send, store, aliases: names, excluded });
+  const server = buildServer({ auth, guard, send, store, aliases: names, excluded, feed });
   const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
   res.on("close", () => {
     void transport.close();
