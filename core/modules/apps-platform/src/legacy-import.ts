@@ -6,7 +6,10 @@
 // What lands where:
 //   - roles, defaults and the app task go to the gate's and the app's rows in core (`apps.legacy_gate`, a host function that
 //     answers only this op: the module's own database cannot reach them). A count is a row live there, never a row seen.
-//   - what the new core cannot restore (a compose-era image, a running container, a preview) is owed instead: `deploy:<app>` for
+//   - each preview's PR note (`previews`, src/previews.ts): the comment legacy posted and the head it was for, so the next pass
+//     rewrites that comment (its address, or `removed` once the PR closed) instead of posting a second; the container itself is
+//     built again by the new kernel at the PR's head.
+//   - what the new core cannot restore (a compose-era image, a running container) is owed instead: `deploy:<app>` for
 //     each app that was running, `token:<app>` for each of those that calls connections (the new core mints a fresh `ahqa_`
 //     token when the app starts; legacy tokens are never copied), `build:`, `incident:` and `request:` for open work.
 //   - every other table is dropped, with its reason.
@@ -21,6 +24,9 @@ type GateRow = z.infer<typeof Gate>[string];
 const str = (v: unknown) => String(v ?? "");
 
 type Role = { email: string; role: string };
+
+// A legacy preview's name, as legacy made it: `<app>-pr-<n>`.
+const PREVIEW = /^([a-z][a-z0-9-]*)-pr-([1-9][0-9]*)$/;
 
 async function run(r: Parameters<Parameters<typeof legacyImport>[1]>[0], host: HostApi["host"]): Promise<LegacyResult> {
   const counts: Record<string, number> = {};
@@ -72,6 +78,16 @@ async function run(r: Parameters<Parameters<typeof legacyImport>[1]>[0], host: H
   const liveBuilds = builds.filter((b) => str(b.stage) === "live").length;
   for (const b of builds) if (str(b.stage) !== "live") owe(str(b.name), `build:${str(b.name)}`, `app.build.${str(b.stage)}`, APPS_DB);
   for (const i of incidents) if (declared(str(i.app))) owe(`${str(i.app)}#${str(i.id)}`, `incident:${str(i.id)}`, `app.incident.${str(i.kind)}`, APPS_DB);
+  // Each preview of an app still declared: its note carries (once; a re-run changes nothing the module already holds).
+  counts.previews = 0;
+  for (const p of rows(platform, "previews", "select name, app, pr, sha, comment_id from previews order by name")) {
+    const m = PREVIEW.exec(str(p.name));
+    if (!m || m[1] !== str(p.app) || Number(m[2]) !== Number(p.pr) || !declared(str(p.app)) || !/^[0-9a-f]{40}$/.test(str(p.sha))) continue;
+    const said = `${str(p.sha)}:carried`;
+    const comment = typeof p.comment_id === "number" && p.comment_id > 0 ? p.comment_id : null;
+    const done = await r.db.query("insert into previews (name, app, pr, said, comment) values ($1, $2, $3, $4, $5) on conflict (name) do nothing", [str(p.name), str(p.app), Number(p.pr), said, comment]);
+    counts.previews += done.rowCount;
+  }
   let settled = 0;
   for (const q of requests) {
     if (str(q.status) === "open" && declared(str(q.app))) owe(str(q.id), `request:${str(q.id)}`, `app.request.${str(q.kind)}`, ACCOUNTS_DB);
@@ -87,7 +103,7 @@ async function run(r: Parameters<Parameters<typeof legacyImport>[1]>[0], host: H
   if (platform?.has("running")) dropped.push({ table: "running", why: "the commit each app served is owed as `deploy:<app>` for the apps still declared; the container itself is not carried" });
   if (liveBuilds) dropped.push({ table: "builds", why: `${liveBuilds} live builds are the Studio's seven-day record of finished builds; only builds still in flight are owed` });
   if (platform?.has("incidents")) dropped.push({ table: "incidents", why: "closed incidents are history; the open ones are owed" });
-  if (platform?.has("previews")) dropped.push({ table: "previews", why: "a preview is a running container of a pull request, rebuilt when the PR next changes" });
+  if (platform?.has("previews")) dropped.push({ table: "previews (port, status, reason)", why: "a preview's container and host port: the new kernel builds each open PR's preview again at its head and routes it through the gate" });
   if (platform?.has("ports")) dropped.push({ table: "ports", why: "host ports of the compose projects: the new launcher assigns addresses" });
   if (platform?.has("shots")) dropped.push({ table: "shots", why: "the newest app_view screenshot of each app, taken again by the next view" });
   if (platform?.has("withheld")) dropped.push({ table: "withheld", why: "routes held after a failed teardown; the new gate routes only a generation that proved healthy" });

@@ -62,7 +62,8 @@ export function identityKeys(vault: Vault): string {
 export const AppIdentity = z.object({ header: z.string().regex(/^[a-z0-9-]+$/), issuer: z.url({ protocol: /^https$/ }), jwks_url: z.url({ protocol: /^https$/ }), auth_method: z.string().min(1).optional() });
 /** The My apps host (setting my_apps): a lowercase DNS name as legacy's compile checked, and its audience under Access or the front door. */
 export const MyApps = z.object({ host: z.string().regex(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/), aud: z.string().min(1).optional() }).strict();
-type Host = { app: string; origin: string; aud?: string; door?: true };
+// `parent`: a pull request preview's host (pr-<n>.<the parent's host>), opened with the parent's access (runtime/app-previews.ts).
+type Host = { app: string; origin: string; aud?: string; door?: true; parent?: string };
 export type GateTable = {
   login: "password" | "access" | "header-jwt";
   signin: string;
@@ -110,6 +111,23 @@ export async function gateTable(d: GateDeps): Promise<GateTable> {
   for (const r of list) {
     apps[r.name] = { address: r.address };
     if (r.host) hosts[r.host] = { app: r.name, origin: `https://${r.host}`, ...(r.aud ? { aud: r.aud } : {}) };
+  }
+  // A shared app's previews, while previews are on: under its host, with its audience; an exact shared host wins.
+  if (d.setting("app_previews") === true) {
+    const previews = await d.store.pool.query(
+      `select p.name, p.app, p.pr, p.address from core.app_previews p join core.apps a on a.workspace_id = p.workspace_id and a.name = p.app and a.enabled
+         join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+       where p.workspace_id = $1 and p.state <> 'removing' order by p.name`,
+      [d.ws],
+    );
+    const parents = new Map(list.flatMap((r) => (r.host ? [[r.name, r]] : [])));
+    for (const p of z.array(z.object({ name: z.string(), app: z.string(), pr: z.number(), address: z.string().nullable() })).parse(previews.rows)) {
+      const parent = parents.get(p.app);
+      const host = parent?.host ? `pr-${p.pr}.${parent.host}` : undefined;
+      if (!parent || !host || Object.hasOwn(hosts, host) || host === mine?.host) continue;
+      apps[p.name] = { address: p.address };
+      hosts[host] = { app: p.name, origin: `https://${host}`, parent: p.app, ...(parent.aud ? { aud: parent.aud } : {}) };
+    }
   }
   // A door never takes a host an app is shared at.
   for (const r of list) {
@@ -161,7 +179,9 @@ export async function whoIs(d: GateDeps, q: { host: string; email?: string; sess
   if ("status" in v) return v;
   const { user, email, name } = v;
   if (user?.role === "owner") return { email, name, role: "admin", app: site.app };
-  const role = (await rolesOf(d, email, [site.app])).get(site.app) ?? "blocked";
+  // A preview opens with its parent's role: the answer still names the preview, so its token is for the preview alone.
+  const of = site.parent ?? site.app;
+  const role = (await rolesOf(d, email, [of])).get(of) ?? "blocked";
   if (role === "blocked") return { status: 403, why: "forbidden: this app isn't shared with you" };
   return { email, name, role, app: site.app };
 }
@@ -216,7 +236,7 @@ export async function myAppsFor(d: GateDeps, q: { host: string; email?: string; 
   if (!t.my_apps || t.my_apps.host !== q.host) return { status: 403, why: "forbidden: this host lists no apps" };
   const v = await visitorOf(d, q, false);
   if ("status" in v) return v;
-  const shared = Object.entries(t.hosts).filter(([, h]) => !h.door).map(([host, h]) => ({ host, app: h.app }));
+  const shared = Object.entries(t.hosts).filter(([, h]) => !h.door && !h.parent).map(([host, h]) => ({ host, app: h.app }));
   const roles = v.user?.role === "owner" ? undefined : await rolesOf(d, v.email, shared.map((a) => a.app));
   const apps = shared
     .map((a) => ({ ...a, role: roles ? (roles.get(a.app) ?? "blocked") : "admin" }))
@@ -238,7 +258,7 @@ async function adminOf(d: GateDeps, q: AccessWho, app: string, t: GateTable, tx?
   const x = tx ?? d.store.pool;
   const v = await visitorOf(d, q, false, x);
   if ("status" in v) return v;
-  const shared = Object.entries(t.hosts).find(([, h]) => h.app === app && !h.door);
+  const shared = Object.entries(t.hosts).find(([, h]) => h.app === app && !h.door && !h.parent);
   if (!shared) return { status: 404, why: "no such app" };
   // In a transaction (a change), the caller's account and role rows are held until it ends: a revocation either lands before this
   // check or waits for the change, never in between.

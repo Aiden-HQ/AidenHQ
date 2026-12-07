@@ -85,6 +85,17 @@ describe("warehouse", () => {
     expect(await rowsOf({ store: next.owner }, "select id, body, seq from src_tst.item order by id")).toEqual(want);
   });
 
+  test("a pull request preview's own schema stays behind: the new core builds each preview again with an empty one", async () => {
+    const { legacy, next, stage } = await sides();
+    const app = `app_t${randomBytes(4).toString("hex")}_pr_3`;
+    cleanups.push(() => legacy.store.pool.query(`drop schema if exists ${app} cascade`));
+    await legacy.store.tx((tx) => tx.query(`create schema ${app}; create table ${app}.note (id int primary key); insert into ${app}.note values (1);
+      create sequence ${app}.n; select nextval('${app}.n'); create materialized view ${app}.m as select id from ${app}.note`));
+    await stage("pre");
+    await stage("tail");
+    expect(await rowsOf({ store: next.owner }, `select 1 from pg_namespace where nspname = '${app}'`)).toEqual([]);
+  });
+
   test("app data survives the cutover", async () => {
     const { legacy, next, ws, src, stage } = await sides();
     const app = `app_t${randomBytes(4).toString("hex")}`;

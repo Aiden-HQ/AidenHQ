@@ -37,6 +37,9 @@ export type AppsHost = {
   appUrl?: (name: string) => Promise<string | undefined>;
   // Every app's address, from one route table (a list asks once, not per app).
   appUrls?: () => Promise<Map<string, string>>;
+  // Pull request previews (app-previews.ts): the instance's agents orgs (an app's repository there gets previews) and a setting's value.
+  agentsOrgs?: () => string[];
+  setting?: (key: string) => unknown;
 };
 
 const NAME = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
@@ -49,7 +52,7 @@ const Listed = z.object({
   calls: z.record(z.string(), z.array(z.string())).optional(),
   actions: z.array(z.object({ name: z.string(), does: z.string(), inputs: z.array(z.string()).optional() })).optional(),
 });
-const Decl = z.object({
+export const Decl = z.object({
   repo: z.string().optional(),
   own_repo: z.string().optional(),
   path: z.string().optional(),
@@ -59,16 +62,17 @@ const Decl = z.object({
   database: z.literal("warehouse").optional(),
   stateful: z.boolean().optional(),
   secrets: z.array(z.string()).optional(),
+  sources: z.array(z.string()).optional(),
   calls: z.record(z.string(), z.array(z.string())).optional(),
   limits: z.object({ memory: z.string(), cpus: z.number(), pids: z.number() }).optional(),
 });
-type Decl = z.infer<typeof Decl>;
+export type Decl = z.infer<typeof Decl>;
 const DEFAULT_LIMITS = { memoryMb: 512, cpus: 1, pids: 256 };
-const DEFAULT_GRACE_S = 60;
+export const DEFAULT_GRACE_S = 60;
 // How long a start may take (an image pull included) and still replace the running generation: the launcher refuses a
 // later cutover (`startBy`), and the caller's own deadline (`cutover_by`) shortens it, so the deploy call always
 // outlives its start and can still judge, route and roll back. The wait covers the launcher's stop and run after it.
-const START_WINDOW_MS = 45_000;
+export const START_WINDOW_MS = 45_000;
 // Docker's graceful stop of the replaced container (up to 30 s) and the new one's run.
 const CUTOVER_MS = 45_000;
 // Page renders at once, install-wide: each is a browser.
@@ -76,6 +80,8 @@ const RENDERS_MAX = 2;
 const RENDER_SCRIPT_MAX = 256 * 1024;
 const RENDER_RESULT_MAX = 8 * 1024 * 1024;
 const megabytes = (memory: string) => Number(memory.slice(0, -1)) * (memory.endsWith("g") ? 1024 : 1);
+/** The launcher's limits for an app (or its previews): its declared ones, else the defaults. */
+export const limitsOf = (d: Decl) => (d.limits ? { memoryMb: megabytes(d.limits.memory), cpus: d.limits.cpus, pids: d.limits.pids } : DEFAULT_LIMITS);
 
 // The container port and health path from `health.url` (an in-container address); `port` is the host side.
 export function healthOf(d: Decl): { port: number; health: string } {
@@ -178,8 +184,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     if (d.identityKeys) secrets.AIDENHQ_IDENTITY_KEYS = await d.identityKeys();
     const url = await d.appUrl?.(a.name);
     const env: Record<string, string> = { AIDENHQ_APP: a.name, ...(calls && d.toolsUrl ? { AIDENHQ_TOOLS_URL: d.toolsUrl } : {}), ...(url ? { AIDENHQ_APP_URL: url } : {}) };
-    const l = decl.limits;
-    const spec = AppSpec.parse({ image: a.image, ...healthOf(decl), limits: l ? { memoryMb: megabytes(l.memory), cpus: l.cpus, pids: l.pids } : DEFAULT_LIMITS, stateful: decl.stateful === true, env, secrets, startBy });
+    const spec = AppSpec.parse({ image: a.image, ...healthOf(decl), limits: limitsOf(decl), stateful: decl.stateful === true, env, secrets, startBy });
     // The launcher keeps the running generation serving through the pull and replaces it only at the cutover. A refused
     // or late start leaves it running and routed; only this generation's staged credential goes.
     const started = d.port.start(a.name, a.gen, spec);

@@ -89,6 +89,8 @@ test("the gate's rules hold: default never admin, valid roles and hosts, one hos
   await bad("/api/apps/:app/roles", { email: "nobody", role: "member" });
   await bad("/api/apps/:app/roles", { email: "a@example.com", role: "x" });
   refusedWith(await s.call("POST", "/api/apps/:app/access", "alpha", { host: "board.example.com" }), "host_taken");
+  // pr-<n>.<host> is a pull request preview's address, never an app's own.
+  refusedWith(await s.call("POST", "/api/apps/:app/access", "alpha", { host: "pr-3.shared.example.com" }), "host_taken");
   await s.call("POST", "/api/apps/:app/access", "alpha", { host: "shared.example.com" });
   refusedWith(await s.call("POST", "/api/apps/:app/access", "beta", { host: "shared.example.com" }), "host_taken");
   refusedWith(await s.call("POST", "/api/apps/:app/access", "nope", { default_role: "member" }), "not_found");

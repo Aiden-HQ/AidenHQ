@@ -408,7 +408,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   for (const [k, at] of Object.entries(rs.sent)) if (t - at > KEEP_SENT_MS) delete rs.sent[k];
 
   // The baseline's open PRs ride on the resync (none is announced as opened), so a reader starts what each needs from now.
-  if (first) out.push({ resource: repo, id: `${repo}:resync:${isoZ(t)}`, kind: "github.resync", data: { open: Object.values(rs.prs).slice(0, RESYNC_OPEN).map((p) => ({ number: p.n, author: p.author, draft: p.draft })) } });
+  if (first) out.push({ resource: repo, id: `${repo}:resync:${isoZ(t)}`, kind: "github.resync", data: { open: Object.values(rs.prs).slice(0, RESYNC_OPEN).map((p) => ({ number: p.n, author: p.author, draft: p.draft, head: p.head, base_ref: p.base_ref, fork: p.fork })) } });
   rs.okAt = t;
   return { state: rs, events: out, first, ...(loss ? { loss } : {}) };
 }

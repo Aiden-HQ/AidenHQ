@@ -98,10 +98,12 @@ test("legacy's front door for shared apps becomes the new core's settings; what 
   // The identity app_page_canary signs in as, and its apps, carried as they were.
   expect(await x.w.value("test_user")).toEqual({ email: "canary@aidenhq.test", apps: ["site"] });
   expect((await x.w.q("select r.host_state from core.revisions r join core.revision_changes c on c.revision_id = r.id where c.subject_key = 'setting:app_front'"))[0]).toEqual({ host_state: "pending" });
-  expect(report.listed.filter((l) => l.ref.startsWith("edge.")).map((l) => l.ref)).toEqual(["edge.previews"]);
+  // Pull request previews, a host setting too (the tunnel routes each shared app's *.<host>).
+  expect(await x.w.value("app_previews")).toBe(true);
+  expect(report.listed.filter((l) => l.ref.startsWith("edge.")).map((l) => l.ref)).toEqual([]);
   expect(report.listed.some((l) => l.ref === "edge")).toBe(false);
   await x.run();
-  expect((await x.w.q("select 1 from core.revisions")).length).toBe(6);
+  expect((await x.w.q("select 1 from core.revisions")).length).toBe(7);
 });
 
 test("a front door identity whose keys aren't https is refused and listed, never saved", async () => {

@@ -138,6 +138,14 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     writers: ["owner"],
     apply: "host",
   },
+  app_previews: {
+    title: "Pull request previews",
+    doc: "Each open pull request into a shared app's deploy branch (its code in a repository of the agents org, from the same repository) also runs, at its head, at https://pr-<n>.<the app's host> with exactly the app's access: its own empty database, placeholder secrets, no calls; the newest 3 per app, removed when the PR closes. The repository must be one the change feed watches (github_repos). The PR gets one comment with the address, edited as it changes. Nothing waits on a preview. Exposure cloudflare: the tunnel routes *.<host> of each shared app; give that name a DNS record (and, with Cloudflare Access, add it to the app's Access application).",
+    type: "boolean",
+    default: false,
+    writers: ["owner"],
+    apply: "host",
+  },
   test_user: {
     title: "Test user",
     doc: "The one non-owner identity app_page_canary signs in as, and the shared apps it may open, as { email, apps } (email: an address no account has, e.g. canary@aidenhq.test; apps: shared apps by name). Only an agent granted app_page_canary, on its own open task, signs it in, for 15 minutes, at one of these apps, through the gate's test door alone: it is a member of that app, never an admin, never on the Board. Unset: the canary is off.",
