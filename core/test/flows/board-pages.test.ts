@@ -346,6 +346,9 @@ test("the reach card shows an app's own problem from the module's status view, a
   b.secrets.stored.set("bo", { private_key: SENTINEL });
   const row = async (key: string) => ((await (await b.get(`/api/teammates/${key}/reach`)).json()) as { rows: { state: string; detail: string }[] }).rows[0];
   expect(await row("aria")).toMatchObject({ state: "needs", detail: "the bot token and the app-level token are from different apps" });
+  // The list setting accepts bare keys too: the card knows such an entry.
+  expect(await b.x.s.ownerSave(b.x.ws, b.user, [{ subject: { kind: "setting", key: "kit_agents" }, value: ["aria", "bo"], base: await b.x.rev("setting:kit_agents") }], "board")).toMatchObject({ revision: expect.any(String) });
+  expect(await row("aria")).toMatchObject({ state: "needs", detail: "the bot token and the app-level token are from different apps" });
   // The module has said nothing of this one yet: tokens are stored, but nothing proves they work.
   expect(await row("bo")).toMatchObject({ state: "needs", detail: "Waiting for its first connection" });
 });

@@ -316,11 +316,17 @@ test("an agent posts as its own app, as itself only, and a replaced token that i
   expect(await call(bo, "post", { channel: "C1ABCDEF", text: "hi", account: "ada" })).toMatchObject({ kind: "refused" });
   // The acknowledgement is the kernel's: an agent never reacts as an app.
   expect(await call(ada, "add_reaction", { message: "C1ABCDEF:1701000900.000100", conversation: "slack|default|C1ABCDEF||slack:app:A2APP" })).toMatchObject({ kind: "refused" });
+  // Taken off the list, an agent's post is refused at once, before the grant it derived is seeded away.
+  await saveSetting(x, "slack_agent_apps", []);
+  await until("the unlisted agent's post is refused", async () => ((await call(ada, "post", { channel: "C1ABCDEF", text: "gone" })) as { kind: string }).kind === "refused", 15_000);
+  await saveSetting(x, "slack_agent_apps", [{ agent: "ada" }]);
+  await until("it posts again once listed", async () => ((await call(ada, "post", { channel: "C1ABCDEF", text: "back" })) as { kind: string }).kind === "ok", 15_000);
   // The entry's token replaced by another bot's: it was not proven for Ada's app, so nothing goes out as it.
   x.vault.put("secrets/slack/slack_agent_apps", JSON.stringify({ ada: { app_token: APPS.ada?.app_token, bot_token: OTHER_BOT } }));
   creds["slack_app/ada"] = { authorization: `Bearer ${OTHER_BOT}` };
+  const sentBefore = api.posts.length;
   expect(await call(ada, "post", { channel: "C1ABCDEF", text: "again" })).toMatchObject({ kind: "refused" });
-  expect(api.posts).toHaveLength(1);
+  expect(api.posts).toHaveLength(sentBefore);
 });
 
 test("the kernel's credential store reads a secret map's entries as accounts: no sign-in, nothing bound, no default", async () => {

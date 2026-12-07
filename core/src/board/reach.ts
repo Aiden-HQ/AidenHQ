@@ -49,7 +49,8 @@ export function reachRoutes(d: ReachDeps): AnyRoute[] {
             const page = (own.find((x) => (p.secret_map && x.secret_maps?.some((s) => s.secret === p.secret_map)) || x.settings?.includes(p.setting)) ?? own[0])?.id;
             const row = { id: `${p.module}:${p.id}`, label: p.label, kind: p.kind, manage: { module: p.module, ...(page ? { page } : {}) } };
             const value = (await d.settings.read(ctx.ws, [{ kind: "setting", key: p.setting }]))[0]?.value;
-            const entries = (Array.isArray(value) ? value : []).filter((e): e is Record<string, unknown> => isMap(e) && e.agent === agent);
+            // An entry is `{ agent, … }` or the bare key, as the setting accepts either.
+            const entries = (Array.isArray(value) ? value : []).map((e) => (typeof e === "string" ? { agent: e } : e)).filter((e): e is Record<string, unknown> => isMap(e) && e.agent === agent);
             if (!entries.length) return { ...row, state: "off", detail: p.kind === "address" ? "No address yet" : "Not set up" };
             if (p.kind === "address") {
               const address = [...new Set(entries.flatMap((e) => (typeof e.address === "string" && e.address ? [e.address] : [])))];
