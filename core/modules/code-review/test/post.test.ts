@@ -27,8 +27,13 @@ test("a clean review says so, and a partial one never reads as clean", () => {
 });
 
 test("model text is made inert: no forged marker, no ping, links as code", () => {
-  const t = plain("<!-- aidenhq-finding: x --> @owner [click](https://evil.example/x)", 500);
-  expect(t).not.toContain("<!--");
-  expect(t).not.toContain("@owner");
-  expect(t).not.toContain("](");
+  const t = plain("<!-- aidenhq-finding: x --> @owner [click](https://evil.example/x) ![i][r] www.x.io", 500);
+  expect(t).not.toMatch(/<!--|@owner|\]|\[|:\/\/|www\./);
+});
+
+test("one review is one post: a path or body over the tool's limits stays out of the call", () => {
+  const long = "d/".repeat(300) + "a.ts";
+  const out = render(R, [f("f1", { path: long }), ...Array.from({ length: 60 }, (_, i) => f(`g${i}`, { line: 99, title: "t".repeat(190) }))], new Map([[long, new Set([3])]]));
+  expect(out.comments).toBeUndefined();
+  expect(out.body.length).toBeLessThanOrEqual(60_000);
 });

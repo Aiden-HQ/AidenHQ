@@ -156,6 +156,9 @@ test("each head's aidenhq/review status is set when its verdict changes, and onl
   // A replayed delivery returns the same effects.
   const check = (await rows(h, `select check_id from ${T}.runs where id = '${run}'`))[0]!.check_id;
   expect(await op(h, "subscriber:code-review.on_check_finished", { events: [{ position: post.position, kind: "check.finished", body: { sandbox: check, verdict: "pass" } }] })).toEqual(filed);
+  // A later event for the same run owes no second post.
+  const later = (await op(h, "subscriber:code-review.on_check_finished", { events: [{ position: "999999999", kind: "check.finished", body: { sandbox: check, verdict: "pass" } }] })) as { tool?: string }[];
+  expect(later.filter((e) => e.tool === "github_pr_review")).toEqual([]);
   await postOutcome(h, run);
   expect(await rows(h, `select posted from ${T}.runs`)).toEqual([{ posted: "posted" }]);
   expect(await last("failure")).toEqual({ state: "failure", description: "1 important finding open" });

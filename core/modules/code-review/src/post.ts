@@ -10,19 +10,23 @@ const ICON = { important: "\u{1F534}", nit: "\u{1F7E1}", pre_existing: "\u{1F7E3
 // The github tool takes at most 50 line comments.
 const COMMENTS_MAX = 50;
 const LISTED_MAX = 4;
+// The tool refuses a body over 60,000 characters.
+const BODY_MAX = 59_000;
 
 type Sev = keyof typeof ICON;
 export type Stored = { id: string; severity: Sev; path: string; line: number; title: string; why: string; evidence: string };
 export type PostArgs = { repo: string; number: number; commit_id: string; event: "comment"; body: string; comments?: { path: string; line: number; body: string }[] };
 
-/** Model text made inert in a GitHub comment: control characters dropped, `<` escaped (no forged marker or tag), images and links as code, every `@name` broken so nobody is pinged. */
+/** Model text made inert in a GitHub comment: control characters dropped, `<` escaped (no forged marker or tag), brackets, `://` and `www.` written as entities (no link, image or autolink in any spelling), every `@name` an entity so nobody is pinged (the github tool's scrub keeps entities and strips invisible characters). */
 export function plain(s: string, max: number): string {
   const t = s
     .replace(/[\p{Cc}\p{Cf}]/gu, (c) => (c === "\n" || c === "\t" ? c : ""))
     .replace(/</g, "&lt;")
-    .replace(/!\[[^\]]{0,200}\]\([^)]{0,500}\)/g, "[image removed]")
-    .replace(/\[([^\]]{0,200})\]\(([^)\s]{1,500})[^)]*\)/g, (_m, label: string, url: string) => `${label} (\`${url.replace(/`/g, "")}\`)`)
-    .replace(/@(?=[A-Za-z0-9_-])/g, "@​")
+    .replace(/\[/g, "&#91;")
+    .replace(/\]/g, "&#93;")
+    .replace(/:\/\//g, ":&#47;&#47;")
+    .replace(/\bwww\./gi, "www&#46;")
+    .replace(/@(?=[A-Za-z0-9_-])/g, "&#64;")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
@@ -59,7 +63,7 @@ function comment(f: Stored, run: string): string {
 /** The review's one post: the important findings on a changed line are line comments, the rest sit in the body, and the smaller notes are counted (they stay on the board). */
 export function render(r: { repo: string; number: number; head: string; run: string; partial: string | null; gated: boolean }, findings: Stored[], lines: ReadonlyMap<string, ReadonlySet<number>>): PostArgs {
   const important = findings.filter((f) => f.severity === "important");
-  const placed = important.filter((f) => lines.get(f.path)?.has(f.line)).slice(0, COMMENTS_MAX);
+  const placed = important.filter((f) => f.path.length <= 500 && lines.get(f.path)?.has(f.line)).slice(0, COMMENTS_MAX);
   const ids = new Set(placed.map((f) => f.id));
   const loose = important.filter((f) => !ids.has(f.id));
   const smaller = findings.length - important.length;
@@ -75,12 +79,12 @@ export function render(r: { repo: string; number: number; head: string; run: str
     `${headline}${blocks}`,
     ...(placed.length ? ["", `${placed.length} important ${placed.length === 1 ? "finding is" : "findings are"} commented on its line.`] : []),
     ...(smaller ? ["", `${smaller} smaller ${smaller === 1 ? "note" : "notes"} on the board's Reviews page, not posted here.`] : []),
-    ...(r.partial ? ["", `> **Partial review:** ${plain(r.partial, 300)}. Comment \`aiden review full\` to review the whole pull request again.`] : []),
+    ...(r.partial ? ["", `> **Partial review:** ${plain(r.partial, 300)}. Comment \`aiden review\` to review it again.`] : []),
     ...loose.slice(0, LISTED_MAX).flatMap((f) => ["", block(f)]),
-    ...(loose.length > LISTED_MAX ? ["", `${loose.length - LISTED_MAX} more: ${loose.slice(LISTED_MAX).map((f) => `${plain(f.title, 100)} ${code(`${f.path}:${f.line}`)}`).join(" · ")}`] : []),
+    ...(loose.length > LISTED_MAX ? ["", `${loose.length - LISTED_MAX} more: ${loose.slice(LISTED_MAX, LISTED_MAX + 20).map((f) => `${plain(f.title, 100)} ${code(`${f.path}:${f.line}`)}`).join(" · ")}`] : []),
     "",
     `<sub>${code(r.head.slice(0, 7))}</sub>`,
-  ].join("\n");
+  ].join("\n").slice(0, BODY_MAX);
   return { repo: r.repo, number: r.number, commit_id: r.head, event: "comment", body, ...(placed.length ? { comments: placed.map((f) => ({ path: f.path, line: f.line, body: comment(f, r.run) })) } : {}) };
 }
 

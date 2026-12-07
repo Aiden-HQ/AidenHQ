@@ -142,7 +142,14 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
     // A review that withheld important findings did not finish (recordReview fails it): there is nothing to post.
     return (await tx.query("select status from runs where id = $1", [run.id])).rows[0]?.status === "done";
   });
-  const post = done ? await postOf(ctx, run.id, position) : undefined;
+  return done ? owedPost(ctx, run.id, position) : [];
+}
+
+/** The run's one post, owed to the first event that settles it (the claim); a later event, or a start with no event, owes none. */
+async function owedPost(ctx: HostApi, run: string, position: string): Promise<CallEffect[]> {
+  if (!position) return [];
+  const claim = await ctx.db.tx(async (tx) => (await tx.query("update runs set post_position = coalesce(post_position, $2) where id = $1 returning post_position", [run, position])).rows[0]?.post_position);
+  const post = claim === position ? await postOf(ctx, run, position) : undefined;
   return post ? [post] : [];
 }
 
@@ -162,7 +169,7 @@ export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<Cal
     const r = await ctx.db.tx(async (tx) => (await tx.query("select id, repo, number, head, check_hash, status, posted, receipt from runs where check_id = $1", [check])).rows[0]);
     const run = r ? { id: text(r.id), repo: text(r.repo), number: Number(r.number), head: text(r.head), check, hash: text(r.check_hash) } : undefined;
     // A run already settled from this check (a delivery replayed after its record) only owes its post again.
-    const posts = !run ? [] : r?.status === "running" ? await settle(ctx, run, position) : r?.status === "done" && r.posted === "pending" && r.receipt ? await postOf(ctx, run.id, position).then((x) => (x ? [x] : [])) : [];
+    const posts = !run ? [] : r?.status === "running" ? await settle(ctx, run, position) : r?.status === "done" && r.posted === "pending" && r.receipt ? await owedPost(ctx, run.id, position) : [];
     // The head's status follows what the run came to.
     const mine = [...posts, ...(run ? await statusFor(ctx, [run], position) : [])];
     await ctx.db.tx((tx) => tx.query("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [position, JSON.stringify(mine)]));
