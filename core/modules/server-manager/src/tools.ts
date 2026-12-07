@@ -200,7 +200,7 @@ const due = async (_input: unknown, ctx: HostApi): Promise<Row> => {
       notes.push(`${m.name}: a pending reboot noted ${p.noted_at.toISOString()} is older than 12 hours and was dropped, not held.`);
     } else if (!p.offered && m.reboot_policy === "ask") {
       await db.markOffered(q, m.name);
-      notes.push(`${m.name}: a reboot is pending and this machine asks before it reboots: tell the owner, and run it only when he says so.`);
+      notes.push(`${m.name}: a reboot is pending and this machine asks before it reboots: tell the owner, who reboots it from the Servers page.`);
     } else {
       const id = rebootDue(m, p, now, f.timeZone);
       const fingerprint = p.fingerprint ?? (await db.allStatus(q)).find((e) => e.machine === m.name)?.fingerprint ?? null;
@@ -222,9 +222,9 @@ const maintenanceRun = async (input: unknown, ctx: HostApi): Promise<Row> => {
   if (!str(arg(input, "fingerprint"))) throw new Error("fingerprint is the host key a check showed");
   if (action === "patch" && (!mode || !str(arg(input, "hash")))) throw new Error("a patch names its mode and the package-set hash a check showed");
   if (action === "reboot" && !str(arg(input, "pending_id"))) throw new Error("a reboot names the pending id a check showed");
-  // A machine set to ask before it reboots reboots only on the owner's word: their own press, or a run they asked for.
-  if (action === "reboot" && ctx.call.ref && ctx.call.ref.authority !== "owner" && (await fleet(ctx)).machines.find((m) => m.name === machine)?.reboot_policy === "ask") {
-    throw new Error(`${machine} asks before it reboots: tell the owner, and reboot it only when they say so`);
+  // A machine set to ask before it reboots reboots only from the owner's own press on the Servers page, never an agent's run.
+  if (action === "reboot" && ctx.call.ref && (await fleet(ctx)).machines.find((m) => m.name === machine)?.reboot_policy === "ask") {
+    throw new Error(`${machine} asks before it reboots: tell the owner that a reboot is pending; they reboot it from the Servers page`);
   }
   const slot = str(arg(input, "slot")) ?? null;
   const q = ctx.db.query;
