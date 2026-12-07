@@ -5,6 +5,7 @@ import { chmodSync, chownSync } from "node:fs";
 import { z } from "zod";
 import type { CoreManifest, UpdaterState } from "./decide.ts";
 import { NIGHT_RETRIES, compareCore, pullOnlyFailure, retryDue, runningOf, settled } from "./decide.ts";
+import { ModuleServiceSpec } from "../kinds/index.ts";
 import { Refused } from "./manifest.ts";
 import { Busy, type Alert, type StateStore } from "./state.ts";
 import { errText } from "../kinds/index.ts";
@@ -24,8 +25,9 @@ export const Config = z.strictObject({
   deadman_url: z.unknown().optional(),
   foreign_enabled: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,40}$/)),
   foreign_env: z.record(z.string(), z.record(z.string(), z.string())).optional(),
-  // Identifiers only: what a module service runs is never named over this socket.
-  module_services: z.array(z.strictObject({ module: z.string(), service: z.string() })).optional(),
+  // The local and third-party modules' own containers, each the kernel's closed `ModuleServiceSpec`: no mount, socket, secret or network
+  // is named, the updater derives them and checks the spec again.
+  module_services: z.array(ModuleServiceSpec).optional(),
 });
 export type Config = z.infer<typeof Config>;
 export type ConfigResult = { revision: string; state: "applied" | "failed"; detail?: string };

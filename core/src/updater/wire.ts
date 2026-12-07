@@ -5,6 +5,7 @@ import { lookup } from "node:dns/promises";
 import { z } from "zod";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ModuleServiceSpec } from "../kinds/index.ts";
 import { type Exposure, type Front, PROJECT, Paths } from "./compose.ts";
 import { CoreManifest, chooseRelease, compareCore, runningOf } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
@@ -54,15 +55,16 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const verifyExposure = (e: Exposure) => verifyRoute(e, probe(), { gate: shipsGate() });
 
   // The foreign set and the front door a settings push is applying: an exposure switch in the same push renders them too, never the old ones.
-  let staged: { enabled: string[]; env: Record<string, Record<string, string>> } | undefined;
+  let staged: { enabled: string[]; env: Record<string, Record<string, string>>; services: ModuleServiceSpec[] } | undefined;
   let stagedFront: { front: Front | null } | undefined;
   const host = dockerHost({
     paths,
     exec,
+    disabled: (module, service, reason) => store.alert(`module-service:${module}/${service}`, `The ${module} module's ${service} service is not running: ${reason}.`),
     ...(o.mirror ? { mirror: o.mirror.dir } : {}),
     state: async () => {
       const front = stagedFront ? stagedFront.front : cfg.read().front;
-      return { exposure: expo.read(), launcher: true, foreignEnabled: staged?.enabled ?? cfg.read().foreign_enabled, foreignEnv: staged?.env ?? cfg.read().foreign_env, ...(front ? { front } : {}) };
+      return { exposure: expo.read(), launcher: true, foreignEnabled: staged?.enabled ?? cfg.read().foreign_enabled, foreignEnv: staged?.env ?? cfg.read().foreign_env, moduleServices: staged?.services ?? cfg.read().module_services, ...(front ? { front } : {}) };
     },
     verifyRoute: async () => {
       const r = await verifyExposure(expo.read());
@@ -164,6 +166,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     } finally {
       staged = undefined;
       stagedFront = undefined;
+      // An exposure switch (or any `up`) may have recreated the kernel, which starts without its module networks.
+      await host.joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
     }
   };
   let available: Available | null = null;
@@ -214,9 +218,9 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       verify: verifyExposure,
       resolve,
       routes: (e) => applyRoutes(ops, e),
-      foreign: async (enabled, env) => {
-        staged = { enabled, env };
-        await host.rerender(expo.read(), enabled, env);
+      foreign: async (enabled, env, services) => {
+        staged = { enabled, env, services };
+        await host.rerender(expo.read(), enabled, env, services);
         const r = await exec([...compose, "up", "-d", "--remove-orphans"]);
         if (r.code !== 0) throw new Error(`starting the foreign modules failed: ${(r.err || r.out).trim().slice(0, 300)}`);
       },
@@ -265,6 +269,18 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     live: async () => good(await probe().get("http://127.0.0.1:3121/live")),
     ready: async () => good(await probe().get("http://127.0.0.1:3121/ready")),
     deadman: async () => cfg.read().deadman_url,
+    // Every minute: services placed without runsc are placed again once the host has it, and a kernel the compose file recreated
+    // (a new release, an exposure switch) joins its module networks again. Under the lock: a busy one skips the round.
+    networks: () =>
+      withLock(dir, async () => {
+        // A placement that failed does not keep the kernel from its networks; it is still told.
+        let failed: unknown;
+        await host.reconcilePlacement().catch((e: unknown) => void (failed = e));
+        await host.joinModuleNetworks().catch((e: unknown) => void (failed ??= e));
+        if (failed) throw failed;
+      }).catch((e: unknown) => {
+        if (!(e instanceof Busy)) throw e;
+      }),
     services: async () => {
       const r = await exec([...compose, "ps", "--all", "--format", "json"]);
       if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(0, 300));

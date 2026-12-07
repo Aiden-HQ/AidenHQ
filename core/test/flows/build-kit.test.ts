@@ -126,6 +126,19 @@ test("every kit, as served and proposed unchanged, passes the proposal's own che
   }
 });
 
+test("the service kit's worker reaches its own container", async () => {
+  const container = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => new Response(`hello ${new URL(req.url).pathname}`) });
+  try {
+    const w = await start("service", "my-box", { serviceUrl: () => container.url.href });
+    expect(w.host.registry.modules.get("my-box")?.manifest.services?.["my-box"]?.port).toBe(80);
+    const bot = await agentOf(w, "my-box");
+    const out = await call(w, bot, { connection: "my-box", tool: "kit_get", args: { path: "/x" } });
+    expect(out).toMatchObject({ kind: "ok", result: { status: 200, body: "hello /x" } });
+  } finally {
+    await container.stop(true);
+  }
+}, 60_000);
+
 test("a teammate kit loads as the builder's agent and routine", async () => {
   for (const [kind, routine] of [["pr-review-chaser", "sweep"], ["digest-writer", "digest"]] as const) {
     const w = await start(kind, "my-mate");
