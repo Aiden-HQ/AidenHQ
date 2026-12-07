@@ -4,6 +4,7 @@ import { refuse, SandboxId, WriteId } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
 import type { AgentRunAsk, AgentRunEnd, AgentRuns } from "../sandbox/index.ts";
 import type { AttemptBody, AttemptCtx } from "../work/index.ts";
+import { NO_WORK_RETRIES, NO_WORK_STOPPED } from "./body.ts";
 import { ACK, CONTINUE, CONTINUE_TRIES, deferred, PROMISE } from "./chat.ts";
 import { RunState } from "./codex-tools.ts";
 import { contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
@@ -12,7 +13,7 @@ import { runEnv, type EnvDeps } from "./env.ts";
 import { fence } from "./fence.ts";
 import { NO_REPLY } from "./parse.ts";
 import { WEB } from "./web.ts";
-import type { Context } from "./render.ts";
+import { fromComputer, suspends, type Context } from "./render.ts";
 import { sideCall } from "./tools.ts";
 
 // An agent's run on the new kernel as legacy ran it (ADR 0024): one Codex turn in its computer, on the task's own thread.
@@ -24,10 +25,13 @@ const Exited = z.object({ exited: z.literal(true) });
 const Launched = z.union([z.object({ id: SandboxId, deadline: z.string() }), z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() })]);
 const Late = z.boolean();
 const End = z.union([
-  z.object({ exit: z.enum(["done", "timeout", "stopped", "harness_failed", "lost"]), final: z.string(), why: z.string().nullable(), stopReason: z.string().nullable(), runState: z.unknown() }),
+  z.object({ exit: z.enum(["done", "timeout", "stopped", "harness_failed", "lost"]), final: z.string(), why: z.string().nullable(), stopReason: z.string().nullable(), runState: z.unknown(), steps: z.number().default(0) }),
   z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() }),
 ]);
 const Prompt = z.object({ prompt: z.string(), fullPrompt: z.string(), name: z.string() });
+const Named = z.object({ repos: z.array(z.string()), notes: z.array(z.string()) });
+// Legacy dispatch's retry of an Engineer run that only wrote a message (`madeNoChange`), as the turn after it.
+const NO_WORK_CONTINUE = "You wrote a message and stopped, but nothing is done: do the work now, or close, block or hand off the task, and then report what you did.";
 const DecisionMade = z.object({ kind: z.literal("decision.made"), write: WriteId, decision: z.literal("approve") });
 const AGAIN = "Say **continue** to pick up where it stopped.";
 // Stops another actor made (the owner's Stop, a reassignment, a closed task): the stop is already said where it happened.
@@ -43,6 +47,17 @@ export type CodexBodyDeps = ContextDeps &
     prompt: CodexPrompt;
   };
 
+const SILENT = /\n\s*NO_REPLY\s*$/;
+
+/**
+ * An Engineer's run that ended on words alone (legacy dispatch `madeNoChange`): no work in its computer, no call that did work,
+ * no close and no deliberate silence. Its words are a plan, not an answer.
+ */
+export function madeNoChange(end: Pick<AgentRunEnd, "exit" | "final" | "steps">, state: RunState): boolean {
+  const final = end.final.trim();
+  return end.exit === "done" && final !== "" && final !== NO_REPLY && !SILENT.test(final) && end.steps === 0 && !state.worked && !state.close;
+}
+
 /** What a finished Codex run posts, as legacy's `outcome()` decides it; a notice says how a run that did not finish stopped. */
 // `failed`: the notice says the run did not finish; in a chat it is the reply (the lane's failure reply), never a silent note.
 export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason">, state: RunState): { reply?: string; notice?: string; failed?: true; close?: "done" | "cancelled" } {
@@ -51,7 +66,7 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
   const final = end.final.trim();
   if (end.exit === "done" && (final || state.close || state.reported)) {
     // Legacy's silent reply: words ending in a NO_REPLY line are a note on the task, never a reply anyone is told of.
-    const silent = /\n\s*NO_REPLY\s*$/.exec(final);
+    const silent = SILENT.exec(final);
     const note = silent ? final.slice(0, silent.index).trim() : undefined;
     const words = final === NO_REPLY || silent ? undefined : final || undefined;
     const said = [state.reported, words].filter((x): x is string => Boolean(x)).join("\n\n");
@@ -106,13 +121,17 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         }),
       ),
     );
-    const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt"> = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, repos: [], web: ctx.tools.some((t) => t.connection === WEB), agentName: p.name, provider: "openrouter" };
+    // An Engineer (one that codes and publishes) gets the repos its task names, as legacy's engineer profile did.
+    const engineer = ctx.tools.some((t) => suspends(t) || fromComputer(t));
+    const named = engineer ? Named.parse(await a.step("codex:repos", () => d.runs.named(a))) : { repos: [], notes: [] };
+    const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt"> = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, web: ctx.tools.some((t) => t.connection === WEB), agentName: p.name, provider: "openrouter" };
 
     // The lane's acknowledgement: a chat answer still owed after 8 s gets "On it", once, whatever restarts in between.
     let suspended = false;
     const ack = chat ? setTimeout(() => void ackIfOwed(a).catch((e: unknown) => d.log("codex: acknowledgement not posted", { error: String(e) })), d.ackAfterMs) : undefined;
     try {
       let turn = 1;
+      let nudged = 0;
       let prompt = { prompt: p.prompt, fullPrompt: p.fullPrompt };
       for (;;) {
         const end = await run(a, `codex:${turn}`, { ...ask, ...prompt });
@@ -131,6 +150,16 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             prompt = { prompt: CONTINUE, fullPrompt: `${p.fullPrompt}\n\n${CONTINUE}` };
             continue;
           }
+        }
+        // An Engineer's run that only wrote a message goes back, a few times, then says it stopped (legacy MAX_RAN_TRIES).
+        if (engineer && !chat && madeNoChange(end, state)) {
+          if (nudged++ < NO_WORK_RETRIES) {
+            turn++;
+            prompt = { prompt: NO_WORK_CONTINUE, fullPrompt: `${p.fullPrompt}\n\n${NO_WORK_CONTINUE}` };
+            continue;
+          }
+          await a.notice(`outcome:${turn}`, NO_WORK_STOPPED);
+          return {};
         }
         const out = codexOutcome(end, state);
         // A chat is told how its run failed where it asked (legacy's failure reply); a task gets the notice.

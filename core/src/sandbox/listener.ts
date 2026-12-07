@@ -1,4 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AttemptRef, SandboxId } from "../kinds/index.ts";
 import { BOX_BODY_MAX, Hint, LAUNCHER_HEADER, SessionSpec } from "../../launcher/protocol.ts";
 import type { Identity } from "../identity/index.ts";
@@ -6,7 +9,8 @@ import type { Store } from "../store/index.ts";
 import { repoParts, repoScope, type CodeHost } from "./codehost.ts";
 import { forwardModel, modelList, type GatewayDeps, type ModelRoute } from "./gateway.ts";
 import { CheckSpec } from "./check.ts";
-import { SHA, type GitCache } from "./git.ts";
+import { SHA, stagedRef, type GitCache } from "./git.ts";
+import { branchName } from "./session.ts";
 import { verifySandboxToken, type SandboxCaller } from "./token.ts";
 import { serveMcp, type ReadTools, type RenderResult } from "./tools.ts";
 import { serveAgentMcp, type AgentCalls } from "./agent-mcp.ts";
@@ -182,6 +186,42 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     return Response.json({ token: minted.token, expiresAt: minted.expiresAt.toISOString() }, { headers: { "cache-control": "no-store" } });
   });
 
+  // An agent run's branch (ADR 0024), uploaded by `aidenhq publish` in its computer for `code.publish`: a bundle of the one commit,
+  // staged in the kernel's cache under the run and branch. Only a trusted agent run, a repo in scope; the trust is read again
+  // once it is staged, so a run marked untrusted meanwhile stages nothing.
+  const upload = box(async (who, req, params) => {
+    const s = session(who);
+    if (!s || s.spec.mode !== "agent" || s.c.untrusted) return status(403, "forbidden");
+    const repo = `${params["owner"] ?? ""}/${params["repo"] ?? ""}`;
+    const branch = new URL(req.url).searchParams.get("branch") ?? "";
+    if (!branchName(branch)) return status(400, "give the branch to publish (?branch=)");
+    if (!(await repoScope(repo, d))) return status(403, `${repo} is not a repository this run may publish to`);
+    // Only a run whose agent may publish code stages anything in the kernel's cache.
+    const granted = await store.pool.query(
+      "select 1 from core.sandboxes s join core.grants g on g.workspace_id = s.workspace_id and g.agent_id = s.agent_id where s.workspace_id = $1 and s.id = $2 and g.connection = 'code' and g.tool in ('publish', 'publish_reviewed')",
+      [s.c.ws, s.c.sandbox],
+    );
+    if (!granted.rowCount) return status(403, "this run's agent may not publish code");
+    const dir = mkdtempSync(join(tmpdir(), "ahq-upload-"));
+    const ref = stagedRef(s.c.sandbox, branch);
+    let head: string | undefined;
+    try {
+      const file = join(dir, "branch.bundle");
+      await Bun.write(file, await req.arrayBuffer());
+      await d.git.fetch(repo);
+      head = await d.git.stage(repo, file, ref);
+    } catch (e) {
+      console.error(`sandbox: the upload of ${repo} failed`, e);
+      return status(502, "the repository could not be fetched");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    if (!head) return status(422, "the bundle is not one commit of this repository (aidenhq publish makes one)");
+    const again = await caller(req);
+    if (!again || again.c.untrusted) return status(403, "forbidden");
+    return Response.json({ head }, { headers: { "cache-control": "no-store" } });
+  });
+
   const mcp = box(async (who, req) => {
     const trusted = async () => {
       const again = await caller(req);
@@ -246,6 +286,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     // A stateless server has no stream to offer: 405 tells a client not to reconnect for one.
     { method: "GET", pattern: "/sandbox/mcp", handler: box(async () => new Response("this server answers POST only", { status: 405, headers: { allow: "POST" } })) },
     { method: "GET", pattern: "/sandbox/git/:owner/:repo/bundle", stream: true, handler: bundle },
+    { method: "POST", pattern: "/sandbox/git/:owner/:repo/publish", maxBody: BOX_BODY_MAX, handler: upload },
     { method: "POST", pattern: "/sandbox/git-token", maxBody: 4096, handler: gitToken },
     {
       method: "POST",

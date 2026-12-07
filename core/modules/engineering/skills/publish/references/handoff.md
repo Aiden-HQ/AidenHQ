@@ -10,8 +10,10 @@ branch it is already on. `aidenhq clone` brings the default branch only, so:
 git -C <clone> fetch <bundle-of-that-branch> "+refs/heads/agent/<old-task>/topic:refs/remotes/origin/agent/<old-task>/topic"
 git -C <clone> checkout -B agent/<old-task>/topic origin/agent/<old-task>/topic
 # ... your commits on top ...
-aidenhq publish <org/repo> agent/<old-task>/topic --title "…" --body-file <file>
+aidenhq publish <org/repo> agent/<old-task>/topic
 ```
+
+Then `pr_update` the open PR's title and body (its whole description).
 
 A branch outside your own `agent/<your-task>/…` is normally refused. On the product repo and outside the agents org, the
 planner grants exactly that branch as a **handoff** once the PR's recorded task is no longer

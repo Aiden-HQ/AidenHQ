@@ -93,7 +93,9 @@ export const CodeSessionSpec = z
 export type CodeSessionSpec = z.infer<typeof CodeSessionSpec>;
 
 /** The most repos an agent run clones (legacy MAX_CLONES). */
-const AGENT_REPOS_MAX = 5;
+export const AGENT_REPOS_MAX = 5;
+/** A repo an agent run may name: `owner/name`, neither part starting with a dot. */
+export const AGENT_REPO = /^[\w-][\w.-]{0,99}\/[\w-][\w.-]{0,99}$/;
 // An agent's own run (ADR 0024): a Codex turn on the task's thread in its workspace volume, whose tools are its live attempt's over
 // MCP. `prompt` is the turn input on a resumed thread; `fullPrompt` the first-turn prompt when none resumes (absent: `prompt`).
 // `handbook`: the AGENTS.md the kernel froze for the thread. `fresh`: start a new thread. `repos`: the task's named repos, cloned
@@ -107,7 +109,9 @@ export const AgentSessionSpec = z
     fullPrompt: z.string().optional(),
     handbook: z.string(),
     fresh: z.boolean(),
-    repos: z.array(z.string().regex(/^[\w-][\w.-]{0,99}\/[\w-][\w.-]{0,99}$/, "owner/name")).max(AGENT_REPOS_MAX),
+    repos: z.array(z.string().regex(AGENT_REPO, "owner/name")).max(AGENT_REPOS_MAX),
+    // What the kernel has to say before the turn (legacy's "Before you build" push policy): each leads the prompt as a kernel note.
+    notes: z.array(z.string().max(2000)).max(AGENT_REPOS_MAX).default([]),
     // Codex's own web search, as legacy's job had it: on unless the agent (`web_search: disabled`) or its recipe turned it off.
     web: z.boolean(),
     agent: z.string().min(1),
@@ -366,6 +370,8 @@ export const SessionResult = z
     // The harness's own error text when its run failed (Claude Code's result error, never model output), for the kernel to read
     // a refused plan login from.
     harnessError: z.string().max(4000).optional(),
+    // An agent run's work in its box (commands run, files changed, web searches), for the Engineer's no-work check.
+    steps: z.number().int().nonnegative().optional(),
   })
   .strict();
 export type SessionResult = z.infer<typeof SessionResult>;

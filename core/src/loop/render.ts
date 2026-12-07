@@ -26,6 +26,8 @@ export type ToolView = z.infer<typeof ToolView>;
  * steps and a wait of up to hours. So the watchdog counts it as a write, and owner chat is never offered it. [R:core.no-chat-suspension]
  */
 export const suspends = (t: Pick<ToolView, "connection" | "tool">): boolean => t.connection === "code" && t.tool === "code_session";
+/** `code.publish`: pushes a branch an agent's own run uploaded from its computer (ADR 0024), so only a Codex run is offered it. */
+export const fromComputer = (t: Pick<ToolView, "connection" | "tool">): boolean => t.connection === "code" && (t.tool === "publish" || t.tool === "publish_reviewed");
 
 // A module prompt's selectors, as today's manifests write them: every `when` test holds and no `unless` test does.
 // `tools` and `tools_any` name `<connection>.<tool>`; `modules` names loaded modules; `fields` tests the agent's fields

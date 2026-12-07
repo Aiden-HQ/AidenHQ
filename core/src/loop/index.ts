@@ -18,4 +18,4 @@ export { coreTools, installLocalTools, isLocalCore, offeredCore } from "./tools.
 export { createReviewer, MALICE_CODES } from "./review.ts";
 export { codexCalls, codexTools, RunState, type CodexCallsDeps } from "./codex-tools.ts";
 export { runCall, type CallOutcome, type DispatchDeps } from "./dispatch.ts";
-export { codexOutcome, createCodexBody, type CodexPrompt } from "./codex-body.ts";
+export { codexOutcome, createCodexBody, madeNoChange, type CodexPrompt } from "./codex-body.ts";

@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import type { TaskId } from "../../src/kinds/index.ts";
-import { codexOutcome } from "../../src/loop/index.ts";
-import { codeHostFor, localCodeHost } from "../../src/sandbox/index.ts";
+import { codexOutcome, madeNoChange } from "../../src/loop/index.ts";
+import { codeHostFor, localCodeHost, mentionedRepos } from "../../src/sandbox/index.ts";
 import { comment, resumeWait, startChat } from "../../src/work/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
@@ -35,9 +35,10 @@ function stubLauncher() {
   return `http://127.0.0.1:${server.port}`;
 }
 
-async function codexWorld() {
+async function codexWorld(o: { local?: string[]; sandbox?: Partial<NonNullable<Parameters<typeof loopWorld>[0]>["sandbox"]> } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "codexrt-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  for (const name of o.local ?? []) Bun.spawnSync(["git", "init", "-q", "--bare", join(dir, "local", `${name}.git`)]);
   w = await loopWorld({
     runtime: "codex",
     sandbox: {
@@ -49,12 +50,13 @@ async function codexWorld() {
       openrouterKey: () => undefined,
       image: () => "aidenhq-computer:test",
       backstopMs: 60_000,
+      ...o.sandbox,
     },
   });
   return w;
 }
 
-const Spec = z.looseObject({ mode: z.literal("agent"), web: z.boolean(), prompt: z.string(), fullPrompt: z.string(), handbook: z.string(), fresh: z.boolean(), model: z.string() });
+const Spec = z.looseObject({ mode: z.literal("agent"), web: z.boolean(), prompt: z.string(), fullPrompt: z.string(), handbook: z.string(), fresh: z.boolean(), model: z.string(), repos: z.array(z.string()), notes: z.array(z.string()) });
 // The newest agent box on a task, once its attempt waits on it.
 async function box(l: LoopWorld, task: TaskId, n: number) {
   await until(`box ${n} waits`, async () => {
@@ -154,4 +156,61 @@ test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a no
   expect(codexOutcome(end("harness_failed", "", "codex app-server exited (1)\nmore"), s).notice).toBe("**Failed**: codex app-server exited (1) Say **continue** to pick up where it stopped.");
   // A stop another actor made (the owner's Stop, a reassignment) is said where it happened.
   expect(codexOutcome(end("stopped", "", null, "stopped"), s)).toEqual({});
+});
+
+test("an Engineer's run brings the repos its task names in scope with the push policy, and goes back when it only wrote a message", async () => {
+  const l = await codexWorld({
+    local: ["demo", "two"],
+    sandbox: {
+      scope: { listed: (repo) => repo.startsWith("local/"), agentsOrgs: () => ["local"] },
+      // Security fixes open no PRs on local/demo; local/two is an agents-org repo, where they do.
+      publish: { instanceRepo: () => undefined, productRepo: () => undefined, platform: () => false, securityPrs: (repo) => (repo === "local/demo" ? false : undefined), holderTools: () => ["security.finding_verdict"] },
+    },
+  });
+  const eng = await l.agent("eng");
+  await l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', 'publish')", [l.ws, eng]);
+  // Its work is security work: it holds the security module's holder tool.
+  await l.tool(eng, "security", "finding_verdict");
+  const text = "Fix https://github.com/local/demo/pull/3 and local/two (see #12, acme/2, local/missing and .github/x).";
+  const task = await l.task(eng, { title: "Patch the scanner finding", body: text });
+  const first = await box(l, task, 1);
+  // Named, in scope and reachable, first mention first: no issue number, no repo the code host lacks, no dot-folder.
+  expect(first.spec.repos).toEqual(["local/demo", "local/two"]);
+  expect(first.spec.notes).toHaveLength(1);
+  expect(first.spec.notes[0]).toStartWith("Before you build: Security fix PRs are off for local/demo (");
+
+  // A run that only wrote its plan goes back on the same thread; its words are not posted.
+  await ends(l, first, { exit: "done", final: "I'll patch it next.", harnessSession: "t", steps: 0 });
+  const second = await box(l, task, 2);
+  expect(second.spec.prompt).toStartWith("You wrote a message and stopped, but nothing is done");
+  expect(second.spec.repos).toEqual(first.spec.repos);
+  await ends(l, second, { exit: "done", final: "Patched and published.", harnessSession: "t", steps: 4 });
+  await l.settled(task);
+  const said = (await l.comments(task)).map((c) => c.body);
+  expect(said).toContain("Patched and published.");
+  expect(said).not.toContain("I'll patch it next.");
+  // Once the task holds code from outside the repository, its runs bring no named repo and no note.
+  await l.q("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [l.ws, task]);
+  await l.tx((x) => comment(x, task, { body: "carry on", by: l.owner }));
+  const third = await box(l, task, 3);
+  expect([third.spec.repos, third.spec.notes]).toEqual([[], []]);
+
+  // An agent that doesn't publish code is given no repos, whatever its task names.
+  const crew = await l.agent("crew");
+  const t2 = await l.task(crew, { title: "Read local/demo" });
+  expect((await box(l, t2, 1)).spec.repos).toEqual([]);
+}, 30_000);
+
+test("legacy's no-work rule: only an Engineer's words with no work, no close and no silence", () => {
+  const s = { worked: false, created: 0, advice: 0 };
+  const end = (final: string, steps = 0) => ({ exit: "done" as const, final, steps });
+  expect(madeNoChange(end("I'll do it."), s)).toBe(true);
+  expect(madeNoChange(end("Done.", 2), s)).toBe(false);
+  expect(madeNoChange(end("Done."), { ...s, worked: true })).toBe(false);
+  expect(madeNoChange(end("Done."), { ...s, close: "done" })).toBe(false);
+  expect(madeNoChange(end("NO_REPLY"), s)).toBe(false);
+  expect(madeNoChange(end("Noted.\nNO_REPLY"), s)).toBe(false);
+  expect(madeNoChange(end(""), s)).toBe(false);
+  expect(madeNoChange({ ...end("I'll do it."), exit: "timeout" }, s)).toBe(false);
+  expect(mentionedRepos("see git@github.com:acme/app.git, https://github.com/Acme/App/pull/1 and acme/lib. Also 2/3 and #4")).toEqual(["acme/app", "acme/lib"]);
 });
