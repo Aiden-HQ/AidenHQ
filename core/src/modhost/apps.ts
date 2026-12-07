@@ -243,6 +243,8 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
 
 export type AppCalls = {
   apps: Apps;
+  // Whether the request came through the gate's app door (it carries the gate secret): no public host reaches these routes.
+  fromGate(req: Request): boolean;
   ws: WorkspaceId;
   store: Store;
   // The tool's access, or undefined when no loaded module serves it.
@@ -269,13 +271,15 @@ const STATE: Record<string, "pending" | "done" | "failed" | "unknown" | "refused
 };
 
 /**
- * The starter's two routes, with the app's credential: `POST /apps/v1/c/<connection>/mcp` (one `tools/call` as the app's
+ * The starter's two routes, reached only through the gate's app door, with the app's credential: `POST /apps/v1/c/<connection>/mcp` (one `tools/call` as the app's
  * owner agent, narrowed to the app's `calls`) and `GET /apps/v1/records/<id>` (one of the app's own writes). A write
  * carries the app's request id (`_meta.idempotency_key`): the same id answers the recorded outcome and never sends again.
  */
 export function mountAppCalls(http: Http, d: AppCalls): void {
   const unauthorized = () => Response.json({ code: "unauthorized", why: "not a live app's credential" }, { status: 401 });
+  const hidden = () => new Response("not found", { status: 404 });
   http.route("POST", "/apps/v1/c/:connection/mcp", async (req, params) => {
+    if (!d.fromGate(req)) return hidden();
     const token = bearer(req);
     const who = await d.apps.caller(undefined, token);
     if (!who) return unauthorized();
@@ -330,6 +334,7 @@ export function mountAppCalls(http: Http, d: AppCalls): void {
     // A tool may run up to its connection's timeout: the answer must still reach the app.
   }, { maxBody: 1024 * 1024, stream: true });
   http.route("GET", "/apps/v1/records/:id", async (req, params) => {
+    if (!d.fromGate(req)) return hidden();
     const who = await d.apps.caller(undefined, bearer(req));
     if (!who) return unauthorized();
     const id = z.uuid().safeParse(params.id);

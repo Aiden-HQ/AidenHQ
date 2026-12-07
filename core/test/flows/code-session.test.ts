@@ -223,6 +223,8 @@ test("a continuation stopped before it started still continues the chain", async
   await until("the continuation", async () => (await x.q("select 1 from core.sandboxes where task_id = $1 and state = 'launching'", [task])).length === 1 || undefined);
   const [row] = await x.q("select spec from core.sandboxes where task_id = $1 and state = 'launching'", [task]);
   expect(row.spec.resumeFrom).toEqual({ sandbox: "sbx_a", checkpoint: 3 });
+  // The chain stays on the harness that wrote the saved state (the default is another one).
+  expect(row.spec.harness).toBe("codex");
   await exitByHand(x, task);
   await x.settled(task, 2);
   expect(got.map((g) => ("kind" in g ? g.code : "ran"))).toEqual(["ran", "nothing_to_continue"]);
