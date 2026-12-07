@@ -7,7 +7,7 @@ import { text, type HostApi } from "@aidenhq/core-sdk";
 import { LENSES } from "../recipe/catalog.ts";
 import { readConfig } from "./config.ts";
 import { readSetting } from "./settings.ts";
-import { postOf } from "./post.ts";
+import { LINE, postOf } from "./post.ts";
 import { isCall, statusCall, type CallEffect } from "./status.ts";
 import { failRun, recordReview, type Tx } from "./state.ts";
 
@@ -153,8 +153,7 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
 async function owedPost(ctx: HostApi, run: string, position: string): Promise<CallEffect[]> {
   if (!position) return [];
   const claim = await ctx.db.tx(async (tx) => (await tx.query("update runs set post_position = coalesce(post_position, $2) where id = $1 returning post_position", [run, position])).rows[0]?.post_position);
-  const post = claim === position ? await postOf(ctx, run, position) : undefined;
-  return post ? [post] : [];
+  return claim === position ? postOf(ctx, run, position) : [];
 }
 
 /** `check.finished` (the kernel's, a trigger only): each of this module's runs whose check it names is settled from the kernel's record. */
@@ -169,7 +168,8 @@ export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<Cal
     if (prior) {
       // A replay returns what the first delivery did, but never a post whose outcome is already recorded (no second review).
       for (const x of Array.isArray(prior.effects) ? prior.effects.filter(isCall) : []) {
-        const settled = x.tool === "github_pr_review" && typeof x.ref === "string" && (await ctx.db.tx(async (tx) => (await tx.query("select 1 from runs where id = $1 and posted = 'pending'", [x.ref])).rowCount === 0));
+        const run = x.ref?.split(LINE)[0];
+        const settled = (x.tool === "github_pr_review" || x.tool === "github_pr_line_comment") && run !== undefined && (await ctx.db.tx(async (tx) => (await tx.query("select 1 from runs where id = $1 and posted = 'pending'", [run])).rowCount === 0));
         if (!settled) out.push(x);
       }
       continue;

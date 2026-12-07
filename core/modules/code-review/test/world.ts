@@ -21,15 +21,16 @@ const STUBS: Record<string, { manifest: string; main?: string; skills?: string[]
     transport: { kind: worker }
     tools:
       read: [github_pr_files, github_pr_threads, github_issue_read]
-      write: [github_pr_review, github_issue_comment, github_commit_status]
+      write: [github_pr_review, github_pr_line_comment, github_issue_comment, github_commit_status]
     sends:
       github_pr_review: { none: "a stand-in with no effect" }
+      github_pr_line_comment: { none: "a stand-in with no effect" }
       github_issue_comment: { none: "a stand-in with no effect" }
       github_commit_status: { none: "a stand-in with no effect" }
 worker: { entry: src/main.ts }`,
     main: `export default { tools: { github: {
   github_pr_files: () => (__FILES__),
-  github_pr_threads: () => ({}), github_issue_read: () => ({}), github_pr_review: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}),
+  github_pr_threads: () => ({}), github_issue_read: () => ({}), github_pr_review: () => ({}), github_pr_line_comment: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}),
 } } };`,
   },
 };
