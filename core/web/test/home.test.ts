@@ -260,6 +260,17 @@ describe("Home", () => {
     expect(el.textContent).toContain("Showing the last 14 days");
   });
 
+  it("gives a system notice (no agent) the AidenHQ mark, not a 'Ta' monogram", async () => {
+    const notice = { text: { text: "AidenHQ is updated to core-2026.12.7.", untrusted: false }, at: "2026-12-07T07:55:00Z", task: null, agent: null, kind: "fyi" as const };
+    const { el } = await mount(undefined, () => ({ ...base, since: { ...base.since, items: [notice] } }));
+    const row = [...el.querySelectorAll(".ui-digest-row")].find((r) => r.textContent?.includes("AidenHQ is updated"))!;
+    const mark = row.querySelector("img.home-since-mark")!;
+    expect(mark.getAttribute("src")).toBe("/icon.png");
+    expect(mark.getAttribute("alt")).toBe("");
+    expect(row.querySelector(".ui-mono")).toBeNull();
+    expect(row.textContent).not.toContain("Ta");
+  });
+
   it("sorts You're waiting on as the kernel sends it (longest quiet first) and shows task titles", async () => {
     const { el } = await mount(undefined, () => ({ ...base, waiting: { total: 2, rows: [{ id: "a", task: task(5, "Contract from Jonas"), ageDays: 9, quietDays: 5 }, { id: "b", task: task(6, "Quote from Ana"), ageDays: 2, quietDays: 0 }] } }));
     const rows = [...el.querySelectorAll('[data-row^="waiting:"]')].map((r) => r.textContent);
