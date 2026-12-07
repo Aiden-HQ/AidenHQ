@@ -1,0 +1,115 @@
+import { afterEach, expect, test } from "bun:test";
+import { AgentId, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
+import { RunState } from "../../src/loop/index.ts";
+import { itemOwner } from "../../src/work/index.ts";
+import type { AgentCalls } from "../../src/sandbox/index.ts";
+import { calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
+import { until } from "../until.ts";
+
+// An agent box's MCP calls (ADR 0024) act as the attempt that holds its work item while that attempt waits: the loop's own
+// tools, its grants and gates, every write detached, and what a call leaves for the finish kept on the box's row.
+
+let w: LoopWorld | undefined;
+afterEach(async () => {
+  await w?.close();
+  w = undefined;
+});
+
+const SBX = SandboxId.parse("sbx_0123456789abcdef01234567");
+
+// An agent whose attempt on a task is suspended (its run asked a question), with an agent box on that work item.
+async function waiting(l: LoopWorld) {
+  const agent = await l.agent("aiden");
+  await l.tool(agent, "gh", "pr_read", { schema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] } });
+  await l.tool(agent, "gh", "pr_comment", { access: "write", fenced: false });
+  l.replyAs(agent, { events: calls(fnCall("c1", "core__ask", JSON.stringify({ question: "Which one?" }))) });
+  const task = await l.task(agent, { title: "Look into it" });
+  await until("the run waits", async () => (await l.q("select 1 from core.attempts where task_id = $1 and waiting is not null", [task])).length > 0);
+  const item = String((await l.q("select item from core.pending where task_id = $1", [task]))[0]?.item);
+  await l.q("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec) values ($1, $2, 'session', $3, 'x', $4, $5, 'running', '{\"mode\":\"agent\"}')", [l.ws, SBX, item, agent, task]);
+  // The run asked a question, so it waits on a reply: it lends a box nothing until it waits on that box.
+  const origin = String((await l.q("select origin_key from core.work_items where id = $1", [item]))[0]?.origin_key);
+  const onBox = () => l.q("update core.attempts set waiting = jsonb_set(waiting, '{name}', to_jsonb($2::text)) where task_id = $1 and state = 'running'", [task, `${origin}:sandbox:${SBX}`]);
+  const owner = await l.core.store.tx((tx) => itemOwner(tx, WorkspaceId.parse(l.ws), item));
+  if (!owner.ref) throw new Error("no owner");
+  const ac: AgentCalls | undefined = l.core.agentCalls;
+  if (!ac) throw new Error("the loop serves no agent calls");
+  const caller = (untrusted = false) => ({ ws: WorkspaceId.parse(l.ws), sandbox: SBX, gen: 1, kind: "session" as const, ref: owner.ref!, item, untrusted, envelope: null });
+  const state = async () => RunState.parse((await l.q("select run_state from core.sandboxes where id = $1", [SBX]))[0]?.run_state ?? {});
+  return { agent, task, item, ac, caller, state, onBox };
+}
+
+test("a box's calls run the loop's tools as the attempt, detach writes, and keep the close for the finish", async () => {
+  const sent: { tool: string; args: unknown }[] = [];
+  w = await loopWorld({ executor: { execute: async (x) => (sent.push({ tool: x.tool, args: x.args }), { outcome: "delivered", result: "ok" }) } });
+  const l = w;
+  const { ac, caller, state, task, onBox } = await waiting(l);
+  // An attempt waiting on anything but this box (here, a reply) lends it nothing.
+  expect(await ac.tools(caller())).toBeUndefined();
+  expect((await ac.call(caller(), "core__task_comment", { body: "not yet" })).text).toContain("stale_authority");
+  await onBox();
+
+  const names = (await ac.tools(caller()))?.map((t) => t.name) ?? [];
+  expect(names).toContain("gh__pr_read");
+  expect(names).toContain("gh__pr_comment");
+  expect(names).toContain("core__task_handoff");
+  // A call never holds the attempt on a wait: no `ask`, and no coding tool.
+  expect(names).not.toContain("core__ask");
+
+  // A read, fenced as the loop fences it.
+  const read = await ac.call(caller(), "gh__pr_read", { q: "x" });
+  expect(read.isError).toBe(false);
+  expect(read.text).toContain("read gh.pr_read");
+  expect(read.text).toContain("<untrusted-data");
+  // Arguments are checked against the tool's schema, as the loop checks them.
+  const bad = await ac.call(caller(), "gh__pr_read", { q: 5 });
+  expect(bad.isError).toBe(true);
+  expect(bad.text).toStartWith("error: schema:");
+  expect((await ac.call(caller(), "core__ask", { question: "x" })).text).toContain("unknown_tool");
+
+  // A write goes through the write record and is sent, signed by the core's path.
+  const wrote = await ac.call(caller(), "gh__pr_comment", { q: "hi" });
+  expect(wrote.isError).toBe(false);
+  expect(sent.map((s) => s.tool)).toEqual(["pr_comment"]);
+
+  // A core tool acts as the attempt; a close of its own task is kept for the finish, with its note.
+  expect((await ac.call(caller(), "core__task_comment", { body: "progress so far" })).isError).toBe(false);
+  expect((await l.comments(task as TaskId)).map((c) => c.body)).toContain("progress so far");
+  const closed = await ac.call(caller(), "core__task_close", { status: "done", note: "All done." });
+  expect(closed.text).toContain("closes as done");
+  expect(await state()).toEqual({ close: "done", closeNote: "All done.", worked: true, created: 0 });
+  // The latest close stands whole: a later one with no note drops the earlier note.
+  await ac.call(caller(), "core__task_close", { status: "cancelled" });
+  expect(await state()).toEqual({ close: "cancelled", worked: true, created: 0 });
+}, 30_000);
+
+test("an untrusted run gets only the core's tools, and a run that lost its task acts on nothing", async () => {
+  w = await loopWorld({ executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) } });
+  const l = w;
+  const { ac, caller, task, agent, onBox } = await waiting(l);
+  await onBox();
+  const untrusted = (await ac.tools(caller(true)))?.map((t) => t.name) ?? [];
+  expect(untrusted.every((n) => n.startsWith("core__"))).toBe(true);
+  expect((await ac.call(caller(true), "gh__pr_read", { q: "x" })).text).toContain("unknown_tool");
+
+  // Reassigned away: the attempt no longer holds the task.
+  const other = await l.agent("other");
+  await l.q("update core.tasks set assignee_agent_id = $2 where id = $1", [task, AgentId.parse(other)]);
+  const r = await ac.call(caller(), "gh__pr_comment", { q: "hi" });
+  expect(r.isError).toBe(true);
+  const c = await ac.call(caller(), "core__task_comment", { body: "late words" });
+  expect(c.isError).toBe(true);
+  expect((await l.comments(task as TaskId)).map((x) => x.body)).not.toContain("late words");
+  void agent;
+}, 30_000);
+
+test("a handoff that gives the owner's task back is acknowledged, not refused", async () => {
+  w = await loopWorld();
+  const l = w;
+  const { ac, caller, task, onBox } = await waiting(l);
+  await onBox();
+  const r = await ac.call(caller(), "core__task_handoff", { comment: "Two options; pick one.", questions: [{ question: "Which?", options: ["A", "B"] }] });
+  expect(r.isError).toBe(false);
+  expect(r.text).toContain("back with the owner");
+  expect(await l.q("select assignee_user_id from core.tasks where id = $1", [task])).toEqual([{ assignee_user_id: l.ownerId }]);
+}, 30_000);

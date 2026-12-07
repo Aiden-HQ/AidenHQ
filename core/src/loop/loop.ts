@@ -11,6 +11,10 @@ import type { IsolatedRun } from "./pdf.ts";
 import { createStream, type StreamBus } from "./stream.ts";
 import type { DeployPort, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
 import { coreTools, type BilledCall } from "./tools.ts";
+import { codexCalls } from "./codex-tools.ts";
+import type { AgentCalls } from "../sandbox/index.ts";
+import type { AttemptCtx } from "../work/index.ts";
+import type { AttemptRef } from "../kinds/index.ts";
 
 // What the context reads from the module host, when the core runs one: the loaded modules and their skills.
 export type HostPorts = Pick<ContextDeps, "modules" | "skills"> & { setupGuide?: SetupGuidePort };
@@ -33,7 +37,13 @@ type LoopDeps = Omit<ContextDeps, "coreTools"> & {
  * module host's modules and skills when the core runs one. */
 export function createLoop(d: LoopDeps): {
   stream: StreamBus;
-  build(x: { store: Store; billing: { billedCall: BilledCall }; host?: HostPorts; code?: CodeSession; deploy?: DeployPort }): { body: AttemptBody; review: ReviewHook; failedReply: typeof failedReply };
+  build(x: { store: Store; billing: { billedCall: BilledCall }; host?: HostPorts; code?: CodeSession; deploy?: DeployPort }): {
+    body: AttemptBody;
+    review: ReviewHook;
+    failedReply: typeof failedReply;
+    // An agent box's MCP calls (ADR 0024), acting as `attempt` makes the attempt that holds the box's work item.
+    agentCalls(attempt: (ref: AttemptRef, item: string, sandbox: string) => Promise<AttemptCtx | undefined>): AgentCalls;
+  };
 } {
   const stream = d.stream ?? createStream(d.log);
   const tools = coreTools();
@@ -44,6 +54,15 @@ export function createLoop(d: LoopDeps): {
       // The reviewer of destructive writes, billed and replayed like the loop's own calls.
       review: createReviewer({ store, models: d.models, prompts: d.prompts, billedCall: billing.billedCall, dayStart: (now) => startOfDay(now, d.facts().timezone), now: d.now }),
       failedReply,
+      agentCalls: (attempt) =>
+        codexCalls({
+          ...d,
+          ...host,
+          store,
+          billedCall: billing.billedCall,
+          ...(deploy ? { deploy } : {}),
+          attempt,
+        }),
     }),
   };
 }

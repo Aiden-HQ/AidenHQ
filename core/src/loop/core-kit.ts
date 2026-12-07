@@ -109,3 +109,8 @@ export function coreTool<S extends z.ZodObject>(d: CoreToolDecl & { schema: S; r
 }
 /** A core tool as the context offers it: its view, and who is offered it beyond a recipe's scope. */
 export type CoreToolView = { view: ToolView; granted: boolean; settler: boolean; outcome: boolean };
+
+// Choices a question offers for one tap (recommended option first); the answer may always be in the person's own words.
+export const Questions = z.array(z.object({ question: z.string().min(1).max(300), options: z.array(z.string().min(1).max(100)).min(1).max(5), multi: z.boolean().optional() })).min(1).max(4);
+/** The choices as the Board's form marker on the question's comment: one line, unable to close the comment early. */
+export const formMarker = (q: z.infer<typeof Questions> | undefined): string => (q ? `\n<!-- aidenhq-questions:${JSON.stringify(q).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->` : "");
