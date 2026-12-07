@@ -128,6 +128,7 @@ type CoreDeps = {
 
 // One retry path: a transient model failure fails its step and the engine retries it, backing off 1 s, 2 s, 4 s, 8 s.
 const ATTEMPT_RETRY = { attempts: 5, baseSeconds: 1 };
+export const LEASE_SECONDS = 120;
 const packagedMigrations = new URL("../../migrations/", import.meta.url);
 const DAY = 86_400;
 const SOURCES_RECONCILE_MS = 3_600_000;
@@ -461,7 +462,7 @@ export async function startCore(
       sourcesDeps = s;
       return { attempt, summon, source: sourceHandler(s), accounts: accountsHandler(s, signedIn) };
     },
-    { leaseSeconds: deps.leaseSeconds ?? 120, retry: deps.retry ?? ATTEMPT_RETRY, ...(deps.reopen ? { open: opened } : {}) },
+    { leaseSeconds: deps.leaseSeconds ?? LEASE_SECONDS, retry: deps.retry ?? ATTEMPT_RETRY, ...(deps.reopen ? { open: opened } : {}) },
   );
   if (!writes) throw new Error("runtime: the engine started without building its handlers");
   // Owner notices: the intake follows the log's `notice.owner` events and delivers each through a channel's system write.

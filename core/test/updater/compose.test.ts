@@ -12,7 +12,7 @@ const exposures: Record<string, Exposure> = {
   tailscale: { mode: "tailscale", name: "host.tailnet.ts.net", ip: "100.64.0.7" },
   cloudflare: { mode: "cloudflare", domain: "example.test" },
 };
-type Svc = { image: string; ports?: string[]; volumes?: string[]; security_opt?: string[]; cap_add?: string[]; restart?: string; stop_grace_period?: string; network_mode?: string };
+type Svc = { image: string; ports?: string[]; volumes?: string[]; security_opt?: string[]; cap_add?: string[]; restart?: string; stop_grace_period?: string; network_mode?: string; init?: boolean };
 const parse = (text: string) => {
   expect(text.startsWith(HEADER)).toBe(true);
   return JSON.parse(text.slice(HEADER.length)) as { services: Record<string, Svc>; networks: unknown };
@@ -74,6 +74,7 @@ test("the kernel alone gets the sandbox's profiles, no added capability, a resta
   expect(services.kernel?.security_opt).toEqual(["apparmor=aidenhq-kernel", "seccomp=/opt/aidenhq/kernel-seccomp.json", "systempaths=unconfined"]);
   expect(services.kernel?.restart).toBe("unless-stopped");
   expect(services.kernel?.stop_grace_period).toBe("30s");
+  expect(services.kernel?.init).toBe(true);
   for (const [name, s] of Object.entries(services)) {
     expect([name, s.cap_add]).toEqual([name, undefined]);
     if (name !== "kernel") expect([name, s.security_opt]).toEqual([name, undefined]);
