@@ -345,7 +345,8 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
             const now = outcomeText(
               r.final,
               [...r.writes.map((w) => action(`${w.connection}.${w.tool}`, w.args)), ...r.effects],
-              r.actions.filter((a) => effectful(a.split(" ")[0] ?? "", {}) || store.wrote.has(a.split(" ")[0] ?? "")),
+              // An action is "<tool> <args as JSON, capped>": a GET through a tool that also writes is a read.
+              r.actions.filter((a) => !/"method":\s*"(GET|HEAD)"/i.test(a) && (effectful(a.split(" ")[0] ?? "", {}) || store.wrote.has(a.split(" ")[0] ?? ""))),
               r.misses,
             );
             const today = outcomeText(c.reference.final, c.reference.actions, c.reference.asked);

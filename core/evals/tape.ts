@@ -188,6 +188,17 @@ function latest(list: readonly StoreRead[] | undefined, at: number, tool: string
 }
 
 
+// The issue or PR number a read asks about (`number`, or the last number in its `url`/`ref`), if it names one.
+const numberOf = (args: unknown): string | undefined => {
+  const a = z.looseObject({ number: z.union([z.number(), z.string()]).optional(), url: z.string().optional(), ref: z.string().optional() }).catch({}).parse(args);
+  return a.number !== undefined ? String(a.number) : /(\d+)\D*$/.exec(a.url ?? a.ref ?? "")?.[1];
+};
+/** A recorded shell read answers a read of a numbered issue or PR only when its command names that number. */
+const namesSame = (args: unknown, recorded: unknown) => {
+  const n = numberOf(args);
+  return n === undefined || new RegExp(`(^|\\D)${n}(\\D|$)`).test(JSON.stringify(recorded ?? ""));
+};
+
 /** A running replay world: one database, one core, one replayed agent, its standing or case tasks. */
 async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; clock: { at: number } }) {
   const db = await d.databases.create();
@@ -220,7 +231,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     const unused = (match: "exact" | "sized" | "shell") =>
       current.tape.findIndex((c, i) => {
         const m = toolMap(c.tool, c.args);
-        if (match === "shell") return m.kind === "shell_read" && m.reads.filter((r) => r.connection === connection && r.tool === tool).length > (current.uses.get(`${i}:${connection}.${tool}`) ?? 0);
+        if (match === "shell") return m.kind === "shell_read" && m.reads.filter((r) => r.connection === connection && r.tool === tool).length > (current.uses.get(`${i}:${connection}.${tool}`) ?? 0) && namesSame(args, c.args);
         const same = match === "exact" ? canonicalJson(c.args ?? null) === exactly : canonicalJson(sized(c.args)) === want;
         return m.kind === "connection" && m.connection === connection && m.tool === tool && !current.uses.has(`${i}`) && same;
       });

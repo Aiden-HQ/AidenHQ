@@ -3,7 +3,7 @@ import { createInterface } from "node:readline";
 import { createGunzip } from "node:zlib";
 import { z } from "zod";
 import { canonicalJson } from "@aidenhq/core-sdk";
-import { action, coverage, effectful, toolMap, writes } from "./tool-map.ts";
+import { action, coverage, effectful, readsOnly, toolMap, writes } from "./tool-map.ts";
 
 // The private fixture store's day files → eval cases. Every case is built from one `intake` record, or one `job` record
 // of the chief of staff, with that day's `memory` and `handbook` records. Nothing here leaves the Mac.
@@ -496,8 +496,8 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
             final: e.final ?? "",
             // A recorded call that failed is only something asked for, as on the replay's side.
             // What took effect, as on the replay's side (writes and core changes, never reads); a failed one was only asked for.
-            actions: e.tape.filter((c) => !c.error && (effectful(c.tool, c.args) || s.wrote.has(c.tool))).map((c) => action(c.tool, c.args)),
-            asked: e.tape.filter((c) => c.error && (effectful(c.tool, c.args) || s.wrote.has(c.tool))).map((c) => action(c.tool, c.args)),
+            actions: e.tape.filter((c) => !c.error && (effectful(c.tool, c.args) || (s.wrote.has(c.tool) && !readsOnly(c.args)))).map((c) => action(c.tool, c.args)),
+            asked: e.tape.filter((c) => c.error && (effectful(c.tool, c.args) || (s.wrote.has(c.tool) && !readsOnly(c.args)))).map((c) => action(c.tool, c.args)),
             // Only a teammate assignment is a delegation: a legacy task for the owner names no assignee.
             delegated: e.tape.flatMap((c) => {
               const to = DELEGATING.has(c.tool) && !c.error ? agentKey(assigneeOf(c.args) ?? "") : undefined;

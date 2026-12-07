@@ -225,7 +225,9 @@ function ghMap(args: string[], text: string): Mapped {
     } else positional.push(a);
   }
   const unmapped = (why: string): Mapped => ({ kind: "unmapped", why });
-  const found = (c: string, t: string): Mapped => ({ kind: "shell_read", reads: [{ connection: c, tool: t }, ...(c === OFFICIAL ? (SAME_ANSWER[t] ?? []).map((x) => ({ connection: GITHUB, tool: x })) : [])] });
+  // A view or list's output is what the github module's equivalent read answers; a diff's or checks' is not.
+  const same = (t: string) => (/^(pr|issue) (view|list)$/.test(`${positional[0] ?? ""} ${positional[1] ?? ""}`) ? (SAME_ANSWER[t] ?? []).map((x) => ({ connection: GITHUB, tool: x })) : []);
+  const found = (c: string, t: string): Mapped => ({ kind: "shell_read", reads: [{ connection: c, tool: t }, ...(c === OFFICIAL ? same(t) : [])] });
   if (positional[0] === "api") {
     const method = (flags.get("-X") ?? flags.get("--method") ?? "").toUpperCase();
     const path = (positional[1] ?? "").replace(/^\//, "");

@@ -82,8 +82,8 @@ async function maintainerEval(o: { from: string; to: string; repos?: string[]; l
   const labels: Record<string, string[]> = {};
   const h = await maintainerWorld(github([...repos], stateFile));
   o.log?.(`delivering ${events.length} issue events on ${refs.size} issues`);
-  // Each filed task by its marker (a decision's names its comment), with its kind and issue.
-  const filed = new Map<string, string>();
+  // Each task filed, as its kind and issue (a build relabelled after an edit is filed again, and counts again).
+  const filed: string[] = [];
   try {
     for (const batch of batches(events)) {
       // The issue's labels as of the batch: what it opened with and every label change up to it.
@@ -99,8 +99,7 @@ async function maintainerEval(o: { from: string; to: string; repos?: string[]; l
       if (!("ok" in r)) throw new Error(`delivery ${batch[0]?.position}: ${r.why}`);
       for (const x of Array.isArray(r.value) ? r.value : []) {
         const k = isMap(x) && typeof x.title === "string" ? kindOf(x.title) : undefined;
-        const marker = isMap(x) && Array.isArray(x.markers) ? String(x.markers[0] ?? "") : "";
-        if (k) filed.set(marker || k, k);
+        if (k) filed.push(k);
       }
     }
   } finally {
@@ -110,7 +109,7 @@ async function maintainerEval(o: { from: string; to: string; repos?: string[]; l
   // Per kind and issue, how many tasks each side filed; the smaller count agrees, the rest is one side's alone.
   const tally = (keys: string[]) => keys.reduce((m, k) => m.set(k, (m.get(k) ?? 0) + 1), new Map<string, number>());
   const was = tally([...legacy.values()].filter((l) => l.at >= (firstEvent.get(l.key.split(" ")[1] ?? "") ?? Infinity)).map((l) => l.key));
-  const now = tally([...filed.values()]);
+  const now = tally(filed);
   const keys = [...new Set([...was.keys(), ...now.keys()])];
   const rep = (k: string, n: number) => Array.from({ length: Math.max(0, n) }, () => k);
   const both = keys.flatMap((k) => rep(k, Math.min(was.get(k) ?? 0, now.get(k) ?? 0)));
