@@ -38,13 +38,14 @@ export type Entry = {
   hash: string;
 };
 /** `fleet`: the fleet's GitHub org (lower case, or ""): a repo in it is reviewed with the default entry unless the setting lists it (legacy). */
-export type Config = { repos: Entry[]; errors: string[]; fleet: string };
+export type Config = { repos: Entry[]; errors: string[]; fleet: string; named: string[] };
 
 /** The repo's entry: the one the setting lists, else the default entry for a repo of the fleet's org, else none (not watched). */
 export function entryOf(cfg: Config, repo: string): Entry | undefined {
   const name = repo.toLowerCase();
   const listed = cfg.repos.find((r) => r.repo === name);
-  if (listed || !cfg.fleet || !name.startsWith(`${cfg.fleet}/`)) return listed;
+  // A repo the setting names (even with an entry it refuses) is the setting's: only a repo it never names takes the fleet default.
+  if (listed || cfg.named.includes(name) || !cfg.fleet || !name.startsWith(`${cfg.fleet}/`)) return listed;
   const made = entry({ repo: name });
   return "error" in made ? undefined : made;
 }
@@ -188,7 +189,7 @@ export function readConfig(raw: unknown, fleet = ""): Config {
   const errors: string[] = [];
   const repos: Entry[] = [];
   const doc = raw === undefined || raw === null || raw === "" ? {} : raw;
-  if (!isMap(doc)) return { repos, errors: ["settings.code_review is a map"], fleet: fleet.toLowerCase() };
+  if (!isMap(doc)) return { repos, errors: ["settings.code_review is a map"], fleet: fleet.toLowerCase(), named: [] };
   if (doc.repos !== undefined && !Array.isArray(doc.repos)) errors.push("settings.code_review.repos is a list of { repo: owner/name, … }");
   const given = Array.isArray(doc.repos) ? doc.repos : [];
   // A repo listed twice is refused whole: which entry counts would be a guess.
@@ -200,5 +201,5 @@ export function readConfig(raw: unknown, fleet = ""): Config {
     else if (twice.has(v.repo)) errors.push(`repos[${i}]: ${v.repo} is listed more than once`);
     else repos.push(v);
   }
-  return { repos, errors, fleet: fleet.toLowerCase() };
+  return { repos, errors, fleet: fleet.toLowerCase(), named: names.filter(Boolean) };
 }

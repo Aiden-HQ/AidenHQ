@@ -1,8 +1,8 @@
 // What the board's page shows: each watched repo, and its open pull requests with the gate's verdict and the findings still open.
 import type { HostApi } from "@aidenhq/core-sdk";
-import { readConfig } from "./config.ts";
+import { entryOf, type Entry } from "./config.ts";
 import { verdict } from "./rubric.ts";
-import { readSetting } from "./settings.ts";
+import { loadConfig } from "./settings.ts";
 import { announce } from "./status.ts";
 import { factsFor } from "./state.ts";
 import { label } from "./config.ts";
@@ -12,11 +12,14 @@ const PRS_PER_REPO = 30;
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
 
 export async function overview(_input: unknown, ctx: HostApi) {
-  const cfg = readConfig(await readSetting(ctx, "code_review"));
+  const cfg = await loadConfig(ctx);
   const owed: { repo: string; number: number; head: string; change: string }[] = [];
   const out = await ctx.db.tx(async (tx) => {
     const repos = [];
-    for (const e of cfg.repos) {
+    // The fleet org's repos with PRs tracked are watched by default, as the subscriber reviews them.
+    const fleet = cfg.fleet ? (await tx.query("select distinct repo from prs where repo like $1 and open order by repo", [`${cfg.fleet}/%`])).rows.flatMap((r) => entryOf(cfg, text(r.repo)) ?? []) : [];
+    const watched: Entry[] = [...cfg.repos, ...fleet.filter((f) => !cfg.repos.some((e) => e.repo === f.repo))];
+    for (const e of watched) {
       const total = Number((await tx.query("select count(*)::int as n from prs where repo = $1 and open", [e.repo])).rows[0]?.n);
       const { rows } = await tx.query("select number, head, author, draft, fork, tier, tier_why from prs where repo = $1 and open order by number desc limit $2", [e.repo, PRS_PER_REPO]);
       const prs = [];

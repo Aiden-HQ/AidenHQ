@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
+import { entryOf, readConfig } from "../src/config.ts";
 import { finishCheck, newRuns, postOutcome, reviewWorld, type ReviewWorld } from "./world.ts";
 
 let h: ReviewWorld | undefined;
@@ -433,4 +434,10 @@ test("a repo of the fleet's org is reviewed with the default settings unless the
   const outside = { ...event("pull_request.opened", A, { number: 9 }), body: { resource: "other/app", author: "dev", data: { number: 9, head: A, base: BASE, base_ref: "main", author_kind: "owner", draft: false, fork: false } } };
   expect(await deliver(h, event("pull_request.opened", A), outside)).toHaveLength(1);
   expect(await rows(h, `select repo, number, moment, mandatory from ${T}.runs`)).toEqual([{ repo: REPO, number: 7, moment: "open", mandatory: true }]);
+  // The Board's page shows it, and a repo the setting names with an entry it refuses never falls back to the default.
+  expect(await tool(h, "code_review_overview", {}, "owner")).toMatchObject({ ok: { repos: [{ repo: REPO, prs: [{ number: 7 }] }] } });
+  const bad = readConfig({ repos: [{ repo: "acme/x", preset: "nope" }] }, "acme");
+  expect(entryOf(bad, "acme/x")).toBeUndefined();
+  expect(entryOf(bad, "acme/y")?.repo).toBe("acme/y");
+  expect(entryOf(bad, "other/y")).toBeUndefined();
 });
