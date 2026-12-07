@@ -81,9 +81,8 @@ function served(d: AddedDef): Map<string, z.infer<typeof Access>> {
 
 function connectionOf(name: string, d: AddedDef): unknown {
   const http = d.kind === "http";
-  const on = d.tools.filter((t) => t.on && (!http || (RAW_TOOL_NAMES.includes(t.name) && !(d.reviewAll && t.name === "get"))));
-  const cls = (t: { name: string; class: z.infer<typeof Access> }) => (http ? httpClass(t.name) : t.class);
-  const by = (k: string) => on.filter((t) => cls(t) === k).map((t) => t.name);
+  const on = served(d);
+  const by = (k: string) => [...on].filter(([, c]) => c === k).map(([n]) => n);
   const auth =
     d.auth.mode === "none"
       ? "none"
@@ -93,9 +92,9 @@ function connectionOf(name: string, d: AddedDef): unknown {
   return {
     transport: http ? { kind: "http", base: d.url, auth } : { kind: "mcp", url: d.url, auth },
     ...(d.guide ? { guide: d.guide } : {}),
-    ...(http && d.testPath && on.some((t) => t.name === "get") ? { health: { tool: "get", args: { path: d.testPath } } } : {}),
+    ...(http && d.testPath && on.has("get") ? { health: { tool: "get", args: { path: d.testPath } } } : {}),
     tools: { read: by("read"), write: by("write"), destructive: by("destructive") },
-    sends: Object.fromEntries(on.filter((t) => cls(t) !== "read").map((t) => [t.name, http ? { none: RAW_WHY, verify: { format: "json" } } : { none: WRITE_WHY }])),
+    sends: Object.fromEntries([...on].filter(([, c]) => c !== "read").map(([n]) => [n, http ? { none: RAW_WHY, verify: { format: "json" } } : { none: WRITE_WHY }])),
   };
 }
 
@@ -231,7 +230,13 @@ export function addedConnections(d: Deps): Added {
           if (r.rows[0] && before) {
             const now = served(def);
             const gone = [...served(before)].filter(([tool, access]) => now.get(tool) !== access).map(([tool]) => tool);
-            if (gone.length) await tx.query("delete from core.grants where workspace_id = $1 and connection = $2 and tool = any($3::text[])", [d.ws, name, gone]);
+            if (gone.length) {
+              const lost = await tx.query("delete from core.grants where workspace_id = $1 and connection = $2 and tool = any($3::text[]) returning agent_id", [d.ws, name, gone]);
+              // Each agent that lost one has a new grant revision, so an editor opened before can't put it back on the old base.
+              const keys = [...new Set(lost.rows.map((x) => `grant:${z.string().parse(x.agent_id)}:${name}`))];
+              await tx.query("insert into core.subject_revs (workspace_id, subject_key) select $1, k from unnest($2::text[]) k on conflict do nothing", [d.ws, keys]);
+              await tx.query("update core.subject_revs set rev = rev + 1 where workspace_id = $1 and subject_key = any($2::text[])", [d.ws, keys]);
+            }
           }
           return r.rows[0] ? z.coerce.number().parse(r.rows[0].revision) : undefined;
         });

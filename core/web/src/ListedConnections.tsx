@@ -24,18 +24,21 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
   const [tools, setTools] = useState<ToolRow[]>(origin.tools);
   const [reviewAll, setReviewAll] = useState(origin.reviewAll);
   const edited = (o: typeof origin) => !same(tools.map(({ name: n, class: c, on }) => [n, c, on]), o.tools.map((t) => [t.name, t.class, t.on])) || reviewAll !== o.reviewAll;
-  useEffect(() => {
-    if (def.revision === origin.revision) return;
-    const next = { tools: shown(def), reviewAll: def.reviewAll, revision: def.revision };
-    if (!edited(origin) || !edited(next)) {
-      setOrigin(next);
-      setTools(next.tools);
-      setReviewAll(next.reviewAll);
-    }
-  }, [def.revision]);
   // Who held what when the dialog read it, and the owner's choices on top: only an agent the owner changed is saved.
   const [seen, setSeen] = useState<Access[] | null>(null);
   const [grants, setGrants] = useState<Grants>({});
+  const pending = seen !== null && !same(grants, grantsOf(seen));
+  useEffect(() => {
+    if (def.revision === origin.revision) return;
+    const next = { tools: shown(def), reviewAll: def.reviewAll, revision: def.revision };
+    if (!edited(next)) setOrigin(next);
+    else if (!edited(origin) && !pending) {
+      setOrigin(next);
+      setTools(next.tools);
+      setReviewAll(next.reviewAll);
+      void loadAccess().catch(fail);
+    }
+  }, [def.revision]);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [note, setNote] = useState("");

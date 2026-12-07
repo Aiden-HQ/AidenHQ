@@ -177,12 +177,14 @@ test("an added connection's key stays out of every read and log, its grants save
   const moved = await post("/api/connections/added", { ...def, tools: [{ name: "search", class: "read", on: true }, { name: "post", class: "destructive", on: true }], revision: second });
   expect(moved.status).toBe(200);
   expect(await h.q("select tool from core.grants where connection = 'vault' order by tool")).toEqual([{ tool: "search" }]);
+  // An editor opened before still holds the old revision: its save is refused, not put back under the new class.
+  expect((await grant(["post", "search"], 4)).status).toBe(409);
   const third = z.object({ revision: z.number() }).parse(await moved.json()).revision;
   // A connection with no tool on still carries each agent's revision, so its next grant is on the right base.
   const dark = await post("/api/connections/added", { ...def, tools: [{ name: "search", class: "read", on: false }, { name: "post", class: "destructive", on: false }], revision: third });
   expect(dark.status).toBe(200);
   const off = z.object({ revision: z.number() }).parse(await dark.json()).revision;
-  expect(await alphaAccess()).toMatchObject({ rev: 4, tools: [] });
+  expect(await alphaAccess()).toMatchObject({ rev: 6, tools: [] });
 
   // Removal takes the connection, its credential and every grant.
   expect((await post("/api/connections/added/vault/remove", { revision: off })).status).toBe(200);

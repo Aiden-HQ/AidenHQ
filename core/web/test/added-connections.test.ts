@@ -176,7 +176,15 @@ describe("An added connection's detail", () => {
     "GET /api/connections": () => ({ ...tile, added: [added] }),
     "GET /api/agents": () => roster,
     "GET /api/connections/added/notes/access": () => access(state.held, state.revs),
-    "POST /api/connections/added": () => ({ revision: 6 }),
+    // The kernel takes the grants of a tool the replace stops serving or serves in another class, and moves each agent's revision.
+    "POST /api/connections/added": (b: unknown) => {
+      const sent = (b as { tools: { name: string; class: string; on: boolean }[] }).tools;
+      for (const [agent, held] of Object.entries(state.held)) {
+        const keep = held.filter((n) => sent.some((t) => t.name === n && t.on && t.class === CLASS[n]));
+        if (keep.length !== held.length) ((state.held[agent] = keep), (state.revs[agent] = (state.revs[agent] ?? 0) + 1));
+      }
+      return { revision: 6 };
+    },
     "POST /api/settings": (b: unknown) => {
       for (const c of (b as { changes: { subject: { agent: string }; value: string[]; base: number }[] }).changes) {
         if (c.base !== (state.revs[c.subject.agent] ?? 0)) throw new Error("changed since it was read");
@@ -217,16 +225,16 @@ describe("An added connection's detail", () => {
     expect(state.held.a1).toEqual(["search"]);
   });
 
-  it("takes a reclassified tool from every agent before the new class goes live, and refuses a change another tab made", async () => {
+  it("leaves a reclassified tool's grants to the kernel's replace, and refuses a change another tab made", async () => {
     const state = { held: { a1: ["post", "search"] } as Record<string, string[]>, revs: { a1: 2 } as Record<string, number> };
     const { sent } = await open(state);
-    // `post` becomes destructive: nobody keeps it on the old terms.
+    // `post` becomes destructive: the replace alone takes it from its holders (no browser-side revoke is sent).
     const classes = [...document.querySelectorAll<HTMLSelectElement>(".lc-tool-class")];
     await choose(classes[1]!, "destructive");
     await act(async () => button(document.body, "Save changes").click());
     await settle();
     const order = sent.filter((s) => s.method === "POST").map((s) => s.path);
-    expect(order).toEqual(["/api/settings", "/api/connections/added"]);
+    expect(order).toEqual(["/api/connections/added"]);
     expect(state.held.a1).toEqual(["search"]);
     // Another tab changes Iris's grants while this dialog is open; saving an edit of hers is refused, not applied over it.
     const stale = { held: { a1: ["search"] } as Record<string, string[]>, revs: { a1: 2 } as Record<string, number> };
