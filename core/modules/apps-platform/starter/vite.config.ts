@@ -2,9 +2,11 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { writePresets } from "./scripts/presets.mjs";
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  // The theme presets are data (src/styles/presets.json); the stylesheets they generate are not committed.
+  plugins: [{ name: "presets", config: () => void writePresets() }, react(), tailwindcss()],
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   // Every asset is a file served from 'self': nothing is inlined as a data: URL, so the CSP needs no data: source.
   build: { assetsInlineLimit: 0 },
