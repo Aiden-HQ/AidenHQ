@@ -902,7 +902,9 @@ validateChecks() {
     pull_rc=0
     ( set -o pipefail; COMPOSE_FILE="$files" docker compose pull --policy missing --ignore-buildable 2>&1 | tee "$pull_log" ) || pull_rc=$?
     if [ "$pull_rc" = 0 ]; then pulled=1; why=""; break; fi
-    pull_line="$(grep -v '^[[:space:]]*$' "$pull_log" | tail -n 1 | tr -s '[:space:]' ' ' | cut -c1-300 | sed 's/ *$//')"
+    # The reason is read out of the generation's JSON line by ops/host-metrics.sh up to its first quote: a quoted URL in
+    # docker's own error (Head "https://…": unauthorized) would cut the alert short, so quotes are dropped here.
+    pull_line="$(grep -v '^[[:space:]]*$' "$pull_log" | tail -n 1 | tr -s '[:space:]' ' ' | tr -d '"' | cut -c1-300 | sed 's/ *$//')"
     why="a release image failed to pull${pull_line:+: $pull_line}"
     [ "$pull_try" -lt 3 ] || break
     echo "apply: attempt $pull_try of 3: $why; retrying" >&2
