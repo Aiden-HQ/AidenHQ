@@ -37,8 +37,9 @@ type HostDeps = {
 // A response body fits one protocol frame with room for JSON escaping.
 const MAX_BODY = 6 * 1024 * 1024;
 // Headers a credentialed read may carry: content negotiation (OData's `prefer` too: Graph's id type, body format and
-// time zone), caching and API versions, never routing or method overrides a vendor might act on.
-const READ_HEADERS = new Set(["accept", "accept-language", "content-type", "user-agent", "if-none-match", "if-modified-since", "range", "prefer"]);
+// time zone), caching, a stream's resume point (`last-event-id`) and API versions, never routing or method overrides a
+// vendor might act on.
+const READ_HEADERS = new Set(["accept", "accept-language", "content-type", "user-agent", "if-none-match", "if-modified-since", "range", "prefer", "last-event-id"]);
 const MAX_EVENT = 1024 * 1024;
 const STREAM_MS = 24 * 3_600_000;
 const readHeader = (h: string) => READ_HEADERS.has(h.toLowerCase()) || /^[a-z0-9-]*-version$/i.test(h);
@@ -336,7 +337,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       onEvent: (m) => {
         if (ctrl.signal.aborted) return;
         if (m.data.length > MAX_EVENT) ctrl.abort();
-        else if (m.data) call.data(m.data);
+        else if (m.data) call.data({ data: m.data, ...(m.event ? { event: m.event } : {}), ...(m.id ? { id: m.id } : {}) });
       },
       onError: (e) => {
         if (e.type === "max-buffer-size-exceeded") ctrl.abort();
