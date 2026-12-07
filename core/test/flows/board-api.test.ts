@@ -486,13 +486,17 @@ test("task mutations: create, comment, close, reopen, attach, retry, chat; only 
   await until("failed work", async () => (await x.pending(broken, failed))?.failed_rev !== null && (await x.pending(broken, failed))?.live_run === null);
   expect((await x.call("POST", "/api/tasks/:id/retry", { params: { id: failed } })).status).toBe(200);
 
-  // Chat: the owner's comment on the agent's chat task; the first message makes the chat, the next reuse it.
-  const opened = await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "hi" } });
-  expect(opened.status).toBe(200);
-  const chatTask = (await x.q("select chat_task from core.agents where id = $1", [agent]))[0]?.chat_task;
-  expect(opened.body).toMatchObject({ task: chatTask });
-  expect((await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "again" } })).body).toMatchObject({ task: chatTask });
-  expect((await x.call("GET", "/api/agents/:key/chats", { params: { key: "helper" } })).body).toMatchObject({ current: chatTask, earlier: [] });
+  // Chat: the owner's comment on the agent's chat task, made by the first message and the same one after.
+  const first = await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "hi" } });
+  expect(first.status).toBe(200);
+  const chat = z.object({ task: z.string() }).parse(first.body).task;
+  expect((await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "again" } })).body).toMatchObject({ task: chat });
+  expect((await x.call("GET", "/api/agents/:key/chats", { params: { key: "helper" } })).body).toMatchObject({ current: chat, earlier: [] });
+  // A turned-off teammate gets no chat.
+  const off = await x.agent("napping");
+  await x.q("update core.agents set enabled = false where id = $1", [off]);
+  expect((await x.call("POST", "/api/agents/:key/chat", { params: { key: "napping" }, input: { body: "hi" } })).body).toMatchObject({ code: "agent_off" });
+  expect(await x.q("select chat_task from core.agents where id = $1", [off])).toEqual([{ chat_task: null }]);
 
   // Every mutation is the owner's.
   const member = (await x.q("insert into core.users (workspace_id, email, name, role) values ($1, 'm@x.test', 'M', 'member') returning id", [x.ws]))[0].id;
