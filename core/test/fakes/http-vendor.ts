@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 // connection) and records every request it receives, with the exact bytes of its body.
 
 export type Seen = { method: string; path: string; headers: Record<string, string | string[] | undefined>; body: Buffer };
-type HttpAnswer = { status: number; body?: unknown } | { drop: true };
+type HttpAnswer = { status: number; body?: unknown; headers?: Record<string, string> } | { drop: true };
 
 export async function fakeHttp() {
   const seen: Seen[] = [];
@@ -18,7 +18,7 @@ export async function fakeHttp() {
       seen.push(r);
       const a = state.answer(r, seen.length - 1);
       if ("drop" in a) return void req.socket.destroy();
-      res.writeHead(a.status, { "content-type": "application/json" }).end(typeof a.body === "string" ? a.body : JSON.stringify(a.body ?? {}));
+      res.writeHead(a.status, { "content-type": "application/json", ...a.headers }).end(typeof a.body === "string" ? a.body : JSON.stringify(a.body ?? {}));
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));

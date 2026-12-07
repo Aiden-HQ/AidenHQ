@@ -12,7 +12,7 @@ import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reser
 import { CORE_CONNECTION, createSettings, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { applySchema, connectAccount, disconnectAccount, dueSources, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
-import { checkResult, codeSession, gitCache, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type SessionHarness } from "../sandbox/index.ts";
+import { checkResult, CODE, codePush, codeSession, gitCache, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type SessionHarness } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
@@ -33,7 +33,12 @@ type SandboxOpts = {
   dataDir: string;
   // The repos sessions may reach (the agents orgs, the product repo, the Maintainer's and Ship's listed repos, `local/*`;
   // never the instance repo) and the agents orgs. Default deny.
-  scope: { listed(repo: string): boolean; agentsOrgs(): string[] };
+  scope: Pick<PushScope, "listed" | "agentsOrgs">;
+  // The publish rules' facts: the product and instance repos, the platform role and where security fixes open PRs.
+  // Absent, sessions run and nothing is pushed: pushes need the install's protected repos named.
+  publish?: Omit<PushScope, "listed" | "agentsOrgs">;
+  // Who owns a branch's open PRs (3b's code host and Ship); absent, any open PR refuses the push.
+  facts?: PublishFacts;
   price: GatewayDeps["price"];
   openrouterKey(): string | undefined;
   image(): string;
@@ -219,15 +224,32 @@ export async function startCore(
   const failedReply = deps.failedReply ?? loop?.failedReply;
   // The `core` connection (settings changes) beside the module host's tools and the vendor executor.
   const hostTools = host?.tools ?? deps.tools;
+  const push =
+    sb?.publish && git && launcher
+      ? codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? openPrFacts(sb.codeHost), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish } })
+      : undefined;
+  const noCode = { kind: "refused" as const, code: "not_wired", why: "pushes need the computers launcher and the install's publish settings" };
   const tools: ToolPorts = {
-    prepare: (ref, c) => (c.connection === CORE_CONNECTION ? settings.tools.prepare(ref, c) : hostTools ? hostTools.prepare(ref, c) : Promise.resolve({ args: c.args })),
-    read: (ref, c) => (c.connection === CORE_CONNECTION ? settings.tools.read(ref, c) : hostTools ? hostTools.read(ref, c) : Promise.resolve({ kind: "refused", code: "not_wired", why: "no module host serves reads in this build" })),
+    prepare: (ref, c) =>
+      c.connection === CORE_CONNECTION ? settings.tools.prepare(ref, c)
+      : c.connection === CODE ? (push ? push.prepare(ref, c) : Promise.resolve(noCode))
+      : hostTools ? hostTools.prepare(ref, c) : Promise.resolve({ args: c.args }),
+    read: (ref, c) =>
+      c.connection === CORE_CONNECTION ? settings.tools.read(ref, c)
+      : c.connection === CODE ? Promise.resolve(noCode)
+      : hostTools ? hostTools.read(ref, c) : Promise.resolve({ kind: "refused", code: "not_wired", why: "no module host serves reads in this build" }),
     ...(hostTools?.render ? { render: (ref, c) => (c.connection === CORE_CONNECTION || !hostTools.render ? Promise.resolve({ rendered: undefined }) : hostTools.render(ref, c)) } : {}),
   };
   const vendor = deps.executor ?? host?.executor ?? unwired;
   const executor: Executor = {
-    execute: (w) => (w.connection === CORE_CONNECTION ? settings.executor.execute(w) : vendor.execute(w)),
-    status: (w) => (w.connection === CORE_CONNECTION ? (settings.executor.status?.(w) ?? Promise.resolve("unknown")) : (vendor.status?.(w) ?? Promise.resolve("unknown"))),
+    execute: (w) =>
+      w.connection === CORE_CONNECTION ? settings.executor.execute(w)
+      : w.connection === CODE ? (push ? push.executor.execute(w) : Promise.resolve({ outcome: "failed" as const, error: noCode.why }))
+      : vendor.execute(w),
+    status: (w) =>
+      w.connection === CORE_CONNECTION ? (settings.executor.status?.(w) ?? Promise.resolve("unknown"))
+      : w.connection === CODE ? (push?.executor.status?.(w) ?? Promise.resolve("unknown"))
+      : (vendor.status?.(w) ?? Promise.resolve("unknown")),
   };
   const attests = host ? host.registry.attests : (deps.attests ?? (() => false));
   const base = { now: deps.now ?? (() => new Date()), attests, ...(failedReply ? { failedReply } : {}) };

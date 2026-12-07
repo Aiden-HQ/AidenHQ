@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { z } from "zod";
 import { join } from "node:path";
 import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
@@ -36,6 +37,22 @@ test("every ported connection module loads and publishes its tools and connectio
   const rows = await h.q("select name, state, why from core.modules where name = any($1) order by name", [PORTED]);
   expect(rows.filter((r) => r.state !== "loaded").map((r) => `${String(r.name)}: ${String(r.why)}`)).toEqual([]);
   expect(rows.map((r) => String(r.name))).toEqual(PORTED);
+  // Every agent's named grants on a ported connection name tools that connection holds (a tool that moved moves its grants).
+  const declared = PORTED.flatMap(tags);
+  const held = new Set(declared.map((t) => t.split(":")[0]));
+  const conns = new Set(declared.map((t) => t.split(".")[0]));
+  const stale = readdirSync(modules).flatMap((m) => {
+    const file = join(modules, m, "manifest.yaml");
+    if (!existsSync(file)) return [];
+    const y = z.object({ agents: z.record(z.string(), z.object({ connections: z.record(z.string(), z.unknown()).optional() }).loose()).optional() }).loose().parse(Bun.YAML.parse(readFileSync(file, "utf8")));
+    return Object.values(y.agents ?? {}).flatMap((a) =>
+      Object.entries(a.connections ?? {}).flatMap(([c, tools]) => {
+        const conn = c.replace(/\?$/, "");
+        return conns.has(conn) && Array.isArray(tools) ? tools.filter((t) => !held.has(`${conn}.${String(t)}`)).map((t) => `${m}: ${conn}.${String(t)}`) : [];
+      }),
+    );
+  });
+  expect(stale).toEqual([]);
   const published = await h.q("select t.connection || '.' || t.tool || ':' || t.access as t, t.signs from core.tools t join core.connections c on c.workspace_id = t.workspace_id and c.name = t.connection where c.module = any($1)", [PORTED]);
   const want = PORTED.flatMap(tags).sort();
   expect(published.map((r) => String(r.t)).sort()).toEqual(want);
@@ -45,7 +62,7 @@ test("every ported connection module loads and publishes its tools and connectio
     "jira.addOrEditJiraIssueComment": "commentBody", "jira.createConfluenceComment": "body.value", "jira.updateConfluenceComment": "body.value",
     "primer.primer_create_document": "content", "primer.primer_add_version": "content", "primer.primer_reply_to_thread": "body", "primer.primer_create_thread": "body",
     "microsoft_365.outlook_send": "body", "microsoft_365.calendar_create_event": "description", "microsoft_365.calendar_update_event": "description",
-    "github.github_issue_comment": "body", "github.github_issue_create": "body", "github.github_pr_review": "body", "github.github_pr_thread_reply": "body", "github.github_product_issue": "body",
+    "github.github_issue_comment": "body", "github.github_issue_create": "body", "github.github_issue_update": "body", "github.github_pr_review": "body", "github.github_pr_thread_reply": "body", "github.github_product_issue": "body",
     "telegram_account.telegram_send": "text", "telegram_account.telegram_reply": "text", "telegram_account.telegram_edit_own": "text",
     "whatsapp_account.whatsapp_send": "text", "whatsapp_account.whatsapp_reply": "text", "whatsapp_account.whatsapp_edit_own": "text",
   });
