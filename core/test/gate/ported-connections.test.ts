@@ -11,7 +11,7 @@ import { parseManifest, toolsOf, type Manifest } from "@aidenhq/core-sdk";
 const product = join(import.meta.dir, "../../..");
 const PORTED = ["channel-push", "channel-telegram", "clickhouse", "github", "glean", "google", "hubspot", "jira", "lightdash", "linear", "microsoft", "notion", "primer", "slack", "telegram", "whatsapp"];
 // Legacy tags that moved to another connection of the same module.
-const MOVED: Record<string, string> = { "slack_live.slack_post": "slack_bot.slack_post" };
+const MOVED: Record<string, string> = { "slack_live.slack_post": "slack_bot.slack_post", "github.github_issue_link": "github_report_link.github_issue_link" };
 // Legacy tags raised on purpose: a Slack post reaches people, so the AI reviewer reads every one (coordinator, Task 11).
 const RAISED: Record<string, "destructive"> = { "slack_live.slack_post": "destructive" };
 

@@ -265,7 +265,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         !z.uuid().safeParse(params.id).success
           ? refuse("not_found", "no such decision")
           : device
-          ? d.store.tx((tx) => d.writes.decide(tx, ws, params.id ?? "", { digest: input.digest, decision: input.decision, by: { device }, via: "device", ...(input.reason ? { reason: input.reason } : {}) }))
+          ? d.store.tx((tx) => d.writes.decide(tx, ws, params.id ?? "", { digest: input.digest, decision: input.decision, by: { device }, via: "device", ...(input.reason ? { reason: input.reason } : {}), ...(input.stale ? { stale: true } : {}) }))
           : refuse("not_owner", "a paired device decides here"),
     }),
 
