@@ -29,7 +29,7 @@ type Docker = (args: string[], o?: { timeoutMs?: number; max?: number; stdin?: n
 // deadline (killing only the docker CLI leaves the plugin building).
 function build(args: string[], timeoutMs: number, buildxConfig: string): Promise<Result> {
   return new Promise((resolve) => {
-    const c = spawn("docker", args, { stdio: ["ignore", "pipe", "pipe"], detached: true, env: { ...process.env, BUILDX_CONFIG: buildxConfig } });
+    const c = spawn("docker", args, { stdio: ["ignore", "pipe", "pipe"], detached: true, env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "BUILDX_BUILDER")), BUILDX_CONFIG: buildxConfig } });
     let out = "", timedOut = false;
     const keep = (d: Buffer) => (out = (out + d.toString("utf8")).slice(-LOG_MAX));
     c.stdout.on("data", keep);
@@ -56,7 +56,7 @@ export function appBuilds(o: { state: string; docker?: Docker; build?: typeof bu
   mkdirSync(root, { recursive: true, mode: 0o700 });
   // A context left by a build a restart cut off: nothing reads it again.
   for (const d of readdirSync(root)) for (const f of ["ctx", "context.tar"]) rmSync(join(root, d, f), { recursive: true, force: true });
-  // buildx keeps its builder choice here: nothing ever selects one, so a build runs on the current context's docker driver.
+  // buildx keeps its builder choice here, and BUILDX_BUILDER is never passed on: nothing ever selects one, so a build runs on the current context's docker driver.
   const buildx = join(o.state, "buildx");
   rmSync(buildx, { recursive: true, force: true });
   mkdirSync(buildx, { recursive: true, mode: 0o700 });

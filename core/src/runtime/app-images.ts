@@ -121,7 +121,9 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
       // `sent`: this call sent the context; `joined`: it saw the build running. Either way the build's failure is its answer.
       let sent = false, joined = false;
       for (;;) {
-        const s = await d.builds.status(app.name, id);
+        // An upload this kernel is still sending is the current attempt, whatever an earlier one left on the launcher.
+        const sending = uploads.get(id);
+        const s = sending ? ({ state: "building" } as const) : await d.builds.status(app.name, id);
         if (s.state === "ready") return { image: s.image, sha: full };
         if (s.state === "building") joined = true;
         // A failure seen before this call sent or joined anything is an earlier attempt's: this call builds again (legacy rebuilt
@@ -132,11 +134,8 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
           if (sent || joined) throw new HostRefused(`app ${app.name}'s build at ${full.slice(0, 12)} was interrupted (the launcher restarted): deploy again`);
           // The context goes up in the background (one upload per build here, which a second caller joins): a slow fetch or
           // upload still answers `building` at the deadline.
-          let up = uploads.get(id);
-          if (!up) {
-            up = upload(app, id, full).finally(() => uploads.delete(id));
-            uploads.set(id, up);
-          }
+          const up = upload(app, id, full).finally(() => uploads.delete(id));
+          uploads.set(id, up);
           sent = true;
           const started = await Promise.race([up, Bun.sleep(Math.max(deadline - now(), 0)).then(() => undefined)]);
           if (started === undefined) {
@@ -147,14 +146,17 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
           continue;
         }
         if (now() >= deadline) return { building: true, sha: full };
-        await Bun.sleep(Math.min(POLL_MS, Math.max(deadline - now(), 0) + 10));
+        // Joined to an upload in flight: its end (or the poll) comes first, and its refusal is this call's answer too.
+        const wait = Bun.sleep(Math.min(POLL_MS, Math.max(deadline - now(), 0) + 10));
+        await (sending ? Promise.race([sending, wait]) : wait);
       }
     },
     commit: async (raw, sha) => commitOf(sourceOf(raw), sha),
     async state(raw, sha) {
       const app = sourceOf(raw);
       if (!/^[0-9a-f]{40}$/.test(sha)) throw new HostRefused("sha is a full commit sha");
-      return { state: (await d.builds.status(app.name, buildId(d.ws, app, app.path, sha))).state };
+      const id = buildId(d.ws, app, app.path, sha);
+      return { state: uploads.has(id) ? "building" : (await d.builds.status(app.name, id)).state };
     },
     async keep(name, keep) {
       // The tag grammar checks the name before the launcher sees it.
