@@ -150,7 +150,8 @@ async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
   const questions = Array.isArray(a.questions) ? a.questions.filter((q): q is string => typeof q === "string") : [];
   const words = [str(a, "text") ?? "", ...questions.map((q, i) => `${i + 1}. ${q}`)].join("\n");
   const text = toSlackMrkdwn(words);
-  const taps = tapBlock(questions, a.task, a.wait);
+  // Buttons only beside the whole prompt: a cut-off one (the Board holds the rest) carries none.
+  const taps = words.length <= NOTICE_SECTION_MAX ? tapBlock(questions, a.task, a.wait) : undefined;
   const shown = [{ type: "section", text: { type: "mrkdwn", text: text.slice(0, NOTICE_SECTION_MAX) } }];
   const body = a.kind === "alert" ? { channel, text, blocks: [...alertBlocks(text), ...(taps ? [taps] : [])] } : taps ? { channel, text, blocks: [...shown, taps] } : { channel, text };
   return { requests: [{ method: "POST", path: "/chat.postMessage", headers: { "content-type": "application/json; charset=utf-8" }, body: { ...body, unfurl_links: false, unfurl_media: false } }] };

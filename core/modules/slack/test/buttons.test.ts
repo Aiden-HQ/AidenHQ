@@ -25,3 +25,11 @@ test("an agent's post goes out under the agent's own name", () => {
   expect(plan).toMatchObject({ requests: [{ body: { channel: "C0123ABCD", text: "On it.", username: "Aria" } }] });
   expect(JSON.stringify(slackPost({ channel: "C0123ABCD", text: "On it." }))).not.toContain("username");
 });
+
+test("a button answers its wait exactly", async () => {
+  const { handle } = await import("../src/owner.ts");
+  const value = JSON.stringify({ l: "Ship it", t: TASK, w: "reply:w1" });
+  const db = { tx: async (f: (t: { query: (sql: string, p?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> }) => Promise<unknown>) => f({ query: async (sql: string) => ({ rows: sql.startsWith("select position") ? [{ position: "5", label: "Ship it", outcome: null, message: null }] : [] }) }), query: async () => ({ rows: [] }) };
+  const out = await handle("owner_input", { events: [{ position: "5", source: "slack", kind: "slack.action", actor: { kind: "connector", connection: "slack", attestedOwner: true }, body: { data: { action: "owner_tap:0", value, channel: "D1", message_ts: "1.2", trigger: "t" } } }] }, { db } as never);
+  expect(out).toEqual([{ kind: "reply", position: "5", task: TASK, wait: "reply:w1", exact: true, body: "Ship it" }]);
+});

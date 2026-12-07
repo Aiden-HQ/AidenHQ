@@ -525,10 +525,14 @@ async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: 
   await recordNotice(w.tx, w.ws, { source: "core", key, actor, task: r.task, notice: { kind: "reply", text, dedupe_key: key, via: asked.connection } });
 }
 
-// The notice an ask sends the owner: its words without the Board's form marker, and, when it is one question with options,
-// those options (a channel offers them as one-tap answers; the numbered list carries them as words).
+// The notice an ask sends the owner: its words and the form's question (the Board's form marker never goes out) and, when it is
+// one question with options, those options (a channel offers them as one-tap answers; the numbered list carries them as words).
+// A form of several questions goes as their words, answered on the Board or in the owner's own words.
 function askNotice(question: string): { kind: "decision"; text: string; questions?: string[] } {
   const form = askForm(question);
+  const asked = form.questions.filter((q) => q.question !== form.text);
+  const text = [form.text, ...(asked.length === 1 ? [asked[0]?.question ?? ""] : asked.map((q, i) => `${i + 1}. ${q.question}`))].filter(Boolean).join("\n\n").slice(0, 4000) || "(a question)";
   const one = form.questions.length === 1 ? form.questions[0] : undefined;
-  return { kind: "decision", text: form.text.slice(0, 4000) || "(a question)", ...(one && one.options.length && !one.multi ? { questions: one.options.map((o) => o.slice(0, 200)) } : {}) };
+  const options = one && !one.multi ? one.options.map((o) => o.trim().slice(0, 200)).filter(Boolean) : [];
+  return { kind: "decision", text, ...(options.length ? { questions: options } : {}) };
 }

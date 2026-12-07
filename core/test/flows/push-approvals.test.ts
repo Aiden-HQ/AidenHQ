@@ -269,9 +269,15 @@ test("an owner channel's Approve all decides every decision it delivered, each o
   expect(Number((await b.h.q("select w.args->'decision'->>'pending' as p from core.notices n join core.writes w on w.id = n.write_id where n.decision_id = $1", [three.id]))[0]?.p)).toBe(3);
   // The third's own notification is delivered too; one decision expired meanwhile is skipped, not approved.
   await b.h.q("update core.decisions set expires_at = now() - interval '1 second' where id = $1", [two.id]);
-  const said = await b.h.tx((t) => tapFromChannel(t.tx, t.ws, deps, "push", { answer: "approve", all: true }));
+  // A decision that arrives after the button was shown is not decided by it.
+  const before = Number((await b.h.q("select w.args->'decision'->>'before' as b from core.notices n join core.writes w on w.id = n.write_id where n.decision_id = $1", [three.id]))[0]?.b);
+  expect(before).toBeGreaterThan(0);
+  const four = await b.ask("fourth");
+  await b.h.core.notices?.pass();
+  const said = await b.h.tx((t) => tapFromChannel(t.tx, t.ws, deps, "push", { answer: "approve", all: true, before }));
   expect(said).toContain("Approved 2");
   const state = async (id: string) => (await b.h.q("select state, via from core.decisions where id = $1", [id]))[0];
   expect([await state(one.id), await state(three.id)]).toEqual([{ state: "approved", via: "channel" }, { state: "approved", via: "channel" }]);
   expect((await state(two.id))?.state).toBe("pending");
+  expect((await state(four.id))?.state).toBe("pending");
 }, 240_000);

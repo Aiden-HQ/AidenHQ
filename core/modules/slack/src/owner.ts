@@ -9,7 +9,7 @@ import { text as str, type HostApi } from "@aidenhq/core-sdk";
 
 type Query = HostApi["db"]["query"];
 export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: unknown; body: unknown };
-export type Effect = { kind: "reply"; position: string; task: string; wait?: string; body: string };
+export type Effect = { kind: "reply"; position: string; task: string; wait?: string; exact?: true; body: string };
 
 const LIVE_BOT = "slack_live_bot_token";
 const TAP = "owner_tap:";
@@ -81,7 +81,7 @@ async function onTap(q: Query, ctx: HostApi, e: Delivered): Promise<Effect[]> {
     return [];
   }
   if (won.position !== e.position) return [];
-  return [{ kind: "reply", position: e.position, task: tap.t, ...(tap.w ? { wait: tap.w } : {}), body: tap.l }];
+  return [{ kind: "reply", position: e.position, task: tap.t, ...(tap.w ? { wait: tap.w, exact: true as const } : {}), body: tap.l }];
 }
 
 async function onOutcome(q: Query, ctx: HostApi, e: Delivered): Promise<void> {

@@ -18,7 +18,7 @@ export type Delivered = { position: string; source: string; connection?: string;
 export type SubscriberCalls = { handle(module: string, handler: string, events: Delivered[], deadlineMs: number): Promise<unknown> };
 export type ModuleCall = (ws: WorkspaceId, c: { module: string; agent: string; connection: string; tool: string; args: unknown; authority: Authority; key: string }) => Promise<ToolResult>;
 // What an owner channel's button press says (the notify module decides it): one decision on its digest and the text it sat under, or every waiting one.
-export type ChannelTap = { answer: "approve" | "reject"; decision?: string | undefined; digest?: string | undefined; shown?: string | undefined; all?: boolean | undefined };
+export type ChannelTap = { answer: "approve" | "reject"; decision?: string | undefined; digest?: string | undefined; shown?: string | undefined; all?: boolean | undefined; before?: number | undefined };
 export type ConsumerPorts = {
   subscribers?: SubscriberCalls;
   moduleCall?: ModuleCall;
@@ -46,20 +46,20 @@ export const Effect = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("comment"), position, task: TaskId, body: z.string().min(1).max(100_000) }),
   // The owner's own reply from a source (a Slack tap), authored as the event's attested owner: refused unless that event
   // carries owner authority. With `wait`, it answers only that wait while the task still waits on it; without, it never
-  // answers a question the task is waiting on the owner for. Its outcome comes back to the module alone, as its own `reply.outcome`
+  // answers a question the task is waiting on the owner for. `exact` (a button's press): it answers that wait only while the task waits on it, and a question since answered refuses it. Its outcome comes back to the module alone, as its own `reply.outcome`
   // event (`{ position, task, outcome: "applied" | "refused", why? }`). With `agent` (a key) in place of `task`, it is the
   // owner's chat message to that agent, on its chat task, as the Board's chat posts it. `passed` is someone else's text
   // the owner passed on (a forward): it lands first, as its own comment from the connection, not the owner, so it is fenced.
   // `files`: keys of files this module's source staged for this message (`files.stage`), attached to the task with it.
-  z.strictObject({ kind: z.literal("reply"), position, task: TaskId.optional(), agent: z.string().min(1).optional(), wait: z.string().min(1).optional(), body: z.string().min(1).max(100_000), passed: z.string().min(1).max(100_000).optional(), files: z.array(z.string().min(1).max(200)).min(1).max(10).optional() }),
+  z.strictObject({ kind: z.literal("reply"), position, task: TaskId.optional(), agent: z.string().min(1).optional(), wait: z.string().min(1).optional(), exact: z.literal(true).optional(), body: z.string().min(1).max(100_000), passed: z.string().min(1).max(100_000).optional(), files: z.array(z.string().min(1).max(200)).min(1).max(10).optional() }),
   // A line to the owner where they wrote (the event's own connection, as a reply notice): a voice note's transcript, or
   // why a file didn't come through. Only for an attested owner's event, once per event and ordinal.
   z.strictObject({ kind: z.literal("say"), position, text: z.string().min(1).max(4_000) }),
   // The owner's own button on a decision the channel showed (Telegram's Approve and Reject): decided as the owner through the
   // same tap path a phone's is, bound to the decision's digest (its first 16 or more characters) and to the notification
-  // text the button sat under (`shown`). `all`: every decision this channel delivered that still waits, each on its own
+  // text the button sat under (`shown`). `all`: every decision this channel delivered no later than `before` that still waits and showed its whole request, each on its own
   // digest. Refused unless the event carries owner authority; how it went is told to the owner on that channel.
-  z.strictObject({ kind: z.literal("decide"), position, answer: z.enum(["approve", "reject"]), decision: z.uuid().optional(), digest: z.string().min(16).max(64).optional(), shown: z.string().max(8_000).optional(), all: z.literal(true).optional() }),
+  z.strictObject({ kind: z.literal("decide"), position, answer: z.enum(["approve", "reject"]), decision: z.uuid().optional(), digest: z.string().min(16).max(64).optional(), shown: z.string().max(8_000).optional(), all: z.literal(true).optional(), before: z.number().int().positive().optional() }),
   // The owner's own `/stop` from a source: stops the live run on that agent's chat task (never another task), under the same
   // owner attestation as `reply`. Its outcome comes back to the module alone, as its own `stop.outcome` event
   // (`{ position, task, outcome: "stopped" | "idle" | "refused", why? }`).
@@ -653,7 +653,9 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
               ? e.agent !== undefined ? `agent ${e.agent} has no chat it is assigned` : `no task ${e.task}`
               : e.task !== undefined && waitingOn?.wait !== e.wait && waitingOn?.kind === "reply" && waitingOn.requester?.kind === "owner"
                 ? `task ${task} waits on the owner's answer to another question`
-                : undefined;
+                : e.exact === true && e.wait !== undefined && waitingOn?.wait !== e.wait
+                  ? `that question is no longer open on task ${task}`
+                  : undefined;
         // One reply per event and ordinal, whoever delivers it: a replay of an event whose reply already landed adds nothing.
         const rk = `sub:${s.id}:${e.position}:${n}:reply`;
         if ((await w.tx.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, rk])).rowCount) break;
@@ -697,7 +699,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         }
         // One decision per event and ordinal: a replayed tap decides nothing twice.
         if (!(await claimEffect(w, dk, item, "decide")).fresh) break;
-        const said = await tap(w.tx, w.ws, ev.actor.connection, { answer: e.answer, decision: e.decision, digest: e.digest, shown: e.shown, all: e.all });
+        const said = await tap(w.tx, w.ws, ev.actor.connection, { answer: e.answer, decision: e.decision, digest: e.digest, shown: e.shown, all: e.all, before: e.before });
         await recordEffect(w, dk, "done");
         await recordNotice(w.tx, w.ws, { source: "core", key: `${dk}:said`, actor: { kind: "system" }, notice: { kind: "reply", text: said.slice(0, 3_900), dedupe_key: dk, via: ev.actor.connection } });
         break;

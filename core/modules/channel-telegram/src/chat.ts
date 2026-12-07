@@ -8,10 +8,10 @@
 type Delivered = { position: string; kind: string; actor: unknown; body: unknown };
 type Effect =
   | { kind: "reply"; position: string; agent: string; body: string; passed?: string; files?: string[] }
-  | { kind: "reply"; position: string; task: string; wait?: string; body: string; files?: string[] }
+  | { kind: "reply"; position: string; task: string; wait?: string; exact?: true; body: string; files?: string[] }
   | { kind: "stop"; position: string; agent: string }
   | { kind: "say"; position: string; text: string }
-  | { kind: "decide"; position: string; answer: "approve" | "reject"; decision?: string; digest?: string; shown?: string; all?: true };
+  | { kind: "decide"; position: string; answer: "approve" | "reject"; decision?: string; digest?: string; shown?: string; all?: true; before?: number };
 
 const AIDEN = "chief-of-staff";
 const ECHO_MAX = 3_900;
@@ -30,7 +30,7 @@ const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.positio
 
 // What a button's data says: a decision (its id and the digest's start), every waiting decision, or the Nth option of a question.
 const DECIDE = /^d:([ar]):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):([0-9a-f]{16,64})$/;
-const DECIDE_ALL = /^D:([ar])$/;
+const DECIDE_ALL = /^D:([ar]):(\d{10,15})$/;
 const OPTION = /^o:\d$/;
 // The label the owner saw on a button is the answer sent: printable ASCII only.
 const LABEL = /^[\x20-\x7E]{1,64}$/;
@@ -42,9 +42,9 @@ function press(e: Delivered, body: Record<string, unknown>): Effect[] {
   const one = DECIDE.exec(cb);
   if (one) return [{ kind: "decide", position: e.position, answer: one[1] === "a" ? "approve" : "reject", decision: String(one[2]), digest: String(one[3]), shown: typeof data.shown === "string" ? data.shown : "" }];
   const all = DECIDE_ALL.exec(cb);
-  if (all) return [{ kind: "decide", position: e.position, answer: all[1] === "a" ? "approve" : "reject", all: true }];
+  if (all) return [{ kind: "decide", position: e.position, answer: all[1] === "a" ? "approve" : "reject", all: true, before: Number(all[2]) }];
   const thread = isMap(data.reply_to) && typeof data.reply_to.task === "string" ? data.reply_to : undefined;
-  if (OPTION.test(cb) && thread && typeof data.label === "string" && LABEL.test(data.label)) return [{ kind: "reply", position: e.position, task: String(thread.task), ...(typeof thread.wait === "string" ? { wait: thread.wait } : {}), body: data.label }];
+  if (OPTION.test(cb) && thread && typeof data.label === "string" && LABEL.test(data.label)) return [{ kind: "reply", position: e.position, task: String(thread.task), ...(typeof thread.wait === "string" ? { wait: thread.wait } : {}), body: data.label, ...(typeof thread.wait === "string" ? { exact: true as const } : {}) }];
   return [];
 }
 

@@ -14,8 +14,8 @@ type Hit = { task: string; agent: string; open: boolean } | null;
 export function findFns(d: { store: Store; ws: WorkspaceId }): Record<string, HostFn> {
   const declared = (m: { manifest: { connections?: Record<string, unknown> | undefined } }) => Object.keys(m.manifest.connections ?? {}).length > 0;
   return {
-    // The task of the earliest delivered write of the module's own connections, by one of `tools`, whose vendor answer names `contains`
-    // (an id the vendor made for it): who published the document, who made the thread.
+    // The task of the earliest delivered write of the module's own connections, by one of `tools`, whose vendor answer holds `contains` as a whole id
+    // (an id the vendor made for it, not a part of a longer one): who published the document, who made the thread.
     "writes.found": {
       args: Found,
       declared,
@@ -26,9 +26,9 @@ export function findFns(d: { store: Store; ws: WorkspaceId }): Record<string, Ho
           `select w.task_id, g.key, t.status in ('open', 'waiting_owner') and t.assignee_agent_id = w.agent_id as open
              from core.writes w join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id
              join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id
-            where w.workspace_id = $1 and w.connection = any($2) and w.tool = any($3) and w.state = 'delivered' and strpos(w.outcome::text, $4) > 0
+            where w.workspace_id = $1 and w.connection = any($2) and w.tool = any($3) and w.state = 'delivered' and w.outcome::text ~ $4
             order by w.updated_at limit 1`,
-          [d.ws, own, a.tools, a.contains],
+          [d.ws, own, a.tools, `(^|[^A-Za-z0-9_:.-])${a.contains.replace(/[.\-]/g, "\\$&")}($|[^A-Za-z0-9_:.-])`],
         );
         const r = rows[0];
         return r ? { task: String(r.task_id), agent: String(r.key), open: r.open === true } : null;

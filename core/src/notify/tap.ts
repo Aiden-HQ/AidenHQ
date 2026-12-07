@@ -31,26 +31,29 @@ export type Tap = {
   stale?: boolean | undefined;
 };
 
+// The text each of a decision's notifications shows now: the kernel's summary and the request, whole or a pointer to the Board.
+async function shownTexts(tx: Tx, ws: WorkspaceId, id: string): Promise<{ text: string; whole: boolean }[]> {
+  const { rows } = await tx.query(
+    `select w.args, w.rendered, w.account, n.text,
+     (select e.body->>'reason' from events.log e where e.workspace_id = x.workspace_id and e.source = 'core' and e.source_id = 'decision.opened:' || x.id::text) as reason from core.decisions x join core.writes w on w.workspace_id = x.workspace_id and w.id = x.write_id
+     join core.notices n on n.workspace_id = x.workspace_id and n.decision_id = x.id where x.workspace_id = $1 and x.id = $2`,
+    [ws, id],
+  );
+  return rows.map((r) => Shown.parse(r)).map((r) => decisionText(r.text, r));
+}
+
 export async function tapDecision(tx: Tx, ws: WorkspaceId, d: TapDeps, t: Tap): Promise<{ id: string; state: "approved" | "rejected" } | Refusal> {
   const known = await tx.query("select w.connection, w.tool, x.state = 'pending' as pending, x.digest from core.decisions x join core.writes w on w.workspace_id = x.workspace_id and w.id = x.write_id where x.workspace_id = $1 and x.id = $2", [ws, t.id]);
   const call = Known.safeParse(known.rows[0]);
   if (!call.success) return refuse("not_found", "no such decision");
   if (t.digest.length < 16 || !call.data.digest.startsWith(t.digest)) return refuse("digest_mismatch", "the request changed since it was shown: decide on the current one");
-  if (t.needShown && call.data.pending) {
-    const { rows } = await tx.query(
-      `select w.args, w.rendered, w.account, n.text,
-       (select e.body->>'reason' from events.log e where e.workspace_id = x.workspace_id and e.source = 'core' and e.source_id = 'decision.opened:' || x.id::text) as reason from core.decisions x join core.writes w on w.workspace_id = x.workspace_id and w.id = x.write_id
-       join core.notices n on n.workspace_id = x.workspace_id and n.decision_id = x.id where x.workspace_id = $1 and x.id = $2`,
-      [ws, t.id],
-    );
-    const seen = rows.map((r) => Shown.parse(r)).some((r) => { const v = decisionText(r.text, r); return v.whole && v.text === t.shown; });
-    if (!seen) return refuse("not_shown", "this tap wasn't made on the decision's own notification: decide it on the Board");
-  }
+  if (t.needShown && call.data.pending && !(await shownTexts(tx, ws, t.id)).some((v) => v.whole && v.text === t.shown)) return refuse("not_shown", "this tap wasn't made on the decision's own notification: decide it on the Board");
   if (!(await d.covers(tx, call.data))) return refuse("forbidden", "Phone approvals don't cover this decision: decide it on the Board");
   return d.decide(tx, ws, t.id, { digest: call.data.digest, decision: t.decision, by: t.by, via: t.via, ...(t.reason ? { reason: t.reason } : {}), ...(t.stale ? { stale: true } : {}) });
 }
 
-export type ChannelTap = { answer: "approve" | "reject"; decision?: string | undefined; digest?: string | undefined; shown?: string | undefined; all?: boolean | undefined };
+/** `all`: every decision whose notification this channel delivered, and that showed its whole request, no later than `before` (epoch milliseconds: the notification the button sat under). */
+export type ChannelTap = { answer: "approve" | "reject"; decision?: string | undefined; digest?: string | undefined; shown?: string | undefined; all?: boolean | undefined; before?: number | undefined };
 
 const sentence = (text: unknown) => String(text ?? "").split("\n")[0]?.replace(/\s+/g, " ").trim().slice(0, 200) || "the request";
 
@@ -73,12 +76,17 @@ export async function tapFromChannel(tx: Tx, ws: WorkspaceId, d: TapDeps, connec
   const { rows } = await tx.query(
     `select distinct x.id, x.digest, n.text from core.decisions x join core.notices n on n.workspace_id = x.workspace_id and n.decision_id = x.id
      join core.writes w on w.workspace_id = n.workspace_id and w.id = n.write_id and w.connection = $2 and w.state = 'delivered'
-     where x.workspace_id = $1 and x.state = 'pending' and x.expires_at > now() order by x.id`,
-    [ws, connection],
+     where x.workspace_id = $1 and x.state = 'pending' and x.expires_at > now() and n.created_at <= to_timestamp($3 / 1000.0) order by x.id`,
+    [ws, connection, t.before ?? 0],
   );
   const done: string[] = [];
   const not: string[] = [];
   for (const r of rows) {
+    // Only what the owner could read whole in its notification: one that showed a pointer to the Board is decided there.
+    if (!(await shownTexts(tx, ws, String(r.id))).some((v) => v.whole)) {
+      not.push(`${sentence(r.text)}: its request was too long to show here`);
+      continue;
+    }
     const out = await tapDecision(tx, ws, d, { id: String(r.id), digest: String(r.digest), decision: t.answer, by, via: "channel", needShown: false });
     if ("state" in out) done.push(sentence(r.text));
     else not.push(`${sentence(r.text)}: ${out.why}`);

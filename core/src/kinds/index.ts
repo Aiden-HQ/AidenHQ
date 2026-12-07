@@ -168,7 +168,7 @@ export function toolUnavailable(connection: string, tool: string, schema: unknow
 export const CHECK_INPUT_PREFIX = "check-input:";
 export const checkInputKey = (sha256: string) => `${CHECK_INPUT_PREFIX}${sha256}`;
 
-export type AskQuestion = { question: string; options: string[]; multi?: boolean };
+type AskQuestion = { question: string; options: string[]; multi?: boolean };
 
 // The form an ask offers: `<!-- aidenhq-questions:[{"question","options","multi"?}] -->` in its question, at most four
 // questions of five options. An option that reads like an approval is dropped (only a card or the owner's own words

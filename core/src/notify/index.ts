@@ -72,7 +72,7 @@ const ROUTINE: readonly NoticeKind[] = ["done", "info"];
 const DEFAULT_CHANNELS = ["slack", "channel-telegram", "channel-push", "whatsapp"];
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-const Row = z.object({ id: z.string(), source: z.string(), kind: z.enum(NOTICE_KINDS), prefer: z.string().nullable(), text: z.string(), task_id: z.string().nullable(), questions: z.array(z.string()).nullable(), channels: z.array(z.string()), channel: z.string().nullable(), at: z.number(), attempts: z.number(), decision_id: z.string().nullable() });
+const Row = z.object({ id: z.string(), created: z.number(), source: z.string(), kind: z.enum(NOTICE_KINDS), prefer: z.string().nullable(), text: z.string(), task_id: z.string().nullable(), questions: z.array(z.string()).nullable(), channels: z.array(z.string()), channel: z.string().nullable(), at: z.number(), attempts: z.number(), decision_id: z.string().nullable() });
 const Viewed = z.object({ write_id: z.string(), digest: z.string(), open: z.boolean(), connection: z.string(), tool: z.string(), args: z.unknown(), rendered: z.unknown(), account: z.string().nullable(), reason: z.string().nullable() });
 
 const Cursor = z.coerce.bigint();
@@ -266,7 +266,7 @@ export function createNotices(d: Deps) {
 
   // A decision notice as a channel gets it: the request read in whole (or a pointer to the Board), the card's address, and,
   // while the owner can still make it from a notification and Phone approvals cover it, the id and digest a tap binds to.
-  async function decisionView(id: string | null, summary: string, connection: string): Promise<{ text: string; decision: { write: string; id?: string; digest?: string; pending?: number } } | undefined> {
+  async function decisionView(id: string | null, summary: string, connection: string, created: number): Promise<{ text: string; decision: { write: string; id?: string; digest?: string; pending?: number; before?: number } } | undefined> {
     if (!id) return undefined;
     return d.store.tx(async (tx) => {
       const { rows } = await tx.query(
@@ -291,7 +291,7 @@ export function createNotices(d: Deps) {
         );
         for (const o of others.rows) if (await d.phoneDecides(tx, { connection: String(o.connection), tool: String(o.tool) })) pending++;
       }
-      return { text: view.text, decision: { write: r.data.write_id, ...(answerable ? { id, digest: r.data.digest, ...(pending > 1 ? { pending } : {}) } : {}) } };
+      return { text: view.text, decision: { write: r.data.write_id, ...(answerable ? { id, digest: r.data.digest, ...(pending > 1 ? { pending, before: Math.ceil(created) } : {}) } : {}) } };
     });
   }
 
@@ -319,7 +319,7 @@ export function createNotices(d: Deps) {
         // A channel that is off or not connected now is passed over on this round.
         if (!c?.up) continue;
         await d.store.pool.query("update core.notices set at = $3, channel = $4 where workspace_id = $1 and id = $2", [d.ws, n.id, i, module]);
-        const view = await decisionView(n.decision_id, n.text, c.connection);
+        const view = await decisionView(n.decision_id, n.text, c.connection, n.created);
         const args = { kind: n.kind, text: view?.text ?? n.text, ...(n.task_id ? { task: n.task_id } : {}), ...(n.source.startsWith(REQUESTER) ? { wait: n.source.slice(REQUESTER.length) } : {}), ...(n.questions ? { questions: n.questions } : {}), ...(view ? { decision: view.decision } : {}) };
         r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args, run, name: "send", claim });
       }
@@ -346,7 +346,7 @@ export function createNotices(d: Deps) {
     for (;;) {
       const claimed = await d.store.tx(async (tx) => {
         const { rows } = await tx.query(
-          `select id, source, kind, prefer, text, task_id, questions, channels, channel, at, attempts, decision_id from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 order by next_at limit 1 for update skip locked`,
+          `select id, (extract(epoch from created_at) * 1000)::float8 as created, source, kind, prefer, text, task_id, questions, channels, channel, at, attempts, decision_id from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 order by next_at limit 1 for update skip locked`,
           [d.ws, now()],
         );
         if (!rows[0]) return undefined;

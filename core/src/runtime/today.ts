@@ -9,7 +9,16 @@ import type { Store } from "../store/index.ts";
 // event's id is that event's prep.
 
 const ReadDecl = z.object({ id: z.string(), connection: z.string(), tool: z.string() });
-const Answer = z.object({ timezone: z.string(), events: z.array(z.object({ id: z.string(), start: z.string(), title: z.string(), all_day: z.boolean(), url: z.string().optional() })) });
+// A zone Intl knows and starts that are instants or dates: anything else hides the card instead of breaking Home's render.
+const zoneOk = (z: string) => {
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: z });
+    return true;
+  } catch {
+    return false;
+  }
+};
+const Answer = z.object({ timezone: z.string().refine(zoneOk, "a time zone"), events: z.array(z.object({ id: z.string(), start: z.string().refine((v) => !Number.isNaN(Date.parse(v)), "an instant or a date"), title: z.string(), all_day: z.boolean(), url: z.string().optional() })) });
 const KEEP_MS = 5 * 60_000;
 type Today = NonNullable<Awaited<ReturnType<TodayPort["today"]>>>;
 

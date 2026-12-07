@@ -38,6 +38,8 @@ const byMarker = async (ctx: HostApi, marker: string): Promise<Hit> => {
 export async function docActivity(input: unknown, ctx: HostApi): Promise<Effect[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events : [];
   const out: Effect[] = [];
+  // One Revisions task per document in a batch: a second event for it rides on the first one's task.
+  const filed = new Set<string>();
   for (const e of events) {
     if (!isMap(e) || typeof e.position !== "string" || !isMap(e.body) || !isMap(e.body.data)) continue;
     const d = e.body.data;
@@ -61,7 +63,10 @@ export async function docActivity(input: unknown, ctx: HostApi): Promise<Effect[
     const owner = held?.open ? held : await found(ctx, PUBLISH, doc);
     if (!owner) continue;
     if (owner.open) out.push({ kind: "enqueue", position: e.position, agent: owner.agent, task: owner.task, body: { text } });
-    else out.push({ kind: "create_task", position: e.position, agent: owner.agent, title: `Revisions: ${doc}`.slice(0, 200), body: text, markers: [marker] });
+    else if (!filed.has(doc)) {
+      filed.add(doc);
+      out.push({ kind: "create_task", position: e.position, agent: owner.agent, title: `Revisions: ${doc}`.slice(0, 200), body: text, markers: [marker] });
+    }
   }
   return out;
 }

@@ -178,6 +178,9 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
       } else if (before !== "/bot" || !(conn.transport.auth.reads ?? []).includes((after ?? "").replace(/^\//, ""))) {
         refuse(`${bound.connection} declares no read ${after ?? ""}: a token call that is not a declared read is a planned write`);
       }
+      // A read that has a short list of query parameters sends no others (a bare acknowledgement carries no words to anyone).
+      const only = conn.transport.auth.read_queries?.[(after ?? "").replace(/^\//, "")];
+      if (only && [...url.searchParams.keys()].some((k) => !only.includes(k))) refuse(`a read of ${(after ?? "").replace(/^\//, "")} on ${bound.connection} sends only ${only.join(", ")}`);
       if ((a.method !== undefined && a.method !== "GET") || a.graphql || a.body !== undefined || a.body_base64 !== undefined) refuse(`a read on ${bound.connection} is a GET`);
       // A part of an answer could carry part of the token past the redaction: a token request is answered whole.
       if (Object.keys(a.headers ?? {}).some((h) => h.toLowerCase() === "range")) refuse(`a read on ${bound.connection} asks for the whole answer`);

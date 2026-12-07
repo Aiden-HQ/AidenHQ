@@ -84,7 +84,8 @@ function origin(f: Record<string, unknown>): string {
 
 // A press on one of the bot's buttons in the owner's paired private chat, as an event from the owner: the data it carries, the
 // text of the message it sat under (a decision's tap names it) and, for an option, the label shown and the task its notice was about.
-async function tap(cb: Record<string, unknown>, updateId: string, account: string, position: string, ctx: HostApi): Promise<{ account: string; scope: string; items: Item[]; position: string }> {
+async function tap(o: { cb: Record<string, unknown>; updateId: string; account: string; position: string }, ctx: HostApi): Promise<{ account: string; scope: string; items: Item[]; position: string }> {
+  const { cb, updateId, account, position } = o;
   const msg = isMap(cb.message) ? cb.message : {};
   const chat = isMap(msg.chat) ? msg.chat : {};
   const chatId = str(chat.id);
@@ -107,7 +108,7 @@ export async function webhook(input: unknown, ctx: HostApi): Promise<{ account: 
   const u = isMap(p.update) ? p.update : {};
   const account = str(p.account);
   const position = String(Number(u.update_id) + 1);
-  if (isMap(u.callback_query)) return tap(u.callback_query, str(u.update_id), account, position, ctx);
+  if (isMap(u.callback_query)) return tap({ cb: u.callback_query, updateId: str(u.update_id), account, position }, ctx);
   const msg = isMap(u.message) ? u.message : {};
   const chat = isMap(msg.chat) ? msg.chat : {};
   const chatId = str(chat.id);

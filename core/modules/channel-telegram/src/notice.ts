@@ -42,7 +42,7 @@ function decisionButtons(d: Record<string, unknown>): Button[][] | undefined {
   if (typeof d.id !== "string" || !UUID.test(d.id) || typeof d.digest !== "string" || !/^[0-9a-f]{16,64}$/.test(d.digest)) return undefined;
   const bound = `${d.id}:${d.digest.slice(0, 16)}`;
   const rows: Button[][] = [[{ text: "Approve", callback_data: `d:a:${bound}` }, { text: "Reject", callback_data: `d:r:${bound}` }]];
-  if (typeof d.pending === "number" && d.pending > 1 && d.pending <= 50) rows.push([{ text: `Approve all ${d.pending}`, callback_data: "D:a" }, { text: `Reject all ${d.pending}`, callback_data: "D:r" }]);
+  if (typeof d.pending === "number" && d.pending > 1 && d.pending <= 50 && typeof d.before === "number" && Number.isSafeInteger(d.before)) rows.push([{ text: `Approve all ${d.pending}`, callback_data: `D:a:${d.before}` }, { text: `Reject all ${d.pending}`, callback_data: `D:r:${d.before}` }]);
   return rows;
 }
 

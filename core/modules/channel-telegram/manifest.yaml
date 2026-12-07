@@ -21,6 +21,9 @@ connections:
         # What the module's own code reads with the bot token (the updates, where a file the owner sent is, and the bare acknowledgement of a button press, which sends nothing); every
         # other Bot API call is a planned write. `files`: it also downloads those files.
         reads: [getUpdates, getFile, answerCallbackQuery]
+        # The acknowledgement of a button press carries the press's id and nothing else (no text shown to anyone).
+        read_queries:
+          answerCallbackQuery: [callback_query_id]
         files: true
     # The Bot API's documented refusals that change nothing; a 401 or 403 (a revoked token, the bot blocked) is failed
     # already, so the notice queue tries the next channel.
