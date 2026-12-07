@@ -217,12 +217,20 @@ test("a refused refresh of a second account marks it expired for the agents' con
     { id: "default", label: "default", state: "ok" },
     { id: "work", label: "work", state: "expired" },
   ]);
+  // A refresh the vendor accepts again clears it; an account added later joins the list, and a disconnected one leaves it.
   s.v.cfg.revoked = false;
-  await s.connect("sgn-dyn", { account: "work" });
+  expect((await s.w.host.credentials.get("sgn-dyn", "work"))?.value).toBeDefined();
   expect((await row())?.accounts).toEqual([
     { id: "default", label: "default", state: "ok" },
     { id: "work", label: "work", state: "ok" },
   ]);
+  s.v.cfg.revoked = true;
+  expect(await s.w.host.credentials.get("sgn-dyn", "work")).toBeUndefined();
+  s.v.cfg.revoked = false;
+  await s.connect("sgn-dyn", { account: "backup" });
+  expect((await row())?.accounts?.map((a) => [a.id, a.state])).toEqual([["backup", "ok"], ["default", "ok"], ["work", "expired"]]);
+  await s.w.host.credentials.remove("sgn-dyn", "work");
+  expect((await row())?.accounts?.map((a) => [a.id, a.state])).toEqual([["backup", "ok"], ["default", "ok"]]);
 });
 
 test("a token endpoint's redirect is never followed", async () => {
