@@ -33,7 +33,8 @@ test("the census over every legacy store we know finds nothing unmapped or undec
   mini = buildLegacyMini();
   for (const rel of FILES.json) {
     mkdirSync(dirname(join(mini.root, rel)), { recursive: true });
-    writeFileSync(join(mini.root, rel), "{}");
+    // The event queues the census reads hold their empty shape; any other file's contents are never read.
+    writeFileSync(join(mini.root, rel), rel.endsWith("feed.json") ? '{"outbox":[]}' : rel.endsWith("outbox.json") ? "[]" : "{}");
   }
   // Stores whose schema is not legacy's own (Grafana's, the scanner's, test fixtures inside an app's checkout): an empty store each.
   for (const rel of FILES.sqlite) {
@@ -57,6 +58,10 @@ test("a queue of events legacy has not delivered stops the census until it is em
   mkdirSync(dirname(join(mini.root, outbox)), { recursive: true });
   writeFileSync(join(mini.root, outbox), JSON.stringify([{ kind: "app.deployed" }]));
   expect(storeCensus(mini.root).unclassified).toEqual([{ store: outbox, table: "*", why: expect.stringContaining("holds 1 event(s)") }]);
+  expect(storeCensus(mini.root).obligations).toEqual([{ store: outbox, state: "outbox", count: 1 }]);
+  // A file that is not the queue legacy writes there is never read as empty.
+  writeFileSync(join(mini.root, outbox), "{}");
+  expect(storeCensus(mini.root).unclassified).toEqual([{ store: outbox, table: "*", why: expect.stringContaining("not the queue") }]);
   writeFileSync(join(mini.root, outbox), "[]");
   expect(storeCensus(mini.root).unclassified).toEqual([]);
 });

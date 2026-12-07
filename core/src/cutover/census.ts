@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { declares as covers, DRAINED, EVENT_RELEASES, importStop, JSON_STATE, moduleOwners, READER, REQUESTER_KINDS, STORE_PREFIXES, STORES, WAREHOUSE_IGNORED, WAREHOUSE_SCHEMAS } from "./map.ts";
@@ -99,18 +99,34 @@ function undeclared(dbs: Map<string, Sqlite>, declares?: (module: string) => rea
 function jsonCensus(root: string, declares?: (module: string) => readonly string[] | undefined): Unclassified[] {
   const files = jsonFiles(root);
   const named = files.filter((f) => f in JSON_STATE);
-  const undrained = files.flatMap((store) => {
-    const count = DRAINED[store];
-    if (!count) return [];
-    const n = count(JSON.parse(readFileSync(join(root, store), "utf8")));
-    return n ? [{ store, table: "*", why: `holds ${n} event(s) legacy has not delivered yet: let it deliver them, then check again` }] : [];
-  });
+  const undrained = drained(root).flatMap((d) =>
+    d.count === undefined ? [{ store: d.store, table: "*", why: "is not the queue legacy writes there: check it by hand" }]
+    : d.count ? [{ store: d.store, table: "*", why: `holds ${d.count} event(s) legacy has not delivered yet: let it deliver them, then check again` }] : [],
+  );
   return [
     ...undrained,
     ...files.filter((f) => !(f in JSON_STATE) && !STORE_PREFIXES.some((p) => f.startsWith(p.prefix))).map((store) => ({ store, table: "*" })),
     ...(declares ? named.flatMap((store) => moduleOwners(store).filter((o) => !covers(declares(o.module), store)).map((o) => ({ store, table: importStop(o.module) }))) : []),
   ];
 }
+
+/** Each legacy event queue the map drops (`DRAINED`) with the events it still holds (undefined when the file is not that queue). */
+function drained(root: string): { store: string; count: number | undefined }[] {
+  return Object.entries(DRAINED).flatMap(([store, read]) => {
+    const path = join(root, store);
+    if (!existsSync(path)) return [];
+    let v: unknown;
+    try {
+      v = JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      return [{ store, count: undefined }];
+    }
+    return [{ store, count: read(v)?.length }];
+  });
+}
+
+/** The undelivered events of each legacy queue, as owed items no import carries: verification fails on any that is left. */
+const drainedOwed = (root: string): Owed[] => drained(root).map((d) => ({ store: d.store, state: "outbox", count: d.count ?? 1 }));
 
 function owedCounts(dbs: Map<string, Sqlite>): Owed[] {
   return OWED.flatMap((o) => {
@@ -129,7 +145,7 @@ export function owedIn(root: string): Owed[] {
       const db = openSqlite(root, rel);
       if (db) dbs.set(rel, db);
     }
-    return owedCounts(dbs);
+    return [...owedCounts(dbs), ...drainedOwed(root)];
   } finally {
     for (const db of dbs.values()) db.close();
   }
@@ -173,7 +189,7 @@ export function storeCensus(root: string, o: { declares?(module: string): readon
       if (db) dbs.set(rel, db);
     }
     const unclassified = [...[...dbs.values()].flatMap(sqliteCensus), ...undeclared(dbs, o.declares), ...jsonCensus(root, o.declares), ...valueCensus(dbs)];
-    return { unclassified, obligations: owedCounts(dbs) };
+    return { unclassified, obligations: [...owedCounts(dbs), ...drainedOwed(root)] };
   } finally {
     for (const db of dbs.values()) db.close();
   }

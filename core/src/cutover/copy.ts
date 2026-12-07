@@ -4,7 +4,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { APPS_REGISTRY, GATE_ACCOUNTS } from "./apps.ts";
 import { jsonFiles, readOnlySqlite, sqliteFiles, withSqlite } from "./legacy.ts";
-import { JSON_STATE, STORE_PREFIXES } from "./map.ts";
+import { DRAINED, JSON_STATE, STORE_PREFIXES } from "./map.ts";
 import { RUN_DAYS } from "./runs.ts";
 import { instanceDir } from "./settings.ts";
 import { STORAGE } from "./tasks.ts";
@@ -112,8 +112,9 @@ async function copyStaged(o: CopyOpts): Promise<Staged> {
   // The notes vault's hand edits, read from the staged copy of the meetings store (the legacy store is never opened twice).
   rmSync(join(o.to, EDITED_NOTES), { force: true });
   if (o.notesFrom && existsSync(join(o.to, MEETINGS_STORE))) out.notes = copyEditedNotes(join(o.to, MEETINGS_STORE), o.notesFrom, o.to);
-  // The JSON state the map names (a module's own, or what an import step reads); the rest is dropped or copied by its own step.
-  for (const rel of [...jsonFiles(o.from).filter((f) => f in JSON_STATE), ...FILES]) {
+  // The JSON state the map names (a module's own, or what an import step reads), and the event queues verification checks are
+  // empty; the rest is dropped or copied by its own step.
+  for (const rel of [...jsonFiles(o.from).filter((f) => f in JSON_STATE || f in DRAINED), ...FILES]) {
     if (!existsSync(join(o.from, rel))) continue;
     copy(join(o.from, rel), join(o.to, rel));
     out.files++;

@@ -2,6 +2,8 @@
 // diffs the stores it finds against this table, so a store or table this file does not name stops the cutover by name.
 // Kept as data; the importer's shells read it, `decide.ts` holds the mappings that branch.
 
+import { z } from "zod";
+
 /**
  * The one legacy release the importer reads (Decision 11): the product sha our instance runs at cutover (an install pinned by
  * sha records no release name, so `name` is optional). The `core-*` candidate that cuts our instance over names it when it is
@@ -215,13 +217,17 @@ export const STORE_PREFIXES: { prefix: string; fate: Fate }[] = [
 ];
 
 /**
- * Legacy queues of events not yet in the kernel's log, dropped because legacy empties them while it keeps up: each returns how many
- * events it still holds, and one that holds any stops the census until legacy has delivered them.
+ * Legacy queues of events not yet in the kernel's log, dropped because legacy empties them while it keeps up: each reads the queue
+ * out of its file (undefined when the file is not that shape). The census counts each as owed, so `checked` stops on a queue that
+ * holds any and verification fails if one was left after legacy stopped.
  */
-export const DRAINED: Record<string, (v: unknown) => number> = {
-  "data/apps-mcp/event-outbox.json": (v) => (Array.isArray(v) ? v.length : 0),
-  "data/modules/security/cache/event-outbox.json": (v) => (Array.isArray(v) ? v.length : 0),
-  "data/modules/github/cache/feed.json": (v) => (typeof v === "object" && v !== null && Array.isArray(Reflect.get(v, "outbox")) ? Reflect.get(v, "outbox").length : 0),
+const queue = z.array(z.unknown());
+export const DRAINED: Record<string, (v: unknown) => unknown[] | undefined> = {
+  "data/apps-mcp/event-outbox.json": (v) => queue.safeParse(v).data,
+  "data/modules/security/cache/event-outbox.json": (v) => queue.safeParse(v).data,
+  // A manual scan's own queue (`security-scanner … once`): a failed run leaves its events here until the scan runs again.
+  "data/modules/security/cache/event-outbox-once.json": (v) => queue.safeParse(v).data,
+  "data/modules/github/cache/feed.json": (v) => z.object({ outbox: queue }).loose().safeParse(v).data?.outbox,
 };
 
 /** Legacy record requester kinds (`records.requester.kind`); a kind not named here fails the census (Decision 6). */
