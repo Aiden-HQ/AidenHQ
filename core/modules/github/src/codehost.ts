@@ -236,6 +236,7 @@ const mergeInput = z.object({
   mark: z.string().regex(MARK).optional().describe("Set by the code host"),
   pr_id: z.string().min(1).max(100).optional().describe("Set by the code host when the branch's merge queue is the way in"),
   ask: z.string().min(1).max(100).optional().describe("A module's own name for this ask (its event position): its merge's mark is its own"),
+  stack: z.literal("merge_queue").optional().describe("Ask again after GitHub refused the queue entry because the PR is part of a stack: it goes in through GitHub's async merge API, as the owner's sign-in"),
 });
 const closeInput = z.object({
   repo: repoArg,
@@ -418,6 +419,10 @@ export const codehostWrites: Record<string, Write> = {
       // The queue is entered through GitHub's `enqueuePullRequest`, bound to the head (`expectedHeadOid`); its commit is the
       // queue's, so it carries no mark. GitHub refuses an App on its async merge API, and GraphQL goes as the owner's sign-in.
       if (a.pr_id) return { requests: [request("POST", "/graphql", { query: ENQUEUE, variables: { pr: a.pr_id, head: a.head } })] };
+      // A PR GitHub counts part of a stack is queued only through its async merge API (`merge_action: merge_queue`, bound to the head,
+      // no bypass). The App is refused there, so that route is not one of the App's (manifest `app.routes`): the owner's sign-in sends it.
+      // A 202 is GitHub accepting the request, not a merge: the PR's own state says when it is in the queue.
+      if (a.stack && a.method && !a.mark) return { requests: [request("PUT", `/repos/${owner}/${name}/pulls/${a.number}/merge-async`, { sha: a.head, merge_action: a.stack })] };
       if (!a.method || !a.mark) throw new Refused("the merge was not checked: ask for it again");
       return { requests: [request("PUT", `/repos/${owner}/${name}/pulls/${a.number}/merge`, { sha: a.head, merge_method: a.method, commit_message: a.mark })] };
     },
@@ -431,11 +436,13 @@ export const codehostWrites: Record<string, Write> = {
       const d = pre.do === "wait" && pre.why === UNCHECKED ? decide(state, a.head, Date.now(), (await reviewOf(ctx, `${owner}/${name}`, a.number, a.head)).review, path) : pre;
       if (d.do !== "merge") throw new Refused(`${d.do === "done" ? "done" : d.do}: ${owner}/${name}#${a.number} ${d.why}`);
       const { mark: kept, pr_id: _id, ...rest } = a;
+      // A stack ask is for entering the queue: a branch whose queue rule went away since is not a reason to merge directly.
+      if (a.stack && d.via !== "queue") throw new Refused(`${owner}/${name}#${a.number} no longer goes through a merge queue: nothing was queued`);
       if (d.via === "queue") {
         // Once in, the PR's own state says so (`isInMergeQueue`), so it is never asked again while queued.
         const id = state.repository?.pullRequest?.id;
         if (!id) throw new Refused(`${owner}/${name}#${a.number}'s id could not be read: nothing was queued`);
-        return { ...rest, repo: `${owner}/${name}`, method: d.method, pr_id: id };
+        return { ...rest, repo: `${owner}/${name}`, method: d.method, ...(a.stack ? {} : { pr_id: id }) };
       }
       // The mark is how a lost answer is proved this task's merge, never another actor's. The recheck before sending keeps
       // the decided mark, whoever sends it (a chat's self-task resuming the owner's decision).

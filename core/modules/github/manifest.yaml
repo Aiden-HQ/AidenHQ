@@ -55,7 +55,8 @@ connections:
       routes:
         - { path: "/repos/[^/]+/[^/]+/pulls/\\d+/merge", permission: contents }
         - { path: "/repos/[^/]+/[^/]+/pulls/\\d+/update-branch", permission: [contents, pull_requests] }
-        - { path: "/repos/[^/]+/[^/]+/pulls(?:/.*)?", permission: pull_requests }
+        # Not the async merge API: GitHub refuses an App there ("Enqueuer is not authorized to merge"), so the owner's sign-in sends it.
+        - { path: "/repos/[^/]+/[^/]+/pulls(?:/(?!\\d+/merge-async$).*)?", permission: pull_requests }
         - { path: "/repos/[^/]+/[^/]+/(?:issues|labels|milestones)(?:/.*)?", permission: issues }
         - { path: "/repos/[^/]+/[^/]+/(?:commits/[^/]+/)?check-(?:runs|suites)(?:/.*)?", permission: checks }
         - { path: "/repos/[^/]+/[^/]+/(?:statuses/[^/]+|commits/[^/]+/status(?:es)?)", permission: statuses }
@@ -171,6 +172,11 @@ connections:
       - status: [409]
         error: Head branch was modified
         doc: https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request
+      # The async merge API's refusals of a queue entry (a failing required check, an unmergeable PR, no right to enqueue) changed nothing: a
+      # 409 that names a request (a uuid) is one already pending, and stays unknown.
+      - status: [409, 422]
+        error: 'not mergeable|[Rr]equired status check|merge queue|not authorized to merge|review is required'
+        doc: https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request
       # An update-branch GitHub refuses (moved head, nothing to bring in, a conflict) changed nothing.
       - status: [422]
         error: expected head sha|There are no new commits|merge conflict
@@ -189,9 +195,10 @@ connections:
         error: PullRequestReviewComment|could not be resolved
         doc: https://docs.github.com/en/rest/pulls/comments#create-a-review-comment-for-a-pull-request
       # A GraphQL write GitHub refused whole answers 200 with only errors; a compare-and-delete whose branch moved or is gone
-      # answers 200 with a null updateRefs. Either changed nothing.
+      # answers 200 with a null updateRefs, and a refused queue entry with a null enqueuePullRequest (GitHub puts `data` before `errors`).
+      # Either changed nothing.
       - status: [200]
-        error: '^\s*\{\s*"errors"\s*:|"updateRefs"\s*:\s*null'
+        error: '^\s*\{\s*"errors"\s*:|"updateRefs"\s*:\s*null|"enqueuePullRequest"\s*:\s*null'
         doc: https://docs.github.com/en/graphql/reference/mutations#updaterefs
     sends:
       pr_open:
@@ -227,15 +234,20 @@ connections:
           routes:
             - PUT /repos/[^/]+/[^/]+/pulls/\d+/merge
             - POST /graphql
+            # A PR GitHub counts part of a stack (pr_merge's `stack`): queued through the async merge API at the head, as the owner.
+            - { route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge-async", when: { arg: stack, in: [merge_queue] } }
           member:
             - { arg: head, at: /sha, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge" }
             - { arg: method, at: /merge_method, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge" }
             - { arg: mark, at: /commit_message, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge" }
             - { arg: head, at: /variables/head, required: true, route: "POST /graphql" }
             - { arg: pr_id, at: /variables/pr, required: true, route: "POST /graphql" }
-          only: { body: [sha, merge_method, commit_message, query, variables] }
+            - { arg: head, at: /sha, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge-async" }
+            - { arg: stack, at: /merge_action, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge-async" }
+          only: { body: [sha, merge_method, commit_message, merge_action, query, variables] }
           allowed:
             /sha: ["[0-9a-f]{40}"]
+            /merge_action: [merge_queue]
             /merge_method: [squash, merge, rebase]
             /commit_message: ["AidenHQ-Merge: [0-9a-f-]{36}"]
             /query: ["mutation\\(\\$pr: ID!, \\$head: GitObjectID!\\) \\{ enqueuePullRequest\\(input: \\{ pullRequestId: \\$pr, expectedHeadOid: \\$head \\}\\) \\{ mergeQueueEntry \\{ id \\} \\} \\}"]

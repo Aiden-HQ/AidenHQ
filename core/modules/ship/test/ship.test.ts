@@ -716,14 +716,21 @@ test("a retargeted PR does not merge at its old head: the update's new head, or 
   expect(calls(await feed(h, event("pull_request.synchronize", { number: 84 })), "pr_merge")).toEqual([{ repo: REPO, number: 84, head: "h2", ask: expect.stringMatching(/^ship:/) }]);
 });
 
-test("a PR GitHub won't queue because it is part of a stack holds for a person, who queues it", async () => {
+test("a PR GitHub won't queue as part of a stack is asked again through the stack API, and held for a person only if that is refused too", async () => {
   h = await shipWorld();
   await h.setting("ship", ship);
-  await h.facts({ task: "t1" });
+  await h.facts({ task: "t1", queue: true });
   expect(await feed(h, event("pull_request.opened", { number: 85, head: "h1" }, { author: "aidenhq" }))).toEqual([merge(85, "h1")]);
-  const held = await said(h, `merge:${REPO}#85@h1`, "pr_merge", "failed", 'the vendor refused the write: 200 {"errors":[{"message":"This pull request is part of a stack and must be enqueued using the asynchronous merge REST API."}]}');
-  expect(calls(held, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("a person queues it") })]);
-  expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("part of a stack") });
+  const refusal = 'the vendor refused the write: 200 {"errors":[{"message":"This pull request is part of a stack and must be enqueued using the asynchronous merge REST API."}]}';
+  const again = await said(h, `merge:${REPO}#85@h1`, "pr_merge", "failed", refusal);
+  // The next round asks the same head once more with `stack`: the code host sends it through the async merge API as the owner. No hold, no note.
+  expect(calls(again, "pr_merge")).toEqual([{ repo: REPO, number: 85, head: "h1", stack: "merge_queue", ask: expect.stringMatching(/^ship:/) }]);
+  expect(calls(again, "pr_note")).toEqual([]);
+  expect((await rows(h, "select state from mod_ship.adoptions"))[0]).toEqual({ state: "active" });
+  // GitHub refused that too: a person queues it, in GitHub's words.
+  const held = await said(h, `merge-stack:${REPO}#85@h1`, "pr_merge", "failed", 'the vendor refused the write: 403 {"message":"Enqueuer is not authorized to merge"}');
+  expect(calls(held, "pr_merge")).toEqual([]);
+  expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("Enqueuer is not authorized") });
 });
 
 // Approval carry-forward: Ship's side. The approval-carry module is a stand-in that answers the verdict reads and records the dismissal.
@@ -868,4 +875,23 @@ test("Ship loads and merges with no approval-carry module installed", async () =
   await h.setting("ship", ship);
   await h.facts({ approved: true });
   expect(without(await feed(h, event("pull_request.labeled", { number: 77, label: "ship", actor: "maya" })), "pr_note")).toEqual([merge(77, "h1")]);
+});
+
+test("the stack ask goes through the round's gates: a paused Ship, or a head that moved, files nothing", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1", queue: true });
+  expect(await feed(h, event("pull_request.opened", { number: 86, head: "h1" }, { author: "aidenhq" }))).toEqual([merge(86, "h1")]);
+  const refusal = 'the vendor refused the write: 200 {"errors":[{"message":"This pull request is part of a stack and must be enqueued using the asynchronous merge REST API."}]}';
+  await h.setting("ship_paused", true);
+  expect(calls(await said(h, `merge:${REPO}#86@h1`, "pr_merge", "failed", refusal), "pr_merge")).toEqual([]);
+  await h.setting("ship_paused", false);
+  // Lifted, the next round asks at that head with the stack ask (the refusal was kept).
+  expect((await rows(h, "select stack_head from mod_ship.adoptions where number = 86"))[0]).toEqual({ stack_head: "h1" });
+  // The branch stopped needing a queue: the plain ask again, never a queue-only one.
+  await h.facts({ task: "t1", queue: false });
+  expect(calls(await feed(h, event("check_run.completed", { head: "h1", prs: [86] })), "pr_merge")).toEqual([{ repo: REPO, number: 86, head: "h1", ask: expect.stringMatching(/^ship:/) }]);
+  // A new head asks the plain way again: the stack ask belongs to the head GitHub refused.
+  await h.facts({ task: "t1", head: "h2" });
+  expect(calls(await feed(h, event("pull_request.synchronize", { number: 86 })), "pr_merge")).toEqual([{ repo: REPO, number: 86, head: "h2", ask: expect.stringMatching(/^ship:/) }]);
 });
