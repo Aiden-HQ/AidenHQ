@@ -113,8 +113,10 @@ export function linear(now: () => Date = () => new Date()): SourceImpl {
     async scopes() {
       return [{ scope: "issues", retire: "keep", requiredBy: [...FEATURE, ...PEOPLE] }];
     },
-    async start(_at: SourceScope, since) {
-      return { kind: "time", high: (since === "now" ? now() : since).toISOString() };
+    async start(at: SourceScope, since) {
+      // A first cursor is the kernel's `now` (the scope's `live_since`), never this worker's later clock: an item that
+      // lands in between is news, and a worker clock here would put it behind the baseline and drop its event.
+      return { kind: "time", high: (since === "now" ? (at.now ?? now()) : since).toISOString() };
     },
     async fetch(_at, from, mode, state, ctx): Promise<Page> {
       if (!("since" in from)) throw new Error("a time source reads from a time");
