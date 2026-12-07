@@ -301,9 +301,20 @@ test("code review pending and checks running at one head read as the same wait: 
 
 test("the acknowledgement is said once: a later round with nothing of its own to say posts nothing, and the last status stands", async () => {
   const w = world("all");
-  const last = "Waiting for a required review.";
-  w.state.put({ ...w.state.get("a/b", 7)!, report: 5, posts: 2, said: last } as any);
+  await round(w.deps, w.pr(), { do: "wait", why: "waiting for required review" });
+  assert.equal(w.sent.length, 1);
   await round(w.deps, w.pr(), { do: "wait", why: "some wait ship has no words for" });
-  assert.equal(w.sent.length, 0);
-  assert.equal(w.state.get("a/b", 7)!.said, last);
+  assert.equal(w.sent.length, 1);
+  assert.equal(w.state.get("a/b", 7)!.said, "Waiting for a required review.");
+});
+
+test("a failed acknowledgement on a renewed hand-off is retried, not suppressed as a repeat", async () => {
+  const w = world("all");
+  await round(w.deps, w.pr(), { do: "wait", why: "waiting for required review" });
+  const a = w.state.get("a/b", 7)!;
+  w.state.put({ ...a, pending: { seq: 2, text: ACK }, reportStale: { head: H1, facts: { kind: "active" } } });
+  await retryReport(w.deps, w.state.get("a/b", 7) as any, w.pr());
+  assert.equal(w.sent.length, 2);
+  assert.equal(w.sent[1]!.seq, 2);
+  assert.match(w.sent[1]!.body, /Ship has this PR/);
 });
