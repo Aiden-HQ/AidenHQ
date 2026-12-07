@@ -33,8 +33,8 @@ export type Deploy = {
   last_error: string | null;
 };
 export type DeployPort = () => Promise<Deploy>;
-/** A keyword search over tasks, newest relevance first, within the caller's transaction. */
-export type TaskSearch = (tx: Tx, ws: string, q: string, limit: number) => Promise<{ identifier: string; status: string; title: string }[]>;
+/** A keyword search over tasks, best match first (`open`: only tasks not done or cancelled, before the limit applies), within the caller's transaction. */
+export type TaskSearch = (tx: Tx, ws: string, q: string, o: { limit: number; open: boolean }) => Promise<{ identifier: string; status: string; title: string }[]>;
 export type ToolEnv = {
   a: AttemptCtx;
   store: Store;

@@ -8,6 +8,7 @@ type Delivered = { position: string; kind: string; actor: unknown; body: unknown
 type Effect =
   | { kind: "reply"; position: string; agent: string; body: string }
   | { kind: "reply"; position: string; task: string; wait?: string; body: string }
+  | { kind: "say"; position: string; text: string }
   | { kind: "stop"; position: string; agent: string }
   | { kind: "decide"; position: string; answer: "approve" | "reject"; decision: string; digest: string; quoted: { at: string; id: string } };
 
@@ -25,6 +26,11 @@ export async function chat(events: Delivered[], ctx: Pick<HostApi, "host">): Pro
     if (e.kind !== "owner_message" || !isMap(e.actor) || e.actor.attestedOwner !== true || !isMap(e.body)) continue;
     const text = typeof e.body.text === "string" ? e.body.text.trim() : "";
     if (!text) continue;
+    // A line over the cap is not acted on in part: the owner is told to send it shorter (or write on the Board).
+    if (isMap(e.body.data) && e.body.data.too_long === true) {
+      out.push({ kind: "say", position: e.position, text: "That message is too long for this chat, so I did not act on any of it. Send it in shorter parts, or write it on the Board." });
+      continue;
+    }
     if (/^\/stop@/.test(text)) continue;
     const stop = /^\/stop(?:\s+@([a-z0-9][a-z0-9_-]{0,63}))?$/.exec(text);
     if (stop) {

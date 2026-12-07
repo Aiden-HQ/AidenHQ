@@ -252,10 +252,8 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
         const q = p.query;
         const search = e.searchTasks;
         if (!search) return error("unavailable", "this install searches no tasks by words");
-        const want = p.limit ?? 10;
-        // Closed tasks can fill the top ranks: read further down (the search caps its own pool) before leaving them out.
-        const found = await read((tx) => search(tx, ws, q, p.closed === true ? want : Math.min(100, want * 5)));
-        const hits = found.filter((r) => p.closed === true || (r.status !== "done" && r.status !== "cancelled")).slice(0, want);
+        const found = await read((tx) => search(tx, ws, q, { limit: p.limit ?? 10, open: p.closed !== true }));
+        const hits = found;
         return ok(hits.map((r) => `${r.identifier} [${r.status}] ${r.title}`).join("\n") || (p.closed ? "No task matches those words." : "No open task matches those words."));
       }
       const rows = await read(async (tx) =>

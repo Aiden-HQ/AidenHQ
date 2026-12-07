@@ -270,16 +270,20 @@ test("Intake files once per conversation and closes on evidence", async () => {
 });
 
 test("task_search finds a task by the words of a request, open ones unless asked for closed, and needs a marker or words", async () => {
-  w = await loopWorld({ searchTasks: async (tx, ws, q, limit) => (await search(tx, WorkspaceId.parse(ws), q, { limit, vector: null, model: EMBEDDING_MODEL })).rows });
+  w = await loopWorld({ searchTasks: async (tx, ws, q, o) => (await search(tx, WorkspaceId.parse(ws), q, { ...o, vector: null, model: EMBEDDING_MODEL })).rows });
   const intake = await w.agent("intake");
   const open = await w.tx((x) => createTask(x, { title: "Weekly invoice reconciliation", body: "Every Monday, reconcile the vendor invoices.", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
   const done = await w.tx((x) => createTask(x, { title: "Old invoice cleanup", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
   await w.tx((x) => close(x, done, "done", w!.owner));
-  for (const t of [open, done]) await w.tx((x) => indexTask(x.tx, x.ws, t, EMBEDDING_MODEL));
+  // Closed matches that rank ahead of the open one never use up the limit.
+  const crowd = await Promise.all([1, 2, 3].map((n) => w!.tx((x) => createTask(x, { title: `invoice invoice invoice cleanup ${n}`, assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }))));
+  for (const t of crowd) await w.tx((x) => close(x, t, "done", w!.owner));
+  for (const t of [open, done, ...crowd]) await w.tx((x) => indexTask(x.tx, x.ws, t, EMBEDDING_MODEL));
   w.replyAs(
     intake,
     { events: calls(call("c1", "core__task_search", { query: "invoice reconciliation" })) },
     { events: calls(call("c2", "core__task_search", { query: "invoice", closed: true })) },
+    { events: calls(call("c4", "core__task_search", { query: "invoice", limit: 1 })) },
     { events: calls(call("c3", "core__task_search", { query: "invoice", marker: "source:x" })) },
     { events: answer("Looked.") },
   );
@@ -289,7 +293,9 @@ test("task_search finds a task by the words of a request, open ones unless asked
   expect(out[0]).toContain("Weekly invoice reconciliation");
   expect(out[0]).not.toContain("Old invoice cleanup");
   expect(out[1]).toContain("Old invoice cleanup");
-  expect(out[2]).toContain("not both");
+  expect(out[2]).toContain("Weekly invoice reconciliation");
+  expect(out[2]).not.toContain("cleanup");
+  expect(out[3]).toContain("not both");
 });
 
 test("a standing task only ends the turn", async () => {

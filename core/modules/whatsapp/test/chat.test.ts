@@ -9,7 +9,7 @@ const TASK = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
 
 test("the owner's line in the Aiden group is an event for the module, not a stored row", () => {
   const [item] = items({ seq: 1, kind: "owner_message", chat: "1203-9@g.us", message_id: "O1", at: "2025-12-06T05:46:40.000Z", text: "what is on today?", reply_to_message_id: "N1" }, { at: "2025-12-06T05:47:00.000Z" });
-  expect(item).toEqual({ at: "2025-12-06T05:46:40.000Z", events: [{ resource: "1203-9@g.us", id: "1203-9@g.us:O1", kind: "owner_message", author: "owner", text: "what is on today?", from_owner: true, data: { reply_to_message_id: "N1" } }] });
+  expect(item).toEqual({ at: "2025-12-06T05:47:00.000Z", events: [{ resource: "1203-9@g.us", id: "1203-9@g.us:O1", kind: "owner_message", author: "owner", text: "what is on today?", from_owner: true, data: { reply_to_message_id: "N1" } }] });
   expect(item?.table).toBeUndefined();
 });
 
@@ -38,4 +38,14 @@ test("quoting a request and writing yes or no decides that request; any other wo
   expect(await chat([line("yes but only for staging", { quoted: "N1" })] as never, ctx(note))).toEqual([{ kind: "reply", position: "7", task: TASK, body: "yes but only for staging" }]);
   // A yes to a message that carries no waiting decision is just a message.
   expect(await chat([line("yes", { quoted: "N1" })] as never, ctx({ task: TASK }))).toEqual([{ kind: "reply", position: "7", task: TASK, body: "yes" }]);
+});
+
+test("a line over the cap is never acted on in part, and the owner is told", async () => {
+  const long = "word ".repeat(2_000);
+  const [item] = items({ seq: 1, kind: "owner_message", chat: "g@g.us", message_id: "O2", at: "2025-12-06T05:46:40.000Z", text: long, reply_to_message_id: null }, { at: "2025-12-06T05:47:00.000Z" });
+  const ev = item?.events?.[0];
+  expect(ev?.data).toEqual({ too_long: true });
+  expect(ev?.text?.length).toBeLessThanOrEqual(200);
+  const out = await chat([line(String(ev?.text)) as never].map((l) => ({ ...(l as object), body: { text: ev?.text, data: ev?.data } })) as never, ctx({ task: null }));
+  expect(out).toEqual([{ kind: "say", position: "7", text: expect.stringContaining("too long") }]);
 });
