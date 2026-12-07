@@ -47,6 +47,9 @@ export type HostFn = {
   run(call: LiveCall, args: unknown): Promise<unknown>;
 };
 export type Workers = {
+  // Where the cutover stages a module's legacy files (read-only to every worker), and the path a worker sees it at.
+  legacyDir: string;
+  legacyAt: string;
   invoke(module: string, op: string, input: unknown, deadlineMs: number, o?: InvokeOpts): Promise<InvokeResult>;
   // The one path a host call takes, from the worker's socket or a test.
   dispatch(worker: string, msg: HostCall): Promise<{ ok: unknown } | { error: { code: number; message: string } }>;
@@ -102,6 +105,8 @@ export function opNamespaces(): Map<string, z.ZodType> {
 }
 
 export function startWorkers(d: WorkersDeps): Workers {
+  const legacyDir = join(d.runDir, "legacy-import");
+  mkdirSync(legacyDir, { recursive: true, mode: 0o700 });
   const live = new Map<CallId, LiveCall & { resolve(r: InvokeResult): void; timer?: ReturnType<typeof setTimeout>; renewTimer?: ReturnType<typeof setInterval> }>();
   const workers = new Map<string, Worker>();
   const byModule = new Map<string, Worker>();
@@ -246,6 +251,7 @@ export function startWorkers(d: WorkersDeps): Workers {
     const libDir = { from: d.lib, to: "/lib-aidenhq" };
     const sock = { from: sockDir, to: "/s" };
     const files = modules.map((m, i) => ({ from: m.bundle ?? "", to: `/m/${i}.js` }));
+    const legacy = { from: legacyDir, to: "/legacy" };
     const at = d.sandbox.at;
     const run = () =>
       d.sandbox.spawnArgs({
@@ -255,7 +261,7 @@ export function startWorkers(d: WorkersDeps): Workers {
           AIDENHQ_MODULES: JSON.stringify(modules.map((m, i) => ({ name: m.name, file: at(files[i] ?? bun) }))),
         },
         argv: [at(bun), `${at(libDir)}/main.js`],
-        ro: [bun, libDir, ...files],
+        ro: [bun, libDir, legacy, ...files],
         rw: [sock],
         memoryBytes,
       });
@@ -339,6 +345,8 @@ export function startWorkers(d: WorkersDeps): Workers {
   };
 
   return {
+    legacyDir,
+    legacyAt: d.sandbox.at({ from: legacyDir, to: "/legacy" }),
     invoke(module, op, input, deadlineMs, o = {}) {
       // The revision the worker serves, so a call always runs as the code it reaches.
       const w = byModule.get(module);

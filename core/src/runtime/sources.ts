@@ -1,6 +1,7 @@
 import { DeclResult, Envelope, opParts } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
+import { registerLegacyImport } from "../cutover/index.ts";
 import { HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import { applySchema, push, sourceReader, type LoadedSource, type PushDeps, type SchemaDeps, type SourceCalls, type SourceWebhook } from "../sources/index.ts";
 
@@ -24,6 +25,7 @@ export function loadedSource(
 
 export function registerSourceOps(host: ModuleHost): void {
   host.registerOpNamespace("source", z.string().regex(new RegExp(`^[a-z][a-z0-9_]{0,39}\\.(${SOURCE_OPS.join("|")})$`)));
+  registerLegacyImport(host);
   host.registerOpNamespace("subscriber", z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9_-]*$/));
 }
 

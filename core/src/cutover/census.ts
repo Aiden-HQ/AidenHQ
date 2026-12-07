@@ -65,6 +65,15 @@ function valueCensus(dbs: Map<string, Sqlite>): Unclassified[] {
   return out;
 }
 
+// A store the map hands to a module whose manifest declares no `legacy_import` has nobody to carry it (plan Task 7).
+function undeclared(dbs: Map<string, Sqlite>, declares?: (module: string) => boolean): Unclassified[] {
+  if (!declares) return [];
+  return [...dbs.keys()].flatMap((store) => {
+    const modules = new Set(Object.values(STORES[store] ?? {}).flatMap((f) => (f.fate === "module" ? [f.module] : [])));
+    return [...modules].filter((m) => !declares(m)).map((m) => ({ store, table: `legacy_import:${m}` }));
+  });
+}
+
 function owedCounts(dbs: Map<string, Sqlite>): Owed[] {
   return OWED.flatMap((o) => {
     const db = dbs.get(o.store);
@@ -96,14 +105,14 @@ async function warehouseCensus(url: string): Promise<Unclassified[]> {
  * Lists every table of every legacy SQLite store, every event reader and release value, every record requester kind and
  * every warehouse schema, and diffs them against the map; and counts every owed state, for verification to compare.
  */
-export async function census(src: LegacySources): Promise<Census> {
+export async function census(src: LegacySources, o: { declares?(module: string): boolean } = {}): Promise<Census> {
   const dbs = new Map<string, Sqlite>();
   try {
     for (const rel of sqliteFiles(src.root)) {
       const db = openSqlite(src.root, rel);
       if (db) dbs.set(rel, db);
     }
-    const unclassified = [...[...dbs.values()].flatMap(sqliteCensus), ...valueCensus(dbs), ...(await warehouseCensus(src.warehouseUrl))];
+    const unclassified = [...[...dbs.values()].flatMap(sqliteCensus), ...undeclared(dbs, o.declares), ...valueCensus(dbs), ...(await warehouseCensus(src.warehouseUrl))];
     return { unclassified, obligations: owedCounts(dbs) };
   } finally {
     for (const db of dbs.values()) db.close();
