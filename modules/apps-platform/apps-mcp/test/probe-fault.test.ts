@@ -87,6 +87,22 @@ describe("the daemon check doesn't depend on how the failure reads", () => {
   });
 });
 
+it("a failed `wait` with the helper still present is a platform fault, even when the daemon answers `version`", async () => {
+  // The runner sees `wait` lose its connection and `inspect` still find the container: the helper may be running, so this is
+  // not the app's outage. The daemon answering `version` afterwards must not turn it into one: the runner already decided.
+  const p = setup(async (args) => {
+    if (args[0] === "run") return healthyProbe(args);
+    if (args[0] === "wait") throw new Error("docker wait failed: socket hang up");
+    if (args[0] === "inspect") return "{}";
+    return "29.10.1"; // `version --format`: the daemon is up
+  });
+  await healthTick(p, quiet);
+  expect(p.store.openIncident("notes")).toBeUndefined();
+  const row = await p.status(p.find("notes"));
+  expect(row).toMatchObject({ state: "unknown", healthy: false });
+  expect(row.state_reason).toMatch(/^probe could not run: docker wait failed: .*socket hang up/);
+});
+
 describe("app-side failures still raise their incidents", () => {
   it("an HTTP error from the app raises unhealthy", async () => {
     const p = setup(async (args) => {

@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { PlatformFault } from "./checks.js";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 
 /**
@@ -83,9 +84,10 @@ export async function oneShotRun(docker: DockerExec, args: string[], name: strin
     const code = await docker(["wait", name], { timeout: o.timeout }).then((s) => Number(s.trim()), async (err: Error) => {
       // `--rm` can remove the container at its exit before `wait` asks, which reads as `no such container`: that is the
       // outcome this waits for, and the answer file still tells. Any other failure (a dropped connection, the daemon down)
-      // says nothing about the helper and must not be mistaken for it ending: the platform, not the app, failed.
+      // says nothing about the helper and must not be mistaken for it ending: the platform, not the app, failed. It is
+      // raised as a PlatformFault so the health probe records a fault rather than reading it as the app's outage.
       const gone = await docker(["inspect", name], { timeout: 10_000 }).then(() => false, (e: Error) => /no such (container|object)/i.test(e.message));
-      if (!gone) throw err;
+      if (!gone) throw new PlatformFault(`docker wait failed: ${err.message}`);
       return undefined;
     });
     if (code !== undefined && Number.isInteger(code) && code !== 0) throw fail(`the one-shot helper exited ${code}${read().trim() ? `: ${read().trim().slice(-600)}` : " without writing an answer"}`, code);

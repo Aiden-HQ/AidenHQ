@@ -164,6 +164,9 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
    */
   const couldNotRun = async (err: unknown): Promise<boolean> => {
     if (err instanceof NoPod) return false; // the app's pod is gone: its outage, not a failure to query the platform
+    // The runner already decided this: a `wait` failed with the helper still present. The daemon may answer `version` by the
+    // time it is asked, so the check below would call it the app's; the runner's own verdict is the one to trust.
+    if (err instanceof PlatformFault) return true;
     if (/^PROBE (\S+)$/m.test(probeSignal(err).stdout)) return false;
     return cfg.kube ? true : !(await daemonAnswers());
   };
