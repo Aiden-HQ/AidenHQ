@@ -4,7 +4,7 @@ import { z } from "zod";
 import { AgentId, AttemptId, Authority, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor } from "../writes/index.ts";
-import { APP_ACCOUNT, planNeed, type AppMint } from "./app-account.ts";
+import { appOf, planNeed, type AppMint } from "./app-account.ts";
 import type { CredentialStore } from "./credentials.ts";
 import { TOKEN_SLOT, type Credentials } from "./host-api.ts";
 import type { Mcp, McpOutcome } from "./mcp.ts";
@@ -214,11 +214,11 @@ export function createExecutor(d: Deps): Executor {
     if (!("ok" in out) && out.error !== "no_handler") console.error(`executor: ${r.connection}.${r.tool}'s hook:delivered failed: ${out.why}`);
   }
 
-  async function refused(r: Row, answer: { status: number; headers: Record<string, string>; body: string; path: string }): Promise<void> {
+  async function answered(r: Row, answer: { status: number; headers: Record<string, string>; body: string; path: string }): Promise<void> {
     const m = d.registry.ownerOf(r.connection);
     if (!m?.bundle) return;
-    const out = await d.workers.invoke(m.name, "hook:refused", { connection: r.connection, tool: r.tool, ...answer }, d.timeoutOf(r.connection), callOpts(r));
-    if (!("ok" in out) && out.error !== "no_handler") console.error(`executor: ${r.connection}.${r.tool}'s hook:refused failed: ${out.why}`);
+    const out = await d.workers.invoke(m.name, "hook:answered", { connection: r.connection, tool: r.tool, ...answer }, d.timeoutOf(r.connection), callOpts(r));
+    if (!("ok" in out) && out.error !== "no_handler") console.error(`executor: ${r.connection}.${r.tool}'s hook:answered failed: ${out.why}`);
   }
 
   async function worker(r: Row, m: LoadedModule): Promise<Outcome> {
@@ -318,17 +318,19 @@ export function createExecutor(d: Deps): Executor {
     let headers: Record<string, string> = {};
     let token: string | undefined;
     // A write filed as the App goes as the App or not at all: no answer here, nor GitHub's refusal later, sends it as the owner.
-    const app = r.account === APP_ACCOUNT && c.app ? planNeed(c, rendered.data.requests) : undefined;
-    if (r.account === APP_ACCOUNT && c.app) {
-      if (!app || !d.app) return failed(`${r.connection}'s App can't send this write, so nothing was sent`);
-      let minted: string | undefined;
+    const filedAs = appOf(r.account);
+    const app = filedAs !== undefined ? planNeed(c, rendered.data.requests) : undefined;
+    if (filedAs !== undefined) {
+      if (!app || !d.app || !c.app) return failed(`${r.connection}'s App can't send this write, so nothing was sent`);
+      let minted: { token: string; app: string } | undefined;
       try {
         minted = await d.app.token(app.target, app.permissions);
       } catch (err) {
         return failed(`${r.connection}'s App can't be used, so nothing was sent: ${err instanceof Error ? err.message : String(err)}`);
       }
       if (!minted) return failed(`${r.connection}'s App no longer covers ${app.target} with what this write needs, so nothing was sent: ask for it again`);
-      headers = { authorization: `Bearer ${minted}` };
+      if (minted.app !== filedAs) return failed(`${r.connection}'s App was replaced since this write was filed, so nothing was sent: ask for it again`);
+      headers = { authorization: `Bearer ${minted.token}` };
     } else if (auth !== "none") {
       const have = "path_token" in auth ? (await d.creds.get(r.connection, r.account ?? undefined).catch(() => undefined))?.value : await d.credentials.headers({ connection: r.connection, account: r.account ?? "default" }).catch(() => undefined);
       if (!have) return failed(`${r.connection} has no credential for account ${r.account ?? "default"}: connect it in Settings → Connections`);
@@ -385,6 +387,8 @@ export function createExecutor(d: Deps): Executor {
       const t = targetOf(c, req, { allowHttp: d.net.allowHttp, ref: (ref) => { const v = refValue(ref); return typeof v === "string" || typeof v === "number" ? String(v) : undefined; } });
       if (typeof t === "string") return stopped(i, t);
       const url = t;
+      // The path as planned, before a path token fills it: what a module may be shown.
+      const planned = url.pathname;
       if (token !== undefined) url.pathname = url.pathname.replace(TOKEN_SLOT, encodeURIComponent(token).replace(/%3A/gi, ":"));
       const method = req.method;
       Object.assign(out, { accept: "application/json" }, lower(req.headers), lower(headers));
@@ -406,8 +410,8 @@ export function createExecutor(d: Deps): Executor {
       }
       sent.push(i);
       const text = res.body.toString("utf8");
-      // A refusal of the sign-in's own request may name a need the module raises; the App's refusals are its own.
-      if ((res.status < 200 || res.status > 299) && !app) await refused(r, { status: res.status, headers: res.headers, body: redact(text).slice(0, 4000), path: url.pathname });
+      // An answer to the sign-in's own request may name or clear a need the module tracks; the App's answers are its own.
+      if (!app) await answered(r, { status: res.status, headers: Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, redact(v)])), body: res.status >= 200 && res.status < 300 ? "" : redact(text).slice(0, 4000), path: planned });
       if (res.status < 200 || res.status > 299) {
         // Redacted before it is cut, so a token cut in two can't slip through.
         const shown = redact(text).slice(0, 300);

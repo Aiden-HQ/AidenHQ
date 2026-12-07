@@ -3,7 +3,7 @@ import { z } from "zod";
 import { inputValidator, refuse, TOOL_RESULT_MAX, toolUnavailable, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
-import { APP_ACCOUNT, planNeed, type AppMint } from "./app-account.ts";
+import { appAccount, planNeed, type AppMint } from "./app-account.ts";
 import type { CredentialStore } from "./credentials.ts";
 import type { Credentials } from "./host-api.ts";
 import type { Mcp } from "./mcp.ts";
@@ -363,13 +363,13 @@ export function createToolHost(d: Deps): ToolHost {
       // plan needs, else the account prepare fixed. A broken App refuses the write; it is never sent as the owner instead.
       const need = o.c.app && d.app ? planNeed(o.c, requests) : undefined;
       if (!need || !d.app) return { rendered: { requests } };
-      let token: string | undefined;
+      let minted: { app: string } | undefined;
       try {
-        token = await d.app.token(need.target, need.permissions);
+        minted = await d.app.token(need.target, need.permissions);
       } catch (err) {
         return refuse("app_broken", `${c.connection}'s App can't be used, so nothing was filed (it is never sent as the owner instead): ${err instanceof Error ? err.message : String(err)}`);
       }
-      return { rendered: { requests }, ...(token ? { account: APP_ACCOUNT } : {}) };
+      return { rendered: { requests }, ...(minted ? { account: appAccount(minted.app) } : {}) };
     }
     // The push is encrypted when it is sent; here it only has to name a subscription the kernel holds. `all` is the
     // owner's every device, fixed now so the stored write names exactly the devices it reaches.

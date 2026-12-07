@@ -16,6 +16,7 @@ afterEach(async () => {
 }, 30_000);
 
 const SHA = "b".repeat(40);
+const SIGNATURE = "Sent by assistant from [AidenHQ](https://aidenhq.ai)";
 const OWNER = "Bearer token-gh";
 const APP = "Bearer app-token";
 const KEY = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
@@ -24,8 +25,8 @@ const mutations = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "
 
 // The real mint (core/src/sandbox/codehost.ts) against the fake, with a clock the test moves; `installed` lists the repos
 // the App is installed on, with what its installation accepted.
-function app(o: { installed: Record<string, Record<string, string>>; key?: string; clock?: { now: number } }) {
-  const secrets: Record<string, string> = { "github-app/app_id": "12345", "github-app/key.pem": o.key ?? KEY };
+function app(o: { installed: Record<string, Record<string, string>>; key?: string; clock?: { now: number }; secrets?: Record<string, string> }) {
+  const secrets: Record<string, string> = Object.assign(o.secrets ?? {}, { "github-app/app_id": "12345", "github-app/key.pem": o.key ?? KEY });
   return (api: string) => githubCodeHost((n) => secrets[n], { api, now: () => o.clock?.now ?? Date.now(), fetchImpl: fetch }).app;
 }
 function answers(w: GithubWorld, o: { installed: Record<string, Record<string, string>>; write?: (r: Seen) => { status: number; body?: unknown; headers?: Record<string, string> } }) {
@@ -57,7 +58,13 @@ test("a write on a repo the App covers is filed and sent as the App, a read too;
     { repositories: ["api"], permissions: { statuses: "write" } },
     { repositories: ["api"], permissions: { issues: "read" } },
   ]);
-  expect((await g.h.q("select tool, account from core.writes order by created_at")).map((w) => w.account)).toEqual(["app", "default"]);
+  expect((await g.h.q("select tool, account from core.writes order by created_at")).map((w) => w.account)).toEqual(["app:12345", "default"]);
+  // An issue the App opened is its own to refresh: GitHub names the App that made it.
+  const w = g;
+  const answer = w.vendor.state.answer;
+  w.vendor.state.answer = (r, n) => (r.method === "GET" && path(r) === "/repos/acme/api/issues/9" ? { status: 200, body: { number: 9, html_url: "u", state: "open", labels: [], user: { login: "aidenhq[bot]" }, performed_via_github_app: { id: 12345 }, body: `<!-- plan -->\nold\n\n${SIGNATURE}` } } : answer(r, n));
+  expect(await w.call("github_issue_update", { url: "acme/api#9", body: "<!-- plan -->\nnew" })).toMatchObject({ kind: "ok" });
+  expect(mutations(w).at(-1)?.headers.authorization).toBe(APP);
 }, 60_000);
 
 test("GitHub refusing the App fails the write, and nothing goes as the owner", async () => {
@@ -66,7 +73,7 @@ test("GitHub refusing the App fails the write, and nothing goes as the owner", a
   answers(g, { installed, write: () => ({ status: 403, body: { message: "Resource not accessible by integration" } }) });
   expect(await g.call("github_commit_status", status("acme/api"))).toMatchObject({ kind: "failed", error: expect.stringContaining("403") });
   expect(mutations(g).map((r) => r.headers.authorization)).toEqual([APP]);
-  expect(await g.h.q("select state, account from core.writes")).toEqual([{ state: "failed", account: "app" }]);
+  expect(await g.h.q("select state, account from core.writes")).toEqual([{ state: "failed", account: "app:12345" }]);
 }, 60_000);
 
 test("an installation not accepting the permission files as the owner; one removed after filing sends nothing", async () => {
@@ -84,7 +91,16 @@ test("an installation not accepting the permission files as the owner; one remov
   armed = true;
   expect(await w.call("github_issue_comment", { url: "acme/web#7", body: "Looks fixed." })).toMatchObject({ kind: "failed", error: expect.stringContaining("no longer covers acme/web") });
   expect(mutations(w).map((r) => [path(r), r.headers.authorization])).toEqual([["/repos/acme/api/issues/7/comments", OWNER]]);
-  expect((await w.h.q("select account, state from core.writes order by created_at"))).toEqual([{ account: "default", state: "delivered" }, { account: "app", state: "failed" }]);
+  expect((await w.h.q("select account, state from core.writes order by created_at"))).toEqual([{ account: "default", state: "delivered" }, { account: "app:12345", state: "failed" }]);
+}, 60_000);
+
+test("a write filed as one App is never sent as a replacement App", async () => {
+  const installed = { "acme/web": { issues: "write" } };
+  const secrets: Record<string, string> = {};
+  const w = (g = await githubWorld({ app: app({ installed, secrets }), review: async () => void (secrets["github-app/app_id"] = "999") }));
+  answers(w, { installed });
+  expect(await w.call("github_issue_comment", { url: "acme/web#7", body: "Looks fixed." })).toMatchObject({ kind: "failed", error: expect.stringContaining("replaced") });
+  expect(mutations(w)).toEqual([]);
 }, 60_000);
 
 test("a broken App refuses the write when it is filed; nothing is sent", async () => {

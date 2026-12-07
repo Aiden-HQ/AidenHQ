@@ -1,4 +1,4 @@
-import { z, type HostApi, type PlanRequest } from "@aidenhq/core-sdk";
+import { z, type HostApi, type HttpResponse, type PlanRequest } from "@aidenhq/core-sdk";
 import { watched } from "./needs.ts";
 
 // GitHub as module code reaches it: reads through the kernel's `http.fetch` with the connection's credential (the kernel
@@ -68,7 +68,7 @@ export type GitHub = {
   /** A REST read as the connection; `path` is from the API root. */
   get<T = unknown>(path: string, query?: Record<string, string | number>): Promise<T>;
   /** A REST read's raw answer (status and headers too), for a redirect such as a job log's. */
-  raw(path: string): Promise<{ status: number; headers: Record<string, string>; body: string }>;
+  raw(path: string): Promise<HttpResponse>;
   /** One of the module's GraphQL documents (`graphql/<name>.graphql`). */
   graphql<T = unknown>(document: string, variables: Record<string, unknown>): Promise<T>;
   /** A link outside api.github.com (a log download), fetched with no credential. */
@@ -108,7 +108,7 @@ export function client(ctx: HostApi, api: Api): GitHub {
   };
 }
 
-const parse = (s: string): unknown => {
+export const parse = (s: string): unknown => {
   if (!s) return undefined;
   try {
     return JSON.parse(s);

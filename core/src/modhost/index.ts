@@ -37,7 +37,7 @@ export { ADDED_CALLBACK, ADDED_MODULE, ADDED_NAME, propose, type Added, type Add
 export { appSchema, appSources, appTokenSecret, mountAppCalls, type AppCaller, type AppCalls, type Apps } from "./apps.ts";
 export { appUrl, createGate, gateSecret, gateTable, identityKeys, whoIs, GATE_HEADER, type Gate, type GateDeps, type GateTable } from "./gate.ts";
 export { connectionDir, type Credential, type CredentialStore } from "./credentials.ts";
-export { APP_ACCOUNT, type AppMint } from "./app-account.ts";
+export type { AppMint } from "./app-account.ts";
 export { canRefresh, StoredToken } from "./oauth.ts";
 export { hostMatches, type Credentials } from "./host-api.ts";
 export { createMcp, type Mcp, type McpOutcome } from "./mcp.ts";

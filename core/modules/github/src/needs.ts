@@ -31,6 +31,7 @@ const sso = (org: string, url: string): Need => ({ key: `sso:${org.toLowerCase()
 
 /** The need GitHub's answer to a request on `path` names, if any. */
 export function needOf(path: string, r: Answer): Need | undefined {
+  if (r.status !== 403 && r.status !== 422) return undefined;
   const said = words(r.body);
   const header = r.headers["x-github-sso"] ?? "";
   const url = /^required/i.test(header) ? /\burl=(https:\/\/\S+)/.exec(header)?.[1] : undefined;
@@ -47,9 +48,15 @@ export function needOf(path: string, r: Answer): Need | undefined {
   return undefined;
 }
 
-// The needs raised on each connection, as this worker last read them from the kernel: a success clears only what is raised,
-// so the common answer costs no host call.
-const raised = new Map<string, Set<string>>();
+// The needs raised on each connection, as this worker read them from the kernel within the last few minutes: a success
+// clears only what is raised, so the common answer costs no host call, and a need another worker raised is seen soon.
+const FRESH_MS = 5 * 60_000;
+const raised = new Map<string, { keys: Set<string>; at: number }>();
+const remember = (connection: string, v: unknown) => {
+  const keys = new Set(Keys.parse(v).keys);
+  raised.set(connection, { keys, at: Date.now() });
+  return keys;
+};
 
 /** Raises the need an answer names, or clears its organization's needs when the sign-in got through. Never fails the call it reports. */
 export async function noteAnswer(ctx: HostApi, path: string, r: Answer): Promise<void> {
@@ -58,17 +65,15 @@ export async function noteAnswer(ctx: HostApi, path: string, r: Answer): Promise
   try {
     const need = needOf(path, r);
     if (need) {
-      raised.set(connection, new Set(Keys.parse(await ctx.host("connection.need", need)).keys));
+      remember(connection, await ctx.host("connection.need", need));
       return;
     }
     // A search answers whatever an org's sign-on filters, and `partial-results` says it filtered: neither proves access.
     const org = ORG_OF.exec(path)?.[1]?.toLowerCase();
     if (r.status < 200 || r.status > 299 || !org || /^partial-results/i.test(r.headers["x-github-sso"] ?? "")) return;
-    let keys = raised.get(connection);
-    if (!keys) raised.set(connection, (keys = new Set(Keys.parse(await ctx.host("connection.need", {})).keys)));
-    for (const key of [`sso:${org}`, `restricted:${org}`]) {
-      if (keys.has(key)) raised.set(connection, (keys = new Set(Keys.parse(await ctx.host("connection.need", { key, clear: true })).keys)));
-    }
+    const known = raised.get(connection);
+    let keys = known && Date.now() - known.at < FRESH_MS ? known.keys : remember(connection, await ctx.host("connection.need", {}));
+    for (const key of [`sso:${org}`, `restricted:${org}`]) if (keys.has(key)) keys = remember(connection, await ctx.host("connection.need", { key, clear: true }));
   } catch (err) {
     process.stderr.write(`github: the connection need could not be reported: ${err instanceof Error ? err.message : String(err)}\n`);
   }

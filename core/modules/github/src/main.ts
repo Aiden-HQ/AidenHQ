@@ -62,8 +62,9 @@ export function github(api: Api): ModuleDef {
         if (c.success && c.data.connection === CONNECTION) await recordDelivered(c.data.tool, c.data.args, c.data.result, c.data.task, ctx);
         return {};
       },
-      // A write GitHub refused the sign-in: an organization's single sign-on or app restriction is a need the owner is told.
-      refused: async (input, ctx) => {
+      // GitHub's answer to a write sent with the sign-in: an organization's single sign-on or app restriction is a need the
+      // owner is told, and a success clears it.
+      answered: async (input, ctx) => {
         const c = z.object({ connection: z.string(), status: z.number(), headers: z.record(z.string(), z.string()), body: z.string(), path: z.string() }).safeParse(input);
         if (c.success && c.data.connection === CONNECTION) await noteAnswer(ctx, c.data.path, c.data);
         return {};

@@ -29,7 +29,7 @@ const PERMISSIONS: Record<Access, Record<string, string>> = {
 };
 
 // `owner/repo`, each part a name GitHub accepts: no `..`, no leading dash or dot.
-const PART = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
+const PART = /^(?!\.\.?$)[A-Za-z0-9_.-]{1,100}$/;
 export function repoParts(repo: string): [string, string] {
   const [owner, name, ...rest] = repo.split("/");
   if (rest.length || !owner || !name || !PART.test(owner) || !PART.test(name) || name.endsWith(".git")) throw new Error(`not a repository: ${repo.slice(0, 200)}`);
@@ -65,7 +65,7 @@ const OpenPulls = z.looseObject({
  * permissions asked, or undefined where the App is not set up, not installed there, or its installation has not accepted
  * one of them. It throws when the App is set up but unusable: a caller never sends as another identity instead.
  */
-export type AppMint = { token(repo: string, permissions: Record<string, "read" | "write">): Promise<string | undefined>; forget(repo: string): void };
+export type AppMint = { token(repo: string, permissions: Record<string, "read" | "write">): Promise<{ token: string; app: string } | undefined>; forget(repo: string): void };
 class NotSetUp extends Error {}
 
 // The App's id and key are read from the credential store on every mint (`github-app/app_id`, `github-app/key.pem`),
@@ -118,11 +118,15 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     const hit = tokens.get(k);
     if (hit && hit.expiresAt.getTime() - now() > TOKEN_SLACK_MS) return hit;
     const r = await call("POST", `/app/installations/${id}/access_tokens`, appJwt(c.id, c.key, now()), { repositories: [name], permissions });
-    if (r.status === 404 || r.status === 422) {
+    // A gone installation is a definite no; any other refusal (a 422 may be abuse protection) says nothing about coverage.
+    if (r.status === 404) {
       forget(repo);
       return undefined;
     }
-    if (r.status !== 201) throw new Error(`the GitHub App could not mint a token for ${repo} (GitHub said ${r.status})`);
+    if (r.status !== 201) {
+      forget(repo);
+      throw new Error(`the GitHub App could not mint a token for ${repo} (GitHub said ${r.status})`);
+    }
     const t = Token.parse(r.json);
     const minted = { token: t.token, expiresAt: new Date(Date.parse(t.expires_at) || now() + 3_600_000) };
     tokens.set(k, minted);
@@ -144,7 +148,8 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
       try {
         const inst = await installation(repo);
         if (inst.id === null || Object.entries(permissions).some(([p, l]) => (LEVEL[inst.permissions[p] ?? ""] ?? 0) < (LEVEL[l] ?? 3))) return undefined;
-        return (await mint(repo, permissions))?.token;
+        const t = await mint(repo, permissions);
+        return t ? { token: t.token, app: creds().id } : undefined;
       } catch (err) {
         if (err instanceof NotSetUp) return undefined;
         throw err;

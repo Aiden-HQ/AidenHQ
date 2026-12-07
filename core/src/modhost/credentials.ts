@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { canonicalJson, type Connection } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { append } from "../events/index.ts";
-import { APP_ACCOUNT } from "./app-account.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Credentials } from "./host-api.ts";
@@ -139,8 +138,6 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
 
   // The account a call means, or undefined when there is none by that name.
   const resolve = async (connection: string, account?: string): Promise<string | undefined> => {
-    // A connection's App account is minted by the kernel, never a saved token, whatever account names exist.
-    if (account === APP_ACCOUNT && connOf(connection)?.app) return undefined;
     const { rows } = await d.store.pool.query("select account, is_default from core.connection_accounts where workspace_id = $1 and connection = $2", [d.ws, connection]);
     const all = rows.map((r) => Row.parse(r));
     if (account === undefined || account === "default") return all.find((r) => r.is_default)?.account;

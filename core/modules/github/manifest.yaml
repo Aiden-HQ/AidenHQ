@@ -61,7 +61,7 @@ connections:
         - { path: "/repos/[^/]+/[^/]+/actions(?:/.*)?", permission: actions }
         - { path: "/repos/[^/]+/[^/]+/(?:contents|git|commits|compare|readme|tags|releases)(?:/.*)?", permission: contents }
         - { path: "/repos/[^/]+/[^/]+/branches(?:/[^/]+)?", permission: contents }
-        - { path: "/repos/[^/]+/[^/]+", permission: metadata }
+        - { path: "/repos/[^/]+/[^/]+(?:/collaborators/[^/]+/permission)?", permission: metadata }
     guide: "AidenHQ's GitHub tools: live issue and PR state, reviews, checks, a failed job's log, organization Projects (v2) boards (roadmaps, status, iterations: `github_project_read`). For code, commits, releases and search use github_official; Glean's `code_search` finds code across repos. Read GitHub through your `github_*` tools, or `gh` where your session has it (both authenticated); anonymous calls share a small per-server budget."
     health:
       tool: github_whoami

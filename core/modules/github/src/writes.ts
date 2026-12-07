@@ -1,5 +1,5 @@
 import { z } from "@aidenhq/core-sdk";
-import { HttpError, NAME, parseRef, ref, Refused, request, splitRepo, type GitHub, type Ref } from "./client.ts";
+import { errorDetail, HttpError, NAME, parse as parseBody, parseRef, ref, Refused, request, splitRepo, type GitHub, type Ref } from "./client.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { labelNames, threads } from "./reads.ts";
 import { publicText } from "./scrub.ts";
@@ -17,7 +17,7 @@ export const MUTATIONS = {
   resolve: "mutation($thread: ID!) { resolveReviewThread(input: { threadId: $thread }) { thread { id isResolved } } }",
 } as const;
 
-type Issue = { number: number; html_url: string; state: string; body?: string | null; user?: { login: string }; labels: (string | { name: string })[]; pull_request?: unknown };
+type Issue = { number: number; html_url: string; state: string; body?: string | null; user?: { login: string }; labels: (string | { name: string })[]; pull_request?: unknown; performed_via_github_app?: { id: number } | null };
 
 /** "🔍  Triage" and "triage" are the same status. */
 const statusKey = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -166,13 +166,18 @@ export const writes: Record<string, Write> = {
     async (a, { gh }) => {
       const r = parseRef(a);
       const base = `/repos/${r.owner}/${r.repo}/issues/${r.number}`;
-      const issue = await gh.get<Issue>(base);
+      const read = await gh.raw(base);
+      if (read.status >= 300) throw new HttpError(read.status, `GitHub ${read.status} for GET ${base}: ${errorDetail(parseBody(read.body))}`);
+      // as: GitHub's documented issue answer.
+      const issue = parseBody(read.body) as Issue;
       if (a.state && issue.pull_request) throw new Refused("pull requests aren't closed or reopened from here");
       if (a.body !== undefined && issue.pull_request) throw new Refused("a pull request's text isn't replaced from here");
       // A refresh never overwrites someone else's issue: only an AidenHQ-signed one opening with the new body's marker line.
       const marker = a.body === undefined ? undefined : /^<!-- [^\n]+ -->$/.exec((a.body.split("\n")[0] ?? "").trim())?.[0];
       // Opened by this connection's own account (anyone can type a signature), signed and opening with the marker.
-      const mine = a.body === undefined || (issue.user?.login !== undefined && issue.user.login.toLowerCase() === (await gh.get<{ login: string }>("/user")).login.toLowerCase());
+      // The App reads where it writes: an issue it opened names it (`performed_via_github_app`) when the read went as it.
+      const byApp = read.app !== undefined && String(issue.performed_via_github_app?.id ?? "") === read.app;
+      const mine = a.body === undefined || byApp || (issue.user?.login !== undefined && issue.user.login.toLowerCase() === (await gh.get<{ login: string }>("/user")).login.toLowerCase());
       if (a.body !== undefined && !(mine && marker && signedByUs(issue.body ?? "") && (issue.body ?? "").split("\n")[0]?.trim() === marker)) throw new Refused(`#${r.number} isn't an AidenHQ issue holding the marker line that opens the new body (an HTML comment); its text isn't replaced`);
       const current = labelNames(issue);
       const remove = (a.remove_labels ?? []).map((l) => current.find((c) => c.toLowerCase() === l.trim().toLowerCase())).filter((l): l is string => Boolean(l));

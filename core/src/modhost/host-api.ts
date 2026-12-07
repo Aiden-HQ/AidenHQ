@@ -6,7 +6,7 @@ import { z } from "zod";
 import { AgentNotice, append, NOTICE_EVENT, type OwnerNotice } from "../events/index.ts";
 import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
-import { APP_ACCOUNT, appNeed, type AppMint } from "./app-account.ts";
+import { appNeed, appOf, type AppMint } from "./app-account.ts";
 import { reportNeed } from "./status.ts";
 import type { ModDb, Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
@@ -99,7 +99,7 @@ type FetchArgs = z.infer<typeof Fetch>;
 // Builds the request a module asked for, with the injection the live invoke allows and nothing more. Credentials come
 // only from the kernel's record of the call (its bound connection and account), never from the worker's arguments;
 // a request carrying one may read (GET, HEAD, a declared read POST or a named query), never write.
-async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ url: URL; method: string; headers: Record<string, string>; body?: Buffer; token?: string; app?: true }> {
+async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ url: URL; method: string; headers: Record<string, string>; body?: Buffer; token?: string; app?: { id: string; target: string } }> {
   const m = call.module.manifest;
   // The module's own connection with its settings resolved: the worker's copy of the manifest still holds placeholders.
   const ownConnection = (name: string) => {
@@ -129,7 +129,7 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
   const method = a.graphql ? "POST" : (a.method ?? "GET");
   let injected = false;
   let token: string | undefined;
-  let asApp = false;
+  let asApp: { id: string; target: string } | undefined;
   if (a.credential) {
     if (!call.bound) refuse("this call is bound to no connection, so it carries no credential");
     const bound = call.bound ?? refuse("unreachable");
@@ -151,10 +151,10 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
       // the connection's own sign-in; a broken App fails the read rather than switch identity. A call bound to the App
       // (a write's recheck) reads as the owner where the App can't.
       const need = conn.app && d.app && !a.graphql && (method === "GET" || method === "HEAD") ? appNeed(conn, method, url) : undefined;
-      let minted: string | undefined;
+      let minted: { token: string; app: string } | undefined;
       if (need && d.app) minted = await d.app.token(need.target, need.permissions).catch((err: unknown) => refuse(`${bound.connection}'s App can't be used: ${err instanceof Error ? err.message : String(err)}`));
-      asApp = minted !== undefined;
-      const creds = minted ? { authorization: `Bearer ${minted}` } : ((await d.credentials.headers(bound.account === APP_ACCOUNT && conn.app ? { connection: bound.connection, account: "default" } : bound)) ?? missing());
+      if (minted && need) asApp = { id: minted.app, target: need.target };
+      const creds = minted ? { authorization: `Bearer ${minted.token}` } : ((await d.credentials.headers(appOf(bound.account) !== undefined ? { connection: bound.connection, account: "default" } : bound)) ?? missing());
       for (const k of Object.keys(creds)) if (Object.keys(headers).some((h) => h.toLowerCase() === k.toLowerCase())) refuse(`header ${k} is the kernel's to set`);
       Object.assign(headers, creds);
     }
@@ -188,7 +188,7 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
   const body = a.body_base64 !== undefined ? Buffer.from(a.body_base64, "base64") : a.body !== undefined ? Buffer.from(a.body) : undefined;
   // The same spelling the executor sends: the token's `:` stays literal, as Telegram expects.
   if (token) url.pathname = url.pathname.split(TOKEN_SLOT).join(encodeURIComponent(token).replace(/%3A/gi, ":"));
-  return { url, method, headers, ...(body ? { body } : {}), ...(token ? { token } : {}), ...(asApp ? { app: true as const } : {}) };
+  return { url, method, headers, ...(body ? { body } : {}), ...(token ? { token } : {}), ...(asApp ? { app: asApp } : {}) };
 }
 
 export function hostFns(d: HostDeps): Map<string, HostFn> {
@@ -277,7 +277,9 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
         throw new Error(clean(err instanceof Error ? err.message : String(err)));
       });
       const text = res.body.toString("utf8");
-      return { status: res.status, headers: token ? Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, clean(v)])) : res.headers, body: clean(text), ...(r.app ? { app: true } : {}) };
+      // A refused App token is dropped, so the next read mints a fresh one; this read is never sent again as the owner.
+      if (r.app && (res.status === 401 || res.status === 403)) d.app?.forget(r.app.target);
+      return { status: res.status, headers: token ? Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, clean(v)])) : res.headers, body: clean(text), ...(r.app ? { app: r.app.id } : {}) };
     } finally {
       e.done();
     }
@@ -420,7 +422,8 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
   add(
     "connection.need",
     z.strictObject({ key: z.string().regex(/^[A-Za-z0-9_.:\/-]{1,120}$/).optional(), label: z.string().min(1).max(80).optional(), value: z.string().min(1).max(300).optional(), hint: z.url({ protocol: /^https$/ }).max(500).optional(), clear: z.literal(true).optional() }),
-    hasHttp,
+    // Its words become a kernel notice to the owner: never a third-party module's.
+    (m) => m.tier !== "third-party" && hasHttp(m),
     async (call, a) => {
       const bound = call.bound ?? refuse("a need is raised only from a call bound to one of the module's connections");
       if (d.registry.ownerOf(bound.connection)?.name !== call.module.name) refuse(`connection ${bound.connection} is not this module's`);
