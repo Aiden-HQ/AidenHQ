@@ -31,9 +31,7 @@ export type SandboxOpts = {
   openrouterKey(): string | undefined;
   image(): string;
   skillDir?(ws: WorkspaceId, id: string): string | undefined;
-  // The harness a session runs; absent, Claude Code on the owner's plan when the install's model provider is Claude, else
-  // Codex on OpenRouter.
-  harness?(agent: { models: unknown }, ws: WorkspaceId): SessionHarness;
+  harness?(agent: { models: unknown }, plan: boolean): SessionHarness;
   // Phase 5's live `computers_max`; absent, the settings view's value, else the host's memory in GB / 1.5 within 4..64.
   computersMax?(ws: WorkspaceId): number;
   upstream?: string;

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { codeHostFor, localCodeHost } from "../../src/sandbox/index.ts";
-import { grant, type AttemptCtx } from "../../src/work/index.ts";
+import { comment, grant, resumeWait, type AttemptCtx } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
@@ -118,4 +118,28 @@ test("a plan session that failed for another reason leaves the login alone", asy
   results.set(row.id, { ...failed("You've hit your session limit", 0), why: "setup failed: GET /login returned 500" });
   await until("the session to exit", async () => (await x.q("select state from core.sandboxes where id = $1", [row.id]))[0]?.state !== "launching" || undefined, 30_000);
   expect((await x.q("select status from core.connections where workspace_id = $1 and name = 'claude'", [x.ws]))[0]?.status).toBe("connected");
+});
+
+test("a plan session isn't continued once the owner turns the plan off", async () => {
+  const { x, provider, launch } = await setup();
+  await provider("claude");
+  const row = await launch("eng");
+  const [r] = await x.q("select agent_id, task_id, wait from core.sandboxes where id = $1", [row.id]);
+  // The box ends having saved checkpoint 2, and the launching attempt collects it.
+  await x.tx(async (t) => {
+    await t.tx.query(`update core.sandboxes set state = 'exited', result = '{"exit":"stopped","checkpoint":2}', ended_at = now() where id = $1`, [row.id]);
+    await resumeWait(t, r.wait, { exited: true });
+  });
+  await until("the first session collected", async () => (await x.q("select state from core.sandboxes where id = $1", [row.id]))[0]?.state === "collected" || undefined);
+  await x.settled(r.task_id);
+  await provider("openrouter");
+  const got: unknown[] = [];
+  x.bodies.set(r.agent_id, async (c: AttemptCtx) => {
+    got.push(await x.core.sandbox?.code?.run(c, "again", { repo: "local/demo", branch: "agent/t/eng", prompt: "p", continue: row.id }));
+    return {};
+  });
+  await x.tx((t) => comment(t, r.task_id, { body: "go on", by: x.owner }));
+  await until("the continuation's answer", async () => got[0]);
+  expect(got[0]).toMatchObject({ kind: "refused", code: "provider_changed" });
+  expect(await x.q("select 1 from core.sandboxes where task_id = $1", [r.task_id])).toHaveLength(1);
 });

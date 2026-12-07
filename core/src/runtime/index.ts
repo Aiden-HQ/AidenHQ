@@ -15,7 +15,7 @@ import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { validZone } from "../schedule/index.ts";
 import { importBody } from "../cutover/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
-import { checkResult, CODE, codePush, codeSession, gitCache, localChanges, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, openRouterHarness, planHarness, readTools, runCheck, sandboxRoutes, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type SessionHarness } from "../sandbox/index.ts";
+import { checkResult, CODE, codePush, codeSession, gitCache, localChanges, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type SessionHarness } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
@@ -250,7 +250,7 @@ export async function startCore(
   }
   const code =
     sb && git && launcher
-      ? codeSession({ store, codeHost: sb.codeHost, git, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, limits, launcher, boxUrl: sb.launcher.boxUrl, baseImage: sb.image, now, harness: sb.harness ?? ((agent, ws) => (view.get(ws, "model_provider") === "claude" ? planHarness(agent) : openRouterHarness(agent))), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) })
+      ? codeSession({ store, codeHost: sb.codeHost, git, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, limits, launcher, boxUrl: sb.launcher.boxUrl, baseImage: sb.image, now, ...(sb.harness ? { harness: sb.harness } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) })
       : undefined;
   if (sb) {
     const { rows } = await store.pool.query("select id from core.workspaces");

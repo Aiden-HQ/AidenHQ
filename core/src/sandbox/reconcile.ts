@@ -236,7 +236,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     if ("busy" in out) return false;
     if ("refused" in out) {
       console.error(`sandbox: the launcher refused ${r.id}: ${out.refused}`);
-      await exited({ ...r, gen }, { exit: "lost", why: "no_computer", checkpoint: null }, r.stop_reason);
+      // A plan session with no Claude sign-in says so; any other refusal is a computer that couldn't start.
+      await exited({ ...r, gen }, { exit: "lost", why: out.refused.startsWith("refused: claude_signed_out") ? "claude_signed_out" : "no_computer", checkpoint: null }, r.stop_reason);
       return "refused";
     }
     return true;

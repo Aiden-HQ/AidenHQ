@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { PLAN_LOGIN, type SessionSpec } from "../../launcher/protocol.ts";
 import { saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
 
@@ -10,10 +10,10 @@ const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 // The prompt goes on stdin as a stream-json user line (the protocol that also takes steering messages mid-turn, which
 // `--replay-user-messages` acknowledges when consumed). The MCP config names the token by its env var, so no token is
 // written to disk.
-export function claudeArgv(spec: SessionSpec, mcpConfig: string, resume: string | null): string[] {
+export function claudeArgv(spec: SessionSpec, mcpConfig: string, resume: string | null, plugin?: string): string[] {
   return ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--replay-user-messages", "--verbose", "--mcp-config", mcpConfig, "--strict-mcp-config", "--setting-sources", "",
     "--tools", TOOLS.join(","), "--permission-mode", "bypassPermissions", "--model", spec.model, ...(EFFORTS.includes(spec.effort) ? ["--effort", spec.effort] : []), ...(resume ? ["--resume", resume] : []),
-    ...(spec.plan ? ["--max-budget-usd", String(spec.plan.budgetUsd)] : [])];
+    ...(spec.plan ? ["--max-budget-usd", String(spec.plan.budgetUsd)] : []), ...(plugin ? ["--plugin-dir", plugin] : [])];
 }
 
 // The box is the sandbox: IS_SANDBOX lets Claude Code's bypass mode run as the launcher's uid, which is root in the standard deployment.
@@ -41,9 +41,16 @@ export const claude: Harness = {
     const mcp = join(o.stateDir, "mcp.json");
     writeFileSync(mcp, JSON.stringify({ mcpServers: { aidenhq: { type: "http", url: `${spec.kernelUrl}/mcp`, headers: { Authorization: "Bearer ${AIDENHQ_SANDBOX_TOKEN}" } } } }), { mode: 0o600 });
     const env = claudeEnv(process.env, spec, o.stateDir, o.token);
+    // On the plan the config folder is the login's, so the session's own skills come as a plugin of only that folder (legacy).
+    let plugin: string | undefined;
+    if (spec.plan && existsSync(join(o.stateDir, "skills"))) {
+      plugin = join(o.stateDir, "plugin");
+      mkdirSync(plugin, { recursive: true });
+      if (!existsSync(join(plugin, "skills"))) symlinkSync(join(o.stateDir, "skills"), join(plugin, "skills"));
+    }
     let session: string | null = o.resume;
     const outcome: { r: { final: string; error: boolean } | null; cost: number } = { r: null, cost: 0 };
-    const proc = startProcess(claudeArgv(spec, mcp, o.resume), {
+    const proc = startProcess(claudeArgv(spec, mcp, o.resume, plugin), {
       ...o,
       cwd: o.workdir,
       env,

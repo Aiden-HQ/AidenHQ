@@ -71,7 +71,9 @@ export type SessionDeps = {
   boxUrl: string;
   // The computer image, every repo image's base.
   baseImage(): string;
-  harness?(agent: { models: unknown }, ws: WorkspaceId): SessionHarness;
+  // The harness a session runs, given whether the owner chose the Claude plan (read in the launch transaction); absent,
+  // `planHarness` on the plan, else `openRouterHarness`.
+  harness?(agent: { models: unknown }, plan: boolean): SessionHarness;
   trueUp?: TrueUp;
   now(): Date;
 };
@@ -230,6 +232,9 @@ export function codeSession(d: SessionDeps): CodeSession {
     const out = await store.tx(async (tx): Promise<{ id: SandboxId; deadline: string } | Refusal> => {
       const limits = await d.limits(tx, a.ws);
       const az = await authorize(tx, ref, { connection: CODE, tool: "code_session" }, limits);
+      // The owner's choice as saved, read in the transaction that records the launch (never a cache that lags a switch).
+      const chosen = await tx.query("select value from core.settings where workspace_id = $1 and key = 'model_provider'", [a.ws]);
+      const plan = chosen.rows[0]?.value === "claude";
       if (az.kind === "refused") return refuse(az.code, az.why);
       // A base that is not the existing branch's tip would drop its commits: refused, after authority is rechecked.
       if (args.base && branchTip && branchTip !== args.base && !args.continue) return refuse("branch_exists", `\`${args.branch}\` already exists: work on it without a base, or name a new branch`);
@@ -249,6 +254,8 @@ export function codeSession(d: SessionDeps): CodeSession {
         }
         if (spec.data.branch !== args.branch) return refuse("continue_branch", `that session worked on \`${spec.data.branch}\`: continue it there`);
         prevUntrusted = prev.untrusted;
+        // The owner turned the plan off: its saved conversation is in the plan login's folder, which this box won't get.
+        if (prev.provider === "claude" && !plan) return refuse("provider_changed", "that session ran on the Claude plan, which is no longer the model provider: start a new session on the branch");
         continuedOn = spec.data.harness;
         continuedPlan = prev.provider === "claude";
         base = spec.data.base;
@@ -268,7 +275,7 @@ export function codeSession(d: SessionDeps): CodeSession {
       if (foreign) await markUntrusted(tx, a.ws, a.task, `a session started at ${args.base}, outside ${args.repo}'s own branches`);
       const { rows } = await tx.query("select name, models, skills from core.agents where workspace_id = $1 and id = $2", [a.ws, a.agent]);
       const agent = z.object({ name: z.string(), models: z.unknown(), skills: z.array(z.string()) }).parse(rows[0]);
-      const picked = (d.harness ?? openRouterHarness)({ models: agent.models }, a.ws);
+      const picked = (d.harness ?? ((g, on) => (on ? planHarness(g) : openRouterHarness(g))))({ models: agent.models }, plan);
       // A continuation of an OpenRouter session stays on OpenRouter: its saved state is not in the plan login's folder.
       const h = continuedOn && !continuedPlan && picked.provider === "claude" ? openRouterHarness({ models: agent.models }) : picked;
       const deadline = new Date(d.now().getTime() + (args.timeoutMin ?? 120) * 60_000);
@@ -414,7 +421,7 @@ function completionOf(raw: unknown): SessionResult | Synthesized {
   if (r.success) return r.data;
   const s = z
     .union([
-      z.object({ exit: z.literal("lost"), why: z.enum(["missing", "no_result", "no_computer", "unobserved"]), checkpoint: z.number().nullable() }),
+      z.object({ exit: z.literal("lost"), why: z.enum(["missing", "no_result", "no_computer", "unobserved", "claude_signed_out"]), checkpoint: z.number().nullable() }),
       z.object({ exit: z.literal("harness_failed"), why: z.literal("oom"), checkpoint: z.number().nullable() }),
       z.object({ exit: z.literal("stopped"), checkpoint: z.number().nullable() }),
     ])
