@@ -438,6 +438,12 @@ test("a poll of the bot's workspace attests the paired owner, never the signed-i
   for (const paired of [{}, { user: "UPAIRED" }]) expect((await mine(paired)).every((e) => e.from_owner === false)).toBe(true);
 });
 
+test("a conversation gone for good is an empty page, but a missing permission fails loudly", async () => {
+  const failing = (code: string): Env => ({ ...homeEnv(tapeEnv()), api: async (m) => Promise.reject(new SlackError(m, code)) });
+  expect(await fetchScope(failing("channel_not_found"), "D1", from("D1"), {})).toEqual({ page: { items: [], done: true } });
+  for (const code of ["missing_scope", "access_denied"]) await expect(fetchScope(failing(code), "D1", from("D1"), {})).rejects.toThrow(code);
+});
+
 test("the weekly pass reads the threads of stored roots history no longer lists", async () => {
   const env = homeEnv(tapeEnv({ stored: (name) => (name === "roots" ? [{ ts: "1690000000.000100" }] : []) }));
   const api = env.api;

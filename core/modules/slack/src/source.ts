@@ -162,7 +162,7 @@ export const start = (since: Date | "now", now: number): StartResult => ({ kind:
 // A time source is only ever given time windows (the host's `From` time forms).
 export type From = { since: string; until?: string | undefined; page?: string | undefined };
 const iso = (ms: number) => new Date(ms).toISOString();
-const PERMANENT = /channel_not_found|not_in_channel|missing_scope|is_archived|access_denied/;
+const PERMANENT = /^(channel_not_found|not_in_channel|is_archived)$/;
 // A thread Slack can't resolve doesn't make its channel unreadable.
 const GONE_THREAD = /thread_not_found/;
 
