@@ -63,11 +63,11 @@ async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reac
     ada,
     agent: async (key: string, name: string) => (await w.q("insert into core.agents (workspace_id, key, name, model) values ($1, $2, $3, 'test') returning id", [w.ws, key, name]))[0].id as AgentId,
     // One message as the source posts it, appended as the page transaction would (connection and actor host-bound).
-    post: (m: { id: string; text: string; owner?: boolean; author?: string; resource?: string; thread?: string; to_agent?: string; connection?: string }) =>
+    post: (m: { id: string; text: string; owner?: boolean; author?: string; resource?: string; thread?: string; to_agent?: string; connection?: string; data?: Record<string, unknown> }) =>
       w.tx((x) => {
         const connection = m.connection ?? CONN;
         const attests = connection === CONN;
-        const body = { id: m.id, kind: "message", resource: m.resource ?? "D1", text: m.text, author: m.author ?? (m.owner ? "UOWNER" : "U9"), connection, account: "acct", ...(m.owner === undefined ? {} : { from_owner: m.owner }), ...(m.thread ? { thread: m.thread } : {}), ...(m.to_agent ? { to_agent: m.to_agent } : {}) };
+        const body = { id: m.id, kind: "message", resource: m.resource ?? "D1", text: m.text, author: m.author ?? (m.owner ? "UOWNER" : "U9"), connection, account: "acct", ...(m.owner === undefined ? {} : { from_owner: m.owner }), ...(m.thread ? { thread: m.thread } : {}), ...(m.to_agent ? { to_agent: m.to_agent } : {}), ...(m.data ? { data: m.data } : {}) };
         return append(x.tx, x.ws, { source: connection, sourceId: m.id, kind: "message", actor: { kind: "connector", connection, externalId: body.author, attestedOwner: m.owner === true && attests }, body });
       }),
     intakeInputs: () => w.q("select body, authority, sender from core.inputs where task_id = $1 and key like 'event:%' order by revision", [standing]),
@@ -387,4 +387,15 @@ test("a to_agent field from a connection that does not attest opens no task, eve
     await pass(s.w);
     expect(await s.claims()).toEqual([]);
     expect(await s.tasksOf(s.ada)).toEqual([]);
+  }));
+
+test("the owner's mail to an agent's address that also says cc <the same agent> summons it once", () =>
+  run({ reaction: false }, async (s) => {
+    // One mail, two events: the address's own, and the mailbox's copy naming the agents the address already reached.
+    await s.post({ id: "d1:ada", text: "cc Ada the invoice", owner: true, to_agent: "ada", author: "owner@corp.test", resource: "acct:ada@x", thread: "t1" });
+    await s.post({ id: "d1", text: "cc Ada the invoice", owner: true, author: "owner@corp.test", resource: "acct", thread: "t1", data: { agent_address: ["ada"] } });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    expect(await s.claims()).toHaveLength(1);
+    expect(await s.tasksOf(s.ada)).toHaveLength(1);
   }));
