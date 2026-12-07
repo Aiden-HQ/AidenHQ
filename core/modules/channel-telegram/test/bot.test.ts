@@ -12,6 +12,8 @@ import { until } from "../../../test/until.ts";
 import { chat } from "../src/chat.ts";
 import { sendNotice } from "../src/notice.ts";
 import { FILE_FAILED, FILE_TOO_BIG, IMAGE_FORMAT, NOT_HEARD, VOICE_OFF } from "../src/media.ts";
+import { declsOf } from "../../../src/runtime/board.ts";
+import { botLink } from "../src/pair.ts";
 import { listen, type ListenHost } from "../src/updates.ts";
 
 const here = new URL("..", import.meta.url).pathname;
@@ -318,6 +320,33 @@ test("a long transcript is echoed clipped to one notice and delivered whole", ()
   const reply = out[1];
   expect(reply?.kind === "reply" ? reply.body : "").toBe(`(voice note, transcribed) ${heard}`);
 });
+
+test("the board's pairing shows whether the owner is paired, and the module answers the bot's link from getMe", async () => {
+  h = await botWorld();
+  const x = h;
+  expect(await x.host.pairing.status("telegram_bot")).toEqual({ paired: false });
+  expect(await x.host.pairing.status("nope")).toMatchObject({ code: "unknown_connection" });
+  // No bot token is saved here, so the link can't be made: the code still comes, for the owner to send by hand.
+  const r = await x.host.pairing.mint("telegram_bot");
+  if ("kind" in r) throw new Error(r.why);
+  expect(r.link).toBeUndefined();
+  expect(r.command).toBe(`/start ${r.code}`);
+  await message(x, { text: `/start ${r.code}` });
+  expect(await x.host.pairing.status("telegram_bot")).toMatchObject({ paired: true, paired_at: expect.any(String) });
+  // The link is the bot's own address with the code as /start's argument (the board appends it).
+  const seen: string[] = [];
+  const ask = (body: string) => botLink({}, { http: { fetch: async (a: { url: string; credential?: boolean }) => (seen.push(`${a.credential ? "cred " : ""}${a.url}`), { status: 200, headers: {}, body }) } } as never);
+  expect(await ask('{"ok":true,"result":{"username":"my_aiden_bot"}}')).toEqual({ link: "https://t.me/my_aiden_bot?start=" });
+  expect(seen).toEqual(["cred https://api.telegram.org/bot<token>/getMe"]);
+  await expect(ask('{"ok":false}')).rejects.toThrow("getMe failed");
+}, 60_000);
+
+test("a connected bot that is not paired yet is still offered its setup", async () => {
+  h = await botWorld();
+  const x = h;
+  const decl = declsOf(x.host.registry.modules.values(), undefined).find((d) => d.name === "telegram_bot");
+  expect(decl?.pairs).toBe(true);
+}, 60_000);
 
 const press = (callback: string, extra: Record<string, unknown> = {}) => [{ position: "9", kind: "callback", actor: { kind: "connector", attestedOwner: true }, body: { text: callback, data: { callback, ...extra } }, source: "telegram_bot" }];
 const ID = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";

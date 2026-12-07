@@ -26,6 +26,13 @@ export type GitCache = {
   // only, so a symbolic link is a file holding its target and a submodule a file holding `Subproject commit <sha>` (git
   // diff's words): inert data that still shows a change to either. The caller removes the file once used.
   archive(repo: string, sha: string, prefix: string): Promise<{ file: string; done(): void }>;
+  // An app build's context: a tar of the folder `dir` at `sha` as git stores it (links kept as links, a submodule an empty
+  // folder, as a checkout without submodules), the commit fetched by its sha if missing. Undefined when the commit has no such
+  // folder; refused past `max` bytes of files. The caller removes the file once used.
+  appContext(repo: string, sha: string, dir: string, max: number): Promise<{ file: string; done(): void } | undefined>;
+  // The commit a pull request's head names on the remote now (`refs/pull/<n>/head`; the local code host's
+  // `refs/changes/<n>/head`), null when it has none.
+  prHead(repo: string, pr: number): Promise<string | null>;
   // A session's final state bundle, fetched into `refs/aidenhq/push/<id>` (outside refs/heads, so a fetch never prunes it):
   // the commit it holds, or undefined when the bundle does not apply. `dropRef` releases it once the push is decided.
   importBundle(repo: string, file: string, id: string): Promise<string | undefined>;
@@ -270,6 +277,40 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         throw e;
       }
       return { file, done: () => rmSync(d, { recursive: true, force: true }) };
+    },
+    appContext: async (repo, sha, dir, max) => {
+      if (!SHA.test(sha)) throw new Error(`${sha} is not a full commit sha`);
+      if (!(await has(repo, sha))) await fetchRepo(repo, sha);
+      const tree = `${sha}:${dir === "." ? "" : dir}`;
+      if ((await git(repo, ["cat-file", "-t", tree])).out.toString("utf8").trim() !== "tree") return undefined;
+      // The commit's own bytes, whatever its `.gitattributes` say (info/attributes outranks them).
+      mkdirSync(join(pathOf(repo), "info"), { recursive: true });
+      writeFileSync(join(pathOf(repo), "info", "attributes"), "* -export-ignore -export-subst -ident -text -eol -filter -working-tree-encoding\n");
+      const sizes = await git(repo, ["ls-tree", "-r", "-l", "-z", tree]);
+      if (sizes.code !== 0) throw new Error(`git ls-tree on ${repo} failed: ${sizes.err.trim().slice(0, 300)}`);
+      // Each entry's bytes and its tar header and padding: what the archive will hold.
+      const entries = sizes.out.toString("utf8").split("\0").filter(Boolean);
+      const total = entries.reduce((n, e) => n + (Number(e.split("\t")[0]?.trim().split(/\s+/)[3]) || 0) + 1024, 0);
+      if (total > max) throw new Error(`${repo}'s ${dir} at ${sha.slice(0, 12)} holds ${entries.length} files of ${total} bytes, more than a build context may (${max})`);
+      const d = mkdtempSync(join(tmp, "c-"));
+      const file = join(d, "context.tar");
+      try {
+        await ok(repo, ["archive", "--format=tar", "-o", file, tree]);
+      } catch (e) {
+        rmSync(d, { recursive: true, force: true });
+        throw e;
+      }
+      return { file, done: () => rmSync(d, { recursive: true, force: true }) };
+    },
+    async prHead(repo, pr) {
+      const want = repo.startsWith("local/") ? `refs/changes/${pr}/head` : `refs/pull/${pr}/head`;
+      const { token } = await codeHost.token(repo, "read");
+      const out = await ok(repo, ["ls-remote", "--", codeHost.remote(repo), want], token);
+      for (const line of out.split("\n")) {
+        const [sha, name] = line.split("\t");
+        if (name === want && sha && SHA.test(sha)) return sha;
+      }
+      return null;
     },
     importBundle: (repo, file, id) =>
       serial(repo, async () => {

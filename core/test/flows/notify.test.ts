@@ -65,7 +65,7 @@ function realModules(root: string, base: string, host: string) {
   }
 }
 
-async function world(o: { modules?: string[]; http?: boolean; review?: boolean } = {}) {
+async function world(o: { modules?: string[]; http?: boolean; review?: boolean; origin?: string } = {}) {
   vendor = await fakeHttp();
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-notify-"));
@@ -75,7 +75,7 @@ async function world(o: { modules?: string[]; http?: boolean; review?: boolean }
   const x = await hostWorld({
     dirs: { official: root },
     livenessMs: 10_000,
-    ...(o.http ? { withBoard: true } : {}),
+    ...(o.http ? { withBoard: o.origin ? { listen: { port: 0 }, origin: o.origin } : true } : {}),
     ...(o.review ? { review: async () => ({ decision: "approve" as const, reason: "test" }) } : {}),
     net: netPolicy({ allow: [host], allowHttp: true }),
     credentials: { "slack_bot/default": { authorization: "Bearer xoxb-test" }, "slack_config/default": { authorization: "Bearer xoxe.xoxp-test" } },
@@ -272,7 +272,8 @@ test("a test goes through one channel alone and reports what it answered", async
 }, 60_000);
 
 test("slack create-app is an owner write", async () => {
-  const { x, v } = await world({ http: true });
+  // On a board at an https IPv4 address: Slack refuses an IP as a redirect host, so the app is made with the sign-in name.
+  const { x, v } = await world({ http: true, origin: "https://203.0.113.9" });
   v.state.answer = () => ({ status: 200, body: { ok: true, app_id: "A0APP1", credentials: { client_id: "1.2", client_secret: "app-secret-value", signing_secret: "signing-secret-value" } } });
   const http = x.core.http;
   if (!http) throw new Error("no http listener");
@@ -286,7 +287,7 @@ test("slack create-app is an owner write", async () => {
   const signedIn = await id.signIn({ ...owner, totp: await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp() });
   if (!("cookie" in signedIn)) throw new Error(signedIn.why);
   const press = (cookie: string, request = "press-0001") =>
-    fetch(`${http.url}/api/connections/setup/slack`, { method: "POST", headers: { cookie, origin: http.url, "content-type": "application/json" }, body: JSON.stringify({ flow: "slack", step: "create_app", request, input: { name: "Acme" } }) });
+    fetch(`${http.url}/api/connections/setup/slack`, { method: "POST", headers: { cookie, origin: "https://203.0.113.9", "content-type": "application/json" }, body: JSON.stringify({ flow: "slack", step: "create_app", request, input: { name: "Acme" } }) });
 
   // No owner session: refused, and nothing reaches Slack.
   expect((await press("")).status).toBe(401);
@@ -307,6 +308,7 @@ test("slack create-app is an owner write", async () => {
   expect(v.seen.map((s) => s.path)).toEqual(["/api/apps.manifest.create"]);
   const manifest: unknown = JSON.parse(String((JSON.parse(v.seen[0]?.body.toString() ?? "{}") as { manifest?: string }).manifest));
   expect(manifest).toMatchObject({ display_information: { name: "AidenHQ (acme)" } });
+  expect(manifest).toMatchObject({ oauth_config: { redirect_urls: ["http://localhost:3121/slack/callback", "https://0-signin.203-0-113-9.sslip.io/slack/callback"] } });
   // The app's new secrets are never recorded: only the kept fields of Slack's answer.
   const writes = await x.q("select origin, state, outcome from core.writes where workspace_id = $1 and tool = 'create_app'", [x.ws]);
   expect(writes).toEqual([{ origin: { kind: "owner", user }, state: "delivered", outcome: { ok: true, app_id: "A0APP1" } }]);

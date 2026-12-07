@@ -342,6 +342,21 @@ export type RunResult = z.infer<typeof RunResult>;
 export const Hint = z.object({ id: RunId, gen: z.number().int().positive(), exitCode: z.number().int().nullable() }).strict();
 export type Hint = z.infer<typeof Hint>;
 
+// An app image built from source (core/launcher/appbuild.ts): known by its build id (the kernel's key of app, repo, folder
+// and commit) and tagged `aidenhq-app/<app>:<id>` by the launcher alone. Ready while that tag names an image, building
+// while the launcher's build runs, failed while its log is kept, else missing.
+export const APP_IMAGE = "aidenhq-app/";
+export const BuildId = z.string().regex(/^ab-[0-9a-f]{40}$/, "an app build id");
+export const ImageApp = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "an app name");
+export const AppBuildView = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("ready"), image: z.string().regex(/^sha256:[0-9a-f]{64}$/) }).strict(),
+  z.object({ state: z.literal("building"), since: z.number() }).strict(),
+  z.object({ state: z.literal("failed"), log: z.string() }).strict(),
+  z.object({ state: z.literal("missing") }).strict(),
+]);
+export type AppBuildView = z.infer<typeof AppBuildView>;
+export const appImageTag = (app: string, id: string) => `${APP_IMAGE}${ImageApp.parse(app)}:${BuildId.parse(id)}`;
+
 // Every prebuilt repo image's tag starts here: such an image is local only, never pulled.
 export const REPO_IMAGE = "aidenhq-repo/";
 

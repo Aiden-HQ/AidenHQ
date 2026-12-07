@@ -6,6 +6,7 @@ import { HttpStatusError, SignInRequired } from "./kernel";
 import { connectionsApi, type SetupFlows } from "./kernel-connections";
 import { uuid } from "./kernel-chat";
 import { subscribe } from "./events";
+import { QrCode } from "./Connect";
 import { Markdown } from "./markdown";
 import { QUERIES, useQuery } from "./queries";
 import { Banner, Button, Field, Input, PageHeader, Segmented } from "./ui";
@@ -30,7 +31,8 @@ const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : e i
 export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
   const [flows, setFlows] = useState<Flow[] | null | undefined>(undefined);
   const [error, setError] = useState("");
-  const tile = useQuery(QUERIES.connections, onSignIn).data;
+  const tiles = useQuery(QUERIES.connections, onSignIn);
+  const tile = tiles.data;
   const mine = [...(tile?.tiles ?? []), ...(tile?.added ?? [])].find((t) => t.module === module);
   useEffect(() => {
     let live = true;
@@ -40,10 +42,10 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
     );
     return () => void (live = false);
   }, [module, onSignIn]);
-  const body = !flows ? (
-    <p className="setup-hint" role="status">{error ? `Couldn't load setup: ${error}` : flows === null ? "This module has no setup." : "Loading…"}</p>
+  const body = !flows || !tile ? (
+    <p className="setup-hint" role="status">{error || tiles.error ? `Couldn't load setup: ${error || tiles.error}` : flows === null ? "This module has no setup." : "Loading…"}</p>
   ) : (
-    <Ways module={module} flows={flows} onDone={onDone} onSignIn={onSignIn} done={mine?.setup?.done === true} inline={inline} />
+    <Ways module={module} flows={flows} onDone={onDone} onSignIn={onSignIn} done={mine?.setup?.done === true} unpaired={mine?.view.action?.label === "Finish pairing"} inline={inline} />
   );
   if (inline) return body;
   return (
@@ -57,7 +59,7 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
   );
 }
 
-function Ways({ module, flows, done, inline, onDone, onSignIn }: { module: string; flows: Flow[]; done: boolean; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
+function Ways({ module, flows, done, unpaired, inline, onDone, onSignIn }: { module: string; flows: Flow[]; done: boolean; unpaired: boolean; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
   // A link or an error that names a step (`?step=audience`) opens the way whose instructions hold it.
   const [way, setWay] = useState((flows.find((f) => f.id === requestedFlow()) ?? flows.find((f) => f.steps.some((s) => names(s, requestedStep()))) ?? flows[0])?.id ?? "");
   const flow = flows.find((f) => f.id === way) ?? flows[0];
@@ -74,7 +76,8 @@ function Ways({ module, flows, done, inline, onDone, onSignIn }: { module: strin
     addEventListener("hashchange", go);
     return () => removeEventListener("hashchange", go);
   }, [flows, way]);
-  const [finished, setFinished] = useState<Record<string, number>>({});
+  // Saved but not paired (the tile says "Finish pairing"): the page opens at the pairing step, not at the token prompt.
+  const [finished, setFinished] = useState<Record<string, number>>(() => (unpaired ? Object.fromEntries(flows.map((f) => [f.id, Math.max(0, f.steps.findIndex((s) => s.pairs))])) : {}));
   const n = finished[way] ?? 0;
   if (!flow) return <p className="setup-hint">This module has no setup.</p>;
   const complete = done || n >= flow.steps.length;
@@ -110,6 +113,7 @@ function Step({ n, title, state, children }: { n: number; title: string; state: 
 
 function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: string; flow: string; step: StepDecl; n: number; state: "open" | "done" | "wait"; onDone: () => void; onSignIn: () => void }) {
   const [value, setValue] = useState("");
+  const [asked, setAsked] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // This action press's own id: the kernel runs a press once however often it is sent.
@@ -138,11 +142,12 @@ function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: 
   // The wait is over once one of this module's connections reads connected after a `connections` event (any event: a burst
   // keeps only its last one, and a problem or another module's change must not count as a sign-in).
   useEffect(() => {
-    if (step.kind !== "wait" || state !== "open") return;
+    // A pairing step ends when its own pairing lands: a connection event (the token just saved) must not end it.
+    if (step.kind !== "wait" || step.pairs || state !== "open") return;
     return subscribe(["connections"], () =>
       void connectionsApi.list().then((c) => c.tiles.some((t) => t.module === module && t.view.state === "connected") && onDone(), () => {}),
     );
-  }, [step.kind, state, module, onDone]);
+  }, [step.kind, step.pairs, state, module, onDone]);
   return (
     <Step n={n} title={step.title ?? words(step.id)} state={state}>
       {step.text && (state === "open" || names(step, requestedStep())) && <Steps text={step.text} />}
@@ -161,10 +166,83 @@ function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: 
           ))}
         </div>
       )}
-      {state === "open" && step.kind === "action" && <Button variant="primary" disabled={busy} onClick={() => void run()}>{words(step.id)}</Button>}
-      {state === "open" && step.kind === "wait" && <p className="devsign-wait" role="status"><span className="devsign-pulse" aria-hidden /> Waiting for the sign-in. <a href="#/connections">Connect it in Connections</a> if it hasn't started.</p>}
+      {state === "open" && step.kind === "action" && (
+        <>
+          {(step.ask ?? []).map((name) => (
+            <Field key={name} label={words(name)}>
+              {(id, d) => <Input id={id} aria-describedby={d} autoComplete="off" value={asked[name] ?? ""} onChange={(e) => setAsked((a) => ({ ...a, [name]: e.target.value }))} />}
+            </Field>
+          ))}
+          <Button variant="primary" disabled={busy || (step.ask ?? []).some((name) => !asked[name]?.trim())} onClick={() => void run(Object.fromEntries((step.ask ?? []).map((name) => [name, asked[name]?.trim() ?? ""])))}>{words(step.id)}</Button>
+        </>
+      )}
+      {state === "open" && step.kind === "wait" && step.pairs && <OwnerPairing connection={step.pairs} onDone={onDone} />}
+      {state === "open" && step.kind === "wait" && !step.pairs && <p className="devsign-wait" role="status"><span className="devsign-pulse" aria-hidden /> Waiting for the sign-in. <a href="#/connections">Connect it in Connections</a> if it hasn't started.</p>}
       {state === "open" && step.kind !== "paste" && error && <Banner tone="danger">{error}</Banner>}
     </Step>
+  );
+}
+
+/**
+ * A wait step that pairs the owner's own account (`pairs`): a code is minted as the step opens, shown with the link that sends it
+ * (and its QR code, for a phone), and the step ends once the pairing lands. The code works once and for 15 minutes; an expired one is
+ * replaced by a button. A pairing that was there before this code only counts when it changed.
+ */
+function OwnerPairing({ connection, onDone }: { connection: string; onDone: () => void }) {
+  const [pair, setPair] = useState<{ code: string; link?: string; ends: number; command?: string; before?: string } | null>(null);
+  const [expired, setExpired] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  // Each mint retires the one before it: only the newest answer may show its code.
+  const latest = useRef(0);
+  const mint = useCallback(async () => {
+    const mine = ++latest.current;
+    setBusy(true);
+    setError("");
+    try {
+      const before = (await connectionsApi.ownerPaired(connection)).paired_at;
+      const r = await connectionsApi.ownerPairMint(connection);
+      if (mine !== latest.current) return;
+      setExpired(false);
+      setPair({ code: r.code, ...(r.link ? { link: r.link } : {}), ...(r.command ? { command: r.command } : {}), ends: Date.parse(r.expires_at), ...(before ? { before } : {}) });
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }, [connection]);
+  useEffect(() => void mint(), [mint]);
+  useEffect(() => {
+    if (!pair || expired) return;
+    const look = () =>
+      void connectionsApi.ownerPaired(connection).then(
+        (r) => r.paired && r.paired_at !== pair.before && onDone(),
+        () => {},
+      );
+    // The code is dead at its end: stop showing it, and let one last look show a pairing made right at the end.
+    const last = setTimeout(() => (setExpired(true), look()), Math.max(0, pair.ends - Date.now()));
+    const t = setInterval(look, 2000);
+    return () => (clearInterval(t), clearTimeout(last));
+  }, [pair, expired, connection, onDone]);
+  if (error) return <><Banner tone="danger">{error}</Banner><Button disabled={busy} onClick={() => void mint()}>Try again</Button></>;
+  if (!pair) return <p className="setup-hint" role="status">Getting your pairing code…</p>;
+  if (expired) return <div className="setup-actions"><p className="setup-hint">That code expired.</p><Button variant="primary" disabled={busy} onClick={() => void mint()}>Get a new code</Button></div>;
+  return (
+    <div className="setup-pair">
+      {pair.link ? (
+        <div className="setup-pair-link">
+          <QrCode text={pair.link} label="Scan to open the pairing link on your phone" />
+          <div>
+            <p className="setup-hint">Scan it with your phone's camera, or open the link here.</p>
+            <a className="btn primary" href={pair.link} target="_blank" rel="noreferrer">Open the link</a>
+          </div>
+        </div>
+      ) : (
+        <p className="setup-hint">{pair.command ? "Send this message to the bot from your own account:" : "Send this code to the bot from your own account:"}</p>
+      )}
+      <div className="setup-code">{pair.link ? pair.code : (pair.command ?? pair.code)}</div>
+      <p className="devsign-wait" role="status"><span className="devsign-pulse" aria-hidden /> Waiting for you to pair. The code works once, for 15 minutes.</p>
+    </div>
   );
 }
 

@@ -6,7 +6,7 @@ import { CANONICAL_BASE64, type DocsOp, DRIVE_CREATE_MAX_BYTES, MIME_TYPE, type 
 import type { ShareInput } from "./share-writes.js";
 import { RECURRENCE_LINE, RECURRENCE_LINE_CHARS, RECURRENCE_LINES, type Attendee } from "./workspace.js";
 
-export type Writer = Partial<Pick<MultiWorkspace, "createEvent" | "updateEvent" | "deleteEvent" | "respondToEvent" | "gmailDraft" | "gmailSend" | "gmailLabel" | "gmailMarkRead" | "gmailArchive" | "gmailRestoreToInbox" | "gmailTrash" | "gmailUntrash" | "docsWrite" | "driveCreateFile" | "sheetsWrite" | "slidesWrite" | "sheetsShare">>;
+export type Writer = Partial<Pick<MultiWorkspace, "createEvent" | "updateEvent" | "deleteEvent" | "respondToEvent" | "gmailDraft" | "gmailSend" | "gmailDraftDelete" | "gmailLabel" | "gmailMarkRead" | "gmailArchive" | "gmailRestoreToInbox" | "gmailTrash" | "gmailUntrash" | "docsWrite" | "driveCreateFile" | "sheetsWrite" | "slidesWrite" | "sheetsShare">>;
 type Run<W> = <A extends { account?: string }>(name: string, fn: (ws: W, a: A) => Promise<unknown>) => (a: A) => Promise<CallToolResult>;
 
 function method<W extends Writer, K extends keyof Writer>(ws: W, k: K, tool: string): NonNullable<Writer[K]> {
@@ -90,9 +90,10 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
     subject: z.string().min(1).max(500).optional().describe("A new message's subject; a reply (thread_id) takes the thread's own, so Gmail keeps it in the thread"),
     body: z.string().min(1).max(50_000).describe("Plain text"),
     thread_id: z.string().min(5).max(200).optional().describe("Reply in this thread (from gmail_search or gmail_read_thread)"),
+    draft_id: z.string().min(1).max(400).optional().describe("gmail_send only: the id gmail_draft returned. Sends the approved text through this draft (Gmail's drafts/send), which consumes the draft, so it is not left behind to be sent twice. Omit to send a new message"),
     account: writeAccount,
   };
-  type Mail = { to: string[]; cc?: string[]; bcc?: string[]; subject?: string; body: string; thread_id?: string; account?: string };
+  type Mail = { to: string[]; cc?: string[]; bcc?: string[]; subject?: string; body: string; thread_id?: string; draft_id?: string; account?: string };
   const message = ({ account: _a, ...m }: Mail) => m;
   server.registerTool(
     "gmail_draft",
@@ -101,8 +102,13 @@ export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>)
   );
   server.registerTool(
     "gmail_send",
-    { description: "Send an email from your account (a new message, or a reply in thread_id). An agent's body ends with its signature, added by code: end it with your last line of content. Reviewed before it runs.", inputSchema: mail, annotations: rw },
+    { description: "Send an email from your account (a new message, or a reply in thread_id). Pass draft_id (the id gmail_draft returned) to send through that draft: Gmail's drafts/send sends the approved text and removes the draft, so it is not left behind to be sent twice; the draft's own thread and subject are kept. An agent's body ends with its signature, added by code: end it with your last line of content. Reviewed before it runs.", inputSchema: mail, annotations: rw },
     run("gmail_send", (ws, a: Mail) => method(ws, "gmailSend", "gmail_send")(message(a), a.account)),
+  );
+  server.registerTool(
+    "gmail_draft_delete",
+    { description: "Delete exactly one Gmail draft, by the draft_id gmail_draft returned: its message leaves Drafts and nothing else changes (no message is deleted and the thread stays). Reviewed before it runs.", inputSchema: { draft_id: z.string().min(1).max(400).describe("The draft id gmail_draft returned"), account: writeAccount }, annotations: rw },
+    run("gmail_draft_delete", (ws, a: { draft_id: string; account?: string }) => method(ws, "gmailDraftDelete", "gmail_draft_delete")(a.draft_id, a.account)),
   );
   // Docs, Sheets and Slides: one tool per product, `change` a strict union on `op`, so the reviewer reads the operation, account, exact target and content. Text and cells are literals (Sheets values stored RAW).
   const doc = z.string().min(5).max(2000);

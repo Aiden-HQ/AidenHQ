@@ -1,7 +1,7 @@
 *
 !core/image
 !core/launcher/protocol.ts
-!modules/ci/template/.github/supply-chain
+!core/modules/ci/template/.github/supply-chain
 **/node_modules
 core/image/Dockerfile*
 core/image/ui-review/test

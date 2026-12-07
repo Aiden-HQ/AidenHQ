@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { parse } from "yaml";
+import { setupArgs } from "../../../src/runtime/board.ts";
 import { ownerAction } from "../../../src/modhost/index.ts";
 
 // An action step's op must name one of the module's own write tools, or the Board's press has nothing to run.
@@ -12,4 +13,15 @@ test("every Slack setup action presses one of the module's own write tools", () 
   const manifest = parsed.manifest;
   const actions = (manifest.setup_flows ?? []).flatMap((f) => f.steps.filter((s) => s.kind === "action").map((s) => ownerAction(manifest, f.id, s.id)));
   expect(actions).toEqual([{ connection: "slack_config", tool: "create_app" }, { connection: "slack_config", tool: "update_app" }]);
+});
+
+// Slack refuses an IP as the redirect host: the app is made with the board's sign-in address (0-signin.<ip>.sslip.io on an https IPv4 board), as legacy's app creation did.
+test("the Slack app steps ask for the board's sign-in address as the callback, and it fills in only on an https board", () => {
+  const parsed = parseManifest(parse(readFileSync(join(import.meta.dir, "..", "manifest.yaml"), "utf8")), "official");
+  if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+  const steps = (parsed.manifest.setup_flows ?? []).flatMap((f) => f.steps.filter((s) => s.kind === "action"));
+  expect(steps.map((s) => s.args?.board_url)).toEqual(["{signin_url}", "{signin_url}"]);
+  expect(setupArgs(steps[0]?.args, new URL("https://203.0.113.5"))).toEqual({ part: "basic", board_url: "https://0-signin.203-0-113-5.sslip.io" });
+  expect(setupArgs(steps[0]?.args, new URL("https://board.example.com"))).toEqual({ part: "basic", board_url: "https://board.example.com" });
+  expect(setupArgs(steps[0]?.args, undefined)).toEqual({ part: "basic" });
 });

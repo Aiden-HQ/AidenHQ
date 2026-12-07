@@ -150,6 +150,8 @@ type Owner =
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 /** An app write's effect key: one per app and request id, whoever owns the app now, so a retry never sends twice. */
 export const appEffectKey = (app: string, request: string) => sha256(`app:${app}:${request}`);
+/** A module write's effect key (moduleWrite) under its own key. */
+export const moduleEffectKey = (module: string, key: string) => sha256(`module:${module}:${key}`);
 const event = (tx: Tx, ws: WorkspaceId, kind: string, id: string, actor: Actor, task: TaskId | null, body: unknown = {}) =>
   append(tx, ws, { source: "core", sourceId: `${kind}:${id}`, kind, actor, ...(task ? { taskId: task } : {}), body });
 
@@ -879,7 +881,9 @@ export function createWrites(d: WriteDeps) {
   // keyed by the app's own request id; `live` re-reads the app's entry wherever the grant is checked.
   // `gated`: a destructive tool gated in code by its own check, made again right before sending (its owner's `tools.gated`,
   // listed under the calling module's own `calls`): it goes with no review, its check being the gate.
-  async function moduleWrite(ws: WorkspaceId, w: ToolCall & { module: string; agent: string; authority: Authority; key: string; gated?: boolean; pausedBy?: { key: string; default: boolean } | undefined; app?: { name: string; live(tx: Tx): Promise<Refusal | undefined> } }): Promise<ToolResult> {
+  // `resumed`: the kernel filing again a call whose own write the autonomy already let through (an app deploy whose build
+  // outlasted its call, `apps.deploy_when_built`): not held for the owner a second time.
+  async function moduleWrite(ws: WorkspaceId, w: ToolCall & { module: string; agent: string; authority: Authority; key: string; gated?: boolean; resumed?: boolean; pausedBy?: { key: string; default: boolean } | undefined; app?: { name: string; live(tx: Tx): Promise<Refusal | undefined> } }): Promise<ToolResult> {
     const call = { connection: w.connection, tool: w.tool, args: w.args };
     const authorizeAgent = d.authorizeAgent;
     if (!authorizeAgent) return refuse("not_wired", "module calls are not wired in this build");
@@ -897,10 +901,10 @@ export function createWrites(d: WriteDeps) {
       if (v.access === "read") return refuse("not_a_write", `${w.connection} ${w.tool} is a read`);
       if (v.access === "destructive" && v.rule !== "none" && w.gated !== true) return refuse("needs_review", `${w.connection} ${w.tool} is destructive: an agent's attempt makes it, where it is reviewed`);
       // No owner can be asked here: while the install's autonomy holds the write for the owner, a module's own write waits for an agent's attempt.
-      if (d.route && (await d.route(tx, ws, v.access)) === "review_then_owner") return refuse("autonomy_holds", `the install's autonomy holds ${w.connection} ${w.tool} for the owner: an agent's attempt makes it`);
+      if (d.route && w.resumed !== true && (await d.route(tx, ws, v.access)) === "review_then_owner") return refuse("autonomy_holds", `the install's autonomy holds ${w.connection} ${w.tool} for the owner: an agent's attempt makes it`);
       return undefined;
     };
-    return unattended(ws, owner, w.app ? appEffectKey(w.app.name, w.key) : sha256(`module:${w.module}:${w.key}`), call, check);
+    return unattended(ws, owner, w.app ? appEffectKey(w.app.name, w.key) : moduleEffectKey(w.module, w.key), call, check);
   }
 
   const lockDecisionTask = async (tx: Tx, ws: WorkspaceId, id: string): Promise<boolean> => {
