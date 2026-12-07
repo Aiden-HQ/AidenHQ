@@ -502,12 +502,20 @@ const NOTICE_MAX = 4_000;
 // An agent's answer on its own chat goes back to the channel the owner asked on: when the owner's last word to this run
 // (an answer to its `ask`, else the last of the inputs it answers, frozen with its item so a retry answers the same) came in
 // through a channel (an attested connection), the answer is a `reply` notice to that connection's channel first, sent at
-// once. A chat the owner keeps on the Board stays there. One notice per run.
+// once (a run no word of theirs started answers where they last wrote there). A chat the owner keeps on the Board stays there.
+// One notice per run.
 const ownerWord = (a: Actor) => a.kind === "user" || (a.kind === "connector" && a.attestedOwner === true);
 async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: string; origKey: string }, inputs: Input[], reply: string, actor: Actor) {
   const answered = await w.tx.query("select payload->'sender' as sender from core.wait_results where workspace_id = $1 and starts_with(wait, $2 || ':reply:') and payload ? 'sender' order by at desc limit 1", [w.ws, r.origKey]);
   const answer = Actor.safeParse(answered.rows[0]?.sender);
-  const asked = answer.success && ownerWord(answer.data) ? answer.data : inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender;
+  // A run the owner's word did not start (their reminder, a wait's answer) answers where they last wrote on this chat.
+  const last = async () => {
+    const { rows } = await w.tx.query(`select author from core.comments where workspace_id = $1 and task_id = $2 and kind = 'comment' and authority = 'owner'
+         and (author->>'kind' = 'user' or (author->>'kind' = 'connector' and author->>'attestedOwner' = 'true')) order by at desc, id desc limit 1`, [w.ws, r.task]);
+    const a = Actor.safeParse(rows[0]?.author);
+    return a.success && ownerWord(a.data) ? a.data : undefined;
+  };
+  const asked = answer.success && ownerWord(answer.data) ? answer.data : (inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender ?? (await last()));
   if (asked?.kind !== "connector") return;
   const { rows } = await w.tx.query(
     "select t.number from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.chat_task = t.id where t.workspace_id = $1 and t.id = $2 and a.id = $3",
