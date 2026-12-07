@@ -357,6 +357,11 @@ test("a deepsec run's set-up files are filed once as a setup PR, only the allowe
   expect(same.ok.runs[0]!.run).not.toBe(run);
   expect(((await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["sec.deepsec"], paths: ["go.mod"] }, "owner")) as typeof same).ok.runs[0]!.run).toBe(same.ok.runs[0]!.run);
   expect(setupCalls(await finishCheck(h, same.ok.runs[0]!.run, { findings: [], setup: SETUP_FILES }))).toHaveLength(1);
+  // A run that failed (its `why` is now the failure's words) is not the answer to a new ask either.
+  const failing = (await tool(h, "code_review_audit", { repo: REPO, commit: "f".repeat(40), options: ["sec.deepsec"], paths: ["go.mod"] }, "owner")) as typeof same;
+  await finishCheck(h, failing.ok.runs[0]!.run, { findings: [] }, { verdict: "fail" });
+  const fresh = (await tool(h, "code_review_audit", { repo: REPO, commit: "f".repeat(40), options: ["sec.deepsec"], paths: ["go.mod"] }, "owner")) as typeof same;
+  expect(fresh.ok.runs[0]!.run).not.toBe(failing.ok.runs[0]!.run);
 });
 
 test("only a deepsec run's set-up files are filed: another engine's result carrying them asks for nothing", async () => {

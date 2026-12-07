@@ -44,19 +44,23 @@ export async function audit(input: unknown, ctx: HostApi) {
   const out = await ctx.db.tx(async ({ query }) => {
     const runs: { run: string; target: string }[] = [];
     for (const t of targets) {
-      // deepsec's scan is asked for again on request: a settled run of the same audit never answers it (its set-up PR may have been refused),
-      // while one still going does, so a repeated ask never runs two at once.
-      let kind = `oneoff:${t.key}`;
+      // deepsec's scan is asked for again on request: a settled run (done, failed or skipped) never answers it (its set-up PR may have been
+      // refused), while one still going does, so a repeated ask never runs two at once. Each ask is the next numbered run id.
+      const idOf = (n: number) => runId({ repo, number: 0, head: commit, moment: "open", kind: n ? `oneoff:${t.key}:${n}` : `oneoff:${t.key}` }, t.combo);
+      let id = idOf(0);
       if (t.combo.engine === "deepsec") {
-        const prior = (await query("select id, status from runs where repo = $1 and number = 0 and head = $2 and why = $3 order by created_at", [repo, commit, t.why])).rows;
-        const going = prior.find((r) => r.status === "queued" || r.status === "running");
-        if (going) {
-          runs.push({ run: String(going.id), target: t.key });
-          continue;
+        for (let n = 0; n < 100; n++) {
+          id = idOf(n);
+          const found = (await query("select status from runs where id = $1", [id])).rows[0];
+          if (!found) break;
+          if (found.status === "queued" || found.status === "running") {
+            runs.push({ run: id, target: t.key });
+            id = "";
+            break;
+          }
         }
-        if (prior.length) kind = `${kind}:${prior.length}`;
+        if (!id) continue;
       }
-      const id = runId({ repo, number: 0, head: commit, moment: "open", kind }, t.combo);
       await query(
         `insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why) values ($1, $2, 0, $3, 'open', 'oneoff', $4, $5, $6, false, 'queued', $7) on conflict (id) do nothing`,
         [id, repo, commit, t.combo.engine, t.combo.model, t.combo.effort, t.why],
