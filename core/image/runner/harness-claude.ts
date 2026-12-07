@@ -5,13 +5,16 @@ import { saveSession, startProcess, type Harness, type HarnessOpts, type Harness
 
 // Claude Code's scheduling, worktree, messaging and remote tools stay off: the kernel owns those.
 const TOOLS = ["Task", "Bash", "Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep", "Skill", "ToolSearch", "TodoWrite"];
+// `user` is the config folder (CLAUDE_CONFIG_DIR, the agent's state), where its skills are installed and the only place Claude Code
+// lists them from. The repo's own .claude/settings.json (untrusted) stays unread; nothing in the folder sets permissions or tools.
+export const SETTING_SOURCES = "user";
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 // The prompt goes on stdin as a stream-json user line (the protocol that also takes steering messages mid-turn, which
 // `--replay-user-messages` acknowledges when consumed). The MCP config names the token by its env var, so no token is
 // written to disk.
 export function claudeArgv(spec: SessionSpec, mcpConfig: string, resume: string | null): string[] {
-  return ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--replay-user-messages", "--verbose", "--mcp-config", mcpConfig, "--strict-mcp-config", "--setting-sources", "",
+  return ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--replay-user-messages", "--verbose", "--mcp-config", mcpConfig, "--strict-mcp-config", "--setting-sources", SETTING_SOURCES,
     "--tools", TOOLS.join(","), "--permission-mode", "bypassPermissions", "--model", spec.model, ...(EFFORTS.includes(spec.effort) ? ["--effort", spec.effort] : []), ...(resume ? ["--resume", resume] : [])];
 }
 
