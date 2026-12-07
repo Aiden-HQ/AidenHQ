@@ -61,6 +61,9 @@ test("saving a team makes its members agents copied from the template, kept thro
 
   expect(await saveTeams(x.core.settings, x.ws, ENGINEERING({ kenji: { name: "Kenji" } }))).toMatchObject({ revision: expect.any(String) });
   expect((await agentRow(x, "amara"))?.enabled).toBe(false);
+  // An agent the owner made by hand is never taken over.
+  await x.q("insert into core.agents (workspace_id, key, name, model) values ($1, 'mine', 'Mine', 'test')", [x.ws]);
+  expect(await saveTeams(x.core.settings, x.ws, ENGINEERING({ mine: { name: "Mine" } }))).toMatchObject({ code: "invalid" });
   // A key another module's agent holds is never a member.
   expect(await saveTeams(x.core.settings, x.ws, ENGINEERING({ "chief-of-staff": { name: "Aiden" } }))).toMatchObject({ code: "invalid" });
   // A null field reads as left out; a member in two teams is refused, never half-saved.

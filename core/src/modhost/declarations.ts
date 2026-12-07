@@ -662,12 +662,12 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
       // A null field is one left out: it inherits like an absent one.
       const set = (o: object | null | undefined) => Object.fromEntries(Object.entries(o ?? {}).filter(([, v]) => v !== null && v !== undefined));
       const own: TeamMember = { ...set(team.defaults), ...set(m) };
-      // A member key the install already had as a plain agent (an earlier import) is adopted; another module's never.
+      // A member key an earlier import left as a plain, disabled agent is adopted; an agent in use, or another module's, never.
       const up = await tx.query(
         `insert into core.agents (workspace_id, key, name, model, effort, skills, module, description, template) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          on conflict (workspace_id, key) do update set model = excluded.model, effort = excluded.effort, skills = excluded.skills, description = excluded.description,
            module = excluded.module, template = excluded.template
-         where (core.agents.module = excluded.module and core.agents.template = excluded.template) or (core.agents.module is null and core.agents.template is null)
+         where (core.agents.module = excluded.module and core.agents.template = excluded.template) or (core.agents.module is null and core.agents.template is null and not core.agents.enabled)
          returning id`,
         [ws, k, own.name ?? k, tpl.model, tpl.effort, tpl.skills, tpl.module, tpl.description, tpl.key],
       );

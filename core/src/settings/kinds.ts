@@ -68,7 +68,7 @@ const setting: SubjectKind = {
 };
 
 // Each team well formed, its template a module agent that is no other team's, its member keys new or already its members
-// (or plain agents an import left, which the team adopts).
+// (or plain, disabled agents an import left, which the team adopts).
 async function teamsProblem(tx: Tx, ws: WorkspaceId, after: unknown): Promise<Refusal | undefined> {
   if (after === null || after === undefined) return undefined;
   const problems = teamsProblems(after);
@@ -83,8 +83,8 @@ async function teamsProblem(tx: Tx, ws: WorkspaceId, after: unknown): Promise<Re
     seen.set(t.template, name);
     if (!(await one(tx, "select 1 from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [ws, key, module]))) return refuse("invalid", `teams.${name}.template: ${t.template} isn't a module agent`);
     for (const k of Object.keys(t.members)) {
-      const row = await one(tx, "select module, template from core.agents where workspace_id = $1 and key = $2", [ws, k]);
-      const ok = !row || (row.module === null && row.template === null) || (row.module === module && row.template === key);
+      const row = await one(tx, "select module, template, enabled from core.agents where workspace_id = $1 and key = $2", [ws, k]);
+      const ok = !row || (row.module === null && row.template === null && row.enabled === false) || (row.module === module && row.template === key);
       if (!ok) return refuse("invalid", `teams.${name}.members.${k}: the key is already another agent's`);
     }
   }
