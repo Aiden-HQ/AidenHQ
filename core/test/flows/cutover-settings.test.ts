@@ -100,6 +100,14 @@ test("legacy's front door for shared apps becomes the new core's settings; what 
   expect((await x.w.q("select 1 from core.revisions")).length).toBe(4);
 });
 
+test("a front door identity whose keys aren't https is refused and listed, never saved", async () => {
+  const identity = { header: "x-front-identity", issuer: "https://auth.example.test", jwks_url: "http://auth.example.test/jwks" };
+  const x = await open({ instance: `settings:\n  app_login: header-jwt\n  edge:\n    identity: ${JSON.stringify(identity)}\n` });
+  const report = await x.run();
+  expect(await x.w.value("app_identity")).toBeNull();
+  expect(report.listed.find((l) => l.ref === "app_identity")?.why).toContain("https");
+});
+
 test("an app_login legacy set is carried as it is, with no edge", async () => {
   const x = await open({ instance: "settings:\n  app_login: password\n" });
   await x.run();

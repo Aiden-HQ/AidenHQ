@@ -226,7 +226,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         const url = `http://${front.address}:${front.port}/.aidenhq/live`;
         const end = Date.now() + 30_000;
         for (;;) {
-          const ok = await fetch(url, { signal: AbortSignal.timeout(3000) }).then((x) => x.ok, () => false);
+          // The gate's own answer, never whatever else might hold that address and port.
+          const ok = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(3000) }).then(async (x) => x.status === 200 && (await x.text()).includes("aidenhq-gate"), () => false);
           if (ok) return;
           if (Date.now() > end) throw new Error(`the gate did not answer at ${url}`);
           await Bun.sleep(1000);
