@@ -8,7 +8,7 @@ import { claimState, routeOfLegacy, type SeqMap } from "./decide.ts";
 import { KIND, listed, mapped, upsertMapped } from "./idmap.ts";
 import { legacyTime, openSqlite } from "./legacy.ts";
 import { CARRIED_ACCOUNT } from "./connections.ts";
-import { slackAccounts } from "./credentials.ts";
+import { googleAccounts, slackAccounts } from "./credentials.ts";
 import type { Counts, StepCtx } from "./step.ts";
 
 // The event tail and the routing state legacy had already decided (plan Task 5). Events append through `events.append` in
@@ -91,11 +91,18 @@ export async function eventsTail(ctx: StepCtx): Promise<Counts> {
   }
   counts.legacy = rows.length;
   const account = accountOf(ctx, rows.map((r) => r.connection));
-  // An extra Slack workspace's event names its team (the bot's own names none): it is that team's carried account.
+  // An extra Slack workspace's event names its team (the bot's own names none), and a Google event its mailbox (the resource,
+  // up to its first colon): each is that sign-in's carried account. Only under the derived map: an operator's own account for
+  // the connection holds for all of its events.
   const teams = slackAccounts(ctx.legacyVault);
-  // Only under the derived map: an operator's own account for Slack holds for all of its events.
-  const derived = account("slack") === CARRIED_ACCOUNT;
-  const accountFor = (e: LegacyEvent) => (derived && e.connection === "slack" && e.body.data?.team ? (teams.get(e.body.data.team) ?? account(e.connection)) : account(e.connection));
+  const mailboxes = googleAccounts(ctx.legacyVault);
+  const derived = (c: string) => account(c) === CARRIED_ACCOUNT;
+  const accountFor = (e: LegacyEvent) => {
+    if (!derived(e.connection)) return account(e.connection);
+    if (e.connection === "slack" && e.body.data?.team) return teams.get(e.body.data.team) ?? account(e.connection);
+    if (e.connection === "google_workspace") return mailboxes.get(e.resource.split(":")[0] ?? "") ?? account(e.connection);
+    return account(e.connection);
+  };
   // Legacy checked the approved scope on every read, so an event from a resource since taken out of it reached no reader.
   const approved = new Map(eventScopes(ctx.src.root).flatMap((s) => (s.resources === "*" ? [] : [[s.connection, new Set(s.resources.map((r) => r.toLowerCase()))] as const])));
   const outside = (e: LegacyEvent) => !e.held && approved.get(e.connection)?.has(e.resource.toLowerCase()) === false;

@@ -6,7 +6,7 @@ import { connectionsFor, credentialsCheck, importLegacy, verifyImport } from "..
 import { connectionDir, type NetPolicy } from "../../src/modhost/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { credentialsPort, manifestOf } from "../cutover-credentials.ts";
-import { importedWorld, KERNEL, type Imported } from "../cutover-world.ts";
+import { EVENTS as KERNEL_EVENTS, importedWorld, KERNEL, type Imported } from "../cutover-world.ts";
 
 setDefaultTimeout(60_000);
 
@@ -262,6 +262,50 @@ describe("verifying the carried sign-ins", () => {
     await run();
     const check = (await verifyImport(i.owner, i.src, { vault: i.vault })).checks.find((c) => c.name === "credentials");
     expect(check?.detail).toContain("credentials: no kernel to check the carried sign-ins");
+  });
+});
+
+describe("what the review asked of carried sign-ins", () => {
+  test("an operator's account names the default sign-in; a sign-in legacy let expire with no refresh is named, not connected", async () => {
+    open = await importedWorld();
+    const i = open;
+    const dir = mkdtempSync(join(tmpdir(), "legacy-vault-"));
+    mkdirSync(join(dir, "modules/connections/notion"), { recursive: true });
+    writeFileSync(join(dir, "modules/connections/notion/token.json"), token({ endpoint: "https://mcp.notion.example/mcp", resource: "https://mcp.notion.example/mcp" }));
+    mkdirSync(join(dir, "modules/connections/linear"), { recursive: true });
+    writeFileSync(join(dir, "modules/connections/linear/token.json"), token({ refresh_token: undefined, expires_at: 1000, endpoint: "https://mcp.linear.example/mcp", resource: "https://mcp.linear.example/mcp" }));
+    const port = await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [NOTION, LINEAR] });
+    await importLegacy(i.w.core.store, i.owner, i.src, "tail", { now: () => new Date(), settings: createSettings(i.w.core.store, NO_MODULES), only: ["credentials"], legacyVault: dir, vault: i.vault, credentials: port, connections: { notion: { source: "notion", account: "work" } } });
+    expect(await i.q("select connection, account from core.connection_accounts where connection in ('notion', 'linear') order by 1, 2")).toEqual([{ connection: "notion", account: "work" }]);
+    expect(await i.q("select ref, why from cutover.report where kind = 'connection' order by ref")).toEqual([{ ref: "linear/default", why: "its sign-in expired in legacy and cannot be refreshed: connect it again" }]);
+  });
+
+  test("imported events go under the account their Slack team or Google mailbox names", async () => {
+    open = await importedWorld();
+    const i = open;
+    const dir = mkdtempSync(join(tmpdir(), "legacy-vault-"));
+    mkdirSync(join(dir, "modules/slack"), { recursive: true });
+    mkdirSync(join(dir, "modules/google"), { recursive: true });
+    writeFileSync(join(dir, "modules/slack/workspaces.json"), JSON.stringify({ bot: "T1", workspaces: { T1: JSON.parse(token()), T2: JSON.parse(token()) } }));
+    writeFileSync(join(dir, "modules/google/google_oauth.json"), JSON.stringify({ client_id: "c", primary: "a@x.test", accounts: { "a@x.test": { refresh_token: "r1", scopes: [] }, "b@x.test": { refresh_token: "r2", scopes: [] } } }));
+    const ev = (seq: number, connection: string, resource: string, data: Record<string, unknown> = {}) =>
+      i.mini.insert(KERNEL_EVENTS, "events", { seq, connection, resource, id: `e${seq}`, object: `e${seq}`, kind: "message", author: "U1", bot: 0, held: 0, release: "", body: JSON.stringify({ resource, id: `e${seq}`, kind: "message", text: "hi", author: "U1", data }), at: Date.now() - 60_000 });
+    ev(100, "slack", "C1");
+    ev(101, "slack", "C2", { team: "T2" });
+    ev(102, "google_workspace", "a@x.test");
+    ev(103, "google_workspace", "b@x.test:someone@y.test");
+    await i.w.q("insert into core.source_schemas (workspace_id, source, module, schema, applied_at) values ($1, 'slack', 'slack', 'src_slack', now()), ($1, 'gmail', 'google', 'src_gmail', now()) on conflict do nothing", [i.w.ws]);
+    await importLegacy(i.w.core.store, i.owner, i.src, "tail", {
+      now: () => new Date(), settings: createSettings(i.w.core.store, NO_MODULES), only: ["events"], legacyVault: dir, vault: i.vault,
+      connections: { attesting: { source: "test", account: "acct" }, slack: { source: "slack", account: "default" }, google_workspace: { source: "gmail", account: "default" } },
+    });
+    const rows = await i.q("select body->>'id' as id, body->>'account' as account from events.log where workspace_id = $1 and body->>'id' like 'e1%' order by 1", [i.w.ws]);
+    expect(rows).toEqual([
+      { id: "e100", account: "default" },
+      { id: "e101", account: "t2" },
+      { id: "e102", account: "default" },
+      { id: "e103", account: "b-x.test" },
+    ]);
   });
 });
 

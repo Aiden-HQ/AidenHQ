@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { connectionDir, pasteableSecrets, StoredToken } from "../modhost/index.ts";
-import { CARRIED_ACCOUNT } from "./connections.ts";
+import { canRefresh, connectionDir, pasteableSecrets, StoredToken } from "../modhost/index.ts";
+import { ADAPTER_ACCOUNT, BUILTIN_ACCOUNT, CARRIED_ACCOUNT } from "./connections.ts";
 import { KIND, listed } from "./idmap.ts";
 import { withSqlite } from "./legacy.ts";
 import { saveIfDiffers } from "./settings.ts";
@@ -75,6 +75,27 @@ export function slackAccounts(dir: string | undefined): Map<string, string> {
   return accountNames(Object.keys(s.workspaces).sort((a, b) => first(b) - first(a) || byCode(a, b)));
 }
 
+/** Google's legacy file read with legacy's client precedence (its loadAccounts), and each usable address under its account. */
+function googleOf(dir: string) {
+  const g = readJson(dir, GOOGLE, GoogleAccounts);
+  if (isBad(g)) return g;
+  // A pasted client overrides the file's own; an account's own client goes with its own secret.
+  const pasted = text(dir, "google_client_id");
+  const top = pasted ? { id: pasted, secret: text(dir, "google_client_secret") } : { id: g.client_id, secret: g.client_secret };
+  // Legacy reads its top-level sign-in when no account entry is usable.
+  const usable = Object.fromEntries(Object.entries(g.accounts ?? {}).filter(([, a]) => a.client_id ?? top.id));
+  const accounts = Object.keys(usable).length ? usable : g.refresh_token ? { default: { refresh_token: g.refresh_token, scopes: [] } } : {};
+  const emails = Object.keys(accounts).sort((a, b) => Number(b === g.primary) - Number(a === g.primary) || byCode(a, b));
+  return { top, accounts, names: accountNames(emails) };
+}
+
+/** Google's legacy sign-ins, by address, under the account each is carried as (the primary is `default`); events name the same. */
+export function googleAccounts(dir: string | undefined): Map<string, string> {
+  if (!dir || !existsSync(join(dir, GOOGLE))) return new Map();
+  const g = googleOf(dir);
+  return isBad(g) ? new Map() : g.names;
+}
+
 /** One sign-in found in legacy's vault: its file, the legacy connection and account its state was kept under, and the token. */
 type Found = { file: string; legacy: string; legacyAccount: string; connection: string; account: string; token: LegacyToken };
 
@@ -139,18 +160,12 @@ function signins(dir: string, port: CredentialsPort, added: string[]): { found: 
     }
   }
   if (existsSync(join(dir, GOOGLE))) {
-    const g = readJson(dir, GOOGLE, GoogleAccounts);
+    const g = googleOf(dir);
     const endpoint = oauthOf(officialDecl(port, "google_workspace"))?.endpoints?.token;
     if (isBad(g)) unmapped.push({ file: GOOGLE, why: g.bad });
     else {
-      // Legacy's client precedence (its loadAccounts): a pasted client overrides the file's own; an account's own client goes with its own secret.
-      const pasted = text(dir, "google_client_id");
-      const top = pasted ? { id: pasted, secret: text(dir, "google_client_secret") } : { id: g.client_id, secret: g.client_secret };
-      // Legacy reads its top-level sign-in when no account entry is usable.
-      const usable = Object.fromEntries(Object.entries(g.accounts ?? {}).filter(([, a]) => a.client_id ?? top.id));
-      const accounts = Object.keys(usable).length ? usable : g.refresh_token ? { default: { refresh_token: g.refresh_token, scopes: [] } } : {};
-      const emails = Object.keys(accounts).sort((a, b) => Number(b === g.primary) - Number(a === g.primary) || byCode(a, b));
-      for (const [email, account] of accountNames(emails)) {
+      const { top, accounts } = g;
+      for (const [email, account] of g.names) {
         const a = accounts[email];
         const client = a?.client_id ? { id: a.client_id, secret: a.client_secret } : top;
         if (!a || !client.id || !endpoint) {
@@ -289,7 +304,13 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
   const { found, unmapped } = signins(dir, port, added);
   for (const u of unmapped) (counts.legacy++, drop("no connection"), await list("connection", u.file, u.why));
   const out = await signedOut(ctx.src.root);
-  for (const f of found) {
+  // The operator's own account for a connection (`--connections`) names its default sign-in too, so events and token agree.
+  const own = (c: string) => {
+    const a = ctx.connections?.[c]?.account;
+    return a && a !== CARRIED_ACCOUNT && a !== BUILTIN_ACCOUNT && a !== ADAPTER_ACCOUNT ? a : undefined;
+  };
+  for (const legacyFound of found) {
+    const f = legacyFound.account === CARRIED_ACCOUNT ? { ...legacyFound, account: own(legacyFound.connection) ?? CARRIED_ACCOUNT } : legacyFound;
     counts.legacy++;
     const ref = `${f.connection}/${f.account}`;
     const decl = officialDecl(port, f.connection);
@@ -322,6 +343,12 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
       ...(t.token_endpoint ? { token_endpoint: t.token_endpoint } : {}),
       ...(t.issuer ? { issuer: t.issuer } : {}),
     };
+    // A sign-in legacy let expire with nothing to refresh it is no sign-in: it is named, never made a connected account.
+    if (token.expires_at !== undefined && token.expires_at <= ctx.now().getTime() && !canRefresh(token)) {
+      drop("expired");
+      await list("connection", ref, "its sign-in expired in legacy and cannot be refreshed: connect it again");
+      continue;
+    }
     // Saved by an earlier run of this stage (the same token, bound as now): saving again would log a second sign-in.
     const same = await saved(ctx, f.connection, f.account, { ...token, ...b });
     if (!same && !(await port.put(f.connection, f.account, token))) {
