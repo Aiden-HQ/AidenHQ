@@ -10,7 +10,7 @@ import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { ensureAppNetwork, memberHosts, removeAppNetwork } from "./appnet.ts";
 import { appNetwork, appVolume, baseDir, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
-import { type AppSpec, type AppStatus, appRunId, BuildResult, CheckpointManifest, CheckResult, CLAUDE_RUN, containerName, CONTEXT_MAX, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
+import { type AppSpec, type AppStatus, appRunId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 import { claudeBox, EXEC_ROUTE } from "./claude-box.ts";
 
@@ -267,7 +267,7 @@ export function controlServer(cfg: Config, runtime: string) {
   // The kernel's runs. The claude box is the launcher's own (claude-box.ts): no caller names it or makes another box of its kind.
   async function put(id: string, raw: unknown) {
     const run = PutRun.parse(raw);
-    if (id === CLAUDE_RUN || run.spec.kind === "claude") throw new Problem(400, "refused", "the claude box is the launcher's own");
+    if (id === cfg.claudeRun || run.spec.kind === "claude") throw new Problem(400, "refused", "the claude box is the launcher's own");
     return serial(id, () => launch(id, run));
   }
 
@@ -459,7 +459,7 @@ export function controlServer(cfg: Config, runtime: string) {
 
   // Where the run's ttyd is: the box's address, and the credential its runner wrote to term.json (the box's own address field is not trusted).
   const target = async (id: string) => {
-    if (id === CLAUDE_RUN) return undefined;
+    if (id === cfg.claudeRun) return undefined;
     const b = latest((await boxes(id)).filter((x) => x.state === "running"));
     if (!b) return undefined;
     const t = TermJson.safeParse(readConfinedJson(dir(b), "term.json", 64 * 1024));
@@ -517,7 +517,7 @@ export function controlServer(cfg: Config, runtime: string) {
     const r = /^\/runs\/([^/]+)(?:\/(context|result|progress|app|logs|exec|files\/.+))?$/.exec(p);
     if (!r) throw new Problem(404, "not_found");
     const id = RunId.parse(r[1]), sub = r[2];
-    if (id === CLAUDE_RUN) throw new Problem(404, "not_found");
+    if (id === cfg.claudeRun) throw new Problem(404, "not_found");
     if (m === "PUT" && !sub) return json(res, 200, await put(id, JSON.parse((await body(req, JSON_MAX)).toString("utf8"))));
     if (m === "PUT" && sub === "context") return await putContext(id, req), json(res, 200, { ok: true });
     if (m === "DELETE" && !sub) {
@@ -619,7 +619,7 @@ export function controlServer(cfg: Config, runtime: string) {
       json(res, 500, { error: "internal", message: e instanceof Error ? e.message : String(e) });
     });
   });
-  const claude = claudeBox({ image: cfg.claudeImage, serial, launch, log: console.error });
+  const claude = claudeBox({ run: cfg.claudeRun, image: cfg.claudeImage, serial, launch, log: console.error });
   server.on("upgrade", (req, socket, head) => {
     const url = req.url ?? "";
     if (!authorized(req) || !(TERM_ROUTE.test(url) || EXEC_ROUTE.test(url))) return void socket.end("HTTP/1.1 401 Unauthorized\r\nconnection: close\r\ncontent-length: 0\r\n\r\n");

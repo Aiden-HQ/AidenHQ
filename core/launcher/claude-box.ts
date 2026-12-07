@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { type Box, boxes, docker } from "./docker.ts";
-import { CLAUDE_RUN, ClaudeRun, EXEC_UPGRADE, FRAME, type Limits, LOGIN_CODE, type PutRun, STDIN_MAX, UserMessage } from "./protocol.ts";
+import { ClaudeRun, EXEC_UPGRADE, FRAME, type Limits, LOGIN_CODE, type PutRun, STDIN_MAX, UserMessage } from "./protocol.ts";
 
 // The claude box and the kernel's one way into it: `GET /claude/exec?<run>` upgraded to a framed duplex stream (protocol.ts).
 // The box starts on the first run and is replaced when the install's computer image changes, only while no run is open.
@@ -41,7 +41,7 @@ function claudeArgv(r: ClaudeRun): string[] {
   return [
     "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
     "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence",
-    "--system-prompt", SYSTEM, "--model", r.model,
+    "--disable-slash-commands", "--system-prompt", SYSTEM, "--model", r.model,
     ...(r.effort ? ["--effort", r.effort] : []),
     ...(r.tools ? ["--json-schema", JSON.stringify(envelopeSchema())] : []),
   ];
@@ -79,6 +79,8 @@ export const EXEC_ROUTE = /^\/claude\/exec(\?.*)?$/;
 const LIMITS: Limits = { memoryMb: 8192, cpus: 4, pids: 4096 };
 
 type Deps = {
+  /** The box's run id (config.ts `claudeRun`). */
+  run: string;
   /** The computer image the install pins; without one there is no claude box. */
   image: string | undefined;
   /** One mutation of a run at a time (api.ts). */
@@ -103,28 +105,40 @@ const reply = (socket: Duplex, status: string, body: unknown) => {
 
 export function claudeBox(d: Deps) {
   let open = 0;
+  let closed = false;
+  // The container the open runs were admitted to, after its image was checked.
+  let verified = "";
   const sockets = new Set<Duplex>();
   const latest = (list: Box[]) => list.filter((b) => b.kind === "claude").sort((a, b) => b.gen - a.gen)[0];
-  const imageId = async (ref: string) => {
-    const r = await docker(["image", "inspect", "-f", "{{.Id}}", ref]);
+  const out = async (args: string[]) => {
+    const r = await docker(args);
     return r.exitCode === 0 ? r.stdout.trim() : "";
   };
+  // The install's image by id, pulled first if Docker doesn't have it; none is a refusal, never an unchecked box.
+  const imageId = async (ref: string) => {
+    if (!(await out(["image", "inspect", "-f", "{{.Id}}", ref]))) await docker(["pull", ref], { timeoutMs: 10 * 60_000 });
+    const id = await out(["image", "inspect", "-f", "{{.Id}}", ref]);
+    if (!id) throw new Refusal("503 Service Unavailable", "the computer image is not in Docker");
+    return id;
+  };
 
-  // The running box, started or replaced first when needed; the run is counted open before the lock is let go, so a
-  // replacement never takes the box from under it.
+  // The running box, started or replaced first unless it runs the install's image; the run is counted open before the
+  // lock is let go, so a replacement never takes the box from under it.
   const admit = (image: string) =>
-    d.serial(CLAUDE_RUN, async () => {
-      let b = latest(await boxes(CLAUDE_RUN));
-      if (b?.state === "running" && open > 0) return (open++, b.name);
+    d.serial(d.run, async () => {
+      let b = latest(await boxes(d.run));
+      if (b?.state === "running" && open > 0 && b.name === verified) return (open++, b.name);
+      const want = await imageId(image);
       if (b?.state === "running") {
-        const [cur, want] = await Promise.all([docker(["inspect", "-f", "{{.Image}}", b.name]).then((r) => (r.exitCode === 0 ? r.stdout.trim() : "")), imageId(image)]);
-        // An image not in Docker yet keeps the running box (as legacy did); the next run after it arrives replaces it.
-        if (!want || !cur || cur === want) return (open++, b.name);
+        if ((await out(["inspect", "-f", "{{.Image}}", b.name])) === want) return ((verified = b.name), open++, b.name);
+        // Open runs keep the box they have; the first run after them gets the new one.
+        if (open > 0) throw new Refusal("503 Service Unavailable", "the claude box is being replaced");
         d.log("launcher: the claude box's image changed; replacing it");
       }
-      await d.launch(CLAUDE_RUN, { gen: (b?.gen ?? 0) + 1, spec: { kind: "claude", image, limits: LIMITS } });
-      b = latest(await boxes(CLAUDE_RUN));
+      await d.launch(d.run, { gen: (b?.gen ?? 0) + 1, spec: { kind: "claude", image, limits: LIMITS } });
+      b = latest(await boxes(d.run));
       if (b?.state !== "running") throw new Refusal("503 Service Unavailable", "the claude box did not start");
+      verified = b.name;
       open++;
       return b.name;
     });
@@ -132,6 +146,10 @@ export function claudeBox(d: Deps) {
   async function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
     // Nothing the kernel sends is read until the run is admitted and its readers are attached.
     socket.pause();
+    socket.on("error", () => socket.destroy());
+    if (closed) return void socket.destroy();
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
     if (req.method !== "GET" || String(req.headers.upgrade ?? "").toLowerCase() !== EXEC_UPGRADE) return reply(socket, "400 Bad Request", { error: "bad_request", message: `an upgrade to ${EXEC_UPGRADE}` });
     let run: ClaudeRun;
     try {
@@ -147,9 +165,8 @@ export function claudeBox(d: Deps) {
       d.log("launcher: the claude box:", e instanceof Error ? e.message : String(e));
       return reply(socket, e instanceof Refusal ? e.status : "503 Service Unavailable", { error: "busy", message: "the claude box could not start" });
     }
-    // The kernel gave up while the box started (its call timed out): nothing runs for it.
-    if (socket.destroyed) return void open--;
-    sockets.add(socket);
+    // The kernel gave up while the box started (its call timed out), or the launcher is stopping: nothing runs for it.
+    if (socket.destroyed || closed) return void (open--, socket.destroy());
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: ${EXEC_UPGRADE}\r\n\r\n`);
     // Never a word of the process's streams in the launcher's log: they are the owner's conversation and login.
     const pid = pidFile();
@@ -161,17 +178,18 @@ export function claudeBox(d: Deps) {
       done = true;
       open--;
       void endRun(box, pid, false);
-      sockets.delete(socket);
       if (!socket.destroyed) socket.end(frame(FRAME.exit, Buffer.from(JSON.stringify({ code }))));
     };
     child.on("error", () => end(1));
     child.on("close", (code) => end(code));
-    socket.on("error", () => socket.destroy());
-    // The kernel gone (a cancelled call, a replaced login): the run ends in the box, then its docker CLI.
-    socket.on("close", () => {
+    // The kernel never half-closes: its end is a cancelled call or a replaced login. The run ends in the box, then its
+    // docker CLI.
+    const cancel = () => {
       if (done) return;
       void endRun(box, pid, true).finally(() => child.kill("SIGKILL"));
-    });
+    };
+    socket.on("end", cancel);
+    socket.on("close", cancel);
     const send = (type: number) => (b: Buffer) => {
       if (!socket.write(frame(type, b))) {
         child.stdout.pause();
@@ -194,24 +212,19 @@ export function claudeBox(d: Deps) {
       size += nl < 0 ? chunk.length : nl;
       if (nl < 0 && size <= STDIN_MAX) return;
       socket.off("data", take);
-      socket.off("end", eof);
       // A line past the limit is never written: stdin closes empty.
       child.stdin.end(nl < 0 || size > STDIN_MAX ? undefined : checked(run, Buffer.concat(parts).toString("utf8")));
     };
-    const eof = () => {
-      socket.off("data", take);
-      child.stdin.end();
-    };
     socket.on("data", take);
-    socket.on("end", eof);
     take(head);
     socket.resume();
   }
 
   return {
     upgrade,
-    /** Ends every open run (the launcher stopping). */
+    /** Ends every open run and admits no more (the launcher stopping). */
     close() {
+      closed = true;
       for (const s of sockets) s.destroy();
     },
   };

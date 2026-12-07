@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
-import { CLAUDE_MODELS, type ClaudeRun } from "../../../launcher/protocol.ts";
+import { CLAUDE_MODELS, CLAUDE_OUTPUT_MAX, type ClaudeRun } from "../../../launcher/protocol.ts";
 import { ModelErrorKind, type CatalogModel, type Classified, type Log, type Picks, type Provider, type RequestBody } from "../types.ts";
 import { finalStreamer, outputItems, readAnswer, userContent, type Answer, type Ask, type Block } from "./claude-envelope.ts";
 
@@ -11,9 +11,9 @@ import { finalStreamer, outputItems, readAnswer, userContent, type Answer, type 
 type ClaudeModel = (typeof CLAUDE_MODELS)[number];
 /** Models Claude Code takes by alias on a plan, at API list prices as the estimate. */
 const MODELS: (CatalogModel & { id: ClaudeModel })[] = [
-  { id: "sonnet", in: 2, cachedIn: 0.1, out: 10, output: 32_000 },
-  { id: "opus", in: 4, cachedIn: 0.2, out: 20, output: 32_000 },
-  { id: "fable", in: 8, cachedIn: 0.2, out: 40, output: 32_000 },
+  { id: "sonnet", in: 2, cachedIn: 0.1, out: 10, output: CLAUDE_OUTPUT_MAX },
+  { id: "opus", in: 4, cachedIn: 0.2, out: 20, output: CLAUDE_OUTPUT_MAX },
+  { id: "fable", in: 8, cachedIn: 0.2, out: 40, output: CLAUDE_OUTPUT_MAX },
 ];
 export const CLAUDE_PICKS: Picks = {
   default: { model: "sonnet", effort: "medium" },

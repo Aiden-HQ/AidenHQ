@@ -121,7 +121,8 @@ export async function runKernel(env: Env): Promise<void> {
       credentials: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) },
       now: () => Date.now(),
       log: (m, f) => console.error(m, f ?? ""),
-      ...(claudeBox ? { claude: claudeBox } : {}),
+      // A new or removed login: the warm process started on the old one goes.
+      ...(claudeBox ? { claude: { spawn: claudeBox.spawn, changed: () => claude?.close?.() } } : {}),
       ...(keyed ? { keys: { openrouter: { secret: keyed.secret, check: keyCheck((key) => createOpenRouter({ secret: { secret: (n) => (n === keyed.secret ? key : vault.get(n)) } })) } } } : {}),
     });
   const loop = createLoop({

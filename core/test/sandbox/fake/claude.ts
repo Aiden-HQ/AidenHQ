@@ -10,6 +10,8 @@ const input = async () => {
 
 if (argv[0] === "-p") {
   const stdin = await input();
+  // A quiet call: it never answers (the cancel test ends it).
+  if (stdin.includes("WAIT")) await new Promise(() => setInterval(() => undefined, 1000));
   const said = JSON.stringify({ argv, stdin, max: process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS ?? null, attachments: process.env.CLAUDE_CODE_DISABLE_ATTACHMENTS ?? null, home: process.env.CLAUDE_CONFIG_DIR ?? null });
   for (const l of [
     { type: "assistant", message: { model: "claude-fake" } },

@@ -29,6 +29,8 @@ const Env = z.object({
   LAUNCHER_APP_POOL: z.string().default("10.232.0.0/16"),
   // The install's computer image: the claude box runs it (the kernel never names it). Unset: no claude box.
   LAUNCHER_CLAUDE_IMAGE: z.string().min(1).optional(),
+  // The claude box's run id (its container is aidenhq-sbx-<id>-g<n>); a test launcher names its own.
+  LAUNCHER_CLAUDE_RUN: z.string().regex(/^[a-z0-9_-]{1,64}$/).default("claude"),
 });
 
 const addr = (v: string) => {
@@ -53,6 +55,7 @@ export function loadConfig(env: Record<string, string | undefined>) {
     kernelUrl: e.KERNEL_URL.replace(/\/$/, ""),
     runtime: e.SANDBOX_RUNTIME,
     claudeImage: e.LAUNCHER_CLAUDE_IMAGE,
+    claudeRun: e.LAUNCHER_CLAUDE_RUN,
     apps: { members: parseMembers(e.LAUNCHER_APP_MEMBERS), pool: parsePool(e.LAUNCHER_APP_POOL) },
     network: { name: e.LAUNCHER_NETWORK, bridge: e.LAUNCHER_NET_BRIDGE, subnet: e.LAUNCHER_NET_SUBNET, gateway: e.LAUNCHER_NET_GATEWAY },
   };

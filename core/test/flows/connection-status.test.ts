@@ -539,7 +539,7 @@ describe("model provider sign-in", () => {
     expect((await connect()).body).toEqual({ url: "https://claude.ai/oauth/authorize?code=true", paste: "code" });
     const wrong = await check("BADCODE123");
     expect(wrong.status).toBe(422);
-    expect(JSON.stringify(wrong.body)).toMatch(/Invalid code/);
+    expect(JSON.stringify(wrong.body)).toMatch(/didn.t accept that code/);
     expect(await providerView(c, "claude")).toMatchObject({ view: { state: "not_connected" } });
 
     expect((await connect()).body).toHaveProperty("url");

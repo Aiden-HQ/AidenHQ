@@ -43,7 +43,7 @@ export type ProviderSigninDeps = {
   issuer?: string;
   apiBase?: string;
   /** The claude box: `spawn` starts one run in it (the launcher starts the box itself). */
-  claude?: { spawn(run: ClaudeRun): BoxProcess; urlWaitMs?: number; exitWaitMs?: number };
+  claude?: { spawn(run: ClaudeRun): BoxProcess; urlWaitMs?: number; exitWaitMs?: number; commandMs?: number; changed?(): void };
   /** The providers that take a pasted key (`Provider.key`): the vault secret it lives in and its live check. */
   keys?: Partial<Record<ProviderId, { secret: string; check(key: string): Promise<true | { kind: ModelErrorKind; message: string }> }>>;
 };
@@ -57,6 +57,14 @@ const said = (out: string) => {
   return line.slice(0, 300);
 };
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+// The sign-in address `claude auth login` prints, whole (a space after it) and on Anthropic's own hosts.
+const LOGIN_URL = /https:\/\/[^\s\x07\x1b"]+(?=\s)/;
+const anthropic = (u: string) => /(^|\.)(claude\.ai|claude\.com|anthropic\.com)$/.test(new URL(u).hostname);
+// What the CLI said about a refused code, as a fixed reason: its own words could carry the code back.
+const loginRefusal = (out: string) =>
+  /expired/i.test(out) ? "That sign-in expired" : /invalid|not accepted|wasn'?t accepted/i.test(out) ? "Claude didn't accept that code" : "Claude didn't finish the sign-in";
+const OUT_MAX = 64 * 1024;
+const keep = (have: string, more: Buffer) => (have.length < OUT_MAX ? have + more.toString() : have);
 
 /** A real call on the provider: its model list loaded and one short answer streamed to the end. */
 async function probe(p: Provider, model: string): Promise<true | { kind: ModelErrorKind; message: string }> {
@@ -196,50 +204,54 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
   type Login = { child: BoxProcess; out: string; at: number; exited: boolean; code: number | null; finish?: Promise<Connected | Refusal> };
   const logins = new Map<WorkspaceId, Login>();
   const box = () => d.claude;
+  // A status or logout: bounded, so a launcher that never answers ends it instead of holding the Board's request.
   const command = (run: ClaudeRun) =>
     new Promise<{ code: number | null; out: string; stdout: string }>((ok) => {
       const c = box()?.spawn(run);
       if (!c) return ok({ code: 1, out: "", stdout: "" });
       let out = "", stdout = "";
-      c.stdout.on("data", (x: Buffer) => { out += x.toString(); stdout += x.toString(); });
-      c.stderr.on("data", (x: Buffer) => { out += x.toString(); });
-      c.on("error", () => ok({ code: 1, out, stdout }));
-      c.on("close", (code) => ok({ code, out, stdout }));
+      const t = setTimeout(() => c.kill("SIGKILL"), box()?.commandMs ?? 150_000);
+      c.stdout.on("data", (x: Buffer) => { out = keep(out, x); stdout = keep(stdout, x); });
+      c.stderr.on("data", (x: Buffer) => { out = keep(out, x); });
+      c.on("error", () => (clearTimeout(t), ok({ code: 1, out, stdout })));
+      c.on("close", (code) => (clearTimeout(t), ok({ code, out, stdout })));
       c.stdin.end();
     });
 
+  // Moves on with each Claude connect and disconnect, so a check that started before it never saves the login back.
+  let claudeGeneration = 0;
   async function claudeConnect(ws: WorkspaceId): Promise<z.infer<typeof ConnectStarted> | Refusal> {
     const b = box();
     if (!b) return refuse("not_wired", "the Claude box isn't available on this install");
     const prior = logins.get(ws);
     prior?.child.kill("SIGKILL");
     logins.delete(ws);
+    // A check still running reads the login this one replaces: it never saves it.
+    claudeGeneration++;
     const child = b.spawn({ op: "login" });
     const p: Login = { child, out: "", at: d.now(), exited: false, code: null };
     logins.set(ws, p);
     child.stdin.on("error", () => undefined);
-    child.stdout.on("data", (x: Buffer) => { p.out += x.toString(); });
-    child.stderr.on("data", (x: Buffer) => { p.out += x.toString(); });
+    child.stdout.on("data", (x: Buffer) => { p.out = keep(p.out, x); });
+    child.stderr.on("data", (x: Buffer) => { p.out = keep(p.out, x); });
     child.on("error", () => { p.exited = true; });
     child.on("exit", (code) => { p.exited = true; p.code = code; });
     // A login nobody finishes ends with its 10 minutes.
     setTimeout(() => { if (logins.get(ws) === p) { child.kill("SIGKILL"); logins.delete(ws); } }, PENDING_MS).unref();
     const deadline = d.now() + (b.urlWaitMs ?? 30_000);
     for (;;) {
-      const url = /https:\/\/[^\s\x07\x1b"]+/.exec(plain(p.out))?.[0];
-      if (url) return { url, paste: "code" };
+      const url = LOGIN_URL.exec(plain(p.out))?.[0];
+      if (url && anthropic(url)) return { url, paste: "code" };
       if (p.exited || d.now() > deadline) {
         child.kill("SIGKILL");
         // A newer Connect may hold the slot by now: only this attempt's own entry goes.
         if (logins.get(ws) === p) logins.delete(ws);
-        return refuse("signin_failed", `claude didn't give a sign-in address: ${plain(p.out).trim().slice(-300) || "no output"}`);
+        return refuse("signin_failed", "Claude didn't give a sign-in address. Try Connect Claude again.");
       }
       await sleep(50);
     }
   }
 
-  // Moves on with each Claude disconnect, so a check that started before it never saves the login back.
-  let claudeGeneration = 0;
   // The box's login, its plan, and one real call; the account's address is all that is kept.
   async function claudeVerify(ws: WorkspaceId): Promise<Connected | Refusal> {
     const gen = claudeGeneration;
@@ -274,6 +286,7 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
     }
     const who = (s.email ?? "").slice(0, 200) || "claude";
     d.credentials.saveSecret(CLAUDE_ACCOUNT, who);
+    b.changed?.();
     await report(ws, "claude", { status: "connected", account: who });
     return { state: "connected", account: who };
   }
@@ -294,8 +307,9 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
     // A paste already with the process: the same answer, not a second write to its stdin.
     if (p.finish) return done(await p.finish);
     const refused = (q: Login) => {
-      d.log("claude: sign-in refused", { why: said(q.out).slice(0, 200) });
-      return refuse("signin_failed", `${(said(q.out) || "no answer").replace(/[.\s]+$/, "")}. Start again with Connect Claude.`);
+      const why = loginRefusal(plain(q.out));
+      d.log("claude: sign-in refused", { why });
+      return refuse("signin_failed", `${why}. Start again with Connect Claude.`);
     };
     if (p.exited) {
       if (p.code !== 0) return refused(p);
@@ -381,6 +395,7 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
         claudeGeneration++;
         if (out.code !== 0) return refuse("signout_failed", `Claude didn't sign out: ${said(out.out) || "no answer"}. Try again.`);
         d.credentials.saveSecret(CLAUDE_ACCOUNT, "");
+        b.changed?.();
       }
       await report(ws, id, { status: "needs_connect", account: null, forget: true });
       return { ok: true };

@@ -294,17 +294,18 @@ export const LAUNCHER_HEADER = "x-aidenhq-launcher";
 export const LABEL = { sandbox: "aidenhq.sandbox", gen: "aidenhq.gen", kind: "aidenhq.kind" } as const;
 export const containerName = (id: string, gen: number) => `aidenhq-sbx-${id}-g${gen}`;
 
-// ---- The claude box (core/launcher/claude-box.ts): one standing box, run id `claude`, where the unmodified `claude` binary is
+// ---- The claude box (core/launcher/claude-box.ts): one standing box of the launcher's own, where the unmodified `claude` binary is
 // signed in with the owner's plan login. The kernel asks for one of these runs; the launcher builds every argument itself. ----
 
-export const CLAUDE_RUN = "claude";
 /** Claude Code's model aliases on a plan. Never Haiku: it can't drive the envelope. */
 export const CLAUDE_MODELS = ["sonnet", "opus", "fable"] as const;
+/** The most output any of them gives in one call. */
+export const CLAUDE_OUTPUT_MAX = 32_000;
 const Effort = z.enum(["low", "medium", "high", "xhigh", "max"]);
 
 export const ClaudeRun = z.discriminatedUnion("op", [
   // One `claude -p` reading one stream-json message: `tools` asks for the function-call envelope as its answer.
-  z.object({ op: z.literal("call"), model: z.enum(CLAUDE_MODELS), effort: Effort.optional(), tools: z.boolean(), maxOutput: z.number().int().min(1).max(128_000) }).strict(),
+  z.object({ op: z.literal("call"), model: z.enum(CLAUDE_MODELS), effort: Effort.optional(), tools: z.boolean(), maxOutput: z.number().int().min(1).max(CLAUDE_OUTPUT_MAX) }).strict(),
   z.object({ op: z.literal("login") }).strict(),
   z.object({ op: z.literal("status") }).strict(),
   z.object({ op: z.literal("logout") }).strict(),

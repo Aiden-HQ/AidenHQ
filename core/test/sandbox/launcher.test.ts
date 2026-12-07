@@ -79,6 +79,8 @@ let kernelPort = 0, controlPort = 0, boxPort = 0, hostIp = "", proc: ReturnType<
 // test can act on the launcher in the middle of a staging job.
 const HOLD = join(state, "hold");
 const shim = join(state, "bin");
+// This run's own claude box, never another launcher's.
+const CLAUDE_ID = `${RUN}claude`;
 // The image the launcher runs the claude box on (the install's computer image in a release).
 let claudeImage = IMAGE;
 const env = () => ({
@@ -96,6 +98,7 @@ const env = () => ({
   LAUNCHER_APP_MEMBERS: `gate=${GATE},postgres=${PG}`,
   LAUNCHER_APP_POOL: POOL,
   LAUNCHER_CLAUDE_IMAGE: claudeImage,
+  LAUNCHER_CLAUDE_RUN: CLAUDE_ID,
   ...(linux ? {} : { LAUNCHER_BOX_LISTEN: `0.0.0.0:${boxPort}`, LAUNCHER_BOX_URL: `http://${hostIp}:${boxPort}` }),
 });
 
@@ -187,7 +190,7 @@ afterAll(async () => {
   sh("docker", ["rm", "-f", GATE, PG]);
   sh("docker", ["network", "rm", CORE_NET]);
   for (const v of sh("docker", ["volume", "ls", "-q", "--filter", `name=${RUN}`]).split("\n").filter(Boolean)) sh("docker", ["volume", "rm", "-f", v]);
-  for (const n of sh("docker", ["ps", "-aq", "--filter", "name=aidenhq-sbx-claude-g"]).split("\n").filter(Boolean)) sh("docker", ["rm", "-f", n]);
+  for (const n of sh("docker", ["ps", "-aq", "--filter", `name=aidenhq-sbx-${CLAUDE_ID}-g`]).split("\n").filter(Boolean)) sh("docker", ["rm", "-f", n]);
   for (const i of appImages) spawnSync("docker", ["rmi", "-f", i]);
   sh("docker", ["rmi", "-f", IMAGE]);
   if (!linux) sh("docker", ["network", "rm", NETWORK]);
@@ -560,7 +563,7 @@ const runClaude = (run: ClaudeRun, stdin?: string, key = KEY) =>
     p.on("close", (code) => ok({ code, out, err }));
     p.stdin.end(stdin);
   });
-const claudeBoxes = () => sh("docker", ["ps", "--format", "{{.Names}} {{.Image}} {{.Label \"aidenhq.kind\"}}", "--filter", "name=aidenhq-sbx-claude-g"]).split("\n").filter(Boolean);
+const claudeBoxes = () => sh("docker", ["ps", "--format", "{{.Names}} {{.Image}} {{.Label \"aidenhq.kind\"}}", "--filter", `name=aidenhq-sbx-${CLAUDE_ID}-g`]).split("\n").filter(Boolean);
 // What the fake `claude -p` was run with, from its answer's text.
 const Said = z.object({ argv: z.array(z.string()), stdin: z.string(), max: z.string().nullable(), attachments: z.string().nullable(), home: z.string().nullable() });
 const said = (out: string) => Said.parse(JSON.parse(z.object({ result: z.string() }).parse(out.split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.type === "result")).result));
@@ -589,7 +592,7 @@ test("the Claude provider runs in the claude box the launcher starts, with the l
   } finally {
     models.close();
   }
-  expect(claudeBoxes()).toEqual([`aidenhq-sbx-claude-g1 ${IMAGE} claude`]);
+  expect(claudeBoxes()).toEqual([`aidenhq-sbx-${CLAUDE_ID}-g1 ${IMAGE} claude`]);
 });
 
 test("the exec route runs only the four claude runs, for the control key, and writes only a user message or a code", async () => {
@@ -597,9 +600,9 @@ test("the exec route runs only the four claude runs, for the control key, and wr
   expect((await runClaude({ op: "status" }, undefined, "wrong-key")).err).toContain("(401)");
   for (const q of ["op=sh", "op=status&argv=ls", "op=call&model=haiku&tools=false&maxOutput=10", "op=call&model=sonnet&tools=false&maxOutput=10&env=X%3D1"]) expect(await upgrade(`/claude/exec?${q}`)).toBe(400);
   // The box is the launcher's own: no run route reaches it and no caller makes another of its kind.
-  expect((await api("/runs/claude/logs")).status).toBe(404);
+  expect((await api(`/runs/${CLAUDE_ID}/logs`)).status).toBe(404);
   expect((await put(`${RUN}c`, { gen: 1, spec: { kind: "claude", image: IMAGE, limits: { memoryMb: 256, cpus: 1, pids: 256 } } })).status).toBe(400);
-  expect((await runs()).some((r) => r.id === "claude")).toBe(false);
+  expect((await runs()).some((r) => r.id === CLAUDE_ID)).toBe(false);
   // A control message of Claude Code's stream never reaches it: the process gets an empty stdin.
   const call: ClaudeRun = { op: "call", model: "sonnet", tools: true, maxOutput: 100 };
   const ctl = await runClaude(call, `${JSON.stringify({ type: "control_request", request_id: "1", request: { subtype: "mcp_set_servers", servers: {} } })}\n`);
@@ -631,12 +634,19 @@ test("a killed run ends at once, and a new computer image replaces the idle box"
   const p = claudeClient().spawn({ op: "login" });
   await new Promise((r) => p.stdout.once("data", r));
   // Ended in the box too, not only its docker CLI.
-  const logins = () => sh("docker", ["exec", "aidenhq-sbx-claude-g1", "sh", "-c", 'for p in /proc/[0-9]*; do tr "\\0" " " < $p/cmdline 2>/dev/null; echo; done']).split("\n").filter((l) => l.includes("claude.ts auth login"));
+  const logins = () => sh("docker", ["exec", `aidenhq-sbx-${CLAUDE_ID}-g1`, "sh", "-c", 'for p in /proc/[0-9]*; do tr "\\0" " " < $p/cmdline 2>/dev/null; echo; done']).split("\n").filter((l) => l.includes("claude.ts auth login"));
   expect(logins()).toHaveLength(1);
   const closed = new Promise((r) => p.on("close", r));
   expect(p.kill()).toBe(true);
   expect(await closed).toBeNull();
   await until("the login to end in the box", async () => logins().length === 0 || undefined, 30_000);
+  // A quiet call cancelled after its prompt went in ends in the box too.
+  const calls = () => sh("docker", ["exec", `aidenhq-sbx-${CLAUDE_ID}-g1`, "sh", "-c", 'for p in /proc/[0-9]*; do tr "\\0" " " < $p/cmdline 2>/dev/null; echo; done']).split("\n").filter((l) => l.includes("claude.ts -p"));
+  const q = claudeClient().spawn({ op: "call", model: "sonnet", tools: false, maxOutput: 100 });
+  q.stdin.end(`${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text: "WAIT" }] } })}\n`);
+  await until("the quiet call to run", async () => calls().length === 1 || undefined, 30_000);
+  expect(q.kill()).toBe(true);
+  await until("the quiet call to end in the box", async () => calls().length === 0 || undefined, 30_000);
   const next = `aidenhq-sandbox-fake-app:${RUN}-claude`;
   execFileSync("docker", ["build", "-q", "-t", next, "-"], { input: `FROM ${IMAGE}\nLABEL v=claude\n` });
   appImages.push(next);
@@ -646,7 +656,7 @@ test("a killed run ends at once, and a new computer image replaces the idle box"
   try {
     await startLauncher();
     expect((await runClaude({ op: "status" })).code).toBe(0);
-    expect(claudeBoxes()).toEqual([`aidenhq-sbx-claude-g2 ${next} claude`]);
+    expect(claudeBoxes()).toEqual([`aidenhq-sbx-${CLAUDE_ID}-g2 ${next} claude`]);
   } finally {
     claudeImage = IMAGE;
   }

@@ -66,7 +66,8 @@ class LauncherProcess extends EventEmitter implements BoxProcess {
     // Ended without its exit: the outcome is unknown, never a clean exit.
     sock.on("close", () => this.#finish(exit === undefined ? null : exit, exit === undefined ? "the launcher's claude stream was cut off" : undefined));
     if (head.length) read(head);
-    this.stdin.pipe(sock);
+    // Never half-closed: the launcher reads one line, and the end of the socket is a cancel.
+    this.stdin.pipe(sock, { end: false });
   }
 
   #finish(code: number | null, why?: string) {
@@ -93,5 +94,6 @@ class LauncherProcess extends EventEmitter implements BoxProcess {
 /** The claude box through the launcher at `url`, with the control key `key()` reads. */
 export function launcherClaudeBox(o: { url: string; key(): string }) {
   const url = new URL(o.url);
+  if (url.protocol !== "http:") throw new Error(`the launcher is reached over http on the host, not ${url.protocol}`);
   return { spawn: (run: ClaudeRun): BoxProcess => new LauncherProcess(url, o.key(), run) };
 }
