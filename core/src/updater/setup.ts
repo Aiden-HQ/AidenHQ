@@ -175,6 +175,8 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
           if (!/^[ih]i/.test(status) || (version !== null && have !== version)) missing.push(version ? `${pkg}=${version}` : pkg);
         }
         if (missing.length) throw new Error(`an offline install needs these packages installed first, at these versions (no apt source is reachable): ${missing.join(", ")}`);
+        // The holds the online path applies, so a later apt update never replaces a pinned package.
+        await ok(["apt-mark", "hold", ...Object.keys(rel.apt), "runsc", ...(o.tailscale !== false ? ["tailscale"] : [])], "holding the pinned packages");
         await this.autoUpdates(rel.distro, cn);
         return (await ok(["sh", "-c", "command -v runsc"], "finding runsc")).out.trim();
       }

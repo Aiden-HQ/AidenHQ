@@ -304,7 +304,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       const { seedFiles } = await import("./seed.ts");
       seedFiles(paths, f.openrouterKey);
     },
-    exposure: { read: () => expo.read(), facts: async () => (await joinTailnet(f), facts()), resolve: async (mode, domain) => (await joinTailnet(f), resolve(mode, domain)), switch: (prev, next) => switchExposure(ops, verifyExposure, expo, prev, next), verify: verifyExposure },
+    exposure: { read: () => expo.read(), facts: async () => (await joinTailnet(f), facts()), resolve: async (mode, domain) => (await joinTailnet(f), resolve(mode, domain)), switch: (prev, next) => switchExposure(ops, verifyExposure, expo, prev, next), verify: async (e) => (e.mode === "tailscale" && (await joinTailnet(f)), verifyExposure(e)) },
     kernel,
     down: async () => {
       const r = await exec([...compose, "down"]);

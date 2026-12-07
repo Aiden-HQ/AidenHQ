@@ -160,12 +160,17 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       // Room first (a load must not eat the reserve the database needs), and only archives that name nothing but `:mirror` tags: a
       // load would otherwise move any tag on this host to the archive's image.
       const need = archives.reduce((n, f) => n + statSync(f).size, 0);
-      // Where Docker keeps image data (the daemon's root), not the updater's own directory.
+      // Where image data lands: Docker's root and, with the containerd image store, containerd's own root; the tightest one counts, and a
+      // load needs the archive's bytes again unpacked.
       const root = (await run(["docker", "info", "-f", "{{.DockerRootDir}}"], { timeoutMs: 15_000 })).out.trim();
       mkdirSync(paths.data, { recursive: true });
-      const fs = statfsSync(root && existsSync(root) ? root : paths.data);
-      const d = { free: fs.bavail * fs.bsize, total: fs.blocks * fs.bsize };
-      if (d.free < need + (o.mirrorReserve ?? Math.max(15_000_000_000, Math.ceil(d.total / 10)))) throw new Error(`not enough disk to load the mirror's images: ${d.free} bytes free, ${need} needed plus the reserve`);
+      const where = [root, "/var/lib/containerd"].filter((d) => d && existsSync(d));
+      for (const dir of where.length ? where : [paths.data]) {
+        const fs = statfsSync(dir);
+        const free = fs.bavail * fs.bsize;
+        const reserve = o.mirrorReserve ?? Math.max(15_000_000_000, Math.ceil((fs.blocks * fs.bsize) / 10));
+        if (free < 2 * need + reserve) throw new Error(`not enough disk under ${dir} to load the mirror's images: ${free} bytes free, ${2 * need} needed (archives, unpacked) plus the ${reserve} reserve`);
+      }
       for (const archive of archives) {
         // Both tag lists a loader may read (the containerd store's index.json, the classic loader's manifest.json) must name only mirror tags.
         const listed = await ok(["tar", "-xOf", archive, "index.json"], `reading ${archive}`);
