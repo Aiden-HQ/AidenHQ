@@ -1,11 +1,11 @@
-import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
 import { z } from "zod";
 import { APP_BODY_CAP, AppRequestRefused, type AppPort, type AppResponse } from "../../launcher/protocol.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { HostRefused, identityKeys, lockRole, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
+import { HostRefused, lockRole, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
 import type { warehouseReader } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
 import { agentProbes, authorize, checkRead, METHODS } from "./app-api.ts";
+import { agentSigner } from "./app-identity.ts";
 
 // The apps platform's data host functions (phase 3b Task 9): reaching an app's own API (`app_query`, `app_api`), one-off
 // scripts, the people roles of a shared app, and the warehouse read agents' SQL runs as. Like the run path (apps.ts), the
@@ -20,7 +20,6 @@ export type AppsData = {
   reader: ReturnType<typeof warehouseReader>;
 };
 
-const IDENTITY_TTL_S = 300;
 // Session headers outlive the 300 s identity token, so the agent never gets them.
 const SESSION_HEADERS = new Set(["set-cookie", "set-cookie2"]);
 const HEADER_CAP = 4096;
@@ -42,17 +41,6 @@ const Declared = z.object({
     })
     .optional(),
 });
-
-/** The token an app verifies `X-AidenHQ-Identity` with: a short-lived Ed25519 JWT naming the agent and exactly what it may do. */
-export function agentToken(pem: string, app: string, agent: string, scope: { role: "admin" | "member"; methods: string[]; path?: string }, now = Date.now()): string {
-  const key = createPrivateKey(pem);
-  const x = createPublicKey(key).export({ format: "jwk" }).x ?? "";
-  const kid = createHash("sha256").update(Buffer.from(x, "base64url")).digest("base64url").slice(0, 16);
-  const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
-  const iat = Math.floor(now / 1000);
-  const body = `${b64({ alg: "EdDSA", kid, typ: "JWT" })}.${b64({ iss: "aidenhq-apps", aud: app, sub: `agent:${agent}`, kind: "agent", email: "", name: agent, role: scope.role, methods: scope.methods, ...(scope.path ? { path: scope.path } : {}), idp: "apps-platform", iat, exp: iat + IDENTITY_TTL_S })}`;
-  return `${body}.${sign(null, Buffer.from(body), key).toString("base64url")}`;
-}
 
 export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   const declared = (m: LoadedModule) => m.manifest.apps_host === true;
@@ -94,10 +82,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     const base = "http://app.invalid";
     const url = new URL(base + req.path);
     if (url.origin !== base || url.pathname !== req.path.split("?")[0]) throw new HostRefused(`bad path ${req.path}`);
-    identityKeys(d.vault);
-    const pem = d.vault.get("identity/apps.pem");
-    if (!pem) throw new HostRefused("the apps platform has no identity key");
-    const token = agentToken(pem, app.name, agent, { role, methods: [req.method], path: url.pathname });
+    const token = agentSigner(d.vault)(app.name, agent, { role, methods: [req.method], path: url.pathname });
     const hide = (s: string) => s.replaceAll(token, "***");
     const headers: Record<string, string> = { "x-aidenhq-identity": token, accept: "application/json" };
     const body = req.body === undefined ? undefined : typeof req.body === "string" ? req.body : JSON.stringify(req.body);

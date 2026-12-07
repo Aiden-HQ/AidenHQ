@@ -653,7 +653,7 @@ test("a box's app session browses its app read-only through the gate, as the att
     expect(seen[0]).toMatchObject({ method: "GET", url: "/plans?week=2", host: "roadmap.app-session.internal", token: m.cookie.value, cookie: "theme=light" });
     // The kernel's own read-only member identity, as the attempt's agent: the box never holds it.
     const claims = JSON.parse(Buffer.from((seen[0]?.identity ?? "").split(".")[1] ?? "", "base64url").toString());
-    expect(claims).toMatchObject({ iss: "aidenhq-apps", aud: "roadmap", sub: "agent:a", role: "member", methods: ["GET", "HEAD"] });
+    expect(claims).toMatchObject({ iss: "aidenhq-apps", aud: "roadmap", sub: "agent:a", kind: "agent", role: "member", methods: ["GET", "HEAD"], idp: "aidenhq-apps" });
     expect(await w.sessions.check(m.cookie.value, "roadmap")).toMatchObject({ origin: "http://roadmap.app-session.localhost:8200" });
     expect((await get("roadmap", {}, "HEAD")).status).toBe(200);
 
