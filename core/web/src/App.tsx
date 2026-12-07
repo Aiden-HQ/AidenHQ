@@ -104,6 +104,8 @@ export const MOVED: { from: RegExp; to: (m: RegExpExecArray) => string; dropQuer
   { from: /^(?:insight|tasks)\/(costs|flow|decisions)(\/[a-z]+)?$/, to: (m) => `agents/${m[1]}${m[2] ?? ""}` },
   { from: /^fleet\/library$/, to: () => "agents/library" },
   { from: /^settings\/connections(\/add)?$/, to: (m) => `connections${m[1] ?? ""}` },
+  // The legacy Board's Code review page was #/reviews[/…]; saved bookmarks open its module page.
+  { from: /^reviews(\/.*)?$/, to: (m) => `agents/m/code-review${m[1] ?? ""}` },
   { from: /^settings\/modules$/, to: () => "agents/modules" },
   { from: /^settings\/skills$/, to: () => "agents/library" },
   { from: /^setup\/([a-z0-9-]{1,63})$/, to: (m) => `connections/setup/${m[1]}` },

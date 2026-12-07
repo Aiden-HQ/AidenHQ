@@ -34,7 +34,7 @@ Also `#/help`, `#/design`, `#/sign-in` and `#/consent` (no door).
 - **Teammates** live in their own namespace, `#/agents/t/<key>`, so no agent key can collide with a page name; `#/agents/all/<key>`
   is the agent's page (Overview, Activity, Handbook, Settings tabs).
 - **Redirects:** `MOVED` in `App.tsx` rewrites an old address once, with `replaceState`: `#/team…`, `#/agents/<key>`,
-  `#/insight/…` and `#/tasks/(costs|flow|decisions)`, `#/fleet/library`, `#/settings/(connections|modules|skills)`,
+  `#/insight/…` and `#/tasks/(costs|flow|decisions)`, `#/fleet/library`, `#/reviews[/…]`, `#/settings/(connections|modules|skills)`,
   `#/setup/<module>`, and the retired `#/tasks/sessions…` and `#/apps…` (both land on Agents). `#/t/`, `#/approvals/` and
   `#/r/` never move, because agents' messages link them. Add a row for each address a change moves; delete none that a
   message could still carry.

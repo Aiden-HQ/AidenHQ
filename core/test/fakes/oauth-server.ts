@@ -7,8 +7,9 @@ import { createHash, randomBytes } from "node:crypto";
 // `nested`: token answers nest the user's token under `authed_user`, as Slack's user sign-in does.
 // `sparse`: the authorization-server metadata omits response_types_supported (a field a sign-in never needs).
 // `noTokenType`: token answers omit token_type (what some vendors leave out).
+// `noRevoke`: the metadata advertises no revocation endpoint (a vendor that has none).
 // `revoked200`: a revoked refresh answers HTTP 200 with `{error}` (rather than a 400), as some vendors do.
-export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean } = {}) {
+export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean; noRevoke?: boolean } = {}) {
   const clients = new Map<string, string[]>();
   const codes = new Map<string, { client: string; redirect: string; challenge: string; scope: string }>();
   const refreshes = new Map<string, string>();
@@ -44,7 +45,7 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
         case "/.well-known/oauth-authorization-server":
         case "/.well-known/openid-configuration":
           if (Boolean(o.openid) !== (url.pathname === "/.well-known/openid-configuration")) return new Response("<html>app</html>", { headers: { "content-type": "text/html" } });
-          return json({ issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, revocation_endpoint: `${base}/revoke`, registration_endpoint: `${base}/register`, device_authorization_endpoint: `${base}/device`, scopes_supported: ["read", "write", "offline_access"], ...(o.sparse ? {} : { response_types_supported: ["code"] }), ...(o.openid ? { jwks_uri: `${base}/jwks`, subject_types_supported: ["public"], id_token_signing_alg_values_supported: ["RS256"] } : {}) });
+          return json({ issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, ...(o.noRevoke ? {} : { revocation_endpoint: `${base}/revoke` }), registration_endpoint: `${base}/register`, device_authorization_endpoint: `${base}/device`, scopes_supported: ["read", "write", "offline_access"], ...(o.sparse ? {} : { response_types_supported: ["code"] }), ...(o.openid ? { jwks_uri: `${base}/jwks`, subject_types_supported: ["public"], id_token_signing_alg_values_supported: ["RS256"] } : {}) });
         case "/register": {
           stats.register += 1;
           const b: unknown = await req.json();

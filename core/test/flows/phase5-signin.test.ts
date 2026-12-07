@@ -49,10 +49,12 @@ afterEach(async () => {
 
 // The real module's sign-in connections (an `oauth` auth block, or a `credential` borrowed from one) and `signins`
 // and `settings`, with the vendor's addresses pointed at the fake.
-function realModule(name: string, base: string): { root: string; connections: string[]; secrets: string[]; manifest: Obj } {
+function realModule(name: string, base: string): { root: string; connections: string[]; secrets: string[]; manifest: Obj; revocable: boolean } {
   const real = obj(parse(readFileSync(join(modules, name, "manifest.yaml"), "utf8")));
   const connections: Obj = {};
   const secrets: string[] = [];
+  // A provider with fixed endpoints is revocable only if it declares `revoke`; one found by discovery, if its metadata says so (the fake's does).
+  let revocable = true;
   for (const [c, def] of Object.entries(obj(real.connections))) {
     const auth = obj(obj(obj(def).transport).auth);
     const oauth = obj(auth.oauth);
@@ -63,6 +65,7 @@ function realModule(name: string, base: string): { root: string; connections: st
       // The manifest schema takes only https endpoints, so the fake (http) is found by discovery instead; the declared
       // endpoints are asserted to be https on the vendor's own host below.
       if (oauth.endpoints) {
+        revocable = "revoke" in obj(oauth.endpoints);
         for (const u of Object.values(obj(oauth.endpoints))) expect(String(u)).toMatch(/^https:\/\//);
         delete oauth.endpoints;
       }
@@ -73,7 +76,7 @@ function realModule(name: string, base: string): { root: string; connections: st
   const root = mkdtempSync(join(tmpdir(), "ahq-p5signin-"));
   mkdirSync(join(root, name));
   writeFileSync(join(root, name, "manifest.yaml"), stringify(manifest));
-  return { root, connections: Object.keys(connections), secrets, manifest };
+  return { root, connections: Object.keys(connections), secrets, manifest, revocable };
 }
 
 // The fixture's owner has no password: the owner signs up with one and an authenticator, then signs in for a session cookie.
@@ -91,7 +94,13 @@ async function ownerCookie(w: HostWorld): Promise<string> {
 }
 
 async function setup(p: (typeof providers)[number], o: { expiresIn?: number; seed?: boolean } = {}) {
-  vendor = oauthServer({ ...(o.expiresIn ? { expiresIn: o.expiresIn } : {}), ...(p.nested ? { nested: true } : {}) });
+  // The fake's address is needed to build the module, and the module's declaration decides whether the fake advertises revocation.
+  const declared = obj(parse(readFileSync(join(modules, p.module, "manifest.yaml"), "utf8")));
+  const fixedWithoutRevoke = Object.values(obj(declared.connections)).some((d) => {
+    const e = obj(obj(obj(obj(obj(d).transport).auth).oauth).endpoints);
+    return Object.keys(e).length > 0 && !("revoke" in e);
+  });
+  vendor = oauthServer({ ...(o.expiresIn ? { expiresIn: o.expiresIn } : {}), ...(p.nested ? { nested: true } : {}), ...(fixedWithoutRevoke ? { noRevoke: true } : {}) });
   const v = vendor;
   const mod = realModule(p.module, v.base);
   h = await hostWorld({
@@ -194,8 +203,10 @@ for (const p of providers) {
     // Disconnect: the owner's route revokes the grant at the vendor (RFC 7009), then forgets the sign-in locally.
     const held = z.object({ refresh_token: z.string() }).parse(JSON.parse(readFileSync(s.tokenFile(connection), "utf8")));
     expect(s.v.stats.revoked).toEqual([]);
-    expect(await (await s.post(`/api/connections/${connection}/disconnect`, { account: "default" })).json()).toEqual({ ok: true, revoked: true });
-    expect(s.v.stats.revoked).toContain(held.refresh_token);
+    // Revoked at the vendor where the real declaration has a revocation endpoint (fixed `revoke`, or discovery); GitHub's and Microsoft's declare none, so nothing is reported revoked.
+    expect(await (await s.post(`/api/connections/${connection}/disconnect`, { account: "default" })).json()).toEqual(s.mod.revocable ? { ok: true, revoked: true } : { ok: true });
+    if (s.mod.revocable) expect(s.v.stats.revoked).toContain(held.refresh_token);
+    else expect(s.v.stats.revoked).toEqual([]);
     expect(await s.status(connection)).toEqual({ status: "needs_connect", problem: null });
     expect(await s.w.host.credentials.get(connection)).toBeUndefined();
   });

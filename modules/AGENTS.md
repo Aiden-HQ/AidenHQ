@@ -39,7 +39,8 @@ purpose: each line links the rule's home, and the three conventions docs ([code]
 ## Features live on the module's own page
 
 - **A module's user-facing features are configured from its own page (under the Agents door, `#/agents/m/<id>` on the new core; the legacy Board keeps `#/team/m/<id>` and its `/api/pages/<id>/save` until phase 9); the module-settings screen is for advanced settings only.**
-  Declare the page in `module.yaml` and ship it as a module view; the how-to is in
+  Declare the page in `module.yaml` (legacy Board) or in the `pages:` map of `core/modules/<m>/manifest.yaml` (the new core;
+  the legacy file is never edited for it, `[R:core.side-by-side]`) and ship it as a module view; the how-to is in
   [board-ui.md](../docs/design/board-ui.md) "Modules". One editor per setting: moving a feature setting to its page removes
   it from the generic screens in the same change (`[R:design.one-way]`). Lay it out as "Settings pages" below says.
 - **Saves are validated against the module's declared settings on every path, and on the new core every save is a revision (the legacy Board's owner save is its `/api/pages/<id>/save`).** The owner's
