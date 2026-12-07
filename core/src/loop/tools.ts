@@ -33,7 +33,7 @@ const FANOUT_RESULT_MAX = 2_000;
 const LIST_MAX = 50;
 // `task_attachment` reads a file as text only when its type says it is text, a page of this many characters at a time.
 const TEXT_MIME = /^(text\/|application\/(json|xml|yaml|x-yaml|toml|x-ndjson)\b|[^;]*\+(json|xml)\b)/i;
-const ATTACHMENT_PAGE = 12_000;
+const ATTACHMENT_PAGE = 8_000;
 
 export type BilledCall = <T>(ref: AttemptRef, step: string, o: BilledOpts<T>) => Promise<T>;
 export type Status = "done" | "cancelled";
@@ -396,15 +396,23 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       const r = z.object({ files: z.array(z.object({ id: z.string(), name: z.string(), mime: z.string(), size: z.number() })), unclear: z.number().optional(), binary: z.boolean().optional(), text: z.string().optional() }).nullable().parse(out);
       if (!r) return error("unknown_task", `no task #${p.task}`);
       if (p.file === undefined) {
-        const page = r.files.slice(from, from + LIST_MAX);
-        const next = from + page.length;
-        const lines = page.map((f) => `- ${f.name} (${f.mime}, ${f.size} bytes, id ${f.id})`);
+        // Whole entries up to the reply budget (names are the uploader's and may be long), at least one.
+        const lines: string[] = [];
+        let size = 0;
+        for (const f of r.files.slice(from, from + LIST_MAX)) {
+          const line = `- ${f.name} (${f.mime}, ${f.size} bytes, id ${f.id})`;
+          if (lines.length && size + line.length > ATTACHMENT_PAGE) break;
+          lines.push(line);
+          size += line.length + 1;
+        }
+        const next = from + lines.length;
         return ok(`${lines.join("\n") || "No attachments."}${next < r.files.length ? `\n…more: call again with from=${next}` : ""}`);
       }
       // The reply names no attachment: its name and type are the uploader's words, which only the fenced list carries.
       if (r.unclear !== undefined) return error("unknown_file", r.unclear === 0 ? "the task has no attachment by that name or id; call without file for the list" : "several attachments carry that name; use an id from the list");
       if (r.binary) return error("not_text", "that attachment is not text, so it cannot be read here");
       const text = r.text ?? "";
+      if (from > 0 && from < text.length && /[\uDC00-\uDFFF]/.test(text.charAt(from)) && /[\uD800-\uDBFF]/.test(text.charAt(from - 1))) return error("bad_offset", "from falls inside a character: use the from the last page named");
       const body = head(text.slice(from), ATTACHMENT_PAGE);
       const end = from + body.length;
       return ok(`${body}${end < text.length ? `\n…more: call again with from=${end}` : ""}`);
