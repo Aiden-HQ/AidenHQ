@@ -1,4 +1,5 @@
 import { defineModule } from "@aidenhq/core-sdk";
+import page from "./page.html" with { type: "text" };
 import { onGithub } from "./subscriber.ts";
 import { maintainerConfig, maintainerConfigure } from "./tools.ts";
 
@@ -18,6 +19,11 @@ export default defineModule({
     }),
   },
   ops: {
+    // `page:maintainer`, the board's page as an MCP Apps resource (the frame inlines the shared page kit at its markers).
+    page: (rest) => {
+      if (rest !== "maintainer") throw new Error(`maintainer has no page ${rest}`);
+      return { contents: [{ uri: "ui://maintainer/page", mimeType: "text/html;profile=mcp-app", text: page }] };
+    },
     // `subscriber:maintainer.<handler>`, the handler the `subscribes` entry names.
     subscriber: (rest, input, ctx) => {
       if (rest !== "maintainer.on_github" && rest !== "on_github") throw new Error(`maintainer has no subscriber ${rest}`);

@@ -1,4 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { parseManifest, z } from "@aidenhq/core-sdk";
+import { parse } from "yaml";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { admit } from "../src/rules.ts";
 import { applyChange } from "../src/tools.ts";
@@ -75,4 +78,23 @@ test("a repo is added, edited and removed as one typed settings change", () => {
   expect(() => applyChange(added.value, { edits: { repos: { "acme/none": { triage: "off" } } } })).toThrow("add it first");
   expect(() => applyChange(added.value, { edits: { repos: { "acme/api": { colour: "red" } } } })).toThrow("fields are");
   expect(applyChange(added.value, { remove: "acme/web" }).value).toEqual([{ repo: "acme/api", triage: "off" }]);
+});
+
+test("the Maintainer page is a served view over tools Maintainer declares and the repos setting it proposes", async () => {
+  h = await maintainerWorld();
+  // The Board registers `page` with its page routes; this world has no Board.
+  h.host.registerOpNamespace("page", z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
+  const r = parseManifest(parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
+  if (!r.ok) throw new Error(JSON.stringify(r));
+  const page = r.manifest.pages?.maintainer;
+  expect(page).toMatchObject({ connection: "maintainer", view: "ui://maintainer/page", settings: ["maintainer_repos"] });
+  const tools = r.manifest.connections?.maintainer?.tools;
+  for (const t of page?.tools ?? []) expect([...(tools?.read ?? []), ...(tools?.write ?? [])]).toContain(t);
+  const served = await h.host.workers.invoke("maintainer", "page:maintainer", {}, 20_000, {});
+  if (!("ok" in served)) throw new Error(served.why);
+  const view = served.value as { contents: { uri: string; mimeType: string; text: string }[] };
+  expect(view.contents[0]).toMatchObject({ uri: "ui://maintainer/page", mimeType: "text/html;profile=mcp-app" });
+  expect(view.contents[0]?.text).toContain("/*kit:css*/");
+  expect(view.contents[0]?.text).toContain("/*kit:js*/");
+  expect("ok" in (await h.host.workers.invoke("maintainer", "page:nope", {}, 20_000, {}))).toBe(false);
 });

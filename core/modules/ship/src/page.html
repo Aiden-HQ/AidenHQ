@@ -1,0 +1,245 @@
+<!doctype html>
+<!-- The Ship page: an MCP Apps view (text/html;profile=mcp-app) the ship connection serves as ui://ship/page.
+     Its own parts only: the shared kit (core/src/board/page-kit.css and .js) is inlined where the markers sit.
+     Calls only ship_config and ship_status (reads) and ship_configure, which only proposes: the board files it on the owner's Save.
+     ship_configure takes one repo's change (and the kill switch) per call, so the page holds one repo's draft at a time.
+     Layout rules: modules/AGENTS.md "Settings pages". -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/*kit:css*/
+  .wrap { width: 100%; max-width: 1360px; display: grid; gap: 14px; }
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; }
+  .bar .intro { flex: 1 1 360px; }
+  .mc { --ctl: 340px; }
+  .mc .top { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px 14px; padding: 14px clamp(14px, 2vw, 20px); background: var(--color-background-secondary, transparent); }
+  .mc.open .top { border-bottom: 1px solid var(--line); }
+  .mc .who { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; min-width: 0; }
+  .mc .name { font-weight: 600; font-size: 14.5px; overflow-wrap: anywhere; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .mc .sum { color: var(--soft); font-size: 13px; }
+  .mc .acts { display: flex; gap: 8px; flex-wrap: wrap; }
+  .sec { padding: 0 clamp(14px, 2vw, 20px); }
+  .sec + .sec { border-top: 1px solid var(--line); }
+  .sech { padding: 14px 0 4px; }
+  .sech h3 { margin: 0; font-size: 11.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--soft); }
+  .srow { display: grid; grid-template-columns: minmax(140px, 200px) minmax(0, 1fr) var(--ctl); gap: 6px 24px; align-items: center; padding: 10px 0; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  .sech + .srow { border-top: 0; }
+  .st { font-weight: 560; font-size: 13.5px; }
+  .sd { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; color: var(--soft); font-size: 13px; line-height: 1.45; }
+  .sd code, .sum code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 0 4px; border-radius: 4px; background: color-mix(in srgb, var(--line) 22%, transparent); color: var(--color-text-primary, CanvasText); }
+  .ctl { width: var(--ctl); min-width: 0; }
+  .ctl .seg { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; padding: 3px; gap: 3px; border-radius: 8px; }
+  .ctl .seg button { height: 30px; padding: 0 6px; font-size: 13px; border-radius: 6px; overflow: hidden; text-overflow: ellipsis; }
+  .ctl .seg button[aria-checked=true] { --tone: var(--accent); }
+  .ctl input[type=text] { height: 32px; }
+  .ctl .checks { height: 32px; }
+  .days { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .days input { width: 64px; text-align: right; }
+  .sec.last { padding-bottom: 8px; }
+  .tag.edit { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+  .state { --ctl: 340px; display: grid; grid-template-columns: minmax(0, 1fr) var(--ctl); gap: 8px 24px; align-items: center; padding: 14px clamp(14px, 2vw, 20px); }
+  .state .st { font-size: 14.5px; font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .state.paused { background: color-mix(in srgb, var(--color-text-warning, orange) 10%, transparent); }
+  .hold { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 4px 12px; align-items: baseline; padding: 11px clamp(14px, 2vw, 20px); border-top: 1px solid var(--line); }
+  .hold:first-child { border-top: 0; }
+  .hold .pr { font-weight: 560; white-space: nowrap; }
+  .hold .why { color: var(--soft); overflow-wrap: anywhere; }
+  .adder .add { border-top: 0; padding: 14px clamp(14px, 2vw, 20px) 6px; }
+  .adder .add input { max-width: 360px; }
+  .adder .msg { margin: 0; padding: 0 clamp(14px, 2vw, 20px) 14px; min-height: 20px; color: var(--soft); font-size: 13px; }
+  .adder .msg.err { color: var(--color-text-danger, #b00020); }
+  .problems { padding: 12px clamp(14px, 2vw, 20px); color: var(--color-text-danger, #b00020); }
+  .problems ul { margin: 4px 0 0; padding-left: 18px; }
+  @media (max-width: 1000px) { .mc { --ctl: 100%; } .srow, .state { grid-template-columns: minmax(0, 1fr); gap: 4px; } .ctl { margin-top: 6px; } }
+  @media (max-width: 520px) { .mc .top { grid-template-columns: minmax(0, 1fr); } .hold { grid-template-columns: minmax(0, 1fr) auto; } .hold .why { grid-column: 1 / -1; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar"><p class="intro" id="intro">Ship carries a pull request from open to merged: it fixes red checks and review findings, and merges once the PR is ready. Changes that loosen Ship (more merging, higher limits, a new repo, resuming) are yours to save here.</p>
+    <button type="button" class="primary" id="addbtn" aria-expanded="false" aria-controls="adder" disabled>+ Add repo</button></div>
+  <div class="card adder" id="adder" hidden></div>
+  <div id="rows"><div class="card"><div class="empty">Loading Ship…</div></div></div>
+  <div class="note" id="note" role="status"></div>
+</div>
+<script>
+/*kit:js*/
+  let cfg = null, holds = [], openRepo = null;
+  // The draft: one repo's change (a map of the fields changed, or null to take its entry off Ship) and the kill switch.
+  // ship_configure takes one repo per call, so a second repo can't be edited until the first is saved or discarded in the board's bar.
+  let cur = null, pausedDraft = null;
+  const NAME = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
+  const HANDOFF = [["label", "Labelled"], ["all", "All"], ["none", "None"]];
+  const eqs = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const code = (t) => h("code", { textContent: t });
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+
+  // What the setting says about a repo and about the defaults, and the effective values a draft is laid over.
+  const entryOf = (repo) => { const k = Object.keys(cfg.setting.repos ?? {}).find((x) => same(x, repo)); const e = k === undefined ? undefined : cfg.setting.repos[k]; return typeof e === "string" ? { preset: e } : (e ?? {}); };
+  const defaultPreset = () => { const d = cfg.setting.defaults; return (typeof d === "string" ? d : d?.preset) ?? "cautious"; };
+  const effOf = (repo) => Object.entries(cfg.repos).find(([k]) => same(k, repo))?.[1] ?? cfg.presets[defaultPreset()];
+  const presetOf = (repo) => entryOf(repo).preset ?? defaultPreset();
+  const repos = () => [...Object.keys(cfg.repos), ...(cur && !Object.keys(cfg.repos).some((r) => same(r, cur.repo)) && cur.repo !== "defaults" ? [cur.repo] : [])];
+  const draftOf = (repo) => (cur && same(cur.repo, repo) && cur.change !== null ? cur.change : {});
+  const val = (repo, field) => (field in draftOf(repo) ? draftOf(repo)[field] : field === "preset" ? presetOf(repo) : effOf(repo)[field]);
+
+  // One draft at a time: a press on another repo says what to do first.
+  function claim(repo) {
+    if (cur && !same(cur.repo, repo)) { say(`Save or discard the change to ${cur.repo} in the bar above first, then change ${repo}.`, true); return false; }
+    return true;
+  }
+  function propose() {
+    const args = { ...(cur ? { repo: cur.repo, change: cur.change } : {}), ...(pausedDraft === null ? {} : { paused: pausedDraft }) };
+    if (!Object.keys(args).length) return;
+    inOrder(async () => {
+      try { proposed(await tool("ship_configure", args)); }
+      catch (e) { say(e.message, true); }
+    });
+  }
+  const change = (repo, patch, live) => {
+    if (!claim(repo)) return redraw();
+    cur = { repo, change: { ...draftOf(repo), ...patch } };
+    if (!live) soon(redraw);
+    propose();
+  };
+  const setPaused = (on) => { pausedDraft = on; soon(redraw); propose(); };
+
+  const srow = (title, desc, ctl, extra) => h("div", { className: "srow" }, h("div", { className: "st", textContent: title }), h("div", { className: "sd" }, h("span", {}, ...desc), extra ?? null), h("div", { className: "ctl" }, ctl));
+  const seg = (repo, key, opts, value, set) => {
+    const byLabel = Object.fromEntries(opts.map(([v, l]) => [l, v])), label = (opts.find(([v]) => v === value) ?? [])[1];
+    return editor({ kind: "seg", label: key, f: `${repo}|${key}`, value: label, values: opts.map(([, l]) => l), set: (l) => set(byLabel[l]) });
+  };
+  const sec = (title, ...rows) => h("div", { className: "sec" }, h("div", { className: "sech" }, h("h3", { textContent: title })), ...rows);
+
+  function summary(repo) {
+    const e = effOf(repo), v = (f) => val(repo, f);
+    if (v("enabled") === false) return "Off: Ship leaves this repo alone.";
+    const bits = [`${v("preset") === "full" ? "Full" : "Cautious"} preset`, { label: "takes PRs a member labels", all: "takes every member PR", none: "takes no person's PR" }[v("handoff")]];
+    if (v("dependabot") === "failing") bits.push("merges green Dependabot bumps");
+    if (v("dependabot") === "all") bits.push("takes every Dependabot bump");
+    const q = v("quiet_pr_days");
+    if (q) bits.push(`closes quiet PRs after ${q} days`);
+    return bits.join(" · ").replace(/^./, (c) => c.toUpperCase());
+  }
+  const limits = (repo) => {
+    const c = effOf(repo).caps, n = (x, w) => (x === null ? `no limit on ${w}` : `${x} ${w}`);
+    return `Per pull request: ${n(c.rounds, "rounds")}, ${c.usd === null ? "no spend limit" : `$${c.usd} spend`}; per commit: ${n(c.wakes_per_head, "wake-ups")}, ${n(c.ci_rounds, "CI repairs")}.`;
+  };
+
+  function daysField(repo) {
+    const q = val(repo, "quiet_pr_days");
+    const inp = h("input", { type: "text", inputMode: "numeric", value: String(q), ariaLabel: `Days before closing (${repo})`, autocomplete: "off" });
+    inp.dataset.f = `${repo}|quiet_pr_days:days`;
+    const typing = () => { const n = Number(inp.value.trim()); if (Number.isInteger(n) && n >= 1 && n <= 365) change(repo, { quiet_pr_days: n }, true); };
+    inp.addEventListener("input", () => later(typing, 200));
+    inp.addEventListener("change", () => { unlater(typing); const n = Number(inp.value.trim()); if (Number.isInteger(n) && n >= 1 && n <= 365) return change(repo, { quiet_pr_days: n }); inp.value = String(val(repo, "quiet_pr_days")); say("Days are a whole number from 1 to 365.", true); });
+    return h("label", { className: "days" }, "Nudge, then close after", inp, "days");
+  }
+
+  function body(repo) {
+    const v = (f) => val(repo, f);
+    const quiet = v("quiet_pr_days"), closing = quiet !== null && quiet !== undefined;
+    return [
+      sec("Taking pull requests",
+        srow("Ship works this repo", ["Off leaves its pull requests alone; nothing else here applies."], seg(repo, "enabled", [[true, "On"], [false, "Off"]], v("enabled"), (x) => change(repo, { enabled: x }))),
+        srow("Which PRs", ["A member's PR reaches Ship with the ", code("ship"), " label or a ", code("/ship"), " comment. All takes every member PR, unasked."], seg(repo, "handoff", HANDOFF, v("handoff"), (x) => change(repo, { handoff: x }))),
+        srow("Preset", ["Cautious holds a PR at a limit (wake-ups, CI repairs, rounds, spend) and keeps lockfiles and workflows out of the model's hands. Full has no limits."], seg(repo, "preset", [["cautious", "Cautious"], ["full", "Full"]], v("preset"), (x) => change(repo, { preset: x }))),
+        srow("Limits", [limits(repo)], h("span", { className: "soft", textContent: "Set by the preset" }))),
+      sec("Repair",
+        srow("Rebase", ["When Ship brings a PR's branch up to its base."], seg(repo, "rebase", [["conflict", "On conflict"], ["behind", "When behind"]], v("rebase"), (x) => change(repo, { rebase: x }))),
+        srow("Ship may fix", ["Merge conflicts, failing checks, and review comments."], editor({ kind: "checks", label: `Ship may fix (${repo})`, f: `${repo}|fix`, value: v("fix"), values: ["conflicts", "ci", "review"], titles: { conflicts: "Merge conflicts", ci: "Failing checks", review: "Review comments" }, set: (x) => change(repo, { fix: x }) }))),
+      h("div", { className: "sec last" }, h("div", { className: "sech" }, h("h3", { textContent: "Upkeep" })),
+        srow("Dependabot updates", ["Off takes none. Failing hands the bumps whose checks fail to an engineer and merges the green ones. All takes every one."], seg(repo, "dependabot", [["off", "Off"], ["failing", "Failing"], ["all", "All"]], v("dependabot"), (x) => change(repo, { dependabot: x }))),
+        srow("Quiet contributor PRs", ["A nudge, then closed after the same wait again. Drafts wait twice as long."], seg(repo, "quiet_pr_days:mode", [["off", "Leave open"], ["close", "Close"]], closing ? "close" : "off", (x) => change(repo, { quiet_pr_days: x === "close" ? (closing ? quiet : 14) : null })), closing ? daysField(repo) : null)),
+    ];
+  }
+
+  function card(repo) {
+    const open = openRepo === repo, gone = cur && same(cur.repo, repo) && cur.change === null;
+    const fresh = !Object.keys(cfg.repos).some((r) => same(r, repo));
+    const btn = (text, fn, cls = "") => { const b = h("button", { type: "button", textContent: text, className: cls, ariaLabel: `${text} ${repo}` }); b.addEventListener("click", fn); return b; };
+    const edited = cur && same(cur.repo, repo) && !gone;
+    const tags = [fresh ? h("span", { className: "tag edit", textContent: "Added on Save" }) : edited ? h("span", { className: "tag edit", textContent: "Edited" }) : null, gone ? h("span", { className: "tag failed", textContent: "Removed on Save" }) : null];
+    const acts = gone ? [btn("Keep", () => { cur = null; redraw(); if (pausedDraft !== null) propose(); else say(""); })]
+      : open && fresh ? [btn("Discard", () => { cur = null; openRepo = null; redraw(); if (pausedDraft !== null) propose(); else say(""); })]
+      : open ? [btn("Remove", () => { if (!claim(repo)) return; cur = { repo, change: null }; redraw(); propose(); }), btn("Done", () => { openRepo = null; redraw(); })]
+      : [btn("Edit", () => { openRepo = repo; redraw(); })];
+    const top = h("div", { className: "top" }, h("div", { className: "who" }, h("div", { className: "name" }, h("b", { textContent: repo }), ...tags.filter(Boolean)), h("div", { className: "sum", textContent: gone ? "Ship stops working this repo once you save." : summary(repo) })), h("div", { className: "acts" }, ...acts));
+    return h("div", { className: `card mc${open && !gone ? " open" : ""}${val(repo, "enabled") === false ? " off" : ""}` }, top, ...(open && !gone ? body(repo) : []));
+  }
+
+  function state() {
+    const paused = pausedDraft ?? cfg.paused;
+    const ctl = editor({ kind: "seg", label: "Ship running or paused", f: "paused", value: paused ? "Paused" : "Running", values: ["Running", "Paused"], set: (l) => setPaused(l === "Paused") });
+    return h("div", { className: `card state${paused ? " paused" : ""}` },
+      h("div", {}, h("div", { className: "st" }, paused ? "Ship is paused" : "Ship is running", pausedDraft !== null ? h("span", { className: "tag edit", textContent: "Changed on Save" }) : null),
+        h("div", { className: "sd" }, h("span", { textContent: paused ? "Nothing is adopted, pushed or merged. Pull requests resume where they were when you resume Ship." : "Pause stops every adoption, push and merge at once. It does not touch the repos below." }))),
+      h("div", { className: "ctl" }, ctl));
+  }
+
+  function defaults() {
+    const p = defaultPreset(), shown = cur && cur.repo === "defaults" ? cur.change?.preset ?? p : p;
+    const pick = (x) => { if (!claim("defaults")) return redraw(); cur = { repo: "defaults", change: x }; soon(redraw); propose(); };
+    return h("div", { className: "card mc" },
+      h("div", { className: "top" }, h("div", { className: "who" }, h("div", { className: "name" }, h("b", { textContent: "Defaults for new repos" }), cur && cur.repo === "defaults" ? h("span", { className: "tag edit", textContent: "Edited" }) : null), h("div", { className: "sum", textContent: "A repo without its own settings follows this preset." })),
+        h("div", { className: "ctl" }, seg("defaults", "preset", [["cautious", "Cautious"], ["full", "Full"]], typeof shown === "string" ? shown : p, pick))));
+  }
+
+  function onHold() {
+    const rows = holds.map((x) => h("div", { className: "hold" },
+      link(`https://github.com/${x.repo}/pull/${x.number}`, `${x.repo} #${x.number}`),
+      h("span", { className: `tag ${x.state === "held" ? "needs" : ""}`, textContent: x.state === "held" ? "On hold" : "Stopped" }),
+      h("span", { className: "why", textContent: x.why ?? "No reason recorded." })));
+    return h("div", { className: "card" }, h("div", { className: "head" }, h("b", { textContent: "On hold" }), h("small", { textContent: holds.length ? `${holds.length} pull request${holds.length === 1 ? "" : "s"} need${holds.length === 1 ? "s" : ""} a look` : "" })),
+      ...(rows.length ? rows : [h("div", { className: "empty", textContent: "Nothing is on hold. Ship holds a pull request when a limit is reached or a person is needed, and stops one that carries the stop label." })]));
+  }
+
+  function draw() {
+    closeHelp();
+    const all = repos();
+    const bad = cfg.problems.length ? h("div", { className: "card problems", role: "alert" }, h("b", { textContent: "The saved Ship setting has problems" }), h("ul", {}, ...cfg.problems.map((p) => h("li", { textContent: p })))) : null;
+    const fleet = cfg.fleet.length ? h("p", { className: "intro" }, "Ship also works the fleet's own repos without an entry: ", ...cfg.fleet.flatMap((f, i) => [i ? ", " : "", code(f)]), ".") : null;
+    $("rows").replaceChildren(h("div", { className: "wrap" }, bad, state(), ...all.map(card),
+      ...(all.length ? [] : [h("div", { className: "card" }, h("div", { className: "empty" }, h("b", { textContent: "No repos of its own yet. " }), "Choose + Add repo above to put a repository on Ship."))]),
+      fleet, defaults(), onHold()));
+  }
+  const redraw = () => keepFocus(draw);
+
+  // ---- Add repo: a name field under the header. It adds an entry that follows the defaults and opens it; Save applies it.
+  const nameError = (v) => !v ? "" : !NAME.test(v) ? "Use owner/name, for example acme/api." : repos().some((r) => same(r, v)) ? `${v} is already on Ship: change it below.` : "";
+  function closeAdder() { $("adder").hidden = true; $("adder").replaceChildren(); $("addbtn").setAttribute("aria-expanded", "false"); }
+  function openAdder() {
+    if (!$("adder").hidden) return $("adder").querySelector("input").focus();
+    const input = h("input", { type: "text", placeholder: "owner/name", ariaLabel: "Repo to add", autocomplete: "off", spellcheck: false });
+    const msg = h("p", { className: "msg", role: "status" }), go = h("button", { type: "button", className: "primary", textContent: "Add" }), cancel = h("button", { type: "button", textContent: "Cancel" });
+    const check = (typed) => { const v = input.value.trim(), bad = nameError(v); msg.textContent = bad && (typed || v) ? bad : "Adds the repo with the defaults' settings. Save in the bar above applies it."; msg.className = bad ? "msg err" : "msg"; return !bad && !!v; };
+    const submit = () => {
+      const v = input.value.trim();
+      if (!v) { msg.textContent = "Type the repo as owner/name, for example acme/api."; msg.className = "msg err"; return input.focus(); }
+      if (!check()) return input.focus();
+      if (cur) { msg.textContent = `Save or discard the change to ${cur.repo} in the bar above first, then add ${v}.`; msg.className = "msg err"; return; }
+      cur = { repo: v, change: {} }; openRepo = v; closeAdder(); redraw(); propose();
+    };
+    input.addEventListener("input", () => check(true));
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); else if (e.key === "Escape") closeAdder(); });
+    go.addEventListener("click", submit); cancel.addEventListener("click", closeAdder);
+    $("adder").replaceChildren(h("div", { className: "add" }, input, go, cancel), msg);
+    $("adder").hidden = false; $("addbtn").setAttribute("aria-expanded", "true"); check(); input.focus();
+  }
+  $("addbtn").addEventListener("click", openAdder);
+
+  async function load() {
+    try {
+      const [c, s] = [await tool("ship_config", {}), await tool("ship_status", {})];
+      cfg = c; holds = s.holds ?? []; cur = null; pausedDraft = null;
+      if (!openRepo || !Object.keys(cfg.repos).some((r) => same(r, openRepo))) openRepo = Object.keys(cfg.repos)[0] ?? null;
+      $("addbtn").disabled = false;
+      draw();
+    } catch (e) { say(e.message, true); }
+  }
+  start("ship", load);
+</script>
+</body>
+</html>

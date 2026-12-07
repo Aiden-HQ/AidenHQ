@@ -52,6 +52,17 @@ settings:
 provides: [publish_facts]
 migrations: true
 worker: { entry: src/worker.ts }
+# The board's page: per-repo settings, the kill switch and the PRs on hold. `ship` and `ship_paused` are edited here alone (the
+# page only proposes: the owner's Save applies it, and a loosening is the owner's own save).
+pages:
+  ship:
+    title: Ship
+    icon: rocket
+    order: 10
+    connection: ship
+    view: ui://ship/page
+    tools: [ship_config, ship_configure, ship_status]
+    settings: [ship, ship_paused]
 # Ship's own reads outside an attempt. A merge is destructive, so the subscriber files it as a task for Ship's agent, whose
 # attempt is reviewed; the code host re-checks the PR at the head it names.
 calls:
