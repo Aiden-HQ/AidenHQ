@@ -212,10 +212,10 @@ test("the release kernel's computers wiring pushes a session's head to the code 
   // Not `not_wired`: the launcher, the code host and the publish facts all came from the kernel's environment.
   expect(code(p.got.get("p1"))).toBe("ok");
   expect(await tip(r, `agent/${p.number}/topic`)).toBe(head);
-  // And its publish facts hold: the instance repo named in the environment is never pushed to.
+  // And the instance repo named in the environment is outside the scope, so it is never pushed to (the publish rule `instance-repo` is tested below).
   await session(r, { id: "sbx_i", task: p.task, agent: p.agent, repo: "local/instance", branch: `agent/${p.number}/x` });
   await p.push({ name: "p2", session: "sbx_i" });
-  expect(code(p.got.get("p2"))).toBe("instance-repo");
+  expect(code(p.got.get("p2"))).toBe("repo_out_of_scope");
 }, 60_000);
 
 test("publish rules refuse what legacy refuses", async () => {
