@@ -15,6 +15,8 @@ const QUEUED_MS = HOUR;
 const ASKED_MS = HOUR;
 /** A routine whose next fire is this far overdue: its schedule stopped. */
 const MISSED_MS = 15 * 60_000;
+/** A source scope whose last this many passes failed in a row. */
+const SOURCE_FAILS = 3;
 /** The owner's open tasks untouched this long are rechecked against their sources. */
 const OWNER_STALE_MS = 48 * HOUR;
 /** The last this many ended runs all failed: an agent or a routine that keeps failing. */
@@ -32,6 +34,8 @@ const Failing = z.object({ name: z.string(), last_why: z.string().nullable() });
 const Routine = z.object({ routine: z.string(), agent: z.string(), schedule: z.string(), paused_rev: z.coerce.number() });
 const Missed = Routine.extend({ next_at: z.date() });
 const FailingRoutine = Routine.extend({ last_why: z.string().nullable() });
+// A connected source that keeps failing or lost its place (`needs_resync`): what the runner's own cursor repair left.
+const Source = z.object({ source: z.string(), account: z.string(), scope: z.string(), state: z.string(), fails: z.coerce.number(), last_error: z.string().nullable(), polled_at: z.date().nullable() });
 
 type List<T> = { items: T[]; more: boolean };
 export type FleetStatus = {
@@ -43,6 +47,7 @@ export type FleetStatus = {
   failing_routines: List<z.infer<typeof FailingRoutine>>;
   missed_routines: List<z.infer<typeof Missed>>;
   paused_routines: List<z.infer<typeof Routine>>;
+  failing_sources: List<z.infer<typeof Source>>;
 };
 
 async function list<T>(tx: Tx, schema: z.ZodType<T>, sql: string, params: unknown[]): Promise<List<T>> {
@@ -128,6 +133,15 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       Routine,
       `select ${ROUTINE_COLS} from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
        where s.workspace_id = $1 and s.key is not null and s.paused order by s.key`,
+      [ws],
+    ),
+    failing_sources: await list(
+      tx,
+      Source,
+      `select s.source, s.account, s.scope, s.state, s.fails, left(s.last_error, 300) as last_error, s.polled_at from core.source_scopes s
+       join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
+       where s.workspace_id = $1 and a.disconnected_at is null and (s.state = 'needs_resync' or (s.state <> 'retired' and s.fails >= ${SOURCE_FAILS}))
+       order by s.source, s.account, s.scope`,
       [ws],
     ),
   };
