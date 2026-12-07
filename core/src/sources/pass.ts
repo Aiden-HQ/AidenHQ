@@ -418,6 +418,9 @@ async function syncSource(deps: SourcesDeps, ws: WorkspaceId, src: LoadedSource,
       failed.push(`${source}/${account}: ${r.why}`);
       await deps.store.pool.query("update core.source_accounts set disconnected_at = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, source, account, deps.now()]);
     }
+    // A replacement that failed to connect holds the disconnects back: a scope both accounts read is never purged while
+    // the account that keeps it is not live yet. The run is retried.
+    if (failed.length) return failed;
     const gone = [...have].filter((a) => !want.includes(a));
     // Read again just before: an account signed back in while the connects above ran keeps its scopes.
     const current = gone.length ? await signedIn(src.connection) : undefined;
