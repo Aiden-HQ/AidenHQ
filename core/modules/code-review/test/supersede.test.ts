@@ -69,6 +69,9 @@ test("an opening review the new head's tier still opens with runs on; one it doe
   await deliver(h, event("pull_request.synchronize", B));
   expect(await runs(h)).toEqual([{ head: A, moment: "open", status: "skipped", why: "superseded: a newer head is being reviewed" }, { head: B, moment: "open", status: "running", why: null }]);
   expect((await gate(h, B)).reasons.map((r) => r.code)).toEqual(["running"]);
+  // A force-push back to A reviews A again: its superseded run is queued afresh, and its old check no longer names it.
+  await deliver(h, event("pull_request.synchronize", A));
+  expect(await runs(h)).toEqual([{ head: B, moment: "open", status: "skipped", why: "superseded: a newer head is being reviewed" }, { head: A, moment: "open", status: "running", why: null }]);
 });
 
 test("a draft marked ready with a new push gets one review on that head, whichever event comes first", async () => {

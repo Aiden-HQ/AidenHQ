@@ -495,7 +495,8 @@ export const reads: Record<string, Read> = {
     "Search GitHub issues and pull requests with GitHub's search syntax, e.g. 'is:pr is:open label:ship', 'repo:acme/api is:open label:bug', or 'org:acme is:pr is:open status:failure' for open pull requests whose checks fail. A query that names no repo:, org: or user: searches every organization and account this install watches (its synced organizations and the owners of its watched repositories), listed in the reply's `scope`; name one to search only there or elsewhere. Returns titles and links; read one with github_issue_read.",
     z.object({ query: z.string().min(1).max(256), limit: z.number().int().min(1).max(50).default(20) }),
     async (a, { gh, ctx }) => {
-      const owners = SCOPED.test(a.query) ? [] : await watchedOwners(ctx);
+      // A qualifier inside a quoted phrase is text, not a scope.
+      const owners = SCOPED.test(a.query.replace(/"[^"]*"/g, " ")) ? [] : await watchedOwners(ctx);
       // An organization whose single sign-on the sign-in hasn't authorized fails the whole search: it is left out and said.
       const skipped: string[] = [];
       let res: { total_count: number; items: Issue[] };

@@ -109,7 +109,8 @@ async function owed(tx: Tx, cfg: TierCfg, p: Pr, moment: Moment): Promise<{ comb
   const had = (await tx.query("select engine, model, effort, mandatory from runs where repo = $1 and number = $2 and moment = 'open' and kind <> 'oneoff' and status <> 'skipped'", [p.repo, p.number])).rows;
   const never = cfg.on_open.filter((c) => !had.some((h) => h.engine === c.engine && h.model === c.model && h.effort === c.effort && (h.mandatory === true || !c.mandatory)));
   const opening = never.map((combo) => ({ combo, moment: "open" as const }));
-  if (moment === "open" || never.some((c) => c.mandatory)) return opening;
+  // A PR's first review is its opening one whichever event brings it (its opening head may have been overtaken in the batch).
+  if (moment === "open" || never.some((c) => c.mandatory) || (!had.length && opening.length)) return opening;
   // A push gets its round only while the tier has one left.
   // A round is reserved when its review is queued, so two pushes before the first settles never exceed push_rounds.
   const rounds = await reservedRounds(tx, p);
@@ -172,12 +173,13 @@ async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivere
   return [];
 }
 
-/** One run per owed review, queued for `startQueued`: the same head, moment, kind and combo give the same run, so a replay queues nothing twice. */
+/** One run per owed review, queued for `startQueued`: the same head, moment, kind and combo give the same run, so a replay queues nothing twice. A run a newer head superseded is queued again when its head returns (a force-push back); its old check no longer names it. */
 async function queueRuns(tx: Tx, p: { repo: string; number: number; head: string }, owedRuns: { combo: Combo; moment: Moment }[], kind: string): Promise<void> {
   for (const o of owedRuns) {
     const id = runId({ repo: p.repo, number: p.number, head: p.head, moment: o.moment, kind }, o.combo);
     await tx.query(
-      `insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued') on conflict do nothing`,
+      `insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued')
+       on conflict (id) do update set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, started_at = null, ended_at = null, created_at = now() where runs.status = 'skipped'`,
       [id, p.repo, p.number, p.head, o.moment, kind.split(":")[0], o.combo.engine, o.combo.model, o.combo.effort, o.combo.mandatory],
     );
   }

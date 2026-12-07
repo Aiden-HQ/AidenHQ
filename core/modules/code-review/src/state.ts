@@ -35,9 +35,9 @@ export async function pushRounds(tx: Tx, p: Ref): Promise<number> {
   return num(rows[0]?.n);
 }
 
-/** The pushed heads of a PR with an automatic push review queued, running or finished: the rounds spent or in flight. */
+/** The pushed heads of a PR with an automatic push review queued, running or finished: the rounds spent or in flight. A head whose push batch a newer head superseded (any of it skipped) holds none, as pushRounds counts it. */
 export async function reservedRounds(tx: Tx, p: Ref): Promise<number> {
-  const { rows } = await tx.query("select count(distinct head)::int as n from runs where repo = $1 and number = $2 and kind = 'auto' and moment = 'push' and status <> 'skipped'", [p.repo, p.number]);
+  const { rows } = await tx.query("select count(*)::int as n from (select head from runs where repo = $1 and number = $2 and kind = 'auto' and moment = 'push' group by head having bool_and(status <> 'skipped')) h", [p.repo, p.number]);
   return num(rows[0]?.n);
 }
 
@@ -102,10 +102,9 @@ export async function recordReview(tx: Tx, run: string, review: unknown, o: { cl
   return { filed, fixed: closed.rowCount };
 }
 
-/** A run that could not finish (past its retries), with the reason the rubric shows. */
+/** A run that could not finish (past its retries), with the reason the rubric shows. One already settled (a newer head superseded it) stays as it is. */
 export async function failRun(tx: Tx, run: string, why: string): Promise<void> {
-  const r = await tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status in ('queued', 'running')", [run, why.slice(0, 500)]);
-  if (!r.rowCount) throw new Error(`review run ${run} isn't waiting for a result`);
+  await tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status in ('queued', 'running')", [run, why.slice(0, 500)]);
 }
 
 /** What the post of a finished review came to: posted, or refused with the reason (false when no post was waiting: a replayed receipt). Only a review recorded from a verified receipt is posted. */
