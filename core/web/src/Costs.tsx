@@ -1,6 +1,7 @@
 // Agents › Costs (#/agents/costs): what the model calls cost, from the kernel's spend ledger. Overview (today, 7 and 30 days against the
 // period before, the install's spend limits), spend over time by model, and by agent. The range is `?days=` in the address.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { SignInRequired } from "./kernel";
 import { agentsApi, type CostLedger } from "./kernel-agents";
 import { Segmented } from "./ui";
@@ -153,101 +154,57 @@ const daysOf = (d: CostLedger, days: number) => {
   return Array.from({ length: Math.round((last - first) / 86_400_000) + 1 }, (_, i) => new Date(first + i * 86_400_000).toISOString().slice(0, 10));
 };
 const fmtDay = (t: string) => new Date(`${t}T12:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
-/** A round axis maximum and its steps: 1, 2 or 5 x a power of ten. */
-function niceMax(v: number): number[] {
-  if (v <= 0) return [0, 0.01];
-  const raw = v / 4;
-  const p = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 5, 10].map((m) => m * p).find((s) => s >= raw)!;
-  return Array.from({ length: Math.ceil(v / step) + 1 }, (_, i) => i * step);
+/** The hover card: the day, its total and each model's share, newest series on top. */
+function Tip({ active, label, payload }: { active?: boolean; label?: string; payload?: { dataKey: string; value: number; color: string }[] }) {
+  if (!active || !payload?.length) return null;
+  const rows = [...payload].filter((p) => p.value > 0).reverse();
+  return (
+    <div className="cost-tip" role="status">
+      <div className="cost-tip-head">{fmtDay(label ?? "")}</div>
+      <div className="cost-tip-total"><strong>{usd(rows.reduce((n, p) => n + p.value, 0))}</strong> total</div>
+      {rows.map((p) => (
+        <div key={p.dataKey} className="cost-tip-row">
+          <span className="cost-tip-key" style={{ background: p.color }} />
+          <strong>{usd(p.value)}</strong>
+          <span className="muted">{p.dataKey === "Other" ? "Other models" : short(p.dataKey)}</span>
+        </div>
+      ))}
+    </div>
+  );
 }
-/** A bar segment with only its top corners rounded (the baseline end stays square). */
-const roundTop = (x: number, y: number, w: number, h: number, r: number) => `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
 
 function TimeChart({ d, days }: { d: CostLedger; days: number }) {
-  // A callback ref: the chart appears only once a range has calls, and the observer attaches when it does.
-  const [el, wrap] = useState<HTMLDivElement | null>(null);
-  const [w, setW] = useState(800);
-  const [hover, setHover] = useState<number | null>(null);
-  useEffect(() => {
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(([e]) => setW(Math.max(280, Math.round(e!.contentRect.width))));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [el]);
+  if (!d.series.length) return <p className="cost-empty">No billed calls in this range.</p>;
   const order = d.models.map((m) => m.model);
-  const xs = daysOf(d, days);
   const colour = colourOf(order);
+  const fill = (k: string) => (k === "Other" ? "var(--cost-other)" : colour(k));
   const present = new Set(d.series.map((s) => seriesKey(order, s.model)));
   const keys = [...order.slice(0, SLOTS), "Other"].filter((k) => present.has(k));
-  const cell = new Map<string, number>();
-  for (const s of d.series) cell.set(`${s.t}|${seriesKey(order, s.model)}`, (cell.get(`${s.t}|${seriesKey(order, s.model)}`) ?? 0) + s.usd);
-  const totals = xs.map((t) => keys.reduce((n, k) => n + (cell.get(`${t}|${k}`) ?? 0), 0));
-  const ticks = niceMax(Math.max(...totals, 0));
-  const max = ticks[ticks.length - 1]!;
-  const H = 220, top = 8, bottom = 24, left = 52, right = 8;
-  const plotW = w - left - right, plotH = H - top - bottom;
-  const band = plotW / Math.max(1, xs.length);
-  const barW = Math.max(2, Math.min(28, band * 0.72));
-  const y = (v: number) => top + plotH - (v / max) * plotH;
-  const every = Math.max(1, Math.ceil(xs.length / Math.max(1, Math.floor(plotW / 64))));
-  const tip = hover != null ? xs[hover] : null;
-  if (!d.series.length) return <p className="cost-empty">No billed calls in this range.</p>;
+  // One row per calendar day (idle days at zero, so the bars keep their spacing), one column per model.
+  const rows = daysOf(d, days).map((t) => ({ t, ...Object.fromEntries(keys.map((k) => [k, 0])) }) as { t: string } & Record<string, number>);
+  const at = new Map(rows.map((r) => [r.t, r]));
+  for (const s of d.series) {
+    const r = at.get(s.t);
+    if (r) r[seriesKey(order, s.model)]! += s.usd;
+  }
   return (
-    <div className="cost-chart" ref={wrap}>
+    <div className="cost-chart">
       <ul className="cost-legend" aria-label="Models">
         {keys.map((k) => (
-          <li key={k}><span className="cost-swatch" style={{ background: k === "Other" ? "var(--cost-other)" : colour(k) }} />{k === "Other" ? "Other models" : short(k)}</li>
+          <li key={k}><span className="cost-swatch" style={{ background: fill(k) }} />{k === "Other" ? "Other models" : short(k)}</li>
         ))}
       </ul>
-      <svg width={w} height={H} role="img" aria-label="Spend by day and model" onPointerLeave={() => setHover(null)}>
-        {ticks.map((t) => (
-          <g key={t}>
-            <line x1={left} x2={w - right} y1={y(t)} y2={y(t)} className={t === 0 ? "cost-axis" : "cost-grid"} />
-            <text x={left - 8} y={y(t)} dy="0.32em" textAnchor="end" className="cost-tick">{usd(t)}</text>
-          </g>
-        ))}
-        {xs.map((t, i) => {
-          const x = left + band * i + (band - barW) / 2;
-          let acc = 0;
-          const segs = keys.flatMap((k) => {
-            const v = cell.get(`${t}|${k}`) ?? 0;
-            if (v <= 0) return [];
-            const y0 = y(acc), y1 = y(acc + v);
-            acc += v;
-            return [{ k, y0, y1 }];
-          });
-          return (
-            <g key={t}>
-              {hover === i && <rect x={left + band * i} y={top} width={band} height={plotH} className="cost-hover-band" />}
-              {segs.map((s, j) => {
-                const h = Math.max(0, s.y0 - s.y1 - (j > 0 ? 2 : 0));
-                if (h < 0.5) return null;
-                const r = j === segs.length - 1 ? Math.min(3, barW / 2, h) : 0;
-                return <path key={s.k} d={roundTop(x, s.y1, barW, h, r)} style={{ fill: s.k === "Other" ? "var(--cost-other)" : colour(s.k) }} />;
-              })}
-              <rect x={left + band * i} y={top} width={band} height={plotH} fill="transparent" tabIndex={0} aria-label={`${fmtDay(t)}: ${usd(totals[i]!)}`} onPointerEnter={() => setHover(i)} onFocus={() => setHover(i)} onBlur={() => setHover(null)} className="cost-hit" />
-              {i % every === 0 && <text x={left + band * i + band / 2} y={H - 6} textAnchor="middle" className="cost-tick">{fmtDay(t)}</text>}
-            </g>
-          );
-        })}
-      </svg>
-      {tip != null && hover != null && (
-        <div className="cost-tip" style={{ left: left + band * (hover + 1) + 8 + 220 <= w ? left + band * (hover + 1) + 8 : Math.max(0, left + band * hover - 228) }} role="status">
-          <div className="cost-tip-head">{fmtDay(tip)}</div>
-          <div className="cost-tip-total"><strong>{usd(totals[hover]!)}</strong> total</div>
-          {[...keys].reverse().map((k) => {
-            const v = cell.get(`${tip}|${k}`) ?? 0;
-            return v ? (
-              <div key={k} className="cost-tip-row">
-                <span className="cost-tip-key" style={{ background: k === "Other" ? "var(--cost-other)" : colour(k) }} />
-                <strong>{usd(v)}</strong>
-                <span className="muted">{k === "Other" ? "Other models" : short(k)}</span>
-              </div>
-            ) : null;
-          })}
-        </div>
-      )}
+      <div role="img" aria-label="Spend by day and model">
+        <ResponsiveContainer width="100%" height={220} minWidth={280}>
+          <BarChart data={rows} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+            <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="2 3" />
+            <XAxis dataKey="t" tickFormatter={fmtDay} tickLine={false} axisLine={{ stroke: "var(--border-strong)" }} minTickGap={24} tick={{ className: "cost-tick" }} />
+            <YAxis tickFormatter={usd} tickLine={false} axisLine={false} width={52} tick={{ className: "cost-tick" }} />
+            <Tooltip content={<Tip />} cursor={{ className: "cost-hover-band" }} isAnimationActive={false} />
+            {keys.map((k) => <Bar key={k} dataKey={k} stackId="spend" fill={fill(k)} stroke="var(--surface)" maxBarSize={28} isAnimationActive={false} />)}
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
     </div>
   );
 }

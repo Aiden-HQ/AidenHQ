@@ -103,7 +103,7 @@ describe("Scheduled", () => {
     const { el, posts } = await mount(() => reply(200, { revision: "r2", rev: { [`schedule:${row.id}:cron`]: 8 } }), [tasked]);
     await act(async () => button(el, "Change time").click());
     const box = el.querySelector<HTMLInputElement>(".sched-change input, .sched-change textarea")!;
-    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, "every day at 9am");
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, "0 9 * * *");
     await act(async () => box.dispatchEvent(new Event("input", { bubbles: true })));
     await act(async () => button(el, "Save").click());
     await settle();
@@ -111,12 +111,25 @@ describe("Scheduled", () => {
     expect(posts).toEqual([{ path: "/api/settings", body: { changes: [{ subject: { kind: "schedule", schedule: row.id, field: "cron" }, value: "0 9 * * *", base: 7 }] } }]);
   });
 
+  it("says what a typed line is missing, in words, and saves nothing", async () => {
+    const { el, posts } = await mount(() => reply(200, { revision: "r3", rev: {} }));
+    await act(async () => button(el, "Change time").click());
+    const box = el.querySelector<HTMLInputElement>(".sched-change input")!;
+    expect(box.value).toBe(row.cron);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, "every day at 9am");
+    await act(async () => box.dispatchEvent(new Event("input", { bubbles: true })));
+    expect(el.textContent).toContain("five fields");
+    await act(async () => button(el, "Save").click());
+    await settle();
+    expect(posts).toEqual([]);
+  });
+
   it("saves a change on the revision the draft began with, even after another tab's save refreshed the row", async () => {
     const current = { rows: [row] };
     const { el, posts } = await mount(() => reply(409, { code: "stale_base", why: "changed" }), [row], current);
     await act(async () => button(el, "Change time").click());
     const box = el.querySelector<HTMLInputElement>(".sched-change input, .sched-change textarea")!;
-    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, "every day at 9am");
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, "0 9 * * *");
     await act(async () => box.dispatchEvent(new Event("input", { bubbles: true })));
     current.rows = [{ ...row, revs: { ...row.revs, cron: 5 } }];
     await act(async () => {

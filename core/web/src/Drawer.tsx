@@ -8,7 +8,7 @@ import { CloseIcon } from "./components";
 import { useEvents } from "./events";
 import { BUCKETS, numberOf, prefixOf, tasksApi, type Board, type IssueView, type TaskPlan } from "./kernel-tasks";
 import { assignable, personOf, shortName } from "./own-tasks";
-import { ScheduleField, specFromWords } from "./ScheduleField";
+import { ScheduleField, cronProblem } from "./ScheduleField";
 import { SideChat } from "./SideChat";
 import { cronText } from "./settings-format";
 import { LaterButton, MergeButton, TaskBody } from "./Tasks";
@@ -18,7 +18,6 @@ import { Icon } from "./ui/icons";
 import { ago, dayDate, fileSize, when } from "./util";
 
 const MAX_FILE = 25 * 1024 * 1024;
-const DEFAULT_TIME = 9 * 60;
 
 export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId: string; t: TasksState; onClose: () => void; onSignIn: () => void; toast: Toast; mobile: boolean }) {
   const [issue, setIssue] = useState<IssueView | null>(null);
@@ -205,15 +204,14 @@ function Repeats({ issue, zone, busy, save }: { issue: IssueView; zone: string; 
     );
   if (!editing) return <Button disabled={busy || !assignable(issue)} onClick={() => setEditing(true)}>Make it repeat…</Button>;
   const submit = () => {
-    const typed = specFromWords(text, zone, DEFAULT_TIME);
-    const crons = typed?.crons ?? [];
-    if (crons.length !== 1) return setProblem("Try one rule, like \"every weekday at 9am\".");
-    void save(crons[0]!, zone).then((ok) => ok && setEditing(false));
+    const bad = cronProblem(text, zone);
+    if (bad) return setProblem(bad);
+    void save(text.trim(), zone).then((ok) => ok && setEditing(false));
   };
   return (
     <section className="tk-area">
       <h3>Repeats</h3>
-      <ScheduleField value={text} onChange={(v) => (setText(v), setProblem(""))} zone={zone} defaultTime={DEFAULT_TIME} />
+      <ScheduleField value={text} onChange={(v) => (setText(v), setProblem(""))} zone={zone} />
       {problem && <p className="alert">{problem}</p>}
       <div className="tk-acts">
         <Button variant="primary" disabled={busy || !text.trim()} onClick={submit}>Save</Button>
