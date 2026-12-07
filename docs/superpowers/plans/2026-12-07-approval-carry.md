@@ -234,10 +234,8 @@ core/modules/ship/{manifest.yaml, src/round.ts, src/codehost.ts, src/subscriber.
   - `clean update: A merged with B' equals H's tree → { kind: "clean" } and the fake model got 0 requests`.
   - `the base moved after H merged it: B' is still the merged base → clean` (Review Focus 3).
   - `protected path changed by the PR → { kind: "protected", paths: [".github/workflows/ci.yml"] }`.
-  - `protected path brought in from the base only → not protected`: `H[p] === B'[p]`, so the result is rated or clean.
-  - `protected: the approved edit unchanged → not protected`; `the approved edit plus a new edit to the same file → protected`.
-  - `protected: an edit reverted to base → not protected, and the model's since_approved diff shows the revert`.
-  - `protected: the base moved the file and the PR kept its own version → protected`.
+  - `protected path brought in from the base only, or an edit reverted to base → not protected` (`H[p] === B'[p]`; the since_approved diff still shows a revert).
+  - `the approved protected edit plus a new edit to the same file → protected`.
   - `a renumbered migration → the model's "same_intent" is returned`. The fake model first calls the tools `pr_text`, `threads` and `diff("since_approved")`, and the tool answers carry the full text: a 40 KB description and 100 threads arrive whole, with no 2,000-character or 16 KB cut. The first request holds the rubric only, with the PR text never inlined.
   - `deduplicated trees`: with `approved_base === base_merged` (one folder laid) and with `approved === head` (no folder), `treeOf` finds each tree and the result is unchanged.
   - `a model answer that fails the schema → { kind: "error" }`, and a model HTTP 500 gives `{ kind: "error" }`, never `clean`. A 2,000-character reason is accepted.
@@ -334,7 +332,6 @@ The `input` spec kind exists (`CHECK_SPEC_KINDS`), but `checks.run` refuses it t
   - `baseline(repo, number, review_id pk, reviewer, commit, base_ref, approved_base, seen_at)`: `base_ref` is the base branch at the review's own time and `approved_base` is M, both fixed when the review is first seen and never rewritten.
   - `ratings(id, repo, number, head, approved, base_merged, model, attempt, check_id unique nullable, check_hash, state check in ('running','done','failed'), result jsonb, receipt jsonb, cost_usd numeric null, at)`, with a unique key on `(repo, number, head, approved, base_merged, model, attempt)`. Only a `done` row is reused; a `failed` one is history and the next evaluation claims `attempt + 1` at the same binding.
   - `groups(group_sha pk, repo, base_ref, prs jsonb, active boolean, at)`: merge groups the feed reported, active until `merge_group.closed`.
-  - `dismissals(repo, number, review_id pk, head, state check in ('asked','dismissed','requested'), at)`.
   - `verdicts(repo, number, head, binding text, mode, conclusion, reason, uncovered int[], summary, at)`, with a unique key on `(repo, number, binding)`.
   - `outcomes(rating_id, next_state, by, at)`.
 
@@ -357,7 +354,7 @@ The `input` spec kind exists (`CHECK_SPEC_KINDS`), but `checks.run` refuses it t
   - `a replayed event returns the same effects` (the `deliveries` row).
   - `enabling a repo, or switching it to enforce, evaluates its open PRs at once`: `settings.changed` gives one `checker_check_run` per open PR from `checker_open_prs`.
   - `the base moved, head unchanged → no new judge run and the same verdict` (Review Focus 3: `base_merged` is unchanged).
-  - `observe records every post-approval push`: a clean update (no judge run), a protected-path push, a force-push and a rated push each leave one `ratings` row (`state done`, `check_id` null where no run happened) with their result, and `approval_carry_report` lists all four. In observe nothing posts on `CONTEXT`, requests reviewers or dismisses.
+  - `observe is passive`: a rated push leaves a `ratings` row that `approval_carry_report` lists; nothing posts on `CONTEXT`, requests reviewers or dismisses.
 
 - [ ] **Step 3: Run them to make sure they fail.** `~/.local/bin/tmo 600 bun test modules/approval-carry/test/approval-carry.test.ts`. Expected: FAIL.
 
@@ -398,23 +395,19 @@ The `input` spec kind exists (`CHECK_SPEC_KINDS`), but `checks.run` refuses it t
   - `approval_carry_dismiss { repo, number, head }`:
     - Returns `{ requested: number[] }`, the uncovered review ids of the current failing enforce verdict at `head`.
     - Refuses in observe mode, and when the current verdict is not failing at that head.
-    - It appends `approval_carry.dismiss_requested`, which `on_dismiss` turns into one gated `checker_dismiss_review` per id (message: "AidenHQ's approval check can't carry this approval to the current head; a fresh review is needed"), each recorded `asked` in `dismissals`.
-    - **Confirm before asking.** Reviewers are requested only for ids GitHub shows as DISMISSED: the `pull_request_review.dismissed` event (or a `checker_reviews` re-read in the same handler) marks the row `dismissed`, and only then one `checker_request_reviewers` for those reviewers (row `requested`). A dismissal that did not land (refused, stale head) is never followed by a request, is shown on the board page, and is retried on the next call.
+    - It appends `approval_carry.dismiss_requested`, which `on_dismiss` turns into one gated `checker_dismiss_review` per id (message: "AidenHQ's approval check can't carry this approval to the current head; a fresh review is needed"), followed by one `checker_request_reviewers` for those reviewers.
   - `approval_carry_status { repo, number }` returns the current verdict and its covers.
   - `approval_carry_verify { repo, number, head }` is what Ship calls right before any merge or enqueue write. It reads the live PR, reviews, base and settings, recomputes `bindingKey` and compares it to the binding of the stored verdict for `head`. It returns `{ pass: boolean, why }`: `pass` only when the stored verdict is `success` and its binding equals the recomputed one. On a mismatch it also appends `approval_carry.reevaluate_requested` so the check at GitHub is corrected, and returns `pass: false`. Observe mode returns `{ pass: true, why: "observe" }` (the observe context never gates).
   - `approval_carry_report { repo? }` returns, per rating in observe mode, the rating beside what the approver did next (`outcomes`: re-approved, changes requested, or none yet).
 
 - [ ] **Step 1: Write the failing tests:**
-  - `approval_carry_verify`: a stored `success` whose binding still matches gives `pass: true`; after the base is retargeted, a review dismissed or a setting changed at the same head it gives `pass: false` and one `approval_carry.reevaluate_requested` (the same four changes are cases).
-  - `a dismissal that GitHub did not apply is not followed by checker_request_reviewers`; once the `pull_request_review.dismissed` event arrives, exactly one request goes out.
+  - `approval_carry_verify`: a stored `success` with a matching binding gives `pass: true`; after a binding change at the same head (a retarget) it gives `pass: false` and one `approval_carry.reevaluate_requested`.
   - `merge_group: success on the group commit only when every member PR holds a current pass at its queued head`:
     - Two members, the second failing: `failure` on `data.head`.
     - Both passing: `success`.
     - A member whose queued head differs from its verdict's head: `failure`.
   - `merge_group in observe → neutral on OBSERVE`.
-  - `an active group is re-evaluated when a member's verdict changes`, with the group commit unchanged and no new feed event:
-    - pending → pass: the group's `failure` (or in-progress) becomes `success`.
-    - pass → dismissed (a member's approval dismissed, verdict now failing): the group's `success` becomes `failure`.
+  - `an active group is re-evaluated when a member's verdict changes`, group commit unchanged and no new feed event: pending → pass turns the group's check to `success`, and pass → failing turns it to `failure`.
   - `a queue rebuild`: `merge_group.closed` for the old commit marks it inactive (a later verdict change posts nothing on it); the new commits are reported from their own events.
   - `approval_carry_dismiss`:
     - Refused in observe.
@@ -485,7 +478,7 @@ The `input` spec kind exists (`CHECK_SPEC_KINDS`), but `checks.run` refuses it t
 ### Task 6: github — the `github_checker` connection, feed events, `pr_state.approved` (wave 2, after #3206 and Task 5)
 
 **Files:**
-- Create: `core/modules/github/src/checker.ts`, `core/modules/github/graphql/merge_queue.graphql`, `core/modules/approval-carry/test/feed.test.ts`
+- Create: `core/modules/github/src/checker.ts`, `core/modules/github/graphql/merge_queue.graphql`
 - Modify:
   - `core/modules/github/manifest.yaml`: the new connection `github_checker`, with `sends`, `tools.gated: [checker_dismiss_review]`, and a `setup_flows` entry `checker-app` whose `paste` steps write `github-checker-app/app_id` and `github-checker-app/key.pem`. Add `merge_queue` to `http.read_posts.graphql`.
   - `core/modules/github/src/main.ts`, to register the `github_checker` tools.
@@ -494,7 +487,7 @@ The `input` spec kind exists (`CHECK_SPEC_KINDS`), but `checks.run` refuses it t
     - The reviews loop (about lines 391-398).
     - A merge-queue read after the default-branch read (section 6).
     - `RepoState` gains `reviews: Record<string, { n: number; state: string }>`, kept per repo and not per head.
-  - `core/modules/github/src/source.ts` and `source-op.ts`: add `"approval-carry"` to `FEED_REQUIRED_BY`, and have `configOf(...).repos` also return the repos enabled in the `approval_carry` setting (confirm the github module may read that setting; add the read grant if not). Without this a repo with only approval-carry enabled gets no feed.
+  - `core/modules/github/src/source.ts` and `source-op.ts`: add `"approval-carry"` to `FEED_REQUIRED_BY`, and have `configOf(...).repos` also return the repos enabled in the `approval_carry` setting (add the read grant if needed). Kept only because the module gets no events for its repos without it.
   - `core/modules/github/src/codehost.ts` `pr_state` and `graphql/merge_state.graphql`: **reuse the field the query already has** (`latestOpinionatedReviews(first: 100) { pageInfo { hasNextPage } nodes { state } }`). Add `writersOnly: true` and `author { login }` to it, follow `pageInfo` with a cursor when `hasNextPage` (no first-page-only read), and return `approved: boolean` and the unresolved review threads Ship needs (`threads: [{ id, resolved, viewerCanResolve }]`, from `review_threads.graphql`, every page). No second reviews query; `pr_reviews.graphql` stays the feed's.
   - `core/modules/github/src/codehost.ts`: a gated, reversible `pr_resolve_thread { repo, number, thread }` write (GraphQL `resolveReviewThread`, owner identity, refused when `viewerCanResolve` is false) for Ship's handoff (Task 7).
 - Test: `core/modules/github/test/feed.test.ts`, `core/modules/github/test/codehost.test.ts`, and a new `core/modules/github/test/checker.test.ts`.
@@ -507,8 +500,6 @@ The `input` spec kind exists (`CHECK_SPEC_KINDS`), but `checks.run` refuses it t
   - `feed: a dismissed review emits pull_request_review.dismissed once, even when the head changed in the same pass` (Review Focus 1). The repo-level `rs.reviews` record holds the state.
   - `feed: a base change emits pull_request.edited with changed "base" and base_ref_before`; a title change gives `changed: "title"`.
   - `feed: merge_group.checks_requested per new queue entry, with prs listing every entry up to it`. A queue rebuild (the same PRs with new commits) emits `merge_group.checks_requested` for the new commits only and `merge_group.closed` for the old ones. A queue of 130 entries is read whole (the read follows `pageInfo`).
-  - `feed: scopes() lists feed:<repo> for a repo enabled only in approval-carry, with Ship and the other feed modules absent and bulk ingestion off`.
-  - `approval-carry/test/feed.test.ts` runs the real feed into the module (no hand-made events), Ship absent: enable observe, approve, then GitHub auto-dismisses the approval and the head is pushed. The baseline survives the dismissal, and every push (clean update, protected path, force-push, rated change) is recorded and reported. Posts are only `neutral` on `OBSERVE`; zero `checker_request_reviewers` and zero `checker_dismiss_review`; and flipping the repo observe → enforce → observe adds no dismissal or request in observe.
   - `checker: checker_reviews marks writer from the collaborator permission and drops [bot] logins`.
   - `checker: checker_check_run posts POST /repos/o/r/check-runs with { name, head_sha, status: "completed", conclusion, output: { title, summary } }`; a null conclusion gives `status: "in_progress"`.
   - `checker: checker_dismiss_review's recheck refuses when the PR head moved or the review is no longer APPROVED`.
@@ -516,7 +507,7 @@ The `input` spec kind exists (`CHECK_SPEC_KINDS`), but `checks.run` refuses it t
   - `codehost: pr_state lists unresolved threads across pages; pr_resolve_thread resolves one and refuses when viewerCanResolve is false`.
   - `checker: checker_base_at answers the base branch the PR had at a given time (retarget after that time ignored)`.
 
-- [ ] **Step 2: Run them to make sure they fail.** `~/.local/bin/tmo 600 bun test modules/github/test/feed.test.ts modules/github/test/checker.test.ts modules/github/test/codehost.test.ts modules/approval-carry/test/feed.test.ts`. Expected: FAIL.
+- [ ] **Step 2: Run them to make sure they fail.** `~/.local/bin/tmo 600 bun test modules/github/test/feed.test.ts modules/github/test/checker.test.ts modules/github/test/codehost.test.ts`. Expected: FAIL.
 
 - [ ] **Step 3: Implement it.**
   - `checker.ts` exports `checkerReads: Record<string, Read>` and `checkerWrites: Record<string, Write>`, built with `read` / `write` from `src/tool.ts`. Every request is REST under `/repos/<repo>/…`.
@@ -555,14 +546,14 @@ The `input` spec kind exists (`CHECK_SPEC_KINDS`), but `checks.run` refuses it t
     - No `pr_rerun` and no `ci` fix.
     - The first failure at a head files one `carry` fix ("redo the change since the approval as small as it can be").
     - A failure at the next head (`carryHead` set) yields one `approval_carry.approval_carry_dismiss { repo, number, head }` call, and the PR held "needs a person's re-review".
-  - `the observe context never makes work`: `aidenhq/approval-holds (observe)` neutral, with everything else green, merges as before. In observe, across observe → enforce → observe changes of the repo's mode, Ship files zero repair tasks on its account, calls zero `approval_carry_dismiss` and requests no reviewers.
+  - `the observe context never makes work`: `aidenhq/approval-holds (observe)` neutral, with everything else green, merges as before, and Ship files no repair and calls no `approval_carry_dismiss` on it.
   - `Ship re-checks the verdict before it writes`: `approval_carry_verify` is called immediately before each of these, and a `pass: false` answer sends nothing.
-    - `direct merge: an old green aidenhq/approval-holds, then the PR is retargeted / a review is dismissed / the module's setting changes at the same head → verify says pass: false, zero pr_merge writes (no outgoing request at all), one reevaluate request`.
-    - `merge queue: the same three changes with the merge state BLOCKED on a queue branch (the #3206 rule that lets BLOCKED proceed to enqueue) → zero enqueue writes`.
-    - `a matching binding → verify passes and the merge or enqueue goes out once`.
+    - `direct merge: an old green aidenhq/approval-holds, then the PR is retargeted at the same head → verify says pass: false and zero pr_merge writes`.
+    - `merge queue: the same change with the merge state BLOCKED on a queue branch (the #3206 rule that lets BLOCKED proceed to enqueue) → zero enqueue writes`.
+    - `a matching binding → the merge goes out once`.
   - `a judge outage is not carry work`: `approval_carry_status` says `outage`; Ship files no `carry` fix, calls no dismiss, idles; after the module reruns and the check passes (the next evaluation), the PR merges.
   - `required threads`: with `threads_open: 2`, Ship files one fix (the thread ids in the body); after the fix's push it calls `pr_resolve_thread` for each listed thread (a thread already resolved is skipped, one the token cannot resolve holds the PR "needs a person to resolve a thread"); no merge while any thread is open.
-  - `a held PR resumes on a fresh approval`: after `reapprove` holds the PR (`heldFor: "reapprove"`, `approval_carry_dismiss` called, its dismissal confirmed), a new approval at the same head with `holds: "pass"` returns the state to active with no `/ship` or label, and the test runs through the verified merge.
+  - `a held PR resumes on a fresh approval`: after `reapprove` holds the PR (`heldFor: "reapprove"`, `approval_carry_dismiss` called), a new approval at the same head with `holds: "pass"` returns the state to active with no `/ship` or label, and the test runs through the verified merge.
   - `ship loads and merges without the approval-carry module`: the world has no approval-carry stand-in, and the existing merge test passes.
 
 - [ ] **Step 2: Run them to make sure they fail.** `~/.local/bin/tmo 600 bun test modules/ship/test/ship.test.ts`. Expected: FAIL.
@@ -618,7 +609,7 @@ Run on a sandbox repo under the agents org, with the bpn-api ruleset copied, the
 - [ ] Conflict repair, migration renumber, CI fix and required-thread fix, each end to end: approval carried, PR merged with no second human step.
 - [ ] Ship's smaller retry: a deliberately broad post-approval change fails, Ship files one `carry` round, and on a second failure it dismisses and asks one person.
 - [ ] Required threads: Ship resolves the listed threads after the fix and merges. A held PR (after the dismissal) resumes when a fresh approval lands at the same head, with no second `/ship`.
-- [ ] Observe on the same repo: `neutral` under `aidenhq/approval-holds (observe)`, and nothing dismissed or requested, with GitHub's own stale-approval dismissal left on.
+- [ ] Observe on the same repo: `neutral` under `aidenhq/approval-holds (observe)`, and nothing dismissed or requested.
 
 ---
 
@@ -642,7 +633,7 @@ Run on a sandbox repo under the agents org, with the bpn-api ruleset copied, the
 1. **Verify before every write:** Ship's `approval_carry_verify` before direct merge and enqueue (Task 4 tool, Task 7 tests).
 2. **The base the person reviewed:** timeline-based `baseline`, an exact protected-path rule (Tasks 2, 3).
 3. **Merge groups follow verdicts:** `groups` table, re-evaluation on member change, `merge_group.closed`, sandbox check of queue fields (Tasks 3, 4, 6, 9).
-4. **Ship handoff:** thread resolution, confirmed dismissal before the re-review request, resume on fresh approval, outage reruns at the same binding (Tasks 3, 4, 7).
-5. **Real feed, standalone, observe:** `requiredBy` and the repo list include approval-carry; every push recorded; zero Ship action in observe (Tasks 3, 6, 7).
+4. **Ship handoff:** thread resolution, resume on fresh approval, outage reruns at the same binding (confirmed-dismissal dropped by the owner) (Tasks 3, 4, 7).
+5. **Dropped by the owner:** no standalone or mode-change testing; observe stays as the spec had it. `requiredBy` gains approval-carry only so the module receives events (Task 6).
 6. **Order and ownership:** waves at the top; grants before `checks.run`; the GraphQL enqueue is the core-rebuild lane's (#3206); one reviews query, extended (Tasks 3, 6, 8).
 7. **Less strictness and duplication:** no reason-length rejection, paginated reads, the existing `respond` client, restored rollout.

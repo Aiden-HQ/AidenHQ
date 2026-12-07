@@ -216,12 +216,10 @@ commands reproduced in a sandbox, other code hosts.
    "H differs from the base" filter that could hide a reverted PR edit.
 2. **Verify at write time.** Ship's merge and enqueue both go through the module's verify read, including the queue
    path where GitHub's BLOCKED state lets Ship proceed.
-3. **Groups follow verdicts, and Ship finishes the handoff.** Ship resolves unresolved required threads, a dismissal
-   is confirmed before a re-review is requested, a held PR resumes when a fresh approval lands at the same head, and a
+3. **Groups follow verdicts, and Ship finishes the handoff.** Ship resolves unresolved required threads, a held PR resumes when a fresh approval lands at the same head, and a
    judge outage reruns at the same binding instead of being remembered as a rating.
-4. **Observe and standalone are real.** The repo gets a feed from approval-carry alone (no Ship, no bulk ingestion),
-   every post-approval push is recorded (clean updates too), and observe never leads to a Ship repair, a dismissal or a
-   review request, across mode changes.
+4. **Observe stays as specified.** It posts neutral under its own context and triggers no repair or dismissal. The
+   feed serves approval-carry's repos so the module receives events.
 5. **Proportion.** No length rejection of the judge's reason, paginated reads, the existing model client, and the
    rollout stays sandbox, then observe and tune, then enforce.
 
