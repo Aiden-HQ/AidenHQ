@@ -250,6 +250,7 @@ contributes:
     expect(get(m, "migrations")).toBe(true);
     expect(get(m, "agents", "bot")).toEqual({ name: "Bot", effort: "high", connections: { vendor: "read" } });
     expect(get(m, "routines", "daily", "concurrency")).toBe("skip_if_active");
+    expect(get(m, "routines", "daily", "schedules", 0, "schedule")).toBe(`${PORT_TODO} write "every weekday at 8:00" as a five-field cron line (minute hour day month weekday)`);
     expect(get(m, "routines", "hook", "webhook")).toContain(PORT_TODO);
     expect(get(m, "prompts", 0)).toEqual({ id: "p1", file: "prompts/p1.md", when: { tools: [expect.stringContaining(PORT_TODO)] } });
     expect(get(m, "subscribes", "vendor?")).toEqual({ handler: "on_vendor", filter: { kind: ["vendor.event"], resource: { setting: "repos", path: "repos[].repo" } } });

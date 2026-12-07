@@ -2,7 +2,7 @@ import { createHash, generateKeyPairSync, randomBytes, timingSafeEqual, createPr
 import { z } from "zod";
 import type { Http } from "../http/index.ts";
 import type { Session } from "../identity/index.ts";
-import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { errText, type Refusal, refuse, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { accessView, knownRoles, lockRole, setDefault, setRole, type AccessView } from "./app-roles.ts";
 import type { Vault } from "./moddb.ts";
@@ -64,7 +64,7 @@ export const AppIdentity = z.object({ header: z.string().regex(/^[a-z0-9-]+$/), 
 export const MyApps = z.object({ host: z.string().regex(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/), aud: z.string().min(1).optional() }).strict();
 // `parent`: a pull request preview's host (pr-<n>.<the parent's host>), opened with the parent's access (runtime/app-previews.ts).
 type Host = { app: string; origin: string; aud?: string; door?: true; parent?: string };
-export type GateTable = {
+type GateTable = {
   login: "password" | "access" | "header-jwt";
   signin: string;
   access?: { issuer: string; certs_url: string };
@@ -391,7 +391,7 @@ export function createGate(d: GateDeps) {
           out.delete("content-length");
           return new Response(r.body, { status: r.status, headers: out });
         } catch (e) {
-          return new Response(`the gate isn't reachable (${e instanceof Error ? e.message : String(e)})\n`, { status: 502 });
+          return new Response(`the gate isn't reachable (${errText(e)})\n`, { status: 502 });
         }
       };
       for (const m of ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const) {

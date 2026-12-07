@@ -15,7 +15,7 @@ if (!parsed.ok) throw new Error(parsed.errors.join("; "));
 const m = parsed.manifest;
 const agent = m.agents?.["fleet-steward"] ?? (() => { throw new Error("no fleet-steward agent"); })();
 const SETTINGS_TOOLS = ["change_settings", "change_authority", "record_decision"];
-const CORE = new Set([...coreTools().map((t) => t.tool), ...SETTINGS_TOOLS]);
+const CORE = new Set([...coreTools().map((t) => t.view.tool), ...SETTINGS_TOOLS]);
 
 // Every tool the agent may hold: the core's, and each granted connection's as its module declares it.
 const Conn = z.object({ tools: z.record(z.string(), z.unknown()) });

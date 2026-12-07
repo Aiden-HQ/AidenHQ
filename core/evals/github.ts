@@ -178,7 +178,7 @@ export function recordedRead(c: { tool: string; args: unknown }): GithubRead | u
   if (known !== undefined) return known ?? undefined;
   const m = toolMap(c.tool, c.args);
   let read: GithubRead | undefined;
-  if (m.kind === "connection" && GITHUB_CONNECTIONS.has(m.connection) && !writes(m.tool)) {
+  if (m.kind === "connection" && GITHUB_CONNECTIONS.has(m.connection) && !writes(m.connection, m.tool, c.args)) {
     const subjects = callSubjects(m.tool, c.args);
     if (subjects.length) read = { connection: m.connection, tool: m.tool, shell: false, subjects };
   } else if (m.kind === "shell_read") {
@@ -215,7 +215,7 @@ export function answers(read: GithubRead, connection: string, tool: string, want
 
 /** The recording of the same object nearest in time, within the window before `at`, best fitting first. */
 export function latestObject(list: readonly StoredGithub[] | undefined, at: number, within: number, connection: string, tool: string, args: unknown): string | undefined {
-  const want = GITHUB_CONNECTIONS.has(connection) && !writes(tool) ? callSubjects(tool, args) : [];
+  const want = GITHUB_CONNECTIONS.has(connection) && !writes(connection, tool, args) ? callSubjects(tool, args) : [];
   if (!want.length) return undefined;
   let best: { rank: number; at: number; result: string } | undefined;
   for (const s of list ?? []) {

@@ -33,7 +33,7 @@ routines:
     title: PR digest
     agent: assistant
     schedules:
-      - schedule: every weekday at 8:30
+      - schedule: "30 8 * * 1-5"
     description: |
       Today is {{date}}, now {{timestamp}}. Prepare the owner's pull request digest.
       Repositories to cover: ${settings.pr_digest_repos} (empty: every repository, with no `repo:` filter). A review is stale after ${settings.pr_digest_stale_days} days.
