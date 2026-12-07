@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isRefusal, moduleRoutes, refusalBody, statusOf, type LibraryPort, type Route } from "../../src/board/index.ts";
 import { fetchLocal, fetchThirdParty, libraryListings, loadModules, marketplacesOf, pinnedRoots, writeHome, type FetchOpts, type ModuleDirs, type Registry, type Run } from "../../src/modhost/index.ts";
-import { installCoreTools, type ModuleFacts, type SettingsPorts } from "../../src/settings/index.ts";
+import { type ModuleFacts, type SettingsPorts } from "../../src/settings/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -410,7 +410,6 @@ test("an agent turning on an installed third-party module waits for the owner, b
   const source: unknown = (await w.row("gadget"))?.source;
   expect((await w.call("POST", "/api/modules/:name", { on: false }, { name: "gadget" })).status).toBe(200);
 
-  await w.core.store.tx((tx) => installCoreTools(tx, w.ws));
   const agent = await w.agent("aiden");
   for (const t of ["change_settings", "change_authority"]) await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', $3)", [w.ws, agent, t]);
   const results: ToolResult[] = [];

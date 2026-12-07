@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
-import { append } from "../events/index.ts";
+import { recordNotice } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { modelCall, type Models } from "../models/index.ts";
@@ -24,12 +24,12 @@ export function socketClient(path: string): FullClient | undefined {
   return existsSync(dirname(path)) ? updaterClient(socketCall(path)) : undefined;
 }
 
-/** An owner notice recorded once (the event's source id is the notice id), for the owner's channels to deliver. */
+/** An owner alert recorded once (refusals and updater alerts are never muted or digested; the event's source id is the notice id), for the owner's channels to deliver. */
 export function ownerNotice(store: Store, ws: WorkspaceId): OwnerNotice {
   return {
 
     async once(id, text) {
-      await store.tx((tx) => append(tx, ws, { source: "core", sourceId: `notice:${id}`, kind: "notice.owner", actor: { kind: "system" }, body: { text, urgency: "normal" } }));
+      await store.tx((tx) => recordNotice(tx, ws, { source: "core", key: `notice:${id}`, actor: { kind: "system" }, notice: { kind: "alert", text } }));
     },
   };
 }

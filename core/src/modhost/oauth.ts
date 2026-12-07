@@ -42,6 +42,8 @@ export const StoredToken = z.object({
   auth: z.string().optional(),
 });
 export type StoredToken = z.infer<typeof StoredToken>;
+/** Whether a refresh can be asked for at all: the token holds what `refresh` sends. */
+export const canRefresh = (t: StoredToken): t is StoredToken & { refresh_token: string; token_endpoint: string; client_id: string } => Boolean(t.refresh_token && t.token_endpoint && t.client_id);
 export type Pair = Pick<StoredToken, "access_token" | "refresh_token" | "expires_at" | "scope">;
 
 export type Endpoints = { authorize: string; token: string; registration?: string; device?: string; revoke?: string; issuer: string; supported: string[]; offline: boolean; metadata: AuthorizationServerMetadata };
@@ -274,7 +276,7 @@ export async function exchange(d: OAuthNet, tokenEndpoint: string, o: { code: st
 // A refresh: the new pair, `refused` when the vendor said the grant is dead (the owner must connect again), or a throw
 // for a failure that may pass (a 5xx, a rate limit, a timeout, an answer that fails to parse).
 export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_user"): Promise<Pair | { refused: string }> {
-  if (!t.refresh_token || !t.token_endpoint || !t.client_id) return { refused: "the sign-in has no refresh token" };
+  if (!canRefresh(t)) return { refused: "the sign-in has no refresh token" };
   // A refresh token goes only to an https token endpoint (one saved before this check included).
   if (!secureUrl(d.net, t.token_endpoint)) return { refused: "the saved token endpoint isn't https" };
   const form = new URLSearchParams({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: t.client_id });

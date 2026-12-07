@@ -33,6 +33,7 @@ export { importModuleStores, legacyImportOp, registerLegacyImport } from "./modu
 export type { ModuleImports } from "./step.ts";
 export { importSourceState, type SourceScopeState, type SourceState } from "./cursors.ts";
 export { translateOffset, type SeqMap } from "./decide.ts";
+export { verifyImport, writeVerifyReport, type VerifyCheck, type VerifyDeps, type VerifyReport } from "./verify.ts";
 
 
 // The import steps, in order within each stage: identity and agents before the tasks that name them, history before
@@ -86,7 +87,7 @@ export async function importLegacy(store: Store, owner: Store, src: LegacySource
     counts[step.name] = await step.run({ store, owner, ws, src, stage, now: o.now, dumpSchema: o.dumpSchema ?? pgDumpSchema, settings: o.settings, ...(o.ownerEmail === undefined ? {} : { ownerEmail: o.ownerEmail }), ...(o.work ? { work: o.work } : {}), ...(o.writes ? { writes: o.writes } : {}), ...(o.modules ? { modules: o.modules } : {}), ...(o.connections ? { connections: o.connections } : {}) });
   return owner.tx(async (tx) => {
     await tx.query("update cutover.runs set ended_at = now(), counts = $3 where workspace_id = $1 and id = $2", [ws, run, JSON.stringify(counts)]);
-    const listed = (await tx.query("select kind, ref, why from cutover.report where workspace_id = $1 and stage = $2 order by kind, ref", [ws, stage])).rows.map((r) => Listed.parse(r));
+    const listed = (await tx.query("select kind, ref, why from cutover.report where workspace_id = $1 and stage = $2 and kind <> 'verify' order by kind, ref", [ws, stage])).rows.map((r) => Listed.parse(r));
     return { stage, counts, listed };
   });
 }

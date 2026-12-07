@@ -2,7 +2,7 @@ import type { HostApi, HttpRequest, HttpResponse, SourceImpl } from "@aidenhq/co
 import { CallId, sourceOps } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../../src/kinds/index.ts";
-import { openTape, sourceReader, validateDecl, withTape, type SourceCalls } from "../../src/sources/index.ts";
+import { openTape, sourceReader, validateDecl, withTape, type SourceCalls, type ToolRead } from "../../src/sources/index.ts";
 import { world, type World } from "../fixture.ts";
 import { memVault } from "../sources-fixture.ts";
 import { until } from "../until.ts";
@@ -40,19 +40,26 @@ export async function sourceWorld(o: {
   connection: string;
   impl: (now: () => Date) => SourceImpl;
   vendor?: Vendor;
+  // The connection's whole answer to each tool read (`tools.call`), in place of `vendor`'s: a vendor tape, recording or replaying.
+  tools?: ToolRead;
   // A source that reads vendor REST through the module's `http.fetch` (a recorded tape), not through its connection's tools.
   http?: (req: HttpRequest) => Promise<HttpResponse>;
   at: Date;
   // The clock starts at `at` and moves only when the test moves it, so requests that carry times match a tape.
   pin?: boolean;
+  // The source's summon declaration (`{}` for a source with no reaction), as its manifest has it.
+  summon?: { react?: string | undefined };
   // The connection whose events carry the owner's attestation (`from_owner`, `to_agent`, `entry`), as its manifest's `attests`.
   attests?: string;
   features?: string[];
   bulk?: boolean;
+  // How long a pass may take to settle (a live vendor's recording needs longer than a scripted one).
+  settleMs?: number;
   // The module's settings as the install holds them.
   settings?: Record<string, string>;
 }) {
   const vault = memVault();
+  const settleMs = o.settleMs ?? 60_000;
   const ref: { read?: ReturnType<typeof sourceReader>; ws?: WorkspaceId; w?: World } = {};
   const requests: Request[] = [];
   // What the source asked the host to tell the owner (`ctx.notify`), by key.
@@ -81,6 +88,7 @@ export async function sourceWorld(o: {
         const a = typeof args === "object" && args !== null ? Object.fromEntries(Object.entries(args)) : {};
         requests.push({ tool, args: a });
         if (process.env.TRACE && requests.length < 80) console.error(requests.length, tool, JSON.stringify(a).slice(0, 160));
+        if (o.tools) return o.tools(connection, tool, a);
         try {
           return { kind: "ok", result: (o.vendor ?? unavailable("a vendor tool"))(tool, a) };
         } catch (err) {
@@ -128,7 +136,7 @@ export async function sourceWorld(o: {
   const w = await world({
     attests: (c) => c === o.attests,
     sources: {
-      loaded: [{ module: o.module, connection: o.connection, decl: impl.decl, listen: impl.listen !== undefined, reads: [] }],
+      loaded: [{ module: o.module, connection: o.connection, decl: impl.decl, listen: impl.listen !== undefined, reads: [], ...(o.summon ? { summon: o.summon } : {}) }],
       calls,
       vault,
     },
@@ -156,7 +164,7 @@ export async function sourceWorld(o: {
       const failed = rows.find((s) => s.last_error !== null && s.live_run === null && s.next_at !== null && new Date(String(s.next_at)).getTime() > t);
       if (failed) bump(new Date(String(failed.next_at)).getTime() - t + 1000);
       return !failed && rows.length > 0 && rows.every((s) => s.live_run === null && s.state !== "starting" && (s.state === "retired" || (s.polled_at !== null && (s.next_at === null || new Date(String(s.next_at)).getTime() > t)))) && rows;
-    }, 60_000);
+    }, settleMs);
   return {
     w,
     requests,

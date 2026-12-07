@@ -10,7 +10,7 @@ export { buildDoc, indexTask, queryVector, search, searchTasks, startSearchIndex
 export { AgentPage, Agents, ModuleContents, Scorecard, SearchResult, Teammates, type WhyHit } from "./contract.ts";
 export { allowedKeysOf, declaredPages, pageRoutes, type PageDecl, type PagesDeps, type PagesPort, type SecretMapDecl, type SecretsPort } from "./pages.ts";
 export { OWNER_TOOLS, VIEW_MIME, ownerMcp, ownerTool, type ConnectPort, type ConnectRow, type McpPage, type McpPagesPort, type McpPorts, type LibraryRow, type ModuleRow, type ModulesPort, type OwnerMcpDeps, type OwnerTool, type OwnerToolName, type PageAnswer, type PageContent, type ToolCtx, type ToolOut, type UpdaterPort } from "./mcp.ts";
-export { bannerRows, connectionRoutes, connectionStatusPort, connectionView, listed, PROVIDER_CONNECTIONS, type ConnectionDecl, type ConnectionDeps, type ConnectionsPort, type ProviderInfo, type ProviderSignin, type SecretSavePort, type SetupPort, type SigninDecl, type SigninRoute } from "./connections.ts";
+export { bannerRows, connectionRoutes, connectionStatusPort, connectionView, listed, markSignedOut, PROVIDER_CONNECTIONS, providerReadiness, type ConnectionDecl, type ConnectionDeps, type ConnectionsPort, type ProviderInfo, type ProviderSignin, type SecretSavePort, type SetupPort, type SigninDecl, type SigninRoute } from "./connections.ts";
 export { CLAUDE_ACCOUNT, keyCheck, providerSignin, type ProviderSigninDeps } from "./provider-signin.ts";
 export { AddedTried, Connections, SigninRoutes } from "./contract.ts";
 export { moduleRoutes, type LibraryPort, type ModulesDeps } from "./modules.ts";
