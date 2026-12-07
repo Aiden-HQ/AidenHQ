@@ -395,7 +395,8 @@ test("the owner's Approve button decides the decision it sat under, once, as the
   });
   const task = await x.task(agent, { title: "Send the note" });
   const dec = z.object({ id: z.string(), digest: z.string() }).parse(await until("a pending decision", async () => (await x.q("select id, digest from core.decisions where task_id = $1 and state = 'pending'", [task]))[0], 90_000));
-  const n = (await x.q("select n.text, w.args, w.rendered, w.account, (select e.body->>'reason' from events.log e where e.workspace_id = x.workspace_id and e.source = 'core' and e.source_id = 'decision.opened:' || x.id::text) as reason from core.notices n join core.decisions x on x.id = n.decision_id join core.writes w on w.id = x.write_id where n.decision_id = $1", [dec.id]))[0];
+  // The notice is made by a later pass than the decision's opening: its words are read once it is there.
+  const n = await until("the decision's notice", async () => (await x.core.pass(), (await x.q("select n.text, w.args, w.rendered, w.account, (select e.body->>'reason' from events.log e where e.workspace_id = x.workspace_id and e.source = 'core' and e.source_id = 'decision.opened:' || x.id::text) as reason from core.notices n join core.decisions x on x.id = n.decision_id join core.writes w on w.id = x.write_id where n.decision_id = $1", [dec.id]))[0]), 30_000);
   const shown = decisionText(String(n?.text), { args: n?.args, rendered: n?.rendered ?? null, account: n?.account ?? null, reason: n?.reason ?? null }).text;
   const api = x.core.sources;
   if (!api) throw new Error("the bot's source did not load");

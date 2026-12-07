@@ -44,6 +44,8 @@ export type AppsHost = {
   // Pull request previews (app-previews.ts): the instance's agents orgs (an app's repository there gets previews) and a setting's value.
   agentsOrgs?: () => string[];
   setting?: (key: string) => unknown;
+  /** Whether the kernel is closing: a watch on a build ends instead of filing into a closed store. */
+  closed?: () => boolean;
 };
 
 const NAME = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
@@ -223,6 +225,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     void (async () => {
       // The launcher ends a build at 30 minutes: past this the deploy is filed whatever the build says, and decides itself.
       for (const end = Date.now() + WATCH_MAX_MS; Date.now() < end; ) {
+        if (d.closed?.()) return;
         const raw = await decl();
         if (!raw) return;
         // ignore: a launcher that doesn't answer now is asked again on the next round
@@ -230,6 +233,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
         if (s.state !== "building") break;
         await Bun.sleep(WATCH_MS);
       }
+      if (d.closed?.()) return;
       const r = await file({ module: call.module.name, agent: as, connection: "apps", tool: "app_deploy", args: { name: a.name, sha: a.sha, waited: true, req: a.req, ...(a.grace_sec ? { grace_sec: a.grace_sec } : {}) }, key });
       if (!(typeof r === "object" && r !== null && "kind" in r && r.kind === "ok")) console.error(`apps: the deploy of ${a.name} at ${a.sha.slice(0, 12)} once built was not run`, r);
     })()
