@@ -71,7 +71,8 @@ const finding = (v: unknown): Finding | undefined => {
 export async function recordReview(tx: Tx, run: string, review: unknown, o: { closes: boolean } = { closes: true }): Promise<{ filed: number; fixed: number }> {
   const r = (await tx.query("select repo, number, status from runs where id = $1 for update", [run])).rows[0];
   if (!r) throw new Error(`no review run ${run}`);
-  if (r.status === "done") return { filed: 0, fixed: 0 };
+  // Only a run still waiting on its check records it: one already done, failed, or superseded by a newer head records nothing.
+  if (r.status !== "running") return { filed: 0, fixed: 0 };
   if (!isMap(review) || !Array.isArray(review.findings)) throw new Error("a review result has a findings list");
   const at = { repo: text(r.repo), number: num(r.number) };
   const mandatory = (await tx.query("select mandatory from runs where id = $1", [run])).rows[0]?.mandatory === true;

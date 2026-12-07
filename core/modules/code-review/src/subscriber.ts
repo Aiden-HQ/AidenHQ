@@ -5,12 +5,12 @@ import { createHash } from "node:crypto";
 import { text, type HostApi } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { readConfig, tierOf, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
-import { capped } from "./rubric.ts";
+import { capped, openOnlyPr } from "./rubric.ts";
 import { readSetting } from "./settings.ts";
 import { LINE, postOf, unplacedOf } from "./post.ts";
 import { headOf, isCall, statusCall, type CallEffect } from "./status.ts";
 import { startQueued, statusFor } from "./runs.ts";
-import { reservedRounds, runHead, runId, settlePost, type Tx } from "./state.ts";
+import { pushRounds, reservedRounds, runHead, runId, settlePost, type Tx } from "./state.ts";
 
 const AGENT = "reviewer-manager";
 const OPENS = new Set(["pull_request.opened", "pull_request.ready_for_review", "pull_request.reopened"]);
@@ -100,19 +100,39 @@ async function carry(tx: Tx, p: Pr, from: string): Promise<boolean> {
   return rows.length > 0;
 }
 
-/** The combos this head is owed at this moment: the opening review the PR has never had, and each push round the tier allows. */
+/**
+ * The combos this head is owed at this moment: the opening review the PR has never had (a superseded one never counts), else each
+ * push round the tier allows. One head gets one review: a push whose PR still owes a mandatory opening review gets that review
+ * alone, as it covers the whole change (legacy `decide`).
+ */
 async function owed(tx: Tx, cfg: TierCfg, p: Pr, moment: Moment): Promise<{ combo: Combo; moment: Moment }[]> {
-  const had = (await tx.query("select engine, model, effort, mandatory from runs where repo = $1 and number = $2 and moment = 'open' and kind <> 'oneoff'", [p.repo, p.number])).rows;
+  const had = (await tx.query("select engine, model, effort, mandatory from runs where repo = $1 and number = $2 and moment = 'open' and kind <> 'oneoff' and status <> 'skipped'", [p.repo, p.number])).rows;
   const never = cfg.on_open.filter((c) => !had.some((h) => h.engine === c.engine && h.model === c.model && h.effort === c.effort && (h.mandatory === true || !c.mandatory)));
   const opening = never.map((combo) => ({ combo, moment: "open" as const }));
-  if (moment === "open") return opening;
-  // A push gets its round only while the tier has one left; the opening review a PR never had is queued regardless.
+  if (moment === "open" || never.some((c) => c.mandatory)) return opening;
+  // A push gets its round only while the tier has one left.
   // A round is reserved when its review is queued, so two pushes before the first settles never exceed push_rounds.
   const rounds = await reservedRounds(tx, p);
   // A head already reviewed (any moment) is never reviewed again as a push.
-  const seen = (await tx.query("select 1 from runs where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' limit 1", [p.repo, p.number, p.head])).rowCount > 0;
-  const push = !seen && !capped(cfg, rounds) ? cfg.on_push.map((combo) => ({ combo, moment: "push" as const })) : [];
-  return [...opening, ...push];
+  const seen = (await tx.query("select 1 from runs where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and status <> 'skipped' limit 1", [p.repo, p.number, p.head])).rowCount > 0;
+  return !seen && !capped(cfg, rounds) ? cfg.on_push.map((combo) => ({ combo, moment: "push" as const })) : [];
+}
+
+/**
+ * The PR moved to a new head: its reviews of older heads still queued or running are superseded (legacy). Each is skipped, so it
+ * never posts over the new head and holds no push round. Only an automatic mandatory opening review that the new head's tier still
+ * opens with, while the PR has push rounds left, runs on: it stands as the PR's opening review, and the new head gets the push review.
+ */
+async function supersede(tx: Tx, p: Pr, cfg: TierCfg | undefined): Promise<void> {
+  const { rows } = await tx.query("select id, kind, moment, mandatory, engine, model, effort, status from runs where repo = $1 and number = $2 and head <> $3 and status in ('queued', 'running')", [p.repo, p.number, p.head]);
+  if (!rows.length) return;
+  const rounds = await pushRounds(tx, p);
+  for (const r of rows) {
+    const stands = r.status === "running" && r.kind === "auto" && r.moment === "open" && r.mandatory === true && cfg !== undefined && !openOnlyPr(cfg, rounds) && cfg.on_open.some((c) => c.mandatory && c.engine === r.engine && c.model === r.model && c.effort === r.effort);
+    if (stands) continue;
+    const why = r.status === "queued" ? "superseded: a newer push" : "superseded: a newer head is being reviewed";
+    await tx.query("update runs set status = 'skipped', why = $2, ended_at = now() where id = $1 and status in ('queued', 'running')", [r.id, why]);
+  }
 }
 
 /** The PR's title and description as the opening event carries them (the feed's text; other events carry the title alone). */
@@ -132,10 +152,11 @@ async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivere
   // A head the batch's later event has already replaced is neither classified nor reviewed (and takes no push round): the later event is the PR's head.
   if (overtaken) return [];
   await classifyHead(ctx, tx, entry, p);
-  // A draft, and a fork's PR until someone with write access asks, are classified but not reviewed.
-  if ((p.draft && !entry.drafts) || (p.fork && entry.forks === "manual")) return [];
   const tier = (await tx.query("select tier from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0]?.tier;
   const found = tierOf(entry, typeof tier === "string" ? tier : "");
+  await supersede(tx, p, found?.cfg);
+  // A draft, and a fork's PR until someone with write access asks, are classified but not reviewed.
+  if ((p.draft && !entry.drafts) || (p.fork && entry.forks === "manual")) return [];
   if (!found) return [];
   // Only a new head or an opening asks for a review; an edit or a draft toggle changes the row and nothing else.
   const moment: Moment | undefined = e.kind === "pull_request.synchronize" ? "push" : OPENS.has(e.kind) ? "open" : undefined;

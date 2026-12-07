@@ -1,0 +1,35 @@
+import { afterEach, expect, test } from "bun:test";
+import type { Seen } from "../../../test/fakes/http-vendor.ts";
+import { githubWorld, type GithubWorld } from "../../../test/github-world.ts";
+
+// A search that names no repo, org or user covers every owner the install watches, whichever agent asks. Synthetic data.
+
+let g: GithubWorld | undefined;
+afterEach(async () => {
+  await g?.close();
+  g = undefined;
+}, 30_000);
+
+const q = (r: Seen) => new URL(`https://x${r.path}`).searchParams.get("q");
+
+test("an unscoped search covers the watched owners, a scoped one is sent as asked, and an org blocked by SSO is left out and said", async () => {
+  g = await githubWorld();
+  const w = g;
+  await w.setting("github_orgs", ["Acme"]);
+  await w.setting("github_repos", ["beta/api", "acme/web"]);
+  const asked: string[] = [];
+  w.vendor.state.answer = (r) => {
+    if (!r.path.startsWith("/search/issues")) return { status: 404, body: {} };
+    const query = q(r) ?? "";
+    asked.push(query);
+    if (query.includes("user:beta")) return { status: 422, body: { message: "Validation Failed", errors: [{ message: "Access to the requested organization (beta) is blocked by SAML single sign-on." }] } };
+    return { status: 200, body: { total_count: 0, items: [] } };
+  };
+  expect(await w.call("github_search_issues", { query: "is:pr is:open label:ship" })).toMatchObject({ kind: "ok", result: { scope: ["acme"], not_searched: [expect.stringContaining("beta")], total: 0 } });
+  expect(asked).toEqual(["is:pr is:open label:ship user:acme user:beta", "is:pr is:open label:ship user:acme"]);
+  asked.length = 0;
+  const scoped = await w.call("github_search_issues", { query: "repo:other/x is:pr" });
+  expect(scoped).toMatchObject({ kind: "ok", result: { total: 0 } });
+  expect(JSON.stringify(scoped)).not.toContain("scope");
+  expect(asked).toEqual(["repo:other/x is:pr"]);
+}, 120_000);
