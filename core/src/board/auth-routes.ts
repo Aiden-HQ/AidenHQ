@@ -213,6 +213,14 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
           if (!rows[0]) return refuse("not_found", "no such person");
           if (rows[0].role === "owner") return refuse("forbidden", "the owner can't be disabled");
           await tx.query("update core.users set disabled_at = case when $3 then coalesce(disabled_at, now()) end, updated_at = now() where workspace_id = $1 and id = $2", [ws, id.data, input.disabled]);
+          // Disabling ends what the account held, so re-enabling brings none of it back: a fresh sign-in or pairing.
+          if (input.disabled) {
+            await tx.query(`delete from auth.session where "userId" = $1`, [id.data]);
+            await tx.query(`delete from auth.oauth_access_token where "userId" = $1`, [id.data]);
+            await tx.query(`delete from auth.oauth_refresh_token where "userId" = $1`, [id.data]);
+            await tx.query("update core.devices set revoked_at = now() where workspace_id = $1 and user_id = $2 and revoked_at is null", [ws, id.data]);
+            await tx.query("delete from core.pair_codes where workspace_id = $1 and user_id = $2 and used_at is null", [ws, id.data]);
+          }
           return { ok: true as const };
         });
       },
