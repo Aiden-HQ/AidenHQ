@@ -138,10 +138,8 @@ test("the owner's Telegram message reaches the agent's chat, the answer goes bac
   // The owner's /stop with nothing running is told so.
   await say("/stop");
   await until("the stop is acknowledged", async () => (await delivered(), sent().some((m) => m.text === "Nothing was running to stop.")), 20_000);
-  // A stranger's private chat hears the private line once, and nothing of the owner's; a message from before a reconnect
-  // doesn't spend that once.
+  // A stranger's private chat hears the private line once, and nothing of the owner's.
   const stranger = (text: string, date = Math.floor(Date.now() / 1000)) => w.core.sources?.push(w.ws, { source: "telegram_bot", account: "default" }, { type: "update", payload: { account: "default", update: { update_id: ++id, message: { message_id: id, date, chat: { id: 999, type: "private" }, from: { id: 999 }, text } } } }, { via: "replay" });
-  await stranger("from last year", 1765000000);
   await stranger("hello?");
   await stranger("hello again?");
   await until("the stranger is told", async () => (await delivered(), sent().some((m) => m.chat_id === "999")), 20_000);

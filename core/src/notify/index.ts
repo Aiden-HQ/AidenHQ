@@ -42,6 +42,9 @@ type Deps = {
 };
 
 const DEDUPE_MS = 10 * 60_000;
+const HOUR_MS = 3_600_000;
+const MINUTE_MS = 60_000;
+const UNPAIRED_PER_MINUTE = 5;
 // Longer than any channel's send can take, so a pass that still holds its notice is never taken for dead.
 // Longer than the executor's 10-minute plan deadline, so a live send is never taken for a dead pass's.
 const LEASE_MS = 12 * 60_000;
@@ -143,7 +146,7 @@ export function createNotices(d: Deps) {
   // the owner's word from that connection, and the private line for a chat that isn't the owner's. They go one at a
   // time on their own path after the intake commits, never holding up the notice queue; a failure is logged and never
   // retried (both are cosmetic).
-  type Chore = { connection: string; tool: string; args: Record<string, unknown>; run: string };
+  type Chore = { connection: string; tool: string; args: Record<string, unknown>; run: string; chat?: string };
   const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
   function choresOf(rows: { kind: string; source: string; sourceId: string; actor: { kind: string; connection?: string }; body: unknown }[], all: Channel[]): Chore[] {
     return rows.flatMap((e) => {
@@ -154,11 +157,22 @@ export function createNotices(d: Deps) {
       }
       if (e.kind === "unpaired" && e.actor.kind === "connector" && typeof body.resource === "string") {
         const c = all.find((x) => x.connection === e.actor.connection && x.unpaired);
-        return c?.unpaired ? [{ connection: c.connection, tool: c.unpaired, args: { chat_id: body.resource }, run: `unpaired:${e.source}:${e.sourceId}` }] : [];
+        return c?.unpaired ? [{ connection: c.connection, tool: c.unpaired, args: { chat_id: body.resource }, run: `unpaired:${e.source}:${e.sourceId}`, chat: body.resource }] : [];
       }
       return [];
     });
   }
+  // The private line goes to a chat once an hour, and to a few chats a minute per connection, in this kernel's memory.
+  const told = new Map<string, number>();
+  const recent = new Map<string, number[]>();
+  const allowUnpaired = (connection: string, chat: string, at: number): boolean => {
+    for (const [k, t] of told) if (at - t >= HOUR_MS) told.delete(k);
+    const last = (recent.get(connection) ?? []).filter((t) => at - t < MINUTE_MS);
+    if (told.has(`${connection}\n${chat}`) || last.length >= UNPAIRED_PER_MINUTE) return false;
+    told.set(`${connection}\n${chat}`, at);
+    recent.set(connection, [...last, at]);
+    return true;
+  };
   let chores: Promise<void> = Promise.resolve();
   const sendChores = (list: Chore[]) => {
     chores = chores.then(async () => {
@@ -198,7 +212,9 @@ export function createNotices(d: Deps) {
       return rows.length === BATCH;
     });
     // Only what a committed intake read.
-    if (found.length) sendChores(found);
+    const at = now().getTime();
+    const go = found.filter((c) => c.chat === undefined || allowUnpaired(c.connection, c.chat, at));
+    if (go.length) sendChores(go);
     return more;
   }
 

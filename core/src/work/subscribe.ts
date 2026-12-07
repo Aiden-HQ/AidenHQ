@@ -614,11 +614,9 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
             ? "a reply names one task, or one agent's chat without a wait"
             : !task || !row?.rowCount || (e.agent !== undefined && row.rows[0]?.assignee_agent_id !== chatAgent)
               ? e.agent !== undefined ? `agent ${e.agent} has no chat it is assigned` : `no task ${e.task}`
-              : e.wait !== undefined && waitingOn?.wait !== e.wait
-                ? `task ${task} no longer waits on ${e.wait}`
-                : e.task !== undefined && e.wait === undefined && waitingOn?.kind === "reply" && waitingOn.requester?.kind === "owner"
-                  ? `task ${task} waits on the owner's answer to a question this reply does not name`
-                  : undefined;
+              : e.task !== undefined && waitingOn?.wait !== e.wait && waitingOn?.kind === "reply" && waitingOn.requester?.kind === "owner"
+                ? `task ${task} waits on the owner's answer to another question`
+                : undefined;
         // One reply per event and ordinal, whoever delivers it: a replay of an event whose reply already landed adds nothing.
         const rk = `sub:${s.id}:${e.position}:${n}:reply`;
         if ((await w.tx.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, rk])).rowCount) break;
@@ -629,6 +627,8 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           const reason = why ?? "no task";
           await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: reply refused: ${reason}`, position: BigInt(e.position) });
           await outcome({ outcome: "refused", why: reason });
+          // The owner hears it where they wrote, so their words are never dropped without a word.
+          if (owner && ev.actor.kind === "connector") await recordNotice(w.tx, w.ws, { source: "core", key: `${rk}:refused`, actor: { kind: "system" }, ...(task ? { task } : {}), notice: { kind: "reply", text: "That didn't reach its task. Reply to the newest message about it, or write on the Board.", dedupe_key: rk, via: ev.actor.connection } });
           break;
         }
         const assignee = AgentId.nullable().parse(row?.rows[0]?.assignee_agent_id ?? null);

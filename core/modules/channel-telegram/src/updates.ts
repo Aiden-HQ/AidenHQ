@@ -37,23 +37,6 @@ export async function listen(input: unknown, ctx: ListenHost): Promise<void> {
   }
 }
 
-// Strangers' notices: once an hour per chat, and at most a few a minute across all chats, in this worker's memory.
-const HOUR_MS = 3_600_000;
-const PER_MINUTE = 5;
-const STALE_MS = 5 * 60_000;
-const strangers = {
-  told: new Map<string, number>(),
-  recent: new Array<number>(),
-  allow(chat: string, now: number): boolean {
-    for (const [c, at] of this.told) if (now - at >= HOUR_MS) this.told.delete(c);
-    this.recent = this.recent.filter((at) => now - at < 60_000);
-    if (this.told.has(chat) || this.recent.length >= PER_MINUTE) return false;
-    this.told.set(chat, now);
-    this.recent.push(now);
-    return true;
-  },
-};
-
 // A forward's origin as one line: who sent it first, and when.
 function origin(f: Record<string, unknown>): string {
   const u = isMap(f.sender_user) ? f.sender_user : {};
@@ -84,12 +67,10 @@ export async function webhook(input: unknown, ctx: HostApi): Promise<{ account: 
     return none;
   }
   const owner = await ctx.host("pairing.owner", { connection: CONNECTION });
-  // Anyone else's private chat (or the owner's before pairing) hears once an hour that the bot is private, under a small
-  // limit for the whole bot, decided here before anything is recorded.
+  // Anyone else's private chat (or the owner's before pairing) is told the bot is private; the kernel limits how often,
+  // from the events it keeps (history from before a reconnect never counts).
   const sent = typeof msg.date === "number" ? new Date(msg.date * 1000).toISOString() : new Date().toISOString();
-  // An update from before a reconnect is history the kernel drops: it must not spend the chat's allowance.
-  const fresh = typeof msg.date !== "number" || msg.date * 1000 > Date.now() - STALE_MS;
-  if (!isMap(owner) || owner.identity !== chatId) return fresh && strangers.allow(chatId, Date.now()) ? { ...none, items: [{ at: sent, events: [{ id: `unpaired:${str(u.update_id)}`, kind: "unpaired", resource: chatId, author: chatId, text: "(an unpaired chat)" }] }] } : none;
+  if (!isMap(owner) || owner.identity !== chatId) return { ...none, items: [{ at: sent, events: [{ id: `unpaired:${str(u.update_id)}`, kind: "unpaired", resource: chatId, author: chatId, text: "(an unpaired chat)" }] }] };
   if (!text) return none;
   // A forward, or an inline bot's result sent from the owner's chat, is someone else's text.
   const f = isMap(msg.forward_origin) ? msg.forward_origin : isMap(msg.via_bot) ? { sender_user: msg.via_bot } : undefined;
