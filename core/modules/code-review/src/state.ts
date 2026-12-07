@@ -45,8 +45,8 @@ export async function reservedRounds(tx: Tx, p: Ref): Promise<number> {
 /** The facts the rubric judges a PR head by. `entry` is the repo's config (undefined: not watched). */
 export async function factsFor(tx: Tx, entry: Entry | undefined, p: Ref, head: string, configErrors: string[] = []): Promise<Facts> {
   if (!entry) return { watched: false, configErrors, head, rounds: 0, runs: [], open: [] };
-  const pr = (await tx.query("select head, base_ref, tier, tier_head, tier_config, tier_base from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
-  const t = pr && pr.tier_head === head && pr.tier_config === entry.hash && pr.tier_base === pr.base_ref ? tierOf(entry, text(pr.tier)) : undefined;
+  const pr = (await tx.query("select head, tier, tier_head, tier_config from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
+  const t = pr && pr.tier_head === head && pr.tier_config === entry.hash ? tierOf(entry, text(pr.tier)) : undefined;
   const runs = (await tx.query("select * from runs where repo = $1 and number = $2 and mandatory and kind <> 'oneoff'", [p.repo, p.number])).rows.map(runOf);
   // A finding gates when an important one a mandatory, posted run found is still open.
   const open: OpenFinding[] = (await tx.query(

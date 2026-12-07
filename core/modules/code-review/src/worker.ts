@@ -1,7 +1,8 @@
 import { defineModule } from "@aidenhq/core-sdk";
 import { audit } from "./audit.ts";
 import { codeReviewCombos, codeReviewConfig, codeReviewDismiss, codeReviewFindings, codeReviewGate, codeReviewPosted, codeReviewRecord, codeReviewResolve, gate } from "./tools.ts";
-import { onHeadChanged, onPullRequest, onSettingsChanged } from "./subscriber.ts";
+import { onPullRequest } from "./subscriber.ts";
+import { onHeadChanged } from "./status.ts";
 
 export default defineModule({
   tools: {
@@ -26,7 +27,6 @@ export default defineModule({
     subscriber: (rest, input, ctx) => {
       if (rest === "code-review.on_pull_request") return onPullRequest(input, ctx);
       if (rest === "code-review.on_head_changed") return onHeadChanged(input, ctx);
-      if (rest === "code-review.on_settings_changed") return onSettingsChanged(input, ctx);
       throw new Error(`code-review has no subscriber ${rest}`);
     },
   },

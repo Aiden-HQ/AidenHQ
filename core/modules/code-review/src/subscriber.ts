@@ -7,13 +7,9 @@ import { label, readConfig, tierOf, type Combo, type TierCfg, type Entry, type M
 import { capped } from "./rubric.ts";
 import { readSetting } from "./settings.ts";
 import { isCall, statusCall, type CallEffect } from "./status.ts";
-import { reservedRounds, runId, type Ref, type Tx } from "./state.ts";
+import { reservedRounds, runId, type Tx } from "./state.ts";
 
 const AGENT = "reviewer-manager";
-/** The core's subject key for this module's setting, as `settings.changed` names it. */
-const SETTING = "setting:code_review";
-const HEAD_CHANGED = "code_review.head_changed";
-type Emit = { position: string; kind: "emit"; event: string; body: unknown };
 const OPENS = new Set(["pull_request.opened", "pull_request.ready_for_review", "pull_request.reopened"]);
 const KINDS = new Set([...OPENS, "pull_request.synchronize", "pull_request.edited", "pull_request.converted_to_draft", "pull_request.closed"]);
 
@@ -27,7 +23,7 @@ const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.positio
 type Pr = { repo: string; number: number; head: string; base_ref: string; draft: boolean; fork: boolean; author: string; association: string; own: boolean; open: boolean; merged: boolean };
 // The GitHub source's event as it is logged: the repo is the event's `resource`, the login its `author`, and the PR's own facts are in
 // `data`; `author_kind` is owner (an owner, member or collaborator), agent (a PR our agents wrote) or outside. A PR is open for every
-// kind but `closed`. `agent` rests on a footer anyone can paste, so a fork carrying it is still its outside author's.
+// kind but `closed`. `agent` rests on a footer anyone can paste: only a same-repository PR (its author can push here) is own.
 function prOf(body: unknown, kind: string): Pr | undefined {
   const d = isMap(body) && isMap(body.data) ? body.data : undefined;
   const repo = isMap(body) ? text(body.resource).toLowerCase() : "";
@@ -57,19 +53,11 @@ async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
 }
 
 async function classifyHead(ctx: HostApi, tx: Tx, entry: Entry, p: Pr): Promise<void> {
-  const row = (await tx.query("select tier_head, tier_config, tier_base from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
-  if (row?.tier_head === p.head && row.tier_config === entry.hash && row.tier_base === p.base_ref) return;
+  const row = (await tx.query("select tier_head, tier_config from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
+  if (row?.tier_head === p.head && row.tier_config === entry.hash) return;
   const files = await filesOf(ctx, p);
   const c = files ? classify(factsOf(files, { author: authorKind(p.author, p.association, p.own, p.fork), base: p.base_ref, repo_class: entry.repo_class }), entry.rules) : tooMany(TOO_MANY_FILES + 1);
-  // Only while the row still holds the head and base the files were read for: a newer push or retarget classifies itself.
-  await tx.query("update prs set tier = $3, tier_rule = $4, tier_why = $5, tier_head = $6, tier_config = $7, tier_base = $8 where repo = $1 and number = $2 and head = $6 and base_ref = $8", [p.repo, p.number, c.tier, c.rule, c.why.slice(0, 500), p.head, entry.hash, p.base_ref]);
-}
-
-/** The stored PR at `head` when its tier was read under other rules or another base: what a gate asks to have read again. */
-async function staleAt(tx: Tx, entry: Entry, at: Ref, head: string): Promise<Pr | undefined> {
-  const r = (await tx.query("select * from prs where repo = $1 and number = $2", [at.repo, at.number])).rows[0];
-  if (!r || r.open !== true || r.head !== head || r.tier_head !== head || (r.tier_config === entry.hash && r.tier_base === r.base_ref)) return undefined;
-  return { repo: at.repo, number: at.number, head, base_ref: text(r.base_ref), draft: r.draft === true, fork: r.fork === true, author: text(r.author), association: text(r.association), own: r.own === true, open: true, merged: false };
+  await tx.query("update prs set tier = $3, tier_rule = $4, tier_why = $5, tier_head = $6, tier_config = $7 where repo = $1 and number = $2", [p.repo, p.number, c.tier, c.rule, c.why.slice(0, 500), p.head, entry.hash]);
 }
 
 /** The combos this head is owed at this moment: the opening review the PR has never had, and each push round the tier allows. */
@@ -98,19 +86,14 @@ async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivere
   );
   if (e.kind === "pull_request.closed" || !p.open) return [];
   await classifyHead(ctx, tx, entry, p);
-  // A new head asks for its push review and an opening for the opening one. An edit (a retarget may move the tier) asks only
-  // for an opening review its tier owes and the PR never had; a draft toggle changes the row and nothing else.
-  const moment: Moment | undefined = e.kind === "pull_request.synchronize" ? "push" : OPENS.has(e.kind) || e.kind === "pull_request.edited" ? "open" : undefined;
-  return moment ? file(tx, entry, p, moment, e.position) : [];
-}
-
-/** The review runs the head's tier owes at this moment, each filed once as work for the PR reviewer. */
-async function file(tx: Tx, entry: Entry, p: Pr, moment: Moment, position: string): Promise<Effect[]> {
   // A draft, and a fork's PR until someone with write access asks, are classified but not reviewed.
   if ((p.draft && !entry.drafts) || (p.fork && entry.forks === "manual")) return [];
   const tier = (await tx.query("select tier from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0]?.tier;
   const found = tierOf(entry, typeof tier === "string" ? tier : "");
   if (!found) return [];
+  // Only a new head or an opening asks for a review; an edit or a draft toggle changes the row and nothing else.
+  const moment: Moment | undefined = e.kind === "pull_request.synchronize" ? "push" : OPENS.has(e.kind) ? "open" : undefined;
+  if (!moment) return [];
   const out: Effect[] = [];
   for (const o of await owed(tx, found.cfg, p, moment)) {
     const id = runId({ repo: p.repo, number: p.number, head: p.head, moment: o.moment, kind: "auto" }, o.combo);
@@ -120,7 +103,7 @@ async function file(tx: Tx, entry: Entry, p: Pr, moment: Moment, position: strin
     );
     if (!made.rowCount) continue;
     out.push({
-      position, kind: "create_task", agent: AGENT, markers: [`review:${id}`],
+      position: e.position, kind: "create_task", agent: AGENT, markers: [`review:${id}`],
       title: `Code review: ${p.repo}#${p.number}`.slice(0, 200),
       body: `Review ${p.repo}#${p.number} at ${p.head.slice(0, 12)} (${o.moment === "open" ? "opening review" : "push review"}, ${label(o.combo)}; run ${id}). Start the \`code-review\` check for run ${id}; its result is recorded with code_review_record, then post the findings to the pull request and record the post with code_review_posted.`,
     });
@@ -134,65 +117,6 @@ const asWork = (x: unknown): Effect[] =>
   isMap(x) && x.kind === "create_task" && typeof x.position === "string" && typeof x.agent === "string" && typeof x.title === "string" && typeof x.body === "string" && Array.isArray(x.markers)
     ? [{ position: x.position, kind: "create_task", agent: x.agent, title: x.title, body: x.body, markers: x.markers.filter((m): m is string => typeof m === "string") }]
     : [];
-
-/** A head whose tier was read under other rules or another base is read again, and the opening review its tier now owes is queued (a higher tier gets its whole opening review); then the head's status. */
-async function refresh(ctx: HostApi, tx: Tx, entry: Entry | undefined, at: Ref & { head: string }, position: string): Promise<(Effect | CallEffect)[]> {
-  const stale = entry ? await staleAt(tx, entry, at, at.head) : undefined;
-  const work: Effect[] = [];
-  if (entry && stale) {
-    await classifyHead(ctx, tx, entry, stale);
-    work.push(...(await file(tx, entry, stale, "open", position)));
-  }
-  return [...work, ...(await statusCall(tx, entry, at, position))];
-}
-
-/** Each event once, by its position: a re-delivery returns what the first delivery owed. */
-async function once(tx: Tx, position: string, effects: () => Promise<(Effect | CallEffect)[]>): Promise<(Effect | CallEffect)[]> {
-  const prior = (await tx.query("select effects from deliveries where position = $1", [position])).rows[0];
-  if (prior) return Array.isArray(prior.effects) ? prior.effects.flatMap(asEffect) : [];
-  const mine = await effects();
-  await tx.query("insert into deliveries (position, effects) values ($1, $2)", [position, JSON.stringify(mine)]);
-  return mine;
-}
-
-/** An announced head (`code_review.head_changed`: a review recorded, posted or failed, a finding answered): its status, after its tier is current. */
-export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect)[]> {
-  const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
-  const cfg = readConfig(await readSetting(ctx, "code_review"));
-  return ctx.db.tx(async (tx) => {
-    const out: (Effect | CallEffect)[] = [];
-    for (const e of events) {
-      const d = isMap(e.body) && isMap(e.body.data) ? e.body.data : undefined;
-      if (!d || typeof d.number !== "number") continue;
-      const at = { repo: text(d.repo).toLowerCase(), number: d.number, head: text(d.head) };
-      out.push(...(await once(tx, e.position, () => refresh(ctx, tx, cfg.repos.find((r) => r.repo === at.repo), at, e.position))));
-    }
-    return out;
-  });
-}
-
-/**
- * A saved `code_review` setting (core `settings.changed`): every open head of a watched repo whose tier its rules no longer match
- * is announced, one event each, so each is read again on its own delivery (a failing read holds only that head).
- */
-export async function onSettingsChanged(input: unknown, ctx: HostApi): Promise<Emit[]> {
-  const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
-  const ours = events.filter((e) => e.kind === "settings.changed" && isMap(e.body) && Array.isArray(e.body.subjects) && e.body.subjects.includes(SETTING));
-  if (!ours.length) return [];
-  const cfg = readConfig(await readSetting(ctx, "code_review"));
-  return ctx.db.tx(async (tx) => {
-    const open = (await tx.query("select repo, number, head from prs where open order by repo, number")).rows;
-    const out: Emit[] = [];
-    for (const e of ours) {
-      for (const r of open) {
-        const at = { repo: text(r.repo), number: Number(r.number), head: text(r.head) };
-        const entry = cfg.repos.find((x) => x.repo === at.repo);
-        if (entry && (await staleAt(tx, entry, at, at.head))) out.push({ position: e.position, kind: "emit", event: HEAD_CHANGED, body: { resource: at.repo, data: at } });
-      }
-    }
-    return out;
-  });
-}
 
 /** The PR's rows, its owed reviews as work, and its head's status (pending while a review is to come). */
 async function onEvent(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivered): Promise<(Effect | CallEffect)[]> {

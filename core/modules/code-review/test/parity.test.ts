@@ -38,55 +38,10 @@ async function deliver(x: HostWorld, ...events: ReturnType<typeof event>[]): Pro
 }
 const runOf = (t: Effect | undefined) => (t?.markers[0] ?? "").replace("review:", "");
 type Verdict = { verdict: string; reasons: { code: string }[]; open_important: number };
-const opGate = async (x: HostWorld, head: string): Promise<Verdict> => {
-  const r = await x.host.workers.invoke("code-review", "review:gate", { repo: REPO, number: 7, head }, 20_000, {});
-  if (!("ok" in r)) throw new Error(r.why);
-  return r.value as Verdict;
-};
 const gate = async (x: HostWorld, head: string) => ((await tool(x, "code_review_gate", { repo: REPO, number: 7, head })) as { ok: Verdict }).ok;
 const record = (x: HostWorld, run: string, findings: unknown[], fixed: string[] = []) => tool(x, "code_review_record", { run, result: { findings, fixed } });
 const posted = (x: HostWorld, run: string) => tool(x, "code_review_posted", { run, state: "posted" });
 const imp = (id: string) => ({ id, severity: "important", path: "src/a.ts", line: 3, title: `bug ${id}`, why: "w", evidence: "e" });
-async function save(x: HostWorld, value: unknown) {
-  const current = (await x.core.settings.read(x.ws, [{ kind: "setting", key: "code_review" }]))[0];
-  const saved = await x.core.settings.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "setting", key: "code_review" }, value, base: current?.rev ?? 0 }], "board");
-  if ("code" in saved) throw new Error(`could not save code_review: ${saved.code}`);
-}
-
-// A rule change once left every merge waiting at "classifying", with nothing to re-read the head.
-test("a changed rule config is read again once it is saved, not on the next push", async () => {
-  h = await reviewWorld({ code_review: WATCHED }, FILES);
-  const [t] = await deliver(h, event("pull_request.opened", A));
-  await record(h, runOf(t), []);
-  await posted(h, runOf(t));
-  expect((await gate(h, A)).verdict).toBe("pass");
-  await save(h, { repos: [{ repo: REPO, rules: [{ when: { paths: ["docs/**"] }, tier: "trivial" }, { tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] });
-  // The save is an event: the subscriber reads the head again, and the merge rule's op answers from the current tier.
-  await until("the head passes again", async () => (await opGate(h!, A)).verdict === "pass");
-  expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "standard" }]);
-});
-
-// A higher tier gets its whole opening review, whether a push, a retarget or a rule change raised it.
-test("a rule change that raises a reviewed head's tier queues that tier's opening review and fails nothing open", async () => {
-  h = await reviewWorld({ code_review: WATCHED }, FILES);
-  const [t] = await deliver(h, event("pull_request.opened", A));
-  await record(h, runOf(t), []);
-  await posted(h, runOf(t));
-  await save(h, { repos: [{ repo: REPO, rules: [{ when: { paths: ["src/**"] }, tier: "sensitive" }, { tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] });
-  await until("the sensitive opening review is queued", async () => (await rows(h!, `select 1 from ${T}.runs where engine = 'codex-native' and moment = 'open'`)).length === 1);
-  expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "sensitive" }]);
-  await until("status pending for the new review", async () => (await h!.db.owner.pool.query("select args->>'state' as state from core.writes where tool = 'github_commit_status' order by created_at desc limit 1")).rows[0]?.state === "pending");
-});
-
-test("a retarget reads the tier again under the new base; one that keeps the tier buys no review", async () => {
-  const rules = { repos: [{ repo: REPO, rules: [{ when: { base: ["release"] }, tier: "sensitive" }, { tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] };
-  h = await reviewWorld({ code_review: rules }, FILES);
-  expect(await deliver(h, event("pull_request.opened", A))).toHaveLength(1);
-  expect(await deliver(h, event("pull_request.edited", A, { base_ref: "develop" }))).toEqual([]);
-  expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "standard" }]);
-  expect(await deliver(h, event("pull_request.edited", A, { base_ref: "release" }))).toHaveLength(1);
-  expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "sensitive" }]);
-});
 
 // Own means the instance's own login; the footer is text anyone can paste.
 test("a fork PR carrying the AidenHQ footer is still an outsider's", async () => {
