@@ -20,13 +20,13 @@ const stored = (buster: string) =>
 
 it("drops entries written in an old shape or for another account, and keeps the current one", () => {
   localStorage.setItem("aidenhq.cache.account", "u1");
-  localStorage.setItem("aidenhq.cache.data", stored("4:u1"));
-  adoptStoredAccount();
-  expect(peek("home")).toBeUndefined();
-  localStorage.setItem("aidenhq.cache.data", stored("5:u2"));
-  adoptStoredAccount();
-  expect(peek("home")).toBeUndefined();
   localStorage.setItem("aidenhq.cache.data", stored("5:u1"));
+  adoptStoredAccount();
+  expect(peek("home")).toBeUndefined();
+  localStorage.setItem("aidenhq.cache.data", stored("6:u2"));
+  adoptStoredAccount();
+  expect(peek("home")).toBeUndefined();
+  localStorage.setItem("aidenhq.cache.data", stored("6:u1"));
   adoptStoredAccount();
   expect(peek("home")?.data).toEqual({ ok: true });
 });

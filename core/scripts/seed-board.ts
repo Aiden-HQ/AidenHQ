@@ -66,6 +66,8 @@ export async function seedBoard(w: World, state: State, post: Post, stop: AbortS
   // The Researcher's vendor question is a real `ask`: the wait carries the question to Needs you and the owner's answer resumes it.
   w.bodies.set(researcher, async (a: AttemptCtx) => {
     const [t] = await w.q("select title from core.tasks where id = $1", [a.task]);
+    // The weekly digest's run fails, so Scheduled shows a routine whose last run failed.
+    if (/digest/i.test(String(t?.title)) && /competitor/i.test(String(t?.title))) throw new Error("The search service refused the request (429).");
     if (!/shortlist/i.test(String(t?.title))) return { reply: "Here is what I found, with sources." };
     // The marker carries the multiple-choice form: Needs you answers it on the row, the thread answers it on a tap.
     const answer = await a.ask("vendor", 'Which vendor should we shortlist?\n<!-- aidenhq-questions:[{"question":"Which vendor should we shortlist?","options":["Northwind","Globex","Initech"]}] -->');
@@ -94,7 +96,9 @@ export async function seedBoard(w: World, state: State, post: Post, stop: AbortS
   const brief = await w.task(aiden, { title: "Morning brief" });
   await w.tx((x) => recur(x, brief, { cron: "0 8 * * 1-5", tz: "Europe/London", by: w.owner }));
   const digest = await w.task(researcher, { title: "Weekly competitor digest" });
-  await w.tx((x) => recur(x, digest, { cron: "0 9 * * 1", tz: "Europe/London", by: w.owner }));
+  const rec = await w.tx((x) => recur(x, digest, { cron: "0 9 * * 1", tz: "Europe/London", by: w.owner }));
+  // Run it once now: it fails, and Scheduled says how the last run ended.
+  if (typeof rec === "string") await post(`/api/schedules/${rec}/run`, { request: crypto.randomUUID() });
 
   // A finished owner task for Since and Done.
   const done = z.object({ id: TaskId }).parse(await post("/api/tasks", { title: "Send the signed NDA", assignee: "me", bucket: "today" }));

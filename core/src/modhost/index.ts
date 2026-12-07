@@ -113,11 +113,10 @@ export type ModuleHost = {
   registry: Registry;
   // The modules loaded now (their core.modules rows in state 'loaded'), sorted: the context's `modules()` port.
   loaded(): string[];
-  // What each loaded connection's `guide` tells its agents, by connection name; `fenced` when the module is not official
-  // (the owner's own notes on an added connection are data, never instructions): the context's `guides()` port.
-  guides(): Map<string, { text: string; fenced: boolean }>;
   // Every loaded module's skills, whatever its tier: the context's `skills()` port.
   skills(): SkillIndex;
+  // Each connection's `guide` (when to use it), by connection name: the context's `guides()` port.
+  guides(): ReadonlyMap<string, string>;
   // Publishes one module revision's rows (the loader's entry on `module.changed`) against the loaded modules.
   publish(m: LoadedModule): Promise<{ ok: true } | { refused: string }>;
   // Converges the running modules on their rows after a `module` revision: the modules it started or stopped, and
@@ -745,7 +744,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     registry,
     loaded: () => [...registry.modules.keys()].sort(),
     skills: () => skills,
-    guides: () => new Map([...registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).flatMap(([name, c]) => (c.guide?.trim() ? [[name, { text: c.guide.trim(), fenced: m.tier !== "official" }] as const] : [])))),
+    guides: () => new Map([...registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).flatMap(([n, c]) => (c.guide?.trim() ? [[n, c.guide.trim()] as const] : [])))),
     publish,
     converge,
     async agentStatus(module, view, agent) {

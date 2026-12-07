@@ -28,6 +28,7 @@ function fakePort() {
   const now = new Map<string, AppStatus>();
   // The launcher itself cannot answer a status read (Docker is down).
   const down = { on: false };
+  const used = new Map<string, { cpu_pct: number; mem_bytes: number; mem_limit_bytes: number }>();
   const port: AppPort = {
     async start(name, gen, spec) {
       const cur = now.get(name);
@@ -52,8 +53,11 @@ function fakePort() {
     async logs(name) {
       return `${name} log`;
     },
+    async stats() {
+      return Object.fromEntries(used);
+    },
   };
-  return { port, starts, stops, bad, refused, lost, now, down };
+  return { port, starts, stops, bad, refused, lost, now, down, used };
 }
 
 let h: HostWorld | undefined;
@@ -62,17 +66,21 @@ afterEach(async () => {
   h = undefined;
 }, 30_000);
 
+// The fakes' branch head: a push moves it (as the code host's branch moves before it announces the move).
+const branch = { head: "a".repeat(40) };
+
 async function runWorld(o: { launcher?: boolean; images?: AppImages } = {}) {
+  branch.head = "a".repeat(40);
   const official = mkdtempSync(join(tmpdir(), "ahq-apps-run-"));
   cpSync(join(RUN, "official"), official, { recursive: true });
   cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
   const fake = fakePort();
   let built = 0;
   const images: AppImages = {
-    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40),
+    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head,
     async image(app, sha) {
       built++;
-      return { image: digest(built), sha: sha ?? "a".repeat(40) };
+      return { image: digest(built), sha: sha ?? branch.head };
     },
   };
   const w = await hostWorld({ livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, ...(o.launcher === false ? {} : { apps: { port: fake.port, images: o.images ?? images, toolsUrl: "http://gate:3130/apps/v1" } }) });
@@ -448,6 +456,244 @@ test("the health tick opens one incident per outage, closes it when the app answ
   await tick();
   expect((await incidents()).at(-1)).toEqual({ kind: "exited", closed: false });
   expect(await a.events("app.incident")).toHaveLength(3);
+}, 60_000);
+
+// The reconcile pass and the post-deploy watch ride the health tick: the look's calls are filed as the module's own writes, as
+// here; the pass's deploys, rollbacks and raises the kernel files itself in the background (`apps.file`), awaited here.
+async function healthTicks(a: Awaited<ReturnType<typeof runWorld>>) {
+  let n = 1000;
+  const seen = new Set<string>();
+  // Only the pass files these: a deploy carrying a token, a rollback, a raise of a build that never ran.
+  const filings = () =>
+    a.q(
+      `select id, tool, args, state from core.writes where workspace_id = $1 and connection = 'apps'
+         and (args ? 'auto' or tool = 'app_rollback' or (tool = 'app_incident' and args->>'kind' = 'build_failed')) order by created_at`,
+      [a.ws],
+    );
+  return async () => {
+    for (const w of await filings()) seen.add(String(w.id));
+    const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: String(++n), kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
+    if (!("ok" in r)) throw new Error(JSON.stringify(r));
+    const calls = z.array(z.object({ kind: z.string(), tool: z.string().optional(), args: z.record(z.string(), z.unknown()).optional() }).loose()).parse(r.value).filter((c) => c.kind === "call");
+    for (const c of calls) await a.write(c.tool ?? "", c.args ?? {});
+    // The background filings: settled once none is under way and none has appeared for a while.
+    let last = -1;
+    let rows: Record<string, unknown>[] = [];
+    for (let stable = 0; stable < 4; ) {
+      await Bun.sleep(200);
+      rows = (await filings()).filter((w) => !seen.has(String(w.id)));
+      const open = rows.some((w) => ["intent", "sending"].includes(String(w.state)));
+      stable = !open && rows.length === last ? stable + 1 : 0;
+      last = rows.length;
+    }
+    for (const w of rows) seen.add(String(w.id));
+    // The pass's ask token is its own secret: shown here only as present.
+    return [...calls.map((c) => ({ tool: c.tool, args: c.args })), ...rows.map((w) => ({ tool: String(w.tool), args: w.args as Record<string, unknown> }))].map((c) =>
+      c.tool === "app_deploy" && typeof c.args?.auto === "string" ? { ...c, args: { ...c.args, auto: "token" } } : c,
+    );
+  };
+}
+const pushed = async (a: Awaited<ReturnType<typeof runWorld>>, position: number, sha: string, ref = "refs/heads/main") => {
+  if (ref === "refs/heads/main") branch.head = sha;
+  const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_github", { events: [{ position: String(position), kind: "push", body: { resource: "Example-Org/Dash", data: { ref, before: "0".repeat(40), after: sha } } }] }, 30_000);
+  if (!("ok" in r)) throw new Error(`push: ${JSON.stringify(r)}`);
+};
+const mod = (a: Awaited<ReturnType<typeof runWorld>>, sql: string, params: unknown[] = []) => a.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps-platform"'), params).then((r) => r.rows);
+
+test("an app deploys itself once declared and whenever its branch moves; a commit that never gets running is tried three times, then raised", async () => {
+  const failing = new Set<string>();
+  let built = 0;
+  const images: AppImages = {
+    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head,
+    async image(_app, sha) {
+      if (sha && failing.has(sha)) throw new BuildFailed(`the build of ${sha.slice(0, 12)} failed`);
+      built++;
+      return { image: digest(built), sha: sha ?? branch.head };
+    },
+  };
+  const a = await runWorld({ images });
+  h = a;
+  const tick = await healthTicks(a);
+  // A stateful app gets no first deploy, even with auto_deploy on (legacy): dash waits. Made stateless, its first deploy is filed once.
+  await a.q(`update core.apps set decl = decl || '{"auto_deploy": true}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
+  expect(await tick()).toEqual([]);
+  await a.q(`update core.apps set decl = decl || '{"stateful": false}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
+  expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
+  expect(await mod(a, "select sha, auto from <m>.deploys order by gen")).toEqual([{ sha: "a".repeat(40), auto: true }]);
+  expect(await tick()).toEqual([]);
+  // A deploy naming a token that is not the pass's current ask touches nothing; one asked plainly is never the pass's own.
+  expect(await a.write("app_deploy", { name: "dash", sha: "a".repeat(40), auto: "guess" })).toMatchObject({ ok: false, superseded: true });
+  await a.write("app_deploy", { name: "dash", sha: "a".repeat(40) });
+  expect((await mod(a, "select auto from <m>.deploys order by gen desc limit 1"))[0]?.auto).toBe(false);
+  // A move of its branch deploys the new head; a move of another branch, or of another repository, is not its.
+  await pushed(a, 2001, "b".repeat(40), "refs/heads/feature");
+  expect(await tick()).toEqual([]);
+  await pushed(a, 2002, "b".repeat(40));
+  expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
+  expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("b".repeat(40));
+  // A commit that never builds: filed again once its call's time is past, three times in all, then one incident.
+  failing.add("c".repeat(40));
+  await pushed(a, 2003, "c".repeat(40));
+  for (let i = 1; i <= 3; i++) {
+    expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
+    // Each failed build counts against the ask, raising nothing itself.
+    expect(await mod(a, "select tries from <m>.auto_deploys")).toEqual([{ tries: i }]);
+    expect(await mod(a, "select kind from <m>.incidents where closed_at is null")).toEqual([]);
+    if (i < 3) expect(await tick()).toEqual([]);
+    await mod(a, "update <m>.auto_deploys set filed_at = now() - interval '7 minutes'");
+  }
+  // The third: raised once by the pass.
+  expect((await tick()).map((c) => c.tool)).toEqual(["app_incident"]);
+  expect(await mod(a, "select kind from <m>.incidents where closed_at is null")).toEqual([{ kind: "build_failed" }]);
+  expect(await tick()).toEqual([]);
+  // An older move delivered late never replaces a newer one.
+  await pushed(a, 2004, "d".repeat(40));
+  await pushed(a, 1999, "e".repeat(40));
+  branch.head = "d".repeat(40);
+  expect(await mod(a, "select sha from <m>.auto_deploys")).toEqual([{ sha: "d".repeat(40) }]);
+  // The deploy takes the branch's head as it is then.
+  expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
+  expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("d".repeat(40));
+  // A branch reset to a commit deployed before deploys it again.
+  await pushed(a, 2005, "b".repeat(40));
+  expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
+  expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("b".repeat(40));
+}, 120_000);
+
+test("an auto-deploy whose build a newer push overtook never goes live, and its waiting ask holds nothing up", async () => {
+  const a = await runWorld();
+  h = a;
+  await a.q(`update core.apps set decl = decl || '{"auto_deploy": true}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
+  const tick = await healthTicks(a);
+  // A's build outlasted its call: its ask waits, carrying the token of an ask the newer push replaced.
+  const req = crypto.randomUUID();
+  await mod(a, "insert into <m>.pending_deploys (app, req, sha, auto, handed) values ('dash', $1, $2, 'old-token', true)", [req, "a".repeat(40)]);
+  await pushed(a, 4001, "b".repeat(40));
+  expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
+  expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("b".repeat(40));
+  // A's build ends: its deploy is told a newer one runs instead.
+  expect(await a.write("app_deploy", { name: "dash", sha: "a".repeat(40), waited: true, req })).toMatchObject({ ok: false, superseded: true });
+  expect(a.fake.starts).toHaveLength(1);
+}, 120_000);
+
+test("both code hosts' branch moves are subscribed, and a deploy under way never settles the ask it serves", async () => {
+  const a = await runWorld();
+  h = a;
+  // The change feed's push rides its PR subscription; the local code host's merge has its own (the event's connection).
+  const subs = await a.q("select handler, filter from core.subscriptions where owner_kind = 'module' and module = 'apps-platform' and handler in ('on_github', 'on_push') order by handler");
+  expect(subs).toEqual([
+    { handler: "on_github", filter: expect.objectContaining({ connection: "github", kind: expect.arrayContaining(["push"]) }) },
+    { handler: "on_push", filter: expect.objectContaining({ connection: "codehost_local", kind: ["push"] }) },
+  ]);
+  await a.q(`update core.apps set decl = decl || '{"auto_deploy": true}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
+  const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_push", { events: [{ position: "7", kind: "push", body: { resource: "example-org/dash", data: { ref: "refs/heads/main", before: "0".repeat(40), after: "c".repeat(40) } } }] }, 30_000);
+  expect("ok" in r && r.value).toEqual([]);
+  const ask = () => mod(a, "select sha from <m>.auto_deploys where app = 'dash'");
+  expect(await ask()).toEqual([{ sha: "c".repeat(40) }]);
+  // A generation of that commit still starting is a deploy under way: the ask stays for the deploy to mark as the pass's own.
+  await mod(a, "update <m>.auto_deploys set filed_at = now() - interval '7 minutes'");
+  await mod(a, "insert into <m>.ops (app) values ('dash')");
+  await mod(a, "insert into <m>.deploys (app, gen, image, sha, kind, state) values ('dash', 9, $1, $2, 'deploy', 'starting')", [digest(9), "c".repeat(40)]);
+  const tick = await healthTicks(a);
+  expect(await tick()).toEqual([]);
+  expect(await ask()).toEqual([{ sha: "c".repeat(40) }]);
+}, 120_000);
+
+test("a healthy auto-deploy that fails three looks over five minutes is rolled back, marked, and raised; a stateful app or a No-Auto-Rollback commit is only raised", async () => {
+  const optOut = new Set<string>();
+  let built = 0;
+  const images: AppImages = {
+    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head,
+    noAutoRollback: async (_app, sha) => optOut.has(sha),
+    async image(_app, sha) {
+      built++;
+      return { image: digest(built), sha: sha ?? branch.head };
+    },
+  };
+  const a = await runWorld({ images });
+  h = a;
+  const tick = await healthTicks(a);
+  await a.q(`update core.apps set decl = decl || '{"stateful": false}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
+  await tick();
+  await pushed(a, 3001, "b".repeat(40));
+  await tick();
+  expect(await mod(a, "select gen, sha, state, auto from <m>.deploys order by gen")).toEqual([
+    { gen: 1, sha: "a".repeat(40), state: "healthy", auto: true },
+    { gen: 2, sha: "b".repeat(40), state: "healthy", auto: true },
+  ]);
+  await mod(a, "update <m>.deploys set at = now() - interval '2 minutes'");
+  const dash = () => a.fake.now.get("dash") ?? (() => { throw new Error("dash is not running"); })();
+  a.fake.now.set("dash", { ...dash(), healthy: false });
+  // Three failing looks, the first five minutes back: the watch files the rollback once.
+  expect((await tick()).map((c) => c.tool)).toEqual(["app_incident"]);
+  expect(await tick()).toEqual([]);
+  await mod(a, "update <m>.watch_streaks set first = now() - interval '6 minutes'");
+  expect(await tick()).toEqual([{ tool: "app_rollback", args: { name: "dash", gen: 2, watch: true } }]);
+  expect(await mod(a, "select gen, state from <m>.deploys order by gen")).toEqual([{ gen: 1, state: "healthy" }, { gen: 2, state: "rolled_back" }, { gen: 3, state: "healthy" }]);
+  expect(await mod(a, "select kind from <m>.incidents where closed_at is null")).toEqual([{ kind: "rolled_back" }]);
+  expect(a.fake.now.get("dash")?.gen).toBe(3);
+  // A rollback asked for a generation no longer serving does nothing (a fix that landed since is never undone).
+  expect(await a.write("app_rollback", { name: "dash", gen: 2 })).toMatchObject({ ok: false, detail: expect.stringContaining("no longer serves generation 2") });
+  // The rolled-back commit is no rollback target, and the watch does not act on the rollback.
+  a.fake.now.set("dash", { ...dash(), healthy: false });
+  await mod(a, "update <m>.deploys set at = now() - interval '2 minutes'");
+  for (let i = 0; i < 3; i++) expect((await tick()).map((c) => c.tool)).not.toContain("app_rollback");
+  // A fix deploys healthy and closes the incident; a commit carrying the trailer is watched but never rolled back.
+  a.fake.now.set("dash", { ...dash(), healthy: true });
+  optOut.add("c".repeat(40));
+  await pushed(a, 3002, "c".repeat(40));
+  await tick();
+  expect(await mod(a, "select kind from <m>.incidents where closed_at is null")).toEqual([]);
+  expect((await mod(a, "select no_auto_rollback from <m>.deploys order by gen desc limit 1"))[0]?.no_auto_rollback).toBe(true);
+  await mod(a, "update <m>.deploys set at = now() - interval '2 minutes'");
+  a.fake.now.set("dash", { ...dash(), healthy: false });
+  for (let i = 0; i < 3; i++) {
+    expect((await tick()).map((c) => c.tool)).not.toContain("app_rollback");
+    await mod(a, "update <m>.watch_streaks set first = now() - interval '6 minutes'");
+  }
+}, 120_000);
+
+test("an incident open half an hour, or an app's third in a day, and an app near its memory limit each become one task for the chief of staff", async () => {
+  const a = await runWorld();
+  h = a;
+  await a.write("app_deploy", { name: "dash" });
+  await a.db.owner.pool.query("update \"mod_apps-platform\".deploys set at = now() - interval '10 minutes'");
+  let n = 100;
+  const tick = async () => {
+    const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: String(++n), kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
+    if (!("ok" in r)) throw new Error(JSON.stringify(r));
+    const owed = z.array(z.object({ kind: z.string(), tool: z.string().optional(), args: z.record(z.string(), z.unknown()).optional(), agent: z.string().optional(), title: z.string().optional(), body: z.string().optional(), markers: z.array(z.string()).optional() })).parse(r.value);
+    for (const c of owed) if (c.kind === "call" && c.tool && c.args) await a.write(c.tool, c.args);
+    return owed.filter((c) => c.kind === "create_task");
+  };
+  // App status shows the app's CPU and memory now.
+  a.fake.used.set("dash", { cpu_pct: 3.5, mem_bytes: 100, mem_limit_bytes: 1000 });
+  expect(await a.read("app_status", { name: "dash" })).toMatchObject({ status: { stats: { cpu_pct: 3.5, mem_bytes: 100 } } });
+  // An incident just opened is the app builder's alone.
+  const dash = a.fake.now.get("dash");
+  if (!dash) throw new Error("dash is not running");
+  a.fake.now.set("dash", { ...dash, healthy: false });
+  expect(await tick()).toEqual([]);
+  // Open half an hour: one task, once.
+  await a.db.owner.pool.query("update \"mod_apps-platform\".incidents set opened_at = now() - interval '31 minutes'");
+  const filed = await tick();
+  expect(filed).toEqual([expect.objectContaining({ agent: "chief-of-staff", title: "App incident: dash (unhealthy)", body: expect.stringContaining("open 31 minutes") })]);
+  expect(await tick()).toEqual([]);
+  // A third incident in a day is escalated on the look after it opens.
+  a.fake.now.set("dash", { ...dash, healthy: true });
+  expect(await tick()).toEqual([]);
+  a.fake.now.set("dash", { ...dash, healthy: false });
+  await tick();
+  expect(await tick()).toEqual([]);
+  a.fake.now.set("dash", { ...dash, healthy: true });
+  await tick();
+  a.fake.now.set("dash", { ...dash, healthy: false });
+  await tick();
+  expect((await tick()).map((t) => t.title)).toEqual(["App incident: dash (unhealthy)"]);
+  // Over 90% of its memory limit: one task a day.
+  a.fake.used.set("dash", { cpu_pct: 1, mem_bytes: 950, mem_limit_bytes: 1000 });
+  expect((await tick()).map((t) => t.title)).toEqual(["App resources: dash is using 95% of its memory limit"]);
+  expect(await tick()).toEqual([]);
 }, 60_000);
 
 test("an outage seen before a redeploy, or one whose event was never published, is handled as the app now stands", async () => {

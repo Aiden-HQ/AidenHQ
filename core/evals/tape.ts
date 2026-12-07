@@ -139,8 +139,6 @@ type ReplayDeps = {
   shipped?: ShippedAgent;
   prompts?: readonly { module: string; id: string; text: string; applies: Record<string, unknown>; first: boolean }[];
   modules?: readonly string[];
-  // The shipped connections' guides by connection name: what the module host serves the loop.
-  guides?: ReadonlyMap<string, { text: string; fenced: boolean }>;
   // Every legacy task the store's runs read: the world as of each case.
   tasks?: Store["tasks"];
   log(msg: string, fields?: Record<string, unknown>): void;
@@ -430,9 +428,9 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     models: d.models,
     prompts: loadPrompts(PROMPTS_DIR),
     skills: () => d.skills,
+    guides: () => new Map(),
     facts: () => ({ ownerName: o.ownerName, timezone: "Asia/Dubai", timeFormat: "12h", agentsOrgs: [] }),
     modules: () => [...(d.modules ?? [])],
-    guides: () => new Map(d.guides ?? []),
     attests: () => false,
     // The render's clock is the recorded run's, so "now" in the context is the moment the case happened.
     now: () => new Date(o.clock.at),

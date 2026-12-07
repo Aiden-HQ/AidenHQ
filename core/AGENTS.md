@@ -52,6 +52,21 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   per app, migration `0005_incidents.sql`; the outage joins an open one) through the module's own `app_incident` write, which wakes the app-incident routine; a
   healthy look or a healthy deploy closes it. A launcher that cannot answer at all (Docker down) is the platform's fault: the app reads unknown, no incident
   opens and an open one is left as it is.
+  The same tick carries three more passes:
+  - The reconcile pass (`src/reconcile.ts`). A code host's `push` event leaves an ask for each app built from that repo and branch
+    (`apps.auto_deploying`: `auto_deploy`, default on unless stateful). The events come from the local code host when a change merges, and from the
+    github module, which reads every auto-deploying app's branch on a scope of its own (`codehost.deploy_branches`, no setting needed) besides the
+    change feed's default branches. A stateless app never deployed asks for its first deploy (whatever its `auto_deploy`, as legacy). The tick files each ask as the module's own `app_deploy`
+    through `apps.file` (the kernel files it in the background, once per key, so no subscriber pass waits on a build); the deploy takes the branch's
+    head as it is then. A started deploy of the ask settles it; each that failed before getting running counts against the ask, and after 3 the ask
+    is raised once as `build_failed`. An auto ask a newer push replaced, or whose app stopped auto-deploying, never goes live.
+  - The post-deploy watch (`health.ts` `watch`). A healthy auto-deploy that fails 3 looks over 5 minutes, within 30 minutes of deploying, gets the
+    module's own `app_rollback` (through `apps.file`, filed again while that generation still serves, 3 times at most), which marks it `rolled_back`
+    (never a target again) and opens a `rolled_back` incident. It is skipped for a stateful
+    app and for a commit with a `No-Auto-Rollback:` trailer (`apps.no_auto_rollback`, read at deploy).
+  - The chief of staff's tasks (`health.ts` `alerts`): "App incident" for an incident open 30 minutes or an app's third in 24 hours, and "App resources"
+    for memory over 90% of the limit, from the launcher's one `docker stats` read per look (`GET /apps/stats`; `app_status` shows it too).
+  The launcher adds an app's declared `caps` after `--cap-drop ALL` and runs an `isolation: untrusted` app (every third-party module's) only under runsc.
 - The apps platform's Board pages are React, in `core/web/src/modules/apps-platform/` (`pages: apps`, drawn by the Board itself in
   place of a frame: `NATIVE_PAGES`). They read and run apps through the module's page tools (`app_list`, `app_status`, `app_logs`,
   `app_deploy`, `app_restart`, `app_rollback`; a Board-owner call acts as `OWNER_CALL`, never as an agent) and write who may open an
@@ -103,7 +118,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   gets `core.agents.settler`. A question or failure nobody nearer answers (its delegator gone, or a schedule's or the system's
   task) goes to it (`src/work/requester.ts`), a subscriber's `create_task` with `prefer: fleet_ops` files for it (monitoring's
   alerts; the named agent while none is on), and it is offered `core.fleet_status` (`src/work/fleet.ts`; its `agent` review is the
-  settler's alone; its `deploy` is the updater's live status, `deployPort` in `src/lifecycle/updater-client.ts`) and may `task_assign` any open task. Every agent reads the owner's decisions with `core.owner_profile`.
+  settler's alone; its `deploy` is the updater's live status, `deployPort` in `src/lifecycle/updater-client.ts`) and may `task_assign` any open task. Every run carries the owner's decisions (`ownerDecisionsBlock` in `src/kinds`: the profile's "Owner decisions" lines, the newest kept past 6,000 characters), and `core.owner_profile` reads the whole profile.
 - Core task tools (`src/loop/tools.ts`, `src/loop/task-tools.ts`): every run has the task basics plus `task_update`, `task_schedule`,
   the files (`task_files`, `task_file_read`: text, a PDF as its text (poppler's pdftotext, run in the module workers' bwrap sandbox: no network, no vault, no kernel env), or a PNG/JPEG/GIF/WebP up to 5 MB the model sees as an `input_image` part after the call batch; `task_file_upload`), `task_block` (first-class blockers, `core.task_blockers`: the
   blocked task's agent runs again when the last one closes), `task_handoff`, `task_join` and `task_approvals`. The rest are granted

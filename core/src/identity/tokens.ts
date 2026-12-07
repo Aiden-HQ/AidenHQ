@@ -101,7 +101,8 @@ export function sandboxTokens(key: string) {
 }
 
 const INVITE = "ahqi_";
-const InviteClaim = z.object({ workspace: WorkspaceId, email: z.string(), until: z.number(), issued: z.number() });
+// `reset`: the link lets an existing member choose a new password; an invitation has none and never does.
+const InviteClaim = z.object({ workspace: WorkspaceId, email: z.string(), until: z.number(), issued: z.number(), reset: z.literal(true).optional() });
 type InviteClaims = z.infer<typeof InviteClaim>;
 
 // An invitation to one address, stateless: the MAC covers an "invite" domain string. It is spent by the account it

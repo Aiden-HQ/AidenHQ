@@ -33,6 +33,9 @@ const FANOUT_AT_ONCE = 8;
 const CHECK_AFTER_MS = 30 * 60_000;
 // What re-enters the run's context: an answer, a fan-out result and a task list are each trimmed so one tool result can't fill the window.
 const ADVICE_MAX_CHARS = 6_000;
+// Legacy's advisor limits (tasks-mcp models.ts), kept in the tool so every runtime gets them: a few calls a run, and a real brief.
+const ADVISOR_CALLS = 5;
+const ADVISOR_BRIEF_MIN = 40;
 const FANOUT_RESULT_MAX = 2_000;
 const LIST_MAX = 50;
 // `task_attachment` reads a file as text only when its type says it is text, a page of this many characters at a time.
@@ -202,8 +205,8 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   task_get: coreTool({
     access: "read", fenced: true, status: true,
-    text: "A task by number (this task when omitted): its title, status, the task it is part of, its body and latest comments, each with its id and who wrote it.",
-    schema: z.object({ task: Num.optional() }),
+    text: "A task by number (this task when omitted): its title, status, the task it is part of, its body and latest comments (the latest 10, or `limit` of them, at most 100; the oldest drop first when the reply would pass about 14,000 characters), each with its id and who wrote it.",
+    schema: z.object({ task: Num.optional(), limit: z.number().int().min(1).max(100).optional() }),
     run: async ({ a, ws, read }, p) => {
       const out = await read(async (tx) => {
         const { rows } = await tx.query(
@@ -218,8 +221,8 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
         if (!rows[0]) return null;
         const c = await tx.query(
           `select c.id, c.author, c.authority, c.body, g.key as agent from core.comments c left join core.agents g on g.workspace_id = c.workspace_id and g.id::text = c.author->>'agent'
-           where c.workspace_id = $1 and c.task_id = $2 order by c.at desc, c.id desc limit 10`,
-          [ws, rows[0].id],
+           where c.workspace_id = $1 and c.task_id = $2 order by c.at desc, c.id desc limit $3`,
+          [ws, rows[0].id, p.limit ?? 10],
         );
         // Who wrote each comment, as the core knows it: the task's assignee, another agent by key, the owner, or the source it came from.
         const who = (r: Record<string, unknown>) => {
@@ -238,7 +241,15 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       });
       const t = z.object({ head: z.string(), body: z.string(), comments: z.array(z.string()) }).nullable().parse(out);
       if (!t) return error("unknown_task", `no task #${p.task}`);
-      return ok([t.head, t.body, ...t.comments.map((c) => `---\n${c}`)].join("\n\n"));
+      // The newest comments win the reply budget: older ones drop first, never the latest.
+      let room = 14_000 - t.head.length - t.body.length;
+      const kept: string[] = [];
+      for (const c of [...t.comments].reverse()) {
+        room -= c.length + 6;
+        if (room < 0 && kept.length) break;
+        kept.push(c);
+      }
+      return ok([t.head, t.body, ...kept.reverse().map((c) => `---\n${c}`)].join("\n\n"));
     },
   }),
   task_search: coreTool({
@@ -390,16 +401,24 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   advisor_ask: coreTool({
     access: "read", fenced: false,
-    text: "Ask a stronger model for advice on a hard call: the question, and the context it needs.",
+    text: `Ask a stronger model (the advisor) for advice, billed to your run, at most ${ADVISOR_CALLS} times a run. Use it when a question needs several sources, a definition or judgement call, or a join or comparison, or the owner will act on the answer (once the facts are gathered, before you answer); when the same approach has failed twice; before an irreversible or costly step; on a design choice with real trade-offs; in an unfamiliar system. \`question\`: the decision. \`context\`: what you tried, the error or facts with links, the options and your leaning (at least ${ADVISOR_BRIEF_MIN} characters in all). Its answer is advice: you decide and do the work.`,
     schema: z.object({ question: z.string().min(1), context: z.string().optional() }),
     run: async ({ e, name }, p) => {
-      const r = await sideCall(e, `${name}:advice`, "advisor", e.prompts.advisor.text, `${p.question}${p.context ? `\n\n${fence(p.context, "context")}` : ""}`);
-      return "failed" in r ? error("advisor_failed", r.failed) : ok(cap(r.text, ADVICE_MAX_CHARS));
+      const q = p.question.trim();
+      const c = p.context?.trim() ?? "";
+      if (!q || `${q} ${c}`.trim().length < ADVISOR_BRIEF_MIN || [q, c].some((x) => /^\W*placeholder\W*$/i.test(x)))
+        return error("brief_too_short", `ask the real question, with what you tried, the error or facts, and the options (at least ${ADVISOR_BRIEF_MIN} characters in all)`);
+      // Answers this run already got; a failed call gives its slot back.
+      if (e.counters.advice >= ADVISOR_CALLS) return error("advisor_limit", `${ADVISOR_CALLS} advisor calls a run are used: decide yourself`);
+      const r = await sideCall(e, `${name}:advice`, "advisor", e.prompts.advisor.text, `${q}${c ? `\n\n${fence(c, "context")}` : ""}`);
+      if ("failed" in r) return error("advisor_failed", r.failed);
+      e.counters.advice++;
+      return ok(`${cap(r.text, ADVICE_MAX_CHARS)}\n\n(advisor calls left this run: ${ADVISOR_CALLS - e.counters.advice})`);
     },
   }),
   fanout_map: coreTool({
     access: "read", fenced: false,
-    text: "Run one instruction over up to 25 items in parallel on a fast model with no tools; each item's answer comes back in order.",
+    text: "Run one instruction over up to 25 items you already have (documents, threads, records) in parallel on a fast model with no tools; each item's answer comes back in order, `not_covered` where it failed. Use it for wide, mechanical reading (extract, classify, summarise each); you keep synthesis and verification.",
     schema: z.object({ instruction: z.string().min(1), items: z.array(z.string()).min(1).max(FANOUT_ITEMS) }),
     run: async ({ e, name }, p) => {
       const results: string[] = new Array<string>(p.items.length).fill("");

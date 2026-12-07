@@ -254,6 +254,15 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
     else if (typeof r === "object") list("setting", key, `${name}: no module declares this setting in the new core: not carried`, "unknown_key");
   }
 
+  // The owner's profile and standing decisions: legacy read `owner/profile.md` from the instance repo into every crew handbook.
+  const profile = dir ? join(dir, "owner/profile.md") : undefined;
+  if (profile && existsSync(profile)) {
+    counts.legacy++;
+    const r = await saveIfDiffers(ctx, { kind: "setting", key: "owner_profile" }, readFileSync(profile, "utf8"));
+    if (r === "saved") counts.imported++;
+    else if (typeof r === "object" && "refused" in r) list("setting", "owner_profile", r.refused, "refused");
+  }
+
   // The shared apps' front door: legacy kept it in `edge` (scripts/edge.ts), the new core in settings of its own. Legacy's
   // sign-in for shared apps was Cloudflare Access when `app_login` was unset; the new default is the password.
   const edge = z.record(z.string(), z.unknown()).catch({}).parse(legacySettings.edge ?? {});

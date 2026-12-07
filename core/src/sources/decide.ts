@@ -50,7 +50,7 @@ export function backoff(fails: number, everyMs: number, retryAfterMs?: number): 
 // app an org restricts, a GitHub App not installed) cannot recover by polling: after this many refusals in a row, with no
 // successful pass between, it stops running at its normal cadence and retries on a backoff that doubles to a day. One owner
 // connection action (a reconnect or an explicit reset) clears it at once.
-const AUTH_FAILS = 3;
+export const AUTH_FAILS = 3;
 const AUTH_BACKOFF_MS = 30 * 60_000;
 const AUTH_MAX_BACKOFF_MS = 24 * HOUR;
 function authBackoff(fails: number): number {
