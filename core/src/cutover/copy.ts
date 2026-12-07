@@ -1,4 +1,4 @@
-import { copyFileSync, cpSync, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { readOnlySqlite, sqliteFiles, stateFiles, withSqlite } from "./legacy.ts";
@@ -33,10 +33,14 @@ function copy(from: string, to: string) {
 type CopyOpts = { from: string; to: string; logsFrom?: string; logsTo?: string; now: Date };
 
 export async function stageCopy(o: CopyOpts): Promise<{ stores: number; files: number; logs: number }> {
+  // The copy holds legacy's private stores: nothing in it is readable by anyone but its owner (the verb hands it to the kernel).
+  process.umask(0o077);
   const out = { stores: 0, files: 0, logs: 0 };
   for (const rel of sqliteFiles(o.from).filter(read)) {
     const to = join(o.to, rel);
     mkdirSync(dirname(to), { recursive: true });
+    // A retried copy replaces what an interrupted one left (`vacuum into` refuses an existing file).
+    rmSync(to, { force: true });
     const db = readOnlySqlite(join(o.from, rel));
     try {
       db.exec(`vacuum into '${to.replaceAll("'", "''")}'`);
@@ -67,7 +71,7 @@ export async function stageCopy(o: CopyOpts): Promise<{ stores: number; files: n
     const since = o.now.getTime() - (RUN_DAYS + 1) * DAY;
     const logs = await withSqlite(o.from, ["data/kernel/kernel.db"], async (dbs) => dbs.get("data/kernel/kernel.db")?.rows(z.object({ log: z.string() }), "select log from jobs where at >= ?", since) ?? []);
     mkdirSync(o.logsTo, { recursive: true });
-    for (const { log } of logs) {
+    for (const { log } of logs.filter((l) => l.log)) {
       const from = join(o.logsFrom, basename(log));
       const to = join(o.logsTo, basename(log));
       if (!existsSync(from)) continue;

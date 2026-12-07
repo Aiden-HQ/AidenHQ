@@ -29,6 +29,7 @@ export const LEGACY_SECRET = "legacy-auth-secret-0123456789abcdefghijklmno";
 export const TOTP_SECRET = "abcdefghijklmnopqrstuvwxyz012345";
 export const CONN = "attesting";
 export const ACCT = "acct";
+export const LEGACY_SHA = "99ea8dc33df18fbcbd8c89bc26dafae727fb2e09";
 export const VAPID = "data/modules/channel-push/push/vapid.json";
 export const VAPID_PAIR = { publicKey: "BLegacyPublicKey", privateKey: "legacy-private-key" };
 const at = "2026-11-01T10:00:00.000Z";
@@ -114,6 +115,7 @@ export async function importedWorld() {
   writeFileSync(join(legacyVault, "openrouter_key"), "sk-or-legacy\n");
   writeFileSync(join(legacyVault, "github_token"), "ghp-legacy\n");
   file(VAPID, JSON.stringify(VAPID_PAIR));
+  file("data/applied-product", `${LEGACY_SHA}\n`);
   mini.insert(INTAKE, "pending", { id: "p1", conv: "slack:C1:1.0", refs: "[]", bytes: 1, low: 0, state: "offered", at: Date.now() });
 
   // The module host: every store goes to a module that declares it; Intake reports its offered item as an owed obligation
@@ -157,7 +159,6 @@ export async function importedWorld() {
 
   // A connected account whose token the vault holds.
   await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'watcher', 'official', 'd', 'loaded') on conflict do nothing", [w.ws]);
-  await w.q("insert into core.push_subscriptions (workspace_id, id, endpoint, p256dh, auth) values ($1, 'd1', 'https://push.example.test/d1', 'k', 'a')", [w.ws]);
   await w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'chat', 'watcher', '{}', 'connected')", [w.ws]);
   await w.q("insert into core.connection_accounts (workspace_id, connection, account, is_default) values ($1, 'chat', 'me', true)", [w.ws]);
   vault.put(`${connectionDir(w.ws, "chat")}/me.json`, JSON.stringify({ access_token: "tok", refresh_token: "r" }));

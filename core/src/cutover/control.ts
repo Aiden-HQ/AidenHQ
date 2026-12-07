@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
@@ -7,8 +8,10 @@ import type { Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
-import { readConnections } from "./check.ts";
-import { importLegacy } from "./index.ts";
+import { legacyRelease, readConnections } from "./check.ts";
+import { checkRelease } from "./decide.ts";
+import { importLegacy } from "./import.ts";
+import { LEGACY_RELEASE } from "./map.ts";
 import type { ImportReport, ModuleImports } from "./step.ts";
 
 // The held kernel's cutover control: `aidenhq import --stage …` and `aidenhq signin-check`, run beside the kernel in its own
@@ -16,7 +19,10 @@ import type { ImportReport, ModuleImports } from "./step.ts";
 // engine, the writes and the module workers an import stage needs. Stages run one at a time, in arrival order: a resumed
 // cutover's repeat of a stage waits for the one still running, then runs again (every stage is idempotent).
 
-export const CONTROL_SOCKET = "cutover.sock";
+const CONTROL_SOCKET = "cutover.sock";
+/** The kernel's run directory (its own default when the release topology names none) and the control socket in it. */
+export const kernelRunDir = (env: Record<string, string | undefined>) => env.AIDENHQ_RUN_DIR ?? join(tmpdir(), "aidenhq-run");
+export const controlSocket = (env: Record<string, string | undefined>) => join(kernelRunDir(env), CONTROL_SOCKET);
 
 export const ImportRequest = z.object({
   stage: z.enum(["pre", "final", "tail"]),
@@ -40,16 +46,27 @@ export type ControlDeps = {
   writes: Writes;
   modules: ModuleImports;
   vault: { get(name: string): string | undefined; put(name: string, value: string): void };
+  /** The new vault's folder: the copy of legacy's vault the cutover hands the tail lives in it, and only such a copy is removed. */
+  vaultDir: string;
+  /** The legacy release this importer reads (`LEGACY_RELEASE`; a test names its own). */
+  release?: { name?: string; sha: string };
   isOpen(): boolean;
-  signin: { check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }> };
+  /** A loaded module's connection's live check; `serves` tells it apart from the kernel's own rows (the model providers). */
+  signin: { check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }>; serves(connection: string): boolean };
   now(): Date;
 };
 
 /** One import stage as the kernel runs it; the copy of legacy's vault is removed whatever the stage's outcome. */
 export async function runStage(d: ControlDeps, r: ImportRequest): Promise<ImportReport> {
+  // Only a copy inside the new vault is ever removed: never legacy's own vault, whatever the caller names.
+  const copy = r.legacyVault ? resolve(r.legacyVault) : undefined;
+  if (copy && !copy.startsWith(resolve(d.vaultDir) + sep)) throw new Error(`--legacy-vault ${r.legacyVault} is not a copy inside the new vault`);
   try {
     if (d.isOpen()) throw new Error("the kernel is open: an import runs only while the new core is held");
     if (r.stage === "tail" && !r.legacyVault) throw new Error("the tail stage needs --legacy-vault");
+    // The staged copy is of the one legacy release this importer reads, checked before anything is written.
+    const release = checkRelease(legacyRelease(r.from), d.release ?? LEGACY_RELEASE);
+    if (release) throw new Error(release.why);
     const ddl = r.ddl;
     return await importLegacy(d.store, d.owner, { root: r.from, pcSchema: r.pcSchema, warehouseUrl: r.warehouseUrl }, r.stage, {
       now: d.now,
@@ -70,7 +87,7 @@ export async function runStage(d: ControlDeps, r: ImportRequest): Promise<Import
       vault: d.vault,
     });
   } finally {
-    if (r.legacyVault) rmSync(r.legacyVault, { recursive: true, force: true });
+    if (copy) rmSync(copy, { recursive: true, force: true });
   }
 }
 
@@ -78,7 +95,7 @@ export async function runStage(d: ControlDeps, r: ImportRequest): Promise<Import
 export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin">): Promise<{ connection: string; problem: string }[]> {
   const { rows } = await d.store.pool.query("select name from core.connections where workspace_id = $1 order by name", [d.ws]);
   const failed: { connection: string; problem: string }[] = [];
-  for (const name of rows.map((r) => String(r.name))) {
+  for (const name of rows.map((r) => String(r.name)).filter((n) => d.signin.serves(n))) {
     const r = await d.signin.check(name);
     if (!r.ok) failed.push({ connection: name, problem: r.problem });
   }

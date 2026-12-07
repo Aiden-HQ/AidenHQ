@@ -11,7 +11,7 @@ import { activeFromSettings, createChatGPT, createModels, createOpenRouter } fro
 import type { SettingsView } from "../settings/index.ts";
 import { computersOpts, launcherApps, startCore } from "../runtime/index.ts";
 import { migrate, openStore, type Store } from "../store/index.ts";
-import { CONTROL_SOCKET, hostImports, serveCutover } from "../cutover/index.ts";
+import { controlSocket, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
 import { adapterAt } from "./adapters.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
@@ -129,7 +129,7 @@ export async function runKernel(env: Env): Promise<void> {
     log: (m, f) => console.error(m, f ?? ""),
     heartbeatMs: 5_000,
   });
-  const runDir = env.AIDENHQ_RUN_DIR ?? join(tmpdir(), "aidenhq-run");
+  const runDir = kernelRunDir(env);
   mkdirSync(runDir, { recursive: true, mode: 0o700 });
   // The updater's socket (mounted in the release topology): host settings are pushed through it and updates asked of it.
   // The foreign-runtime adapters (Telegram, WhatsApp): the client signs each write and binds it to the account the adapter is signed
@@ -176,8 +176,9 @@ export async function runKernel(env: Env): Promise<void> {
   const cutoverOwner = openStore(cfg, { role: "owner" });
   const host = core.modules;
   const control = host
-    ? serveCutover(join(runDir, CONTROL_SOCKET), {
-        ws, store: core.store, owner: cutoverOwner, settings: core.settings, writes: core.writes, modules: hostImports(host), vault, signin: host.signin,
+    ? serveCutover(controlSocket(env), {
+        ws, store: core.store, owner: cutoverOwner, settings: core.settings, writes: core.writes, modules: hostImports(host), vault, vaultDir: env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets",
+        signin: { check: (c) => host.signin.check(c), serves: (c) => host.registry.ownerOf(c) !== undefined },
         work: { engine: core.engine, now: () => new Date(), attests: host.registry.attests }, isOpen: () => lifecycle.isOpen(), now: () => new Date(),
       })
     : undefined;

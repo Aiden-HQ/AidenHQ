@@ -122,7 +122,7 @@ const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fence
   fleet_status: {
     access: "read",
     fenced: true,
-    text: "The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, and paused routines (each with its schedule id and the revision of its `paused` field, for change_settings). With `agent` (a key): that agent's handbook, skills, grants, latest 20 runs and memory, to review it.",
+    text: "The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, paused routines (each with its schedule id and the revision of its `paused` field, for change_settings), and connected sources that failed 3 passes in a row or need a resync. With `agent` (a key): that agent's handbook, skills, grants, latest 20 runs and memory, to review it.",
   },
 };
 

@@ -136,7 +136,7 @@ async function writeRun(tx: Tx, ws: WorkspaceId, r: Run): Promise<void> {
   );
   await tx.query(
     `insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, outcome, started_at, ended_at, why)
-     values ($1, $2, $3, $4, $2, $2, $5, $6, $7, $8, $9, $10) on conflict do nothing`,
+     values ($1, $2, $3, $4, $2, $2, $5, $6, $7, $8, $9, $10) on conflict (workspace_id, id) do update set outcome = excluded.outcome`,
     [ws, r.id, r.agent, r.task, r.authority, r.state, JSON.stringify(r.outcome), r.started, r.ended, r.why],
   );
   const { items, omitted } = capped(r.items);
@@ -159,7 +159,8 @@ async function writeRun(tx: Tx, ws: WorkspaceId, r: Run): Promise<void> {
 }
 
 /** The runs an earlier stage already carried, read once: a re-run skips them without reading their logs again. */
-const carried = async (store: Store, ws: WorkspaceId) => new Set((await store.pool.query("select id from core.attempts where workspace_id = $1 and id like 'import-%'", [ws])).rows.map((r) => String(r.id)));
+// A run imported while its log was missing is not done: a later stage with the log carries its transcript.
+const carried = async (store: Store, ws: WorkspaceId) => new Set((await store.pool.query("select id from core.attempts where workspace_id = $1 and id like 'import-%' and coalesce(outcome->>'transcript', '') <> 'missing'", [ws])).rows.map((r) => String(r.id)));
 const json = (s: string | null): unknown => {
   try {
     return s ? JSON.parse(s) : null;
@@ -196,7 +197,8 @@ async function kernelRuns(ctx: StepCtx, cutoff: Date, counts: Counts, done: Set<
       await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "run", ref: j.id, why: "not carried: its task or agent was not imported" }));
       continue;
     }
-    const log = ctx.runnerLogs ? join(ctx.runnerLogs, basename(j.log)) : undefined;
+    // A job cancelled before it started never had a log.
+    const log = ctx.runnerLogs && j.log ? join(ctx.runnerLogs, basename(j.log)) : undefined;
     const items = log && existsSync(log) ? transcript(readFileSync(log, "utf8")) : [];
     if (j.final) items.push({ at: j.ended?.getTime() ?? null, output: { kind: "imported", type: "final", text: cut(j.final) } });
     await ctx.owner.tx((tx) =>

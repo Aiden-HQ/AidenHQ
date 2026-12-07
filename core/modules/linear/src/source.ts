@@ -2,7 +2,7 @@
 // connector's OAuth token is bound to the MCP address. Issues updated since the cursor are re-read with a two-hour overlap (an unchanged
 // row is a no-op). News is only what involves the owner: an issue newly assigned to them and comments by others on issues they own or
 // created. The host decides news from the vendor time and the scope's connect time, so the overlap never posts a comment twice.
-import { readOwn, readTool, toolObject, USERS, z, clip, HOUR_MS, DAY_MS, type Cursor, type HostApi, type Item, type Json, type Page, type SourceDecl, type SourceImpl, type SourceScope, type Table } from "@aidenhq/core-sdk";
+import { callNow, readOwn, readTool, toolObject, USERS, z, clip, HOUR_MS, DAY_MS, type Cursor, type HostApi, type Item, type Json, type Page, type SourceDecl, type SourceImpl, type SourceScope, type Table } from "@aidenhq/core-sdk";
 import { comment, cycle, issue, page, parseMe, project, teamKey, user, type Issue, type Page as ListPage, type Person } from "./map.ts";
 
 const CONNECTION = "linear";
@@ -104,7 +104,7 @@ async function reference(call: Call, at: string): Promise<Item[]> {
 const issueRows = (call: Call, args: Record<string, unknown>, limit: number, cursor?: string) =>
   call("list_issues", { ...args, fields: ISSUE_FIELDS, limit, ...cursorArg(cursor) }).then((j) => page("list_issues", j, "issues", (x, i) => issue("list_issues", x, i)));
 
-export function linear(now: () => Date = () => new Date()): SourceImpl {
+export function linear(now: () => Date = callNow): SourceImpl {
   return {
     decl,
     async scopes() {

@@ -57,6 +57,13 @@ describe("run history and the vault map", () => {
     expect(problems).toContainEqual(expect.stringContaining("owner: --owner someone@example.test is not the legacy owner"));
   });
 
+  test("a job cancelled before it had a log imports without a transcript", async () => {
+    open = await importedWorld();
+    open.mini.insert(KERNEL, "jobs", { id: "j-nolog", module: "dispatch", agent: open.pc.eng, task: open.pc.issue, engine: "codex-openrouter", pid: 0, log: "", dir: "", at: Date.now() - 60_000, jobcaps: "[]", observing: 0, live_input: 0, state: "cancelled", final: "" });
+    await importLegacy(open.w.core.store, open.owner, open.src, "tail", { now: () => new Date(), settings: createSettings(open.w.core.store, NO_MODULES), runnerLogs: open.deps.logs, only: ["runs"] });
+    expect(await open.q("select state, why, outcome->>'transcript' as t from core.attempts where id = 'import-run-j-nolog'")).toEqual([{ state: "failed", why: "cancelled", t: "missing" }]);
+  });
+
   test("a codex log's items become outputs; another log keeps its tail", () => {
     const line = JSON.stringify({ method: "item/completed", params: { item: { type: "commandExecution", id: "c", command: "ls", aggregatedOutput: "a\n", exitCode: 0, completedAtMs: 5 } } });
     expect(transcript(`# x\n${line}\n{"broken`)).toEqual([{ at: 5, output: { kind: "imported", type: "commandExecution", command: "ls", exitCode: 0, text: "a\n" } }]);

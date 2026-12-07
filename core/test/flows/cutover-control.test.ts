@@ -2,9 +2,9 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountsLive, askKernel, LEGACY_VAPID, postReport, serveCutover, signinCheck, stageCopy, type ControlDeps } from "../../src/cutover/index.ts";
+import { accountsLive, askKernel, LEGACY_VAPID, postReport, runStage, serveCutover, signinCheck, stageCopy, type ControlDeps } from "../../src/cutover/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { AUTH, CONN, importedWorld, KERNEL, type Imported } from "../cutover-world.ts";
+import { AUTH, CONN, importedWorld, KERNEL, LEGACY_SHA, type Imported } from "../cutover-world.ts";
 
 setDefaultTimeout(60_000);
 
@@ -17,12 +17,14 @@ afterEach(async () => {
   open = undefined;
 });
 
+const vaultDir = mkdtempSync(join(tmpdir(), "core-vault-"));
 function control(i: Imported, o: { isOpen?: boolean; failing?: string } = {}): ControlDeps {
   return {
+    vaultDir, release: { sha: LEGACY_SHA },
     ws: i.w.ws, store: i.w.core.store, owner: i.owner, settings: createSettings(i.w.core.store, NO_MODULES), writes: i.w.core.writes, modules: i.deps.modules, vault: i.vault,
     work: { engine: i.w.core.engine, now: () => new Date(), attests: (c) => c === CONN },
     isOpen: () => o.isOpen ?? false,
-    signin: { check: async (c) => (c === o.failing ? { ok: false as const, problem: "token revoked", fix: "reconnect" } : { ok: true as const }) },
+    signin: { serves: (c) => c !== "openrouter", check: async (c) => (c === o.failing ? { ok: false as const, problem: "token revoked", fix: "reconnect" } : { ok: true as const }) },
     now: () => new Date(),
   };
 }
@@ -53,9 +55,9 @@ describe("the cutover's kernel verbs", () => {
   test("a stage asked over the socket runs in the kernel, removes its vault copy, and is refused once the core is open", async () => {
     open = await importedWorld();
     const sock = join(mkdtempSync(join(tmpdir(), "ctl-")), "cutover.sock");
-    const vaultCopy = mkdtempSync(join(tmpdir(), "vault-copy-"));
+    const vaultCopy = mkdtempSync(join(vaultDir, "cutover-legacy-"));
     cpSync(open.deps.legacyVault, vaultCopy, { recursive: true });
-    const connections = join(vaultCopy, "..", `connections-${Date.now()}.json`);
+    const connections = join(mkdtempSync(join(tmpdir(), "conn-")), "connections.json");
     writeFileSync(connections, JSON.stringify(open.deps.connections));
     const deps = control(open);
     stop = serveCutover(sock, deps).stop;
@@ -66,6 +68,15 @@ describe("the cutover's kernel verbs", () => {
     stop();
     stop = serveCutover(sock, { ...deps, isOpen: () => true }).stop;
     await expect(askKernel(sock, "/import", { ...req, legacyVault: undefined, stage: "final" })).rejects.toThrow("the kernel is open");
+  });
+
+  test("a stage refuses a vault that is not a copy inside the new vault, and a staged copy of another release", async () => {
+    open = await importedWorld();
+    const legacyOwn = mkdtempSync(join(tmpdir(), "legacy-own-vault-"));
+    const req = { stage: "tail" as const, from: open.src.root, warehouseUrl: open.src.warehouseUrl, pcSchema: "cutover_pc", legacyVault: legacyOwn };
+    await expect(runStage(control(open), req)).rejects.toThrow("is not a copy inside the new vault");
+    expect(existsSync(legacyOwn)).toBe(true);
+    await expect(runStage({ ...control(open), release: { sha: "0".repeat(40) } }, { ...req, stage: "final", legacyVault: undefined })).rejects.toThrow(`legacy runs an unnamed release at ${LEGACY_SHA}`);
   });
 
   test("accounts go live once, the report is posted once, and a failed sign-in is named to the owner", async () => {

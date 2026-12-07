@@ -25,8 +25,7 @@
 //   launcher                    the sandbox launcher (the compose service `launcher`)
 import { loadConfig } from "../src/config/index.ts";
 import { migrationsDir, packagedSchema, probeReady, recordOpen, runKernel, runMigrate, runProvision, runReset, runSetupLink } from "../src/lifecycle/index.ts";
-import { accountsLive, askKernel, checkLegacy, CONTROL_SOCKET, ImportRequest, postReport, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
-import { join } from "node:path";
+import { accountsLive, askKernel, checkLegacy, controlSocket, ImportRequest, postReport, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
 import { bwrapSandbox, fileVault } from "../src/modhost/index.ts";
 import { openStore } from "../src/store/index.ts";
 
@@ -146,7 +145,7 @@ switch (cmd) {
         stage: flag("--stage"), from, warehouseUrl, pcSchema: opt("--pc-schema") ?? "cutover_pc",
         ddl: opt("--ddl"), runnerLogs: opt("--runner-logs"), connections: opt("--connections"), legacyVault: opt("--legacy-vault"), owner: opt("--owner"),
       });
-      const out = await askKernel(join(process.env.AIDENHQ_RUN_DIR ?? "/run/kernel", CONTROL_SOCKET), "/import", req);
+      const out = await askKernel(controlSocket(process.env), "/import", req);
       console.log(JSON.stringify(out));
     }
     break;
@@ -162,7 +161,7 @@ switch (cmd) {
     break;
   }
   case "signin-check":
-    console.log(JSON.stringify(await askKernel(join(process.env.AIDENHQ_RUN_DIR ?? "/run/kernel", CONTROL_SOCKET), "/signin-check", {})));
+    console.log(JSON.stringify(await askKernel(controlSocket(process.env), "/signin-check", {})));
     break;
   case "launcher":
     await import("../launcher/main.ts");

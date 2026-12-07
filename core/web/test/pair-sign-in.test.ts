@@ -38,7 +38,7 @@ async function open(routes: Record<string, (body: unknown) => Answer>, phone = f
   document.body.append(el);
   root = createRoot(el);
   let closed = false;
-  act(() => root!.render(createElement(DeviceSignIn, { c: { id: "telegram_account", label: "Telegram", signIn: null }, label: "Telegram", phone, onClose: () => void (closed = true) })));
+  act(() => root!.render(createElement(DeviceSignIn, { c: { id: "telegram_account", label: "Telegram" }, label: "Telegram", phone, onClose: () => void (closed = true) })));
   await flush();
   return { el, sent, closed: () => closed };
 }
