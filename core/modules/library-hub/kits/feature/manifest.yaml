@@ -9,7 +9,7 @@ connections:
     sends:
       kit_note: { signs: text }
 settings:
-  kit_greeting: { title: Greeting, default: hello }
+  kit-greeting: { title: Greeting, default: hello }
 agents:
   kit-bot:
     name: Kit

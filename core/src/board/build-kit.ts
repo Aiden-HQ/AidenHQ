@@ -91,12 +91,14 @@ function createTransfers(now: () => number = Date.now) {
   };
 }
 
-/** An existing module's files as `module/<path>` entries: its plan, a link or a file that may hold a secret left out; past the bounds it is refused. */
+/** An existing module's files as `module/<path>` entries: its plan left out; a file a folder never carries, or past the bounds, refuses the download. */
 function downloadable(files: { path: string; data?: Buffer }[]): Entry[] | Refusal {
   let bytes = 0;
   const out: Entry[] = [];
   for (const f of [...files].sort((x, y) => (x.path < y.path ? -1 : 1))) {
-    if (SKIP.test(f.path) || f.path === PLAN_FILE) continue;
+    if (f.path === PLAN_FILE) continue;
+    // The proposal replaces the whole folder, so a file this download would leave out would be deleted by it: refuse instead.
+    if (SKIP.test(f.path)) return refuse("not_movable", `${f.path.slice(0, 120)} is a file a build folder never carries (secrets, build output): change this module in the instance repository`);
     // A file the instance repository's listing did not read (too large) is no part of a folder that moves whole.
     if (!f.data) return refuse("too_large", `${f.path.slice(0, 120)} is more than a build folder moves`);
     bytes += f.data.length;
@@ -181,7 +183,7 @@ export function buildKit(d: BuildKitDeps): { tools: OwnerTool[]; routes: RawRout
         }
         const r = await d.propose(c.ws, c.user, { name: a.name, base: a.base, files, plan: a.plan });
         if ("kind" in r) return r;
-        const text = r.notActivated ? `Landed ${a.name} on the instance repository, but it is not running yet: ${r.notActivated}` : `Proposed ${a.name}: it is on the instance repository and pinned there; it loads on the instance's next pass.`;
+        const text = r.notActivated ? `Landed ${a.name} on the instance repository, but it is not running yet (the reason is in not_activated).` : `Proposed ${a.name}: it is on the instance repository and pinned there; it loads on the instance's next pass.`;
         return { text, data: { name: a.name, files: held.length, commit: r.commit, ...(r.notActivated ? { not_activated: r.notActivated } : {}) } };
       },
     }),

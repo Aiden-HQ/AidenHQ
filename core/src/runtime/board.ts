@@ -399,9 +399,14 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       if (r.kind === "unknown") return refuse("delivery_unknown", "the instance repository may or may not hold the proposal: propose again");
       const landed = Landed.safeParse(r.result);
       if (!landed.success) return refuse("tool_failed", "the proposal landed but the write named no commit");
-      // The module runs once pinned at the commit that landed: the owner's own save, as a settings change of the module's source.
-      // The commit that landed, so what runs is the module as the owner proposed it.
-      const notActivated = p.pin ? await p.pin(a.name, landed.data.commit).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed")) : "this install pins no local modules";
+      // The module runs once pinned at the commit that landed (the owner's own save of the module's source), and only while that
+      // commit is still the instance's main: a retry of an older proposal must not put the module back.
+      const tip = await p.instanceBase?.().catch(() => null);
+      const notActivated = !p.pin
+        ? "this install pins no local modules"
+        : tip && tip !== landed.data.commit
+          ? "the instance repository has moved on since this proposal: propose again on its new base"
+          : await p.pin(a.name, landed.data.commit).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed"));
       return { commit: landed.data.commit, ...(notActivated ? { notActivated } : {}) };
     },
     stillOwner: async (ws, user) => (await store.pool.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [ws, user])).rowCount === 1,

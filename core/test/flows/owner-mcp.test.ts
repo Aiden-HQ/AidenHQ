@@ -722,12 +722,13 @@ test("build_kit refuses what has no kit, and an address serves no browser page, 
   expect((await fetch(String(last.structuredContent?.download))).status).toBe(404);
 });
 
-test("build_kit with a module hands down the instance's files at its commit, leaving out the plan, secrets and build output", async () => {
-  const files = Object.entries({ "manifest.yaml": "protocol: 2\nname: mine\ntitle: M\ndescription: D.\n", "PLAN.md": "plan", ".env": "SECRET=1", "src/main.ts": "x", "node_modules/a/index.js": "y", "agents/bot/AGENTS.md": "bot" }).map(([path, text]) => ({ path, data: Buffer.from(text) }));
-  const x = await setup({ register: kitTools({ existing: { mine: files, huge: [{ path: "manifest.yaml" }, { path: "dist/app.js" }], bundled: [{ path: "dist/app.js" }, { path: "manifest.yaml", data: Buffer.from("m") }] }, notActivated: "pinning is off" }) });
-  // A file that was too large to read is refused unless the download leaves it out anyway (build output).
+test("build_kit with a module hands down the instance's files at its commit, leaving out its plan", async () => {
+  const files = Object.entries({ "manifest.yaml": "protocol: 2\nname: mine\ntitle: M\ndescription: D.\n", "PLAN.md": "plan", "src/main.ts": "x", "agents/bot/AGENTS.md": "bot" }).map(([path, text]) => ({ path, data: Buffer.from(text) }));
+  const x = await setup({ register: kitTools({ existing: { mine: files, huge: [{ path: "manifest.yaml" }, { path: "src/big.js" }], bundled: [{ path: "dist/app.js" }, { path: "manifest.yaml", data: Buffer.from("m") }], keyed: [{ path: ".env", data: Buffer.from("S=1") }, { path: "manifest.yaml", data: Buffer.from("m") }] }, notActivated: "pinning is off" }) });
+  // A file too large to read, or one a folder never carries (the proposal would delete it), refuses the download.
   expect((await x.tool("build_kit", { module: "huge" })).structuredContent?.code).toBe("too_large");
-  expect((await x.tool("build_kit", { module: "bundled" })).structuredContent?.files).toBe(1);
+  expect((await x.tool("build_kit", { module: "bundled" })).structuredContent?.code).toBe("not_movable");
+  expect((await x.tool("build_kit", { module: "keyed" })).structuredContent?.code).toBe("not_movable");
   const r = await x.tool("build_kit", { module: "mine" });
   expect(r.isError ?? false).toBe(false);
   expect(r.structuredContent?.files).toBe(3);
@@ -741,7 +742,10 @@ test("build_kit with a module hands down the instance's files at its commit, lea
   // A proposal that landed but could not be activated says so, with the commit.
   const done = await x.tool("propose_module", { name: "mine", base: "c".repeat(40), upload: sent.upload, plan: "p" });
   expect(done.isError ?? false).toBe(false);
-  expect(done.content[0]?.text).toContain("not running yet: pinning is off");
+  expect(done.content[0]?.text).toContain("not running yet");
+  expect(unfence(done.structuredContent)).toMatchObject({ not_activated: "pinning is off" });
+  // The reason is data, never in the kernel's own sentence.
+  expect(done.content[0]?.text?.split("\n")[0]).not.toContain("pinning is off");
   expect(done.structuredContent?.commit).toBe("d".repeat(40));
   expect((await x.tool("build_kit", { module: "gone" })).structuredContent?.code).toBe("no_module");
 });

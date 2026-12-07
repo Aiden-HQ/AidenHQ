@@ -46,7 +46,7 @@ function chief(): string {
 }
 
 async function start(kind: KitKind, name: string, o: Partial<Parameters<typeof hostWorld>[0]> = {}) {
-  const w = await hostWorld({ livenessMs: 5_000, dirs: { official: chief(), local: local(kind, name) }, ...o });
+  const w = await hostWorld({ livenessMs: 20_000, dirs: { official: chief(), local: local(kind, name) }, ...o });
   worlds.push(w);
   if (!w.host.registry.modules.has(name)) fail(`${name} did not load: ${JSON.stringify([...w.host.registry.refused])}`);
   expect(w.host.registry.modules.get(name)?.tier).toBe("local");
@@ -90,7 +90,7 @@ test("the recipe kit runs held to its uses", async () => {
 
 test("the connection kit lists and calls the vendor's tools", async () => {
   const vendor = await fakeMcp({ tools: [{ name: "search", inputSchema: { type: "object" } }, { name: "create_note", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] });
-  const w = await start("connection", "notes-vendor", { net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }), settings: { get: (_m, key) => (key === "kit_url" ? vendor.url : undefined) } });
+  const w = await start("connection", "notes-vendor", { net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }), settings: { get: (_m, key) => (key === "notes-vendor-url" ? vendor.url : undefined) } });
   await w.host.refresh();
   expect((await w.q("select tool, access from core.tools where connection = 'notes-vendor' order by tool")).map((r) => [r.tool, r.access])).toEqual([["create_note", "write"], ["search", "read"]]);
   const agent = await w.agent("reader");
