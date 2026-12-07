@@ -69,6 +69,15 @@ agents:
       core?:
         - change_settings
         - record_decision
+        - fleet_status
+        - fleet_costs
+        - fleet_catalog
+        - fleet_control
+        - chat_open
+        - app_request_from_owner
+        - task_stale
+        - task_snooze
+        - task_pass_on
     max_parallel: 2
     teammate:
       job: Chief of staff
@@ -240,6 +249,10 @@ agents:
         - primer_write_records
         - primer_revert_record_change
         - primer_add_collaborator
+      core?:
+        - task_recurring
+        - task_merge
+        - task_pass_on
     max_parallel: 3
     teammate:
       job: Researcher
@@ -275,7 +288,7 @@ routines:
     description: |
       Today is {{date}}. Process replies on: {{tasks}}
       Follow "B. Processing the user's replies" in your instructions: act on clear intent only, with task_update, task_schedule,
-      task_recurring, task_merge, task_cancel and task_comment, and the GitHub, Primer and meeting-note writes that section names.
+      task_recurring, task_merge, task_close and task_comment, and the GitHub, Primer and meeting-note writes that section names.
       Then close this task with one line saying what you did.
     concurrency: always_enqueue
 prompts:

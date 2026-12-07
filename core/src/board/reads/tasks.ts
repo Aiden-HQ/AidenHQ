@@ -11,14 +11,14 @@ type TaskFacts = { status: "open" | "waiting_owner" | "done" | "cancelled"; need
 
 /**
  * The lane an agent task shows in. A closed task is `done_today` (the query bounds it to today); one waiting on the owner
- * is `needs_you`; one waiting on another agent, or holding open child tasks with no live run, is `blocked`; a live run is
+ * is `needs_you`; one waiting on another agent, or holding open child tasks or blockers (`waits`) with no live run, is `blocked`; a live run is
  * `working`; everything else open is `queued` (work owed, failed and waiting for a retry, or idle).
  */
-export function laneOf(t: TaskFacts, pending: { owed: boolean } | null, attempt: { state: string } | null, openChildren: number): Lane {
+export function laneOf(t: TaskFacts, pending: { owed: boolean } | null, attempt: { state: string } | null, waits: number): Lane {
   if (t.status === "done" || t.status === "cancelled") return "done_today";
   if (t.status === "waiting_owner") return t.needsOwner ? "needs_you" : "blocked";
   if (attempt?.state === "running") return "working";
-  if (openChildren > 0) return "blocked";
+  if (waits > 0) return "blocked";
   void pending;
   return "queued";
 }
@@ -52,6 +52,7 @@ export const Row = z.object({
   run_state: z.string().nullable(),
   run_started: z.date().nullable(),
   open_children: Num,
+  blockers: Num,
   needs_owner: z.boolean(),
   unread: z.boolean(),
   cron: z.string().nullable(),
@@ -68,6 +69,7 @@ export const CARD = `select t.id, t.number, t.title, t.body, t.status, t.priorit
     p.live_run, coalesce(p.revision > p.acked, false) as owed, coalesce(p.failed_rev is not null and p.live_run is null, false) as failed,
     r.state as run_state, r.started_at as run_started,
     (select count(*) from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and c.status in ('open', 'waiting_owner')) as open_children,
+    (select count(*) from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id) as blockers,
     coalesce(t.waiting_on->>'kind' <> 'reply' or t.waiting_on->'requester'->>'kind' = 'owner', false) as needs_owner,
     coalesce(tr.at < t.updated_at, true) as unread, s.cron, s.tz, s.next_at, s.paused
   from core.tasks t
@@ -109,7 +111,7 @@ export function cardOf(r: Row, c: Ctx): Card {
 
 const workCard = (r: Row, c: Ctx): WorkCard => ({
   ...cardOf(r, c),
-  lane: laneOf({ status: r.status, needsOwner: r.needs_owner }, { owed: r.owed }, r.run_state ? { state: r.run_state } : null, r.open_children),
+  lane: laneOf({ status: r.status, needsOwner: r.needs_owner }, { owed: r.owed }, r.run_state ? { state: r.run_state } : null, r.open_children + r.blockers),
   failed: r.failed,
   openChildren: r.open_children,
   closedAt: r.status === "done" || r.status === "cancelled" ? iso(r.updated_at) : null,
@@ -233,7 +235,7 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
   );
   const c0 = z.object({ key: z.string().nullable(), name: z.string().nullable(), settled: z.boolean(), of_id: z.string().nullable(), of_number: Num.nullable(), of_title: z.string().nullable() }).parse(chat.rows[0]);
   const side = await tx.query("select id, number, title from core.tasks where workspace_id = $1 and aside_of = $2", [i.ws, id]);
-  const lane = r.assignee_agent_id ? laneOf({ status: r.status, needsOwner: r.needs_owner }, { owed: r.owed }, r.run_state ? { state: r.run_state } : null, r.open_children) : null;
+  const lane = r.assignee_agent_id ? laneOf({ status: r.status, needsOwner: r.needs_owner }, { owed: r.owed }, r.run_state ? { state: r.run_state } : null, r.open_children + r.blockers) : null;
   return {
     ...cardOf(r, c),
     description: r.body,

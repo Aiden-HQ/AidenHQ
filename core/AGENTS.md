@@ -42,8 +42,16 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
 - The fleet's settler: the one agent of the module declaring `provides: [fleet_ops]` (the Fleet Steward, `core/modules/fleet-steward/`)
   gets `core.agents.settler`. A question or failure nobody nearer answers (its delegator gone, or a schedule's or the system's
   task) goes to it (`src/work/requester.ts`), a subscriber's `create_task` with `prefer: fleet_ops` files for it (monitoring's
-  alerts; the named agent while none is on), and only it is offered `core.fleet_status` (`src/work/fleet.ts`) and may
-  `task_assign` any open task. Every agent reads the owner's decisions with `core.owner_profile`.
+  alerts; the named agent while none is on), and it is offered `core.fleet_status` (`src/work/fleet.ts`; its `agent` review is the
+  settler's alone) and may `task_assign` any open task. Every agent reads the owner's decisions with `core.owner_profile`.
+- Core task tools (`src/loop/tools.ts`, `src/loop/task-tools.ts`): every run has the task basics plus `task_update`, `task_schedule`,
+  the files (`task_files`, `task_file_read`, `task_file_upload`), `task_block` (first-class blockers, `core.task_blockers`: the
+  blocked task's agent runs again when the last one closes), `task_handoff`, `task_join` and `task_approvals`. The rest are granted
+  per agent like any connection's tools (`core: [<tool>]`, rows written at start; `src/loop/core-sets.ts`): the chief of staff's
+  fleet reads and `fleet_control`, `chat_open`, `app_request_from_owner`, `task_stale`, and the Researcher's `task_recurring`,
+  `task_merge` and `task_pass_on`. A tool that carries the owner's words (`task_pass_on`, `chat_open`, `app_request_from_owner`,
+  `fleet_control`'s quote) takes the id of the owner's own comment and copies it as theirs, never text from the agent.
+  `test/flows/module-tool-names.test.ts` fails when a handbook, skill or routine names a tool its agent isn't offered.
 - A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` and
   local and third-party ones as `module_services` (`ModuleServiceSpec` and `placement` in `src/kinds`, derived by
   `moduleServices` in `src/modhost/services.ts`); a worker reaches only its own module's service through `services.call`.
