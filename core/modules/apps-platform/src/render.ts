@@ -92,10 +92,10 @@ function factsOf(v: unknown): Facts {
   if (!isMap(v)) throw new Error("apps.facts gave no answer");
   return { running: v.running === true, healthy: v.healthy === true, state: typeof v.state === "string" ? v.state : null, health_path: typeof v.health_path === "string" ? v.health_path : null, expose: v.expose === true, api_paths: strs(v.api_paths, 10, 200), render_paths: Array.isArray(v.render_paths) ? strs(v.render_paths, 5, 2000) : null };
 }
-type AgentProbe = { path: string; declared: boolean; status: number; json: boolean; error?: string };
+type AgentProbe = { path: string; declared: boolean; status: number; json: boolean | null; error?: string };
 function agentProbesOf(v: unknown): AgentProbe[] {
   const list = isMap(v) && Array.isArray(v.probes) ? v.probes : [];
-  return list.filter(isMap).slice(0, 5).map((p) => ({ path: str(p.path, 200), declared: p.declared === true, status: typeof p.status === "number" ? p.status : 0, json: p.json === true, ...(typeof p.error === "string" ? { error: p.error.slice(0, 200) } : {}) }));
+  return list.filter(isMap).slice(0, 5).map((p) => ({ path: str(p.path, 200), declared: p.declared === true, status: typeof p.status === "number" ? p.status : 0, json: typeof p.json === "boolean" ? p.json : null, ...(typeof p.error === "string" ? { error: p.error.slice(0, 200) } : {}) }));
 }
 // What the check script reported, every field read defensively: it is the box's answer, shaped by what the app said.
 type CheckAnswer = { probes: number[]; quality: string | null; qualityError?: string; pages: (PageFacts & { png?: string })[]; error?: string };
@@ -140,7 +140,7 @@ export async function appCheck(input: unknown, ctx: HostApi): Promise<unknown> {
     const facts = answer?.pages.find((x) => x.path === p.path);
     if (facts?.png) screenshot = facts.png;
     const { png: _png, ...rest } = facts ?? { path: p.path };
-    checks.push(probeResult("render", p.path, facts ? judgePage(rest, p.declared) : [{ hard: false, what: "not checked: the renderer didn't finish" }]));
+    checks.push(probeResult("render", p.path, facts ? judgePage(rest, p.declared) : [{ hard: p.declared, what: "not checked: the renderer didn't finish" }]));
   }
   for (const p of agent) checks.push(probeResult("agent", p.path, judgeAgent(p, p.declared)));
   const quality = !answer ? { state: "unknown" as const, why: "the probe didn't finish" } : answer.qualityError ? { state: "unknown" as const, why: answer.qualityError } : !f.health_path ? { state: "none" as const } : parseChecks(answer.quality);

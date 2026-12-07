@@ -87,7 +87,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
 
   const Deliver = z.strictObject({ name: NAME, method: z.enum(METHODS), path: z.string().max(2000), body: z.unknown().optional(), role: z.enum(["admin", "member"]).optional() });
   // One request to the app as `agent`, signed for exactly that method and path; `hide` takes the token out of what came back.
-  async function send(app: Awaited<ReturnType<typeof appOf>>, agent: string, req: { method: (typeof METHODS)[number]; path: string; body?: unknown }, role: "admin" | "member") {
+  async function send(app: Awaited<ReturnType<typeof appOf>>, agent: string, req: { method: (typeof METHODS)[number]; path: string; body?: unknown; deadline: number }, role: "admin" | "member") {
     if (!app.address || app.gen === null) throw new HostRefused(`app ${app.name} isn't running: deploy or restart it first`);
     const request = d.port.request;
     if (!request) throw new HostRefused("this install's deploy port cannot reach an app's API");
@@ -104,7 +104,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     if (body !== undefined) headers["content-type"] = "application/json";
     let res: AppResponse;
     try {
-      res = await request(app.name, app.gen, { method: req.method, path: `${url.pathname}${url.search}`, headers, ...(body !== undefined ? { body } : {}) });
+      res = await request(app.name, app.gen, { method: req.method, path: `${url.pathname}${url.search}`, headers, ...(body !== undefined ? { body } : {}) }, { timeoutMs: req.deadline - Date.now() });
     } catch (e) {
       if (e instanceof AppRequestRefused) throw new HostRefused(hide(`${app.name} API call not sent: ${e.message}`));
       // Not a refusal: the request may have reached the app, so its outcome is unknown.
@@ -112,7 +112,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     }
     return { res, hide };
   }
-  async function deliver(app: Awaited<ReturnType<typeof appOf>>, agent: string, req: { method: (typeof METHODS)[number]; path: string; body?: unknown }, role: "admin" | "member") {
+  async function deliver(app: Awaited<ReturnType<typeof appOf>>, agent: string, req: { method: (typeof METHODS)[number]; path: string; body?: unknown; deadline: number }, role: "admin" | "member") {
     const { res, hide } = await send(app, agent, req, role);
     const out: Record<string, string | string[]> = Object.create(null);
     for (const [k, v] of Object.entries(res.headers)) {
@@ -140,7 +140,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     } catch (e) {
       throw new HostRefused(e instanceof Error ? e.message : String(e));
     }
-    return deliver(app, who.key, { method: "GET", path: a.path }, "member");
+    return deliver(app, who.key, { method: "GET", path: a.path, deadline: call.deadline }, "member");
   });
 
   // app_check's agent probe: GET each probe path (agentProbes: from the declaration, never the caller) as the platform's own
@@ -156,16 +156,18 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     } catch (e) {
       throw new HostRefused(e instanceof Error ? e.message : String(e));
     }
-    const out: { path: string; declared: boolean; status: number; json: boolean; error?: string }[] = [];
+    // `json`: null when the body was cut or broke off, so it couldn't be read whole.
+    const out: { path: string; declared: boolean; status: number; json: boolean | null; error?: string }[] = [];
     for (const p of probes) {
       try {
-        const { res } = await send(app, "deploy-check", { method: "GET", path: p.path }, "admin");
-        let json = !res.cut && !res.interrupted;
-        try {
-          JSON.parse(res.body);
-        } catch {
-          json = false;
-        }
+        const { res } = await send(app, "deploy-check", { method: "GET", path: p.path, deadline: call.deadline }, "admin");
+        let json: boolean | null = res.cut || res.interrupted ? null : true;
+        if (json)
+          try {
+            JSON.parse(res.body);
+          } catch {
+            json = false;
+          }
         out.push({ ...p, status: res.status, json });
       } catch (e) {
         out.push({ ...p, status: 0, json: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 200) });
@@ -196,7 +198,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
       } catch (e) {
         throw new HostRefused(e instanceof Error ? e.message : String(e));
       }
-      return deliver(app, who.key, { method: a.method, path: a.path, ...(a.body !== undefined ? { body: a.body } : {}) }, a.role ?? "admin");
+      return deliver(app, who.key, { method: a.method, path: a.path, deadline: call.deadline, ...(a.body !== undefined ? { body: a.body } : {}) }, a.role ?? "admin");
     }),
   );
 

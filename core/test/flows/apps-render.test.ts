@@ -22,7 +22,7 @@ const ADDRESS = "10.232.0.2:8080";
 // What the launcher's request route was asked (app_check's agent probe), and what the app answers.
 type Asked = { name: string; gen: number; method: string; path: string; headers: Record<string, string> };
 const asked: Asked[] = [];
-let reply: (r: Asked) => { status: number; body: string } = () => ({ status: 200, body: '{"tools":[]}' });
+let reply: (r: Asked) => { status: number; body: string; cut?: true } = () => ({ status: 200, body: '{"tools":[]}' });
 function fakePort(): AppPort {
   const now = new Map<string, AppStatus>();
   return {
@@ -238,6 +238,9 @@ test("app_check passes an app that refuses a forged or missing identity, and fai
   expect(await agentCheck()).toMatchObject({ ok: true, findings: [{ hard: false, what: expect.stringContaining("no schema at the guessed path (404)") }] });
   reply = () => ({ status: 200, body: "<html>" });
   expect(await agentCheck()).toMatchObject({ ok: false, findings: [{ hard: true, what: "answered 200 but not with JSON" }] });
+  // A schema too long to read whole is unverified, not invalid.
+  reply = () => ({ status: 200, body: '{"tools":[', cut: true });
+  expect(await agentCheck()).toMatchObject({ ok: true, findings: [{ hard: false, what: expect.stringContaining("too long or broke off") }] });
   reply = () => ({ status: 503, body: "" });
   expect(await agentCheck()).toMatchObject({ ok: false, findings: [{ hard: true, what: "answered 503" }] });
   reply = () => {
@@ -262,4 +265,9 @@ test("app_check renders the declared pages and reads the declared agent paths, s
   // A declared page that 404s and a declared schema path that 404s are both hard.
   expect(r.ok).toBe(false);
   expect(r.checks.filter((c) => !c.ok).map((c) => `${c.probe} ${c.path}`)).toEqual(["render /audit", "agent /api/agent/meta"]);
+  // A declared page the renderer never reached fails too.
+  w.fake.answer((_job, input) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 401 })), quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }] }));
+  reply = () => ({ status: 200, body: "{}" });
+  const missed = (await w.ok("app_check", { name: "site" })) as typeof r;
+  expect(missed.checks.filter((c) => !c.ok).map((c) => `${c.probe} ${c.path}`)).toEqual(["render /audit"]);
 }, 60_000);

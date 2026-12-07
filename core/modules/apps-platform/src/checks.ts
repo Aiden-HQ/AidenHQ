@@ -61,7 +61,8 @@ export function judgePage(f: PageFacts, declared: boolean): Finding[] {
 }
 
 /** The agent probe's answer (status 0: none, with why) → its findings. */
-export function judgeAgent(r: { status: number; json: boolean; error?: string | undefined }, declared: boolean): Finding[] {
+export function judgeAgent(r: { status: number; json: boolean | null; error?: string | undefined }, declared: boolean): Finding[] {
+  if (r.status === 200 && r.json === null) return [{ hard: false, what: "answered 200, but the body was too long or broke off, so it couldn't be read as JSON" }];
   if (r.status === 200) return r.json ? [] : [{ hard: true, what: "answered 200 but not with JSON" }];
   if (!r.status) return [{ hard: declared, what: "no answer", ...(r.error ? { untrusted_page_text: sample(r.error) } : {}) }];
   // A guessed schema path that doesn't exist says nothing about the app.
