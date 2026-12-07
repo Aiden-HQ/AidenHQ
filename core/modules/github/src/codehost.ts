@@ -137,7 +137,7 @@ export const codehostWrites: Record<string, Write> = {
     },
   ),
   pr_update: write(
-    "Change a pull request's title, description (signed by you) or base branch.",
+    "Change the title, description (signed by you) or base branch of a pull request this task opened.",
     updateInput,
     async (a, { ctx }) => {
       const { owner, name } = splitRepo(a.repo);
@@ -149,6 +149,12 @@ export const codehostWrites: Record<string, Write> = {
       const { owner, name } = splitRepo(a.repo);
       const repo = `${owner}/${name}`;
       await publishable(ctx, repo);
+      // A task changes only a PR it opened (recorded when GitHub confirmed it), never someone else's.
+      const task = ctx.call.ref?.task;
+      if (task) {
+        const { rows } = await ctx.db.query("select 1 from pr_tasks where repo = $1 and number = $2 and task_id::text = $3", [repo.toLowerCase(), a.number, task]);
+        if (!rows.length) throw new Refused(`${repo}#${a.number} isn't a pull request this task opened: comment on it instead`);
+      }
       return { ...(await cleanText(ctx, repo, a)), repo };
     },
   ),

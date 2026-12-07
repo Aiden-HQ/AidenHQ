@@ -302,3 +302,29 @@ test("a merge whose PR changed while it waited is rechecked before sending, and 
   expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "failed", error: expect.stringContaining("no longer allowed") });
   expect(sent(w)).toHaveLength(0);
 }, 60_000);
+
+test("a task updates only a PR it opened", async () => {
+  g = await githubWorld({ publish: {} });
+  const w = g;
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api") return { status: 200, body: { default_branch: "main" } };
+    if (p === "/repos/acme/api/pulls" && r.method === "POST") return { status: 201, body: { number: 7 } };
+    if (p === "/repos/acme/api/pulls") return { status: 200, body: [] };
+    if (p === "/repos/acme/api/pulls/7" && r.method === "PATCH") return { status: 200, body: { number: 7 } };
+    return { status: 404 };
+  };
+  const results: ToolResult[] = [];
+  w.h.bodies.set(w.agent, async (a) => {
+    const [t] = await w.h.q("select number from core.tasks where id = $1", [a.task]);
+    results.push(await a.tool("pr_open", { connection: CONN, tool: "pr_open", args: { repo: "acme/api", head: `agent/${Number(t?.number)}/fix`, title: "Fix", body: "x" } }));
+    results.push(await a.tool("pr_update", { connection: CONN, tool: "pr_update", args: { repo: "acme/api", number: 7, title: "Fix it" } }));
+    return {};
+  });
+  await w.h.task(w.agent);
+  await until("both writes to answer", async () => results.length === 2);
+  expect(results).toMatchObject([{ kind: "ok" }, { kind: "ok" }]);
+  const other = await callIn(w, "pr_update", () => ({ repo: "acme/api", number: 7, title: "Taken over" }));
+  expect(other.result).toMatchObject({ kind: "refused", why: expect.stringContaining("isn't a pull request this task opened") });
+  expect(sent(w).filter((r) => r.method === "PATCH")).toHaveLength(1);
+}, 60_000);

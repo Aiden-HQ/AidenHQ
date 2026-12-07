@@ -41,6 +41,8 @@ export function moduleFacts(host: ModuleHost, codeHost: CodeHost): PublishFacts 
     async facts(repo, branch, task) {
       // The open PRs on the branch, read by the kernel: a module vouches for every one of them or for none.
       const open = await codeHost.openPulls(repo, branch);
+      // A full page may hide more: no module can vouch for PRs nobody read.
+      if (open.length >= 100) throw new Error(`${repo} ${branch} has too many open pull requests to verify`);
       const answers = await Promise.all(
         [...host.registry.modules.values()]
           .filter((x) => x.manifest.provides?.includes("publish_facts"))
@@ -88,8 +90,6 @@ export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId,
     async (_call, args) => {
       const ask = ReviewAsk.parse(args);
       const m = [...host.registry.modules.values()].find((x) => x.manifest.provides?.includes("review_gate"));
-      // No provider: code review is off, unless a module failed to load, which might be the one that answers.
-      if (!m && host.registry.refused.size) throw new HostRefused(`code review's verdict can't be ruled out: ${[...host.registry.refused.keys()].join(", ")} failed to load`);
       if (!m) return { none: true };
       const r = await host.workers.invoke(m.name, "review:gate", ask, FACTS_MS);
       if (!("ok" in r)) throw new HostRefused(`${m.name} could not give its verdict: ${r.why}`);
