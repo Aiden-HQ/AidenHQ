@@ -7,7 +7,8 @@ import { Actor as ActorSchema, AgentId, Authority, refuse, TaskId, UserId, Works
 import { authorityOf, isOwnerPrincipal, scopeOf } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { TaskWaits } from "../writes/index.ts";
-import { tellRequester } from "./requester.ts";
+import { requesterOf } from "./requester.ts";
+import type { Requester } from "./decide.ts";
 import { routeTo } from "./teams.ts";
 import { pendingStep, taskStep, type Assignee, type PendingEvent, type PendingState, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
 
@@ -51,6 +52,7 @@ const TaskRow = z.object({
   assignee_user_id: UserId.nullable(),
   waiting_on: WaitOnRow.nullable(),
   live_run: z.string().nullable(),
+  parked: z.boolean(),
 });
 
 export async function emit(w: Pick<W, "tx" | "ws">, kind: string, o: { actor?: Actor; task?: TaskId; body?: unknown; sourceId?: string } = {}) {
@@ -180,14 +182,15 @@ export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Dat
 
 async function loadTask(w: W, task: TaskId): Promise<TaskState> {
   const { rows } = await w.tx.query(
-    `select t.status, t.assignee_agent_id, t.assignee_user_id, t.waiting_on, p.live_run
+    `select t.status, t.assignee_agent_id, t.assignee_user_id, t.waiting_on, p.live_run,
+            exists (select 1 from core.team_routes r where r.workspace_id = t.workspace_id and r.task_id = t.id and r.blocked) as parked
      from core.tasks t left join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id and p.agent_id = t.assignee_agent_id
      where t.workspace_id = $1 and t.id = $2 for no key update of t`,
     [w.ws, task],
   );
   const r = TaskRow.parse(rows[0]);
   const assignee: Assignee = r.assignee_agent_id ? { agent: r.assignee_agent_id } : { user: UserId.parse(r.assignee_user_id) };
-  return { status: r.status, assignee, waiting: r.waiting_on, run: r.live_run };
+  return { status: r.status, assignee, waiting: r.waiting_on, run: r.live_run, ...(r.parked ? { parked: true } : {}) };
 }
 
 // Applies one task row under the task lock, with every effect in the caller's transaction.
@@ -429,7 +432,7 @@ export async function createTask(
   // The number people see and the markers a source conversation finds the task by, for subscribers that map them.
   await emit(w, "task.created", { actor: b.by, task: id, body: { number: z.coerce.number().parse(rows[0]?.number), markers: [...new Set(b.markers ?? [])] } });
   if (routed?.decision) await notice(w, id, { body: routed.decision, by: b.by, effectKey: `routed:${id}` });
-  if (routed?.placed && "agent" in assignee) await w.tx.query("insert into core.team_routes (workspace_id, task_id, member) values ($1, $2, $3)", [w.ws, id, assignee.agent]);
+  if ((routed?.placed || routed?.blocked) && "agent" in assignee) await w.tx.query("insert into core.team_routes (workspace_id, task_id, member, blocked) values ($1, $2, $3, $4)", [w.ws, id, assignee.agent, routed.blocked === true]);
   // No member can take it: it stays on the address, quiet, and whoever asked is told (legacy parked it blocked).
   if (routed?.blocked) await tellBlocked(w, id, routed.decision ?? "");
   if (b.waiting) await emit(w, "task.waiting_owner", { actor: b.by, task: id });
@@ -554,17 +557,25 @@ async function userRole(w: W, user: UserId) {
 
 export const reopen = (w: W, task: TaskId, b: { by: Actor; authority: Authority }) => applyTask(w, task, { kind: "reopen", ...b }, b.by);
 export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; authority: Authority }) {
-  // A reassignment ends the router's placement; routing to a team's address makes a new one.
-  await w.tx.query("delete from core.team_routes where workspace_id = $1 and task_id = $2", [w.ws, task]);
-  if (!("agent" in b.to)) return applyTask(w, task, { kind: "assign", ...b }, b.by);
+  // A reassignment ends the router's placement (or its parking); routing to a team's address makes a new one. The routing locks
+  // come before the route row's, the order the rebalance takes them in.
+  const ended = () => w.tx.query("delete from core.team_routes where workspace_id = $1 and task_id = $2", [w.ws, task]);
+  if (!("agent" in b.to)) {
+    await ended();
+    return applyTask(w, task, { kind: "assign", ...b }, b.by);
+  }
   // Work given to a team's address goes to one of its members.
   const t = z.object({ title: z.string(), body: z.string(), parent_id: TaskId.nullable(), chat: z.boolean() }).parse((await w.tx.query("select title, body, parent_id, chat_agent is not null as chat from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]);
   // A chat stays with the agent it is with.
-  if (t.chat) return applyTask(w, task, { kind: "assign", ...b }, b.by);
+  if (t.chat) {
+    await ended();
+    return applyTask(w, task, { kind: "assign", ...b }, b.by);
+  }
   const routed = await routeTo(w.tx, w.ws, b.to.agent, { title: t.title, body: t.body, parent: t.parent_id, task });
+  await ended();
   const out = await applyTask(w, task, { kind: "assign", ...b, to: { agent: routed.agent }, ...(routed.blocked ? { quiet: true } : {}) }, b.by);
   if (routed.decision) await notice(w, task, { body: routed.decision, by: b.by, effectKey: `routed:${task}:${routed.agent}` });
-  if (routed.placed) await w.tx.query("insert into core.team_routes (workspace_id, task_id, member) values ($1, $2, $3)", [w.ws, task, routed.agent]);
+  if (routed.placed || routed.blocked) await w.tx.query("insert into core.team_routes (workspace_id, task_id, member, blocked) values ($1, $2, $3, $4)", [w.ws, task, routed.agent, routed.blocked === true]);
   if (routed.blocked) await tellBlocked(w, task, routed.decision ?? "");
   return out;
 }
@@ -780,4 +791,42 @@ export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; b
   await w.tx.query("update core.tasks set schedule_id = $3 where workspace_id = $1 and id = $2", [w.ws, task, id]);
   await emit(w, "task.recurring", { actor: b.by, task, body: { schedule: id } });
   return id;
+}
+
+// Tells the requester once per key: the requesting agent gets keyed input, the settler its own keyed task. The owner gets
+// a notice when it is the last resort, or when it asked directly and the caller says so (a failure, not a question); a
+// failure an agent requester handles never pages the owner.
+export async function tellRequester(
+  w: W,
+  task: TaskId,
+  // `notice`: what the owner reads when the notice reaches them (the `notice.owner` body's kind and text).
+  o: { key: string; item: string; title: string; body: Record<string, unknown>; notice: { kind: "decision" | "alert"; text: string }; by: Actor; authority: Authority; noticeDirectOwner: boolean },
+): Promise<Requester> {
+  const r = await requesterOf(w, task, { told: true });
+  const input = { sender: o.by, authority: o.authority, body: o.body };
+  switch (r.kind) {
+    case "agent":
+      await enqueue(w, { agent: r.agent, task: r.task, key: o.key, input });
+      return r;
+    case "settler": {
+      // Filed by the core, not by the run it tells about: the settler works it with its own tools, never inside that run's
+      // recipe scope.
+      const settle = await createTask(w, {
+        title: o.title,
+        assignee: { agent: r.agent },
+        by: { kind: "system" },
+        authority: o.authority,
+        effect: { key: `settle:${task}:${o.key}`, item: o.item },
+        input: { key: o.key, body: o.body },
+      });
+      return { kind: "agent", agent: r.agent, task: settle };
+    }
+    case "owner":
+      if (o.noticeDirectOwner || r.fallthrough) await recordNotice(w.tx, w.ws, { source: "core", key: `requester:${o.key}`, actor: o.by, task, notice: o.notice });
+      return { kind: "owner" };
+    default: {
+      const never: never = r;
+      return never;
+    }
+  }
 }

@@ -5,7 +5,7 @@ import { admit, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep 
 import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { ToolAttempt, ToolStep } from "../writes/index.ts";
-import { requesterOf, tellRequester } from "./requester.ts";
+import { requesterOf } from "./requester.ts";
 import { recordNotice } from "../events/index.ts";
 import {
   applyPending,
@@ -26,6 +26,7 @@ import {
   notice,
   recordEffect,
   RequesterRow,
+  tellRequester,
   waitOn,
   type NewTask,
   type W,

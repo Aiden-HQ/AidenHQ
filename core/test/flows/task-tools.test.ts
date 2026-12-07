@@ -369,6 +369,8 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
   const build = await say("build me an agent that watches our status page");
   const access = await say("make ann@x.test an editor of roadmap");
   await say("Don't trigger the daily brief tonight");
+  const longer = await say("make bob@x.test an editor of roadmap.example.com");
+  const huge = await say(`make bob@x.test an editor of roadmap ${"x".repeat(8_001)}`);
   const r = await run(
     l,
     aiden,
@@ -384,6 +386,8 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
     ["fleet_status", {}],
     ["fleet_control", { action: "run_routine", routine: "daily brief", quote: "the daily brief, as usual" }],
     ["fleet_control", { action: "run_routine", routine: "daily brief", quote: "trigger the daily brief tonight" }],
+    ["app_request_from_owner", { comment: longer, app: "roadmap" }],
+    ["app_request_from_owner", { comment: huge, app: "roadmap" }],
   );
   expect(r.out[0]).toContain('"agent":"chief-of-staff"');
   expect(r.out[1]).toContain("chief-of-staff.daily-brief");
@@ -407,6 +411,10 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
   expect(r.out[8]).toContain("not_a_request");
   // Nor is a request cut out of the owner's refusal.
   expect(r.out[9]).toContain("not_quoted");
+  // A longer host that only starts with the app's name is another app; a message too long to file whole is never cut.
+  expect(r.out[10]).toContain("app_not_named");
+  expect(r.out[11]).toContain("too_long");
+  expect(filed).toHaveLength(1);
 }, 60_000);
 
 test("words older than two hours never act now", async () => {

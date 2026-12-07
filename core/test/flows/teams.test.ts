@@ -2,10 +2,9 @@ import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
 import { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { assign, chatTask, close, createTask } from "../../src/work/index.ts";
-import { rebalance } from "../../src/work/rebalance.ts";
+import { assign, chatTask, close, comment, createTask, rebalance } from "../../src/work/index.ts";
 import { until } from "../until.ts";
-import { world, type World } from "../fixture.ts";
+import { external, world, type World } from "../fixture.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 
 // Agent teams: the `teams` setting makes each member an agent copied from the template, and work given to the template
@@ -144,6 +143,9 @@ test("a task no member can take stays on the address, parked, and the requester 
   // Whoever asked hears it once (here the owner: nobody delegated it).
   const told = await x.q("select body from events.log where task_id = $1 and kind = 'notice.owner'", [parked]);
   expect(JSON.stringify(told)).toContain("is blocked: no member of team engineering can take this task");
+  // A comment on the parked task wakes nobody either: it waits for a member.
+  await x.tx((t) => comment(t, parked, { body: "any news?", by: x.owner }));
+  expect(await x.q("select 1 from core.inputs where task_id = $1", [parked])).toHaveLength(0);
   // Re-routing it once a member is enabled places it afresh and runs it.
   await x.q("update core.agents set enabled = true where key = 'amara'");
   const amara = String((await agentRow(x, "amara"))?.id);
@@ -176,8 +178,11 @@ test("a never-started task on a busy member moves to a free one that scores high
     expect(await assignee(x, behind)).toBe(kenji);
     // Nothing moves while the repo still scores Kenji higher, or while nobody else is free.
     expect(await rebalance(x.core.store, engineDeps(x))).toBe(0);
+    // A comment from outside queues behind the task for Kenji; it moves with the task, still external.
+    await x.tx((t) => comment(t, behind, { body: "also check the signup", by: external }));
     // The team's weights change: the repo no longer outweighs his load.
     expect(await saveTeams(settings, x.ws, team({ repo: 0, continuity: 0, load: 1 }))).toMatchObject({ revision: expect.any(String) });
+    await x.q("update core.team_routes set checked = null");
     expect(await rebalance(x.core.store, engineDeps(x))).toBe(1);
     expect(await assignee(x, behind)).toBe(amara);
     const notes = await x.q("select body from core.comments where task_id = $1 and kind = 'notice' order by at", [behind]);
@@ -187,6 +192,10 @@ test("a never-started task on a busy member moves to a free one that scores high
     expect(await rebalance(x.core.store, engineDeps(x))).toBe(0);
     expect(await assignee(x, running)).toBe(kenji);
     await until("amara runs it", async () => (await x.attempts(behind)).length > 0);
+    // Its queued lines came with it, as they were sent: the outside comment is still external.
+    const inputs = await x.q("select authority, body from core.inputs where agent_id = $1 and task_id = $2 order by revision", [amara, behind]);
+    expect(inputs.map((i) => i.authority)).toContain("external");
+    expect(JSON.stringify(inputs)).toContain("also check the signup");
   } finally {
     for (const r of release) r();
   }

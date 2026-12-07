@@ -14,7 +14,8 @@ export type WaitOn =
 export type Status = "open" | "waiting_owner" | "done" | "cancelled";
 export type Assignee = { agent: AgentId } | { user: UserId };
 // `run` is the current assignee's live run (its pending row's `live_run`), so a reassignment can supersede it.
-export type TaskState = { status: Status; assignee: Assignee; waiting: WaitOn | null; run: string | null };
+// `parked`: the task sits on a team address no member can take, so a comment wakes nobody until it is assigned again.
+export type TaskState = { status: Status; assignee: Assignee; waiting: WaitOn | null; run: string | null; parked?: boolean };
 
 export type TaskEvent =
   | { kind: "comment"; id?: string; from: Actor; fromTask?: TaskId; authority: Authority; ownerPrincipal: boolean; body: string }
@@ -57,7 +58,7 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
         if (e.authority !== "owner") return { state: t, effects: [] };
         return { state: { ...t, status: "open" }, effects: [...enqueue(input, e.id), { kind: "event", event: "task.reopened" }] };
       }
-      return { state: t, effects: own ? [] : enqueue(input, e.id) };
+      return { state: t, effects: own || t.parked ? [] : enqueue(input, e.id) };
     }
     case "assign": {
       const effects: TaskEffect[] = [];

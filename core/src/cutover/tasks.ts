@@ -364,6 +364,7 @@ function safeJson(s: string): unknown {
 }
 
 const BlockedFact = z.object({ seq: z.number(), subject: z.string(), task: z.string().nullable(), at: z.string(), data: z.string() });
+const BlockedList = z.object({ blocked_by: z.array(z.union([z.string(), z.number()])) });
 const TaskLine = z.object({ id: TaskId, number: z.coerce.number(), status: z.string(), authority: z.enum(["owner", "external"]) });
 
 /**
@@ -379,8 +380,9 @@ async function importBlockers(ctx: StepCtx): Promise<Counts> {
   const latest = new Map<string, string[]>();
   for (const f of facts) {
     const task = f.subject.startsWith("task:") ? f.subject.slice(5) : f.task;
-    const list = (safeJson(f.data) as { blocked_by?: unknown }).blocked_by;
-    if (task) latest.set(task, Array.isArray(list) ? list.map(String) : []);
+    // A fact whose payload is not a list of ids says nothing: the earlier one stands.
+    const list = BlockedList.safeParse(safeJson(f.data));
+    if (task && list.success) latest.set(task, list.data.blocked_by.map(String));
   }
   const dropped: Record<string, number> = {};
   const drop = (tx: Tx, what: string, ref: string, why: string) => {
