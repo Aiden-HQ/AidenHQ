@@ -81,7 +81,7 @@ export function render(r: { repo: string; number: number; head: string; run: str
     ...(smaller ? ["", `${smaller} smaller ${smaller === 1 ? "note" : "notes"} on the board's Reviews page, not posted here.`] : []),
     ...(r.partial ? ["", `> **Partial review:** ${plain(r.partial, 300)}. Comment \`aiden review\` to review it again.`] : []),
     ...loose.slice(0, LISTED_MAX).flatMap((f) => ["", block(f)]),
-    ...(loose.length > LISTED_MAX ? ["", `${loose.length - LISTED_MAX} more: ${loose.slice(LISTED_MAX, LISTED_MAX + 20).map((f) => `${plain(f.title, 100)} ${code(`${f.path}:${f.line}`)}`).join(" · ")}`] : []),
+    ...(loose.length > LISTED_MAX ? ["", `${loose.length - LISTED_MAX} more: ${loose.slice(LISTED_MAX, LISTED_MAX + 20).map((f) => `${plain(f.title, 100)} ${code(`${f.path}:${f.line}`)}`).join(" · ")}${loose.length > LISTED_MAX + 20 ? `, and ${loose.length - LISTED_MAX - 20} more on the board's Reviews page` : ""}`] : []),
     "",
     `<sub>${code(r.head.slice(0, 7))}</sub>`,
   ].join("\n").slice(0, BODY_MAX);

@@ -42,8 +42,9 @@ type RunRow = { id: string; repo: string; number: number; head: string; kind: st
 async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, string>> {
   const tree = r.number === 0;
   // A PR's base is its base branch, read fresh from the code host when the check is laid: a base merged into since the
-  // PR's last event (Ship merging main) still gives the PR's current merge base. The recorded sha serves a PR without one.
-  const base = tree ? r.head : r.base_ref || r.base_sha;
+  // PR's last event (Ship merging main) still gives the PR's current merge base. The recorded sha serves a PR without one,
+  // or one whose name the feed clipped at 200 characters.
+  const base = tree ? r.head : r.base_ref && r.base_ref.length < 200 ? r.base_ref : r.base_sha;
   if (!base) throw new Error("the pull request's base is not known yet: its next event records it");
   const entry = readConfig(await readSetting(ctx, "code_review")).repos.find((x) => x.repo === r.repo);
   const target = tree && r.why?.startsWith("audit:") ? r.why.slice("audit:".length) : "";

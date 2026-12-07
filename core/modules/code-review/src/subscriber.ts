@@ -258,7 +258,9 @@ async function queueOwedOpening(tx: Tx, entry: Entry | undefined, at: { repo: st
 
 /** The kernel's word on a review post (`call.outcome`, ref = the run): a delivered post marks the run posted, anything else marks it refused with why; the head's status follows. */
 const BODY = ":body";
-const UNPLACED = /\b422\b[\s\S]*could not be resolved/i;
+// A failed review post with a 422 is the github manifest's "could not be resolved" no_effect rule (the only 422 it holds for
+// a review); `why` is clipped, so the status is what's matched.
+const UNPLACED = /refused the write: 422 /;
 
 export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<CallEffect[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events : [];
