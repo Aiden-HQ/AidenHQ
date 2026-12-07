@@ -58,6 +58,8 @@ restore_tree() { # name dir
     [ -d "/b/$NAME.sqlite" ] || exit 0
     cd "/b/$NAME.sqlite"
     find . -type f | while read -r f; do
+      # A store made after the tar was read (a live runner opened a new home) has no folder in the tree yet.
+      mkdir -p "$(dirname "/d/$f")"
       cp "$f" "/d/$f.restore"
       [ -e "/d/$f" ] && chown --reference="/d/$f" "/d/$f.restore"
       mv "/d/$f.restore" "/d/$f"
