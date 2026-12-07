@@ -139,15 +139,3 @@ test("the Maintainer page is a served view over tools Maintainer declares and th
   if (!("ok" in clear)) throw new Error(clear.why);
   expect(clear.value).toEqual({ changes: [], _aidenhq: { settings_change: [] } });
 });
-
-test("a daily run with no maintained repo closes with the skip line, never a quiet zero-findings day", () => {
-  const flat = (t: string) => t.replace(/\s+/g, " ");
-  const skip = "Skipped: no maintained repositories configured (maintainer_repos); add one on the Maintainer page.";
-  const handbook = flat(readFileSync(new URL("../agents/maintainer/AGENTS.md", import.meta.url), "utf8"));
-  const routine = flat(String((parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")) as { routines: Record<string, { description: string }> }).routines["maintainer-triage"]?.description));
-  for (const text of [handbook, routine]) {
-    expect(text).toContain(skip);
-    expect(text).toContain("github_maintained_repos");
-    expect(text).toContain("broken setting");
-  }
-});

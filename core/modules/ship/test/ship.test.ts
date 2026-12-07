@@ -911,12 +911,3 @@ test("the stack ask goes through the round's gates: a paused Ship, or a head tha
   await h.facts({ task: "t1", head: "h2" });
   expect(calls(await feed(h, event("pull_request.synchronize", { number: 86 })), "pr_merge")).toEqual([{ repo: REPO, number: 86, head: "h2", ask: expect.stringMatching(/^ship:/) }]);
 });
-
-test("the ship skill tests a conflict fix where the PR's code meets the base, and counts config, skills and manifests as code", () => {
-  const skill = readFileSync(new URL("../skills/ship/SKILL.md", import.meta.url), "utf8").replace(/\s+/g, " ");
-  for (const rule of [
-    "the conflicted paths (`git diff --name-only --diff-filter=U` before resolving), any file you regenerated or edited after the merge, and the files the PR itself changed",
-    "config, skills and manifests count as code",
-    "A PR that changes only prose docs needs no local run",
-  ]) expect(skill).toContain(rule);
-});

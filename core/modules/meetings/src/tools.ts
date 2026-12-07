@@ -235,9 +235,9 @@ async function read(input: unknown, ctx: HostApi): Promise<Dict> {
 }
 
 /** The window an earlier revision of this file was matched to still fits this revision's edit: it carries forward. */
-async function carried(q: Query, s: Source): Promise<{ id: string; title: string; start: string; end: string } | undefined> {
+async function carried(q: Query, s: Source): Promise<{ id: string; title: string; series_id?: string; start: string; end: string } | undefined> {
   const { rows } = await q(
-    `select m.id, m.title, m.start_at, m.end_at from meetings m join meeting_sources l on l.meeting_id = m.id join sources o on o.id = l.source_id
+    `select m.id, m.title, m.series_id, m.start_at, m.end_at from meetings m join meeting_sources l on l.meeting_id = m.id join sources o on o.id = l.source_id
      where o.file_id = $1 and o.id <> $2 and not m.deleted order by o.seq desc limit 1`,
     [s.file_id, s.id],
   );
@@ -246,7 +246,7 @@ async function carried(q: Query, s: Source): Promise<{ id: string; title: string
   const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : String(v));
   const edit = Date.parse(s.modified_at);
   const start = Date.parse(iso(r.start_at));
-  return edit >= start && edit <= start + FIRST_WRITE_MAX_LAG_MS ? { id: String(r.id), title: String(r.title), start: iso(r.start_at), end: iso(r.end_at) } : undefined;
+  return edit >= start && edit <= start + FIRST_WRITE_MAX_LAG_MS ? { id: String(r.id), title: String(r.title), ...(typeof r.series_id === "string" ? { series_id: r.series_id } : {}), start: iso(r.start_at), end: iso(r.end_at) } : undefined;
 }
 
 async function match(input: unknown, ctx: HostApi): Promise<Dict> {
@@ -262,12 +262,13 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
     // The owner's choice, and a match already made, stand for this revision.
     if (prior && (prior.decided_by === "owner" || prior.status === "matched")) return { source_id: s.id, status: prior.status, event_id: prior.event_id, explanation: prior.explanation };
     const carry = await carried(q, s);
-    // A revision carries forward while its edit time fits that meeting, or fits no other offered occurrence (a delayed first
-    // write's correction). Another occurrence the edit fits is where the document moved on to, whatever its title: a file
-    // reused for the next day's meeting never rewrites the note already published from it.
+    // The document moved on, and goes to scoring, when the edit time fits another offered occurrence that is the same meeting's
+    // next one (its series or title), or that is any meeting at all while the edit no longer fits this one: a file reused for
+    // the next day's meeting never rewrites the note already published from it. Otherwise the revision carries forward.
     const edit = Date.parse(s.modified_at);
     const fitsEdit = (e: { start: string; end: string }) => fitsWindow(edit, Date.parse(e.start), Date.parse(e.end), cfg);
-    const moved = carry && !fitsEdit(carry) && a.events.some((e) => e.id !== carry.id && !e.all_day && e.status !== "cancelled" && fitsEdit(e));
+    const sameMeeting = (e: CalendarEvent) => (carry?.series_id !== undefined && e.series_id === carry.series_id) || e.title.trim().toLowerCase() === carry?.title.trim().toLowerCase();
+    const moved = carry && a.events.some((e) => e.id !== carry.id && fitsEdit(e) && (sameMeeting(e) || (!e.all_day && e.status !== "cancelled" && !fitsEdit(carry))));
     if (carry && !moved) {
       await link(q, s.id, carry.id);
       await saveDecision(q, { source_id: s.id, status: "matched", score: null, event_id: carry.id, candidates: [], explanation: `A later revision of the document of "${carry.title}", written while it still fits that meeting.`, decided_by: "matcher" });

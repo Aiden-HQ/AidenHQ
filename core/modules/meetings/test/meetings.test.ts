@@ -399,7 +399,7 @@ test("a note saved the day after its meeting stays on the event it is attached t
   expect(m).toMatchObject({ status: "matched", event_id: "evt-cascade" });
 }, 60_000);
 
-test("a published file reused the next day, or an all-stopword title a later meeting shares, never takes the earlier meeting", async () => {
+test("a published file reused the next day for another meeting never takes the earlier meeting", async () => {
   h = await meetingsWorld();
   const monday = { ...EVENT, id: "evt-monday", title: "Cascade session", start: "2026-12-06T10:00:00Z", end: "2026-12-06T11:00:00Z", attachments: attachedTo("doc-reused") };
   const tuesday = { ...EVENT, id: "evt-tuesday", title: "Something else", start: "2026-12-07T10:00:00Z", end: "2026-12-07T11:00:00Z", attendees: [dana] };
@@ -415,7 +415,10 @@ test("a published file reused the next day, or an all-stopword title a later mee
   const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(v2?.source_id), calendar_status: "ok", events: [monday, tuesday], hints } }]);
   expect(m?.event_id).not.toBe("evt-monday");
   expect(["needs_review", "unmatched"]).toContain(String(m?.status));
+}, 90_000);
 
+test("an all-stopword title a later meeting shares never takes the earlier meeting", async () => {
+  h = await meetingsWorld();
   const original = { ...EVENT, id: "evt-sync", title: "Weekly Sync", start: "2026-12-06T10:00:00Z", end: "2026-12-06T11:00:00Z", attachments: attachedTo("doc-sync") };
   const reused = { ...EVENT, id: "evt-sync-later", title: "Weekly Sync", start: "2026-12-07T09:30:00Z", end: "2026-12-07T10:30:00Z", attendees: [dana, { name: "Bob Example", email: "bob@example.test" }] };
   const [s] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-sync" } }]);

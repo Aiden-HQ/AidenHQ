@@ -12,6 +12,7 @@ import { retireOldRunners, scrubStartFiles } from "./runner.ts";
 import { Hint, LABEL, LAUNCHER_HEADER } from "./protocol.ts";
 
 const SWEEP_MS = 5000;
+const GONE_SWEEPS = 6;
 
 async function runtimeOf(cfg: Config) {
   if (cfg.runtime) return cfg.runtime;
@@ -90,12 +91,18 @@ async function main() {
   const control = controlServer(cfg, runtime), box = boxServer({ kernelUrl: cfg.kernelUrl, key: cfg.key });
   let done = false;
   const events = followExits(cfg, () => done);
+  // Docker unreachable for GONE_SWEEPS sweeps in a row (a restart's blip is shorter): exit, so the restart rebinds the socket.
+  let gone = 0;
   const timer = setInterval(
     () =>
-      void sweep(cfg).catch((e: unknown) => {
-        console.error("launcher: sweep:", e);
-        if (daemonGone(e)) process.exit(1);
-      }),
+      void sweep(cfg).then(
+        () => (gone = 0),
+        (e: unknown) => {
+          console.error("launcher: sweep:", e);
+          gone = daemonGone(e) ? gone + 1 : 0;
+          if (gone >= GONE_SWEEPS) process.exit(1);
+        },
+      ),
     SWEEP_MS,
   );
   await Promise.all([

@@ -8,7 +8,7 @@ import { failureMessage, grypeScan } from "../recipe/grype-run.ts";
 import { scanBatch, type Deps } from "../recipe/scan.ts";
 import { parseFeed } from "../recipe/zerowire.ts";
 import { parseResult } from "../src/result.ts";
-import { causeOf } from "../src/settle.ts";
+import { settle } from "../src/settle.ts";
 
 const match = (id: string, name: string, version: string, extra: Record<string, unknown> = {}) => ({
   vulnerability: { id, severity: "High", description: "A flaw.", dataSource: `https://nvd.test/${id}`, fix: { state: "fixed", versions: ["3.0.2"] }, cvss: [{ metrics: { baseScore: 7.5 } }], ...extra },
@@ -123,10 +123,23 @@ test("grype is asked once more within its budget, and a retry that can't fit is 
   await expect(grypeScan("/nope", 10_000, slow, () => t)).rejects.toThrow("attempt 1/2 · exit code 2 · SBOM size unknown · retry skipped: 500 ms of the call budget left · stderr: too slow");
 });
 
-test("a skipped target's reason groups on its cause, not its target or grype's per-target facts", () => {
-  expect(causeOf("grype on image:a: attempt 2/2 · exit code 1 · SBOM 3 MB · stderr: …db is corrupt")).toBe("…db is corrupt");
-  expect(causeOf("grype on host: attempt 1/2 · exit code 1 · SBOM 9 MB · retry skipped: 0 ms of the call budget left · stderr: db is corrupt")).toBe("db is corrupt");
-  expect(causeOf("grype on image:b: attempt 2/2 · signal SIGKILL · SBOM 1 GB")).toBe("signal SIGKILL");
-  expect(causeOf("host could not inventory repo:product: no room")).toBe("no room");
-  expect(causeOf("grype timed out")).toBe("grype timed out");
+test("a pass whose targets all failed names each cause once, whatever the target or grype's per-target facts", () => {
+  const at = new Date().toISOString();
+  const err = (target: string, size: string, stderr: string) => `grype on ${target}: attempt 2/2 · exit code 1 · SBOM ${size} · stderr: ${stderr}`;
+  const plan = settle(
+    {
+      finishedAt: at,
+      imagesComplete: true,
+      zerowire: [],
+      targets: [
+        { target: "image:a", error: err("image:a", "3 MB", "…db is corrupt") },
+        { target: "image:b", error: err("image:b", "9.1 GB", "…db is corrupt") },
+        { target: "host", error: "grype on host: attempt 1/2 · signal SIGKILL · SBOM 1 GB · retry skipped: 0 ms of the call budget left" },
+        { target: "repo:product", error: "no room" },
+      ],
+    },
+    [],
+    Date.parse(at),
+  );
+  expect(plan.failure).toBe("failed: no target scanned (4 targets: …db is corrupt, signal SIGKILL, no room)");
 });

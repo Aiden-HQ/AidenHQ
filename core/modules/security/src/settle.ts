@@ -119,8 +119,11 @@ export function settle(result: ScanResult, known: Known[], nowMs: number): Plan 
 
 /** The cause a skipped target's reason groups on: its target prefix and grype's per-target facts (attempt, status, size; see
  *  recipe/grype-run.ts) left out, so one cause at many targets counts once. */
-export function causeOf(why: string): string {
-  const rest = /^(?:host could not inventory|grype on) \S+: (.+)$/s.exec(why)?.[1] ?? why;
+const PREFIX = /^(?:host could not inventory|grype on) \S+: (.+)$/s;
+function causeOf(why: string): string {
+  // settle wraps the recipe's own `grype on <target>:` in its `host could not inventory <target>:`: strip every such prefix.
+  let rest = why;
+  for (let m = PREFIX.exec(rest); m; m = PREFIX.exec(rest)) rest = m[1] ?? "";
   const parts = rest.split(" · ");
   if (!/^attempt \d+\/2$/.test(parts[0] ?? "") || !/^SBOM /.test(parts[2] ?? "")) return rest;
   // With no stderr after the facts, the exit status is the cause. A tail is trimmed from its front, so its end is what groups.

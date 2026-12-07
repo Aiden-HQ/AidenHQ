@@ -42,7 +42,7 @@ thread. `gmail_untrash` restores a trashed thread to the Inbox exactly like un-t
 adds INBOX, leaving every other label as it is.
 `gmail_restore_to_inbox` is the inverse of `gmail_archive`: it puts an archived thread back in the Inbox, adding INBOX and
 leaving TRASH, its unread state and every other label as they are. It is how a mistaken archive is undone. After the
-change it reads the thread back and fails with "Gmail did not put the thread back in the Inbox" rather than
+change it reads a restored message back and fails with "Gmail did not put the thread back in the Inbox" rather than
 reporting success, so a call that succeeds really moved it. It takes the same `message_ids` guard and is
 reviewed before it runs.
 Use them only when the owner asked to archive, delete or restore that thread, in his own words or in a task he assigned
