@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { append } from "../events/index.ts";
+import { recordNotice } from "../events/index.ts";
 import { WriteId } from "../kinds/index.ts";
 import { AgentModels, ModelError, modelCall, Turn, type Models, type TurnRequest } from "../models/index.ts";
 import { scopeOf, TASK_USD } from "../policy/index.ts";
@@ -187,13 +187,12 @@ export function createBody(d: BodyDeps): AttemptBody {
           // A plan or key limit: the owner hears once an hour per kind, and this same call runs again in 5 minutes.
           const hour = d.now().toISOString().slice(0, 13);
           await store.tx((tx) =>
-            append(tx, a.ws, {
+            recordNotice(tx, a.ws, {
               source: "core",
-              sourceId: `quota:${out.paused}:${hour}`,
-              kind: "notice.owner",
+              key: `quota:${out.paused}:${hour}`,
               actor: { kind: "agent", agent: a.agent, attempt: a.attempt },
-              taskId: a.task,
-              body: { kind: "model_paused", reason: out.paused, text: `Model calls are paused (${out.message}). Runs pick up again by themselves every 5 minutes.` },
+              task: a.task,
+              notice: { kind: "alert", text: `Model calls are paused (${out.message}). Runs pick up again by themselves every 5 minutes.` },
             }),
           );
           await a.sleepUntil(`pause:${label}:${n}`, new Date(d.now().getTime() + (d.pauseMs ?? PAUSE_MS)));

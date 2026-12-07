@@ -32,33 +32,42 @@ async function subscriptionOf(tx: Tx, ws: WorkspaceId, reader: string): Promise<
   return Id.parse(rows[0]).id;
 }
 
+/** Legacy's reader checkpoints, the retention watermark and the tail of the `seq` sequence (the newest ever given, not the newest retained). */
+export function legacyReaders(root: string): { readers: z.infer<typeof Reader>[]; pruned: number; tailSeq: number } | undefined {
+  const db = openSqlite(root, EVENTS);
+  if (!db) return undefined;
+  try {
+    return {
+      readers: db.rows(Reader, "select reader, acked from readers order by reader"),
+      pruned: db.rows(Meta, "select v from meta where k = 'pruned_through'")[0]?.v ?? 0,
+      tailSeq: db.rows(Meta, "select seq as v from sqlite_sequence where name = 'events'")[0]?.v ?? 0,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+/** Where a legacy checkpoint lands on the imported log, by the offset rule (rows retention removed still have seqs a reader may have acked). */
+export async function translatedPosition(tx: Tx, ws: WorkspaceId, acked: number, l: { pruned: number; tailSeq: number }): Promise<ReturnType<typeof translateOffset>> {
+  const rows = await loadSeqMap(tx, ws);
+  const end = rows.at(-1);
+  const seqmap = end && l.tailSeq > end.legacy ? [...rows, { legacy: l.tailSeq, position: end.position }] : rows;
+  const newPruned = Pruned.parse((await tx.query("select coalesce((select pruned_through from events.heads where workspace_id = $1), 0) as pruned_through", [ws])).rows[0]).pruned_through;
+  return translateOffset(seqmap, acked, l.pruned + 1, newPruned);
+}
+
 /** Reader checkpoints → subscription positions, translated through `seqmap`. */
 export async function readerPositions(ctx: StepCtx): Promise<Counts> {
   const { store, ws } = ctx;
   const counts: Counts = { legacy: 0, imported: 0, dropped: {} };
-  const db = openSqlite(ctx.src.root, EVENTS);
-  if (!db) return counts;
-  let readers: z.infer<typeof Reader>[];
-  // Retention's own watermark (what legacy pruned) and the sequence's tail (the newest seq ever given), not the retained rows.
-  let pruned: number;
-  let tailSeq: number;
-  try {
-    readers = db.rows(Reader, "select reader, acked from readers order by reader");
-    pruned = db.rows(Meta, "select v from meta where k = 'pruned_through'")[0]?.v ?? 0;
-    tailSeq = db.rows(Meta, "select seq as v from sqlite_sequence where name = 'events'")[0]?.v ?? 0;
-  } finally {
-    db.close();
-  }
+  const found = legacyReaders(ctx.src.root);
+  if (!found) return counts;
+  const { readers, pruned } = found;
   counts.legacy = readers.length;
   for (const r of readers) {
     await store.tx(async (tx) => {
-      const rows = await loadSeqMap(tx, ws);
-      // Rows retention removed from the tail still have seqs a reader may have acked.
-      const end = rows.at(-1);
-      const seqmap = end && tailSeq > end.legacy ? [...rows, { legacy: tailSeq, position: end.position }] : rows;
-      const newPruned = Pruned.parse((await tx.query("select coalesce((select pruned_through from events.heads where workspace_id = $1), 0) as pruned_through", [ws])).rows[0]).pruned_through;
       const sub = await subscriptionOf(tx, ws, r.reader);
-      const t = translateOffset(seqmap, r.acked, pruned + 1, newPruned);
+      const t = await translatedPosition(tx, ws, r.acked, found);
       // Once: a re-run after the core opened finds the reader moved and leaves its live position alone.
       const first = await upsertMapped(tx, ws, "reader", r.reader, async () => {
         await tx.query("update core.subscriptions set position = $3, tries = 0, state = 'active' where workspace_id = $1 and id = $2", [ws, sub, t.position.toString()]);
