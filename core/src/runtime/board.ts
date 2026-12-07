@@ -12,6 +12,7 @@ import {
   mountBoard,
   ownerMcp,
   pageRoutes,
+  pushRoutes,
   reachRoutes,
   PROVIDER_CONNECTIONS,
   sseRoutes,
@@ -78,6 +79,9 @@ type Parts = {
   ports: SettingsPorts;
   secret(name: string): string;
   modules?: ModuleHost;
+  // The vault holding `vapid.json` and the notice queue, for the devices card.
+  vault?: { get(name: string): string | undefined; put(name: string, value: string): void };
+  notices?: { test(module: string): Promise<{ sent: boolean; off?: true; reason?: string }> };
   sources?: Pick<SourcesPort, "resync">;
   // The apps gate's app sessions, for the owner MCP's `app_session`.
   appSessions?: AppSessionsPort;
@@ -246,6 +250,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     }),
     ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),
     ...pageRoutes({ store, pages, settings, modules: p.ports.modules, writes: p.writes, secrets }),
+    ...pushRoutes({ store, ...(p.vault ? { vault: p.vault } : {}), ...(p.notices ? { notices: p.notices } : {}) }),
     ...reachRoutes({
       store,
       pages,

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { Cron } from "croner";
+import { NEVER, nextSlot } from "../schedule/index.ts";
 import { z } from "zod";
 import type { Engine } from "../engine/index.ts";
 import { append, lockHead, recordNotice } from "../events/index.ts";
@@ -722,8 +722,8 @@ export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; b
   const agent = b.agent ?? t.assignee_agent_id;
   if (!agent) throw new Error("recur: only a task an agent runs repeats");
   if (t.schedule_id) return t.schedule_id;
-  const next = new Cron(b.cron, { timezone: b.tz, domAndDow: true, paused: true }).nextRun(w.now());
-  if (!next) return refuse("invalid", "that schedule never runs");
+  const next = nextSlot(b.cron, b.tz, w.now());
+  if (next.getTime() === NEVER.getTime()) return refuse("invalid", "that schedule never runs");
   // Each run names its definition, whose later comments change what the runs do.
   const template = { title: t.title, body: `Definition: task #${t.number}.\n\n${t.body}`, authority: t.created_authority, ...(t.tools ? { tools: t.tools } : {}) };
   const made = await w.tx.query("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, $3, $4, $5, $6) returning id", [w.ws, agent, JSON.stringify(template), b.cron, b.tz, next]);

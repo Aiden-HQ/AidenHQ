@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { AgentNotice, recordNotice } from "../events/index.ts";
-import { AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { forget, note, view as memoryView } from "../memory/index.ts";
 import { NOTICE_CURSOR, notifyBrake, recentNotices } from "../notify/index.ts";
 import { ModelError, modelCall, Turn, type Models, type Role, type TurnRequest } from "../models/index.ts";
@@ -351,7 +351,7 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       const p = Schemas.task_get.parse(raw);
       const out = await read(async (tx) => {
         const { rows } = await tx.query(
-          `select t.id, t.number, t.title, t.body, t.status, p.number as parent, s.id as schedule, s.cron, s.tz, s.paused,
+          `select t.id, t.number, t.title, t.body, t.status, t.assignee_agent_id::text as assignee, p.number as parent, s.id as schedule, s.cron, s.tz, s.paused,
              (select string_agg(split_part(r.subject_key, ':', 3) || ' ' || r.rev, ', ' order by r.subject_key) from core.subject_revs r
               where r.workspace_id = t.workspace_id and r.subject_key like 'schedule:' || lower(s.id::text) || ':%') as revs
            from core.tasks t left join core.tasks p on p.workspace_id = t.workspace_id and p.id = t.parent_id
@@ -365,10 +365,11 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
            where c.workspace_id = $1 and c.task_id = $2 order by c.at desc, c.id desc limit 10`,
           [ws, rows[0].id],
         );
-        // Who wrote each comment, as the core knows it: the owner, an agent by key, or the source it came from.
+        // Who wrote each comment, as the core knows it: the task's assignee, another agent by key, the owner, or the source it came from.
         const who = (r: Record<string, unknown>) => {
-          const author = z.object({ kind: z.string(), connection: z.string().optional() }).parse(r.author);
-          return author.kind === "agent" ? `agent ${String(r.agent ?? "?")}` : r.authority === "owner" && (author.kind === "user" || author.kind === "connector") ? "owner" : author.kind === "connector" ? `via ${author.connection ?? "?"}` : author.kind;
+          const author = z.object({ kind: z.string(), agent: z.string().optional(), connection: z.string().optional() }).parse(r.author);
+          if (author.kind === "agent") return author.agent === rows[0]?.assignee ? "the assignee" : `agent ${String(r.agent ?? "unknown")}`;
+          return r.authority === "owner" && (author.kind === "user" || author.kind === "connector") ? "the owner" : author.kind === "connector" ? `via ${author.connection ?? "?"}` : author.kind;
         };
         return {
           head: `#${rows[0].number} [${rows[0].status}] ${rows[0].title}${rows[0].parent ? ` (part of #${Number(rows[0].parent)})` : ""}${
@@ -376,7 +377,7 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
             rows[0].schedule ? `\nRepeats on schedule ${String(rows[0].schedule)}: cron ${String(rows[0].cron)}, tz ${String(rows[0].tz)}, paused ${String(rows[0].paused)}; revisions: ${String(rows[0].revs ?? "none changed yet")}` : ""
           }`,
           body: cap(stripHidden(String(rows[0].body)), 6_000),
-          comments: c.rows.map((r) => `[${String(r.id)}] ${who(r)}:\n${cap(stripHidden(String(r.body)), 1_000)}`).reverse(),
+          comments: c.rows.map((r) => `[${String(r.id)}] by ${who(r)}:\n${cap(stripHidden(String(r.body)), 1_000)}`).reverse(),
         };
       });
       const t = z.object({ head: z.string(), body: z.string(), comments: z.array(z.string()) }).nullable().parse(out);
