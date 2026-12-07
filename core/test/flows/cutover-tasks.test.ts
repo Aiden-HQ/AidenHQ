@@ -299,7 +299,7 @@ describe("cutover tasks", () => {
 
     expect(await teamsFinal(s.ctx)).toEqual({ legacy: 1, imported: 1, dropped: {} });
     // An instance's own description for an agent carries as an override over the module's text.
-    write("instance/instance.yaml", `${readFileSync(join(s.mini.root, "instance/instance.yaml"), "utf8")}overrides:\n  agents:\n    engineer: { description: "  Handles billing code.  " }\n    ghost: { title: "No such agent" }\n`);
+    write("instance/instance.yaml", `${readFileSync(join(s.mini.root, "instance/instance.yaml"), "utf8")}overrides:\n  agents:\n    engineer: { description: "  Handles billing code.  " }\n    ghost: { title: "No such agent" }\n    blank:\n`);
     expect(await agentTextFinal(s.ctx)).toEqual({ legacy: 2, imported: 1, dropped: { refused: 1 } });
     expect((await s.w.q("select description from core.agents where key = 'engineer'"))[0]?.description).toBe("Handles billing code.");
     await run(s);

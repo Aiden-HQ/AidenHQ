@@ -34,7 +34,7 @@ export async function saveIfDiffers(ctx: StepCtx, subject: Subject, value: unkno
 // ---- legacy files
 
 const ModulesJson = z.array(z.object({ name: z.string(), enabled: z.boolean() }));
-const Instance = z.object({ settings: z.record(z.string(), z.unknown()).optional(), apps: z.record(z.string(), z.unknown()).optional(), teams: z.record(z.string(), z.unknown()).nullish(), overrides: z.object({ agents: z.record(z.string(), z.record(z.string(), z.unknown())).nullish() }).loose().nullish() });
+const Instance = z.object({ settings: z.record(z.string(), z.unknown()).optional(), apps: z.record(z.string(), z.unknown()).optional(), teams: z.record(z.string(), z.unknown()).nullish(), overrides: z.object({ agents: z.record(z.string(), z.record(z.string(), z.unknown()).nullish()).nullish() }).loose().nullish() });
 export const GrantsJson = z.object({
   agents: z.record(z.string(), z.object({ key: z.string(), tools: z.record(z.string(), z.array(z.string())).default({}) })).default({}),
   routine_keys: z.record(z.string(), z.string()).default({}),
@@ -126,7 +126,7 @@ export async function agentTextFinal(ctx: StepCtx): Promise<Counts> {
   const agents = readInstance(ctx.src.root)?.overrides?.agents ?? {};
   for (const [key, fields] of Object.entries(agents)) {
     for (const field of ["title", "description"] as const) {
-      const text = z.string().trim().min(1).safeParse(fields[field]);
+      const text = z.string().trim().min(1).safeParse(fields?.[field]);
       if (!text.success) continue;
       counts.legacy++;
       const row = (await ctx.owner.pool.query("select id from core.agents where workspace_id = $1 and key = $2", [ctx.ws, key])).rows[0];
