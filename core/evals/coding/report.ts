@@ -55,8 +55,9 @@ export function report(graded: readonly Graded[], items: readonly string[], tie 
   return out;
 }
 
-// `bun evals/coding/report.ts --set … --split test --mirror … --out <dir>`: grades `<dir>/<arm>.json` (key on stdin) and writes
-// `<dir>/graded.json` and `<dir>/report.json`.
+// `bun evals/coding/report.ts --set … --split test --mirror … --out <dir>`: prints each arm's startup timing, then grades
+// `<dir>/<arm>.json` (key on stdin) and writes `<dir>/graded.json` and `<dir>/report.json`. `--timing` prints the timing only
+// (no key, no grading) and writes `<dir>/startup.json`.
 if (import.meta.main) {
   const { readFileSync, writeFileSync } = await import("node:fs");
   const { join } = await import("node:path");
@@ -65,16 +66,25 @@ if (import.meta.main) {
   const { evalModels } = await import("../run.ts");
   const { SetFile } = await import("./build-set.ts");
   const { grade } = await import("./judge.ts");
-  const { values } = parseArgs({ options: { set: { type: "string" }, split: { type: "string", default: "test" }, mirror: { type: "string" }, out: { type: "string" }, arms: { type: "string", default: "codex,claude" } } });
-  if (!values.set || !values.mirror || !values.out) throw new Error("--set --mirror --out are required");
-  const key = (await Bun.stdin.text()).split("\n")[0]?.trim() ?? "";
-  if (!key) throw new Error("the OpenRouter eval key comes on stdin");
-  const items = SetFile.parse(JSON.parse(readFileSync(values.set, "utf8"))).items.filter((i) => i.split === values.split);
-  const Run = z.object({ run: z.string(), records: z.array(z.looseObject({ id: z.string(), arm: z.enum(["codex", "claude"]), status: z.string(), commits: z.number(), diffstat: z.object({ files: z.number(), added: z.number(), removed: z.number() }), costUsd: z.number(), wallMs: z.number(), relaunches: z.number(), why: z.string().nullable(), diff: z.string() })) });
+  const { PARTS, startupReport } = await import("./startup.ts");
+  const { values } = parseArgs({ options: { set: { type: "string" }, split: { type: "string", default: "test" }, mirror: { type: "string" }, out: { type: "string" }, arms: { type: "string", default: "codex,claude" }, timing: { type: "boolean", default: false } } });
+  if (!values.out) throw new Error("--out is required");
+  const Span = z.number().nullable();
+  const Startup = z.object({ toModelMs: Span, toToolMs: Span, toDoneMs: Span.default(null), parts: z.record(z.enum(PARTS), Span) }).nullable().default(null);
+  const Run = z.object({ run: z.string(), records: z.array(z.looseObject({ id: z.string(), arm: z.string(), status: z.string(), commits: z.number(), diffstat: z.object({ files: z.number(), added: z.number(), removed: z.number() }), costUsd: z.number(), wallMs: z.number(), relaunches: z.number(), why: z.string().nullable(), startup: Startup, diff: z.string() })) });
   const files = (values.arms ?? "").split(",").map((a) => Run.parse(JSON.parse(readFileSync(join(values.out ?? "", `${a}.json`), "utf8"))));
   // Every arm file must come from one run.ts invocation: a stale file from another run would compare different configurations.
   if (new Set(files.map((f) => f.run)).size !== 1) throw new Error("the arm files come from different runs: run every arm in one invocation");
   const runs = files.flatMap((f) => f.records);
+  // Startup timing needs no grading: printed first, so a run that cannot be picked from still reports it.
+  const timing = startupReport(runs);
+  writeFileSync(join(values.out, "startup.json"), JSON.stringify(timing, null, 2));
+  console.log(JSON.stringify({ startup: timing }));
+  if (values.timing) process.exit(0);
+  if (!values.set || !values.mirror) throw new Error("--set --mirror --out are required");
+  const key = (await Bun.stdin.text()).split("\n")[0]?.trim() ?? "";
+  if (!key) throw new Error("the OpenRouter eval key comes on stdin");
+  const items = SetFile.parse(JSON.parse(readFileSync(values.set, "utf8"))).items.filter((i) => i.split === values.split);
   const voters = await Promise.all([0, 1, 2].map((n) => evalModels({ key, cacheDir: join(values.out ?? "", "cache") }, `coding-judge-${n}`)));
   const graded = await grade(voters, { items, runs, mirror: values.mirror });
   for (const m of voters) m.close();

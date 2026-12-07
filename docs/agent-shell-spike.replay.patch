@@ -1,0 +1,167 @@
+diff --git a/core/evals/cases.ts b/core/evals/cases.ts
+index 68e71eb75..56e03317f 100644
+--- a/core/evals/cases.ts
++++ b/core/evals/cases.ts
+@@ -466,7 +466,7 @@ function firstPerItem(ds: readonly Decision[]): Decision[] {
+ }
+ 
+ /** One case per eligible job in [from, to] for the workload; every other eligible job is listed with why it is uncovered. */
+-export function buildCases(s: Store, workload: Workload, from: string, to: string, checkIns?: ReadonlyMap<string, CheckIn>): { cases: EvalCase[]; uncovered: { id: string; day: string; at: number; why: Uncovered; unmapped?: string[] }[] } {
++export function buildCases(s: Store, workload: Workload, from: string, to: string, checkIns?: ReadonlyMap<string, CheckIn>, o: { shell?: boolean } = {}): { cases: EvalCase[]; uncovered: { id: string; day: string; at: number; why: Uncovered; unmapped?: string[] }[] } {
+   const agent = agentOf(workload);
+   const cases: EvalCase[] = [];
+   const uncovered: { id: string; day: string; at: number; why: Uncovered; unmapped?: string[] }[] = [];
+@@ -482,7 +482,7 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
+       uncovered.push({ id, day, at: rec.at, why: "tape_unpaired" });
+       continue;
+     }
+-    const cov = coverage(e.tape);
++    const cov = coverage(e.tape, o);
+     if (!cov.complete) {
+       uncovered.push({ id, day, at: rec.at, why: "tape_incomplete", unmapped: cov.unmapped });
+       continue;
+diff --git a/core/evals/run.ts b/core/evals/run.ts
+index 3be5bf3d0..4b0503dd0 100644
+--- a/core/evals/run.ts
++++ b/core/evals/run.ts
+@@ -50,6 +50,9 @@ type EvalOptions = {
+   onDetail?: (detail: { model: string; runs: readonly CaseRun[]; extra: Record<string, unknown> }) => void;
+   // Runs below the minimum of recorded days (the flow test's tiny store); the verdict still says `insufficient`.
+   allowSmall?: boolean;
++  // The agent shell (`--shell on|off`): either way the cases are those the shell covers, so the two runs compare one set; `on`
++  // offers the shell tool, served from the recordings (shell-tape.ts).
++  shell?: "on" | "off";
+   log?: (msg: string, fields?: Record<string, unknown>) => void;
+ };
+ 
+@@ -218,9 +221,9 @@ function openAtStart(s: Store, from: string): OpenTask[] {
+ }
+ 
+ /** How many eligible jobs of a window have a tape the new core can serve, and why the rest are not: no model call, no database. */
+-async function coverageOnly(o: Pick<EvalOptions, "workload" | "from" | "to" | "files" | "modulesDir">) {
++async function coverageOnly(o: Pick<EvalOptions, "workload" | "from" | "to" | "files" | "modulesDir" | "shell">) {
+   const store = await readStore(o.files ?? defaultFiles(STORE_DIR, o.from, o.to));
+-  const built = buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR));
++  const built = buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR), { shell: o.shell !== undefined });
+   return {
+     workload: o.workload,
+     eligible: built.cases.length + built.uncovered.length,
+@@ -234,7 +237,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
+   const log = o.log ?? (() => undefined);
+   const files = o.files ?? defaultFiles(STORE_DIR, o.from, o.to);
+   const store = await readStore(files);
+-  const built = buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR));
++  const built = buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR), { shell: o.shell !== undefined });
+   // Every recorded day is run; fewer than MIN_DAYS stop the run before any spend.
+   const recordedDays = new Set([...built.cases, ...built.uncovered].map((c) => c.day)).size;
+   if (recordedDays < MIN_DAYS && !o.allowSmall) throw new Error(`only ${recordedDays} recorded day(s) in the window; ${MIN_DAYS} are needed`);
+@@ -267,6 +270,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
+     tools: offered({ grants, defaults: defaults.filter((t) => !t.startsWith("core.")), own: vocabulary(store, agent), seen: store.seen, declared, tagged: connectionTools(modulesDir) }),
+     wrote: store.wrote,
+     tasks: store.tasks,
++    ...(o.shell === "on" ? { shell: true } : {}),
+     ...(shipped ? { shipped, prompts: shippedPrompts(modulesDir), modules: moduleNames(modulesDir) } : {}),
+     log,
+   };
+@@ -381,13 +385,15 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
+ 
+ if (import.meta.main) {
+   const { values } = parseArgs({
+-    options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" }, coverage: { type: "boolean" }, dump: { type: "string" }, instance: { type: "string" } },
++    options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" }, coverage: { type: "boolean" }, dump: { type: "string" }, instance: { type: "string" }, shell: { type: "string" } },
+   });
+   const workload = values.workload;
+   if (!workload) throw new Error("--workload intake|aiden|<agent key>");
+   if (!values.from || !values.to) throw new Error("--from YYYY-MM-DD --to YYYY-MM-DD");
++  if (values.shell !== undefined && values.shell !== "on" && values.shell !== "off") throw new Error("--shell on|off");
++  const shell = values.shell === "on" || values.shell === "off" ? values.shell : undefined;
+   if (process.argv.includes("--coverage")) {
+-    console.log(JSON.stringify(await coverageOnly({ workload, from: values.from, to: values.to })));
++    console.log(JSON.stringify(await coverageOnly({ workload, from: values.from, to: values.to, ...(shell ? { shell } : {}) })));
+     process.exit(0);
+   }
+   const key = evalKey(process.env["OPENROUTER_EVAL_KEY_FILE"]);
+@@ -407,6 +413,7 @@ if (import.meta.main) {
+     ...(values.limit ? { limit: Number(values.limit) } : {}),
+     ...(values.concurrency ? { concurrency: Number(values.concurrency) } : {}),
+     ...(values.instance ? { instanceDir: values.instance } : {}),
++    ...(shell ? { shell } : {}),
+     adminUrl: ADMIN_URL,
+     key,
+     cacheDir: join(STORE_DIR, "eval-cache"),
+@@ -417,7 +424,7 @@ if (import.meta.main) {
+   }
+   for (const r of reports) {
+     if (!textFree(r)) throw new Error("the report carries text: refusing to print it");
+-    const name = [new Date().toISOString().slice(0, 10), r.workload, r.window.from, r.window.to, r.model, r.effort || "none"].join("-").replace(/[^a-z0-9.-]/gi, "_");
++    const name = [new Date().toISOString().slice(0, 10), r.workload, r.window.from, r.window.to, r.model, r.effort || "none", ...(shell ? [`shell-${shell}`] : [])].join("-").replace(/[^a-z0-9.-]/gi, "_");
+     const out = join(STORE_DIR, "reports", `${name}.json`);
+     mkdirSync(dirname(out), { recursive: true });
+     writeFileSync(out, `${JSON.stringify(r, null, 2)}\n`, { mode: 0o600 });
+diff --git a/core/evals/tape.ts b/core/evals/tape.ts
+index de2533427..8c71f2acd 100644
+--- a/core/evals/tape.ts
++++ b/core/evals/tape.ts
+@@ -11,6 +11,8 @@ import { startCore } from "../src/runtime/index.ts";
+ import { migrate, openStore } from "../src/store/index.ts";
+ import { assign, comment, createAgent, createTask, enqueue, type W } from "../src/work/index.ts";
+ import type { Executor, ToolPorts, ToolResult } from "../src/writes/index.ts";
++import { tapeShell } from "./shell-tape.ts";
++import { view as memoryView } from "../src/memory/index.ts";
+ import { createdBy, legacyNumber, sized, tapeTasks, taskAt, type EvalCase, type Store, type StoreRead, type TapeCall, type TaskSeen } from "./cases.ts";
+ import type { ModuleTool, ShippedAgent } from "./schemas.ts";
+ import { answers, callSubjects, GITHUB_CONNECTIONS, latestObject, latestSearch, recordedRead, type StoredGithub } from "./github.ts";
+@@ -141,6 +143,8 @@ type ReplayDeps = {
+   modules?: readonly string[];
+   // Every legacy task the store's runs read: the world as of each case.
+   tasks?: Store["tasks"];
++  // The agent shell offered (`--shell on`), served from the recordings.
++  shell?: boolean;
+   log(msg: string, fields?: Record<string, unknown>): void;
+ };
+ 
+@@ -439,6 +443,25 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
+       // The live deploy is the legacy generation read nearest the case: its own tape's, else the store's in the hour before.
+       const built = loop.build({
+         ...x,
++        ...(d.shell
++          ? {
++              shell: {
++                on: () => true,
++                port: tapeShell({
++                  tape: () => current.tape,
++                  skills: () => d.skills,
++                  memory: async () => {
++                    const id = replayed.id;
++                    return id ? core.store.tx((t) => memoryView(t, ws, AgentId.parse(id))) : "";
++                  },
++                  miss: (cmd) => {
++                    current.misses.push("core.shell");
++                    return unanswered(`core.shell ${cmd.slice(0, 60)}`, "not_recorded");
++                  },
++                }),
++              },
++            }
++          : {}),
+         deploy: async () => {
+           const deploy = running();
+           if (deploy) return deploy;
+diff --git a/core/evals/tool-map.ts b/core/evals/tool-map.ts
+index ebc29271b..8b3bc4369 100644
+--- a/core/evals/tool-map.ts
++++ b/core/evals/tool-map.ts
+@@ -350,10 +350,12 @@ export const action = (tool: string, args: unknown) => {
+   return `${name} ${(typeof args === "string" ? args : JSON.stringify(args ?? {})).slice(0, 300)}`;
+ };
+ 
+-/** Whether a tape is fully served in the new core: every call is mapped. Lists what is not, by legacy tool. */
+-export function coverage(tape: readonly { tool: string; args: unknown }[]): { complete: boolean; unmapped: string[] } {
++/** Whether a tape is fully served in the new core: every call is mapped. Lists what is not, by legacy tool. With `shell` (the
++ * agent shell), legacy shell work is served by the shell tool from its recording (shell-tape.ts); a `gh` write still is not. */
++export function coverage(tape: readonly { tool: string; args: unknown }[], o: { shell?: boolean } = {}): { complete: boolean; unmapped: string[] } {
+   const unmapped = tape.flatMap((c) => {
+     const m = toolMap(c.tool, c.args);
++    if (o.shell && m.kind === "unmapped" && c.tool === "shell" && m.why !== "shell:gh_write") return [];
+     return m.kind === "unmapped" ? [m.why] : [];
+   });
+   return { complete: unmapped.length === 0, unmapped };

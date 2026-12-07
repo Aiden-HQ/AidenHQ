@@ -18,6 +18,11 @@ function codexArgv(spec: SessionSpec): string[] {
     ...c("shell_environment_policy.ignore_default_excludes=true"), ...OFF.flatMap((f) => c(`features.${f}=false`)), ...c("skills.bundled.enabled=false")];
 }
 
+// The items that are tool calls (a reply, a plan or reasoning is not).
+const TOOL_ITEMS = new Set(["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch", "imageView"]);
+const toolLine = (i: { type?: string; command?: string; server?: string; tool?: string }) =>
+  i.type === "commandExecution" && i.command ? `running ${i.command.slice(0, 120)}` : i.type === "mcpToolCall" ? `${i.server} ${i.tool}` : (i.type ?? "tool");
+
 type Turn = { id?: string; status?: string; error?: { message?: string } | null };
 type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: { type?: string; text?: string; command?: string; server?: string; tool?: string } } };
 
@@ -51,8 +56,7 @@ export const codex: Harness = {
           else c?.ok(m.result);
         } else if (m.method === "turn/completed" && m.params?.turn) turnDone(m.params.turn);
         else if (m.method === "error" && m.params?.error) failure = JSON.stringify(m.params.error).slice(0, 500);
-        else if (m.method === "item/started" && m.params?.item?.type === "commandExecution" && m.params.item.command) o.progress(`running ${m.params.item.command.slice(0, 120)}`);
-        else if (m.method === "item/started" && m.params?.item?.type === "mcpToolCall") o.progress(`${m.params.item.server} ${m.params.item.tool}`);
+        else if (m.method === "item/started" && m.params?.item?.type && TOOL_ITEMS.has(m.params.item.type)) proc.tool(toolLine(m.params.item));
         else if (m.method === "item/completed" && m.params?.item?.type === "agentMessage" && m.params.item.text?.trim()) said = m.params.item.text.trim();
       },
     });
@@ -82,6 +86,7 @@ export const codex: Harness = {
       const id = threadId(started);
       session = id;
       saveSession(o.stateDir, id);
+      proc.ready();
       await call("turn/start", { threadId: id, input: [{ type: "text", text: o.prompt, text_elements: [] }] });
       const result = await Promise.race([turn, end]);
       if ("exited" in result) {

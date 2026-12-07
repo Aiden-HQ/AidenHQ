@@ -1,11 +1,14 @@
 import { expect, test } from "bun:test";
 import { gzipSync } from "node:zlib";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { firstJobs } from "../../evals/coding/build-set.ts";
 import type { Graded } from "../../evals/coding/judge.ts";
 import { report } from "../../evals/coding/report.ts";
+import { startup, startupReport, type Startup } from "../../evals/coding/startup.ts";
+import { MARK } from "../../image/runner/harness.ts";
+import { table } from "../../evals/coding/runtime-timing.ts";
 
 // The coding eval's pure parts on an invented store: which jobs are items, and the pre-registered pick rule.
 
@@ -91,4 +94,48 @@ test("no pick without check evidence: any unverified item refuses a default", ()
 
 test("a report never carries text", () => {
   expect(() => report([{ ...g("codex", 0, true), status: "x".repeat(80) }, ...arm("claude", 1, 1)], ["i0"])).toThrow("carries text");
+});
+
+// A session's startup from the row, the launcher's session.json and the runner's first-generation progress marks.
+test("startup splits the call-to-first-model time into parts that add up", async () => {
+  const state = mkdtempSync(join(tmpdir(), "coding-startup-"));
+  const out = join(state, "runs", "sb1", "out", "g1");
+  mkdirSync(out, { recursive: true });
+  const t = Date.parse("2030-01-01T00:00:00Z");
+  writeFileSync(join(out, "session.json"), "{}");
+  utimesSync(join(out, "session.json"), new Date(t + 3000), new Date(t + 3000));
+  const line = (ms: number, l: string) => JSON.stringify({ at: new Date(t + ms).toISOString(), line: l });
+  // A second "harness started" (a resume after a lost listener) never moves the first.
+  const lines = [line(5000, MARK.runner), line(5100, MARK.syncing), line(7000, MARK.synced), line(9000, MARK.spawned), line(11000, MARK.ready), line(14000, MARK.tool), line(14000, "running ls"), line(20000, MARK.spawned)];
+  writeFileSync(join(out, "progress.jsonl"), `${lines.join("\n")}\n{"at":`);
+  const q = async () => [{ queued_at: new Date(t + 1000), ended_at: new Date(t + 60000), relaunches: 0, first_call: new Date(t + 12500) }];
+  const s = await startup(q, { state, id: "sb1", callAt: t });
+  expect(s).toEqual({ toModelMs: 12500, toToolMs: 14000, toDoneMs: 60000, parts: { admit: 1000, pickup: 2000, container: 2000, repo: 2000, prep: 2000, boot: 2000, precall: 1500 } });
+  // A relaunched session's first start is gone: no timing.
+  expect(await startup(async () => [{ queued_at: new Date(t), relaunches: 1, first_call: null }], { state, id: "sb1" })).toBeNull();
+  // No model call yet: the model total is null, the parts before it stand.
+  const none = await startup(async () => [{ queued_at: new Date(t + 1000), relaunches: 0, first_call: null }], { state, id: "sb1" });
+  expect(none?.toModelMs).toBeNull();
+  expect(none?.parts.precall).toBeNull();
+  expect(none?.parts.admit).toBeNull();
+  expect(none?.toToolMs).toBe(13000);
+});
+
+test("the startup report gives each arm's median and p90 over the items that have each part", () => {
+  const s = (ms: number): Startup => ({ toModelMs: ms, toToolMs: ms + 1000, toDoneMs: null, parts: { admit: 0, pickup: ms, container: null, repo: 0, prep: 0, boot: 0, precall: 0 } });
+  const r = startupReport([...[1000, 2000, 3000, 4000, 10000].map((ms) => ({ arm: "codex", startup: s(ms) })), { arm: "codex", startup: null }, { arm: "pi", startup: s(500) }]);
+  expect(r["codex"]?.to_model).toEqual({ n: 5, median_s: 3, p90_s: 10 });
+  expect(r["codex"]?.to_tool).toEqual({ n: 5, median_s: 4, p90_s: 11 });
+  expect(r["codex"]?.container).toEqual({ n: 0, median_s: null, p90_s: null });
+  expect(r["pi"]?.to_model).toEqual({ n: 1, median_s: 0.5, p90_s: 0.5 });
+});
+
+test("the runtime table gives each boundary per arm and task, cold and with the boot parts taken out", () => {
+  const s = (k: number): Startup => ({ toModelMs: 10000 * k, toToolMs: 12000 * k, toDoneMs: 30000 * k, parts: { admit: 100, pickup: 900, container: 2000, repo: 1000, prep: 0, boot: 1000, precall: 10000 * k - 5000 } });
+  const rows = table([{ id: "trivial-01", arm: "pi", startup: s(1) }, { id: "trivial-02", arm: "pi", startup: null }, { id: "steward-01", arm: "pi", startup: s(2) }]);
+  const cold = rows.find((r) => r.task === "trivial" && r.condition === "cold");
+  expect(cold).toMatchObject({ arm: "pi", runs: 2, untimed: 1, box: { n: 1, median_s: 3 }, ready: { median_s: 5 }, model: { median_s: 10 }, tool: { median_s: 12 }, done: { median_s: 30 } });
+  const warm = rows.find((r) => r.task === "trivial" && r.condition !== "cold");
+  expect(warm).toMatchObject({ box: { median_s: 0.1 }, ready: { median_s: 1.1 }, model: { median_s: 6.1 }, done: { median_s: 26.1 } });
+  expect(rows.find((r) => r.task === "steward" && r.condition === "cold")?.model.median_s).toBe(20);
 });

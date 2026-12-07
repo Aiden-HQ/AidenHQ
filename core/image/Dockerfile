@@ -182,6 +182,21 @@ RUN npm i -g --before=2026-11-21 @anthropic-ai/claude-code@2.1.330 && npm cache 
 # The flags that keep an @path's file out of a model call still work on this version (claude-check.ts).
 COPY core/image/claude-check.ts /tmp/claude-check.ts
 RUN bun /tmp/claude-check.ts && rm /tmp/claude-check.ts
+# pi 1.7.0 (@earendil-works/pi-coding-agent, published 2026-11-27, dependencies as of 2026-11-28): the pi harness, in RPC mode
+# (core/image/runner/harness-pi.ts), install scripts off. Like deepsec's copy it pins cross-spawn 7.0.6 and minimatch 11.0.3, so
+# deepsec-deps/ replaces both, asserted. Its CLI is one bundle that inlines cross-spawn, so the replaced copy is unreferenced but
+# still recorded; pi 1.8.0 drops both pins (7 days old on 2026-12-10).
+RUN npm i -g --ignore-scripts --before=2026-11-28 @earendil-works/pi-coding-agent@1.7.0 && npm cache clean --force \
+    && (cd /opt/deepsec-deps && bun install --frozen-lockfile --ignore-scripts) \
+    && P="$(npm root -g)/@earendil-works/pi-coding-agent/node_modules" && M="$P/minimatch" \
+    && rm -rf "$P/cross-spawn" && cp -a /opt/deepsec-deps/node_modules/cross-spawn "$P/cross-spawn" \
+    && rm -rf "$M" && cp -a /opt/deepsec-deps/node_modules/minimatch "$M" \
+    && for d in brace-expansion balanced-match @isaacs/nonrecursive-glob-match; do \
+         mkdir -p "$M/node_modules/$(dirname "$d")" && cp -a "/opt/deepsec-deps/node_modules/$d" "$M/node_modules/$d"; \
+       done \
+    && test "$(find "$P" -path '*/cross-spawn/package.json' | xargs -n1 jq -r .version | sort -u)" = 7.1.1 \
+    && test "$(find "$P" -path '*/minimatch/package.json' | xargs -n1 jq -r .version | sort -u)" = 11.0.9 \
+    && rm -rf /opt/deepsec-deps/node_modules && pi --version | grep -qx 1.7.0
 # Login shells (Codex runs `bash -lc`) reset PATH: put the box's own folders back.
 RUN { echo 'case ":$PATH:" in *:/opt/aidenhq/bin:*) ;; *) PATH="/opt/aidenhq/bin:/opt/rust/cargo/bin:/usr/lib/postgresql/18/bin:$PATH" ;; esac'; \
       echo 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$PATH:$HOME/.local/bin:$HOME/.bun/bin:$HOME/go/bin" ;; esac'; } > /etc/profile.d/aidenhq-path.sh
@@ -222,7 +237,7 @@ COPY core/image/home/pnpm-config.yaml /etc/aidenhq/home/.config/pnpm/config.yaml
 COPY core/image/home/pnpm-rc /etc/aidenhq/home/.config/pnpm/rc
 RUN chmod -R a+rX /etc/aidenhq /etc/uv /etc/pip.conf /opt/aidenhq
 # The checks, writing nothing: the tools exist and Chrome launches.
-RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in git jq yq rg fdfind psql sqlite3 curl ffmpeg convert shellcheck xxd node bun pnpm python3 uv go cargo make tmux ttyd gitleaks syft grype aidenhq-sbom codex claude deepsec gh agent-browser chromium ui-review initdb aidenhq-session; do \
+RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in git jq yq rg fdfind psql sqlite3 curl ffmpeg convert shellcheck xxd node bun pnpm python3 uv go cargo make tmux ttyd gitleaks syft grype aidenhq-sbom codex claude pi deepsec gh agent-browser chromium ui-review initdb aidenhq-session; do \
       command -v "$c" >/dev/null || { echo "$c isn't installed" >&2; exit 1; }; \
     done \
  && node -e 'require("/opt/aidenhq/ui-review/node_modules/playwright-core").chromium.launch({ executablePath: process.env.AGENT_BROWSER_EXECUTABLE_PATH }).then((b) => b.close())' \

@@ -57,7 +57,7 @@ export type CodeResult = z.infer<typeof CodeResult>;
 
 // What the session runs: the harness, its model and effort, and the models it may call. `provider` is where its calls go:
 // OpenRouter through the box gateway, or `claude`, the owner's Claude plan, which the unmodified CLI calls itself.
-export type SessionHarness = { harness: "codex" | "claude"; model: string; effort: string; models: string[]; provider: "openrouter" | "claude" };
+export type SessionHarness = { harness: "codex" | "claude" | "pi"; model: string; effort: string; models: string[]; provider: "openrouter" | "claude" };
 type SessionDeps = {
   store: Store;
   codeHost: CodeHost;

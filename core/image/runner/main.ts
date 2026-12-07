@@ -8,9 +8,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { SessionResult, SessionSpec, setupDecl } from "../../launcher/protocol.ts";
 import { checkpointer, restore } from "./checkpoint.ts";
 import { gatherEvidence } from "./evidence.ts";
-import { CONTINUE, installSkills, isHarness, lineSink, loadSession, redact, runHarness, type Harness, type HarnessResult } from "./harness.ts";
+import { CONTINUE, installSkills, isHarness, lineSink, loadSession, MARK, redact, runHarness, type Harness, type HarnessResult } from "./harness.ts";
 import { claude } from "./harness-claude.ts";
 import { codex } from "./harness-codex.ts";
+import { pi } from "./harness-pi.ts";
 import { ensureIdentity, seedHome } from "./home.ts";
 import { git, killGroup, run } from "./proc.ts";
 
@@ -37,7 +38,7 @@ const budget = () => Math.max(1000, DEADLINE.getTime() - Date.now() - 5_000);
 
 // The seam: the image's own adapters, or the module a deployment names (the sandbox tests' fake).
 async function loadHarness(spec: SessionSpec, module: string | undefined): Promise<Harness> {
-  if (!module) return spec.harness === "codex" ? codex : claude;
+  if (!module) return { codex, claude, pi }[spec.harness];
   const m: unknown = await import(module);
   if (typeof m === "object" && m !== null && "default" in m && isHarness(m.default)) return m.default;
   throw new Failed(`${module} does not default-export a harness`);
@@ -164,6 +165,7 @@ async function summary(base: string): Promise<Pick<SessionResult, "head" | "dirt
 
 async function main() {
   mkdirSync(OUT, { recursive: true });
+  progress(MARK.runner);
   mkdirSync(STATE, { recursive: true });
   let spec: SessionSpec;
   try {
@@ -199,8 +201,9 @@ async function main() {
   try {
     const token = env.AIDENHQ_SANDBOX_TOKEN;
     if (!token) throw new Failed("AIDENHQ_SANDBOX_TOKEN is not set");
-    progress("syncing the repo");
+    progress(MARK.syncing);
     await syncRepo(spec);
+    progress(MARK.synced);
     if (spec.resumeFrom) {
       progress(`restoring checkpoint ${spec.resumeFrom.checkpoint}`);
       await restore({ repo: REPO, from: join(IN, "checkpoint"), stateDir: STATE });

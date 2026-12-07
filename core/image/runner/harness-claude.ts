@@ -71,6 +71,7 @@ export const claude: Harness = {
         } catch {
           return;
         }
+        if (e.type === "system" && e.subtype === "init") proc.ready();
         if (e.type === "system" && e.subtype === "init" && e.session_id) saveSession(o.stateDir, (session = e.session_id));
         if (e.type === "result") {
           // The turn is over: closing stdin ends the stream-json session so the process exits.
@@ -79,7 +80,7 @@ export const claude: Harness = {
           if (typeof e.total_cost_usd === "number" && e.total_cost_usd >= 0) outcome.cost = e.total_cost_usd;
         }
         if (e.type === "assistant") {
-          for (const c of e.message?.content ?? []) if (c.type === "tool_use" && c.name) o.progress(c.name);
+          for (const c of e.message?.content ?? []) if (c.type === "tool_use" && c.name) proc.tool(c.name);
         }
       },
     });

@@ -98,7 +98,7 @@ test("a run's shell reads its files, keeps its scratch, honours the timeout and 
       return {};
     });
     await x.task(agent);
-    await until("the run's three commands", () => out.length === 3 || undefined, 120_000);
+    await until("the run's three commands", async () => out.length === 3 || undefined, 120_000);
     expect(out[0]?.exitCode).toBe(0);
     expect(out[0]?.output).toContain("the deploy runs at 09:00");
     // A file's name is one safe path segment.

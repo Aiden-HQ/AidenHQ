@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { parse } from "yaml";
 import { z } from "zod";
 import { STORE_DIR } from "../run.ts";
 
@@ -39,6 +40,15 @@ const brief = (prompt: string) => {
 
 const git = (mirror: string, ...args: string[]) => execFileSync("git", args, { cwd: mirror, encoding: "utf8", maxBuffer: 1 << 28 }).trim();
 
+const declaresCheck = (mirror: string, base: string) => {
+  try {
+    const ev = parse(git(mirror, "show", `${base}:.aidenhq/computer.yaml`))?.evidence;
+    return Boolean(ev?.typecheck || ev?.test);
+  } catch {
+    return false;
+  }
+};
+
 // A small seeded generator (mulberry32): the draw is reproducible.
 function rng(seed: number) {
   let a = seed;
@@ -71,7 +81,8 @@ export function firstJobs(dir: string) {
 }
 
 // `mirror` is a bare clone with every pull head fetched (`+refs/pull/*/head:refs/pull/*/head`).
-export function build(o: { dir: string; mirror: string; seed: number; dev: number; test: number }): Item[] {
+// `declared` keeps only items whose base declares a check, as a session reads it from the base's `.aidenhq/computer.yaml`.
+export function build(o: { dir: string; mirror: string; seed: number; dev: number; test: number; declared?: boolean }): Item[] {
   const jobs = firstJobs(o.dir);
   const prs = execFileSync("gh", ["api", "--paginate", `repos/${REPO}/pulls?state=all&per_page=100`, "--jq", '.[] | [.number, .head.ref, .state, (.merged_at != null)] | @tsv'], { encoding: "utf8", maxBuffer: 1 << 28 })
     .split("\n").filter(Boolean).map((l) => l.split("\t"));
@@ -106,6 +117,7 @@ export function build(o: { dir: string; mirror: string; seed: number; dev: numbe
     const stat = git(o.mirror, "diff", "--numstat", base, head).split("\n").filter(Boolean).map((l) => l.split("\t"));
     const changed = stat.reduce((n, [a = "0", r = "0"]) => n + (Number(a) || 0) + (Number(r) || 0), 0);
     if (stat.length === 0 || stat.length > 20 || changed < 5 || changed > 600) continue;
+    if (o.declared && !declaresCheck(o.mirror, base)) continue;
     candidates.push({ id: `${id}`, identifier: id, pr: Number(num), merged: merged === "true", base, head: git(o.mirror, "rev-parse", head), brief: job.brief, changed, files: stat.length });
   }
   // Terciles of the pushed diff size; jobs on unmerged PRs stay in their natural share.
@@ -140,11 +152,11 @@ export function build(o: { dir: string; mirror: string; seed: number; dev: numbe
 }
 
 if (import.meta.main) {
-  const { values } = parseArgs({ options: { mirror: { type: "string" }, dev: { type: "string", default: "6" }, test: { type: "string", default: "24" }, seed: { type: "string", default: "20261207" } } });
+  const { values } = parseArgs({ options: { mirror: { type: "string" }, dev: { type: "string", default: "6" }, test: { type: "string", default: "24" }, seed: { type: "string", default: "20261207" }, declared: { type: "boolean" }, out: { type: "string" } } });
   if (!values.mirror) throw new Error("--mirror <bare clone of the product repo, with the pull heads fetched>");
   const seed = Number(values.seed);
-  const items = build({ dir: STORE_DIR, mirror: values.mirror, seed, dev: Number(values.dev), test: Number(values.test) });
-  writeFileSync(join(STORE_DIR, "coding-eval-set.json"), JSON.stringify({ repo: REPO, seed, items }), { mode: 0o600 });
+  const items = build({ dir: STORE_DIR, mirror: values.mirror, seed, dev: Number(values.dev), test: Number(values.test), declared: values.declared === true });
+  writeFileSync(values.out ?? join(STORE_DIR, "coding-eval-set.json"), JSON.stringify({ repo: REPO, seed, items }), { mode: 0o600 });
   const by = (split: string) => items.filter((i) => i.split === split);
   console.log(`dev ${by("dev").length}, test ${by("test").length}; test strata ${[0, 1, 2].map((s) => by("test").filter((i) => i.stratum === s).length).join("/")}; unmerged ${items.filter((i) => !i.merged).length}`);
 }

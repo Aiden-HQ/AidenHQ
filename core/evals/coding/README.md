@@ -1,6 +1,6 @@
 # Coding eval: which harness is the default
 
-Task 10 of the phase 6 plan. It runs the same recorded coding tasks through each harness arm (`codex`, `claude`), both on
+Task 10 of the phase 6 plan. It runs the same recorded coding tasks through each harness arm (`codex`, `claude`, `pi`), all on
 `~deepseek/deepseek-flash-latest` at high effort through the real kernel, launcher, gateway and computer image, and picks
 the default harness (`openRouterHarness` in `src/sandbox/session.ts`) by the rule below. It runs on a throwaway Linux VM
 (Docker, 16 vCPU or more), never on the live server; the private fixture store never leaves the owner's machine except as
@@ -80,6 +80,27 @@ status for each pass applies the rule. Both adapters stay.
 
 Today's arm (the recorded jobs' own outputs and CI), the "matches today" cost gate, the frozen-kernel dependency, and the
 restart trials (3 kernel kills, 2 `systemctl restart docker`) are follow-ups. Phase 6 does not close on this PR's pick alone.
+
+## Startup timing
+
+Every record carries `startup` (`startup.ts`): from the `code_session` call to the first model call, split into parts, plus
+the time to the first tool call and to the session's end. Each part runs between two timestamps that already exist:
+
+| Part | From | To |
+| --- | --- | --- |
+| admit | the call (the parent's clock) | the sandbox row's `queued_at` |
+| pickup | `queued_at` | the launcher writing `session.json`, just before `docker run` (its mtime) |
+| container | `session.json` | the runner's `runner started` progress line (gVisor boot and the runner's own start) |
+| repo | `syncing the repo` | `repo synced` (bundle fetch and unpack) |
+| prep | `repo synced` | `harness started` (skills, setup, services) |
+| boot | `harness started` (spawn) | `harness ready` (the harness has the prompt) |
+| precall | `harness ready` | the first model call's spend row (`core.spend.at` under the session's envelope) |
+
+The first tool call is the runner's `first tool call` line. A relaunched session has no timing (its first start is gone).
+`report.ts` prints the median and p90 per arm of every part and total before grading; `--timing` prints only that, with no
+key. `runtime-timing.ts` times whole runs (to box start, harness ready, first model call, first tool call and done) on a
+trivial task and a recorded Fleet Steward prompt, cold and pre-booted (derived), over at least 10 runs; its header has the
+command.
 
 ## Run
 

@@ -17,7 +17,7 @@ export type HarnessOpts = {
   log(chunk: string): void;
 };
 export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string };
-export type Harness = { name: "codex" | "claude"; run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> };
+export type Harness = { name: SessionSpec["harness"]; run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> };
 
 // An adapter writes the session id here the moment it knows it, so it travels in the checkpoint's harness.tar.
 const SESSION_FILE = "aidenhq-session";
@@ -68,6 +68,10 @@ export function lineSink(write: (s: string) => void) {
   };
 }
 
+// The startup boundaries the runner writes to progress.jsonl, each once per generation (the coding eval times a session's
+// start from them). `tool` comes before the first tool's own line.
+export const MARK = { runner: "runner started", syncing: "syncing the repo", synced: "repo synced", spawned: "harness started", ready: "harness ready", tool: "first tool call" } as const;
+
 export const isHarness = (x: unknown): x is Harness => typeof x === "object" && x !== null && "run" in x && typeof x.run === "function" && "name" in x;
 
 const KILL_GRACE_MS = 10_000;
@@ -76,6 +80,9 @@ const KILL_GRACE_MS = 10_000;
 export function startProcess(argv: string[], o: HarnessOpts & { cwd: string; env: NodeJS.ProcessEnv; onLine(line: string): void }) {
   const [cmd = "", ...args] = argv;
   const child: ChildProcess = spawn(cmd, args, { cwd: o.cwd, env: o.env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  o.progress(MARK.spawned);
+  let ready = false;
+  let tooled = false;
   let timedOut = false;
   let killer: ReturnType<typeof setTimeout> | undefined;
   // SIGTERM, then SIGKILL to the group after a grace: a harness that ignores the first still ends.
@@ -105,7 +112,20 @@ export function startProcess(argv: string[], o: HarnessOpts & { cwd: string; env
       resolve(code);
     });
   });
-  return { child, exited, timedOut: () => timedOut };
+  return {
+    child, exited, timedOut: () => timedOut,
+    // The harness has the prompt and is about to make its first model call.
+    ready: () => {
+      if (!ready) o.progress(MARK.ready);
+      ready = true;
+    },
+    // A tool call started: its own line, after the first-tool mark the first time.
+    tool: (line: string) => {
+      if (!tooled) o.progress(MARK.tool);
+      tooled = true;
+      o.progress(line);
+    },
+  };
 }
 
 // The parent agent's skills, read-only, in the harness home's skills folder (both harnesses read it from there).
