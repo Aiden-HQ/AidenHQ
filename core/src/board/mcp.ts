@@ -14,7 +14,7 @@ import type { Store } from "../store/index.ts";
 import { InputError, isRaw, isRefusal, refusalBody, type AnyRoute, type Method, type RawRoute, type Route } from "./route.ts";
 
 /** Every owner tool name, this phase's and later phases': a module page whose opener or tool takes one fails its manifest load. */
-export const OWNER_TOOLS = ["status", "ask", "tasks", "get_task", "create_task", "update_task", "approvals", "decide", "fleet", "modules", "change_settings", "update", "connect", "teammates", "set_up_teammate", "notify_test", "finish_onboarding", "apps", "app_session", "app_build_update", "costs", "build_guide", "build_kit", "source_sample", "propose_module"] as const;
+export const OWNER_TOOLS = ["status", "ask", "tasks", "get_task", "create_task", "update_task", "approvals", "decide", "fleet", "modules", "change_settings", "update", "connect", "attach_file", "teammates", "set_up_teammate", "notify_test", "finish_onboarding", "apps", "app_session", "app_build_update", "costs", "build_guide", "build_kit", "source_sample", "propose_module"] as const;
 export type OwnerToolName = (typeof OWNER_TOOLS)[number];
 const RESERVED: ReadonlySet<string> = new Set(OWNER_TOOLS);
 export const VIEW_MIME = "text/html;profile=mcp-app";
@@ -263,9 +263,16 @@ function boardTools(): OwnerTool[] {
     ownerTool({
       name: "status",
       description: "What needs the owner now: tasks waiting on them, pending decisions, failed work, who they wait on, what changed since they last looked, Get started's state and the team. The place to start.",
-      input: z.object({}),
+      input: z.object({ needs_from: z.number().int().min(0).max(100_000).optional().describe("Read the needs-you rows from this offset on (Home lists the newest ten; each answer's next_offset reads on)") }),
       access: "read",
-      async run(c) {
+      async run(c, a) {
+        if (a.needs_from !== undefined) {
+          const page = await c.call("GET", "/api/home/needs", { input: { offset: String(a.needs_from), limit: "50" } });
+          if (fail(page)) return page;
+          const n = z.object({ total: z.number(), rows: z.array(Obj) }).parse(page);
+          const next = a.needs_from + n.rows.length;
+          return { text: `${n.rows.length} of ${n.total} need you, from ${a.needs_from}.`, data: { needs: n, next_offset: next < n.total && n.rows.length > 0 ? next : null } };
+        }
         const home = await c.call("GET", "/api/home");
         if (fail(home)) return home;
         const h = z.object({ needs: z.object({ total: z.number() }), waiting: z.object({ total: z.number() }) }).loose().parse(home);
@@ -444,6 +451,19 @@ function boardTools(): OwnerTool[] {
           if (fail(rec)) return refuse(rec.code, `${t.identifier} was created, but its repeat was refused (${rec.why}): change that task with update_task instead of creating another`);
         }
         return { text: `Created ${t.identifier}.`, data: t };
+      },
+    }),
+    ownerTool({
+      name: "attach_file",
+      description: "Attach one file to a task (a design reference or screenshot the task's agent should work from): the task id or identifier, the file's `name` and `mime`, and its bytes as base64 `data` (1 byte to 25 MB).",
+      input: z.object({ id: TaskRefIn, name: z.string().trim().min(1).max(200), mime: z.string().min(1).max(100), data: z.string().min(1).max(36_000_000) }),
+      access: "write",
+      async run(c, a) {
+        const id = await taskId(c, a.id);
+        if (fail(id)) return id;
+        const r = await c.call("POST", "/api/tasks/:id/attachments", { params: { id }, input: { name: a.name, mime: a.mime, data: a.data } });
+        if (fail(r)) return r;
+        return { text: `Attached ${a.name} to ${a.id}.`, data: { task: id, file: z.object({ id: z.string() }).parse(r).id } };
       },
     }),
     ownerTool({
@@ -718,7 +738,7 @@ const isRoute = (r: AnyRoute): r is Route => !isRaw(r);
 const SLUG = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 // Every Board route a tool calls: a missing one fails at start, not on the owner's first call.
 const NEEDS = [
-  "GET /api/home", "GET /api/board", "GET /api/search", "GET /api/tasks/:id", "POST /api/tasks", "POST /api/tasks/:id/comments", "POST /api/tasks/:id/close",
+  "GET /api/home", "GET /api/home/needs", "POST /api/tasks/:id/attachments", "GET /api/board", "GET /api/search", "GET /api/tasks/:id", "POST /api/tasks", "POST /api/tasks/:id/comments", "POST /api/tasks/:id/close",
   "POST /api/tasks/:id/reopen", "POST /api/tasks/:id/plan", "POST /api/tasks/:id/assign", "POST /api/tasks/:id/merge", "POST /api/tasks/:id/recurring",
   "POST /api/tasks/:id/retry", "POST /api/tasks/:id/read", "GET /api/writes", "GET /api/writes/:id", "POST /api/decisions/:id/decide", "GET /api/agents",
   "GET /api/agents/:key", "POST /api/agents/:key/chat", "GET /api/settings", "POST /api/settings", "POST /api/get-started", "GET /api/costs",
