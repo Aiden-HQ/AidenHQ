@@ -1,6 +1,6 @@
 import { noInstanceDetails, withoutInstanceDetails, z } from "@aidenhq/core-sdk";
 import { Refused, request, splitRepo, type GitHub } from "./client.ts";
-import { ownNote, publishable } from "./codehost.ts";
+import { publishable } from "./codehost.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { publicText } from "./scrub.ts";
 import { read, write, type Read, type Write } from "./tool.ts";
@@ -14,7 +14,7 @@ const repoArg = z.string().min(3).max(201).describe("owner/repo");
 const number = z.number().int().min(1).max(9_999_999_999);
 const head = z.string().regex(SHA).describe("The head commit it is for (40 hex): nothing is sent once the PR has moved past it");
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
-// A note's marker: one hidden line, so the same note is found and edited in place.
+// A note's marker: one hidden first line, so code review never reads the note as an answer and a check can find it.
 const MARKER = /^aidenhq-[a-z][a-z-]{0,40}$/;
 
 const Pull = z.looseObject({
@@ -131,27 +131,24 @@ export const upkeepWrites: Record<string, Write> = {
     },
   ),
   pr_note: write(
-    "Post or edit in place one note of yours on a pull request, signed by you: the note is found by its `marker` (one per PR and marker), so a later call replaces its text instead of adding a comment.",
-    z.object({ repo: repoArg, number, marker: z.string().regex(MARKER), body: z.string().min(1).max(20_000), comment: z.number().int().positive().optional().describe("Set by the code host") }),
+    "Post a note of yours on a pull request, signed by you: a new comment every time, never an edit. It opens with `<!-- marker -->`, so code review never reads it as an answer and a later check can find it.",
+    z.object({ repo: repoArg, number, marker: z.string().regex(MARKER), body: z.string().min(1).max(20_000) }),
     async (a, { ctx }) => {
       const { owner, name } = splitRepo(a.repo);
       // The signed text as it will be sent: the product repo's public text holds no owner data, and no thread gets the instance's.
       const p = await publicTerms(ctx);
       if (p.repo === `${owner}/${name}`.toLowerCase()) signedClean(a.body, p.terms, "note");
       noInstanceDetails(a.body, "note", deny);
-      const body = { body: a.body };
-      return { requests: [a.comment ? request("PATCH", `/repos/${owner}/${name}/issues/comments/${a.comment}`, body) : request("POST", `/repos/${owner}/${name}/issues/${a.number}/comments`, body)] };
+      return { requests: [request("POST", `/repos/${owner}/${name}/issues/${a.number}/comments`, { body: a.body })] };
     },
-    async (a, { gh, ctx }) => {
+    async (a, { ctx }) => {
       const { owner, name } = splitRepo(a.repo);
       const repo = `${owner}/${name}`;
       const mark = `<!-- ${a.marker} -->`;
       const text = withoutInstanceDetails(a.body.startsWith(mark) ? a.body.slice(mark.length).trimStart() : a.body);
       const p = await publicTerms(ctx);
       const clean = p.repo === repo.toLowerCase() ? publicText(text, p.terms, "note") : text;
-      // The comment to edit is read from GitHub every time, never taken from the caller.
-      const comment = (await ownNote(gh, owner, name, a.number, a.marker))?.id;
-      return { repo, number: a.number, marker: a.marker, body: `${mark}\n${clean}`, ...(comment ? { comment } : {}) };
+      return { repo, number: a.number, marker: a.marker, body: `${mark}\n${clean}` };
     },
   ),
   pr_assign: write(

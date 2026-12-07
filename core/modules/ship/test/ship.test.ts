@@ -23,7 +23,7 @@ const op = async (x: ShipWorld, name: string, input: unknown) => {
 };
 const feed = async (x: ShipWorld, ...events: unknown[]) => (await op(x, "subscriber:ship.on_github", { events })) as Out[];
 const taskEvent = async (x: ShipWorld, kind: string, taskId: string, markers: string[] = []) => (await op(x, "subscriber:ship.on_task", { events: [{ position: String(pos++), kind, taskId, body: { number: 5, markers } }] })) as Out[];
-const tick = async (x: ShipWorld) => (await op(x, "subscriber:ship.on_tick", { events: [{ position: String(pos++), source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] })) as Out[];
+const tick = async (x: ShipWorld) => (await op(x, "subscriber:ship.on_ship", { events: [{ position: String(pos++), source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] })) as Out[];
 const rows = async (x: ShipWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
 const ship = { defaults: "cautious", repos: { [REPO]: "cautious" } };
 const calls = (out: Out[], tool: string) => out.filter((e) => e.kind === "call" && e.tool === tool).map((e) => e.args as Out);
@@ -71,7 +71,7 @@ test("an adopted PR's red checks are re-run once, then fixed through code_sessio
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("closed");
 });
 
-test("a member's PR gets one status note at hand-off, edited only when Ship's state changes, and a fleet PR none", async () => {
+test("a member's PR gets a status note at hand-off and a new one only when Ship's state changes, and a fleet PR none", async () => {
   h = await shipWorld();
   await h.setting("ship", ship);
   await h.facts({ checks: { state: "pending", failing: 0 } });
@@ -269,6 +269,60 @@ test("a resync and the tick round the PRs waiting on time: a refused merge is as
   expect(calls(await tick(h), "pr_merge")).toEqual([]);
   await h.db.owner.pool.query("update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes'");
   expect(calls(await tick(h), "pr_merge")).toEqual([{ repo: REPO, number: 22, head: "h1", ask: expect.stringMatching(/^ship:/) }]);
+  // Asked three times at one head and still not merged: a person is told, loudly, rather than asked forever.
+  await h.db.owner.pool.query("update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes'");
+  expect(calls(await tick(h), "pr_merge")).toHaveLength(1);
+  await h.db.owner.pool.query("update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes'");
+  const held = await tick(h);
+  expect(calls(held, "pr_merge")).toEqual([]);
+  // Told on the PR, where a person reads it; the PR's task is not commented, so its agent is not woken to push.
+  expect(calls(held, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("did not merge it after 3 asks") })]);
+  expect(held.filter((e) => e.kind === "comment")).toEqual([]);
+  expect((await rows(h, "select state, held_kind from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_kind: "stall" });
+});
+
+const outcome = (x: ShipWorld, tool: string, args: Out, result: string, why: string) =>
+  op(x, "subscriber:ship.on_ship", { events: [{ position: String(pos++), source: "ship", kind: "call.outcome", actor: { kind: "system" }, body: { position: "1", connection: "github", tool, args, outcome: result, why } }] }) as Promise<Out[]>;
+
+test("a merge GitHub refused holds the PR at once, said on the PR; nothing wakes the PR's task or its agent", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1" });
+  expect(await feed(h, event("pull_request.opened", { number: 24, head: "h1" }, { author: "aidenhq" }))).toEqual([merge(24, "h1")]);
+  // A refusal before sending, or at a head Ship no longer holds, changes nothing: the merge is asked again later.
+  expect(await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h1" }, "refused", "refused (refused): not ready")).toEqual([]);
+  expect(await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h0" }, "failed", "failed: no")).toEqual([]);
+  // GitHub's own no at the asked head: held, said on the PR; no comment, enqueue or task reaches an agent.
+  const held = await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h1" }, "failed", "failed: GitHub 405: Required status check is expected");
+  expect(held.filter((e) => e.kind !== "call")).toEqual([]);
+  expect(calls(held, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused the merge: GitHub 405") })]);
+  expect((await rows(h, "select state, held_kind from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_kind: "stall" });
+});
+
+test("every wait Ship makes is bounded: an update that never lands, wedged checks that stay running and a retarget that never takes hold the PR", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1", behind: true });
+  expect(calls(await feed(h, event("pull_request.opened", { number: 25, head: "h1" }, { author: "aidenhq" })), "pr_update_branch")).toHaveLength(1);
+  expect(calls(await feed(h, event("status", { head: "h1", prs: [25] })), "pr_update_branch")).toEqual([]);
+  await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '11 minutes' where kind = 'update'");
+  expect(await feed(h, event("status", { head: "h1", prs: [25] }))).toContainEqual(expect.objectContaining({ kind: "comment", body: expect.stringContaining("branch update did not bring the base in") }));
+  // A new head resumes it; its checks stay running 20 minutes after the stuck jobs were re-run: held.
+  await h.facts({ task: "t1", head: "h2", checks: { state: "pending", failing: 0 } });
+  await feed(h, event("pull_request.synchronize", { number: 25, head: "h2" }));
+  await h.db.owner.pool.query("update mod_ship.adoptions set head_at = now() - interval '21 minutes'");
+  expect(calls(await feed(h, event("status", { head: "h2", prs: [25] })), "pr_rerun")).toHaveLength(1);
+  await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '21 minutes' where kind = 'unwedge'");
+  expect(await feed(h, event("status", { head: "h2", prs: [25] }))).toContainEqual(expect.objectContaining({ kind: "comment", body: expect.stringContaining("still had not finished") }));
+  // A retarget asked three times that never takes: held.
+  await h.facts({ task: "t1", head: "h3", retarget: true });
+  await feed(h, event("pull_request.synchronize", { number: 25, head: "h3" }));
+  for (let i = 0; i < 2; i++) {
+    await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '11 minutes' where kind = 'retarget'");
+    expect(calls(await feed(h, event("status", { head: "h3", prs: [25] })), "pr_retarget")).toHaveLength(1);
+  }
+  await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '11 minutes' where kind = 'retarget'");
+  expect(await feed(h, event("status", { head: "h3", prs: [25] }))).toContainEqual(expect.objectContaining({ kind: "comment", body: expect.stringContaining("did not land after 3 asks") }));
 });
 
 test("the tick nudges a quiet person's PR in fixed words, closes it bound to its head and quiet spell, and sweeps branches daily", async () => {

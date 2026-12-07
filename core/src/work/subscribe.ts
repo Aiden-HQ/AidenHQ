@@ -56,6 +56,9 @@ export const Effect = z.discriminatedUnion("kind", [
   // (`{ position, task, outcome: "stopped" | "idle" | "refused", why? }`).
   z.strictObject({ kind: z.literal("stop"), position, agent: z.string().min(1) }),
   z.strictObject({ kind: z.literal("emit"), position, event: z.string().min(1).max(200), body: z.unknown() }),
+  // A module's own write, as its `calls.as` agent: one that does not deliver comes back to the module alone, as its own
+  // `call.outcome` event (`{ position, connection, tool, args, outcome: "refused" | "failed" | "unknown", why }`). It is
+  // recorded with no task, so it wakes no agent: the module decides what a refusal means.
   z.strictObject({ kind: z.literal("call"), position, connection: z.string().min(1), tool: z.string().min(1), args: z.unknown() }),
 ]);
 export type Effect = z.infer<typeof Effect>;
@@ -92,10 +95,11 @@ const BATCH = 100;
 // The kernel events a subscriber may read: the task lifecycle, with its public body, and a check run's end (its id and
 // verdict only: its record is read through `checks.result`, by the module that started it).
 const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.done", "task.cancelled", "check.finished"]);
-// A module's reply and stop receipts reach only that module's own subscriptions.
+// A module's reply, stop and call receipts reach only that module's own subscriptions.
 const RECEIPT = "reply.outcome";
 const STOP_RECEIPT = "stop.outcome";
-const receipt = (e: Pick<Logged, "kind" | "actor" | "sourceId">) => (e.kind === RECEIPT || e.kind === STOP_RECEIPT) && emitted(e);
+const CALL_RECEIPT = "call.outcome";
+const receipt = (e: Pick<Logged, "kind" | "actor" | "sourceId">) => (e.kind === RECEIPT || e.kind === STOP_RECEIPT || e.kind === CALL_RECEIPT) && emitted(e);
 
 // An event routine runs only while its schedule row allows: not paused, its agent enabled, every connection it needs
 // connected. Its events batch to the earliest cron slot of its lines (none: as they arrive). `s` is the subscription.
@@ -705,9 +709,13 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
       case "emit":
         await append(w.tx, w.ws, { source: s.module, sourceId: k, kind: e.event, actor: { kind: "system" }, body: e.body ?? null });
         break;
-      case "call":
-        if (result && result.kind !== "ok") await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: ${e.connection} ${e.tool} ${result.kind === "refused" ? `refused (${result.code}): ${result.why}` : result.kind === "failed" ? `failed: ${result.error}` : "delivery unknown"}`, position: BigInt(e.position) });
+      case "call": {
+        if (!result || result.kind === "ok") break;
+        const why = result.kind === "refused" ? `refused (${result.code}): ${result.why}` : result.kind === "failed" ? `failed: ${result.error}` : "delivery unknown";
+        await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: ${e.connection} ${e.tool} ${why}`, position: BigInt(e.position) });
+        await append(w.tx, w.ws, { source: s.module, sourceId: `${k}:outcome`, kind: CALL_RECEIPT, actor: { kind: "system" }, body: { position: e.position, connection: e.connection, tool: e.tool, args: e.args, outcome: result.kind, why: why.slice(0, 2_000) } });
         break;
+      }
       default: {
         const never: never = e;
         return never;

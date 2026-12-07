@@ -149,10 +149,10 @@ connections:
     # A GraphQL write answers 200 with `errors` when it did nothing, so a 2xx body holding an `errors` list is not proof it
     # acted (an escaped quote inside a string never matches); an empty body (a 204) is.
     delivered: '^(?![\s\S]*(?:^|[^\\])"errors"\s*:\s*\[)[\s\S]*$'
-    # A merge GitHub refuses as not mergeable (405) or at another head (409) changed nothing.
+    # A merge GitHub refuses (405, whatever its reason: not mergeable, a required check or review missing) or at another
+    # head (409) changed nothing.
     no_effect:
       - status: [405]
-        error: Pull Request is not mergeable
         doc: https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request
       - status: [409]
         error: Head branch was modified
@@ -251,7 +251,6 @@ connections:
           format: json
           routes:
             - POST /repos/[^/]+/[^/]+/issues/\d+/comments
-            - PATCH /repos/[^/]+/[^/]+/issues/comments/\d+
           content: { arg: body, at: /body }
           only: { body: [body] }
       pr_assign:

@@ -92,6 +92,13 @@ test("a member's ship label adopts a green PR and it merges through the gated pr
   // The hand-off's status note went out signed as Ship's own agent.
   const note = await until("the status note", async () => sent(w, /\/issues\/7\/comments$/)[0], 30_000);
   expect(String(json(note).body)).toMatch(/^<!-- aidenhq-ship -->\n[\s\S]*aidenhq\.ai/);
+  // A round whose status is unchanged posts nothing more, and no note is ever edited.
+  const delivered = async () => (await w.h.db.owner.pool.query("select 1 from mod_ship.deliveries")).rows.length;
+  const before = await delivered();
+  await feed(w, "check_run.completed", { head: HEAD, prs: [7] });
+  await until("the round", async () => ((await delivered()) > before ? true : undefined), 30_000);
+  expect(sent(w, /\/issues\/7\/comments$/)).toHaveLength(1);
+  expect(sent(w, /\/issues\/comments\//)).toEqual([]);
   const attempts = await w.h.q("select count(*)::int as n from core.attempts a join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id where g.key = 'ship'");
   expect(attempts[0]?.n).toBe(0);
   expect(await w.h.q("select tool, state from core.writes where tool = 'pr_merge'")).toEqual([{ tool: "pr_merge", state: "delivered" }]);
@@ -108,6 +115,37 @@ test("a red check is re-run once at its head, then becomes the Engineer's fix ta
   expect(task).toMatchObject({ key: "engineer", title: expect.stringContaining("fix ci on acme/api#8") });
   expect(sent(w, /rerun-failed-jobs$/)).toHaveLength(1);
 }, 180_000);
+
+test("a merge GitHub refuses holds the PR, said on it, and wakes nobody: the open fix task's agent gets no comment and no run", async () => {
+  let ci = "FAILURE";
+  const w = await shipWorld(() => ci);
+  await feed(w, "pull_request.labeled", { number: 9, label: "ship", actor: "maya", head: HEAD });
+  await until("the re-run", async () => (sent(w, /\/actions\/runs\/77\/rerun-failed-jobs$/).length ? true : undefined), 60_000);
+  await w.h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes'");
+  await feed(w, "check_run.completed", { head: HEAD, prs: [9] });
+  const fix = await until("the fix task", async () => (await w.h.q("select t.id from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id where m.marker like 'ship:fix:acme/api#9:%'"))[0]?.id, 60_000);
+  const seen = async () => ({
+    attempts: Number((await w.h.q("select count(*)::int as n from core.attempts where task_id = $1", [fix]))[0]?.n),
+    inputs: Number((await w.h.q("select count(*)::int as n from core.inputs where task_id = $1", [fix]))[0]?.n),
+    comments: Number((await w.h.q("select count(*)::int as n from core.comments where task_id = $1", [fix]))[0]?.n),
+  });
+  // The fix task's own first run starts on its creation; what follows must add nothing to it.
+  await until("the fix task's run", async () => ((await seen()).attempts > 0 ? true : undefined), 60_000);
+  const before = await seen();
+  // A person fixed it and approved; GitHub refuses the merge Ship asks for.
+  const answer = w.vendor.state.answer;
+  w.vendor.state.answer = (r, n) => (r.method === "PUT" && /\/pulls\/9\/merge$/.test(path(r)) ? { status: 405, body: { message: "Required status check \"deploy\" is expected." } } : answer(r, n));
+  ci = "SUCCESS";
+  await feed(w, "check_run.completed", { head: HEAD, prs: [9] });
+  await until("the refused merge", async () => ((await w.h.q("select 1 from core.writes where tool = 'pr_merge' and state = 'failed'")).length ? true : undefined), 60_000);
+  await until("the hold", async () => ((await w.h.db.owner.pool.query("select 1 from mod_ship.adoptions where number = 9 and state = 'held'")).rows.length ? true : undefined), 60_000);
+  const note = await until("the hold note", async () => sent(w, /\/issues\/9\/comments$/).find((r) => String(json(r).body).includes("GitHub refused the merge")), 60_000);
+  expect(String(json(note).body)).toContain("Required status check");
+  // The write was Ship's own (no task): its outcome reached Ship alone, and the fix task's agent was not woken.
+  expect(await w.h.q("select task_id from core.writes where tool = 'pr_merge'")).toEqual([{ task_id: null }]);
+  expect(await seen()).toEqual(before);
+  expect(sent(w, /\/pulls\/9\/merge$/)).toHaveLength(1);
+}, 240_000);
 
 // Ship's tick, made due now (the kernel's own scheduler posts it), with its daily duties due again.
 const tickNow = async (w: GithubWorld) => {
@@ -127,7 +165,7 @@ test("the tick nudges a quiet PR, then closes it through the gated pr_close with
   await until("both nudges", async () => (w.posted[12]?.length && w.posted[13]?.length ? true : undefined), 60_000);
   await w.h.db.owner.pool.query("update mod_ship.watched set nudged_at = now() - interval '8 days'");
   const long = new Date(Date.now() - 8 * 86_400_000).toISOString();
-  for (const c of [...(w.posted[12] ?? []), ...(w.posted[13] ?? [])]) c.updated_at = long;
+  for (const c of [...(w.posted[12] ?? []), ...(w.posted[13] ?? [])]) Object.assign(c, { created_at: long, updated_at: long });
   await tickNow(w);
   await until("the close", async () => (sent(w, /\/pulls\/12$/).length ? true : undefined), 60_000);
   expect(json(sent(w, /\/pulls\/12$/)[0] as Seen)).toEqual({ state: "closed" });

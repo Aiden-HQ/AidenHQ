@@ -57,25 +57,14 @@ test("a re-run asks only the newest red run of each workflow at the head, and no
   expect(sent(v)).toHaveLength(0);
 }, 90_000);
 
-test("a note is posted once with its marker, signed, then edited in place; an assignment names its login", async () => {
+test("a note is a new comment every time, opening with its marker and signed, never an edit; an assignment names its login", async () => {
   g = await githubWorld({ publish: {} });
   const w = g;
-  const at = "2026-12-01T00:00:00Z";
-  const comments: { id: number; body: string; user: { login: string }; updated_at: string }[] = [{ id: 5, body: "<!-- aidenhq-ship -->\nsomeone else's copy", user: { login: "zed" }, updated_at: at }];
-  w.vendor.state.answer = (r) => {
-    const p = path(r);
-    if (p === "/user") return { status: 200, body: { login: "owner" } };
-    if (p === "/repos/acme/api/issues/7/comments" && r.method === "GET") return { status: 200, body: comments };
-    if (p === "/repos/acme/api/issues/7/comments" && r.method === "POST") {
-      comments.push({ id: 9, body: String(json(r).body), user: { login: "owner" }, updated_at: at });
-      return { status: 201, body: { id: 9 } };
-    }
-    return { status: 200, body: {} };
-  };
+  w.vendor.state.answer = () => ({ status: 201, body: { id: 9 } });
   expect(await w.call("pr_note", { repo: "acme/api", number: 7, marker: "aidenhq-ship", body: "Ship is working on it." })).toMatchObject({ kind: "ok" });
   expect(await w.call("pr_note", { repo: "acme/api", number: 7, marker: "aidenhq-ship", body: "Ship asked to merge it." })).toMatchObject({ kind: "ok" });
   const writes = sent(w);
-  expect(writes.map((r) => [r.method, path(r)])).toEqual([["POST", "/repos/acme/api/issues/7/comments"], ["PATCH", "/repos/acme/api/issues/comments/9"]]);
+  expect(writes.map((r) => [r.method, path(r)])).toEqual([["POST", "/repos/acme/api/issues/7/comments"], ["POST", "/repos/acme/api/issues/7/comments"]]);
   expect(String(json(writes[0]).body)).toMatch(/^<!-- aidenhq-ship -->\nShip is working on it\.[\s\S]*aidenhq\.ai/);
   expect(await w.call("pr_assign", { repo: "acme/api", number: 7, login: "zed" })).toMatchObject({ kind: "ok" });
   expect(json(sent(w).at(-1))).toEqual({ assignees: ["zed"] });
@@ -84,23 +73,48 @@ test("a note is posted once with its marker, signed, then edited in place; an as
 test("a quiet close is sent only while the PR is at its head, its reminder is on it in time and its author stayed quiet", async () => {
   const reminder = { id: 3, user: { login: "owner" }, body: "<!-- aidenhq-ship-quiet -->\nquiet", created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z" };
   const comments: { user: { login: string }; created_at: string; updated_at: string; id: number; body: string }[] = [reminder];
-  g = await githubWorld({ publish: {}, review: async () => void comments.push({ user: { login: "zed" }, created_at: "2026-12-07T12:00:00Z", updated_at: "2026-12-07T12:00:00Z", id: 4, body: "on it" }) });
+  // The author writes after the close's intent was checked (two reads of the conversation) and before it is sent.
+  let reads: number | undefined;
+  g = await githubWorld({ publish: {} });
   const w = g;
-  w.vendor.state.answer = (r) =>
-    path(r) === "/user"
-      ? { status: 200, body: { login: "owner" } }
-      : path(r) === "/repos/acme/api/pulls/7" && r.method === "GET"
-        ? { status: 200, body: pull() }
-        : path(r) === "/repos/acme/api/issues/7/comments"
-          ? { status: 200, body: comments }
-          : path(r) === "/repos/acme/api/pulls/7/comments"
-            ? { status: 200, body: [] }
-            : { status: 200, body: {} };
-  const close = (by: string) => w.call("pr_close", { repo: "acme/api", number: 7, head: HEAD, quiet_since: "2026-11-20T00:00:00Z", reminded: { marker: "aidenhq-ship-quiet", by } });
-  // A reminder written after the time the close counts from leaves the PR open.
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/user") return { status: 200, body: { login: "owner" } };
+    if (p === "/repos/acme/api/pulls/7" && r.method === "GET") return { status: 200, body: pull() };
+    if (p === "/repos/acme/api/issues/7/comments") {
+      if (reads !== undefined && ++reads === 3) comments.push({ user: { login: "zed" }, created_at: "2026-12-07T12:00:00Z", updated_at: "2026-12-07T12:00:00Z", id: 4, body: "on it" });
+      return { status: 200, body: comments };
+    }
+    if (p === "/repos/acme/api/pulls/7/comments") return { status: 200, body: [] };
+    return { status: 200, body: {} };
+  };
+  const close = (by: string, since = "2026-11-20T00:00:00Z") => w.call("pr_close", { repo: "acme/api", number: 7, head: HEAD, quiet_since: since, reminded: { marker: "aidenhq-ship-quiet", by } });
+  // A reminder posted after the time the close counts from, or before the author's last activity, leaves the PR open.
+  expect(await close("2026-12-01T01:00:00Z", "2026-12-02T00:00:00Z")).toMatchObject({ kind: "refused", why: expect.stringContaining("no reminder") });
   expect(await close("2026-11-30T00:00:00Z")).toMatchObject({ kind: "refused", why: expect.stringContaining("no reminder") });
-  // In time, but the author wrote before it was sent.
+  // In time, but the author wrote between the intent and the send: the recheck right before sending stops it.
+  reads = 0;
   expect(await close("2026-12-01T01:00:00Z")).toMatchObject({ kind: "failed", error: expect.stringContaining("author wrote") });
+  expect(sent(w)).toHaveLength(0);
+  // Their comment stands: a new close is refused as it is asked.
+  reads = undefined;
+  expect(await close("2026-12-01T01:00:00Z")).toMatchObject({ kind: "refused", why: expect.stringContaining("author wrote") });
+  // Quiet since that comment, with a reminder after it, the close is sent.
+  comments.push({ ...reminder, id: 5, created_at: "2026-12-08T00:00:00Z", updated_at: "2026-12-08T00:00:00Z" });
+  expect(await close("2026-12-08T01:00:00Z", "2026-12-07T12:00:00Z")).toMatchObject({ kind: "ok" });
+  expect(sent(w).map((r) => [r.method, path(r), json(r)])).toEqual([["PATCH", "/repos/acme/api/pulls/7", { state: "closed" }]]);
+}, 60_000);
+
+test("a head bound short or in capitals is refused as asked, never read as moved", async () => {
+  g = await githubWorld({ publish: {} });
+  const w = g;
+  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" ? { status: 200, body: pull() } : { status: 200, body: {} });
+  for (const head of [HEAD.slice(0, 12), HEAD.toUpperCase()])
+    for (const [tool, args] of [["pr_update_branch", {}], ["pr_rerun", {}], ["pr_close", { quiet_since: "2026-11-20T00:00:00Z", reminded: { marker: "aidenhq-ship-quiet", by: "2026-12-01T00:00:00Z" } }]] as const) {
+      const r = await w.call(tool, { repo: "acme/api", number: 7, head, ...args });
+      expect(r.kind).toBe("refused");
+      expect(JSON.stringify(r)).not.toContain("moved");
+    }
   expect(sent(w)).toHaveLength(0);
 }, 60_000);
 

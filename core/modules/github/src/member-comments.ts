@@ -14,8 +14,8 @@ export type CommentsAsk = { since: string; author?: string | undefined; ignore?:
 export type OpenItem = { id: string; kind: "thread" | "comment"; author: string; path?: string; line?: number };
 
 const MEMBERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
-/** Ship's report comment: signed like any AidenHQ text, but posted at hand-off, so it answers nothing. */
-const REPORT_MARK = "<!-- aidenhq-ship -->";
+/** Ship's notes (its status, a quiet reminder, closing words): signed like any AidenHQ text, but they answer nothing. */
+const REPORT_MARK = "<!-- aidenhq-ship";
 const MAX_PAGES = 10;
 // A command, not an ask: a slash command (`/ship`) or one to AidenHQ's code review (`aiden review`, `aiden recheck`).
 const COMMAND = /^\s*(\/|aiden\s+(review|recheck)\b)/i;

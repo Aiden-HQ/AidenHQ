@@ -38,6 +38,10 @@ strict as you found it.
 - A real one is fixed in the task's push, with a test where it fits.
 - Decline the rest with evidence, citing the `file:line` it does not hold at: a code review finding with
   `code_review_resolve`, a review thread with `github_pr_thread_reply` (`declined: <reason>`), left open for its reviewer.
+  Where the repo requires resolved conversations before merging, resolve the declined thread too
+  (`github_pr_thread_resolve`).
+- On a PR a person approved, a bot's thread about something that can't happen gets a reply saying why it can't (the
+  `file:line` that rules it out) and is resolved; the code stays as approved.
 - A fixed thread gets `fixed in <sha>: <what changed>` after the push, then `github_pr_thread_resolve`.
 - Conversation comments get one `github_issue_comment` naming each by id: `<id>: fixed in <sha>`, `<id>: declined: <reason>`
   or `<id>: no change asked`.

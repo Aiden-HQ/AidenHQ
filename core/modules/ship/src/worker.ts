@@ -2,7 +2,7 @@ import { defineModule, z } from "@aidenhq/core-sdk";
 import legacyImport from "./legacy-import.ts";
 import { onTick } from "./duties.ts";
 import page from "./page.html" with { type: "text" };
-import { handle } from "./subscriber.ts";
+import { handle, onOutcome } from "./subscriber.ts";
 import { checkArgs, shipTools, validateSettings } from "./tools.ts";
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
@@ -31,7 +31,7 @@ export default defineModule({
       return { contents: [{ uri: "ui://ship/page", mimeType: "text/html;profile=mcp-app", text: page }] };
     },
     // `subscriber:ship.<handler>`, the handler the `subscribes` entry names.
-    subscriber: (rest, input, ctx) => handle(rest.startsWith("ship.") ? rest.slice("ship.".length) : rest, input, ctx, { on_tick: onTick }),
+    subscriber: (rest, input, ctx) => handle(rest.startsWith("ship.") ? rest.slice("ship.".length) : rest, input, ctx, { on_ship: (q, ctx, raw, cfg) => (z.object({ kind: z.string() }).loose().safeParse(raw).data?.kind === "call.outcome" ? onOutcome(q, raw) : onTick(q, ctx, raw, cfg)) }),
     // The push gate's question (`codehost:facts`, kernel-routed to every module providing publish_facts): the adoption on
     // this branch as the code host's Ship type, or nothing when Ship does not hold it.
     "codehost": async (rest, input, ctx) => {

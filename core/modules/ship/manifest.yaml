@@ -122,11 +122,11 @@ subscribes:
         # The code host's own merge, close or retarget, said at once.
         - codehost.pr_changed
       resource: "*"
-  # Ship's own tick (`ticks:` above).
+  # Ship's own events: its tick (`ticks:` above), and the kernel's word on one of its writes that did not deliver.
   ship:
-    handler: on_tick
+    handler: on_ship
     filter:
-      kind: [ship.tick]
+      kind: [ship.tick, call.outcome]
 # The deterministic repair, no model and no credential: the PR's head merged with its base, generated paths and conflicted
 # lockfiles regenerated. base: the base tip; merge_base: the head's merge base with it; base_ref: its name; plan: { globs,
 # commands }; attempt: 2 is the one retry of a run that didn't finish.

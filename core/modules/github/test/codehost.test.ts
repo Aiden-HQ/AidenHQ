@@ -546,6 +546,23 @@ test("a stacked PR waits on its parent, then moves onto the default branch once 
   expect(await until("the retarget to be said", async () => (await fleetEvents(w)).length > 0 && fleetEvents(w))).toMatchObject([{ kind: "codehost.pr_changed", body: { resource: "acme/api", data: { number: 7, change: "retargeted", base_ref: "main", subject: "pr:acme/api#7" } } }]);
   base = "main";
   expect(await w.call("pr_retarget", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "refused", why: expect.stringContaining("on the default branch") });
+  // Moved onto a branch with a merge queue, the stacked PR enters it through GitHub's async merge, at its full head.
+  const answer = w.vendor.state.answer;
+  w.vendor.state.answer = (r, n) => {
+    const p = path(r);
+    if (p === "/graphql" && doc(r) !== "pr_parent") return { status: 200, body: mergeState({ base, queue: true, merge: "BLOCKED" }) };
+    if (p === "/repos/acme/api/pulls/7/merge-async" && r.method === "PUT") return { status: 202, body: { status: "pending", details: { uuid: "u-7" } } };
+    if (p === "/repos/acme/api/pulls/7/merge-async/u-7") return { status: 200, body: { status: "enqueued", details: {} } };
+    return answer(r, n);
+  };
+  // A head bound short, or in capitals, is refused as it is asked: heads are compared full against full.
+  for (const head of [HEAD.slice(0, 12), HEAD.toUpperCase()]) {
+    const r = await w.call("pr_merge", { repo: "acme/api", number: 7, head });
+    expect(r.kind).toBe("refused");
+    expect(JSON.stringify(r)).not.toContain("moved");
+  }
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok" });
+  expect(sent(w).slice(1).map((r) => [r.method, path(r), json(r)])).toEqual([["PUT", "/repos/acme/api/pulls/7/merge-async", { sha: HEAD, merge_action: "merge_queue" }]]);
 }, 90_000);
 
 test("on a merge-queue branch a ready PR enters the queue at its head, then waits while queued; a direct merge is said at once", async () => {

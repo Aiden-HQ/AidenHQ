@@ -17,8 +17,11 @@ export type Book = {
   /** The head a merge was asked at, while that ask is recent; an older one is asked again (its answer was a refusal or was lost). */
   mergeAsked: string | null;
   ciRounds: number;
-  /** How long ago (ms) each code-made write was asked at this head. */
+  /** How long ago (ms) each code-made write was asked at this head, and how many times it was asked. */
   asked: Partial<Record<Ask, number>>;
+  tries: Partial<Record<Ask, number>>;
+  /** How many times the merge was asked at this head. */
+  mergeAsks: number;
   /** The PR was moved onto the default branch: its base is brought in once before it merges. */
   retargeted: boolean;
   /** The fix asked at this head: whether its task has ended (then it ended with nothing pushed). */
@@ -37,7 +40,9 @@ export type Decision =
   | { kind: "fix"; fix: Fix }
   | { kind: "ask"; ask: Ask; title?: string }
   | { kind: "merge" }
-  | { kind: "hold"; hold: HoldKind; why: string };
+  // `quiet`: a merge GitHub would not make waits for a person on the PR itself; its task's agent is not woken (its push
+  // would cancel a person's approval).
+  | { kind: "hold"; hold: HoldKind; why: string; quiet?: true };
 
 /** A re-run is given this long to start before the head's red is judged again. */
 export const RERUN_GRACE_MS = 3 * 60_000;
@@ -45,6 +50,10 @@ export const RERUN_GRACE_MS = 3 * 60_000;
 export const ASK_AGAIN_MS = 10 * 60_000;
 /** Checks still running this long after the head arrived may be wedged (a job finished, its check never caught up). */
 export const WEDGE_MS = 20 * 60_000;
+/** Asked this many times at one head without landing (a retarget, a title edit, a merge), a write holds the PR for a person. */
+export const MAX_TRIES = 3;
+/** How long one asked write (a branch update, the re-run of wedged jobs) has to show before a person is told. */
+export const LAND_MS = 10 * 60_000;
 /** How long a head made by a conflict fix waits on the repo's regenerating workflow before a person is told. */
 export const REGEN_HOLD_MS = 30 * 60_000;
 /** The check that judges a PR's title (a Conventional Commit), which no commit turns green. */
@@ -72,6 +81,12 @@ export function wanted(s: Settings, f: Facts): Fix | undefined {
 
 const over = (cap: number | null, n: number) => cap !== null && n >= cap;
 
+/** A retarget or title edit not yet visible is asked again after a while, at most MAX_TRIES times at a head, then held. */
+function again(b: Book, ask: "retarget" | "title", what: string, d: Decision, waiting: string): Decision {
+  if ((b.asked[ask] ?? Infinity) < ASK_AGAIN_MS) return { kind: "idle", why: waiting };
+  return (b.tries[ask] ?? 0) >= MAX_TRIES ? { kind: "hold", hold: "stall", why: `${what} did not land after ${MAX_TRIES} asks` } : d;
+}
+
 export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decision {
   if (f.state !== "open") return { kind: "done" };
   if (paused) return { kind: "idle", why: "ship is paused" };
@@ -79,20 +94,23 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   if (b.state === "stopped" || f.draft || f.labels.includes(s.stop_label)) return { kind: "idle", why: "stopped: a draft or the stop label" };
   if (b.state === "held") return { kind: "idle", why: "held for a person" };
   // A stacked PR whose parent merged moves onto the default branch, then takes it in: its diff was reviewed against the old base.
-  if (f.retarget) return (b.asked.retarget ?? Infinity) >= ASK_AGAIN_MS ? { kind: "ask", ask: "retarget" } : { kind: "idle", why: "moving onto the default branch" };
+  if (f.retarget) return again(b, "retarget", "moving the PR onto the default branch", { kind: "ask", ask: "retarget" }, "moving onto the default branch");
   // A head made by a conflict fix waits for the workflow that makes the generated paths again; it holds if that never comes.
   if (b.regen?.run === "failed") return { kind: "hold", hold: "stall", why: `the ${b.regen.workflow} workflow failed to regenerate the files` };
   if (b.regen && b.regen.run !== "done") return b.regen.ageMs >= REGEN_HOLD_MS ? { kind: "hold", hold: "stall", why: `the ${b.regen.workflow} workflow did not regenerate the files within 30 minutes` } : { kind: "idle", why: `waiting for ${b.regen.workflow} to regenerate the files` };
   // Ship pushes nothing to a fork's branch (no fix, no update): what a fork's PR needs there is a person's.
   const update = (why: string): Decision => (b.fork ? { kind: "hold", hold: "fork", why: `${why}, and Ship doesn't push to a fork` } : { kind: "ask", ask: "update" });
+  // A branch update asked at this head that still leaves it behind after a while did not land: a person looks.
+  const behind = (): Decision =>
+    b.asked.update === undefined ? update("it is behind its base") : b.asked.update >= LAND_MS ? { kind: "hold", hold: "stall", why: "GitHub's branch update did not bring the base in" } : { kind: "idle", why: "the branch is being updated" };
   if (b.retargeted && b.asked.update === undefined) return update("it must take the default branch in");
   const fix = wanted(s, f);
   // A fix already asked at this head is waited for; one whose task ended with nothing pushed needs a person.
   if (fix && b.fixAsked?.fix === fix) return b.fixAsked.ended ? { kind: "hold", hold: "stall", why: `the ${fix} fix ended without a new commit` } : { kind: "idle", why: `waiting for the ${fix} fix` };
   if (fix === "ci") {
     const title = f.checks.failing.every((n) => n.toLowerCase() === TITLE_CHECK) ? conventionalTitle(f.title) : undefined;
-    if (title) return (b.asked.title ?? Infinity) >= ASK_AGAIN_MS ? { kind: "ask", ask: "title", title } : { kind: "idle", why: "the title was fixed; its check runs again" };
-    if (f.behind && b.asked.update === undefined) return update("it is behind its base");
+    if (title) return again(b, "title", "the title fix", { kind: "ask", ask: "title", title }, "the title was fixed; its check runs again");
+    if (f.behind) return behind();
     if (b.asked.rerun === undefined) return { kind: "ask", ask: "rerun" };
     if (b.asked.rerun < RERUN_GRACE_MS) return { kind: "idle", why: "the red checks are being re-run" };
   }
@@ -104,10 +122,13 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
     if (fix === "ci" && over(s.caps.ci_rounds, b.ciRounds)) return { kind: "hold", hold: "cap", why: `the CI fix rounds reached the cap (${s.caps.ci_rounds})` };
     return { kind: "fix", fix };
   }
-  if (f.checks.state === "pending") return b.headAgeMs >= WEDGE_MS && b.asked.unwedge === undefined ? { kind: "ask", ask: "unwedge" } : { kind: "idle", why: "checks are still running" };
+  if (f.checks.state === "pending") {
+    if (b.asked.unwedge !== undefined && b.asked.unwedge >= WEDGE_MS) return { kind: "hold", hold: "stall", why: "its checks still had not finished 20 minutes after their stuck jobs were re-run" };
+    return b.headAgeMs >= WEDGE_MS && b.asked.unwedge === undefined ? { kind: "ask", ask: "unwedge" } : { kind: "idle", why: "checks are still running" };
+  }
   if (f.checks.state !== "green") return { kind: "idle", why: "a check is red and this repo's fixes don't cover it" };
   // Behind a branch that requires up-to-date PRs, or a repo that keeps every PR current: GitHub's update branch, once per head.
-  if (f.behind && b.asked.update === undefined) return update("it is behind its base");
+  if (f.behind) return behind();
   if (s.rebase === "behind" && !b.fork && b.asked.update === undefined) return { kind: "ask", ask: "update" };
   // The code host's own verdict (checks, code review, receipts, the merge queue) comes first: a merge is asked only when it says merge.
   if (!f.ready) return { kind: "idle", why: "waiting for the code host's merge verdict" };
@@ -115,6 +136,7 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   const rule = f.tier ? s.by_tier[f.tier].merge : s.unwatched.merge;
   if (rule !== "ready") return { kind: "idle", why: "this repo's settings leave the merge to a person" };
   if (b.mergeAsked === f.head) return { kind: "idle", why: "the merge was asked for at this head" };
+  if (b.mergeAsks >= MAX_TRIES) return { kind: "hold", hold: "stall", why: `GitHub did not merge it after ${MAX_TRIES} asks at this head`, quiet: true };
   return { kind: "merge" };
 }
 
