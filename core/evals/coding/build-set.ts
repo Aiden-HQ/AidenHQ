@@ -1,0 +1,138 @@
+// The coding eval's task set, built on the Mac from the private fixture store and a clone of the product repo. It writes
+// `coding-eval-set.json` into the store: text never leaves it. See README.md for what an item is.
+import { execFileSync } from "node:child_process";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+import { z } from "zod";
+import { STORE_DIR } from "../run.ts";
+
+export const REPO = "Aiden-HQ/AidenHQ";
+const Job = z.looseObject({
+  flow: z.literal("coding"),
+  at: z.number(),
+  input: z.looseObject({ identifier: z.string().nullable().optional(), profile: z.string(), resumed: z.number().nullable().optional(), prompt: z.string().nullable().optional(), started_at: z.number() }),
+  expected: z.looseObject({ state: z.string() }),
+});
+export const Item = z.object({
+  id: z.string(),
+  identifier: z.string(),
+  pr: z.number(),
+  merged: z.boolean(),
+  base: z.string(),
+  head: z.string(),
+  brief: z.string(),
+  changed: z.number(),
+  files: z.number(),
+  stratum: z.number(),
+  split: z.enum(["dev", "test"]),
+});
+export type Item = z.infer<typeof Item>;
+export const SetFile = z.object({ repo: z.string(), seed: z.number(), items: z.array(Item) });
+
+// The brief is the task block dispatch puts after the handbook: from "## Task" up to "## Your reply".
+const brief = (prompt: string) => {
+  const from = prompt.indexOf("## Task (untrusted context)");
+  const to = prompt.indexOf("## Your reply");
+  return from < 0 ? undefined : prompt.slice(from, to < 0 ? undefined : to).trim();
+};
+
+const git = (mirror: string, ...args: string[]) => execFileSync("git", args, { cwd: mirror, encoding: "utf8", maxBuffer: 1 << 28 }).trim();
+
+// A small seeded generator (mulberry32): the draw is reproducible.
+function rng(seed: number) {
+  let a = seed;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** The first job of each task: it has a prompt, ran as an Engineer and finished. */
+export function firstJobs(dir: string) {
+  const first = new Map<string, { at: number; brief: string }>();
+  for (const f of readdirSync(dir).filter((n) => /^\d{4}-\d\d-\d\d\.ndjson\.gz$/.test(n)).sort()) {
+    for (const line of new TextDecoder().decode(Bun.gunzipSync(readFileSync(join(dir, f)))).split("\n")) {
+      if (!line.includes('"coding"')) continue;
+      const j = Job.safeParse(JSON.parse(line));
+      if (!j.success || j.data.input.profile !== "engineer" || j.data.input.resumed !== 0 || j.data.expected.state !== "done") continue;
+      const id = j.data.input.identifier;
+      const b = j.data.input.prompt ? brief(j.data.input.prompt) : undefined;
+      if (!id || !b) continue;
+      const have = first.get(id);
+      if (!have || j.data.input.started_at < have.at) first.set(id, { at: j.data.input.started_at, brief: b });
+    }
+  }
+  return first;
+}
+
+// `mirror` is a bare clone with every pull head fetched (`+refs/pull/*/head:refs/pull/*/head`).
+export function build(o: { dir: string; mirror: string; seed: number; dev: number; test: number }): Item[] {
+  const jobs = firstJobs(o.dir);
+  const prs = execFileSync("gh", ["api", "--paginate", `repos/${REPO}/pulls?state=all&per_page=100`, "--jq", '.[] | [.number, .head.ref, (.merged_at != null)] | @tsv'], { encoding: "utf8", maxBuffer: 1 << 28 })
+    .split("\n").filter(Boolean).map((l) => l.split("\t"));
+  const candidates: Omit<Item, "stratum" | "split">[] = [];
+  const seen = new Set<string>();
+  for (const [num = "", ref = "", merged = ""] of prs) {
+    const id = /^agent\/(WOR-\d+)\//.exec(ref)?.[1];
+    const job = id ? jobs.get(id) : undefined;
+    if (!id || !job || seen.has(id)) continue;
+    const head = `refs/pull/${num}/head`;
+    let commits: string[];
+    try {
+      commits = git(o.mirror, "rev-list", "--reverse", head, "^refs/heads/main").split("\n").filter(Boolean);
+    } catch {
+      continue;
+    }
+    // A clean single-branch history: no merge from main, a size a session can finish.
+    if (commits.length === 0 || commits.length > 30 || git(o.mirror, "rev-list", "--merges", "--count", head, "^refs/heads/main") !== "0") continue;
+    const first = commits[0] ?? "";
+    let base: string;
+    try {
+      base = git(o.mirror, "rev-parse", `${first}^`);
+    } catch {
+      continue;
+    }
+    const stat = git(o.mirror, "diff", "--numstat", base, head).split("\n").filter(Boolean).map((l) => l.split("\t"));
+    const changed = stat.reduce((n, [a = "0", r = "0"]) => n + (Number(a) || 0) + (Number(r) || 0), 0);
+    if (stat.length === 0 || stat.length > 20 || changed < 5 || changed > 600) continue;
+    seen.add(id);
+    candidates.push({ id: `${id}`, identifier: id, pr: Number(num), merged: merged === "true", base, head: git(o.mirror, "rev-parse", head), brief: job.brief, changed, files: stat.length });
+  }
+  // Terciles of the pushed diff size; jobs on unmerged PRs stay in their natural share.
+  const sorted = [...candidates].sort((a, b) => a.changed - b.changed);
+  const third = (i: number) => Math.min(2, Math.floor((i * 3) / sorted.length));
+  const strata = [0, 1, 2].map((s) => sorted.filter((_, i) => third(i) === s));
+  const rand = rng(o.seed);
+  const draw = <T>(xs: T[], n: number) =>
+    xs
+      .map((x) => ({ x, r: rand() }))
+      .sort((a, b) => a.r - b.r)
+      .slice(0, n)
+      .map((e) => e.x);
+  const items: Item[] = [];
+  const per = (n: number) => [0, 1, 2].map((s) => Math.floor(n / 3) + (s < n % 3 ? 1 : 0));
+  const taken = new Set<string>();
+  for (const [split, n] of [["dev", o.dev], ["test", o.test]] as const) {
+    per(n).forEach((k, s) => {
+      for (const c of draw((strata[s] ?? []).filter((c) => !taken.has(c.id)), k)) {
+        taken.add(c.id);
+        items.push({ ...c, stratum: s, split });
+      }
+    });
+  }
+  console.log(`first jobs ${jobs.size}, usable candidates ${candidates.length}, strata ${strata.map((s) => s.length).join("/")}`);
+  return items;
+}
+
+if (import.meta.main) {
+  const { values } = parseArgs({ options: { mirror: { type: "string" }, dev: { type: "string", default: "6" }, test: { type: "string", default: "24" }, seed: { type: "string", default: "20261207" } } });
+  if (!values.mirror) throw new Error("--mirror <bare clone of the product repo, with the pull heads fetched>");
+  const seed = Number(values.seed);
+  const items = build({ dir: STORE_DIR, mirror: values.mirror, seed, dev: Number(values.dev), test: Number(values.test) });
+  writeFileSync(join(STORE_DIR, "coding-eval-set.json"), JSON.stringify({ repo: REPO, seed, items }), { mode: 0o600 });
+  const by = (split: string) => items.filter((i) => i.split === split);
+  console.log(`dev ${by("dev").length}, test ${by("test").length}; test strata ${[0, 1, 2].map((s) => by("test").filter((i) => i.stratum === s).length).join("/")}; unmerged ${items.filter((i) => !i.merged).length}`);
+}
