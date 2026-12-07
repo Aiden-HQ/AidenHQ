@@ -1,6 +1,6 @@
 // Slack's payloads as rows and events. The mapping is the legacy slack-live's (`map.ts`, `sources.ts`): the same ids,
 // the same text rules, the same classification; only the types differ (nothing here touches a store or a socket).
-import type { Json, Row, SourceEvent } from "@aidenhq/core-sdk";
+import { capText, type Json, type Row, type SourceEvent } from "@aidenhq/core-sdk";
 
 export type Obj = Record<string, unknown>;
 export const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -14,15 +14,6 @@ const asJson = (v: unknown): Json | undefined => {
     return undefined;
   }
 };
-
-const TEXT_CAP = 4096;
-// A message's text capped at 4 KB (what legacy `capText` does), with NULs removed.
-export function capText(s: string | undefined): { text: string; truncated: boolean } {
-  const clean = (s ?? "").replace(/\u0000/g, "");
-  const buf = Buffer.from(clean, "utf8");
-  if (buf.length <= TEXT_CAP) return { text: clean, truncated: false };
-  return { text: buf.subarray(0, TEXT_CAP).toString("utf8").replace(/�+$/, ""), truncated: true };
-}
 
 // A Slack `ts` ("1700000000.000100", seconds) as an ISO time.
 export const tsDate = (ts: unknown): string | null => {

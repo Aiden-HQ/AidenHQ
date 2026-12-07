@@ -4,6 +4,7 @@ import type { HostApi } from "@aidenhq/core-sdk";
 import { conv, fromOwner, isPin, keysOf, matchOf, messageAt, objectOf, settle, type Ev } from "./rules.ts";
 import { asEv, base, refuser, storedRules, type Row } from "./store.ts";
 import { contextFor, settleItem } from "./subscriber.ts";
+import { isMap } from "@aidenhq/core-sdk";
 
 type Query = HostApi["db"]["query"];
 export const OUTCOMES = ["nothing", "owner", "agent", "alert", "note", "closed"] as const;
@@ -17,7 +18,6 @@ const PAGE_CHARS = 6000;
 const KEY = /^[\w.-]+\|(author|resource)\|.{1,200}$/;
 const ACTION = /^(drop|route:owner|route:[a-z0-9][a-z0-9_-]{0,40})$/;
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const args = (v: unknown): Record<string, unknown> => (isMap(v) ? v : {});
 const ms = (v: unknown): number => (v instanceof Date ? v.getTime() : Date.parse(String(v)));
 const fail = (message: string): never => {

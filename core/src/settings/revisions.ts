@@ -180,7 +180,9 @@ export async function save(tx: Tx, ws: WorkspaceId, b: SaveInput, ctx: KindCtx, 
   // The team members the `teams` setting lists are agents: written now, so a saved team routes its next task.
   // A template's handbook or grants changing reaches its members in the same save.
   if (plan.some((p) => p.key === "setting:teams" || p.key.startsWith("agent:") || p.key.startsWith("grant:"))) await syncTeams(tx, ws, seedDefault);
-  await append(tx, ws, { source: "core", sourceId: `settings.changed:${revision}`, kind: "settings.changed", actor: b.by, body: { revision, subjects: plan.map((p) => p.key) } });
+  // Each changed setting's declaring module, from the catalog, so a module subscriber hears only its own keys.
+  const modules = Object.fromEntries(plan.flatMap((p) => (p.c.subject.kind === "setting" ? [[p.c.subject.key, ctx.catalog.decl(p.c.subject.key)?.module ?? "core"]] : [])));
+  await append(tx, ws, { source: "core", sourceId: `settings.changed:${revision}`, kind: "settings.changed", actor: b.by, body: { revision, subjects: plan.map((p) => p.key), modules } });
   // The module host starts or stops a module, or loads its new source, from this event.
   for (const p of plan) {
     if (p.c.subject.kind !== "module") continue;

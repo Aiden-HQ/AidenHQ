@@ -1,16 +1,15 @@
 // The fix task each new high or critical finding owes. Medium and low findings go to the weekly summary, as before.
-// One task per finding: `filed` and the task's own marker (`finding:<id>`) say the same thing, so a changed row, a repeat
+// One task per finding, ever: the task carries the marker `finding:<id>` and is filed `once`, so a changed row, a repeat
 // scan or a re-delivered batch files nothing twice.
-import { text, type HostApi } from "@aidenhq/core-sdk";
+import { deliverOnce, isMap, text, type HostApi } from "@aidenhq/core-sdk";
 
 const AGENT = "security-watch";
 const URGENT = new Set(["critical", "high"]);
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 type Delivered = { position: string; body: unknown };
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string";
 
-export type Effect = { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] };
+export type Effect = { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[]; once: true };
 
 function taskFor(d: Record<string, unknown>): { title: string; body: string } {
   const where = `${text(d.package)} ${text(d.version)} in ${text(d.target)}`;
@@ -27,7 +26,7 @@ function taskFor(d: Record<string, unknown>): { title: string; body: string } {
 
 function asEffect(x: Record<string, unknown>): Effect[] {
   return x.kind === "create_task" && typeof x.position === "string" && typeof x.agent === "string" && typeof x.title === "string" && typeof x.body === "string" && Array.isArray(x.markers)
-    ? [{ position: x.position, kind: "create_task", agent: x.agent, title: x.title, body: x.body, markers: x.markers.filter((m): m is string => typeof m === "string") }]
+    ? [{ position: x.position, kind: "create_task", agent: x.agent, title: x.title, body: x.body, markers: x.markers.filter((m): m is string => typeof m === "string"), once: true }]
     : [];
 }
 
@@ -36,24 +35,15 @@ export async function onFinding(input: unknown, ctx: HostApi): Promise<Effect[]>
   return ctx.db.tx(async ({ query }) => {
     const out: Effect[] = [];
     for (const e of events) {
-      // A position already delivered returns the effects it returned before (rows and effects commit together).
-      const prior = (await query("select effects from deliveries where position = $1", [e.position])).rows[0];
-      if (prior) {
-        out.push(...(Array.isArray(prior.effects) ? prior.effects.filter(isMap).flatMap((x) => asEffect(x)) : []));
-        continue;
-      }
-      const mine: Effect[] = [];
-      const d = isMap(e.body) && isMap(e.body.data) ? e.body.data : {};
-      const id = text(d.finding_id);
-      // A resolved finding needs no task, and a reviewed false positive is not new work.
-      if (id && d.present === true && URGENT.has(text(d.severity)) && d.verdict !== "not-affected") {
-        const claimed = await query("insert into filed (finding_id) values ($1) on conflict do nothing returning finding_id", [id]);
-        if (claimed.rowCount) {
-          const t = taskFor(d);
-          mine.push({ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`finding:${id}`] });
-        }
-      }
-      await query("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(mine)]);
+      const stored = (effects: unknown) => (Array.isArray(effects) ? effects.filter(isMap).flatMap((x) => asEffect(x)) : []);
+      const mine = await deliverOnce(query, e.position, stored, async (): Promise<Effect[]> => {
+        const d = isMap(e.body) && isMap(e.body.data) ? e.body.data : {};
+        const id = text(d.finding_id);
+        // A resolved finding needs no task, and a reviewed false positive is not new work.
+        if (!id || d.present !== true || !URGENT.has(text(d.severity)) || d.verdict === "not-affected") return [];
+        const t = taskFor(d);
+        return [{ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`finding:${id}`], once: true }];
+      });
       out.push(...mine);
     }
     return out;

@@ -31,6 +31,8 @@ export type Deploy = {
   last_error: string | null;
 };
 export type DeployPort = () => Promise<Deploy>;
+/** A keyword search over tasks, best match first (`open`: only tasks not done or cancelled, before the limit applies), within the caller's transaction. */
+export type TaskSearch = (tx: Tx, ws: string, q: string, o: { limit: number; open: boolean }) => Promise<{ identifier: string; status: string; title: string }[]>;
 export type ToolEnv = {
   a: AttemptCtx;
   store: Store;
@@ -48,6 +50,8 @@ export type ToolEnv = {
   isolated?: IsolatedRun;
   setupGuide?: SetupGuidePort;
   fetchPage?: PageFetch;
+  // Keyword search over the install's tasks (`task_search` with `query`); absent, a search by words finds nothing to read.
+  searchTasks?: TaskSearch;
   // The updater's view of the live deploy; absent where the install has no updater (a development run).
   deploy?: DeployPort;
   // Rebuilt in the same order on every replay, so they count what the journal holds.

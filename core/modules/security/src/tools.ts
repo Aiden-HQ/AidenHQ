@@ -1,9 +1,8 @@
-import { z, type HostApi } from "@aidenhq/core-sdk";
+import { z, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { auditStep, type App, type Call, type Step } from "./auditor.ts";
 import { record } from "./record.ts";
 import { parseResult } from "./result.ts";
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const SEVERITIES: readonly string[] = ["critical", "high", "medium", "low"];
 const VERDICTS: readonly string[] = ["confirmed", "not-affected"];
 

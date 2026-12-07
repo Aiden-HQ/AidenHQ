@@ -139,3 +139,28 @@ test("the chats the release passes in WHATSAPP_EXCLUDE_CHATS are never stored", 
   expect(stored(s.store, "4915550002@s.whatsapp.net")).toBe(0);
   expect(stored(s.store, "4915550009@s.whatsapp.net")).toBe(1);
 });
+
+test("what the owner writes in the Aiden group is their message to Aiden, once; a notice's echo, history, a stranger's line and a line with no text are not", () => {
+  const s = setup();
+  const GROUP = "1203-9@g.us";
+  s.store.setKv("aiden_chat", GROUP);
+  // A notice the adapter sent: its echo comes back from the owner's own account.
+  s.store.setKv("notice:N1", "1");
+  expect(s.handle(message(GROUP, { id: "N1", from_me: true, text: "Aiden: a notice" }))).toBe(false);
+  expect(s.handle(message(GROUP, { id: "O1", from_me: true, text: "  what is on today?  " }))).toBe(true);
+  // A redelivery is not a second message; a quote names the message it answers.
+  expect(s.handle(message(GROUP, { id: "O1", from_me: true, text: "what is on today?" }))).toBe(false);
+  expect(s.handle(message(GROUP, { id: "O2", from_me: true, text: "yes", quoted_id: "N1" }))).toBe(true);
+  expect(s.handle(message(GROUP, { id: "O3", from_me: false, text: "someone else" }))).toBe(false);
+  // A forwarded line is someone else's words, and a notice's echo is ignored however often it is delivered.
+  const forwarded = message(GROUP, { id: "F1", from_me: true, text: "forwarded words" });
+  expect(s.handle({ ...forwarded, data: { ...forwarded.data, forwarded: true } })).toBe(false);
+  expect(s.handle(message(GROUP, { id: "N1", from_me: true, text: "Aiden: a notice" }))).toBe(false);
+  expect(s.handle(message(GROUP, { id: "O4", from_me: true, text: "" }))).toBe(false);
+  s.handle({ event: "history", data: { messages: [message(GROUP, { id: "H1", from_me: true, text: "old" }).data], progress: 50 } });
+  expect(updates(s)).toMatchObject([
+    { kind: "owner_message", chat: GROUP, message_id: "O1", text: "what is on today?", reply_to_message_id: null },
+    { kind: "owner_message", chat: GROUP, message_id: "O2", text: "yes", reply_to_message_id: "N1" },
+  ]);
+  expect(stored(s.store, GROUP)).toBe(0);
+});

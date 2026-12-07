@@ -202,3 +202,11 @@ export function askForm(body: string): { text: string; options: string[]; questi
   const questions = kept.filter((q): q is AskQuestion => q !== undefined);
   return { text, options: kept[0]?.options ?? [], questions: questions.length ? questions : [{ question: text, options: [] }] };
 }
+
+/**
+ * Where the cutover keeps, under the core's data folder, legacy data the import does not carry: what no official module owns
+ * (cutover/archive.ts, written by the updater's root one-shot) and each local module left off (`local-modules/<name>/`). Here
+ * because the kernel and the updater both name it.
+ */
+export const LEGACY_ARCHIVE = "legacy-archive";
+export const LOCAL_ARCHIVE = `${LEGACY_ARCHIVE}/local-modules`;
