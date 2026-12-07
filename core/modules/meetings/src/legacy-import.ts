@@ -10,6 +10,9 @@ import { renderNote } from "./note.ts";
 import { lockRevs } from "./store.ts";
 
 export const MEETINGS_DB = "data/modules/meetings/ops-mcp/state.sqlite";
+/** The notes the owner edited by hand in the legacy vault, by vault path: the cutover's stage-copy writes them (core/src/cutover/copy.ts). */
+export const EDITED_NOTES = "data/modules/meetings/notes/state.json";
+const EditedNotes = z.record(z.string(), z.string());
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const Extraction = z.object({
   summary: z.string(),
@@ -54,6 +57,7 @@ export default legacyImport("meetings", async (run) => {
     "select id, source_type, external_id, content_hash, modified_at, first_seen_at, status, status_detail, attempts, metadata_json from sources order by first_seen_at, revision",
   );
   const meetingRows = src.rows("select * from meetings where match_status = 'matched' order by updated_at");
+  const edited = EditedNotes.parse(JSON.parse(run.file(EDITED_NOTES) ?? "{}"));
   const meetingOf = new Map(meetingRows.map((m) => [String(m.id), String(m.calendar_event_id)]));
   const attendees = (m: Record<string, unknown>) => Attendees.parse(JSON.parse(String(m.attendees_json))).filter((a) => !a.self).map((a) => ({ name: a.name, email: a.email }));
   const links = src.rows("select meeting_id, source_id from meeting_sources");
@@ -103,7 +107,10 @@ export default legacyImport("meetings", async (run) => {
       const keyed = x && { ...x, actions: x.actions.map((a) => ({ ...a, key: a.key ?? actionKey(a.owner, a.action) })) };
       const published = Boolean(m.canonical_note_hash && keyed);
       const tz = m.timezone ? String(m.timezone) : "UTC";
-      const note = keyed && published
+      // A note the owner changed in the vault since it was generated is theirs: the text they left, never a render over it.
+      const kept = published && m.canonical_note_path ? edited[String(m.canonical_note_path)] : undefined;
+      const handEdited = kept !== undefined && sha256(kept) !== m.canonical_note_hash;
+      const note = handEdited ? kept : keyed && published
         ? renderNote(
             { title: String(m.title), start_at: String(m.start_at), end_at: String(m.end_at), timezone: tz, attendees: attendees(m).map((p) => p.name ?? p.email ?? "").filter(Boolean), html_link: m.html_link ? String(m.html_link) : null },
             keyed,
@@ -112,11 +119,12 @@ export default legacyImport("meetings", async (run) => {
         : null;
       const done = String(m.extraction_at ?? m.updated_at);
       const ins = await q.query(
-        `insert into meetings (id, series_id, title, start_at, end_at, timezone, attendees, html_link, extraction, note, note_hash, published_at, changed_at)
-         values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9::jsonb, $10, $11, $12, $13) on conflict (id) do nothing returning rev`,
-        [id, m.calendar_series_id ?? null, m.title, m.start_at, m.end_at, m.timezone ?? null, JSON.stringify(attendees(m)), m.html_link ?? null, keyed ? JSON.stringify(keyed) : null, note, note ? sha256(note) : null, note ? done : null, String(m.updated_at)],
+        `insert into meetings (id, series_id, title, start_at, end_at, timezone, attendees, html_link, extraction, note, note_hash, published_at, changed_at, note_edited)
+         values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9::jsonb, $10, $11, $12, $13, $14) on conflict (id) do nothing returning rev`,
+        [id, m.calendar_series_id ?? null, m.title, m.start_at, m.end_at, m.timezone ?? null, JSON.stringify(attendees(m)), m.html_link ?? null, keyed ? JSON.stringify(keyed) : null, note, note ? sha256(note) : null, note ? done : null, String(m.updated_at), handEdited],
       );
       n("meetings", ins.rowCount);
+      if (handEdited) n("edited_notes", ins.rowCount);
       // The publication its `meeting_published` event announces, so the actions stay readable by revision.
       const rev = ins.rows[0]?.rev;
       if (keyed && note && rev !== undefined) {
@@ -159,7 +167,7 @@ export default legacyImport("meetings", async (run) => {
     { table: "_health", why: "liveness probe of the legacy service" },
     { table: "schema_version", why: "legacy migration bookkeeping" },
     { table: "drive_registrations", why: "each revision's text is carried on its source" },
-    { table: "meeting_targets", why: "vault note paths: the notes now live on the meeting" },
+    { table: "meeting_targets", why: "vault note paths: the notes now live on the meeting (a note edited by hand in the vault is kept as written)" },
     { table: "processing_runs", why: "run history of the legacy tools" },
     { table: "routing_memory", why: "routing of notes into the vault, which has no counterpart" },
     { table: "sync_cursors", why: "tombstone and reopen bookkeeping of the legacy warehouse writer and task reopener; the new source derives both" },

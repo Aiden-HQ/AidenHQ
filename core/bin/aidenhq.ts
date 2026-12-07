@@ -14,7 +14,7 @@
 //                               (the warehouse URL defaults to AIDENHQ_LEGACY_WAREHOUSE_URL); prints the report JSON,
 //                               writes it to cutover.report, exits 0 only when every check passes
 //   import --check --from <legacy root> --connections <file> [--owner e]   the importer's verdict on a legacy install, read only
-//   import --stage-copy --from <legacy root> --to <dir> [--runner-logs <dir> --logs-to <dir>]   copy what the import reads
+//   import --stage-copy --from <legacy root> --to <dir> [--runner-logs <dir> --logs-to <dir>] [--notes-from <notes vault>]   copy what the import reads
 //                               (run as legacy's own user)
 //   import --stage pre|final|tail --from <staged root> [--pc-schema s] [--ddl d] [--runner-logs d] [--connections f]
 //          [--owner e] [--legacy-vault d]   one import stage, run by the held kernel (asked over its cutover socket)
@@ -137,7 +137,8 @@ switch (cmd) {
       if (!from || !to) throw new Error(usage);
       const logsFrom = flag("--runner-logs");
       const logsTo = flag("--logs-to");
-      console.log(JSON.stringify(await stageCopy({ from, to, now: new Date(), ...(logsFrom && logsTo ? { logsFrom, logsTo } : {}) })));
+      const notesFrom = flag("--notes-from");
+      console.log(JSON.stringify(await stageCopy({ from, to, now: new Date(), ...(logsFrom && logsTo ? { logsFrom, logsTo } : {}), ...(notesFrom ? { notesFrom } : {}) })));
     } else {
       if (!warehouseUrl) throw new Error(`import needs AIDENHQ_LEGACY_WAREHOUSE_URL\n${usage}`);
       const opt = (name: string) => flag(name);

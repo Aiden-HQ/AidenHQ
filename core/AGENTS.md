@@ -44,6 +44,12 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   task) goes to it (`src/work/requester.ts`), a subscriber's `create_task` with `prefer: fleet_ops` files for it (monitoring's
   alerts; the named agent while none is on), and only it is offered `core.fleet_status` (`src/work/fleet.ts`) and may
   `task_assign` any open task. Every agent reads the owner's decisions with `core.owner_profile`.
+- Dispatch rules the loop keeps from the legacy dispatcher (`src/work/decide.ts`, `src/work/tasks.ts`): an agent's comment starts work only for the
+  task's own asker or a fleet overseer (the settler, or the lead nobody manages that others report to; `mayStartWork`), any other agent is told once
+  whom to ask (a notice), and a task handed to its agent with no description and nothing said on it starts nothing: the owner's gets one "what would
+  you like me to do" notice, an agent's tells its asker (`greetEmpty`). Chats, held inputs and explicit inputs are exempt. A core service stopped for
+  5 minutes (the updater's health loop, `composeServices`) reaches the kernel as the `host.alert` event, which the monitoring module files for the
+  fleet's operator like any alert (a core service also tells the owner once).
 - A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` and
   local and third-party ones as `module_services` (`ModuleServiceSpec` and `placement` in `src/kinds`, derived by
   `moduleServices` in `src/modhost/services.ts`); a worker reaches only its own module's service through `services.call`.

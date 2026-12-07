@@ -84,6 +84,8 @@ export type UpdateLoopDeps = {
   client: FullClient;
   review: UpdateReviewer;
   owner: OwnerNotice;
+  /** A stopped service, told to the fleet's operator (the `host.alert` event the monitoring module files a task from), not the owner. */
+  host: { alert(id: string, text: string, core: boolean): Promise<void> };
   refusals: Refusals;
   autoUpdate(): boolean;
   timezone(): string;
@@ -103,7 +105,9 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
   async function alerts(s: UpdaterStatus) {
     for (const a of s.alerts) {
       // Told once (the notice id is the alert's), then acknowledged so the updater stops listing it.
-      await d.owner.once(`updater:${a.id}`, a.text);
+      const service = /^service:(core|module):/.exec(a.id);
+      if (service) await d.host.alert(a.id, a.text, service[1] === "core");
+      else await d.owner.once(`updater:${a.id}`, a.text);
       await d.client.ack([a.id]);
     }
   }

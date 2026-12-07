@@ -150,7 +150,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
   async function oneShot(release: CoreManifest, args: string[], o: { rw?: string[]; ro?: string[]; warehouse: boolean }) {
     const m: LegacyMounts = await d.legacy.mounts();
     const wh = o.warehouse ? await d.legacy.warehouseAccess() : null;
-    const ro = [m.root, ...(m.data ? [m.data] : []), ...(m.instance ? [m.instance] : []), ...(m.logs ? [m.logs] : []), ...(o.ro ?? [])];
+    const ro = [m.root, ...(m.data ? [m.data] : []), ...(m.instance ? [m.instance] : []), ...(m.logs ? [m.logs] : []), ...(args.includes("--notes-from") && m.notes ? [m.notes] : []), ...(o.ro ?? [])];
     const image = release.images.aidenhq;
     if (!image) throw new Error(`${release.release} pins no kernel image`);
     const argv = [
@@ -272,7 +272,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       mkdirSync(P.logs, { recursive: true, mode: 0o700 });
       await owner(P.next, m.uid, m.gid);
       await owner(P.logs, m.uid, m.gid);
-      await kernel(["import", "--stage-copy", "--from", m.root, "--to", P.next, "--logs-to", P.logs, ...(m.logs ? ["--runner-logs", m.logs] : [])], release);
+      await kernel(["import", "--stage-copy", "--from", m.root, "--to", P.next, "--logs-to", P.logs, ...(m.logs ? ["--runner-logs", m.logs] : []), ...(m.notes ? ["--notes-from", m.notes] : [])], release);
       // The kernel reads them; `dir` itself stays root's.
       for (const p of [P.next, P.logs, P.ddl]) if (existsSync(p)) await owner(p, UID, UID);
       rmSync(P.staged, { recursive: true, force: true });

@@ -1,12 +1,15 @@
 // The host health loop (plan p7 Task 5), one `tick` per minute with its own due times: disk every 15 minutes (a prune, then an alert
 // if still low), `/live` watched continuously (an alert after 5 minutes down; Docker's restart policy does the restarting) and,
 // when the owner gave a dead-man URL, a GET every 5 minutes while `/ready` is ok. It works while the kernel is down.
+import { z } from "zod";
+import { RESERVED } from "./compose.ts";
 import { publicIPv4Problem } from "./exposure.ts";
 import type { StateStore } from "./state.ts";
 
 const DISK_MS = 15 * 60_000;
 const LIVE_DOWN_MS = 5 * 60_000;
 const DEADMAN_MS = 5 * 60_000;
+const SERVICE_DOWN_MS = 5 * 60_000;
 
 export type HealthDeps = {
   store: StateStore;
@@ -18,12 +21,15 @@ export type HealthDeps = {
   ready(): Promise<boolean>;
   deadman(): Promise<string | null>;
   ping(url: string): Promise<void>;
+  /** The release's containers (the kernel's own is `live`'s): `core` marks the core's, as the module services are not. */
+  services?(): Promise<{ name: string; running: boolean; core: boolean }[]>;
 };
 
 export function createHealth(d: HealthDeps) {
   let diskAt = Number.NEGATIVE_INFINITY;
   let deadmanAt = Number.NEGATIVE_INFINITY;
   let downSince: number | null = null;
+  const stopped = new Map<string, number>();
   const told = new Set<string>();
   // One alert per episode: the id carries the episode's start, so a long outage tells once and a later one tells again.
   const once = async (id: string, text: string) => {
@@ -48,6 +54,18 @@ export function createHealth(d: HealthDeps) {
       else {
         downSince ??= t;
         if (t - downSince >= LIVE_DOWN_MS) await once(`live:${downSince}`, "The kernel has not answered for 5 minutes. Docker is restarting it; if it stays down, check `docker compose logs kernel`.");
+      }
+      // A service stopped for 5 minutes is told once per episode (`service:<name>:<since>`: the kernel files it for the fleet's
+      // operator, a core service as critical). A listing that fails changes nothing: an unknown state is not a stopped one.
+      const list = await d.services?.().catch(() => undefined);
+      if (list) {
+        for (const name of [...stopped.keys()]) if (!list.some((x) => x.name === name && !x.running)) stopped.delete(name);
+        for (const x of list) {
+          if (x.running || x.name === "kernel") continue;
+          const since = stopped.get(x.name) ?? t;
+          stopped.set(x.name, since);
+          if (t - since >= SERVICE_DOWN_MS) await once(`service:${x.core ? "core" : "module"}:${x.name}:${since}`, `The ${x.name} service has been stopped for over 5 minutes. Docker restarts it unless it was stopped on purpose; check \`docker compose logs ${x.name}\`.`);
+        }
       }
       const url = await d.deadman();
       if (url && t - deadmanAt >= DEADMAN_MS && (await d.ready())) {
@@ -80,4 +98,12 @@ export function publicPing(d: { lookup(host: string): Promise<string[]>; get(url
     }
     await d.get(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
   };
+}
+
+const PsRow = z.object({ Service: z.string(), State: z.string() });
+/** The services in `docker compose ps --all --format json` (one JSON array, or one object per line, as the Docker version writes it). */
+export function composeServices(out: string): { name: string; running: boolean; core: boolean }[] {
+  const text = out.trim();
+  const rows = z.array(PsRow.loose()).parse(text.startsWith("[") ? JSON.parse(text) : text ? text.split("\n").map((l) => JSON.parse(l)) : []);
+  return rows.map((r) => ({ name: r.Service, running: r.State === "running", core: RESERVED.has(r.Service) }));
 }

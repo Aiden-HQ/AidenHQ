@@ -110,6 +110,39 @@ async function onAlert(input: unknown, ctx: HostApi) {
   });
 }
 
+/** One task for the fleet's operator per stopped host service (the kernel's `host.alert`), and an owner notice for a core service. */
+async function onHostAlert(input: unknown, ctx: HostApi) {
+  const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
+  return ctx.db.tx(async ({ query }) => {
+    const out: Record<string, unknown>[] = [];
+    for (const e of events) {
+      const prior = (await query("select effects from deliveries where position = $1", [e.position])).rows[0];
+      if (prior) {
+        out.push(...(Array.isArray(prior.effects) ? prior.effects.filter(isMap) : []));
+        continue;
+      }
+      const mine: Record<string, unknown>[] = [];
+      const body = isMap(e.body) ? e.body : {};
+      const id = str(body.id);
+      const text = str(body.text);
+      const at = str(body.at) ?? e.position;
+      if (id && text) {
+        const a: Alert = { fingerprint: id, starts_at: at, ends_at: null, status: "firing", alertname: "HostServiceDown", severity: body.severity === "critical" ? "critical" : "warning", summary: text, labels: {} };
+        const key = `host:${alertKey(a)}`;
+        const claimed = await query("insert into filed (alert, critical) values ($1, $2) on conflict (alert) do nothing returning alert", [key, isCritical(a)]);
+        if (claimed.rowCount) {
+          const t = taskFor(a);
+          mine.push({ position: e.position, kind: "create_task", agent: AGENT, prefer: "fleet_ops", title: t.title, body: t.body, markers: [`alert:${key}`] });
+          if (isCritical(a)) mine.push({ position: e.position, kind: "call", connection: "core", tool: "notify", args: { text: noticeFor(a), urgency: "high" } });
+        }
+      }
+      await query("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(mine)]);
+      out.push(...mine);
+    }
+    return out;
+  });
+}
+
 export default defineModule({
   tools: {
     monitoring: {
@@ -127,6 +160,7 @@ export default defineModule({
     legacy_import: legacyImport,
     source,
     subscriber: (rest, input, ctx) => {
+      if (rest === "monitoring.on_host_alert") return onHostAlert(input, ctx);
       if (rest !== "monitoring.on_alert") throw new Error(`monitoring has no subscriber ${rest}`);
       return onAlert(input, ctx);
     },

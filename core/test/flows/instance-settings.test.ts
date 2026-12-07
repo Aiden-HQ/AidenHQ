@@ -64,6 +64,7 @@ function loop(p: ReturnType<typeof pair>, o: { auto?: boolean; now?: string; ver
     client: p.client,
     review: async (t) => (reviewed.push(t), o.verdict === "reject" ? { decision: "reject", reason: "posts the vault" } : { decision: "approve", reason: "clean" }),
     owner: { once: async (id, text) => void told.push(`${id}|${text}`) },
+    host: { alert: async (id, text) => void told.push(`host:${id}|${text}`) },
     refusals: { has: async (sha) => seen.has(sha), add: async (t) => void seen.add(t.manifestSha256) },
     autoUpdate: () => o.auto ?? true,
     timezone: () => "Asia/Dubai",
@@ -71,6 +72,15 @@ function loop(p: ReturnType<typeof pair>, o: { auto?: boolean; now?: string; ver
   });
   return { l, told, reviewed, clock };
 }
+
+test("a stopped service's alert goes to the operator's event, not the owner's notice", async () => {
+  const p = pair({ available: null });
+  await p.store.alert("service:core:caddy:123", "The caddy service has been stopped for over 5 minutes.");
+  const x = loop(p);
+  await x.l.tick();
+  expect(x.told).toEqual(["host:service:core:caddy:123|The caddy service has been stopped for over 5 minutes."]);
+  expect((await p.store.alerts()).every((a) => a.acked)).toBe(true);
+});
 
 test("alerts reach the owner once and are acknowledged", async () => {
   const p = pair({ available: null });
@@ -119,6 +129,7 @@ test("auto-update turned off while the review runs: nothing is started", async (
     client: p.client,
     review: async () => ((auto = false), { decision: "approve", reason: "clean" }),
     owner: { once: async () => {} },
+    host: { alert: async () => {} },
     refusals: { has: async () => false, add: async () => {} },
     autoUpdate: () => auto,
     timezone: () => "Asia/Dubai",

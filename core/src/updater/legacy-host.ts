@@ -14,8 +14,9 @@ export type FreezeStatus = z.infer<typeof FreezeStatus>;
 export type LegacyRecord = { units: LegacyUnit[]; containers: LegacyContainer[] };
 /** What a one-shot on the release image mounts read-only, and the user it runs as: the checkout's owner, who can read every legacy
  * store and file (the new core's uid cannot). `instance` is `AIDENHQ_INSTANCE_DIR` from legacy's `.env`; `logs` the runner's job logs;
- * `data` the target of a symlinked `<checkout>/data` (mounted at its own path, so the link resolves inside the container), else null. */
-export type LegacyMounts = { root: string; uid: number; gid: number; instance: string | null; logs: string | null; data: string | null };
+ * `data` the target of a symlinked `<checkout>/data` (mounted at its own path, so the link resolves inside the container), else null;
+ * `notes` the notes vault (`VAULT_DIR` in its `.env`), where the owner may have edited meeting notes by hand. */
+export type LegacyMounts = { root: string; uid: number; gid: number; instance: string | null; logs: string | null; data: string | null; notes: string | null };
 /** How the held kernel reaches legacy's warehouse: the Docker network it joins and the URL (it carries the password: env only). */
 export type WarehouseAccess = { network: string; url: string };
 
@@ -273,7 +274,9 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       const instance = set ? (isAbsolute(set) ? set : join(root, set)) : null;
       const logs = await runnerLogs();
       const linked = existsSync(join(root, "data")) ? realpathSync(join(root, "data")) : null;
-      return { root, uid: st.uid, gid: st.gid, instance: instance && existsSync(instance) ? instance : null, logs: existsSync(logs) ? logs : null, data: linked && linked !== join(root, "data") ? linked : null };
+      const vault = envValue("VAULT_DIR");
+      const notes = vault && isAbsolute(vault) && existsSync(vault) ? vault : null;
+      return { root, uid: st.uid, gid: st.gid, instance: instance && existsSync(instance) ? instance : null, logs: existsSync(logs) ? logs : null, data: linked && linked !== join(root, "data") ? linked : null, notes };
     },
     async exposureMode() {
       const file = join(root, "config", "exposure");

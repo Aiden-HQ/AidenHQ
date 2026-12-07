@@ -456,15 +456,17 @@ async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
     const { rows: left } = await q("select distinct l.meeting_id from meeting_sources l join sources o on o.id = l.source_id where o.file_id = $1 and o.seq < $2 and l.meeting_id <> $3", [s.file_id, s.seq, m.id]);
     for (const r of left) await orphan(q, String(r.meeting_id));
     const changed = await saveNote(q, m, title, x, cfg.timezone);
-    return { source_id: s.id, meeting_id: m.id, title, actions: x.actions.length, state: changed ? "published" : "unchanged" };
+    return { source_id: s.id, meeting_id: m.id, title, actions: x.actions.length, state: changed };
   });
 }
 
 /**
  * Renders the meeting's note from the extraction and the sources still behind it, and stores both with a new revision when
- * the note changed or was never published. Answers whether it changed.
+ * the note changed or was never published. A note the owner edited by hand stays as written (`kept_user_edits`, as the vault
+ * kept it): nothing of it is rendered over. Answers what happened.
  */
-async function saveNote(q: Query, m: Meeting, title: string, x: Extraction, timezone: string): Promise<boolean> {
+async function saveNote(q: Query, m: Meeting, title: string, x: Extraction, timezone: string): Promise<"published" | "unchanged" | "kept_user_edits"> {
+  if (m.note_edited) return "kept_user_edits";
   const { rows } = await q("select s.title, s.web_link from sources s join meeting_sources l on l.source_id = s.id where l.meeting_id = $1 and s.status not in ('superseded', 'ignored') order by s.seq", [m.id]);
   const note = renderNote(
     { title, start_at: m.start_at, end_at: m.end_at, timezone: m.timezone ?? timezone, attendees: m.attendees.map((p) => p.name ?? p.email ?? "").filter(Boolean), html_link: m.html_link ?? null },
@@ -473,7 +475,7 @@ async function saveNote(q: Query, m: Meeting, title: string, x: Extraction, time
   );
   const hash = sha256(note);
   // The extraction carries what the note leaves out (each action's quote): a change to it is a change too.
-  if (hash === m.note_hash && m.published_at && canonicalJson(x) === canonicalJson(m.extraction ?? null) && title === m.title) return false;
+  if (hash === m.note_hash && m.published_at && canonicalJson(x) === canonicalJson(m.extraction ?? null) && title === m.title) return "unchanged";
   await lockRevs(q);
   const { rows: up } = await q(
     "update meetings set title = $2, extraction = $3, note = $4, note_hash = $5, published_at = coalesce(published_at, now()), deleted = false, rev = nextval('meetings_rev'), changed_at = now() where id = $1 returning rev",
@@ -481,7 +483,7 @@ async function saveNote(q: Query, m: Meeting, title: string, x: Extraction, time
   );
   await q("update meetings set pub_rev = rev where id = $1", [m.id]);
   await q("insert into publications (meeting_id, rev, actions) values ($1, $2, $3)", [m.id, up[0]?.rev, JSON.stringify(x.actions)]);
-  return true;
+  return "published";
 }
 
 async function correct(input: unknown, ctx: HostApi): Promise<Dict> {
@@ -513,6 +515,7 @@ async function correct(input: unknown, ctx: HostApi): Promise<Dict> {
     };
     const title = fix(m.title);
     if (!replaced) refuse("that text is not in the meeting's note");
+    if (m.note_edited) refuse("the owner edited this note by hand, so it stays as they wrote it");
     await saveNote(q, m, title, next, cfg.timezone);
     return { meeting_id: m.id, replaced };
   });

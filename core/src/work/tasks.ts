@@ -7,7 +7,8 @@ import { Actor as ActorSchema, AgentId, Authority, refuse, TaskId, UserId, Works
 import { authorityOf, isOwnerPrincipal, scopeOf } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { TaskWaits } from "../writes/index.ts";
-import { pendingStep, taskStep, type Assignee, type PendingEvent, type PendingState, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
+import { pendingStep, taskStep, type Assignee, type PendingEvent, type PendingState, type Requester, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
+import { requesterOf } from "./requester.ts";
 
 export const ATTEMPT_CONTRACT = 1;
 export type WorkDeps = {
@@ -239,8 +240,21 @@ export async function resumeWait(w: Pick<W, "tx" | "ws" | "engine">, wait: strin
 async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor, due?: Date, hold?: boolean) {
   switch (fx.kind) {
     case "enqueue":
+      // A task assigned with nothing asked of its agent starts nothing: it is greeted once instead (a chat or a held input is not that).
+      if (!hold && isBare(fx.input) && (await greetEmpty(w, task))) return;
       await enqueue(w, { agent: fx.agent, task, input: fx.input, ...(fx.comment ? { comment: fx.comment } : {}), ...(due ? { due } : {}), ...(hold ? { hold } : {}) });
       return;
+    case "redirect": {
+      const { rows } = await w.tx.query(
+        `select t.number, ca.name as asker from core.tasks t
+         left join core.agents ca on ca.workspace_id = t.workspace_id and t.created_by->>'kind' = 'agent' and ca.id::text = t.created_by->>'agent'
+         where t.workspace_id = $1 and t.id = $2`,
+        [w.ws, task],
+      );
+      const r = z.object({ number: z.coerce.number(), asker: z.string().nullable() }).parse(rows[0]);
+      await notice(w, task, { body: redirectNote(r.number, r.asker), by: { kind: "system" }, effectKey: `redirect:${task}:${fx.agent}` });
+      return;
+    }
     case "signal":
       await resumeWait(w, fx.wait, fx.payload);
       return;
@@ -421,7 +435,9 @@ export async function createTask(
   if (b.waiting) await emit(w, "task.waiting_owner", { actor: b.by, task: id });
   else if ("agent" in b.assignee && !b.quiet) {
     const input = { sender: b.by, authority: b.authority, body: b.input?.body ?? { kind: "assigned" } };
-    await enqueue(w, { agent: b.assignee.agent, task: id, ...(b.input?.key ? { key: b.input.key } : {}), ...(b.due ? { due: b.due } : {}), ...(b.hold ? { hold: true } : {}), input });
+    // A person's or an agent's task with no request in it starts nothing; its asker is told once (greetEmpty).
+    const greeted = !b.input && !b.hold && !b.chat && (await greetEmpty(w, id));
+    if (!greeted) await enqueue(w, { agent: b.assignee.agent, task: id, ...(b.input?.key ? { key: b.input.key } : {}), ...(b.due ? { due: b.due } : {}), ...(b.hold ? { hold: true } : {}), input });
   }
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
@@ -461,7 +477,8 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   const role = b.by.kind === "user" ? await userRole(w, b.by.user) : undefined;
   const ownerPrincipal = isOwnerPrincipal(b.by, { userRole: () => role, attests: w.attests });
   const fromTask = b.by.kind === "agent" ? await attemptTask(w, b.by.attempt) : undefined;
-  await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), authority, ownerPrincipal, body: b.body }, b.by, b.due, b.hold);
+  const starts = b.by.kind !== "agent" || (await mayStartWork(w, task, b.by.agent));
+  await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), authority, ownerPrincipal, body: b.body, ...(starts ? {} : { starts: false }) }, b.by, b.due, b.hold);
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
 }
@@ -560,6 +577,92 @@ export async function notice(w: W, task: TaskId, b: { body: string; by: Actor; e
   return true;
 }
 export const waitOn = (w: W, task: TaskId, on: WaitOn) => applyTask(w, task, { kind: "wait", on });
+
+// Whose agent comments start work (the legacy dispatcher's asker rule): the task's own assignee (its words are its output), the agent
+// that asked for the task, and a fleet overseer: the settler, or the lead nobody manages that others report to. Any other agent's
+// comment starts nothing (`redirectNote` tells it whom to ask).
+async function mayStartWork(w: W, task: TaskId, agent: AgentId): Promise<boolean> {
+  const { rows } = await w.tx.query(
+    `select (t.created_by->>'kind' = 'agent' and t.created_by->>'agent' = $3::text)
+         or exists (select 1 from core.agents a where a.workspace_id = t.workspace_id and a.id::text = $3::text and a.enabled
+              and (a.settler or (a.reports_to is null and exists (select 1 from core.agents r where r.workspace_id = a.workspace_id and r.reports_to = a.id)))) as ok
+     from core.tasks t where t.workspace_id = $1 and t.id = $2`,
+    [w.ws, task, agent],
+  );
+  return z.boolean().parse(rows[0]?.ok);
+}
+
+export const redirectNote = (number: number, asker: string | null) =>
+  `Not read as a request: only ${asker ? `${asker} (who asked for it)` : "the owner"} or a fleet overseer start work on #${number}. Ask ${asker ? "them" : "the owner"} to pass it on if it should change the work.`;
+
+const isBare = (i: Input) => typeof i.body === "object" && i.body !== null && "kind" in i.body && i.body.kind === "assigned";
+const HIDDEN = /<!--[\s\S]*?-->/g;
+
+/**
+ * A task whose agent was handed it with no request (no description, and nothing said on it since: the first word anyone
+ * writes there is the request) starts nothing: the owner's task gets one "what would you like me to do" note, and an agent's
+ * task tells its asker once. Answers whether it greeted. Chats, schedules and modules' tasks are not people's or agents' own.
+ */
+async function greetEmpty(w: W, task: TaskId): Promise<boolean> {
+  const { rows } = await w.tx.query(
+    `select t.number, t.title, t.body, t.created_by from core.tasks t
+     where t.workspace_id = $1 and t.id = $2 and t.chat_agent is null and t.created_by->>'kind' in ('user', 'agent')
+       and not exists (select 1 from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.kind = 'comment')`,
+    [w.ws, task],
+  );
+  const t = z.object({ number: z.coerce.number(), title: z.string(), body: z.string(), created_by: ActorSchema }).optional().parse(rows[0]);
+  if (!t || t.body.replace(HIDDEN, "").trim()) return false;
+  const key = `greet:${task}`;
+  if (!(await claimEffect(w, key, key, "greeting")).fresh) return true;
+  const text = `**#${t.number} has no request:** "${t.title}" reached its agent with an empty description, so nothing has started. Write what to do as a comment on #${t.number}, or cancel it.`;
+  const route = t.created_by.kind === "agent" ? await requesterOf(w, task, { told: true }) : undefined;
+  // An agent's task tells the agent (or the settler) that asked; the owner's, and one nobody can be told of, is noted where it stands.
+  if (route && route.kind !== "owner") {
+    const system: Actor = { kind: "system" };
+    await tellRequester(w, task, { key, item: key, title: `#${t.number} has no request: ${t.title}`.slice(0, 200), body: { kind: "no_request", child: task, number: t.number, text }, notice: { kind: "decision", text }, by: system, authority: await authorityFor(w, system), noticeDirectOwner: false });
+  } else await notice(w, task, { body: t.created_by.kind === "agent" ? text : "Ready. What would you like me to do? (Or write it in the task description.)", by: { kind: "system" }, effectKey: `${key}:note`, item: key });
+  await recordEffect(w, key, task);
+  return true;
+}
+
+// Tells the requester once per key: the requesting agent gets keyed input, the settler its own keyed task. The owner gets
+// a notice when it is the last resort, or when it asked directly and the caller says so (a failure, not a question); a
+// failure an agent requester handles never pages the owner.
+export async function tellRequester(
+  w: W,
+  task: TaskId,
+  // `notice`: what the owner reads when the notice reaches them (the `notice.owner` body's kind and text).
+  o: { key: string; item: string; title: string; body: Record<string, unknown>; notice: { kind: "decision" | "alert"; text: string }; by: Actor; authority: Authority; noticeDirectOwner: boolean },
+): Promise<Requester> {
+  const r = await requesterOf(w, task, { told: true });
+  const input = { sender: o.by, authority: o.authority, body: o.body };
+  switch (r.kind) {
+    case "agent":
+      await enqueue(w, { agent: r.agent, task: r.task, key: o.key, input });
+      return r;
+    case "settler": {
+      // Filed by the core, not by the run it tells about: the settler works it with its own tools, never inside that run's
+      // recipe scope.
+      const settle = await createTask(w, {
+        title: o.title,
+        assignee: { agent: r.agent },
+        by: { kind: "system" },
+        authority: o.authority,
+        effect: { key: `settle:${task}:${o.key}`, item: o.item },
+        input: { key: o.key, body: o.body },
+      });
+      return { kind: "agent", agent: r.agent, task: settle };
+    }
+    case "owner":
+      if (o.noticeDirectOwner || r.fallthrough) await recordNotice(w.tx, w.ws, { source: "core", key: `requester:${o.key}`, actor: o.by, task, notice: o.notice });
+      return { kind: "owner" };
+    default: {
+      const never: never = r;
+      return never;
+    }
+  }
+}
+
 
 // The write record's view of the task lifecycle: a decision or delivery wait is A2 on the run and a task wait; its end is A3.
 export function taskWaits(deps: WorkDeps): TaskWaits {

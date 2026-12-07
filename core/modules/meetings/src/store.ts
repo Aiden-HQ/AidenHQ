@@ -43,6 +43,7 @@ export type Meeting = {
   extraction?: Extraction;
   note?: string;
   note_hash?: string;
+  note_edited?: true;
   published_at?: string;
   deleted: boolean;
   rev: number;
@@ -99,6 +100,7 @@ export function meetingOf(r: Dict): Meeting {
     ...(isMap(r.extraction) ? { extraction: stored<Extraction>(r.extraction) } : {}),
     ...(str(r.note) ? { note: String(r.note) } : {}),
     ...(str(r.note_hash) ? { note_hash: String(r.note_hash) } : {}),
+    ...(r.note_edited === true ? { note_edited: true as const } : {}),
     ...(r.published_at ? { published_at: iso(r.published_at) } : {}),
     deleted: r.deleted === true,
     rev: Number(r.rev),

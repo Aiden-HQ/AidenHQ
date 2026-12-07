@@ -86,8 +86,9 @@ const ModuleSub = z.object({
 });
 const BATCH = 100;
 // The kernel events a subscriber may read: the task lifecycle, with its public body, and a check run's end (its id and
-// verdict only: its record is read through `checks.result`, by the module that started it).
-const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.done", "task.cancelled", "check.finished"]);
+// verdict only: its record is read through `checks.result`, by the module that started it), and a host service that stopped
+// (`host.alert`: its text and severity, which monitoring files for the fleet's operator).
+const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.done", "task.cancelled", "check.finished", "host.alert"]);
 // A module's reply and stop receipts reach only that module's own subscriptions.
 const RECEIPT = "reply.outcome";
 const STOP_RECEIPT = "stop.outcome";
