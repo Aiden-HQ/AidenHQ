@@ -43,6 +43,8 @@ const FILE_MAX = 10 * 1024 * 1024;
 // The images a model can look at, as legacy: these four types, up to 5 MB.
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const IMAGE_MAX = 5 * 1024 * 1024;
+// An uploader's name or type in an unfenced error: plain characters only, short.
+const plain = (v: string) => v.replace(/[^\w ./-]/g, "_").slice(0, 60);
 // A page and its heading stay inside one fenced tool result (TOOL_RESULT_MAX).
 const READ_CHUNK = 12_000;
 const LIST_MAX = 50;
@@ -334,8 +336,8 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
         if (!f) return { refused: "no such file on that task (task_files lists them)" };
         const type = f.mime.toLowerCase();
         // The journal keeps only that this is an image to show; its bytes are read again after the step, so no 5 MB row is stored.
-        if (IMAGE_TYPES.has(type)) return f.size > IMAGE_MAX ? { refused: `${f.name} is too large to view (over 5 MB)` } : { image: type, name: f.name };
-        if (!f.bytes || (!TEXTUAL.test(f.mime) && !/\.(txt|md|csv|json|ya?ml|log|xml|html?)$/i.test(f.name))) return { refused: `${f.name} (${f.mime}) can't be read here: ask the user for a PDF, text or image version` };
+        if (IMAGE_TYPES.has(type)) return f.size > IMAGE_MAX ? { refused: `${plain(f.name)} is too large to view (over 5 MB)` } : { image: type, name: f.name };
+        if (!f.bytes || (!TEXTUAL.test(f.mime) && !/\.(txt|md|csv|json|ya?ml|log|xml|html?)$/i.test(f.name))) return { refused: `${plain(f.name)} (${plain(f.mime)}) can't be read here: ask the user for a PDF, text or image version` };
         const all = f.bytes.toString("utf8");
         // Pages end and start on whole characters: an emoji is never split across two reads.
         const half = (i: number) => /[\uDC00-\uDFFF]/.test(all.charAt(i));
