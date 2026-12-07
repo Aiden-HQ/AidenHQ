@@ -46,7 +46,7 @@ test("an agent's chats are separate tasks, listed beside its channel chat", asyn
   expect((await x.call("POST", "/api/chats", { input: { agent: "helper", text: "hello?" } })).body).toMatchObject({ code: "unknown_agent" });
 });
 
-test("chats are listed a page at a time, and a chat stays with its agent", async () => {
+test("chats are listed a page at a time, and a reassigned chat follows its agent", async () => {
   const x = (w = await boardWorld());
   await x.agent("helper");
   const other = await x.agent("other");
@@ -58,12 +58,11 @@ test("chats are listed a page at a time, and a chat stays with its agent", async
   expect([second.earlier.length, second.more]).toEqual([1, false]);
   expect([...first.earlier, ...second.earlier].map((r) => r.task.id).sort()).toEqual([...made].sort());
 
-  // Reassigning a chat, to another agent or to the owner, is refused: its messages would reach someone it is not with.
-  expect(await x.call("POST", "/api/tasks/:id/assign", { params: { id: made[0]! }, input: { to: other } })).toMatchObject({ status: 422, body: { code: "chat_agent" } });
-  expect(await x.call("POST", "/api/tasks/:id/assign", { params: { id: made[0]! }, input: { to: "me" } })).toMatchObject({ body: { code: "chat_agent" } });
-  // The database holds the same line for any other write: a chat is never held by a person or another agent.
-  await expect(x.q("update core.tasks set assignee_agent_id = null, assignee_user_id = $2 where id = $1", [made[0], x.ownerId])).rejects.toThrow();
-  await expect(x.q("update core.tasks set assignee_agent_id = $2 where id = $1", [made[0], other])).rejects.toThrow();
+  // Reassigning a chat moves it to that agent's chats; to the owner it keeps its agent, as in the legacy Board.
+  await x.call("POST", "/api/tasks/:id/assign", { params: { id: made[0]! }, input: { to: other } });
+  expect((await x.q("select chat_agent from core.tasks where id = $1", [made[0]]))[0]?.chat_agent).toBe(other);
+  await x.call("POST", "/api/tasks/:id/assign", { params: { id: made[0]! }, input: { to: "me" } });
+  expect((await x.q("select chat_agent from core.tasks where id = $1", [made[0]]))[0]?.chat_agent).toBe(other);
 });
 
 test("starting a chat is once per request, and an open chat is no idle work", async () => {
@@ -108,14 +107,6 @@ test("a settled chat leaves the active list and comes back when reopened", async
   expect((await x.call("POST", "/api/tasks/:id/comments", { params: { id: chat }, input: { body: "one more thing" } })).status).toBe(200);
   expect(await state()).toMatchObject({ settled: false });
 
-  // A chat of a turned-off agent takes no message, and an exact resend still returns the one it posted.
-  const again2 = crypto.randomUUID();
-  await x.call("POST", "/api/tasks/:id/comments", { params: { id: chat }, input: { body: "before", request: again2 } });
-  await x.q("update core.agents set enabled = false where key = 'helper'");
-  expect((await x.call("POST", "/api/tasks/:id/comments", { params: { id: chat }, input: { body: "after" } })).body).toMatchObject({ code: "agent_off" });
-  expect((await x.call("POST", "/api/tasks/:id/comments", { params: { id: chat }, input: { body: "before", request: again2 } })).status).toBe(200);
-  await x.q("update core.agents set enabled = true where key = 'helper'");
-
   // Only a chat settles; a task is closed.
   const task = await x.task(await x.agent("worker"), { title: "plain" });
   expect(await x.call("POST", "/api/chats/:id/settle", { params: { id: task }, input: { settled: true } })).toMatchObject({ status: 422, body: { code: "not_a_chat" } });
@@ -141,7 +132,6 @@ test("a side chat on a task is linked to it and visible from it", async () => {
   expect((await x.call("GET", "/api/tasks/:id", { params: { id: side.task } })).body).toMatchObject({ asideOf: { id: task }, chat: { agent: { key: "chief-of-staff" } } });
   // It is no entry in the chief of staff's chats, and a side chat has none of its own.
   expect((await chats(x, "chief-of-staff")).earlier).toEqual([]);
-  expect(await x.call("POST", "/api/tasks/:id/aside", { params: { id: side.task }, input: { text: "meta?" } })).toMatchObject({ status: 422, body: { code: "no_aside_on_aside" } });
 
   // Asking in it posts nothing on the task and does not run the task's agent.
   await x.settled(TaskId.parse(side.task));

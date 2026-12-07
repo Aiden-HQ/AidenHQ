@@ -4,7 +4,7 @@ import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type Wo
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
-import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, runTrial, seen, chatOff, settleChat, sideChat, skipStep, snooze, startChat, stop, stopRun, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, stop, stopRun, type Plan, type W } from "../work/index.ts";
 import {
   Agents, AgentPage as AgentPageOut, Board, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   ChatsPage, ChatSettle, ChatSettled, NewChat, NewChatOut, SideChat, SideChatAsk, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
@@ -151,8 +151,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
             const posted = await tx.query("select ref_id from core.effects where workspace_id = $1 and effect_key = $2 and ref_id is not null", [ctx.ws, key]);
             if (posted.rows[0]) return { task: t.id, comment: z.string().parse(posted.rows[0].ref_id) };
           }
-          const off = await chatOff(w(tx, ctx.ws), t.id);
-          if (off) return off;
           // An answer names the wait it answers; one the task has moved past (answered, replaced) is refused, not applied.
           if (ctx.input.wait !== undefined) {
             const on = await tx.query("select waiting_on->>'wait' as wait from core.tasks where workspace_id = $1 and id = $2 and waiting_on->>'kind' = 'reply' and waiting_on->'requester'->>'kind' = 'owner' for no key update", [ctx.ws, t.id]);
@@ -193,11 +191,11 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           if (!t) return notFound("task");
           const agent = ctx.input.to === "me" ? undefined : AgentId.safeParse(ctx.input.to);
           if (agent && !(agent.success && (await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [ctx.ws, agent.data])).rowCount)) return refuse("unknown_agent", "no such teammate");
-          // A chat stays with its agent: its messages, its lists and its thread all name that one.
-          if ((await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and chat_agent is not null", [ctx.ws, t.id])).rowCount) return refuse("chat_agent", "a chat stays with its agent; start a task for someone else instead");
           const x = w(tx, ctx.ws);
           // The reassignment stops the previous run (A7) first, so the note is input only for the new assignee.
           await assign(x, t.id, { to: agent?.success ? { agent: agent.data } : { user: o.user }, by: o.by, authority: await authorityFor(x, o.by) });
+          // A reassigned chat is that agent's chat from now on (assigned to the owner it keeps its agent, as legacy did).
+          if (agent?.success) await tx.query("update core.tasks set chat_agent = $3 where workspace_id = $1 and id = $2 and chat_agent is not null", [ctx.ws, t.id, agent.data]);
           if (ctx.input.note) await comment(x, t.id, { body: ctx.input.note, by: o.by });
           return { ok: true as const };
         }),

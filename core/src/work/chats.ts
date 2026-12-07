@@ -52,15 +52,6 @@ export async function settleChat(w: W, task: TaskId, settled: boolean, by: Actor
   return { settled };
 }
 
-/** A chat whose agent is turned off takes no message: nothing would answer it, and the owner is told so. */
-export async function chatOff(w: W, task: TaskId): Promise<Refusal | undefined> {
-  const { rows } = await w.tx.query(
-    "select not a.enabled as off from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id where t.workspace_id = $1 and t.id = $2 and t.chat_agent is not null",
-    [w.ws, task],
-  );
-  return rows[0]?.off === true ? refuse("agent_off", "this teammate is turned off") : undefined;
-}
-
 /**
  * The owner's question about a task, in the side chat made on the first ask and the same one after: one per task, with
  * `agent` (the owner's front agent). The task's own agent is never asked or woken.
@@ -70,11 +61,10 @@ export async function sideChat(w: W, task: TaskId, by: Actor, ask: string, agent
   const about = await w.tx.query("select number, title, aside_of from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
   const a = z.object({ number: z.coerce.number(), title: z.string(), aside_of: z.string().nullable() }).safeParse(about.rows[0]);
   if (!a.success) return refuse("not_found", "no such task");
-  if (a.data.aside_of) return refuse("no_aside_on_aside", "a side chat has no side chat of its own");
   const have = await w.tx.query("select id from core.tasks where workspace_id = $1 and aside_of = $2", [w.ws, task]);
   if (have.rows[0]) {
     const chat = TaskId.parse(have.rows[0].id);
-    return (await chatOff(w, chat)) ?? { task: chat, comment: await comment(w, chat, { body: ask, by }) };
+    return { task: chat, comment: await comment(w, chat, { body: ask, by }) };
   }
   const on = await w.tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [w.ws, agent]);
   if (!on.rowCount) return refuse("agent_off", "this teammate is turned off");

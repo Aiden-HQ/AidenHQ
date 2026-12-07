@@ -8,9 +8,7 @@ alter table core.tasks
   add foreign key (workspace_id, chat_agent) references core.agents (workspace_id, id),
   add foreign key (workspace_id, aside_of) references core.tasks (workspace_id, id),
   add check (settled_at is null or chat_agent is not null),
-  add check (aside_of is null or chat_agent is not null),
-  -- A chat is held by the agent it names, so its messages reach that agent and the lists and the thread agree.
-  add check (chat_agent is null or assignee_agent_id is not distinct from chat_agent);
+  add check (aside_of is null or chat_agent is not null);
 create unique index tasks_one_aside on core.tasks (workspace_id, aside_of) where aside_of is not null;
 create index tasks_chats on core.tasks (workspace_id, chat_agent, updated_at desc) where chat_agent is not null;
 
