@@ -22,7 +22,7 @@ export type Engine = {
   cancel(tx: Tx, runId: string): Promise<void>;
 };
 
-export type WaitKind = "reply" | "decision" | "delivery" | "sandbox";
+type WaitKind = "reply" | "decision" | "delivery" | "sandbox";
 /** The durable name a run waits on and a signal wakes: every retry and successor of the work item finds it by these bytes. */
 export const waitName = (origKey: string, kind: WaitKind, name: string): `${string}:${WaitKind}:${string}` => `${origKey}:${kind}:${name}`;
 export type StepCtx = {
@@ -60,7 +60,7 @@ class Retired extends Error {}
 export const isEngineControl = (err: unknown): boolean =>
   err instanceof SuspendTask || err instanceof CancelledTask || err instanceof FailedTask;
 
-export type EngineOpts = {
+type EngineOpts = {
   leaseSeconds: number;
   retry?: { attempts: number; baseSeconds: number };
   concurrency?: number;

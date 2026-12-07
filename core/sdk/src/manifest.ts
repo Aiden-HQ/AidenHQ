@@ -437,7 +437,7 @@ const Routine = z.strictObject({
   title: text,
   agent: name,
   description: text,
-  // Plain English or a five-field cron (schedule.ts); several lines become rows `<module>.<routine>#<n>`.
+  // Each a five-field cron line (core/src/schedule); several lines become rows `<module>.<routine>#<n>`.
   schedules: z.array(z.strictObject({ schedule: text, timezone: z.union([SettingsRef, text]).optional(), label: z.string().optional() })).optional(),
   // Phase 4's event routines.
   event: z.record(z.string(), z.unknown()).optional(),

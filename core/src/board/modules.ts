@@ -2,7 +2,7 @@
 // once, with Undo); an install fetches the listed module at its pinned sha first. The module host starts or stops a
 // module from the `module.changed` event, never from here.
 import { z } from "zod";
-import { PIN_URL, refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import { errText, PIN_URL, refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { browse, fetchListed, KERNEL_DIGEST, marketplacesOf, resolveRef, type FetchOpts, type Marketplace, type Registry } from "../modhost/index.ts";
 import { urlProblem, type Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
@@ -14,7 +14,7 @@ export type LibraryPort = {
   registry(ws: WorkspaceId): Registry | undefined;
   marketplaces(ws: WorkspaceId): Promise<unknown>;
 };
-export type ModulesDeps = {
+type ModulesDeps = {
   store: Store;
   settings: Pick<Settings, "ownerSave" | "read">;
   modules: LibraryPort;
@@ -33,7 +33,7 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
     try {
       return marketplacesOf((await d.modules.marketplaces(ws)) ?? []);
     } catch (e) {
-      return e instanceof Error ? e.message : String(e);
+      return errText(e);
     }
   };
   const current = async (ws: WorkspaceId, module: string) => (await d.settings.read(ws, [subject(module)]))[0];

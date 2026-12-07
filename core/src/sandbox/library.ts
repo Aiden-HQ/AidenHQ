@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { refuse, type Refusal, type TreeEntry } from "../kinds/index.ts";
+import { isMap, type Refusal, refuse, type TreeEntry } from "../kinds/index.ts";
 
 // `code.library_change`: an agent's change to its own skills and routines, legacy's `self_change` kinds `skill`, `skills` and
 // `routine_def`, as a module proposal against the instance's local module `library` (propose.ts is the one path that changes
@@ -17,7 +17,6 @@ const Change = z.discriminatedUnion("kind", [
 ]);
 export const LibraryArgs = z.strictObject({ changes: z.array(Change).min(1).max(10), why: z.string().min(1).max(1000) });
 const Frontmatter = z.looseObject({ name: z.string().optional(), description: z.string().trim().min(1).refine((d) => !d.includes("\n"), "one line") });
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 const isText = (b: Buffer) => { try { new TextDecoder("utf-8", { fatal: true }).decode(b); return true; } catch { return false; } };
 
