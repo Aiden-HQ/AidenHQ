@@ -4,7 +4,7 @@ import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type Wo
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
-import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, seen, settleChat, sideChat, skipStep, snooze, startChat, stop, stopRun, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, seen, chatOff, settleChat, sideChat, skipStep, snooze, startChat, stop, stopRun, type Plan, type W } from "../work/index.ts";
 import {
   Agents, AgentPage as AgentPageOut, Board, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   ChatSettle, ChatSettled, NewChat, NewChatOut, SideChat, SideChatAsk, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
@@ -145,13 +145,19 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         asOwner(ctx, async (tx, o) => {
           const t = await taskIn(tx, ctx.ws, ctx.params.id);
           if (!t) return notFound("task");
+          // A resent send claims the same key, so it returns the message it already posted (before any check the first send changed).
+          const key = ctx.input.request ? `chat:${t.id}:${ctx.input.request}` : undefined;
+          if (key) {
+            const posted = await tx.query("select ref_id from core.effects where workspace_id = $1 and effect_key = $2 and ref_id is not null", [ctx.ws, key]);
+            if (posted.rows[0]) return { task: t.id, comment: z.string().parse(posted.rows[0].ref_id) };
+          }
+          const off = await chatOff(w(tx, ctx.ws), t.id);
+          if (off) return off;
           // An answer names the wait it answers; one the task has moved past (answered, replaced) is refused, not applied.
           if (ctx.input.wait !== undefined) {
             const on = await tx.query("select waiting_on->>'wait' as wait from core.tasks where workspace_id = $1 and id = $2 and waiting_on->>'kind' = 'reply' and waiting_on->'requester'->>'kind' = 'owner' for no key update", [ctx.ws, t.id]);
             if (on.rows[0]?.wait !== ctx.input.wait) return refuse("stale", "this question was already answered or replaced");
           }
-          // A resent chat message claims the same key, so it returns the message it already posted.
-          const key = ctx.input.request ? `chat:${t.id}:${ctx.input.request}` : undefined;
           return { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by, ...(key ? { effect: { key, item: key } } : {}) }) };
         }),
     }),
@@ -166,7 +172,10 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         asOwner(ctx, async (tx, o) => {
           const t = await taskIn(tx, ctx.ws, ctx.params.id);
           if (!t) return notFound("task");
-          const said = await sideChat(w(tx, ctx.ws), t.id, o.by, ctx.input.text);
+          const { rows: found } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2", [ctx.ws, ctx.input.agent ?? "chief-of-staff"]);
+          const agent = AgentId.safeParse(found[0]?.id);
+          if (!agent.success) return refuse("unknown_agent", "no such teammate");
+          const said = await sideChat(w(tx, ctx.ws), t.id, o.by, ctx.input.text, agent.data);
           if ("code" in said) return said;
           const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, said.task]);
           return { identifier: identifier(Num.parse(rows[0]?.number)), ...said };

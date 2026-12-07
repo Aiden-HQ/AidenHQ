@@ -206,11 +206,12 @@ export async function chatsOf(tx: Tx, ws: WorkspaceId, key: string): Promise<{ c
   const cur = await tx.query("select id, chat_task from core.agents where workspace_id = $1 and key = $2", [ws, key]);
   if (!cur.rows[0]) return undefined;
   const current = z.string().nullable().parse(cur.rows[0].chat_task);
+  // The channel chat is read on its own, so the history limit can never hide its row.
   const { rows } = await tx.query(
     `select t.id, t.number, t.title, t.status, t.updated_at, t.settled_at from core.tasks t
-     where t.workspace_id = $1 and t.chat_agent = $2 and t.aside_of is null
-     order by (t.settled_at is not null or t.status in ('done', 'cancelled')), t.updated_at desc limit 200`,
-    [ws, cur.rows[0].id],
+     where t.workspace_id = $1 and (t.id = $3 or (t.chat_agent = $2 and t.aside_of is null))
+     order by (t.id = $3) desc, (t.settled_at is not null or t.status in ('done', 'cancelled')), t.updated_at desc limit 201`,
+    [ws, cur.rows[0].id, current],
   );
   const all = rows.map((x): ChatRow => {
     const t = z.object({ id: z.string(), number: Num, title: z.string(), status: z.string(), updated_at: z.date(), settled_at: z.date().nullable() }).parse(x);

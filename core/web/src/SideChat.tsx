@@ -18,7 +18,7 @@ export function SideChat({ issue, mobile, go, onSignIn, toast, onChanged }: Prop
   const ask = async (text: string) => {
     if (!text.trim()) return;
     try {
-      await chatApi.ask(issue.id, text);
+      await chatApi.ask(issue.id, text, FRONT);
       onChanged();
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();

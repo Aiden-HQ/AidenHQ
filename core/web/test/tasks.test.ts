@@ -423,7 +423,7 @@ describe("the task drawer", () => {
     });
     await act(async () => void box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
     await settle();
-    expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(1)}/aside`, body: { text: "why is it stuck?" } });
+    expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(1)}/aside`, body: { text: "why is it stuck?", agent: "chief-of-staff" } });
     // Nothing went to the task's own comments, and the side chat now shows its thread.
     expect(posts(sent).some((p) => p.path === `/api/tasks/${uuid(1)}/comments`)).toBe(false);
     expect(document.querySelector(".side-chat")?.textContent).toContain("why is it stuck?");

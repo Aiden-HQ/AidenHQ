@@ -95,15 +95,21 @@ test("a side chat is linked to its task, shows the task as data, and never wakes
   const thread = (await w.comments(task)).length;
 
   w.replyAs(lead, { events: answer("It shipped on Friday.") });
-  const asked = await w.tx((x) => sideChat(x, task, w!.owner, "did the report ship?"));
+  const asked = await w.tx((x) => sideChat(x, task, w!.owner, "did the report ship?", lead));
   if ("code" in asked) throw new Error(asked.why);
   const side = asked.task;
   await w.settled(side, 1);
   expect(await replies(w, side)).toEqual(["It shipped on Friday."]);
   // The same side chat takes the next question; a side chat has none of its own.
-  expect((await w.tx((x) => sideChat(x, task, w!.owner, "and the numbers?")) as { task: string }).task).toBe(side);
-  expect(await w.tx((x) => sideChat(x, side, w!.owner, "meta?"))).toMatchObject({ code: "no_aside_on_aside" });
+  expect((await w.tx((x) => sideChat(x, task, w!.owner, "and the numbers?", lead)) as { task: string }).task).toBe(side);
+  expect(await w.tx((x) => sideChat(x, side, w!.owner, "meta?", lead))).toMatchObject({ code: "no_aside_on_aside" });
   expect(await w.q("select aside_of, chat_agent, assignee_agent_id from core.tasks where id = $1", [side])).toEqual([{ aside_of: task, chat_agent: lead, assignee_agent_id: lead }]);
+  // Turned off, the lead takes no follow-up: the owner is told, and nothing is posted that no one would answer.
+  await w.q("update core.agents set enabled = false where id = $1", [lead]);
+  const posted = (await w.comments(side)).length;
+  expect(await w.tx((x) => sideChat(x, task, w!.owner, "still there?", lead))).toMatchObject({ code: "agent_off" });
+  expect((await w.comments(side)).length).toBe(posted);
+  await w.q("update core.agents set enabled = true where id = $1", [lead]);
 
   const seen = JSON.stringify(inputOf(w.bodies(lead)[0]));
   expect(seen).toContain("The task the owner is asking about");

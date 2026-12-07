@@ -246,14 +246,19 @@ describe("cutover tasks", () => {
       plain: await issue(s, { n: 25, status: "todo", agent: s.pc.eng, byUser: true }),
     };
     await s.w.db.owner.tx((tx) => tx.query("insert into cutover_pc.issue_labels (issue_id, label_id, company_id) select x, $2, $3 from unnest($1::uuid[]) x", [[chats.handedBack, chats.assigned, chats.retiredDone, chats.retiredOpen], label, s.pc.work]));
-    s.mini.insert(BOARD, "settled", { issue_id: chats.assigned, identifier: "WOR-22", title: "task 22", agent: "Engineer", kind: "chat", at: "2026-12-01T10:00:00Z" });
+    // A settlement holds only if nothing happened on the chat since (the legacy Board's `stillSettled`): the issue changed a day ago.
+    const stale = await issue(s, { n: 26, status: "done", agent: s.pc.eng, byUser: true });
+    await s.w.db.owner.tx((tx) => tx.query("insert into cutover_pc.issue_labels (issue_id, label_id, company_id) values ($1, $2, $3)", [stale, label, s.pc.work]));
+    s.mini.insert(BOARD, "settled", { issue_id: chats.assigned, identifier: "WOR-22", title: "task 22", agent: "Engineer", kind: "chat", at: new Date().toISOString() });
+    s.mini.insert(BOARD, "settled", { issue_id: stale, identifier: "WOR-26", title: "task 26", agent: "Engineer", kind: "chat", at: "2026-01-01T10:00:00Z" });
     s.mini.insert(BOARD, "settled", { issue_id: chats.plain, identifier: "WOR-25", title: "task 25", agent: "Engineer", kind: "task", at: "2026-12-01T10:00:00Z" });
 
     await run(s);
     const row = (n: number) => taskByNumber(s, n);
     const [handed, assigned, retiredDone, retiredOpen, plain] = [await row(21), await row(22), await row(23), await row(24), await row(25)];
     expect([handed.chat_agent, handed.assignee_agent_id, handed.assignee_user_id]).toEqual([s.core.eng, s.core.eng, null]);
-    expect([assigned.chat_agent, assigned.settled_at?.toISOString()]).toEqual([s.core.eng, "2026-12-01T10:00:00.000Z"]);
+    expect([assigned.chat_agent, assigned.settled_at instanceof Date]).toEqual([s.core.eng, true]);
+    expect([(await row(26)).chat_agent, (await row(26)).settled_at]).toEqual([s.core.eng, null]);
     expect(retiredDone.chat_agent).toBe(retiredDone.assignee_agent_id);
     expect(retiredDone.chat_agent).not.toBe(s.core.chief);
     expect([retiredOpen.chat_agent, retiredOpen.assignee_agent_id]).toEqual([s.core.chief, s.core.chief]);

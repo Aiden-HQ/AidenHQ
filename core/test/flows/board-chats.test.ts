@@ -72,6 +72,14 @@ test("a settled chat leaves the active list and comes back when reopened", async
   expect((await x.call("POST", "/api/tasks/:id/comments", { params: { id: chat }, input: { body: "one more thing" } })).status).toBe(200);
   expect(await state()).toMatchObject({ settled: false });
 
+  // A chat of a turned-off agent takes no message, and an exact resend still returns the one it posted.
+  const again2 = crypto.randomUUID();
+  await x.call("POST", "/api/tasks/:id/comments", { params: { id: chat }, input: { body: "before", request: again2 } });
+  await x.q("update core.agents set enabled = false where key = 'helper'");
+  expect((await x.call("POST", "/api/tasks/:id/comments", { params: { id: chat }, input: { body: "after" } })).body).toMatchObject({ code: "agent_off" });
+  expect((await x.call("POST", "/api/tasks/:id/comments", { params: { id: chat }, input: { body: "before", request: again2 } })).status).toBe(200);
+  await x.q("update core.agents set enabled = true where key = 'helper'");
+
   // Only a chat settles; a task is closed.
   const task = await x.task(await x.agent("worker"), { title: "plain" });
   expect(await x.call("POST", "/api/chats/:id/settle", { params: { id: task }, input: { settled: true } })).toMatchObject({ status: 422, body: { code: "not_a_chat" } });

@@ -121,6 +121,9 @@ const BOARD = "data/board/board.sqlite";
 const Settled = z.object({ issue_id: z.string(), at: legacyTime });
 const Chatted = z.object({ issue_id: z.string() });
 
+/** The newest word on an issue, as the legacy Board's `stillSettled` read it: a settlement older than that no longer holds. */
+const lastActivity = (issue: Issue, comments: { at: Date }[]) => new Date(Math.max(issue.updated_at.getTime(), ...comments.map((c) => c.at.getTime())));
+
 const MEETING_ACTION = /<!-- (?:merged-)?source:meeting:(\S+?):action:([0-9a-f]+) -->/g;
 
 /** Paperclip issues with their threads and attachments → `core.tasks` through `work.importHistory`, numbers kept. */
@@ -272,7 +275,7 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
       updatedAt: issue.updated_at,
       comments,
       attachments,
-      ...(chat ? { chat, ...(settled ? { settledAt: settled } : {}) } : {}),
+      ...(chat ? { chat, ...(settled && settled >= lastActivity(issue, comments) ? { settledAt: settled } : {}) } : {}),
     } satisfies Omit<HistoricalTask, "status">;
     const h: HistoricalTask = wait ? { ...base, status: "waiting_owner", waitingOn: { kind: "reply", requester: await askerOf(tx, ws, wait.asker), question: wait.question, at: wait.at } } : { ...base, status };
     const { task, refs } = await importHistory(tx, ws, h);

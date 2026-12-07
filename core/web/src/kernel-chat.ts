@@ -51,8 +51,8 @@ export const chatApi = {
   start: (agent: string, text: string) => kernel.post<Of<typeof C.NewChatOut>>("/api/chats", { agent, text }),
   /** Out of the active list once the chat is at rest (refused while it works), or back. Anything said on it brings it back by itself. */
   settle: (task: string, settled: boolean) => kernel.post<Of<typeof C.ChatSettled>>(path`/api/chats/${task}/settle`, { settled }),
-  /** A question about a task, in its side chat (made by the first one): nothing is posted on the task and its agent is not woken. */
-  ask: (task: string, text: string) => kernel.post<SideChat>(path`/api/tasks/${task}/aside`, { text }),
+  /** A question about a task, in its side chat with `agent` (made by the first one): nothing is posted on the task and its agent is not woken. */
+  ask: (task: string, text: string, agent: string) => kernel.post<SideChat>(path`/api/tasks/${task}/aside`, { text, agent }),
   /** A message from the owner to the agent's channel chat (made by the first one): where an @-handoff lands. `request` as for `say`. */
   send: (agent: string, body: string, request: string) => kernel.post<Of<typeof C.Posted>>(path`/api/agents/${agent}/chat`, { body, request }),
   /** Ends the run in progress; refused (`delivery_pending`) while it waits on a delivery, so an unknown send is never hidden. */

@@ -232,7 +232,8 @@ export const NewChat = z.object({ text: z.string().trim().min(1).max(20_000), ag
 export const NewChatOut = z.object({ identifier: z.string(), task: Id, comment: Id });
 export const ChatSettle = z.object({ settled: z.boolean() });
 export const ChatSettled = z.object({ settled: z.boolean() });
-export const SideChatAsk = z.object({ text: z.string().trim().min(1).max(20_000) });
+// `agent`: the key of the agent that answers (the front agent, Aiden unless named), as for a new chat.
+export const SideChatAsk = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional() });
 export const SideChat = z.object({ task: Id, identifier: z.string(), comment: Id });
 export const Posted = z.object({ task: Id, comment: Id });
 export const Resolved = z.object({ id: Id });
