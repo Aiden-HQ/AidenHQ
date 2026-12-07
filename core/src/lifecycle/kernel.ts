@@ -152,9 +152,10 @@ export async function runKernel(env: Env): Promise<void> {
   // The launcher runs the declared apps when the updater gives the kernel its address and key; the gate's app door is
   // where an app reaches the caller route.
   // Page renders run the computer image as one-shot jobs on the same launcher.
-  const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), toolsUrl: "http://gate:3131/apps/v1", jobs: launcherJobs(launcherClient({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() })), ...(env.AIDENHQ_COMPUTER_IMAGE ? { renderImage: env.AIDENHQ_COMPUTER_IMAGE } : {}) } : undefined;
+  const agentsOrgs = () => (env.AIDENHQ_AGENTS_ORGS ?? "").split(",").map((o) => o.trim()).filter(Boolean);
+  const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), agentsOrgs, toolsUrl: "http://gate:3131/apps/v1", jobs: launcherJobs(launcherClient({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() })), ...(env.AIDENHQ_COMPUTER_IMAGE ? { renderImage: env.AIDENHQ_COMPUTER_IMAGE } : {}) } : undefined;
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
-  const computers = computersOpts(env, { vault, models, dataDir, agentsOrgs: () => (env.AIDENHQ_AGENTS_ORGS ?? "").split(",").map((o) => o.trim()).filter(Boolean) });
+  const computers = computersOpts(env, { vault, models, dataDir, agentsOrgs });
   // Fetched third-party modules land in `<data>/modules` (its git cache beside it): the Library lists and installs from it and the module host loads each pin from it.
   const library = { root: join(dataDir, "modules"), fetch: { cacheDir: join(dataDir, "modules-cache") } };
   const core = await startCore(cfg, {

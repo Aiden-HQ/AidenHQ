@@ -80,7 +80,11 @@ export async function list(ctx: HostApi): Promise<unknown> {
 
 export async function show(input: unknown, ctx: HostApi): Promise<unknown> {
   const name = nameOf(input);
-  return { name, status: await status(ctx, name), deploys: await history(ctx, name) };
+  // Its open PRs' previews: reviewers may open them; nothing depends on them.
+  const now = await status(ctx, name);
+  const live = await ctx.host("apps.previews", {});
+  const previews = (isMap(live) && Array.isArray(live.previews) ? live.previews : []).flatMap((p) => (isMap(p) && p.app === name ? [{ pr: p.pr, sha: p.sha, state: p.state, ...(p.url ? { url: p.url } : {}), ...(p.reason ? { reason: p.reason } : {}) }] : []));
+  return { name, status: now, deploys: await history(ctx, name), ...(previews.length ? { previews } : {}) };
 }
 
 export async function logs(input: unknown, ctx: HostApi): Promise<unknown> {

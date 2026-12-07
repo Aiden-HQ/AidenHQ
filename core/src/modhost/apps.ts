@@ -19,6 +19,8 @@ const PREFIX = "ahqa_";
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const AppRow = z.object({ name: z.string(), module: z.string(), owner: z.string(), decl: z.record(z.string(), z.unknown()), enabled: z.boolean() });
 
+/** A pull request preview's name (`<app>-pr-<n>`, runtime/app-previews.ts): reserved, so no declared app shares its login. */
+export const PREVIEW = /^[a-z][a-z0-9-]*-pr-[1-9][0-9]*$/;
 /** The schema an app's own data lives in (the name phase 8 imports into): `app_` and its name with `_` for `-`. */
 export const appSchema = (app: string) => `app_${app.replaceAll("-", "_")}`;
 /** Where the app's caller credential is written for the launcher, in place. */
@@ -149,10 +151,65 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     return token;
   }
 
+  // A pull request preview's own login and schema (`<app>-pr-<n>`, a name no declared app may take): made like an app's,
+  // reading the parent's current sources, and dropped with everything it owns when the preview goes.
+  // One at a time: two previews granting on one database or schema at once collide in Postgres ("tuple concurrently updated").
+  let previewing: Promise<unknown> = Promise.resolve();
+  const queued = (run: () => Promise<void>): Promise<void> => {
+    const next = previewing.then(run, run);
+    previewing = next.catch(() => undefined);
+    return next;
+  };
+  function previewDb(name: string, parent: string): Promise<void> {
+    if (!PREVIEW.test(name)) throw new Error(`${name} is not a preview`);
+    const run = async () => {
+      await provisionDb(name);
+      const role = await loginOf(name);
+      const admin = o.admin();
+      try {
+        await admin.tx(async (tx) => {
+          // Under the grants' own lock, as `reconcile` takes it.
+          await tx.query("select pg_advisory_xact_lock(hashtext('core.apps.reconcile:' || $1))", [o.ws]);
+          // The parent's sources as declared now, read under the lock `reconcile` takes: never a declaration from before a change.
+          const { rows: live } = await tx.query(
+            `select a.decl from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+             where a.workspace_id = $1 and a.name = $2 and a.enabled`,
+            [o.ws, parent],
+          );
+          await grantSourceReads(tx, o.ws, role, live[0] ? sourcesOf(z.record(z.string(), z.unknown()).parse(live[0].decl)) : []);
+        });
+      } finally {
+        await admin.close();
+      }
+    };
+    return queued(run);
+  }
+  function dropPreviewDb(name: string): Promise<void> {
+    if (!PREVIEW.test(name)) throw new Error(`${name} is not a preview`);
+    return queued(() => dropPreview(name));
+  }
+  async function dropPreview(name: string): Promise<void> {
+    const role = await loginOf(name);
+    const admin = o.admin();
+    try {
+      await admin.tx(async (tx) => {
+        await tx.query("select pg_advisory_xact_lock(hashtext('core.apps.reconcile:' || $1))", [o.ws]);
+        if (!(await tx.query("select 1 from pg_roles where rolname = $1", [role])).rowCount) return;
+        await tx.query(`drop owned by ${ident(role)} cascade`);
+        await tx.query(`drop role ${ident(role)}`);
+      });
+    } finally {
+      await admin.close();
+    }
+    o.vault.remove(`pg/app/${name}`);
+  }
+
   return {
     login: loginOf,
     password,
     stage,
+    previewDb,
+    dropPreviewDb,
     /** The generation was abandoned (stopped without proving itself): its staged credential is withdrawn. */
     async discard(app: string, gen: number): Promise<void> {
       await o.store.pool.query("update core.app_tokens set next = null, next_gen = null, next_until = null where workspace_id = $1 and app = $2 and next_gen = $3", [o.ws, app, gen]);
@@ -196,6 +253,12 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
             const exists = await tx.query("select 1 from pg_roles where rolname = $1", [role]);
             if (!exists.rowCount) continue;
             await grantSourceReads(tx, o.ws, role, a.enabled && loaded.has(a.module) ? sourcesOf(a.decl) : []);
+          }
+          // A preview's login reads what its parent's does now, nothing once the parent is off.
+          const parents = new Map((await rows("", [])).map((a) => [a.name, a.enabled && loaded.has(a.module) ? sourcesOf(a.decl) : []]));
+          for (const p of (await tx.query("select name, app from core.app_previews where workspace_id = $1", [o.ws])).rows) {
+            const role = await loginOf(String(p.name));
+            if ((await tx.query("select 1 from pg_roles where rolname = $1", [role])).rowCount) await grantSourceReads(tx, o.ws, role, parents.get(String(p.app)) ?? []);
           }
         });
       } finally {

@@ -67,16 +67,19 @@ export function evalDatabases(adminUrl: string) {
   };
 }
 
-/** A JSON Schema that accepts every argument shape the agent was seen to send, for a tool the tape names. */
+/**
+ * A JSON Schema for a tool the tape names but no module declares, from the argument shapes the agent was seen to send: a
+ * key rarely sent (under a fifth of five or more calls, such as a misnamed one) is left out, so the shape most calls used is offered.
+ */
 function inferSchema(examples: readonly unknown[]): Record<string, unknown> {
-  const props: Record<string, { type: string }> = {};
-  for (const e of examples) {
-    if (!e || typeof e !== "object" || Array.isArray(e)) continue;
+  const objects = examples.filter((e): e is Record<string, unknown> => !!e && typeof e === "object" && !Array.isArray(e));
+  const seen = new Map<string, { n: number; type: string }>();
+  for (const e of objects)
     for (const [k, v] of Object.entries(e)) {
-      if (props[k]) continue;
-      props[k] = { type: Array.isArray(v) ? "array" : v === null ? "string" : typeof v === "object" ? "object" : typeof v === "number" ? "number" : typeof v === "boolean" ? "boolean" : "string" };
+      const type = Array.isArray(v) ? "array" : v === null ? "string" : typeof v === "object" ? "object" : typeof v === "number" ? "number" : typeof v === "boolean" ? "boolean" : "string";
+      seen.set(k, { n: (seen.get(k)?.n ?? 0) + 1, type: seen.get(k)?.type ?? type });
     }
-  }
+  const props = Object.fromEntries([...seen].filter(([, s]) => objects.length < 5 || s.n * 5 >= objects.length).map(([k, s]) => [k, { type: s.type }]));
   // A read the legacy run made as shell has no recorded arguments to infer from: any are accepted.
   return { type: "object", properties: props, additionalProperties: true };
 }
@@ -106,16 +109,22 @@ type ReplayDeps = {
   skills: SkillIndex;
   // Agent keys seeded as the team (`core.team`).
   team: readonly string[];
+  // Every read the store recorded, with its time: a read the case's own tape lacks is served the same read as recorded last
+  // at or before the case (a chat's info, Intake's rules, a thread another batch read).
+  reads?: ReadonlyMap<string, readonly StoreRead[]>;
   // The tools offered to the replayed agent: legacy name → argument examples.
   tools: ReadonlyMap<string, readonly unknown[]>;
   // The modules' real tool declarations by `<connection>.<tool>`: a tool the tape names that is declared here is offered with them; any other with a schema inferred from the tape.
   declared?: ReadonlyMap<string, ModuleTool>;
+  // The core tools the agent's module grants it (`fleet_status`, `change_settings`, …): granted in the replay as in the core.
+  core?: readonly string[];
   // `{ openrouter: { model, effort } }`: the model under test, or the default role pick when unset.
   model?: { model: string; effort: string };
   log(msg: string, fields?: Record<string, unknown>): void;
 };
 
-const SpendRow = z.object({ step: z.string(), cost: z.number().nullable(), tokens: z.looseObject({ input: z.number().optional(), cached: z.number().optional() }) });
+// A failed call's row may carry no token counts.
+const SpendRow = z.object({ step: z.string(), cost: z.number().nullable(), tokens: z.looseObject({ input: z.number().optional(), cached: z.number().optional() }).nullable() });
 
 const Legacy = z.looseObject({
   identifier: z.string().optional(),
@@ -168,10 +177,64 @@ function* tapeTasks(tape: readonly TapeCall[]): Generator<{ number: number; fiel
 
 // Reads the legacy agent made by a batch id the new core never hands out: served from the case's inline batch, never a tape miss.
 type Batch = NonNullable<EvalCase["inputs"][number]["items"]>;
-// The tool's own answer shape: the item and its conversation, then the source's fields.
-const INLINE_READS: Record<string, (batch: Batch) => string> = {
-  "intake.intake_items": (batch) => JSON.stringify({ items: batch.map((b) => ({ item: b.item, conversation: b.conv, ...z.record(z.string(), z.unknown()).catch({}).parse(b.refs) })), done: true }),
+type Query = (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
+// The tool's own answer shape: the item, its conversation and its conversation's open task in the replay (`open_task`),
+// then the source's fields.
+const INLINE_READS: Record<string, (batch: Batch, q: Query) => Promise<string>> = {
+  "intake.intake_items": async (batch, q) => {
+    const open = new Map(
+      (await q("select m.marker, t.number from core.task_markers m join core.tasks t on t.id = m.task_id where t.status not in ('done', 'cancelled') and m.marker = any($1)", [batch.map((b) => `source:${b.conv}`)])).map(
+        (r) => [String(r["marker"]), String(r["number"])] as const,
+      ),
+    );
+    const items = batch.map((b) => {
+      const task = open.get(`source:${b.conv}`);
+      return { item: b.item, conversation: b.conv, ...z.record(z.string(), z.unknown()).catch({}).parse(b.refs), ...(task ? { open_task: task } : {}) };
+    });
+    return JSON.stringify({ items, done: true });
+  },
 };
+
+// Arguments that size or format an answer, not what it is about: a read that differs only in them is the same read.
+const SIZING = new Set(["limit", "max_results", "num_results", "response_format", "format"]);
+const sized = (args: unknown): unknown =>
+  args && typeof args === "object" && !Array.isArray(args) ? Object.fromEntries(Object.entries(args).filter(([k]) => !SIZING.has(k))) : (args ?? null);
+// A read of who someone is (a person's profile, the owner's account) changes rarely and carries no messages: any recording
+// answers it. A chat's info is not one (its unread count and mute state change).
+const STATIC_READ = /(_profile|_owner|whoami)$/;
+// Any other read is served only from a recording this close to the case: an older state (a deploy generation, a PR's
+// checks) would mislead the agent rather than inform it.
+const FRESH_MS = 60 * 60_000;
+// A read with no arguments at all: a source's state (Intake's rules, who the owner is), not a page of anything.
+const noArgs = (args: unknown) => args === null || args === undefined || canonicalJson(args) === "{}";
+
+/**
+ * The same read (same tool, same arguments but sizing) as the store recorded it last in the hour before `at`; a read with
+ * no arguments (a source's state, such as Intake's rules) falls back to the first in the hour after it. A read of who
+ * someone is takes any recording, nearest first before. Never a later answer otherwise.
+ */
+function latest(list: readonly StoreRead[] | undefined, at: number, tool: string, args: unknown): string | undefined {
+  const want = canonicalJson(sized(args));
+  const same = (list ?? []).filter((s) => s.args === want);
+  const before = same.filter((s) => s.at <= at && (s.at >= at - FRESH_MS || STATIC_READ.test(tool)));
+  if (before.length) return before.reduce((a, b) => (b.at > a.at ? b : a)).result;
+  const after = same.filter((s) => s.at > at && (s.at <= at + FRESH_MS || STATIC_READ.test(tool)));
+  return after.length && (noArgs(args) || STATIC_READ.test(tool)) ? after.reduce((a, b) => (b.at < a.at ? b : a)).result : undefined;
+}
+
+type StoreRead = { at: number; args: string; result: string };
+/** Every connection read in the store's tapes, by tool, with its record's time and its arguments but sizing. */
+export function storeReads(jobs: readonly { rec: { at: number; expected: { tape?: readonly TapeCall[] | undefined } } }[]): Map<string, StoreRead[]> {
+  const out = new Map<string, StoreRead[]>();
+  for (const { rec } of jobs)
+    for (const c of rec.expected.tape ?? []) {
+      const m = toolMap(c.tool, c.args);
+      if (m.kind !== "connection" || writes(m.tool) || c.error || c.result === undefined) continue;
+      const name = `${m.connection}.${m.tool}`;
+      out.set(name, [...(out.get(name) ?? []), { at: rec.at, args: canonicalJson(sized(c.args)), result: c.result }]);
+    }
+  return out;
+}
 
 /** A running replay world: one database, one core, one replayed agent, its standing or case tasks. */
 async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; clock: { at: number } }) {
@@ -180,21 +243,35 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   const owner = openStore(loadConfig({ DATABASE_URL: db.url }), { role: "owner" });
   await owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws]));
   const user = UserId.parse((await owner.pool.query("insert into core.users (workspace_id, email, name, role) values ($1, 'owner@eval.test', $2, 'owner') returning id", [ws, o.ownerName])).rows[0].id);
+  // A timed wake the agent sets is an outcome, never run: the render clock is the recorded moment while the engine's is
+  // now, so a wake "in 30 minutes" would fire at once and the agent would loop on its own reminders.
+  await owner.pool.query(`
+    create table public.eval_wakes (like core.wakes);
+    grant select on public.eval_wakes to aidenhq_app;
+    create function public.eval_hold_wake() returns trigger language plpgsql security definer set search_path = pg_catalog as $$
+      begin insert into public.eval_wakes select (new).*; return null; end $$;
+    create trigger eval_hold_wake before insert on core.wakes for each row execute function public.eval_hold_wake();`);
   await owner.close();
   // The case being replayed: its tape serves reads, and its writes are recorded against it.
   // A recorded call serves once, in tape order: a repeated read gets the next recording, then is a miss.
   const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; misses: string[]; batch: Batch } = { tape: [], uses: new Map(), writes: [], misses: [], batch: [] };
-  const served = (connection: string, tool: string, args: unknown) => {
-    const want = canonicalJson(args ?? null);
-    const unused = (loose: boolean) =>
+  const served = (connection: string, tool: string, args: unknown, sizes: boolean) => {
+    const want = canonicalJson(sized(args));
+    const exactly = canonicalJson(args ?? null);
+    const unused = (match: "exact" | "sized" | "shell") =>
       current.tape.findIndex((c, i) => {
         const m = toolMap(c.tool, c.args);
-        if (loose) return m.kind === "shell_read" && m.reads.filter((r) => r.connection === connection && r.tool === tool).length > (current.uses.get(`${i}:${connection}.${tool}`) ?? 0);
-        return m.kind === "connection" && m.connection === connection && m.tool === tool && !current.uses.has(`${i}`) && canonicalJson(c.args ?? null) === want;
+        if (match === "shell") return m.kind === "shell_read" && m.reads.filter((r) => r.connection === connection && r.tool === tool).length > (current.uses.get(`${i}:${connection}.${tool}`) ?? 0);
+        const same = match === "exact" ? canonicalJson(c.args ?? null) === exactly : canonicalJson(sized(c.args)) === want;
+        return m.kind === "connection" && m.connection === connection && m.tool === tool && !current.uses.has(`${i}`) && same;
       });
-    // The same call first; else a shell read of that tool (`gh`), whose output answers it whatever the arguments (once per read it made).
-    const exact = unused(false);
-    const at = exact >= 0 ? exact : unused(true);
+    // The same call first, then one that differs only in sizing (a read); else a shell read of that tool (`gh`), whose
+    // output answers it whatever the arguments (once per read it made).
+    const exact = (() => {
+      const e = unused("exact");
+      return e >= 0 || !sizes ? e : unused("sized");
+    })();
+    const at = exact >= 0 ? exact : unused("shell");
     if (at < 0) return undefined;
     const key = exact >= 0 ? `${at}` : `${at}:${connection}.${tool}`;
     current.uses.set(key, (current.uses.get(key) ?? 0) + 1);
@@ -203,10 +280,12 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   const ports: ToolPorts = {
     prepare: async (_ref, c) => ({ args: c.args }),
     async read(_ref, c) {
-      const hit = served(c.connection, c.tool, c.args);
+      const hit = served(c.connection, c.tool, c.args, true);
       // The legacy agent read its batch by id; the new core delivers it inline, and these reads return that delivery.
-      const inline = INLINE_READS[`${c.connection}.${c.tool}`]?.(current.batch);
+      const inline = await INLINE_READS[`${c.connection}.${c.tool}`]?.(current.batch, q);
       if (inline !== undefined) return { kind: "ok", result: inline };
+      const stored = hit ? undefined : latest(d.reads?.get(`${c.connection}.${c.tool}`), o.clock.at, c.tool, c.args);
+      if (stored !== undefined) return { kind: "ok", result: stored };
       if (!hit) {
         current.misses.push(`${c.connection}.${c.tool}`);
         return { kind: "failed", error: "not_recorded" };
@@ -217,7 +296,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   const executor: Executor = {
     async execute(w) {
       current.writes.push({ connection: w.connection, tool: w.tool, args: w.args });
-      const hit = served(w.connection, w.tool, w.args);
+      const hit = served(w.connection, w.tool, w.args, false);
       return { outcome: "delivered", result: hit?.result ?? "recorded" };
     },
   };
@@ -268,6 +347,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     );
     await q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4) on conflict do nothing", [ws, agent, connection, tool]);
   }
+  if (d.core?.length) await q("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, 'core', tool from core.tools where workspace_id = $1 and connection = 'core' and tool = any($3) on conflict do nothing", [ws, agent, d.core]);
   // `settled`: nothing owed or running. `failed`: the last attempt failed and core parked its input (owed, never retried by
   // itself: the board shows it failed). `unsettled`: still running after QUIET_MS.
   const quiet = async (task: TaskId): Promise<"settled" | "failed" | "unsettled"> => {
@@ -324,51 +404,61 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     legacy,
     current,
     // Settles one case: its tape in force while `fn` delivers its input, then what its attempts spent and said.
+    // A replay that breaks (a harness fault, not the agent's) is that case's failure, never the whole run's.
     async run(c: EvalCase, task: TaskId, fn: () => Promise<void>): Promise<CaseRun> {
-      current.tape = c.tape;
-      current.uses = new Map();
-      current.writes = [];
-      current.misses = [];
-      current.batch = c.inputs[0]?.items ?? [];
-      o.clock.at = c.at;
-      await seed(c.tape);
-      replayed.armed = true;
-      const before = new Set((await q("select id from core.attempts where task_id = $1", [task])).map((r) => String(r.id)));
-      await fn();
-      const settled = await quiet(task);
-      const attempts = (await q("select id, state, why from core.attempts where task_id = $1 order by started_at", [task])).filter((r) => !before.has(String(r.id)));
-      const ids = attempts.map((r) => String(r.id));
-      const spend = z.array(SpendRow).parse(await q("select step, cost_usd::float8 as cost, tokens from core.spend where attempt_id = any($1)", [ids]));
-      const reply = (await q("select body from core.comments where task_id = $1 and author->>'attempt' = any($2) and kind = 'comment' order by at desc limit 1", [task, ids]))[0];
-      const failed = attempts.find((r) => r.state === "failed");
-      // What the model asked for, from its stored turns: the judge compares like with like.
-      const turns = await q("select m.output from core.model_outputs m join core.attempts a on a.work_item = m.work_item where a.id = any($1) order by m.at", [ids]);
-      const actions = turns.flatMap((t) => {
-        const turn = Turn.safeParse(t.output);
-        return turn.success && turn.data.kind === "calls" ? turn.data.calls.map((k) => action(k.name.replace("__", "."), k.arguments)) : [];
-      });
-      return {
-        id: c.id,
-        ...(reply ? { final: String(reply.body) } : {}),
-        writes: current.writes,
-        misses: current.misses,
-        attempts: ids,
-        ended: attempts.map((r) => ({ state: String(r.state), why: r.why ? String(r.why) : null })),
-        outputs: turns.map((t) => t.output),
-        actions,
-        calls: spend.length,
-        usd: spend.reduce((n, s) => n + (s.cost ?? 0), 0),
-        input: spend.reduce((n, s) => n + (s.tokens.input ?? 0), 0),
-        cached: spend.reduce((n, s) => n + (s.tokens.cached ?? 0), 0),
-        fixed: spend.some((s) => s.step.startsWith("fix")),
-        ...(failed ? { failed: String(failed.why ?? "failed").slice(0, 60) } : settled !== "settled" ? { failed: "unsettled" } : {}),
-      };
+      try {
+        return await runCase(c, task, fn);
+      } catch (e) {
+        d.log("replay: the case broke", { case: c.id, err: String(e instanceof Error ? e.message : e).slice(0, 200) });
+        replayed.armed = false;
+        return { id: c.id, writes: [], misses: [], attempts: [], ended: [], outputs: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false, failed: "replay_error" };
+      }
     },
     async close() {
       await core.close();
       await db.drop();
     },
   };
+  async function runCase(c: EvalCase, task: TaskId, fn: () => Promise<void>): Promise<CaseRun> {
+    current.tape = c.tape;
+    current.uses = new Map();
+    current.writes = [];
+    current.misses = [];
+    current.batch = c.inputs[0]?.items ?? [];
+    o.clock.at = c.at;
+    await seed(c.tape);
+    replayed.armed = true;
+    const before = new Set((await q("select id from core.attempts where task_id = $1", [task])).map((r) => String(r.id)));
+    await fn();
+    const settled = await quiet(task);
+    const attempts = (await q("select id, state, why from core.attempts where task_id = $1 order by started_at", [task])).filter((r) => !before.has(String(r.id)));
+    const ids = attempts.map((r) => String(r.id));
+    const spend = z.array(SpendRow).parse(await q("select step, cost_usd::float8 as cost, tokens from core.spend where attempt_id = any($1)", [ids]));
+    const reply = (await q("select body from core.comments where task_id = $1 and author->>'attempt' = any($2) and kind = 'comment' order by at desc limit 1", [task, ids]))[0];
+    const failed = attempts.find((r) => r.state === "failed");
+    // What the model asked for, from its stored turns: the judge compares like with like.
+    const turns = await q("select m.output from core.model_outputs m join core.attempts a on a.work_item = m.work_item where a.id = any($1) order by m.at", [ids]);
+    const actions = turns.flatMap((t) => {
+      const turn = Turn.safeParse(t.output);
+      return turn.success && turn.data.kind === "calls" ? turn.data.calls.map((k) => action(k.name.replace("__", "."), k.arguments)) : [];
+    });
+    return {
+      id: c.id,
+      ...(reply ? { final: String(reply.body) } : {}),
+      writes: current.writes,
+      misses: current.misses,
+      attempts: ids,
+      ended: attempts.map((r) => ({ state: String(r.state), why: r.why ? String(r.why) : null })),
+      outputs: turns.map((t) => t.output),
+      actions,
+      calls: spend.length,
+      usd: spend.reduce((n, s) => n + (s.cost ?? 0), 0),
+      input: spend.reduce((n, s) => n + (s.tokens?.input ?? 0), 0),
+      cached: spend.reduce((n, s) => n + (s.tokens?.cached ?? 0), 0),
+      fixed: spend.some((s) => s.step.startsWith("fix")),
+      ...(failed ? { failed: String(failed.why ?? "failed").slice(0, 60) } : settled !== "settled" ? { failed: "unsettled" } : {}),
+    };
+  }
 }
 type World = Awaited<ReturnType<typeof world>>;
 
@@ -403,7 +493,15 @@ export async function replayIntake(d: ReplayDeps, cases: readonly EvalCase[], se
     await w.q("insert into core.subscriptions (workspace_id, agent_id, task_id, kinds) values ($1, $2, $3, '{intake.*}')", [w.ws, w.agent, standing]);
     for (const t of seed) {
       const to = t.assignee === "owner" ? { user: w.user } : { agent: AgentId.parse((await w.q("select id from core.agents where key = $1", [t.assignee]))[0]?.id) };
-      await w.tx((x) => createTask(x, { title: `Open task ${t.task}`, assignee: to, by: ownerActor, authority: "owner", markers: t.markers }));
+      const id = await w.tx((x) => createTask(x, { title: `Open task ${t.task}`, assignee: to, by: ownerActor, authority: "owner", markers: t.markers }));
+      // Under its legacy number, so a later tape's reads of it (and the agent's comments on it) name this task.
+      const n = legacyNumber(t.task) ?? (/^\d+$/.test(t.task) ? Number(t.task) : undefined);
+      if (n !== undefined && !w.legacy.has(n)) {
+        await w.q("update core.tasks set number = (select max(number) + 1 from core.tasks where workspace_id = $1) where workspace_id = $1 and number = $2", [w.ws, n]);
+        // Titled as a tape-seeded task is, so a tape that reads it later fills in its title.
+        await w.q("update core.tasks set number = $2, title = $3 where id = $1", [id, n, `Task ${n}`]);
+        w.legacy.add(n);
+      }
     }
     const seeded = new Set((await w.q("select id from core.tasks where id <> $1", [standing])).map((r) => String(r.id)));
     const runs: CaseRun[] = [];
@@ -498,10 +596,14 @@ export async function replayAiden(d: ReplayDeps, c: EvalCase): Promise<AidenRepl
       [task, w.agent],
     );
     const told = await w.q("select body->>'kind' as kind, body->>'text' as text from events.log where kind = 'notice.owner' and actor->>'agent' = $1 order by position", [w.agent]);
+    const blocked = z.array(z.object({ blockers: z.array(z.number()) })).parse(await w.q("select coalesce(body->'blockers', '[]'::jsonb) as blockers from events.log where kind = 'task.blocked' and actor->>'agent' = $1 order by position", [w.agent]));
+    const reminders = z.array(z.object({ due_at: z.date(), note: z.string() })).parse(await w.q("select due_at, note from public.eval_wakes order by due_at"));
     const closed = (await w.q("select status from core.tasks where id = $1", [task]))[0]?.status;
     const effects = [
       ...filed.map((r) => action(`filed a task for ${String(r.assignee)} (${String(r.status)})`, String(r.title))),
       ...told.map((r) => action(`told the owner (${String(r.kind)})`, String(r.text ?? ""))),
+      ...reminders.map((r) => action("core.remind_at", { at: r.due_at.toISOString(), note: r.note })),
+      ...blocked.map((b) => action("core.task_block", { blocked_by: b.blockers })),
       ...(closed === "done" || closed === "cancelled" ? [`closed this task as ${String(closed)}`] : []),
     ];
     return { ...run, delegated, effects };

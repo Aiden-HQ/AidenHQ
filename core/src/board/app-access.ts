@@ -81,6 +81,7 @@ export function appAccessRoutes(d: AppAccessDeps): AnyRoute[] {
       if (typeof name !== "string") return name;
       const { host, aud, default_role: role } = ctx.input;
       if (host && host === board()) return refuse("host_taken", "that is the Board's own address");
+      if (host && /^pr-\d+\./.test(host)) return refuse("host_taken", "pr-<n>.<host> addresses are pull request previews': pick another");
       // One transaction, so what the log says was there is what was: the person's lock, the old default, the save, the log line.
       const by = role === undefined ? "" : await emailOf(ctx.ws, ctx.user);
       try {

@@ -31,6 +31,24 @@ connections:
       app_request_reply: { none: "records the one line a person reads back through the app; it sends no message outside this server" }
       app_role_set: { none: "sets a person's role on a shared app on this server; it sends no message to anyone" }
       person_identity_decide: { none: "records the librarian's decision on a proposed identity link in the warehouse; it sends no message to anyone" }
+# Pull request previews (src/previews.ts): the change feed's PR events keep the open PRs, and the tick runs a pass; the kernel runs
+# each preview (core/src/runtime/app-previews.ts). Each PR's one note is the module's own reversible write, as the app builder.
+calls:
+  as: app-maintainer
+  github: [pr_note_put]
+ticks:
+  previews:
+    schedule: "* * * * *"
+subscribes:
+  github?:
+    handler: on_github
+    filter:
+      kind: [pull_request.opened, pull_request.reopened, pull_request.synchronize, pull_request.edited, pull_request.ready_for_review, pull_request.converted_to_draft, pull_request.closed, codehost.pr_changed, github.resync]
+      resource: "*"
+  apps-platform:
+    handler: on_previews
+    filter:
+      kind: [apps-platform.tick, call.outcome]
 # app.deployed: one per healthy deploy (data { sha, image }), read by the design module's after-deploy UI review.
 # app.incident: a deploy whose app never answered healthy (data { kind, detail }); it wakes the app-incident routine.
 # app.request: a person asked about their access in an app; it wakes the app-request routine.
@@ -49,6 +67,8 @@ agents:
     connections:
       apps: [app_list, app_status, app_logs, app_view, app_check, app_deploy, app_restart, app_rollback, app_query, app_api, warehouse_query, source_new, source_ack, app_requests, app_roles, app_request_reply, app_role_set, app_run_request, app_build_update]
       core?: [fleet_catalog]
+      # The module's own pull request preview notes are made as this agent: the feed's events (the github source's read) and the note.
+      github?: [github_issue_read, pr_note_put]
     teammate:
       job: App builder
       sample: Hiring pipeline board, fed by recruiter emails.

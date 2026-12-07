@@ -95,8 +95,10 @@ connections:
         - pr_retarget
         # A commit status (code review's aidenhq/review): reversible, set again by the next verdict.
         - github_commit_status
-        # One marker note per PR, edited in place (Ship's status line), and an assignee: both undone by a later edit.
+        # A marker note on a PR (Ship's status line), the one note edited in place (a pull request preview's), and an
+        # assignee: each undone by a later edit.
         - pr_note
+        - pr_note_put
         - pr_assign
         # A review thread resolved by its root comment (Ship's, once the fix that answered it landed): reversible, no text.
         - pr_resolve_thread
@@ -303,6 +305,15 @@ connections:
           only: { body: [query, variables] }
           fixed:
             /query: "mutation($thread: ID!) { resolveReviewThread(input: { threadId: $thread }) { thread { id isResolved } } }"
+      pr_note_put:
+        signs: body
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/issues/\d+/comments
+            - PATCH /repos/[^/]+/[^/]+/issues/comments/\d+
+          content: { arg: body, at: /body }
+          only: { body: [body] }
       pr_assign:
         none: assigns a person to a pull request; it carries no text
         verify:
