@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { z, type HostApi } from "@aidenhq/core-sdk";
+import { noInstanceDetails, withoutInstanceDetails, z, type HostApi } from "@aidenhq/core-sdk";
 import { NAME, Refused, request, type GitHub } from "./client.ts";
-import { ownerTerms, scrubProblems, scrubText } from "./scrub.ts";
+import { ownerTerms, productPublic, scrubProblems, scrubText } from "./scrub.ts";
 import { read, write, type Read, type Write } from "./tool.ts";
 
 // The product-bug pipeline, ported from the legacy projects.ts: a report goes only to the owner's product repo (the
@@ -163,6 +163,10 @@ export const productWrites: Record<string, Write> = {
       const { repo, terms } = await product(ctx);
       const [owner, name] = repo;
       signedClean(a.body, terms, "issue");
+      const deny = (why: string): never => {
+        throw new Refused(why);
+      };
+      noInstanceDetails(`${a.title}\n${a.body}`, "issue", deny, productPublic);
       if (a.comments_on !== undefined) {
         const number = commentsOnTarget(owner, name, a.comments_on);
         const t = await gh.get<{ state?: string; pull_request?: unknown }>(`/repos/${owner}/${name}/issues/${number}`);
@@ -191,7 +195,16 @@ export const productWrites: Record<string, Write> = {
       const hits = scrubProblems([a.fingerprint, fingerprint, title, body].join("\n"), terms);
       if (hits.length) throw new Refused(`owner data can't go into a public issue; redact these and file again: ${hits.join("; ")}`);
       if (a.comments_on !== undefined) commentsOnTarget(repo[0], repo[1], a.comments_on);
-      return { ...a, fingerprint, title, body, evidence };
+      // The product repo's threads are public: the instance's hosts and home paths in a log are taken out too (the same
+      // rewrite the connector makes), so a report naming one files with it redacted rather than being refused. The scrubbed
+      // fields are what the reviewer reads and the kernel signs, so the reviewer, the signature and the connector see one text.
+      return {
+        ...a,
+        fingerprint,
+        title: withoutInstanceDetails(title, productPublic),
+        body: withoutInstanceDetails(body, productPublic),
+        evidence: { ...evidence, reproduction: withoutInstanceDetails(evidence.reproduction, productPublic), log: withoutInstanceDetails(evidence.log, productPublic) },
+      };
     },
   ),
 };

@@ -1,8 +1,5 @@
 // Types the web reads from the legacy board server's home.ts, copied once so core/web imports nothing outside core/.
 // Each later task replaces these with the Board contract's types (core/src/board/contract.ts) as it ports the components.
-import type { RosterFace } from "./activity";
-
-export type FaceRef = { key: string; name: string; job: string; face: RosterFace; state: "idle" | "working" | "needs" };
 
 export type TaskRef = { identifier: string; title: string };
 
@@ -24,7 +21,3 @@ export type About = {
   body?: string;
 };
 
-export type Waiting = { id: string; identifier: string; title: string; age_days: number; quiet_days: number; about: About };
-
-/** `reopen`: an owner task its filing agent closed on evidence (skill owner-triage): the row offers one-tap Reopen. */
-export type SinceItem = { teammate: FaceRef; text: string; at: string; task: string | null; kind: "done" | "fyi" | "digest" | "owner" | "report" | "closed"; reopen?: true };

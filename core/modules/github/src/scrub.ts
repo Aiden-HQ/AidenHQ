@@ -27,6 +27,8 @@ const CLASSES: [string, RegExp][] = [
 ];
 // Product-public values that look like the classes above: documentation addresses, loopback, the product's own backplane.
 const ALLOWED = [/@example\.(com|org|net)$/i, /^127\./, /^0\.0\.0\.0$/, /^10\.231\./, /^192\.0\.2\./, /^198\.51\.100\./, /^203\.0\.113\./];
+/** Whether a value is product-public (a documentation address, loopback, the product's backplane). */
+export const productPublic = (value: string): boolean => ALLOWED.some((a) => a.test(value));
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 
