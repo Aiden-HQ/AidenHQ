@@ -29,7 +29,7 @@ const CLOSE_WAIT_MS = 30_000;
 const Frame = z.looseObject({ type: z.string().optional(), envelope_id: z.string().optional(), payload: z.unknown().optional(), reason: z.string().optional(), num_connections: z.number().optional() });
 // What the host hands over for the socket's end.
 const Closed = z.object({ closed: z.string() });
-const ENVELOPES = new Set(["events_api", "slash_commands", "interactive"]);
+const ENVELOPES = new Map([["events_api", "ordered"], ["slash_commands", "own"], ["interactive", "own"]]);
 
 const NOT_SET = `secret ${APP_TOKEN} is not set`;
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
@@ -101,6 +101,7 @@ export async function listen(at: { account: string; position: string | null }, c
 
     // Frames are handled in order, each only after the one before; the socket's end is the host's `{ closed }` frame.
     let chain: Promise<void> = Promise.resolve();
+    const pending = new Set<Promise<void>>();
     let ended: (why: string) => void = () => undefined;
     const closed = new Promise<string>((resolve) => (ended = resolve));
     let hello = false;
@@ -158,10 +159,15 @@ export async function listen(at: { account: string; position: string | null }, c
       if (!ENVELOPES.has(type) || !frame.envelope_id) return;
       const envelopeId = frame.envelope_id;
       // Stored before it is acked, for every kind: a push that did not commit leaves the envelope unacked, so Slack sends
-      // it again. A commit is quick, well inside the 3 s Slack allows a command or a press.
-      chain = chain.then(async () => {
+      // it again. Events keep their order; a command or a press, which Slack wants answered within 3 s, never waits behind them.
+      const deliver = async () => {
         if (await store(type, frame.payload)) await ack(envelopeId);
-      });
+      };
+      if (ENVELOPES.get(type) === "ordered") chain = chain.then(deliver);
+      else {
+        const own = deliver().finally(() => pending.delete(own));
+        pending.add(own);
+      }
     };
 
     // Another sign-in to the bot's workspace may become the one deliveries are bound to (a reconcile learns the team again):
@@ -190,7 +196,7 @@ export async function listen(at: { account: string; position: string | null }, c
     }
     clearInterval(recheck);
     signal.removeEventListener("abort", cancel);
-    await chain.catch((err: unknown) => console.error("slack: a socket mode frame failed", errText(err)));
+    await Promise.all([chain, ...pending]).catch((err: unknown) => console.error("slack: a socket mode frame failed", errText(err)));
     if (signal.aborted) return;
     // Ending the listen closes the socket this call still holds; the keeper starts it again, and it waits there.
     if (moved) return;

@@ -109,7 +109,10 @@ test("a credentialed socket only receives, and a failed construction frees the c
 test("a peer that goes silent without closing is dropped, and the worker is told", async () => {
   // A server that never answers a ping, as a vanished network path behaves.
   const quiet = new WebSocketServer({ port: 0, host: "127.0.0.1", autoPong: false });
-  const port = (quiet.address() as { port: number }).port;
+  await new Promise<void>((resolve) => quiet.once("listening", resolve));
+  const bound = quiet.address();
+  if (typeof bound !== "object" || bound === null) throw new Error("the test server did not bind");
+  const port = bound.port;
   try {
     h = await hostWorld({ net: netPolicy({ allow: [`127.0.0.1:${port}`], lookup: async () => [{ address: "127.0.0.1", family: 4 }], allowHttp: true, heartbeatMs: 150 }) });
     const r = out(await listen(h, [{ stream: { kind: "websocket", url: `ws://vendor.test:${port}/quiet` } }, { frames: 1 }]));

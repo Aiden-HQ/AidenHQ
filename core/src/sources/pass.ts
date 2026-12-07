@@ -20,7 +20,7 @@ export function reactTarget(connection: string, react: string): { connection: st
 }
 export type Summon = { react?: string | undefined; by_entry?: Record<string, string> | undefined };
 // The reaction a conversation takes: its entry point's own, else the source's.
-export const reactFor = (summon: Summon, entry: string | undefined): string | undefined => (entry === undefined ? undefined : summon.by_entry?.[entry]) ?? summon.react;
+export const reactFor = (summon: Summon, entry: string | undefined): string | undefined => (entry !== undefined && summon.by_entry !== undefined && Object.hasOwn(summon.by_entry, entry) ? summon.by_entry[entry] : undefined) ?? summon.react;
 // Every reaction a source may send: the receipts the kernel allows it.
 export const reactions = (summon: Summon): string[] => [...(summon.react === undefined ? [] : [summon.react]), ...Object.values(summon.by_entry ?? {})];
 export type LoadedSource = { module: string; connection: string; decl: ParsedSourceDecl; listen: boolean; webhook?: SourceWebhook; reads: string[]; summon?: Summon };
