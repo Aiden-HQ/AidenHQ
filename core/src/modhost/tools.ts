@@ -3,7 +3,7 @@ import { z } from "zod";
 import { inputValidator, refuse, TOOL_RESULT_MAX, toolUnavailable, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
-import { appAccount, planNeed, type AppMint } from "./app-account.ts";
+import { appAccount, planNeed, type Apps } from "./app-account.ts";
 import type { CredentialStore } from "./credentials.ts";
 import type { Credentials } from "./host-api.ts";
 import type { Mcp } from "./mcp.ts";
@@ -45,7 +45,7 @@ type ToolHost = {
   refresh(o?: { live: boolean; module?: string; connection?: string }): Promise<void>;
   stop(): Promise<void>;
 };
-type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; app?: AppMint; timeoutOf(connection: string): number; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }> };
+type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; apps?: Apps; timeoutOf(connection: string): number; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }> };
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const sizeOf = (v: unknown) => Buffer.byteLength(typeof v === "string" ? v : JSON.stringify(v ?? null));
@@ -374,14 +374,19 @@ export function createToolHost(d: Deps): ToolHost {
       const requests = plan.data.requests.map((q) => bindRequest(o.c, q));
       // Who sends it is decided now and hashed with it: the App where it covers the target with every permission the
       // plan needs, else the account prepare fixed. A broken App refuses the write; it is never sent as the owner instead.
-      const need = o.c.app && d.app ? planNeed(o.c, requests) : undefined;
-      if (!need || !d.app) return { rendered: { requests } };
+      const need = o.c.app ? planNeed(o.c, requests) : undefined;
+      const mint = need ? d.apps?.[need.identity] : undefined;
+      // An App-only connection has no sign-in to file as: a write its App can't send is refused.
+      const only = o.c.app?.only === true;
+      if (only && !need) return refuse("app_required", `${c.connection} is its App's alone, and this write is not a repository request that App can send`);
+      if (!need || !mint) return only ? refuse("app_required", `${c.connection}'s ${need?.identity ?? "install"} App is not set up, so nothing was filed`) : { rendered: { requests } };
       let minted: { app: string } | undefined;
       try {
-        minted = await d.app.token(need.target, need.permissions, { fresh: true });
+        minted = await mint.token(need.target, need.permissions, { fresh: true });
       } catch (err) {
         return refuse("app_broken", `${c.connection}'s App can't be used, so nothing was filed (it is never sent as the owner instead): ${err instanceof Error ? err.message : String(err)}`);
       }
+      if (only && !minted) return refuse("app_required", `the ${need.identity} App is not installed on ${need.target}, or has not accepted what this write needs, so nothing was filed`);
       return { rendered: { requests }, ...(minted ? { account: appAccount(minted.app) } : {}) };
     }
     // The push is encrypted when it is sent; here it only has to name a subscription the kernel holds. `all` is the

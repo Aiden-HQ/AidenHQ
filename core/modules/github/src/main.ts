@@ -1,4 +1,5 @@
 import { defineModule, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
+import { checkerReads, checkerWrites } from "./checker.ts";
 import { client, GITHUB, Refused, type Api } from "./client.ts";
 import { codehostReads, codehostWrites, proveWrite, publishFacts, recordDelivered } from "./codehost.ts";
 import { maintainerReads, maintainerWrites, securityPrRepos, validateRepos } from "./maintainer.ts";
@@ -18,6 +19,7 @@ import { writes as coreWrites } from "./writes.ts";
 // GitHub's own MCP server and needs no code here.
 
 export const CONNECTION = "github";
+const CHECKER = "github_checker";
 const LINK = "github_report_link";
 
 // `rates`: the worker's one record of GitHub's budgets, shared with the source (a test passes its own).
@@ -39,8 +41,12 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
     tools: {
       [CONNECTION]: Object.fromEntries(Object.entries(reads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),
       [LINK]: Object.fromEntries(Object.entries(linkReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),
+      [CHECKER]: Object.fromEntries(Object.entries(checkerReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),
     },
-    plans: { [CONNECTION]: Object.fromEntries(Object.entries(writes).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)))])) },
+    plans: {
+      [CONNECTION]: Object.fromEntries(Object.entries(writes).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)))])),
+      [CHECKER]: Object.fromEntries(Object.entries(checkerWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)))])),
+    },
     ops: {
       // The security-PRs push gate's reader: the repos whose Maintainer entry sets `security_prs` (a malformed list throws, so the gate fails closed).
       maintained: async (rest, _input, ctx) => (rest === "security_prs" ? securityPrRepos(ctx) : Promise.reject(new Error(`github has no op maintained:${rest}`))),
@@ -56,6 +62,7 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       tools: () => ({
         [CONNECTION]: Object.fromEntries([...Object.entries(reads), ...Object.entries(writes)].map(([name, t]) => [name, describe(t)])),
         [LINK]: Object.fromEntries(Object.entries(linkReads).map(([name, t]) => [name, describe(t)])),
+        [CHECKER]: Object.fromEntries([...Object.entries(checkerReads), ...Object.entries(checkerWrites)].map(([name, t]) => [name, describe(t)])),
       }),
       // A write whose answer was lost: only a merge can be proved, by its own mark in the merge commit.
       status: async (input, ctx) => {
@@ -78,7 +85,7 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       },
       args: async (input, ctx) => {
         const c = z.object({ connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), recheck: z.boolean().optional() }).safeParse(input);
-        const fill = c.success && c.data.connection === CONNECTION ? writes[c.data.tool]?.args : undefined;
+        const fill = !c.success ? undefined : c.data.connection === CONNECTION ? writes[c.data.tool]?.args : c.data.connection === CHECKER ? checkerWrites[c.data.tool]?.args : undefined;
         if (!c.success || !fill) return {};
         try {
           return { args: await fill(c.data.args, ctxOf(ctx), c.data.recheck === true) };

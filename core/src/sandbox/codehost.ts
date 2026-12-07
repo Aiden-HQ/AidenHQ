@@ -69,19 +69,21 @@ const OpenPulls = z.looseObject({
 export type AppMint = { token(repo: string, permissions: Record<string, "read" | "write">, o?: { fresh?: boolean }): Promise<{ token: string; app: string } | undefined>; forget(repo: string): void };
 class NotSetUp extends Error {}
 
-// The App's id and key are read from the credential store on every mint (`github-app/app_id`, `github-app/key.pem`),
-// so a new App works without a restart. The key is used only to sign here and is never logged.
-export function githubCodeHost(secret: (name: string) => string | undefined, o: { fetchImpl?: typeof fetch; now?: () => number; api?: string } = {}): CodeHost & { app: AppMint } {
+// The App's id and key are read from the credential store on every mint (`github-app/app_id`, `github-app/key.pem`; the
+// checker App's are the github module's pasted secrets, `names`), so a new App works without a restart. The key is used only
+// to sign here and is never logged.
+export function githubCodeHost(secret: (name: string) => string | undefined, o: { fetchImpl?: typeof fetch; now?: () => number; api?: string; names?: { id: string; key: string; label: string } } = {}): CodeHost & { app: AppMint } {
+  const names = o.names ?? { id: "github-app/app_id", key: "github-app/key.pem", label: "GitHub App" };
   const fetchImpl = o.fetchImpl ?? fetch;
   const now = o.now ?? Date.now;
   const api = o.api ?? API;
   const installs = new Map<string, { id: number | null; permissions: Record<string, string>; at: number }>();
   const tokens = new Map<string, { token: string; expiresAt: Date }>();
   const creds = () => {
-    const id = secret("github-app/app_id")?.trim();
-    const key = secret("github-app/key.pem");
-    if (!id && !key) throw new NotSetUp("the GitHub App is not set up: its id or key is missing");
-    if (!id || !/^[0-9]{1,12}$/.test(id) || !key?.includes("PRIVATE KEY")) throw new Error("the GitHub App's id or key in the vault is not usable");
+    const id = secret(names.id)?.trim();
+    const key = secret(names.key);
+    if (!id && !key) throw new NotSetUp(`the ${names.label} is not set up: its id or key is missing`);
+    if (!id || !/^[0-9]{1,12}$/.test(id) || !key?.includes("PRIVATE KEY")) throw new Error(`the ${names.label}'s id or key in the vault is not usable`);
     return { id, key };
   };
   const call = async (method: string, path: string, auth: string, body?: unknown) => {

@@ -24,7 +24,8 @@ export function fakeGithub() {
     }
     const url = new URL(req.url);
     if (req.graphql) {
-      const handler = graphql.get(req.graphql.document);
+      // A repo with no merge queue, unless a test serves one.
+      const handler = graphql.get(req.graphql.document) ?? (req.graphql.document === "merge_queue" ? () => ({ data: { repository: { mergeQueue: null } } }) : undefined);
       if (!handler) throw new Error(`no graphql document ${req.graphql.document} served`);
       const vars = req.graphql.variables ?? {};
       queries.push({ document: req.graphql.document, vars });

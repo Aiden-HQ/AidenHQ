@@ -12,7 +12,13 @@ const Row = z.object({ value: z.unknown() });
 // settings.read answers { key: { value, rev } } for the module's own keys (an unset one reads as its declared default).
 function configOf(ctx: HostApi): Config {
   const get = async (key: string) => list(z.record(z.string(), Row).parse(await ctx.host("settings.read", { keys: [key] }))[key]?.value);
-  return { orgs: () => get("github_orgs"), coverage: () => get("github_warehouse_coverage"), repos: () => get("github_repos") };
+  // The repos approval-carry turned on are read by the feed too: the module takes its events from it.
+  const enabled = async () => {
+    const row = z.record(z.string(), Row).parse(await ctx.host("settings.read", { keys: ["approval_carry"] }).catch(() => ({})))["approval_carry"]?.value;
+    const repos = z.object({ repos: z.record(z.string(), z.object({ enabled: z.boolean().optional() }).loose()) }).safeParse(row);
+    return repos.success ? Object.entries(repos.data.repos).filter(([, v]) => v.enabled === true).map(([k]) => k) : [];
+  };
+  return { orgs: () => get("github_orgs"), coverage: () => get("github_warehouse_coverage"), repos: async () => [...new Set([...(await get("github_repos")), ...(await enabled())])] };
 }
 
 const Scoped = z.object({ account: z.string().optional(), scope: z.string() });

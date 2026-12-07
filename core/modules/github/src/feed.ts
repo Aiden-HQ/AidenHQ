@@ -30,7 +30,11 @@ type Page = z.infer<typeof Page>;
 const Head = z.object({ first: z.number(), read: z.number(), settled: z.boolean(), runs: z.record(z.string(), Run), statuses: z.record(z.string(), Status), reviews: z.record(z.string(), Review), pages: z.record(z.string(), Page) });
 type Head = z.infer<typeof Head>;
 // `gen`: names this state's counters (the time of the first read), so ids from a state that was lost never repeat.
+// `reviews`: each review of an open PR as last read (per repo, not per head: a head change forgets the head's own reviews, and a
+// dismissal that came with a push must still be seen once). `groups`: the merge-queue commits last read, by commit.
 export const RepoState = z.object({
+  reviews: z.record(z.string(), z.object({ n: z.number(), state: z.string() })).default({}),
+  groups: z.record(z.string(), z.object({ base_ref: z.string() })).default({}),
   gen: z.string(), base: z.number(), pages: z.record(z.string(), Page), prs: z.record(z.string(), Pr), closed: z.array(z.number()), sent: z.record(z.string(), z.number()),
   k: z.record(z.string(), z.number()), branch: z.string().optional(), tip: z.string().optional(), heads: z.record(z.string(), Head),
   okAt: z.number().optional(), metaAt: z.number().optional(), self: z.string().optional(), writers: z.record(z.string(), z.object({ write: z.boolean(), at: z.number() })),
@@ -65,7 +69,7 @@ export function eventOf(e: FeedEvent): SourceEvent {
   return { ...rest, ...(data ? { data: defined(data) } : {}) };
 }
 
-export const emptyState = (t: number): RepoState => ({ gen: t.toString(36), base: t, pages: {}, prs: {}, closed: [], sent: {}, k: {}, heads: {}, writers: {} });
+export const emptyState = (t: number): RepoState => ({ reviews: {}, groups: {}, gen: t.toString(36), base: t, pages: {}, prs: {}, closed: [], sent: {}, k: {}, heads: {}, writers: {} });
 export const parseState = (v: unknown): RepoState | undefined => {
   const r = RepoState.safeParse(v);
   return r.success ? r.data : undefined;
@@ -247,7 +251,9 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     }
     if (before.head !== p.head) emit(synchronized(p, before.head, nextId(`${repo}#${p.n}:head`)));
     if (before.draft !== p.draft) emit({ ...base, id: nextId(`${repo}#${p.n}:draft`), kind: p.draft ? "pull_request.converted_to_draft" : "pull_request.ready_for_review", data: record(p) });
-    if (before.title !== p.title || before.base_ref !== p.base_ref) emit({ ...base, id: nextId(`${repo}#${p.n}:${before.title !== p.title ? "title" : "base"}`), kind: "pull_request.edited", data: record(p) });
+    // A retitle and a retarget are each their own event: a base change is never hidden behind a title change.
+    if (before.title !== p.title) emit({ ...base, id: nextId(`${repo}#${p.n}:title`), kind: "pull_request.edited", data: { ...record(p), changed: "title" } });
+    if (before.base_ref !== p.base_ref) emit({ ...base, id: nextId(`${repo}#${p.n}:base`), kind: "pull_request.edited", data: { ...record(p), changed: "base", base_ref_before: before.base_ref } });
   }
   for (const [n, p] of Object.entries(was)) {
     if (now_[n]) continue;
@@ -370,6 +376,37 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     if (sha) rs.tip = sha;
   }
 
+  // 6b. The default branch's merge queue (GraphQL, the owner's sign-in): each queue entry's group commit is announced once with
+  // every PR up to it, and a group commit the queue no longer lists is closed. Read in full (every page), and announced at the
+  // baseline too: a group already queued still needs its check, and the source ids keep a repeat from doubling it.
+  if (rs.branch) {
+    const [owner = "", name = ""] = repo.split("/");
+    const entries: { oid: string; number: number; head: string }[] = [];
+    for (let after: string | undefined; ; ) {
+      const q = await gh.graphql("merge_queue", { owner, name, branch: rs.branch, ...(after ? { after } : {}) });
+      const page = dig(q.data, "repository", "mergeQueue", "entries");
+      for (const e of list(dig(page, "nodes"))) {
+        const oid = str(dig(e, "headCommit", "oid"));
+        const number = Number(dig(e, "pullRequest", "number"));
+        if (oid && Number.isInteger(number)) entries.push({ oid, number, head: str(dig(e, "pullRequest", "headRefOid")) });
+      }
+      const next = dig(page, "pageInfo", "hasNextPage") === true ? str(dig(page, "pageInfo", "endCursor")) : "";
+      if (!next) break;
+      after = next;
+    }
+    const live = new Set(entries.map((e) => e.oid));
+    entries.forEach((e, i) => {
+      if (rs.groups[e.oid]) return;
+      rs.groups[e.oid] = { base_ref: rs.branch ?? "" };
+      out.push({ resource: repo, id: `merge_group:${e.oid}`, kind: "merge_group.checks_requested", data: { head: e.oid, base_ref: rs.branch ?? "", prs: entries.slice(0, i + 1).map((x) => ({ number: x.number, head: x.head })) } });
+    });
+    for (const oid of Object.keys(rs.groups)) {
+      if (live.has(oid)) continue;
+      delete rs.groups[oid];
+      out.push({ resource: repo, id: `merge_group_closed:${oid}`, kind: "merge_group.closed", data: { head: oid } });
+    }
+  }
+
   // 7-9. Heads: each open PR's and the default branch's, every pass while unsettled, every 5 minutes once settled.
   const shas = new Set([...Object.values(rs.prs).map((p) => p.head), ...(rs.tip ? [rs.tip] : [])].filter(Boolean));
   for (const sha of Object.keys(rs.heads)) if (!shas.has(sha)) delete rs.heads[sha];
@@ -396,6 +433,9 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
       for (const v of reviews) {
         // Once per review (its key remembered, the 2-day window): a new head reads the PR's earlier reviews again.
         if (v.state !== "PENDING" && fresh(`review:${v.id}`, v.at)) emit({ id: `review:${v.id}`, kind: "pull_request_review.submitted", author: v.author, bot: bot(v.author), url: v.url, data: { number: v.n, state: v.state, head: v.commit } });
+        // A review turning DISMISSED, seen once whatever head it is read at: the repo's record holds the state a head change drops.
+        if (v.state === "DISMISSED" && rs.reviews[String(v.id)]?.state !== "DISMISSED") emit({ id: `review_dismissed:${v.id}`, kind: "pull_request_review.dismissed", author: v.author, bot: bot(v.author), url: v.url, data: { number: v.n, review_id: v.id, reviewer: v.author, head: sha } });
+        if (v.state !== "PENDING") rs.reviews[String(v.id)] = { n: v.n, state: v.state };
         h.reviews[String(v.id)] = v;
       }
     }
@@ -404,6 +444,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     const latest = latestStatuses(h);
     h.settled = Object.values(h.runs).every((r) => r.status === "completed") && latest.every((s) => s.state !== "pending") && t - h.first >= YOUNG_MS;
   }
+  for (const [id, r] of Object.entries(rs.reviews)) if (!rs.prs[String(r.n)]) delete rs.reviews[id];
   for (const k of Object.keys(rs.pages)) if (!used.has(k)) delete rs.pages[k];
   for (const [k, at] of Object.entries(rs.sent)) if (t - at > KEEP_SENT_MS) delete rs.sent[k];
 

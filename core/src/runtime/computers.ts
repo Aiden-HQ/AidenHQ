@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { codeHostFor, githubCodeHost, localCodeHost, type CodeHost, type GatewayDeps, type PublishFacts, type PushScope, type SessionHarness } from "../sandbox/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { fileVault } from "../modhost/index.ts";
+import { fileVault, type Apps } from "../modhost/index.ts";
 import type { Models } from "../models/index.ts";
 
 type Env = Record<string, string | undefined>;
@@ -39,8 +39,11 @@ export type SandboxOpts = {
   prebuildEveryMs?: number;
 };
 
-// The install's GitHub App as connections' account `app`: wired whether or not computers run, so writes go as it too.
-export const installApp = (vault: ReturnType<typeof fileVault>) => githubCodeHost((name) => vault.get(name)).app;
+// The install's GitHub Apps as connections' account `app` (the code host's own, and the checker's): wired whether or not computers run, so writes go as them too.
+export const installApps = (vault: ReturnType<typeof fileVault>): Apps => ({
+  install: githubCodeHost((name) => vault.get(name)).app,
+  checker: githubCodeHost((name) => vault.get(name), { names: { id: "secrets/github/github_checker_app_id", key: "secrets/github/github_checker_app_key", label: "GitHub checker App" } }).app,
+});
 
 export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>; models: Models; dataDir: string; agentsOrgs(): string[] }): SandboxOpts | undefined {
   const image = env.AIDENHQ_COMPUTER_IMAGE;

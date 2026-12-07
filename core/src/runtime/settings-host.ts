@@ -70,7 +70,8 @@ export function bindSettingsHostFns(host: ModuleHost, settings: Settings, ws: Wo
     async (call, args) => {
       const { keys } = Read.parse(args);
       const core = call.module.tier === "third-party" ? TIME_CORE : [...TIME_CORE, ...OWNER_CORE];
-      const outside = keys.filter((k) => !own(call.module.name, k) && !core.includes(k));
+      const named = (k: string) => settings.catalog(ws).decl(k)?.decl.read_by?.includes(call.module.name) === true;
+      const outside = keys.filter((k) => !own(call.module.name, k) && !core.includes(k) && !named(k));
       if (outside.length) throw new HostRefused(`module ${call.module.name} reads only its own settings, not ${outside.join(", ")}`);
       const rows = await settings.read(ws, keys.map((key) => ({ kind: "setting" as const, key })));
       return Object.fromEntries(rows.map((r) => [r.key.replace(/^setting:/, ""), { value: r.value, rev: r.rev }]));
