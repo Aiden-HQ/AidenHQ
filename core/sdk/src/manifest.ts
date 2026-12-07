@@ -87,8 +87,9 @@ const Transport = z.discriminatedUnion("kind", [
 ]);
 
 // `route`: the pointer holds only on requests on this `METHOD /path` pattern (a plan that also posts other requests, such as
-// GitHub's issue then its project board); a given argument must reach at least one such request.
-const Pointer = z.strictObject({ arg: text, at: text, route: Regex.optional() });
+// GitHub's issue then its project board); a given argument must reach at least one such request. `required` (a `member`
+// pointer): every request with a body carries the field, so a plan can't leave out what binds it (a merge's head commit).
+const Pointer = z.strictObject({ arg: text, at: text, route: Regex.optional(), required: z.literal(true).optional() });
 // `recipient` lists several pointers for a message with To, Cc and Bcc; `raw` names the JSON body field that carries a
 // `mime` message as base64url; `related` is a multipart/related upload ({ metadata, media } as base64); a `fixed` key
 // `?name` pins a query parameter.
@@ -112,8 +113,10 @@ const Verify = z.strictObject({
 }).refine((v) => (v.allowed === undefined && v.member === undefined && v.only?.body === undefined) || ["json", "form", "related"].includes(v.format), { message: "allowed, member and only.body check body fields: they apply to json, form and related requests", path: ["allowed"] });
 
 // Exactly one of signs, none, refuse; a flat object keeps the error path on the tool.
+// `recheck`: right before the first request the kernel asks the module's `hook:args` again with the stored arguments; a
+// refusal or any change sends nothing (a merge whose PR changed while it waited for a decision).
 const Send = z
-  .strictObject({ signs: text.optional(), none: z.string().optional(), refuse: z.string().optional(), verify: Verify.optional() })
+  .strictObject({ signs: text.optional(), none: z.string().optional(), refuse: z.string().optional(), verify: Verify.optional(), recheck: z.literal(true).optional() })
   .superRefine((s, ctx) => {
     const set = (["signs", "none", "refuse"] as const).filter((k) => s[k] !== undefined);
     if (set.length !== 1) ctx.addIssue({ code: "custom", message: "declare exactly one of { signs: <field> }, { none: <why> } or { refuse: <why> }" });
@@ -447,8 +450,8 @@ const laterShape = { pages: Later, teammate: Later, subscribes: Later, summon: L
 // code host's merge rule reads.
 const Provides = z.array(z.enum(["publish_facts", "review_gate"])).min(1);
 // Who may publish where, enforced by the kernel over its own tables: work created or held (itself or an ancestor) by an
-// agent granted `holder_tool` publishes only to repos the setting `allow_setting` lists (product-only).
-const PublishScope = z.strictObject({ holder_tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "connection.tool"), allow_setting: name });
+// agent granted `holder_tool` publishes only where the install's security fix PRs may go (product-only).
+const PublishScope = z.strictObject({ holder_tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "connection.tool") });
 // Keys the module ports (phase 3b) carry until their owners (the code host, the service placement, Flow) replace them.
 const portShape = { checks: Later, journeys: Later, codehost: Later, isolation: Later };
 const LATER_KEYS = Object.keys({ ...laterShape, ...portShape });

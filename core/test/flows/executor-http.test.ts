@@ -63,6 +63,7 @@ export default defineModule({
       const raw = Buffer.from(head + "\\r\\n\\r\\n" + Buffer.from(text.replace(/\\n/g, "\\r\\n")).toString("base64") + "\\r\\n").toString("base64url");
       return { requests: [{ method: "POST", path: "/messages/send", body: { raw, threadId: "t1" } }] };
     } },
+    expin: { pin_head: (a) => ({ requests: [{ method: "PUT", path: "/pin", body: a.omit ? { note: "x" } : { sha: a.head, note: "x" } }] }) },
     tgbot: { send_notice: (a) => ({ requests: [{ method: "POST", path: "/bot<token>/sendMessage", body: { chat_id: a.chat, text: a.text } }] }) },
     expush: { push_notice: (a) => ({ webpush: { subscription: a.device, payload: { title: "Aiden", body: a.text }, urgency: "high", ttl_s: 60 } }) },
   },
@@ -105,6 +106,11 @@ connections:
       send_raw: { signs: body, verify: { format: mime, raw: /raw, recipient: [{ arg: to, at: To }, { arg: cc, at: Cc }, { arg: bcc, at: Bcc }], content: { arg: body, at: text } } }
       send_mail: { signs: body, verify: { format: mime, recipient: { arg: to, at: To }, content: { arg: body, at: text } } }
       hold_mail: { signs: body, verify: { format: mime, recipient: { arg: to, at: To }, content: { arg: body, at: text } } }
+  expin:
+    transport: { kind: http, base: "${base}", auth: { header: authorization, secret: token, prefix: "Bearer " } }
+    tools: { write: [pin_head] }
+    sends:
+      pin_head: { none: "pins a write to the head it was decided on", verify: { format: json, member: [{ arg: head, at: /sha, required: true }] } }
   tgbot:
     transport: { kind: http, base: "${base}", auth: { path_token: bot_token } }
     no_effect: [{ status: [400], error: "chat not found", doc: "https://core.telegram.org/bots/api#making-requests" }]
@@ -129,14 +135,14 @@ async function setup() {
     dirs: { official: root },
     livenessMs: 10_000,
     net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }),
-    credentials: { "exhttp/default": { authorization: "Bearer http-token" }, "exmail/default": { authorization: "Bearer http-token" } },
+    credentials: { "exhttp/default": { authorization: "Bearer http-token" }, "exmail/default": { authorization: "Bearer http-token" }, "expin/default": { authorization: "Bearer http-token" } },
   });
   const w = h;
-  await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name in ('exhttp', 'exmail', 'expush')", [w.ws]);
+  await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name in ('exhttp', 'exmail', 'expush', 'expin')", [w.ws]);
   await w.host.credentials.put("tgbot", "default", { access_token: TOKEN });
   await w.host.refresh();
   const agent = await w.agent("mailer");
-  await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, c, t from (values ('exhttp','post_note'),('exhttp','share_sheet'),('exhttp','make_sheet'),('exhttp','steal'),('exhttp','echo_ref'),('exhttp','host_ref'),('exmail','send_mail'),('exmail','send_raw'),('exhttp','move_event'),('exhttp','drop_event'),('exhttp','share_quiet'),('exhttp','upload'),('exhttp','mark'),('exhttp','rsvp'),('exhttp','scoped_post'),('exmail','hold_mail'),('tgbot','send_notice'),('expush','push_notice')) v(c, t)", [w.ws, agent]);
+  await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, c, t from (values ('exhttp','post_note'),('exhttp','share_sheet'),('exhttp','make_sheet'),('exhttp','steal'),('exhttp','echo_ref'),('exhttp','host_ref'),('exmail','send_mail'),('exmail','send_raw'),('exhttp','move_event'),('exhttp','drop_event'),('exhttp','share_quiet'),('exhttp','upload'),('exhttp','mark'),('exhttp','rsvp'),('exhttp','scoped_post'),('exmail','hold_mail'),('tgbot','send_notice'),('expush','push_notice'),('expin','pin_head')) v(c, t)", [w.ws, agent]);
   return { w, v: vendor, agent };
 }
 
@@ -186,6 +192,8 @@ test("a wrongly rendered request is refused: nothing is stored and the vendor is
     ["exhttp.steal", {}],
     ["exhttp.host_ref", {}],
     ["exmail.send_mail", { to: "Sales@example.test", body: "hi", mode: "lower" }],
+    // A required pointer: a plan that leaves out the field binding it to its argument is refused.
+    ["expin.pin_head", { head: "abc", omit: true }],
   ];
   for (const [name, args] of cases) {
     const [connection = "", tool = ""] = name.split(".");
@@ -197,6 +205,7 @@ test("a wrongly rendered request is refused: nothing is stored and the vendor is
   // The same tools render faithfully when asked plainly.
   expect((await call(w, agent, { connection: "exhttp", tool: "share_sheet", args: { email: "ann@example.test" } })).result).toMatchObject({ kind: "ok" });
   expect(json(v.seen[0]?.body ?? Buffer.alloc(0))).toEqual({ email: "ann@example.test", sendNotificationEmail: false });
+  expect((await call(w, agent, { connection: "expin", tool: "pin_head", args: { head: "abc" } })).result).toMatchObject({ kind: "ok" });
 }, 60_000);
 
 test("a whole-body response reference sends the answer as JSON, whatever type it is", async () => {

@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { z, type HostApi } from "@aidenhq/core-sdk";
-import { HttpError, NAME, Refused, request, splitRepo, UNTRUSTED, type GitHub } from "./client.ts";
+import { HttpError, Refused, request, splitRepo, UNTRUSTED, type GitHub } from "./client.ts";
 import { checksOf, decide, MergeState, type Review } from "./merge-rule.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { publicText } from "./scrub.ts";
@@ -32,12 +32,18 @@ async function reviewOf(ctx: HostApi, repo: string, number: number, head: string
 }
 const HostRefusal = z.object({ kind: z.literal("refused"), why: z.string() });
 
-/** The kernel's verdict on publishing `branch` of `repo` from the call's own task: refused with its words, or nothing. */
-async function publishable(ctx: HostApi, repo: string, branch: string): Promise<void> {
-  const r = await ctx.host("codehost.publish_check", { repo, branch });
+/** The kernel's verdict on the call's own task changing `repo` (opening a PR from `branch`, when given): refused with its words, or nothing. */
+async function publishable(ctx: HostApi, repo: string, branch?: string): Promise<void> {
+  const r = await ctx.host("codehost.publish_check", { repo, ...(branch === undefined ? {} : { branch }) });
   const no = HostRefusal.safeParse(r);
   if (no.success) throw new Refused(no.data.why);
-  if (!Ok.safeParse(r).success) throw new Refused(`the publish check for ${repo} \`${branch}\` gave no answer: nothing was opened`);
+  if (!Ok.safeParse(r).success) throw new Refused(`the publish check for ${repo} gave no answer: nothing was sent`);
+}
+
+/** One mark per task and PR head: a replayed step gets the same arguments back, and no other actor's merge carries it. */
+function markOf(task: string, repo: string, number: number, head: string): string {
+  const h = createHash("sha256").update(`${task}:${repo.toLowerCase()}#${number}@${head}`).digest("hex");
+  return `AidenHQ-Merge: ${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
 }
 
 async function defaultBranch(gh: GitHub, owner: string, name: string): Promise<string> {
@@ -81,10 +87,6 @@ const mergeInput = z.object({
 });
 const closeInput = z.object({ repo: repoArg, number });
 const branchInput = z.object({ repo: repoArg, branch: branchArg });
-const runnerInput = z.object({
-  org: z.string().regex(new RegExp(`^${NAME}$`)).describe("The GitHub organization the runner registers in"),
-  runner_group: z.string().min(1).max(100).optional().describe("The org's runner group the runner joins (applied by the host, not sent to GitHub)"),
-});
 
 export const codehostReads: Record<string, Read> = {
   pr_state: read(
@@ -115,7 +117,7 @@ export const codehostReads: Record<string, Read> = {
 
 export const codehostWrites: Record<string, Write> = {
   pr_open: write(
-    "Open a pull request, signed by you, from a branch of the same repository (agent/<task number>/<topic>, already pushed with code.push) into its default branch, or `base`. Returns GitHub's PR (number, html_url). Opening it records this task as the PR's owner, so later pushes onto the branch land.",
+    "Open a pull request, signed by you, from a branch of the same repository (agent/<task number>/<topic>, already pushed with code.push) into its default branch, or `base`. Returns GitHub's PR (number, html_url). Once GitHub confirms it, this task is the PR's owner, so later pushes onto the branch land.",
     openInput,
     async (a, { ctx }) => {
       const { owner, name } = splitRepo(a.repo);
@@ -126,14 +128,11 @@ export const codehostWrites: Record<string, Write> = {
       const { owner, name } = splitRepo(a.repo);
       const repo = `${owner}/${name}`;
       await publishable(ctx, repo, a.head);
-      const task = ctx.call.ref?.task;
-      if (!task) throw new Refused("a pull request is a task's work");
       const base = a.base ?? (await defaultBranch(gh, owner, name));
       if (base === a.head) throw new Refused(`\`${a.head}\` is the PR's own base: publish a branch and open the PR from it`);
       // The task owns the branch's PR only if it opens the first: an open one is someone's to verify, never this task's.
       const open = await gh.get<{ number: number }[]>(`/repos/${owner}/${name}/pulls`, { head: `${owner}:${a.head}`, state: "open", per_page: 1 });
       if (open[0]) throw new Refused(`#${open[0].number} is already open from \`${a.head}\`: push to it, or open from a new branch`);
-      await ctx.db.query("insert into pr_tasks (repo, branch, task_id) values ($1, $2, $3) on conflict (repo, branch) do update set task_id = excluded.task_id, opened_at = now()", [repo.toLowerCase(), a.head, task]);
       return { ...(await cleanText(ctx, repo, a)), repo, base };
     },
   ),
@@ -149,6 +148,7 @@ export const codehostWrites: Record<string, Write> = {
     async (a, { ctx }) => {
       const { owner, name } = splitRepo(a.repo);
       const repo = `${owner}/${name}`;
+      await publishable(ctx, repo);
       return { ...(await cleanText(ctx, repo, a)), repo };
     },
   ),
@@ -162,19 +162,29 @@ export const codehostWrites: Record<string, Write> = {
     },
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
+      await publishable(ctx, `${owner}/${name}`);
       const state = MergeState.parse(await gh.graphql("merge_state", { owner, name, number: a.number }));
       // GitHub's side first: a PR that can't merge anyway says why without asking code review.
       const pre = decide(state, a.head, Date.now(), "none");
       const d = pre.do === "merge" ? decide(state, a.head, Date.now(), await reviewOf(ctx, `${owner}/${name}`, a.number, a.head)) : pre;
       if (d.do !== "merge") throw new Refused(`${d.do === "done" ? "done" : d.do}: ${owner}/${name}#${a.number} ${d.why}`);
-      // Fresh for every merge asked: the mark is how a lost answer is proved this write's, never another merge's.
-      return { ...a, repo: `${owner}/${name}`, method: d.method, mark: `AidenHQ-Merge: ${randomUUID()}` };
+      // The mark is how a lost answer is proved this task's merge, never another actor's.
+      return { ...a, repo: `${owner}/${name}`, method: d.method, mark: markOf(ctx.call.ref?.task ?? "module", `${owner}/${name}`, a.number, a.head) };
     },
   ),
-  pr_close: write("Close a pull request without merging it. Its branch stays.", closeInput, async (a) => {
-    const { owner, name } = splitRepo(a.repo);
-    return { requests: [request("PATCH", `/repos/${owner}/${name}/pulls/${a.number}`, { state: "closed" })] };
-  }),
+  pr_close: write(
+    "Close a pull request without merging it. Its branch stays.",
+    closeInput,
+    async (a) => {
+      const { owner, name } = splitRepo(a.repo);
+      return { requests: [request("PATCH", `/repos/${owner}/${name}/pulls/${a.number}`, { state: "closed" })] };
+    },
+    async (a, { ctx }) => {
+      const { owner, name } = splitRepo(a.repo);
+      await publishable(ctx, `${owner}/${name}`);
+      return { ...a, repo: `${owner}/${name}` };
+    },
+  ),
   branch_delete: write(
     "Delete a branch of a repository, never its default branch. Do it once its PR merged or closed.",
     branchInput,
@@ -183,16 +193,12 @@ export const codehostWrites: Record<string, Write> = {
       // Each part of the name as path data: a `#` or `?` in a branch name is never a fragment or a query.
       return { requests: [{ method: "DELETE", path: `/repos/${owner}/${name}/git/refs/heads/${a.branch.split("/").map(encodeURIComponent).join("/")}` }] };
     },
-    async (a, { gh }) => {
+    async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
+      await publishable(ctx, `${owner}/${name}`);
       if ((await defaultBranch(gh, owner, name)) === a.branch) throw new Refused(`\`${a.branch}\` is ${owner}/${name}'s default branch: it is never deleted`);
       return { ...a, repo: `${owner}/${name}` };
     },
-  ),
-  runner_registration_token: write(
-    "A one-hour registration token for a self-hosted Actions runner in an organization. The host uses it; it carries no message.",
-    runnerInput,
-    async (a) => ({ requests: [request("POST", `/orgs/${a.org}/actions/runners/registration-token`)] }),
   ),
 };
 
@@ -201,9 +207,9 @@ const Commit = z.looseObject({ sha: z.string(), commit: z.looseObject({ message:
 export type Proof = { state: "delivered"; result: unknown } | { state: "failed" | "unknown" };
 
 /**
- * What a write whose answer was lost did (`hook:status`). Only a merge can tell: the PR merged with this write's own mark
- * in its merge commit is delivered; the PR still open, or closed unmerged, never took it (a synchronous merge has ended
- * by the time anything asks); merged by anyone else, or a commit that can't be read, is unknown.
+ * What a write whose answer was lost did (`hook:status`). Only a merge can tell: the PR merged at its head with this
+ * write's own mark in its merge commit is delivered; anything else (not merged yet, merged by anyone else, a commit that
+ * can't be read) is unknown.
  */
 export async function proveWrite(tool: string, args: unknown, c: Ctx): Promise<Proof> {
   if (tool !== "pr_merge") return { state: "unknown" };
@@ -211,8 +217,8 @@ export async function proveWrite(tool: string, args: unknown, c: Ctx): Promise<P
   if (!a.success || !a.data.mark) return { state: "unknown" };
   const { owner, name } = splitRepo(a.data.repo);
   const pr = PullState.parse(await c.gh.get(`/repos/${owner}/${name}/pulls/${a.data.number}`));
-  if (!pr.merged) return { state: "failed" };
-  if (!pr.merge_commit_sha) return { state: "unknown" };
+  // Unmerged proves nothing: the merge may still be landing.
+  if (!pr.merged || !pr.merge_commit_sha || pr.head.sha !== a.data.head) return { state: "unknown" };
   let commit: z.infer<typeof Commit>;
   try {
     commit = Commit.parse(await c.gh.get(`/repos/${owner}/${name}/commits/${pr.merge_commit_sha}`));
@@ -224,9 +230,26 @@ export async function proveWrite(tool: string, args: unknown, c: Ctx): Promise<P
   return ours ? { state: "delivered", result: { merged: true, sha: commit.sha } } : { state: "unknown" };
 }
 
-/** `codehost:facts`: a branch this task opened its PR from is the task's to push onto. Anything else is the kernel's floor. */
+const Opened = z.object({ repo: z.string(), head: z.string() });
+const Created = z.looseObject({ number: z.number().int().positive() });
+
+/** `hook:delivered`: a PR GitHub confirmed opening is recorded with its number and the task that opened it. */
+export async function recordDelivered(tool: string, args: unknown, result: unknown, ctx: HostApi): Promise<void> {
+  if (tool !== "pr_open") return;
+  const a = Opened.safeParse(args);
+  const pr = Created.safeParse(result);
+  const task = ctx.call.ref?.task;
+  if (!a.success || !pr.success || !task) return;
+  await ctx.db.query("insert into pr_tasks (repo, number, branch, task_id) values ($1, $2, $3, $4) on conflict (repo, number) do nothing", [a.data.repo.toLowerCase(), pr.data.number, a.data.head, task]);
+}
+
+/**
+ * `codehost:facts`: a branch is this task's to push onto only while every open PR on it (`open`, as the kernel read them)
+ * is one this task opened. Anything else is the kernel's floor.
+ */
 export async function publishFacts(input: unknown, ctx: HostApi): Promise<{ adopted?: true }> {
-  const q = z.object({ repo: z.string(), branch: z.string(), task: z.string() }).parse(input);
-  const { rows } = await ctx.db.query("select 1 from pr_tasks where repo = $1 and branch = $2 and task_id::text = $3", [q.repo.toLowerCase(), q.branch, q.task]);
-  return rows.length ? { adopted: true } : {};
+  const q = z.object({ repo: z.string(), branch: z.string(), task: z.string(), open: z.array(z.number().int()) }).parse(input);
+  if (!q.open.length) return {};
+  const { rows } = await ctx.db.query("select number from pr_tasks where repo = $1 and branch = $2 and task_id::text = $3 and number = any($4::int[])", [q.repo.toLowerCase(), q.branch, q.task, q.open]);
+  return rows.length === q.open.length ? { adopted: true } : {};
 }

@@ -18,7 +18,8 @@ export const CONN = "github";
 // `stubs`: other official modules beside it (a manifest body and, optionally, a worker entry), such as one declaring a
 // `publish_scope`.
 // `publish`: the install's publish settings (no computers run here: the launcher is unreachable), so PRs may open.
-export async function githubWorld(o: { stubs?: Record<string, { manifest: string; main?: string }>; publish?: { instanceRepo?: string } } = {}) {
+// `review`: the AI reviewer, run between a destructive write's intent and its send (default: approve).
+export async function githubWorld(o: { stubs?: Record<string, { manifest: string; main?: string }>; publish?: { instanceRepo?: string }; review?: () => Promise<void> } = {}) {
   const vendor = await fakeHttp();
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-github-"));
@@ -40,7 +41,7 @@ export async function githubWorld(o: { stubs?: Record<string, { manifest: string
     dirs: { official: root },
     livenessMs: 10_000,
     // The AI reviewer approves every destructive write here: what reaches GitHub is under test, not the review.
-    review: async () => ({ decision: "approve", reason: "test" }),
+    review: async () => (await o.review?.(), { decision: "approve", reason: "test" }),
     net: netPolicy({ allow: [host], allowHttp: true }),
     credentials: { [`${CONN}/default`]: { authorization: "Bearer token-gh" } },
     ...(o.publish

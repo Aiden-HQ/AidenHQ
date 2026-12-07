@@ -1,4 +1,5 @@
 import { endsSigned, fieldAt, writeDigest, type Connection } from "@aidenhq/core-sdk";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { AgentId, AttemptId, Authority, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
@@ -176,11 +177,37 @@ export function createExecutor(d: Deps): Executor {
 
   // A module's own write tool, run in its worker as the write's attempt. Its answer is recorded with a kernel receipt
   // in one statement, so a restart proves it ran; a receipt already there is the result, and the tool never runs twice.
+  // The attempt that claimed the send, as module code runs under it.
+  const refOf = (r: Row): AttemptRef | undefined => {
+    const c = r.claimant;
+    return c ? { ws: d.ws, agent: AgentId.parse(c.agent), task: TaskId.parse(c.task), attempt: AttemptId.parse(c.attempt), fence: c.fence, authority: c.authority } : undefined;
+  };
+  const callOpts = (r: Row) => {
+    const ref = refOf(r);
+    return { ...(ref ? { ref } : {}), bound: { connection: r.connection, account: r.account ?? "default" } };
+  };
+
+  // A tool that declares `recheck`: its `hook:args` again, with the stored arguments, right before the first request. A
+  // refusal, a failure or any change sends nothing; it only ever vetoes, so what is sent stays what was decided.
+  async function recheck(r: Row, m: LoadedModule): Promise<string | undefined> {
+    const out = await d.workers.invoke(m.name, "hook:args", { connection: r.connection, tool: r.tool, args: r.args, ...(r.account ? { account: r.account } : {}) }, d.timeoutOf(r.connection), callOpts(r));
+    if (!("ok" in out)) return `the last check before sending could not run, so nothing was sent: ${out.why}`;
+    if (isMap(out.value) && typeof out.value.refuse === "string") return `no longer allowed, so nothing was sent: ${out.value.refuse}`;
+    if (isMap(out.value) && "args" in out.value && !isDeepStrictEqual(out.value.args, r.args)) return "what this write does changed since it was decided, so nothing was sent: ask for it again";
+    return undefined;
+  }
+
+  // A delivered http write, told to its module (`hook:delivered`) so it can record what the vendor made (a PR's number).
+  // Awaited; a failure is logged and changes nothing about the delivery.
+  async function delivered(r: Row, m: LoadedModule, result: unknown): Promise<void> {
+    const out = await d.workers.invoke(m.name, "hook:delivered", { connection: r.connection, tool: r.tool, args: r.args, result }, d.timeoutOf(r.connection), callOpts(r));
+    if (!("ok" in out) && out.error !== "no_handler") console.error(`executor: ${r.connection}.${r.tool}'s hook:delivered failed: ${out.why}`);
+  }
+
   async function worker(r: Row, m: LoadedModule): Promise<Outcome> {
     const done = await receipt(r.effect_key);
     if (done) return { outcome: "delivered", result: capped(done.result, r) };
-    const c = r.claimant;
-    const ref: AttemptRef | undefined = c ? { ws: d.ws, agent: AgentId.parse(c.agent), task: TaskId.parse(c.task), attempt: AttemptId.parse(c.attempt), fence: c.fence, authority: c.authority } : undefined;
+    const ref = refOf(r);
     const out = await d.workers.invoke(m.name, `tool:${r.connection}.${r.tool}`, r.args, d.timeoutOf(r.connection), {
       ...(ref ? { ref } : {}),
       bound: { connection: r.connection, account: r.account ?? "default" },
@@ -357,12 +384,20 @@ export function createExecutor(d: Deps): Executor {
         case "adapter":
           return d.adapter ? d.adapter.execute(call) : failed(`${r.connection} is an adapter connection, and no adapter client is wired in this build`);
         case "http": {
-          const out = await http(r, o.c);
-          if (out.outcome !== "unknown" || !o.m.bundle) return out;
-          // A lost answer the module can prove delivered (its own mark at the vendor) is delivered now. Anything else stays
-          // unknown: a request just sent may still be landing, so "not there yet" proves nothing.
-          const proof = await proven(r.effect_key, o.m).catch(() => "unknown" as const);
-          return typeof proof === "object" ? { outcome: "delivered", result: proof.result } : out;
+          const m = o.m.bundle ? o.m : undefined;
+          if (m && o.c.sends[r.tool]?.recheck) {
+            const bad = await recheck(r, m);
+            if (bad) return failed(bad);
+          }
+          let out = await http(r, o.c);
+          if (out.outcome === "unknown" && m) {
+            // A lost answer the module can prove delivered (its own mark at the vendor) is delivered now. Anything else
+            // stays unknown: a request just sent may still be landing, so "not there yet" proves nothing.
+            const proof = await proven(r.effect_key, m).catch(() => "unknown" as const);
+            if (typeof proof === "object") out = { outcome: "delivered", result: proof.result };
+          }
+          if (out.outcome === "delivered" && m) await delivered(r, m, out.result);
+          return out;
         }
         default: {
           const never: never = o.c.transport;

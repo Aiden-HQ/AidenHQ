@@ -56,7 +56,7 @@ export const MergeState = z.looseObject({
           reviewDecision: z.string().nullish(),
           mergeCommit: z.looseObject({ oid: z.string(), message: z.string() }).nullish(),
           labels: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ name: z.string() })) }).nullish(),
-          latestOpinionatedReviews: z.looseObject({ nodes: z.array(z.looseObject({ state: z.string() })) }).nullish(),
+          latestOpinionatedReviews: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ state: z.string() })) }).nullish(),
           files: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }), nodes: z.array(z.looseObject({ path: z.string(), changeType: z.string().nullish() })) }).nullish(),
           commits: z.looseObject({ nodes: z.array(z.looseObject({ commit: z.looseObject({ statusCheckRollup: Rollup }) })) }).nullish(),
           baseRef: z.looseObject({ target: z.looseObject({ statusCheckRollup: Rollup.optional() }).nullish() }).nullish(),
@@ -162,12 +162,14 @@ export function decide(s: MergeState, head: string, now: number, review: Review)
   const def = s.repository?.defaultBranchRef?.name;
   if (!def || pr.baseRefName !== def) return { do: "fail", why: `based on \`${pr.baseRefName}\`, not the default branch \`${def ?? "?"}\`: retarget it and ask for its merge again` };
   if (pr.headRefOid !== head) return { do: "fail", why: `its head moved (now \`${pr.headRefOid.slice(0, 12)}\`): ask for its merge at the new head once its checks are green` };
+  if (pr.latestOpinionatedReviews?.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 reviews on it, so a change request can't be ruled out" };
   if (pr.reviewDecision === "CHANGES_REQUESTED" || (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "CHANGES_REQUESTED")) return { do: "fail", why: "changes are requested on it" };
   if (pr.isDraft) return { do: "fail", why: "it is a draft" };
   if (pr.labels?.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 labels on it, so a hold can't be ruled out" };
   if ((pr.labels?.nodes ?? []).some((l) => l.name === HOLD_LABEL)) return { do: "wait", why: `it carries the \`${HOLD_LABEL}\` label: merged once the label is removed` };
   const rollup = rollupOf(pr);
   if (rollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its head, so not all of them can be read" };
+  if (pr.baseRef?.target?.statusCheckRollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its base, so its aggregate gate can't be ruled out" };
   const all = contextChecks(rollup).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status"));
   // The base's rollup has the aggregate gate and the head's does not yet: its jobs are still running.
   const gateComing = names(pr.baseRef?.target?.statusCheckRollup).includes(GATE_CHECK) && !all.some((c) => c.name === GATE_CHECK);

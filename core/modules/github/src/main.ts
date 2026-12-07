@@ -1,6 +1,6 @@
 import { defineModule, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
 import { client, GITHUB, Refused, type Api } from "./client.ts";
-import { codehostReads, codehostWrites, proveWrite, publishFacts } from "./codehost.ts";
+import { codehostReads, codehostWrites, proveWrite, publishFacts, recordDelivered } from "./codehost.ts";
 import { maintainerReads, maintainerWrites } from "./maintainer.ts";
 import { linkReads, productReads, productWrites } from "./product.ts";
 import { reads as coreReads } from "./reads.ts";
@@ -50,6 +50,12 @@ export function github(api: Api): ModuleDef {
         const c = z.object({ connection: z.string(), tool: z.string(), args: z.unknown() }).safeParse(input);
         if (!c.success || c.data.connection !== CONNECTION) return { state: "unknown" };
         return proveWrite(c.data.tool, c.data.args, ctxOf(ctx));
+      },
+      // A write GitHub confirmed: a PR it opened is recorded with its number.
+      delivered: async (input, ctx) => {
+        const c = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), result: z.unknown() }).safeParse(input);
+        if (c.success && c.data.connection === CONNECTION) await recordDelivered(c.data.tool, c.data.args, c.data.result, ctx);
+        return {};
       },
       args: async (input, ctx) => {
         const c = z.object({ connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()) }).safeParse(input);

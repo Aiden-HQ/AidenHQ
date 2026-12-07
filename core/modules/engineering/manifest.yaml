@@ -41,6 +41,10 @@ agents:
         - github_pr_threads
         - github_pr_thread_reply
         - github_pr_thread_resolve
+        # Its own PRs (opened from its task's branch; Ship merges them).
+        - pr_open
+        - pr_update
+        - pr_state
       # Logs, metrics and traces when Grafana Cloud is connected (legacy: the runner's grafana-read job capability).
       grafana?: read
       code_review?:

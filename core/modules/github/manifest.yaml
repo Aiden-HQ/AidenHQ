@@ -68,7 +68,6 @@ connections:
       write:
         - pr_open
         - pr_update
-        - runner_registration_token
       destructive:
         - pr_merge
         - pr_close
@@ -95,9 +94,13 @@ connections:
         github_issue_label: none
         github_issue_state: none
         github_pr_thread_reply: none
-    # A merge refused as not mergeable (405) or at another head (409) changed nothing.
+    # A merge GitHub refuses as not mergeable (405) or at another head (409) changed nothing.
     no_effect:
-      - status: [405, 409]
+      - status: [405]
+        error: Pull Request is not mergeable
+        doc: https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request
+      - status: [409]
+        error: Head branch was modified
         doc: https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request
     sends:
       pr_open:
@@ -124,15 +127,16 @@ connections:
             - { arg: base, at: /base }
           only: { body: [title, body, base] }
       pr_merge:
+        recheck: true
         none: merges a pull request at the head it names; its commit message is the write's own mark, no text
         verify:
           format: json
           routes:
             - PUT /repos/[^/]+/[^/]+/pulls/\d+/merge
           member:
-            - { arg: head, at: /sha }
-            - { arg: method, at: /merge_method }
-            - { arg: mark, at: /commit_message }
+            - { arg: head, at: /sha, required: true }
+            - { arg: method, at: /merge_method, required: true }
+            - { arg: mark, at: /commit_message, required: true }
           only: { body: [sha, merge_method, commit_message] }
           allowed:
             /sha: ["[0-9a-f]{40}"]
@@ -153,12 +157,6 @@ connections:
           format: json
           routes:
             - DELETE /repos/[^/]+/[^/]+/git/refs/heads/.+
-      runner_registration_token:
-        none: a runner registration token; no message
-        verify:
-          format: json
-          routes:
-            - POST /orgs/[^/]+/actions/runners/registration-token
       github_issue_comment:
         signs: body
         verify:

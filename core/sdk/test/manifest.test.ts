@@ -129,7 +129,7 @@ describe("manifest", () => {
       ["channel", { connections: { demo: conn({ channel: { send: "post" } }) } }],
       ["attests: true", { connections: { demo: conn({ attests: true }) } }],
       ["provides", { provides: ["publish_facts"] }],
-      ["publish_scope", { publish_scope: { holder_tool: "demo.list", allow_setting: "repos" } }],
+      ["publish_scope", { publish_scope: { holder_tool: "demo.list" } }],
       ["prompts", { prompts: [{ id: "p", text: "Be brief.", when: { fields: { module: "other" } } }] }],
       ["default_grants", { default_grants: [{ id: "g", tools: ["demo.list"] }] }],
     ];

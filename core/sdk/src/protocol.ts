@@ -28,7 +28,8 @@ export const ToolName = z.string().regex(/^\S+$/, "a tool name has no whitespace
 const connectionTool = z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/);
 // `status`: an http write whose answer was lost, asked of its module with the stored arguments and the connection's
 // credential, answers { state: "delivered", result? } only from its own mark at the vendor, else failed or unknown.
-export const HOOKS = ["tools", "args", "result", "health", "status", "validate"] as const;
+// `delivered`: an http write the vendor confirmed, with its result, for the module to record what it made.
+export const HOOKS = ["tools", "args", "result", "health", "status", "validate", "delivered"] as const;
 export type HookName = (typeof HOOKS)[number];
 
 // The op namespaces every worker speaks; later phases add theirs through the module host's `registerOpNamespace`.
