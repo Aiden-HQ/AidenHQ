@@ -178,8 +178,9 @@ commands reproduced in a sandbox, other code hosts.
    and enqueue re-read the current verdict right before they write. Accepted: a person merging by hand in the moment
    after a retarget, before the check re-runs (GitHub attaches checks to a commit).
 2. **Retry before dismissal.** The check stays failing during Ship's smaller retry, with every approval intact. Only
-   after a final failure are the still-uncovered review ids dismissed, through the module's action (its App must hold the repo's dismissal
-   grant), confirm GitHub's resulting state, and request whoever GitHub's count and code-owner rules still require.
+   after a final failure does the module's dismiss action dismiss the still-uncovered review ids (its App must hold the
+   repo's dismissal grant), confirm GitHub's resulting state, and request whoever GitHub's count and code-owner rules
+   still require.
 3. **Merge queue.** Extend the existing GitHub event source with review dismissals, base changes and `merge_group`.
    Map a group's commit to its member PR heads (proved in the sandbox with two queued PRs and a queue rebuild), then
    report on that exact group commit.
