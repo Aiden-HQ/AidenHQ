@@ -209,6 +209,8 @@ export const SettingDecl = z.strictObject({
   entry: z.string().optional(),
   editable: z.boolean().optional(),
   writers: z.array(z.string().min(1)).optional(),
+  // An agent's change to it is an authority change: it goes through core.change_authority and the AI reviewer reads it.
+  authority: z.boolean().optional(),
   required: z.boolean().optional(),
   install: z.boolean().optional(),
   apply: z.enum(["live", "host"]).optional(),
