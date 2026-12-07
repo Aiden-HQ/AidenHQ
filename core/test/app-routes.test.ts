@@ -23,7 +23,8 @@ test("each pull request write asks the App for the permissions GitHub requires o
 });
 
 test("pr_merge's verifier reaches the async merge API only for a stack ask, at the head, with the queue action and nothing else", () => {
-  const merge = Bun.YAML.parse(readFileSync(join(import.meta.dir, "../modules/github/manifest.yaml"), "utf8")).connections.github.sends.pr_merge.verify;
+  const merge = github.sends.pr_merge?.verify;
+  if (!merge?.allowed || !merge.only?.body) throw new Error("pr_merge declares no verifier");
   expect(merge.routes).toContainEqual({ route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge-async", when: { arg: "stack", in: [true] } });
   expect(merge.member).toContainEqual({ arg: "head", at: "/sha", required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge-async" });
   expect(merge.allowed["/merge_action"]).toEqual(["merge_queue"]);
