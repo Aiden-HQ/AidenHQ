@@ -5,9 +5,11 @@
 // on those paths, bound to the head and base). The Engineer gets only what the repair leaves: conflicts no generator rewrites,
 // or a generator that stopped. A repair that hasn't landed five minutes after it began holds the PR for a person.
 //
-// `repairConflict` is the one entry: the round calls it at each pass while the PR conflicts (GitHub's DIRTY) and acts on its
-// answer: `apply` is the call effect to return, `engineer` files the conflicts fix task with its words, `hold` holds the PR,
-// `wait` does nothing this pass. Its own state is one `repairs` row per head and hand-off generation.
+// `repairConflict` is the one entry: the round calls it at each pass of an adopted PR, with `dirty` (GitHub's DIRTY), and acts
+// on its answer: `apply` is the call effect to return, `engineer` files the conflicts fix task with its words, `hold` holds the
+// PR (a person is told), `wait` does nothing this pass. A repair under way is timed by its own state whatever `dirty` says (a
+// stale clean read never hides a stuck one); a new one starts only while the PR conflicts. Its own state is one
+// `repairs` row per head and hand-off generation.
 import { createHash } from "node:crypto";
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import type { Settings } from "./settings.ts";
@@ -40,6 +42,8 @@ const Plan = z.looseObject({
 const Started = z.looseObject({ id: z.string(), hash: z.string() });
 const View = z.looseObject({ state: z.string(), result: z.looseObject({ result: z.string().nullable() }).nullable(), receipt: z.unknown() });
 const Verified = z.union([z.object({ ok: z.literal(true) }), z.object({ ok: z.literal(false), why: z.string() })]);
+// The most a check's `json` spec field holds (the kernel's CheckSpec).
+const PLAN_MAX = 16_384;
 // The check's own result (recipe/repair.ts); anything else is a run that didn't finish.
 const Result = z.union([
   z.object({ leftovers: z.array(z.string()).min(1) }),
@@ -69,7 +73,7 @@ const quote = (paths: string[]) => paths.slice(0, 20).map((p) => `\`${p.replace(
 // Words from the box (a generator's output) are data: kept short, on their own lines, with no backticks to break out of.
 const said = (t: string) => t.replace(/`/g, "'").slice(0, 1500);
 
-export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr, s: Settings): Promise<Repair> {
+export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { dirty: boolean }, s: Settings): Promise<Repair> {
   const repo = pr.repo.toLowerCase();
   const key = [repo, pr.number, pr.head, pr.generation];
   const got = (await q(`select attempt, check_id, hash, base, base_ref, plan, phase, started_at < now() - interval '${REPAIR_WAIT}' as late from repairs where repo = $1 and number = $2 and head = $3 and generation = $4`, key)).rows[0];
@@ -85,6 +89,7 @@ export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr, s: Se
     if (p.fork) return { kind: "hold", why: "its head is in a fork, where Ship's repair never writes" };
     if (p.head !== pr.head) return { kind: "wait", why: "the PR moved on: its new head is repaired on its own round" };
     const plan = repairPlan(s, p);
+    if (JSON.stringify(plan).length > PLAN_MAX) return hold(`its repair plan is over ${PLAN_MAX} characters: set the repo's \`generated.globs\` to fewer, wider globs`);
     const spec = { base: p.base, merge_base: p.base, base_ref: p.base_ref, plan: JSON.stringify(plan), attempt: String(attempt) };
     const run = Started.parse(await ctx.host("checks.run", { check: REPAIR_CHECK, repo: pr.repo, sha: pr.head, spec }));
     await q(
@@ -95,9 +100,11 @@ export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr, s: Se
     );
     return { kind: "wait", why: "ship's repair check is running" };
   };
-  // A run that didn't finish (nothing kept) is asked for once more at this head; a second holds the PR.
-  const again = async (r: Row, why: string): Promise<Repair> => (r.attempt < 2 ? start(2) : hold(`ship's repair didn't finish twice at this head (${why})`));
+  // A run that didn't finish (nothing kept) is asked for once more at this head while it still conflicts; a second holds the PR.
+  const again = async (r: Row, why: string): Promise<Repair> => (r.attempt >= 2 ? hold(`ship's repair didn't finish twice at this head (${why})`) : pr.dirty ? start(2) : (await set("phase = 'done'"), { kind: "wait", why: "the PR doesn't conflict with its base" }));
 
+  // Nothing under way: a repair starts only while the PR conflicts.
+  if (!pr.dirty && (!row || row.phase === "done" || row.phase === "noop")) return { kind: "wait", why: "the PR doesn't conflict with its base" };
   if (!row) return start(1);
   switch (row.phase) {
     case "done":

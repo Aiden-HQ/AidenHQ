@@ -20,11 +20,12 @@ const number = z.number().int().min(1).max(9_999_999_999);
 const branchArg = z.string().min(1).max(255).regex(/^(?!-|\/)(?!.*\.\.)[^\s~^:?*[\\]+$/, "a branch name");
 const Entry = z.strictObject({ path: z.string().min(1).max(4096), mode: z.string().regex(/^[0-7]{6}$/), sha: sha.nullable(), content: z.string().optional() });
 const Change = z.strictObject({ path: z.string(), mode: z.string(), sha: sha.nullable() });
-// The most new binary files one repair writes: each is its own upload, and a write sends at most ten requests (the tree, the
-// commit and the branch move take three). Text travels inside the tree request.
-const MAX_BINARY = 7;
+// The most new binary files one repair writes: each is its own upload, and a write sends at most ten requests (the repo's id,
+// the tree, the commit and the branch move take four). Text travels inside the tree request.
+const MAX_BINARY = 6;
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-const utf8 = new TextDecoder("utf-8", { fatal: true });
+// `ignoreBOM`: a leading byte-order mark stays in the text, so the blob GitHub makes from it is the bytes the kernel hashed.
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 /** A blob's text when GitHub's tree API can carry it as content (UTF-8 with no NUL), else undefined. */
 function textOf(b64: string): string | undefined {
   try {
@@ -66,7 +67,8 @@ const applyInput = z.object({
   tree: sha.optional().describe("set by the repair's check"),
   base_tree: sha.optional().describe("set by the repair's check"),
   changes: z.array(Change).optional().describe("set by the repair's check"),
-  upload: z.array(sha).optional().describe("set by the repair's check"),
+  upload: z.array(z.strictObject({ sha, content: z.string() })).optional().describe("set by the repair's check"),
+  repo_id: z.string().min(1).max(200).optional().describe("set by the repair's check"),
   message: z.string().max(400).optional().describe("set by the repair's check"),
   for_ci: z.number().int().min(0).optional().describe("set by the repair's check"),
 });
@@ -75,7 +77,7 @@ type Apply = z.infer<typeof applyInput>;
 const Merge = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("noop"), why: z.string() }),
   z.object({ kind: z.literal("refused"), why: z.string() }),
-  z.object({ kind: z.literal("ok"), tree: sha, baseTree: sha, changes: z.array(Change), upload: z.array(sha), forCi: z.number().int().min(0) }),
+  z.object({ kind: z.literal("ok"), tree: sha, baseTree: sha, changes: z.array(Change), upload: z.array(z.strictObject({ sha, content: z.string() })), forCi: z.number().int().min(0) }),
 ]);
 const HostRefusal = z.object({ kind: z.literal("refused"), why: z.string() });
 
@@ -116,14 +118,12 @@ export const repairReads: Record<string, Read> = {
 };
 
 /** The plan's tree entries over the base's tree, and the uploads binary blobs need first (text rides in the tree). */
-function treeOf(a: Apply & { changes: z.infer<typeof Change>[]; upload: string[] }): { blobs: { sha: string; b64: string }[]; entries: Record<string, unknown>[] } {
-  const content = new Map<string, string>();
-  for (const e of a.entries) if (e.sha && e.content !== undefined) content.set(e.sha, e.content);
-  const up = new Set(a.upload);
+function treeOf(changes: z.infer<typeof Change>[], upload: { sha: string; content: string }[]): { blobs: { sha: string; b64: string }[]; entries: Record<string, unknown>[] } {
+  const content = new Map(upload.map((u) => [u.sha, u.content]));
   const blobs: { sha: string; b64: string }[] = [];
-  const entries = a.changes.map((c) => {
+  const entries = changes.map((c) => {
     const type = c.mode === "160000" ? "commit" : "blob";
-    const b64 = c.sha && up.has(c.sha) ? content.get(c.sha) : undefined;
+    const b64 = c.sha ? content.get(c.sha) : undefined;
     if (c.sha === null || b64 === undefined) return { path: c.path, mode: c.mode, type, sha: c.sha };
     const text = textOf(b64);
     if (text !== undefined) return { path: c.path, mode: c.mode, type, content: text };
@@ -132,6 +132,9 @@ function treeOf(a: Apply & { changes: z.infer<typeof Change>[]; upload: string[]
   });
   return { blobs, entries };
 }
+// The branch moves only from the exact head the repair was checked at (a compare-and-swap), never from an ancestor it was reset to.
+const MOVE = "mutation($repo: ID!, $ref: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) { updateRefs(input: { repositoryId: $repo, refUpdates: [{ name: $ref, beforeOid: $before, afterOid: $after }] }) { clientMutationId } }";
+const RepoId = z.looseObject({ node_id: z.string() });
 
 export const repairWrites: Record<string, Write> = {
   pr_apply_repair: write(
@@ -139,8 +142,8 @@ export const repairWrites: Record<string, Write> = {
     applyInput,
     async (a) => {
       const { owner, name } = splitRepo(a.repo);
-      if (!a.branch || !a.tree || !a.base_tree || !a.changes || !a.upload || !a.message) throw new Refused("the repair was not checked: ask for it again");
-      const { blobs, entries } = treeOf({ ...a, changes: a.changes, upload: a.upload });
+      if (!a.branch || !a.tree || !a.base_tree || !a.changes || !a.upload || !a.message || !a.repo_id) throw new Refused("the repair was not checked: ask for it again");
+      const { blobs, entries } = treeOf(a.changes, a.upload);
       const at = `/repos/${owner}/${name}/git`;
       const requests = [
         ...blobs.map((b) => request("POST", `${at}/blobs`, { content: b.b64, encoding: "base64" })),
@@ -148,8 +151,8 @@ export const repairWrites: Record<string, Write> = {
         // The commit names the tree the kernel checked, not the tree request's answer: a tree GitHub built otherwise makes no commit.
         request("POST", `${at}/commits`, { message: a.message, tree: a.tree, parents: [a.head, a.base] }),
       ];
-      // Only a fast-forward from the head: a branch that moved since refuses it, and nothing else changes.
-      requests.push(request("PATCH", `${at}/refs/heads/${encodeRef(a.branch)}`, { sha: { $ref: `${requests.length - 1}#/sha` }, force: false }));
+      // Only from the exact head: a branch that moved since (forward or back) refuses it, and nothing else changes.
+      requests.push(request("POST", "/graphql", { query: MOVE, variables: { repo: a.repo_id, ref: `refs/heads/${a.branch}`, before: a.head, after: { $ref: `${requests.length - 1}#/sha` } } }));
       return { requests };
     },
     async (a, { gh, ctx }) => {
@@ -165,15 +168,16 @@ export const repairWrites: Record<string, Write> = {
       const m = Merge.parse(await ctx.host("codehost.repair_merge", { repo, head: a.head, base: a.base, base_ref: a.base_ref, entries: a.entries, globs: a.globs, ci_regenerates: a.ci_regenerates === true }));
       if (m.kind === "noop") throw new Refused(`noop: ${repo}#${a.number} ${m.why}`);
       if (m.kind === "refused") throw new Refused(`refused: ${repo}#${a.number}: ${m.why}`);
-      const checked = { ...a, repo, branch: pr.head.ref, tree: m.tree, base_tree: m.baseTree, changes: m.changes, upload: m.upload, message: `Merge branch '${a.base_ref}' into ${pr.head.ref}\n\nGenerated files and lockfiles regenerated by Ship's repair.`, for_ci: m.forCi };
-      if (treeOf({ ...checked, changes: m.changes, upload: m.upload }).blobs.length > MAX_BINARY) throw new Refused(`refused: ${repo}#${a.number}: the repair writes more than ${MAX_BINARY} new binary files, more than one write carries: nothing was changed`);
+      const repoId = RepoId.parse(await gh.get(`/repos/${owner}/${name}`)).node_id;
+      const checked = { ...a, repo, repo_id: repoId, branch: pr.head.ref, tree: m.tree, base_tree: m.baseTree, changes: m.changes, upload: m.upload, message: `Merge branch '${a.base_ref}' into ${pr.head.ref}\n\nGenerated files and lockfiles regenerated by Ship's repair.`, for_ci: m.forCi };
+      if (treeOf(m.changes, m.upload).blobs.length > MAX_BINARY) throw new Refused(`refused: ${repo}#${a.number}: the repair writes more than ${MAX_BINARY} new binary files, more than one write carries: nothing was changed`);
       return checked;
     },
   ),
 };
 
 /** A repair whose answer was lost: the branch at a commit of exactly the checked tree on the head and the base is it; still at
- *  the head, it never landed (the move is one fast-forward); anything else is unknown. */
+ *  the head, it never landed (the move is one compare-and-swap from the head); anything else is unknown. */
 export async function proveRepair(args: unknown, c: Ctx): Promise<{ state: "delivered"; result: unknown } | { state: "failed" | "unknown" }> {
   const a = applyInput.safeParse(args);
   if (!a.success || !a.data.branch || !a.data.tree) return { state: "unknown" };

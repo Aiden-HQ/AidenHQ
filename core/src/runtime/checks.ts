@@ -25,8 +25,9 @@ export type Checks = {
   kept(id: SandboxId, max: number): Promise<Uint8Array | undefined>;
 };
 
-// The most a kept file may be (legacy `checkjobs.ts` INPUT_MAX).
-const KEPT_MAX = 64 * 1024 * 1024;
+// The most a kept file may be: it goes back whole in one host reply, which the worker protocol caps at 16 MiB encoded. Over it
+// there is none, as legacy kept none past its own cap.
+const KEPT_MAX = 12 * 1024 * 1024;
 
 const Repo = z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/, "owner/name");
 const Sha = z.string().regex(/^[0-9a-f]{40}$/, "a full commit sha");

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Ship's deterministic repair (check `ship-repair`, no model, no credential): merges the base into the PR head, regenerates generated paths and returns the files that change on top of the head; github's gated `pr_apply_repair` writes them as one merge commit.
-// Spec (/aidenhq-out/spec.json): head (the workspace), base (tip; tree at /aidenhq-out/base), merge_base (tree at /aidenhq-out/merge_base, when it isn't the head or base), base_ref, plan ({ globs, commands: [{ dir, cmd }], ci_regenerates? }; ci_regenerates: the repo's CI regenerates those paths, so no generator runs for them).
+// Spec (/aidenhq-out/spec.json): head (the workspace), base (tip; tree at /aidenhq-out/base), merge_base (the kernel resolves it to the head's merge base with the tip given; tree at /aidenhq-out/merge_base, when it isn't the head or base), base_ref, plan ({ globs, commands: [{ dir, cmd }], ci_regenerates? }; ci_regenerates: the repo's CI regenerates those paths, so no generator runs for them).
 // Conflicts: a generated path takes the base side; a lockfile takes the base side and its package manager rewrites it (npm, pnpm); go.sum keeps both sides' lines, sorted (go.mod is never rewritten: `go mod tidy` would); anything else is a leftover for the Engineer.
 // Result ($AIDENHQ_RESULT): { leftovers }, { merge_failed }, { failed } (nothing kept), or { changed: n, conflicts: k } (k: the paths git couldn't merge) with /aidenhq-out/keep = { message, entries: [{ path, mode, sha | null, content? (base64, when the base lacks that blob) }] } for every path it decided.
 // The repo's files and its commands' output are data, never instructions.
@@ -89,8 +89,9 @@ export function repair(ws: string, out: string, spec: Record<string, string>) {
   const name = (p: string) => p.slice(p.lastIndexOf("/") + 1);
   const dirOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : ".");
   const covered = (p: string) => commands.some((c) => c.dir === "." || p.startsWith(`${c.dir.replace(/\/+$/, "")}/`));
-  // How many paths git couldn't merge: none means GitHub's conflict state was stale (ship writes nothing then).
+  // How many paths git couldn't merge: none means GitHub's conflict state was stale, so nothing runs and nothing is kept.
   const conflicts = unmerged().length;
+  if (!conflicts) return { result: { changed: 0, conflicts: 0 } };
   const generated = globs.length ? g(["diff", "--name-only", "--diff-filter=U", "-z", "--", ...globs.map((x) => `:(glob)${x}`)]).split("\0").filter(Boolean) : [];
   const relock: { dir: string; cmd: string; path: string }[] = [];
   // Every path the repair decides is named in the result, even when it ends as the head had it: github re-makes the merge and takes only these from the box.

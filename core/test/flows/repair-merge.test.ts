@@ -26,13 +26,13 @@ function repo() {
     return git("rev-parse", "HEAD");
   };
   execFileSync("git", ["init", "-q", "-b", "main", origin], { env });
-  commit({ "gen.txt": "0\n", "src/a.ts": "a\n", "package-lock.json": "{}\n", "bun.lock": "{ \"v\": 0 }\n" }, "init");
+  commit({ "gen.txt": "0\n", "src/a.ts": "a\n", "src/m.ts": "1\n2\n3\n4\n5\n", "package-lock.json": "{}\n", "bun.lock": "{ \"v\": 0 }\n" }, "init");
   git("checkout", "-qb", "feature");
-  const head = commit({ "gen.txt": "head\n", "bun.lock": "{ \"v\": \"head\" }\n", "src/b.ts": "b\n" }, "head");
+  const head = commit({ "gen.txt": "head\n", "bun.lock": "{ \"v\": \"head\" }\n", "src/b.ts": "b\n", "src/m.ts": "1h\n2\n3\n4\n5\n" }, "head");
   git("checkout", "-qb", "clean", "main");
   const clean = commit({ "src/c.ts": "c\n" }, "clean");
   git("checkout", "-q", "main");
-  const base = commit({ "gen.txt": "base\n", "bun.lock": "{ \"v\": \"base\" }\n", "src/a.ts": "a2\n" }, "base");
+  const base = commit({ "gen.txt": "base\n", "bun.lock": "{ \"v\": \"base\" }\n", "src/a.ts": "a2\n", "src/m.ts": "1\n2\n3\n4\n5b\n" }, "base");
   const repos = join(root, "repos");
   mkdirSync(repos);
   execFileSync("git", ["clone", "-q", "--bare", origin, join(repos, "demo.git")], { env });
@@ -59,9 +59,11 @@ test("the merge with the regenerated file and the rewritten lockfile is the tree
   r.git("add", "-A");
   expect(got.tree).toBe(r.git("write-tree"));
   expect(got.baseTree).toBe(r.git("rev-parse", `${r.base}^{tree}`));
-  expect(got.changes.map((c) => c.path).sort()).toEqual(["bun.lock", "gen.txt", "src/b.ts"]);
-  // Only the blobs the check made are uploaded; the PR's own file GitHub already has.
-  expect(got.upload.sort()).toEqual([String(r.file("bun.lock", "{ \"v\": \"both\" }\n").sha), String(r.file("gen.txt", "base+head\n").sha)].sort());
+  expect(got.changes.map((c) => c.path).sort()).toEqual(["bun.lock", "gen.txt", "src/b.ts", "src/m.ts"]);
+  // The blobs neither side holds go up with their bytes (what the check made, and git's own merge of src/m.ts); the PR's own
+  // file GitHub already has.
+  const up = Object.fromEntries(got.upload.map((u) => [u.sha, Buffer.from(u.content, "base64").toString()]));
+  expect(Object.values(up).sort()).toEqual(["1h\n2\n3\n4\n5b\n", "base+head\n", "{ \"v\": \"both\" }\n"]);
 });
 
 test("the check's files go only on generated paths and conflicted lockfiles: never a workflow, a gitlink, a source file, an untouched lockfile or a new symlink", async () => {

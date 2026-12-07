@@ -28,12 +28,13 @@ export type KeptEntry = z.infer<typeof KeptEntry>;
 
 export type RepairAsk = { head: string; base: string; entries: KeptEntry[]; globs: string[]; ciRegenerates: boolean };
 // `changes`: every path where the merge's tree differs from the base's (removals first), as GitHub's tree API takes them over
-// the base's tree; `upload`: the blobs the check made, which GitHub may not hold; `forCi`: conflicted generated paths whose
-// base side stands for the repo's CI to regenerate.
+// the base's tree; `upload`: each blob of the result neither the head's nor the base's tree holds (what the check made, and what
+// git's own merge of a file made), with its bytes, since GitHub may not have it; `forCi`: conflicted generated paths whose base
+// side stands for the repo's CI to regenerate.
 export type RepairMerge =
   | { kind: "noop"; why: string }
   | { kind: "refused"; why: string }
-  | { kind: "ok"; tree: string; baseTree: string; changes: { path: string; mode: string; sha: string | null }[]; upload: string[]; forCi: number };
+  | { kind: "ok"; tree: string; baseTree: string; changes: { path: string; mode: string; sha: string | null }[]; upload: { sha: string; content: string }[]; forCi: number };
 
 /** One git run in the repo's cache: argv, extra environment (an index of its own) and stdin; its exit code and output. */
 type GitRun = (args: string[], o?: { env?: Record<string, string>; input?: Buffer }) => Promise<{ code: number; out: Buffer; err: string }>;
@@ -74,14 +75,16 @@ export async function repairMerge(git: GitRun, tmp: string, a: RepairAsk): Promi
       return out;
     };
     const inMerge = await listing(tree);
-    let inBase: Map<string, { mode: string; sha: string }> | undefined;
+    const inBase = await listing(a.base);
     await ok(["read-tree", tree], { env });
     const taken = new Set<string>();
-    const made = new Set<string>();
     for (const e of a.entries) {
       if (!plain(e.path)) return refuse("kept a path that isn't a plain repo path");
       if (e.sha !== null && !["100644", "100755", "120000"].includes(e.mode)) return refuse(`kept \`${e.path}\` as mode ${e.mode} (only files and symlinks)`);
       const { mode, sha } = inMerge.get(e.path) ?? {};
+      // The check's box holds a symlink or submodule as a file (its target, or `Subproject commit`): it can't say anything
+      // about one, so git's merge stands there (a conflict on one is left over below).
+      if ((mode === "120000" || mode === "160000") && !(e.sha === sha && e.mode === mode)) continue;
       // As git's merge has it: nothing to write, but on a generated path or a lockfile it is the repair's decision (a conflict
       // it resolved to that same side).
       if (e.sha === (sha ?? null) && (e.sha === null || e.mode === mode)) {
@@ -91,7 +94,8 @@ export async function repairMerge(git: GitRun, tmp: string, a: RepairAsk): Promi
       if (!allowed(e.path)) return refuse(`changed \`${e.path}\`, which is neither a generated path nor a conflicted lockfile`);
       // A symlink only where git's merge already has one: a new link could point outside the repo.
       if (e.mode === "120000" && mode !== "120000") return refuse(`kept \`${e.path}\` as a symlink where the merge has none`);
-      if (e.path.startsWith(".github/") && e.sha !== ((inBase ??= await listing(a.base)).get(e.path)?.sha ?? null)) return refuse(`changed \`${e.path}\` under .github/`);
+      const ours = inBase.get(e.path);
+      if (e.path.startsWith(".github/") && !(e.sha === null ? ours === undefined : ours?.sha === e.sha && ours.mode === e.mode)) return refuse(`changed \`${e.path}\` under .github/`);
       if (e.sha === null) {
         await ok(["update-index", "-z", "--index-info"], { env, input: Buffer.from(`0 ${"0".repeat(40)}\t${e.path}\0`) });
         taken.add(e.path);
@@ -99,16 +103,14 @@ export async function repairMerge(git: GitRun, tmp: string, a: RepairAsk): Promi
       }
       if (e.content !== undefined) {
         if ((await ok(["hash-object", "-w", "--no-filters", "--stdin"], { input: Buffer.from(e.content, "base64") })).trim() !== e.sha) return refuse(`kept \`${e.path}\` whose content isn't ${e.sha.slice(0, 12)}`);
-        made.add(e.sha);
       } else if ((await git(["cat-file", "-t", e.sha])).out.toString("utf8").trim() !== "blob") return refuse(`named \`${e.path}\` by a blob neither side has`);
       await ok(["update-index", "--add", "--cacheinfo", `${e.mode},${e.sha},${e.path}`], { env });
       taken.add(e.path);
     }
     const left = conflicted.filter((p) => !taken.has(p));
     if (left.length) return refuse(`left conflicts on paths it may not write (${left.length})`);
+    // A result whose tree is the head's still records the base as its second parent, which is what resolves the conflict.
     const final = (await ok(["write-tree"], { env })).trim();
-    // A merge and kept files that leave every path at the head's have nothing to record.
-    if (final === (await ok(["rev-parse", `${a.head}^{tree}`])).trim()) return refuse("changed nothing: the merge and the kept files leave every path at the head's");
     const baseTree = (await ok(["rev-parse", `${a.base}^{tree}`])).trim();
     // The raw record is `:<old mode> <new mode> <old sha> <new sha> <status>` then the path.
     const recs = nul(await ok(["diff-tree", "-r", "-z", "--no-renames", baseTree, final]));
@@ -121,7 +123,15 @@ export async function repairMerge(git: GitRun, tmp: string, a: RepairAsk): Promi
     // Removals first: a path that turns from a folder into a file is free before the file lands.
     changes.sort((x, y) => Number(x.sha !== null) - Number(y.sha !== null));
     const forCi = a.ciRegenerates ? conflicted.filter((p) => taken.has(p) && globs.some((re) => re.test(p))).length : 0;
-    return { kind: "ok", tree: final, baseTree, changes, upload: [...new Set(changes.flatMap((c) => (c.sha && made.has(c.sha) ? [c.sha] : [])))], forCi };
+    const known = new Set([...inBase.values(), ...(await listing(a.head)).values()].map((x) => x.sha));
+    const upload: { sha: string; content: string }[] = [];
+    for (const c of changes) {
+      if (!c.sha || c.mode === "160000" || known.has(c.sha) || upload.some((u) => u.sha === c.sha)) continue;
+      const blob = await git(["cat-file", "blob", c.sha]);
+      if (blob.code !== 0) throw new Error(`git cat-file failed: ${blob.err.trim().slice(0, 300)}`);
+      upload.push({ sha: c.sha, content: blob.out.toString("base64") });
+    }
+    return { kind: "ok", tree: final, baseTree, changes, upload, forCi };
   } finally {
     rmSync(d, { recursive: true, force: true });
   }

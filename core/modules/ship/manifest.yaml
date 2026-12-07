@@ -124,9 +124,9 @@ subscribes:
 checks:
   ship-repair:
     recipe: recipe
-    argv: [node, /aidenhq-out/recipe/repair.ts]
+    argv: [node, /aidenhq-judge/repair.ts]
     timeout_min: 30
     title: ship's repair
-    spec: { base: sha, merge_base: sha, base_ref: text, plan: json, attempt: int }
+    spec: { base: sha, merge_base: merge_base, base_ref: text, plan: json, attempt: int }
     result: true
     keep: true

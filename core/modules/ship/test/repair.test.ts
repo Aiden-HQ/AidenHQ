@@ -57,7 +57,7 @@ function world() {
   return { w, ctx };
 }
 let n = 0;
-const pr = () => ({ repo: "acme/api", number: ++n, head: HEAD, generation: 1 });
+const pr = (dirty = true) => ({ repo: "acme/api", number: ++n, head: HEAD, generation: 1, dirty });
 const q = async (sql: string, params?: unknown[]) => {
   const r = await client.query(sql, params);
   return { rows: r.rows, rowCount: r.rowCount ?? 0 };
@@ -169,5 +169,23 @@ test("a fork's PR is never repaired, and a head that moved starts nothing", asyn
   expect((await repairConflict(q, ctx, pr(), settings())).kind).toBe("hold");
   w.plan = { ...w.plan, fork: false, head: "e".repeat(40) };
   expect((await repairConflict(q, ctx, pr(), settings())).kind).toBe("wait");
+  expect(w.runs).toHaveLength(0);
+});
+
+test("a repair starts only while the PR conflicts, and one under way is timed whatever GitHub's conflict state says", async () => {
+  const { w, ctx } = world();
+  expect(await repairConflict(q, ctx, pr(false), settings())).toEqual({ kind: "wait", why: "the PR doesn't conflict with its base" });
+  expect(w.runs).toHaveLength(0);
+  const p = pr();
+  await repairConflict(q, ctx, p, settings());
+  await late(p);
+  // A stale clean read while the check is stuck: still held, loudly.
+  expect(await repairConflict(q, ctx, { ...p, dirty: false }, settings())).toEqual({ kind: "hold", why: "ship's repair made no progress (its check stayed running) for 5 minutes" });
+});
+
+test("a plan over the check's input limit holds the PR with what to change", async () => {
+  const { w, ctx } = world();
+  w.plan = { ...w.plan, globs: Array.from({ length: 100 }, (_, i) => `gen/${"x".repeat(180)}${i}/**`) };
+  expect(await repairConflict(q, ctx, pr(), settings())).toMatchObject({ kind: "hold", why: expect.stringContaining("generated.globs") });
   expect(w.runs).toHaveLength(0);
 });

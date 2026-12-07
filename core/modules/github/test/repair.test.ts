@@ -10,7 +10,7 @@ import { until } from "../../../test/until.ts";
 // Ship's conflict repair on the code host, end to end through the real github module and the kernel's git cache: a module
 // that lists the gated `pr_apply_repair` under its calls turns a repair check's kept files into one merge commit of the PR's
 // head and its base's tip, with no agent run and no review. The kernel makes git's merge itself and takes the kept files only on
-// generated paths; GitHub (a fake) gets that exact tree as a commit with both parents and a fast-forward of the PR's branch.
+// generated paths; GitHub (a fake) gets that exact tree as a commit with both parents and the PR's branch moved from the head.
 // The repository is a real local one (org `local`, the kernel's git cache fetches it). Synthetic data only.
 
 let g: GithubWorld | undefined;
@@ -102,7 +102,8 @@ async function repairFrom(r: ReturnType<typeof conflicted>, o: { listed?: boolea
     if (p === "/repos/local/api/git/blobs" && req.method === "POST") return { status: 201, body: { sha: "1".repeat(40) } };
     if (p === "/repos/local/api/git/trees" && req.method === "POST") return { status: 201, body: { sha: r.tree } };
     if (p === "/repos/local/api/git/commits" && req.method === "POST") return { status: 201, body: { sha: "c".repeat(40) } };
-    if (p === "/repos/local/api/git/refs/heads/feature" && req.method === "PATCH") return { status: 200, body: { object: { sha: "c".repeat(40) } } };
+    if (p === "/repos/local/api" && req.method === "GET") return { status: 200, body: { node_id: "R_api" } };
+    if (p === "/graphql" && req.method === "POST" && String(json(req).query).includes("updateRefs")) return { status: 200, body: { data: { updateRefs: { clientMutationId: null } } } };
     return { status: 404, body: { message: "Not Found" } };
   };
   const at = async () => Number((await w.h.q("select position from core.subscriptions where module = 'repairer'"))[0]?.position ?? 0);
@@ -114,19 +115,19 @@ async function repairFrom(r: ReturnType<typeof conflicted>, o: { listed?: boolea
   return { w, reviews: () => reviews, reads: () => reads, attempts: Number(attempts[0]?.n) };
 }
 
-test("the gated repair lands one merge commit of the head and the base's tip, with the kernel's tree, as a fast-forward", async () => {
+test("the gated repair lands one merge commit of the head and the base's tip, with the kernel's tree, moving the branch only from the head", async () => {
   const r = conflicted();
   const x = await repairFrom(r, { pr: () => ({ head: r.head }) });
-  await until("the branch to move", async () => (sent(x.w).some((q) => q.method === "PATCH") ? true : undefined), 30_000);
+  await until("the branch to move", async () => (sent(x.w).some((q) => path(q) === "/graphql") ? true : undefined), 30_000);
   const writes = sent(x.w);
-  expect(writes.map((q) => `${q.method} ${path(q)}`)).toEqual(["POST /repos/local/api/git/trees", "POST /repos/local/api/git/commits", "PATCH /repos/local/api/git/refs/heads/feature"]);
+  expect(writes.map((q) => `${q.method} ${path(q)}`)).toEqual(["POST /repos/local/api/git/trees", "POST /repos/local/api/git/commits", "POST /graphql"]);
   const [tree, commit, move] = writes;
   // The tree over the base's: the PR's own change and the regenerated file, its text carried in the request.
   expect(json(tree)["base_tree"]).toBe(execFileSync("git", ["--git-dir", join(r.repos, "api.git"), "rev-parse", `${r.base}^{tree}`], { encoding: "utf8" }).trim());
   expect(json(tree)["tree"]).toEqual(expect.arrayContaining([{ path: "gen/out.txt", mode: "100644", type: "blob", content: "a2\nb\n" }, expect.objectContaining({ path: "src/b.txt", type: "blob" })]));
   // The commit is exactly the tree the kernel checked, on the head and the base's tip; the branch moves only from the head.
   expect(json(commit)).toMatchObject({ tree: r.tree, parents: [r.head, r.base], message: expect.stringMatching(/^Merge branch 'main' into feature/) });
-  expect(json(move)).toEqual({ sha: "c".repeat(40), force: false });
+  expect(json(move)["variables"]).toEqual({ repo: "R_api", ref: "refs/heads/feature", before: r.head, after: "c".repeat(40) });
   expect(x.reviews()).toBe(0);
   expect(x.attempts).toBe(0);
   await until("the write to be delivered", async () => ((await x.w.h.q("select state from core.writes where tool = 'pr_apply_repair'"))[0]?.state === "delivered" ? true : undefined), 20_000);
