@@ -446,7 +446,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
     }),
     route({
       method: "GET",
-      path: "/api/connections/:name/access",
+      path: "/api/connections/added/:name/access",
       auth: "session",
       input: NoInput,
       output: ConnectionAccess,

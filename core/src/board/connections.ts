@@ -355,8 +355,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
         const r = await d.signin.callback(u.pathname, u.searchParams, id);
         return "kind" in r ? r : { state: "connected" as const, account: r.account };
       }
-      // A device sign-in attempt answers for itself: still waiting, or ended (expired or denied) and said once.
-      const attempt = d.signin.device(id, ctx.input.account);
+      // A dialog on one account reads that account's device attempt: still waiting, or ended (expired or denied). A plain Test reads the connection.
+      const attempt = ctx.input.account === undefined ? undefined : await d.signin.device(id, ctx.input.account);
       if (attempt?.state === "ended") return { state: "ended" as const, problem: attempt.why ?? "the sign-in ended before it finished" };
       if (attempt?.state === "pending") return { state: "pending" as const };
       // The check records what it found on the row; the answer is the row, so a never-connected one isn't a problem.

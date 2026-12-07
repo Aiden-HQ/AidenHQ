@@ -31,7 +31,7 @@ export type Access = { agent: AgentChoice; rev: number; tools: { name: string; c
 
 /** Every agent with its tools on `connection` (one read: the kernel lists a connection's tools held or not). */
 export async function accessOf(connection: string): Promise<Access[]> {
-  const r = await kernel.get<Of<typeof C.ConnectionAccess>>(path`/api/connections/${connection}/access`);
+  const r = await kernel.get<Of<typeof C.ConnectionAccess>>(path`/api/connections/added/${connection}/access`);
   return r.agents.map((a) => ({ agent: { id: a.id, name: a.name, ...(a.job ? { job: a.job } : {}) }, rev: a.rev, tools: a.tools }));
 }
 
@@ -75,23 +75,12 @@ export async function saveGrants(connection: string, grants: Grants): Promise<vo
 }
 
 /**
- * Replaces an added connection and files who uses it. Tools the owner switched off or reclassified are taken from every agent
- * holding them before the replace makes the new class live, so no one keeps access the owner never chose; then the agents the
- * owner edited are saved on the revisions the dialog showed (a change made elsewhere since is refused, not overwritten).
+ * Replaces an added connection and files who uses it. The kernel takes a tool's grants away when the replace switches it off or
+ * serves it in another class, so no agent keeps access the owner never chose; then the agents the owner edited are saved on
+ * the revisions the dialog showed (a change made elsewhere since is refused, not overwritten).
  */
-export async function saveAdded(o: { name: string; seen: Access[]; was: Grants; grants: Grants; changed: string[]; replace: () => Promise<unknown> }): Promise<void> {
-  const { name, seen, was, grants, changed } = o;
-  const revoke: Change[] = seen.flatMap((a) => {
-    const held = a.tools.filter((t) => t.granted).map((t) => t.name);
-    const keep = held.filter((t) => !changed.includes(t)).sort();
-    return keep.length === held.length ? [] : [{ subject: { kind: "grant" as const, agent: a.agent.id, connection: name }, value: keep, base: a.rev }];
-  });
-  if (revoke.length) await settingsApi.save(revoke);
+export async function saveAdded(o: { name: string; seen: Access[]; was: Grants; grants: Grants; replace: () => Promise<unknown> }): Promise<void> {
   await o.replace();
-  const base = new Map(seen.map((a) => [a.agent.id, a.rev]));
-  const moved = new Set(revoke.map((c) => (c.subject.kind === "grant" ? c.subject.agent : "")));
-  const now = await accessOf(name);
-  for (const a of now) if (moved.has(a.agent.id)) base.set(a.agent.id, a.rev);
-  const changes = grantChanges(name, now, grants, was, base);
+  const changes = grantChanges(o.name, await accessOf(o.name), o.grants, o.was, new Map(o.seen.map((a) => [a.agent.id, a.rev])));
   if (changes.length) await settingsApi.save(changes);
 }

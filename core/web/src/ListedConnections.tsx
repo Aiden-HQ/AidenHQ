@@ -16,8 +16,23 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 /** `primary`: Save changes is the dialog's one primary action only when the connection needs nothing else from the owner. */
 export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { tile: AddedTile; primary: boolean; reload: () => Promise<void>; onRemoved: () => void; onSignIn: () => void }) {
   const { def, name } = tile;
-  const [tools, setTools] = useState<ToolRow[]>(def.tools);
-  const [reviewAll, setReviewAll] = useState(def.reviewAll);
+  // An HTTP API's tools are served in fixed classes (get reads, request is reviewed): the editor shows those, not a choice.
+  const shown = (d: AddedTile["def"]): ToolRow[] => d.tools.map((t) => (d.kind === "http" ? { ...t, class: t.name === "get" ? "read" : "destructive" } : t));
+  // The draft and the definition it was made from stay together: a refreshed definition replaces a clean draft, and a draft
+  // the owner has edited keeps its own revision, so saving it is refused if the connection moved on, never applied over it.
+  const [origin, setOrigin] = useState({ tools: shown(def), reviewAll: def.reviewAll, revision: def.revision });
+  const [tools, setTools] = useState<ToolRow[]>(origin.tools);
+  const [reviewAll, setReviewAll] = useState(origin.reviewAll);
+  const edited = (o: typeof origin) => !same(tools.map(({ name: n, class: c, on }) => [n, c, on]), o.tools.map((t) => [t.name, t.class, t.on])) || reviewAll !== o.reviewAll;
+  useEffect(() => {
+    if (def.revision === origin.revision) return;
+    const next = { tools: shown(def), reviewAll: def.reviewAll, revision: def.revision };
+    if (!edited(origin) || !edited(next)) {
+      setOrigin(next);
+      setTools(next.tools);
+      setReviewAll(next.reviewAll);
+    }
+  }, [def.revision]);
   // Who held what when the dialog read it, and the owner's choices on top: only an agent the owner changed is saved.
   const [seen, setSeen] = useState<Access[] | null>(null);
   const [grants, setGrants] = useState<Grants>({});
@@ -36,7 +51,7 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
   useEffect(() => void loadAccess().catch(fail), [name]);
 
   const was = grantsOf(seen ?? []);
-  const dirty = !same(tools.map(({ name: n, class: c, on }) => ({ n, c, on })), def.tools.map((t) => ({ n: t.name, c: t.class, on: t.on }))) || reviewAll !== def.reviewAll || (seen !== null && !same(grants, was));
+  const dirty = edited(origin) || (seen !== null && !same(grants, was));
   const choices = (seen ?? []).map((a) => a.agent);
   // The destructive tools any agent may be given by name: those the kernel lists on this connection.
   const destructive = [...new Set((seen ?? []).flatMap((a) => a.tools.filter((t) => t.class === "destructive").map((t) => t.name)))];
@@ -66,9 +81,6 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
     setError("");
     setNote("");
     const list = tools.map(({ name: n, class: c, on }) => ({ name: n, class: c, on }));
-    const wasOn = new Map(def.tools.filter((t) => t.on).map((t) => [t.name, t.class]));
-    // Tools the save switches off or reclassifies: no agent keeps them on the old terms.
-    const changed = [...wasOn].filter(([n, c]) => !list.some((t) => t.name === n && t.on && t.class === c)).map(([n]) => n).concat(def.kind === "http" && reviewAll && !def.reviewAll ? ["get"] : []);
     // The cleaning (a choice a tool list can no longer give) applies only to agents the owner changed.
     const cleaned = cleanGrants(grants, list, def.kind);
     const picked: Grants = {};
@@ -82,7 +94,6 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
         seen,
         was,
         grants: picked,
-        changed,
         replace: () =>
           addedApi.save({
             name,
@@ -91,7 +102,7 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
             url: def.url,
             auth: def.auth,
             tools: list,
-            revision: def.revision,
+            revision: origin.revision,
             ...(def.guide ? { guide: def.guide } : {}),
             ...(def.kind === "http" ? { reviewAll } : {}),
             ...(def.testPath ? { testPath: def.testPath } : {}),
@@ -111,7 +122,7 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
     setBusy("remove");
     setError("");
     try {
-      await addedApi.remove(name, def.revision);
+      await addedApi.remove(name, origin.revision);
       await reload();
       onRemoved();
     } catch (e) {
@@ -126,7 +137,7 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
       {note && <p className="lc-muted" role="status">{note}</p>}
       <section className="lc-step">
         <h3>Tools</h3>
-        {tools.length ? <ToolsEditor tools={tools} onChange={setTools} disabled={busy !== ""} /> : <p className="lc-muted">{def.auth.mode === "oauth" ? "Connect it first: its tools appear once it is signed in." : "It lists no tools yet."}</p>}
+        {tools.length ? <ToolsEditor tools={tools} onChange={setTools} disabled={busy !== ""} fixedClass={def.kind === "http"} /> : <p className="lc-muted">{def.auth.mode === "oauth" ? "Connect it first: its tools appear once it is signed in." : "It lists no tools yet."}</p>}
         <div className="lc-row"><Button disabled={busy !== ""} onClick={() => void refresh()}>{busy === "refresh" ? "Looking…" : "Refresh tools"}</Button></div>
       </section>
       <section className="lc-step">

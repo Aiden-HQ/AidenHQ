@@ -83,7 +83,7 @@ describe("Add connection", () => {
       "GET /api/connections": () => tile,
       "POST /api/connections/added/try": () => ({ ok: true, tools: [{ name: "search", description: "find", proposed: "read" }, { name: "post", description: "send", proposed: "write" }] }),
       "POST /api/connections/added": () => ({ revision: 3 }),
-      "GET /api/connections/notes/access": () => access({}, { a1: 4 }),
+      "GET /api/connections/added/notes/access": () => access({}, { a1: 4 }),
       "POST /api/settings": () => ({ revision: "r1" }),
     });
     // A link never carries the secret: the form ignores a `value` it was handed, and the key field is masked.
@@ -122,7 +122,7 @@ describe("Add connection", () => {
       "GET /api/connections": () => tile,
       "POST /api/connections/added/try": () => ({ ok: true, tools: [{ name: "search", description: "find", proposed: "read" }] }),
       "POST /api/connections/added": () => ({ revision: 3 }),
-      "GET /api/connections/notes/access": () => access({}),
+      "GET /api/connections/added/notes/access": () => access({}),
       "POST /api/settings": () => {
         throw new Error("above its ceiling");
       },
@@ -175,7 +175,7 @@ describe("An added connection's detail", () => {
   const routesFor = (state: { held: Record<string, string[]>; revs: Record<string, number> }) => ({
     "GET /api/connections": () => ({ ...tile, added: [added] }),
     "GET /api/agents": () => roster,
-    "GET /api/connections/notes/access": () => access(state.held, state.revs),
+    "GET /api/connections/added/notes/access": () => access(state.held, state.revs),
     "POST /api/connections/added": () => ({ revision: 6 }),
     "POST /api/settings": (b: unknown) => {
       for (const c of (b as { changes: { subject: { agent: string }; value: string[]; base: number }[] }).changes) {

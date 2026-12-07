@@ -106,8 +106,8 @@ function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: 
         setValue("");
         onDone();
       } catch (e) {
-        // A refusal is a definite answer, so the next press is a new one; a lost answer keeps the id, and a retry runs once.
-        if (e instanceof HttpStatusError) press.current = undefined;
+        // A refusal is a definite answer, so the next press is a new one; a lost, proxied or unknown answer keeps the id, and a retry runs once.
+        if (e instanceof HttpStatusError && e.code !== "http_error" && e.code !== "unknown") press.current = undefined;
         if (e instanceof SignInRequired) onSignIn();
         else setError(message(e));
       } finally {

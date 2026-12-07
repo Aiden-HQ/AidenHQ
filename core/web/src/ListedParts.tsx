@@ -15,7 +15,8 @@ const CLASSES: readonly (readonly [ToolClass, string])[] = [
   ["destructive", "Destructive, reviewed"],
 ];
 
-export function ToolsEditor({ tools, onChange, disabled }: { tools: ToolRow[]; onChange: (t: ToolRow[]) => void; disabled?: boolean }) {
+/** `fixedClass`: the kernel serves each tool in a class of its own (an HTTP API's), so only on and off are the owner's. */
+export function ToolsEditor({ tools, onChange, disabled, fixedClass }: { tools: ToolRow[]; onChange: (t: ToolRow[]) => void; disabled?: boolean; fixedClass?: boolean }) {
   const set = (name: string, patch: Partial<ToolRow>) => onChange(tools.map((t) => (t.name === name ? { ...t, ...patch } : t)));
   const on = tools.filter((t) => t.on).length;
   return (
@@ -32,7 +33,7 @@ export function ToolsEditor({ tools, onChange, disabled }: { tools: ToolRow[]; o
               {t.isNew && <Tag tone="accent">New</Tag>}
               {t.description && <span className="lc-tool-desc">{t.description}</span>}
             </span>
-            <Select className="lc-tool-class" value={t.class} options={CLASSES} disabled={disabled || !t.on} aria-label={`How ${t.name} is treated`} onChange={(v) => set(t.name, { class: v })} />
+            <Select className="lc-tool-class" value={t.class} options={CLASSES} disabled={disabled || !t.on || fixedClass} aria-label={`How ${t.name} is treated`} onChange={(v) => set(t.name, { class: v })} />
             <Switch on={t.on} disabled={disabled} label={`Use ${t.name}`} onChange={(v) => set(t.name, { on: v })} />
           </li>
         ))}

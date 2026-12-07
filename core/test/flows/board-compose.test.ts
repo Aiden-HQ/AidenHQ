@@ -149,7 +149,7 @@ test("an added connection's key stays out of every read and log, its grants save
   // Grants are settings saves on each agent's revision: the agent's page lists the new connection's tools before any grant.
   const Access = z.object({ agents: z.array(z.object({ id: z.string(), rev: z.number(), tools: z.array(z.object({ name: z.string(), class: z.string(), granted: z.boolean() })) })) });
   // The editor's one read: every agent's tools on this connection with the revision a save is on, held or not.
-  const alphaAccess = async () => Access.parse(await get("/api/connections/vault/access")).agents.find((a) => a.id === alpha);
+  const alphaAccess = async () => Access.parse(await get("/api/connections/added/vault/access")).agents.find((a) => a.id === alpha);
   expect(await alphaAccess()).toMatchObject({ rev: 0, tools: [{ name: "post", class: "write", granted: false }, { name: "search", class: "read", granted: false }] });
   const before = await grantsOnPage();
   expect(before.find((g) => g.id === "vault")).toMatchObject({ rev: 0, tools: [{ name: "post", granted: false }, { name: "search", granted: false }] });
@@ -172,8 +172,20 @@ test("an added connection's key stays out of every read and log, its grants save
   expect((await post("/api/connections/added", { ...def, revision: first })).status).toBe(409);
   expect((await post("/api/connections/added/vault/remove", { revision: first })).status).toBe(409);
 
+  // A tool served in another class loses its grants in the same step; the others keep theirs.
+  expect((await grant(["post", "search"], 3)).status).toBe(200);
+  const moved = await post("/api/connections/added", { ...def, tools: [{ name: "search", class: "read", on: true }, { name: "post", class: "destructive", on: true }], revision: second });
+  expect(moved.status).toBe(200);
+  expect(await h.q("select tool from core.grants where connection = 'vault' order by tool")).toEqual([{ tool: "search" }]);
+  const third = z.object({ revision: z.number() }).parse(await moved.json()).revision;
+  // A connection with no tool on still carries each agent's revision, so its next grant is on the right base.
+  const dark = await post("/api/connections/added", { ...def, tools: [{ name: "search", class: "read", on: false }, { name: "post", class: "destructive", on: false }], revision: third });
+  expect(dark.status).toBe(200);
+  const off = z.object({ revision: z.number() }).parse(await dark.json()).revision;
+  expect(await alphaAccess()).toMatchObject({ rev: 4, tools: [] });
+
   // Removal takes the connection, its credential and every grant.
-  expect((await post("/api/connections/added/vault/remove", { revision: second })).status).toBe(200);
+  expect((await post("/api/connections/added/vault/remove", { revision: off })).status).toBe(200);
   expect(await h.q("select 1 from core.grants where connection = 'vault'")).toEqual([]);
   expect(JSON.stringify(await get("/api/connections"))).not.toContain("vault");
 }, 90_000);

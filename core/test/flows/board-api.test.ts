@@ -527,7 +527,7 @@ test("every route's output parses with its contract", async () => {
     ["/api/agents/:key/chats", { params: { key: "mailer" } }],
     ["/api/agents/:key/memory", { params: { key: "mailer" } }],
     ["/api/agents/:key/scorecard", { params: { key: "mailer" } }],
-    ["/api/connections/:name/access", { params: { name: "chat" } }],
+    ["/api/connections/added/:name/access", { params: { name: "chat" } }],
     ["/api/teammates", {}],
     ["/api/modules/:name/contents", { params: { name: "probe" } }],
     ["/api/writes", {}],

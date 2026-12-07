@@ -72,6 +72,13 @@ export function propose(t: { name: string; annotations?: { readOnlyHint?: unknow
 /** The HTTP API's tool classes are the kernel's: `get` reads, `request` writes and is reviewed. */
 const httpClass = (tool: string) => (tool === "get" ? "read" : "destructive");
 
+/** The tools a definition serves and the class each is served as. */
+function served(d: AddedDef): Map<string, z.infer<typeof Access>> {
+  const http = d.kind === "http";
+  const on = d.tools.filter((t) => t.on && (!http || (RAW_TOOL_NAMES.includes(t.name) && !(d.reviewAll && t.name === "get"))));
+  return new Map(on.map((t) => [t.name, http ? httpClass(t.name) : t.class]));
+}
+
 function connectionOf(name: string, d: AddedDef): unknown {
   const http = d.kind === "http";
   const on = d.tools.filter((t) => t.on && (!http || (RAW_TOOL_NAMES.includes(t.name) && !(d.reviewAll && t.name === "get"))));
@@ -219,6 +226,13 @@ export function addedConnections(d: Deps): Added {
           const r = revision === undefined
             ? await tx.query("insert into core.added_connections (workspace_id, name, def) values ($1, $2, $3) on conflict do nothing returning revision", [d.ws, name, JSON.stringify(def)])
             : await tx.query("update core.added_connections set def = $3, revision = nextval('core.added_connection_revisions'), updated_at = now() where workspace_id = $1 and name = $2 and revision = $4 returning revision", [d.ws, name, JSON.stringify(def), revision]);
+          // A tool the new definition stops serving, or serves in another class, loses its grants in the same transaction: no
+          // agent keeps access on terms the owner never chose.
+          if (r.rows[0] && before) {
+            const now = served(def);
+            const gone = [...served(before)].filter(([tool, access]) => now.get(tool) !== access).map(([tool]) => tool);
+            if (gone.length) await tx.query("delete from core.grants where workspace_id = $1 and connection = $2 and tool = any($3::text[])", [d.ws, name, gone]);
+          }
           return r.rows[0] ? z.coerce.number().parse(r.rows[0].revision) : undefined;
         });
         if (saved === undefined) return refuse("changed_since", `${name} changed since it was read: reload it and save again`);

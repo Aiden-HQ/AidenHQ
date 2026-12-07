@@ -41,8 +41,8 @@ export type Signin = {
   callback(path: string, query: URLSearchParams, connection?: string): Promise<{ ok: true; connection: string; account: string; returnTo?: string } | Refusal>;
   check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }>;
   status(connection: string, host: string): Promise<Record<string, unknown> | Refusal>;
-  // A device sign-in attempt on a connection (one account's when named): an ended one stays readable for ENDED_KEPT_MS, so every open dialog sees it, then a later Test reads the connection itself.
-  device(connection: string, account?: string): { state: DeviceState["state"]; why?: string } | undefined;
+  // The device sign-in attempt on one account of a connection ("default" is its default account): an ended one stays readable for ENDED_KEPT_MS, so every dialog on that account sees it, then a later Test reads the connection itself.
+  device(connection: string, account: string): Promise<{ state: DeviceState["state"]; why?: string } | undefined>;
   // `revoked`: whether the vendor took the revoke (absent when it names no revocation endpoint). The disconnect completes either way.
   disconnect(connection: string, account: string): Promise<{ ok: true; revoked?: boolean } | Refusal>;
   // Every path a vendor may return to: each sign-in's `callback_path`, default `/<id>/callback`.
@@ -410,11 +410,11 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       return { ok: true };
     },
 
-    device(connection, account) {
+    async device(connection, account) {
       const now = Date.now();
       for (const [k, v] of devices) if (v.endedAt !== undefined && now - v.endedAt > ENDED_KEPT_MS) devices.delete(k);
-      const found = [...devices].filter(([k]) => (account === undefined ? k.startsWith(`${connection}/`) : k === `${connection}/${account}`)).map(([, v]) => v);
-      const attempt = found.find((v) => v.state === "ended") ?? found[0];
+      const name = await accountFor(connection, account);
+      const attempt = typeof name === "string" ? devices.get(`${connection}/${name}`) : undefined;
       return attempt ? { state: attempt.state, ...(attempt.why ? { why: attempt.why } : {}) } : undefined;
     },
 

@@ -102,9 +102,9 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
 function fakeSignin() {
   const calls: string[] = [];
   const none = async () => refuse("not_wired", "no pairing here");
-  const device: { attempt?: ReturnType<Signin["device"]>; asked?: string | undefined } = {};
+  const device: { attempt?: Awaited<ReturnType<Signin["device"]>>; asked?: string | undefined } = {};
   const port: Pick<Signin, "start" | "callback" | "check" | "device" | "disconnect" | "pairStatus" | "submit" | "cancel"> = {
-    device: (_c, account) => ((device.asked = account), device.attempt),
+    device: async (_c, account) => ((device.asked = account), device.attempt),
     pairStatus: none,
     submit: none,
     cancel: none,
@@ -380,16 +380,17 @@ test("the sign-in routes read needs no cookie", async () => {
 
 test("Test reports a device sign-in that ended once, then reads the connection itself", async () => {
   const c = await setup();
-  const test = () => c.call("POST", "/api/connections/:id/test", { params: { id: "glean" }, input: {} });
-  c.signin.device.attempt = { state: "pending" };
-  expect((await test()).body).toEqual({ state: "pending" });
-  c.signin.device.attempt = { state: "ended", why: "the code expired before it was entered" };
-  expect((await test()).body).toEqual({ state: "ended", problem: "the code expired before it was entered" });
-  c.signin.device.attempt = undefined;
-  expect((await test()).body).toMatchObject({ state: "checked", status: "needs_connect" });
+  const test = (input: object) => c.call("POST", "/api/connections/:id/test", { params: { id: "glean" }, input });
   // A dialog reads its own account's attempt.
-  await c.call("POST", "/api/connections/:id/test", { params: { id: "glean" }, input: { account: "work" } });
+  c.signin.device.attempt = { state: "pending" };
+  expect((await test({ account: "work" })).body).toEqual({ state: "pending" });
   expect(c.signin.device.asked).toBe("work");
+  c.signin.device.attempt = { state: "ended", why: "the code expired before it was entered" };
+  expect((await test({ account: "work" })).body).toEqual({ state: "ended", problem: "the code expired before it was entered" });
+  // A plain Test (the tile's) reads the connection, never an attempt's failure.
+  c.signin.device.asked = undefined;
+  expect((await test({})).body).toMatchObject({ state: "checked", status: "needs_connect" });
+  expect(c.signin.device.asked).toBeUndefined();
 });
 
 test("connect, ingest and setup are the owner's", async () => {

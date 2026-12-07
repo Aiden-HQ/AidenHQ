@@ -97,7 +97,7 @@ function BrowserConnect({ c, launch, onClose }: { c: Connectable; launch: Launch
 
   const check = async (pasted?: string) => {
     try {
-      const r = await connectionsApi.test(c.id, pasted, c.account);
+      const r = await connectionsApi.test(c.id, pasted, c.account ?? "default");
       if (r.state === "connected" || (r.state === "checked" && r.status === "connected")) {
         done.current = true;
         onClose();
