@@ -487,7 +487,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       const r = z.object({ status: z.string(), account: z.string().nullable() }).safeParse(rows[0]);
       if (!r.success) return undefined;
       if (r.data.status === "connected" && r.data.account) return [r.data.account];
-      return r.data.status === "needs_connect" ? [] : undefined;
+      // Only an explicit disconnect forgets the account: a connection a recovering module put back to needs_connect keeps it, and its link stands.
+      return r.data.status === "needs_connect" && r.data.account === null ? [] : undefined;
     },
     review: (inner) => async (r) => {
       // This host's workspace only; a write it can't find there goes to the owner, the strictest rule.
