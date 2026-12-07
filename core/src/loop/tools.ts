@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { OwnerNotice, recordNotice } from "../events/index.ts";
+import { AgentNotice, recordNotice } from "../events/index.ts";
 import { AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { forget, note } from "../memory/index.ts";
 import { NOTICE_CURSOR, recentNotices } from "../notify/index.ts";
@@ -67,7 +67,7 @@ const Schemas = {
   task_comment: z.object({ task: Num.optional(), body: z.string().min(1).max(20_000) }),
   report: z.object({ body: z.string().min(1).max(20_000) }),
   team: z.object({}),
-  notify: z.object(OwnerNotice.shape),
+  notify: z.object(AgentNotice.shape),
   // `before`: the `more_before` of the previous page.
   notify_recent: z.object({ before: z.string().regex(NOTICE_CURSOR, "before is the more_before of an earlier page").optional() }),
   task_assign: z.object({ task: Num, to: z.string().min(1) }),

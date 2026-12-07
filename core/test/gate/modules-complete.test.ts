@@ -144,6 +144,8 @@ const LANDED = new Set<string>([
   "maintainer",
   "grading",
   "design",
+  // Task 9 (the run path; its other tools land in later PRs)
+  "apps-platform",
 ]);
 const pending = (m: string): boolean => !LANDED.has(m);
 

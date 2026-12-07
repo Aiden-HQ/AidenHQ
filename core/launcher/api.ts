@@ -280,6 +280,7 @@ export function controlServer(cfg: Config, runtime: string) {
       }
       // A running app keeps serving until its replacement's image, network, volume and secrets are ready.
       const app = spec.kind === "app" ? await prepareApp(id, gen, spec) : undefined;
+      if (spec.kind === "app" && spec.startBy !== undefined && Date.now() > spec.startBy) throw new Problem(409, "too_late", `the image for run ${id} is ready, but its start window passed: start it again`);
       // A generation that will not stop never runs beside the next (an app's would share its volume). A stopped app is kept
       // until its replacement starts, and started again if it does not; anything else goes now.
       const kept = have.filter((b) => b.kind === "app" && b.state !== "created");

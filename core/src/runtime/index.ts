@@ -2,7 +2,7 @@ import { totalmem } from "node:os";
 import { dirname } from "node:path";
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
-import { boardListen } from "../board/index.ts";
+import { boardListen, taskIdentifier } from "../board/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import { resultText, type HostPorts } from "../loop/index.ts";
@@ -21,11 +21,15 @@ import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptB
 import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { SandboxOpts } from "./computers.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
+import { bindAppHostFns, retireApps, type AppsHost } from "./apps.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
 import { bindCodeHostFns, moduleFacts, securityPrsFrom } from "./codehost.ts";
 
 export { declsOf, type BoardOpts } from "./board.ts";
+export { retireApps, type AppImages } from "./apps.ts";
+// The launcher's deploy port, for the kernel entry to bind (only loop and runtime import the sandbox module).
+export { launcherApps } from "../sandbox/index.ts";
 export { workerSourceCalls } from "./sources.ts";
 export { moduleFacts } from "./codehost.ts";
 
@@ -85,6 +89,9 @@ type CoreDeps = {
   // The source runner without the module host (tests): the loaded sources (their declarations are applied as schemas at
   // start) and the port that runs their ops. With the module host and no `sources`, every source a loaded module declares
   // runs on its worker. Absent both, no source runs.
+  // The apps platform's deploy port (the launcher's `app` kind), its image builder and the app-facing caller address;
+  // absent, the `apps.*` host functions are not registered and no app runs.
+  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl">;
   sources?: {
     ws: WorkspaceId;
     loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: { react?: string | undefined } }[];
@@ -245,9 +252,14 @@ export async function startCore(
       : (vendor.status?.(w) ?? Promise.resolve("unknown")),
   };
   const attests = host ? host.registry.attests : (deps.attests ?? (() => false));
-  const base = { now: deps.now ?? (() => new Date()), attests, ...(failedReply ? { failedReply } : {}) };
+  const origin = deps.board?.origin;
+  const base = { now: deps.now ?? (() => new Date()), attests, ...(failedReply ? { failedReply } : {}), ...(origin ? { taskLink: (n: number) => `${origin}/#/t/${taskIdentifier(n)}` } : {}) };
   const sourceList = new Map<string, LoadedSource>();
   if (host) registerSourceOps(host);
+  if (host && deps.apps && deps.modules) {
+    const db = String((await store.pool.query("select current_database() as db")).rows[0]?.db);
+    bindAppHostFns(host, { ...deps.apps, ws: host.registry.ws, store, vault: deps.modules.vault, database: db });
+  }
   const srcCfg = deps.sources ?? (host && deps.modules ? { ws: host.registry.ws, vault: deps.modules.vault, calls: workerSourceCalls(host), loaded: [] } : undefined);
   const schemaDeps = srcCfg ? { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store, vault: srcCfg.vault } : undefined;
   if (srcCfg && schemaDeps) {
@@ -470,12 +482,17 @@ export async function startCore(
         // A module the owner switched off or on: its apps' source grants and credentials follow on this pass (its app
         // calls stopped at once); hourly as well, as a backstop.
         if (host) {
-          const { rows } = await store.pool.query("select coalesce(string_agg(name || ':' || enabled, ',' order by name), '') as f from core.modules where workspace_id = $1", [host.registry.ws]);
+          const { rows } = await store.pool.query(
+            `select coalesce((select string_agg(name || ':' || enabled, ',' order by name) from core.modules where workspace_id = $1), '')
+               || '|' || coalesce((select string_agg(name || ':' || enabled, ',' order by name) from core.apps where workspace_id = $1), '') as f`,
+            [host.registry.ws],
+          );
           const seen = String(rows[0]?.f);
           if (modulesSeen === undefined) modulesSeen = seen;
           else if (seen !== modulesSeen || Date.now() - lastAppsReconcile >= SOURCES_RECONCILE_MS) {
             // Recorded only once it succeeds, so a failed pass is retried on the next one.
-            const ok = await host.apps.reconcile().then(
+            // An app whose module was switched off, or that its module dropped, stops running too (its data is kept).
+            const ok = await host.apps.reconcile().then(() => (deps.apps ? retireApps({ ws: host.registry.ws, store, port: deps.apps.port }) : undefined)).then(
               () => true,
               (err: unknown) => (console.error("apps: reconcile failed", err), false),
             );
