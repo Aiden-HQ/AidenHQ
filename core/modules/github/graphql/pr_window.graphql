@@ -2,6 +2,7 @@
 # size, reviews, timeline, the head's checks, comments, review threads and files. Node ids, not databaseId: GraphQL's Int is 32-bit.
 query PrWindow($q: String!, $first: Int!, $after: String) {
   search(query: $q, type: ISSUE, first: $first, after: $after) {
+    issueCount
     pageInfo { hasNextPage endCursor }
     nodes {
       __typename

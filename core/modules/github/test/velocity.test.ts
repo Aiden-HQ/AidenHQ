@@ -1,5 +1,6 @@
 import type { FetchResult, Json, Page } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
+import type { Http, Tuning } from "../src/api.ts";
 import { githubSource } from "../src/source.ts";
 import { config, fakeGithub } from "./fake-github.ts";
 
@@ -8,17 +9,19 @@ const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z")
 const YEAR = iso(T - 365 * 86_400_000);
 
 // A repo's pull requests across the year, served by the window a search names, a page of one at a time.
-function setup() {
+// `cap` is the most results a search lists, whatever it counts; `wrap` changes what GitHub answers.
+function setup(o: { tuning?: Tuning; dates?: string[]; cap?: number; wrap?: (http: Http) => Http } = {}) {
   const gh = fakeGithub();
-  const prs = ["2026-02-01", "2026-03-01", "2026-05-01", "2026-08-01"].map((d, i) => ({ __typename: "PullRequest", number: 20 + i, createdAt: "2026-01-01T00:00:00Z", updatedAt: `${d}T00:00:00Z` }));
+  const prs = (o.dates ?? ["2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z", "2026-05-01T00:00:00Z", "2026-08-01T00:00:00Z"]).map((d, i) => ({ __typename: "PullRequest", number: 20 + i, createdAt: "2026-01-01T00:00:00Z", updatedAt: d }));
   gh.gql("pr_window", (v) => {
     const m = /updated:(?:>=(\S+)|(\S+?)\.\.(\S+))/.exec(String(v["q"]));
     const from = m?.[1] ?? m?.[2] ?? "";
     const to = m?.[3] ?? "9999";
     const list = prs.filter((p) => p.updatedAt >= from && p.updatedAt <= to);
     const off = Number(v["after"] ?? 0);
-    const end = Math.min(list.length, off + Number(v["first"]));
-    return { data: { search: { pageInfo: { hasNextPage: end < list.length, endCursor: String(end) }, nodes: list.slice(off, end) } } };
+    const shown = Math.min(list.length, o.cap ?? Infinity);
+    const end = Math.min(shown, off + Number(v["first"]));
+    return { data: { search: { ...(o.cap ? { issueCount: list.length } : {}), pageInfo: { hasNextPage: end < shown, endCursor: String(end) }, nodes: list.slice(off, end) } } };
   });
   const empty = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
   gh.serve("/repos/o/r/actions/runs", () => ({ workflow_runs: [] }));
@@ -26,7 +29,7 @@ function setup() {
   gh.gql("releases", () => ({ data: { repository: { releases: empty } } }));
   gh.gql("deployments", () => ({ data: { repository: { deployments: empty } } }));
   gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });
-  const source = githubSource({ http: gh.http, now: () => T, config: config() }, { page: 1, window: 2 });
+  const source = githubSource({ http: (o.wrap ?? ((h) => h))(gh.http), now: () => T, config: config() }, o.tuning ?? { page: 1, window: 2 });
   let state: Record<string, Json> = {};
   const fetch = async (from: Parameters<typeof source.fetch>[1], mode: "live" | "history"): Promise<Page> => {
     const res: FetchResult = await source.fetch("velocity:o/r", from, mode, state);
@@ -82,4 +85,114 @@ test("a rejected commits cursor resumes at the committed window's commits, not a
   const before = s.gh.queries.length;
   await s.fetch(range, "history");
   expect(s.gh.queries[before]?.document).toBe("releases");
+});
+
+// What the host does with a walk: reads its pages, each from the cursor the last one returned.
+async function drain(s: ReturnType<typeof setup>, range: { since: string; until?: string }, mode: "live" | "history") {
+  const pages: Page[] = [];
+  let page: string | undefined;
+  for (let i = 0; i < 200; i++) {
+    const p = await s.fetch({ ...range, ...(page ? { page } : {}) }, mode);
+    pages.push(p);
+    page = p.next?.page;
+    if (p.done) return pages;
+  }
+  throw new Error("the walk did not end");
+}
+const rowsOf = (pages: Page[], table: string) => pages.flatMap((p) => p.items).filter((i) => i.table === table).map((i) => i.row ?? {});
+const numbers = (pages: Page[]) => rowsOf(pages, "pr_stat").map((r) => r["pr_number"]).sort();
+
+test("a search cut at its cap moves its window up instead of ending, and a window that cannot move fails", async () => {
+  // Six pull requests a day apart, a search that lists three of what it counts.
+  const dates = Array.from({ length: 6 }, (_, i) => `2026-06-0${i + 1}T00:00:00Z`);
+  const s = setup({ tuning: { page: 1, window: 1000 }, dates, cap: 3 });
+  const pages = await drain(s, { since: YEAR, until: iso(T) }, "history");
+  expect(rowsOf(pages, "pr_stat").length).toBeGreaterThanOrEqual(6);
+  expect(new Set(rowsOf(pages, "pr_stat").map((r) => r["pr_number"]))).toEqual(new Set([20, 21, 22, 23, 24, 25]));
+  const same = setup({ tuning: { page: 1, window: 1000 }, dates: Array.from({ length: 6 }, () => "2026-06-01T00:00:00Z"), cap: 3 });
+  await expect(drain(same, { since: YEAR, until: iso(T) }, "history")).rejects.toThrow(/cannot move/);
+});
+
+test("the coverage row is written as the history walk goes, and baselined only when it ends", async () => {
+  const s = setup();
+  const pages = await drain(s, { since: YEAR, until: iso(T) }, "history");
+  const cover = pages.flatMap((p, i) => p.items.filter((x) => x.table === "coverage_repo").map((x) => ({ i, row: x.row ?? {} })));
+  const merged = Object.assign({}, ...cover.map((c) => c.row));
+  expect(merged).toMatchObject({ repo: "o/r", prs_from: YEAR, prs_done: true, details_done: true, commits_through: iso(T), releases_through: iso(T), deployments_through: iso(T), runs_through: iso(T), baselined: true });
+  // Baselined is in the last page only: every part before it is read first.
+  expect(cover.filter((c) => c.row["baselined"] === true).map((c) => c.i)).toEqual([pages.length - 1]);
+  // A live walk writes how far it read, not a baseline.
+  const live = await drain(s, { since: iso(T - 2 * 3_600_000) }, "live");
+  const lived = Object.assign({}, ...live.flatMap((p) => p.items.filter((x) => x.table === "coverage_repo").map((x) => x.row ?? {})));
+  expect(lived["baselined"]).toBeUndefined();
+  expect(lived["prs_from"]).toBeUndefined();
+  expect(lived["commits_through"]).toBe(iso(T));
+});
+
+test("the rate reserve is read after the page's requests, so a low allowance pauses the scope", async () => {
+  const low: (h: Http) => Http = (h) => async (req) => ({ ...(await h(req)), headers: { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "100", "x-ratelimit-reset": String(Math.floor(T / 1000) + 90) } });
+  const s = setup({ wrap: low });
+  const p = await s.fetch({ since: YEAR, until: iso(T) }, "history");
+  expect(p.retryAfterMs).toBe(90_000);
+});
+
+test("org: a search that answers incomplete results is read again, and its cursor does not move", async () => {
+  const gh = fakeGithub();
+  let incomplete = true;
+  gh.set("/users/o", { type: "Organization" });
+  gh.serve("/search/issues", () => ({ total_count: 0, incomplete_results: incomplete, items: [] }));
+  const source = githubSource({ http: gh.http, now: () => T, config: config() });
+  const from = { since: YEAR, until: iso(T), page: `s|${YEAR}|3` };
+  const res: FetchResult = await source.fetch("org:o", from, "history", {});
+  if (!("page" in res)) throw new Error("no page");
+  expect(res.page).toMatchObject({ items: [], done: false, next: { page: `s|${YEAR}|3` } });
+  expect(res.page.retryAfterMs).toBeGreaterThan(0);
+  incomplete = false;
+  const again: FetchResult = await source.fetch("org:o", from, "history", {});
+  if (!("page" in again)) throw new Error("no page");
+  expect(again.page.done).toBe(true);
+});
+
+const run = (id: number, o: { created: string; status?: string; branch?: string }) => ({ id, name: "CI", event: "push", head_sha: "a".repeat(40), head_branch: o.branch ?? "feature", pull_requests: [], run_attempt: 1, status: o.status ?? "completed", conclusion: o.status === "in_progress" ? null : "success", created_at: o.created, run_started_at: o.created, updated_at: o.created });
+// The runs endpoint as GitHub filters it: `created` range, status, branch; newest first; `count` overrides what it says it counts.
+function serveRuns(s: ReturnType<typeof setup>, runs: () => ReturnType<typeof run>[], count?: (from: string, to: string, n: number) => number) {
+  const asked: string[] = [];
+  s.gh.serve("/repos/o/r/actions/runs", (u) => {
+    const [from = "", to = "9999"] = (u.searchParams.get("created") ?? "").split("..");
+    if (!u.searchParams.get("branch")) asked.push(`${from}..${to}`);
+    const found = runs().filter((r) => r.created_at >= from && r.created_at <= to && (!u.searchParams.get("status") || r.status === u.searchParams.get("status")) && (!u.searchParams.get("branch") || r.head_branch === u.searchParams.get("branch"))).sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return { total_count: count?.(from, to, found.length) ?? found.length, workflow_runs: found.slice((Number(u.searchParams.get("page") ?? 1) - 1) * Number(u.searchParams.get("per_page") ?? 30), Number(u.searchParams.get("page") ?? 1) * Number(u.searchParams.get("per_page") ?? 30)) };
+  });
+  return asked;
+}
+
+test("a run still in progress is read again until it completes, outside the creation window", async () => {
+  const s = setup();
+  let current = run(1, { created: "2026-11-30T00:00:00Z", status: "in_progress" });
+  serveRuns(s, () => [current]);
+  s.gh.serve("/repos/o/r/actions/runs/1", () => current);
+  const first = await drain(s, { since: YEAR, until: iso(T) }, "history");
+  expect(rowsOf(first, "wf_run").map((r) => r["status"])).toEqual(["in_progress"]);
+  expect(s.state()["runs_open"]).toEqual(["1"]);
+  // It finishes. A later live walk's window starts after its creation, so only the refresh can see it.
+  current = run(1, { created: "2026-11-30T00:00:00Z" });
+  const second = await drain(s, { since: iso(T - 2 * 3_600_000) }, "live");
+  expect(rowsOf(second, "wf_run").map((r) => [r["run_id"], r["status"]])).toEqual([["1", "completed"]]);
+  expect(s.state()["runs_open"]).toEqual([]);
+});
+
+test("a run list over its 1000-result cap is split by date, newest half first, and every run is read once", async () => {
+  const s = setup();
+  const runs = ["2026-08-05", "2026-09-20", "2026-11-25"].map((d, i) => run(i + 1, { created: `${d}T00:00:00Z` }));
+  // Whatever the range, GitHub counts more than it lists unless the range is under 20 days.
+  const asked = serveRuns(s, () => runs, (from, to, n) => (Date.parse(to) - Date.parse(from) > 20 * 86_400_000 ? 1001 : n));
+  const pages = await drain(s, { since: YEAR, until: iso(T) }, "history");
+  expect(rowsOf(pages, "wf_run").map((r) => r["run_id"]).sort()).toEqual(["1", "2", "3"]);
+  // The sub-windows that were read are disjoint.
+  const read = asked.filter((r) => Date.parse(r.split("..")[1] ?? "") - Date.parse(r.split("..")[0] ?? "") <= 20 * 86_400_000).sort();
+  for (let i = 1; i < read.length; i++) expect(Date.parse((read[i - 1] ?? "").split("..")[1] ?? "")).toBeLessThan(Date.parse((read[i] ?? "").split("..")[0] ?? ""));
+  // A range that holds more than GitHub lists but cannot be split further fails loudly.
+  const stuck = setup();
+  serveRuns(stuck, () => runs, () => 1001);
+  await expect(drain(stuck, { since: YEAR, until: iso(T) }, "history")).rejects.toThrow(/cannot be split/);
 });

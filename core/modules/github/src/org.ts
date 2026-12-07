@@ -17,6 +17,7 @@ const PER_PAGE = 100;
 const SEARCH_PAGES = 10;
 const BOARD_EVERY = 3_600_000;
 const CLOSED_EVERY = 7 * DAY;
+const INCOMPLETE_RETRY_MS = 30_000;
 
 const Boards = z.record(z.string(), z.object({ at: z.string(), ids: z.array(z.string()) }));
 const Account = z.enum(["org", "user"]);
@@ -41,8 +42,8 @@ export async function orgFetch(org: string, read: Read, tuning: Tuning = {}): Pr
   // newest item then becomes the high, so the next read starts two hours behind it.
   const high = mode === "live" ? iso(Date.parse(from.since) + OVERLAP_MS) : (windowEnd ?? sec(from.since));
   const cursor = (p?: string, top?: string): Cursor => ({ kind: "time", high: p === undefined && top !== undefined && mode === "live" && top > high ? top : high, ...(p ? { page: p } : {}) });
-  const out = (items: Item[], next: Cursor | undefined, done: boolean): Result => {
-    const pause = gh.pause();
+  const out = (items: Item[], next: Cursor | undefined, done: boolean, wait?: number): Result => {
+    const pause = wait ?? gh.pause();
     return { page: { items, ...(next ? { next } : {}), done, ...(Object.keys(set).length ? { state: { set } } : {}), ...(pause === undefined ? {} : { retryAfterMs: pause }) } };
   };
   const stamp = iso(now);
@@ -59,6 +60,8 @@ export async function orgFetch(org: string, read: Read, tuning: Tuning = {}): Pr
     const n = Number(b) || 1;
     const q = `${acct}:${org} updated:${windowEnd ? `${since}..${windowEnd}` : `>=${since}`}`;
     const r = await gh.get(`/search/issues?q=${encodeURIComponent(q)}&sort=updated&order=asc&per_page=${perPage}&page=${n}`);
+    // GitHub answers 200 with `incomplete_results` when a search timed out: the same page is read again, never passed.
+    if (dig(r.body, "incomplete_results") === true) return out([], cursor(`s|${since}|${n}`), false, INCOMPLETE_RETRY_MS);
     const found = list(dig(r.body, "items"));
     const items: Item[] = [];
     let newest = since;

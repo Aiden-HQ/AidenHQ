@@ -249,6 +249,18 @@ test("workflow runs and jobs: the same rows as legacy, jobs only for completed d
     expect((await s.w.db.owner.pool.query("select job_id from src_github.workflow_jobs order by job_id")).rows.map((r) => r.job_id)).toEqual(["9001", "9002"]);
   }));
 
+test("velocity_coverage says how far the repo is read, and baselined once the whole walk has run", () =>
+  run({ coverage: ["o/r"] }, async (s) => {
+    s.gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });
+    servePrs(s, () => tape("velocity.input.json").nodes);
+    await s.connect();
+    await s.idle("velocity:o/r");
+    const rows = (await s.w.db.owner.pool.query("select repo, prs_done, details_done, baselined, prs_from is not null as from_set, commits_through, releases_through, deployments_through, runs_through from src_github.velocity_coverage")).rows;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ repo: "o/r", prs_done: true, details_done: true, baselined: true, from_set: true });
+    for (const c of ["commits_through", "releases_through", "deployments_through", "runs_through"]) expect(rows[0]?.[c]).toBeInstanceOf(Date);
+  }));
+
 test("velocity dead page cursor resumes from the committed window, never restarts the year", () =>
   run({ coverage: ["o/r"], page: 1, window: 2 }, async (s) => {
     const nodes = tape("velocity.input.json").nodes;
