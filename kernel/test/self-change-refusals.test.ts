@@ -27,6 +27,8 @@ test("V2: every self-change refusal comes before any branch; the live grants row
   await refused("daily", [{ kind: "routine_def", key: "brief", routine: { title: "Mine", description: "Brief, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /routine key daily-brief is a product routine/);
   await refused("chaser", [{ kind: "profile", text: "# Owner\n" }], /only kernel.fleet-admin \(Aiden\) changes the owner profile: ask Aiden/);
   await refused("chaser", [{ kind: "rules", agent: "review-chaser", text: "---\nname: Review Chaser\n---\n# Review Chaser\n" }], /a handbook has no frontmatter/);
+  // A rules change replaces the whole handbook: a section-only payload is refused at the instance main, before any branch.
+  await refused("chaser", [{ kind: "rules", agent: "review-chaser", text: "# Review Chaser\n" }], /under half your current handbook's \d+ characters: a rules change sends the whole file with the one line changed, never only the new section/);
   await refused("chaser", [{ kind: "skill", name: "nudge2", text: "---\nname: other\ndescription: x\n---\n" }], /it doesn't compile: .*SKILL.md name must be its folder name/);
   await refused("chaser", [{ kind: "routine_def", key: "often", routine: { title: "Often", description: "Check, then close this task.", schedules: [{ schedule: "every 5 minutes", label: "x" }] } }], /it doesn't compile: .*at most every 15 minutes/);
   // The same change through a tool that isn't self_change is the setting path: refused.
