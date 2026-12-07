@@ -1,0 +1,113 @@
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { connectionDir } from "../../src/modhost/credentials.ts";
+import { verifyImport, writeVerifyReport } from "../../src/cutover/index.ts";
+import { append } from "../../src/events/index.ts";
+import { importedWorld, INTAKE, KERNEL, type Imported } from "../cutover-world.ts";
+
+setDefaultTimeout(60_000);
+
+let open: Imported | undefined;
+afterEach(async () => {
+  await open?.close();
+  open = undefined;
+});
+
+const verify = (i: Imported) => verifyImport(i.owner, i.src, { vault: i.vault });
+// The one check a mutation breaks (and any other that sees the same fact): it fails, nothing else does, and its detail names the row.
+async function breaks(i: Imported, name: string, row: string, also: string[] = []) {
+  const report = await verify(i);
+  expect(report.checks.filter((c) => !c.ok).map((c) => c.name)).toEqual([...also, name]);
+  expect(report.checks.find((c) => c.name === name)?.detail).toContain(row);
+  expect(report.ok).toBe(false);
+}
+
+describe("import verification", () => {
+  test("a clean import passes, and its report replaces the last one", async () => {
+    open = await importedWorld();
+    const report = await verify(open);
+    expect(report.checks.map((c) => [c.name, c.ok])).toEqual(["counts", "references", "permissions", "history", "obligations", "offsets", "warehouse", "credentials"].map((n) => [n, true]));
+    await writeVerifyReport(open.owner, report);
+    await writeVerifyReport(open.owner, report);
+    expect(await open.q("select ref, why from cutover.report where kind = 'verify' order by ref")).toHaveLength(8);
+  });
+
+  test("an orphan comment fails references", async () => {
+    open = await importedWorld();
+    await open.q("delete from core.comments");
+    await breaks(open, "references", open.pc.comment);
+  });
+
+  test("a widened grant fails permissions", async () => {
+    open = await importedWorld();
+    await open.q("insert into core.grants (workspace_id, agent_id, connection, tool) select workspace_id, id, 'chat', 'delete' from core.agents where key = 'engineer'");
+    await breaks(open, "permissions", "grant engineer chat.delete");
+  });
+
+  test("a TOTP row that does not decrypt fails permissions", async () => {
+    open = await importedWorld();
+    await open.q(`update auth.two_factor set secret = 'not-a-ciphertext'`);
+    await breaks(open, "permissions", "does not decrypt");
+  });
+
+  test("an imported session row fails permissions", async () => {
+    open = await importedWorld();
+    await open.q(`insert into auth.session ("expiresAt", token, "updatedAt", "userId") select now() + interval '1 day', 't', now(), id from core.users`);
+    await breaks(open, "permissions", "sessions are not carried");
+  });
+
+  test("an undisposed wake fails obligations", async () => {
+    open = await importedWorld();
+    open.mini.insert(KERNEL, "wakes", { key: "w2", task: open.pc.issue, agent: open.pc.eng, cause: "late", at: Date.now(), state: "open" });
+    await breaks(open, "obligations", "wake w2: no obligation");
+  });
+
+  test("an Intake offered item with no obligation fails obligations", async () => {
+    open = await importedWorld();
+    await open.q("delete from cutover.obligations where store = $1", [INTAKE]);
+    await breaks(open, "obligations", `${INTAKE} pending.offered: legacy has 1, obligations 0`);
+  });
+
+  test("a cursor above the head fails offsets", async () => {
+    open = await importedWorld();
+    await open.q("update core.subscriptions set position = 99 where owner_kind = 'module'");
+    await breaks(open, "offsets", "past the head");
+  });
+
+  test("an imported event without a route fails offsets", async () => {
+    open = await importedWorld();
+    await open.q("delete from core.event_routes where position = 2");
+    // History sees the same event with no route: nothing accounts for it.
+    await breaks(open, "offsets", "event 2: imported without a route", ["history"]);
+  });
+
+  test("a warehouse row deleted in legacy but still present fails the warehouse check", async () => {
+    open = await importedWorld();
+    await open.legacy.store.pool.query("delete from src_tst.item where id = 'i1'");
+    await breaks(open, "warehouse", "src_tst.item");
+  });
+
+  test("a missing credential fails credentials", async () => {
+    open = await importedWorld();
+    open.vault.all.delete(`${connectionDir(open.w.ws, "chat")}/me.json`);
+    await breaks(open, "credentials", "chat/me: no credential in the vault");
+  });
+
+  test("an expired credential with no refresh token fails credentials", async () => {
+    open = await importedWorld();
+    open.vault.put(`${connectionDir(open.w.ws, "chat")}/me.json`, JSON.stringify({ access_token: "tok", expires_at: 1 }));
+    await breaks(open, "credentials", "expired and holds no refresh token");
+  });
+
+  test("a drop reason off the allow-list fails counts", async () => {
+    open = await importedWorld();
+    await open.q(`update cutover.runs set counts = jsonb_set(counts, '{events}', '{"legacy": 1, "imported": 0, "dropped": {"because": 1}}') where stage = 'tail'`);
+    await breaks(open, "counts", `drop reason "because"`);
+  });
+
+  test("an event that is neither routed, a notice nor a self-task's fails history", async () => {
+    open = await importedWorld();
+    const { w } = open;
+    await w.tx((x) => append(x.tx, x.ws, { source: "attesting", sourceId: "stray", kind: "message", actor: { kind: "system" }, body: {} }));
+    await breaks(open, "history", "not an imported event");
+  });
+});
