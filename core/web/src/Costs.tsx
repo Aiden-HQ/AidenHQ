@@ -86,8 +86,8 @@ export function CostsView({ onSignIn }: { onSignIn: () => void }) {
   const latest = useRef(0);
   const load = useCallback(async () => {
     const q = JSON.parse(key) as CostsQuery | null;
-    if (!q) return void setLoading(false);
     const n = ++latest.current;
+    if (!q) return void (setLoading(false), setError(""));
     setLoading(true);
     try {
       const r = await agentsApi.costs(q);
@@ -147,7 +147,7 @@ export function CostsView({ onSignIn }: { onSignIn: () => void }) {
           <AgentTable d={d} focus={view.agent} onOpen={(agent) => open({ agent })} />
           <TaskTable d={d} />
           <section ref={drill} className="cost-drill-anchor">
-            {focus && <Drill key={JSON.stringify(focus)} query={{ from: d.from, to: d.to }} focus={focus} label={view.agent ? (d.agents.find((a) => a.agentId === view.agent)?.name ?? "This agent") : short(view.model!)} onClose={() => set({ agent: null, model: null })} onSignIn={onSignIn} />}
+            {focus && <Drill key={JSON.stringify([focus, d.from, d.to])} query={{ from: d.from, to: d.to }} focus={focus} label={view.agent ? (d.agents.find((a) => a.agentId === view.agent)?.name ?? "This agent") : short(view.model!)} onClose={() => set({ agent: null, model: null })} onSignIn={onSignIn} />}
           </section>
         </div>
       )}
@@ -404,7 +404,7 @@ function Drill({ query, focus, label, onClose, onSignIn }: { query: CostsQuery; 
             <h3>{byModel ? "By agent" : "By model"}</h3>
             <ul className="cost-kinds">
               {top.split.map((s) => (
-                <li key={s.name}>
+                <li key={s.key}>
                   <div className="cost-kind-text">
                     <span className="ct-strong">{byModel ? s.name : short(s.name)}</span>
                     <span><strong>{usd(s.usd)}</strong> <span className="muted">· {compact(s.calls)} calls</span></span>

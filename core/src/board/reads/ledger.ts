@@ -41,8 +41,8 @@ export async function costLedger(tx: Tx, ws: WorkspaceId, o: Window & { now: Dat
     `select t.id, t.number, t.title, coalesce(sum(${USD}), 0) as usd, count(*) as calls ${base.replace("where s.workspace_id", "join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id where s.workspace_id")} group by t.id, t.number, t.title order by usd desc limit 10`,
     [ws, from, end],
   );
-  // A day is its date in the owner's zone; an hour is the instant it starts (UTC, so the two hours a clock change repeats stay two).
-  const cut = bucket === "hour" ? `to_char(date_trunc('hour', s.at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')` : `to_char(s.at::date, 'YYYY-MM-DD')`;
+  // A day is its date in the owner's zone; an hour is the UTC hour it falls in, named by the instant it starts (so the two hours a clock change repeats stay two, and every slot is on one grid).
+  const cut = bucket === "hour" ? `to_char(date_trunc('hour', s.at at time zone 'UTC'), 'YYYY-MM-DD"T"HH24":00:00Z"')` : `to_char(s.at::date, 'YYYY-MM-DD')`;
   // The first and last slot the window touches, cut the same way: the chart draws every slot between, idle ones at zero.
   const slotOf = async (at: Date) => z.string().parse((await tx.query(`select ${cut.replaceAll("s.at", "$1::timestamptz")} as t`, [at])).rows[0]?.t);
   const first = await slotOf(from);
@@ -96,13 +96,13 @@ export async function costTop(tx: Tx, ws: WorkspaceId, o: Window & { now: Date; 
   const p = [ws, from, end, focus.arg];
   const one = async (sql: string) => (await tx.query(sql, p)).rows;
   const total = M.parse((await one(`select ${METRICS} ${base}`))[0]);
-  const split = await one(o.agent ? `select coalesce(s.model, 'unknown') as name, ${METRICS} ${base} group by 1 order by usd desc limit ${TOP}` : `select coalesce(g.name, 'No agent') as name, ${METRICS} ${base} group by g.id, g.name order by usd desc limit ${TOP}`);
-  const tasks = await one(`select t.id, t.number, t.title, (array_agg(g.name order by ${USD} desc))[1] as agent, coalesce(sum(${USD}), 0) as usd, count(*) as calls ${base} and t.id is not null group by t.id, t.number, t.title order by usd desc limit ${TOP}`);
+  const split = await one(o.agent ? `select coalesce(s.model, 'unknown') as key, coalesce(s.model, 'unknown') as name, ${METRICS} ${base} group by 1 order by usd desc limit ${TOP}` : `select coalesce(g.id::text, '') as key, coalesce(g.name, 'No agent') as name, ${METRICS} ${base} group by g.id, g.name order by usd desc limit ${TOP}`);
+  const tasks = await one(`select t.id, t.number, t.title, case when count(distinct g.id) = 1 then max(g.name) end as agent, coalesce(sum(${USD}), 0) as usd, count(*) as calls ${base} and t.id is not null group by t.id, t.number, t.title order by usd desc limit ${TOP}`);
   const runs = await one(`select a.id, g.name as agent, min(s.at) as first, coalesce(sum(${USD}), 0) as usd, count(*) as calls ${base} and a.id is not null group by a.id, g.name order by usd desc limit ${TOP}`);
   const noTask = Num.parse((await one(`select coalesce(sum(${USD}), 0) as usd ${base} and t.id is null`))[0]?.usd);
   return {
     total,
-    split: split.map((r) => ({ ...M.parse(r), name: z.string().parse(r.name) })),
+    split: split.map((r) => ({ ...M.parse(r), key: z.string().parse(r.key ?? r.name), name: z.string().parse(r.name) })),
     tasks: tasks.map((r) => z.object({ id: z.string(), number: Num, title: z.string(), agent: z.string().nullable(), usd: Num, calls: Num }).parse(r)).map((r) => ({ task: { id: r.id, identifier: identifier(r.number), title: r.title }, agent: r.agent, usd: r.usd, calls: r.calls })),
     runs: runs.map((r) => z.object({ id: z.string(), agent: z.string().nullable(), first: z.date(), usd: Num, calls: Num }).parse(r)).map((r) => ({ run: r.id, agent: r.agent, first: iso(r.first), usd: r.usd, calls: r.calls })),
     noTask,

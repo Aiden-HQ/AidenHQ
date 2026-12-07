@@ -337,7 +337,7 @@ describe("Costs", () => {
   });
 
   it("an agent or a model picked shows where its money went: by model or agent, top tasks and runs", async () => {
-    const top = { total: metrics(12), split: [{ ...metrics(9), name: "openai/gpt-luna-latest" }], tasks: [{ task: { id: "t-9", identifier: "WOR-9", title: "Rebuild the digest" }, agent: "Iris", usd: 7.25, calls: 31 }], runs: [{ run: "run-1", agent: "Iris", first: "2026-12-05T08:00:00Z", usd: 4, calls: 9 }], noTask: 2 };
+    const top = { total: metrics(12), split: [{ ...metrics(9), key: "openai/gpt-luna-latest", name: "openai/gpt-luna-latest" }], tasks: [{ task: { id: "t-9", identifier: "WOR-9", title: "Rebuild the digest" }, agent: "Iris", usd: 7.25, calls: 31 }], runs: [{ run: "run-1", agent: "Iris", first: "2026-12-05T08:00:00Z", usd: 4, calls: 9 }], noTask: 2 };
     location.hash = "#/agents/costs";
     const sent = kernel((p) => (p.startsWith("/api/costs/top") ? top : p.startsWith("/api/costs") ? ledger : undefined));
     const el = await mount(createElement(CostsView, { onSignIn: () => {} }));

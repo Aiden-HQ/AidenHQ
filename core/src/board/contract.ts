@@ -524,7 +524,7 @@ export const LedgerPeriod = z.object({ usd: z.number(), calls: z.number(), prev:
 export const CostLedger = z.object({
   from: At,
   to: At,
-  /** How `series` is cut: by the hour (a slot is the UTC instant the hour starts, `YYYY-MM-DDTHH:MM:SSZ`) or the day (`YYYY-MM-DD`, in the owner's zone). */
+  /** How `series` is cut: by the hour (a slot is the UTC hour, named by the instant it starts, `YYYY-MM-DDTHH:00:00Z`) or the day (`YYYY-MM-DD`, in the owner's zone). */
   bucket: z.enum(["hour", "day"]),
   /** The owner's zone: the day a `YYYY-MM-DD` slot is, and how an hour's instant reads on the clock. */
   zone: z.string(),
@@ -551,7 +551,7 @@ export const CostsWindow = z.object({ days: z.coerce.number().int().min(1).optio
 /** Where one agent's or model's spend went: split by model (an agent) or by agent (a model), its costliest tasks and runs, and the part no task claims. */
 export const CostTop = z.object({
   total: LedgerMetrics,
-  split: z.array(LedgerMetrics.extend({ name: z.string() })),
+  split: z.array(LedgerMetrics.extend({ key: z.string(), name: z.string() })),
   tasks: z.array(z.object({ task: TaskRef, agent: z.string().nullable(), usd: z.number(), calls: z.number() })),
   runs: z.array(z.object({ run: Id, agent: z.string().nullable(), first: At, usd: z.number(), calls: z.number() })),
   noTask: z.number(),
