@@ -11,6 +11,6 @@ export default legacyImport("monitoring", async () => ({
   dropped: [
     { table: "prometheus", why: "time series of the host and the fleet; the new Prometheus scrapes them again from the cutover on" },
     { table: "alertmanager", why: "silences and the notification log of the old routing; an alert still firing is announced again by its fingerprint and start time, which the new module marks once" },
-    { table: "grafana", why: "dashboards, datasources and alert rules are provisioned from the release's module folder; the admin password and viewer token are the vault's" },
+    { table: "grafana", why: "dashboards, datasources and alert rules are provisioned from the release's module folder; a new Grafana starts with no service-account token, so the owner mints a Viewer token and installs it for MCP reads to work again" },
   ],
 }));

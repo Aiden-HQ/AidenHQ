@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { buildLegacyMini } from "../../../test/fixtures/legacy-mini/index.ts";
 import { TELEGRAM_DB } from "../src/legacy-import.ts";
+import { legacyInvoke } from "../../../test/legacy-stage.ts";
 
 const here = new URL("..", import.meta.url).pathname;
 let h: HostWorld | undefined;
@@ -31,10 +32,10 @@ test("legacy state imports and re-imports idempotently", async () => {
   mini.insert(TELEGRAM_DB, "thread", { channel: "telegram", chat_id: "5550001", message_id: "9", issue_id: "i1" });
   mini.insert(TELEGRAM_DB, "notify_sent", { task: "t", agent: "a", at });
   mini.insert(TELEGRAM_DB, "urgent_dms", { channel_id: "5550001", thread_key: "k", posted_at: at });
-  const run = () => h!.host.workers.invoke("channel-telegram", "legacy_import:channel-telegram", { files: [{ rel: TELEGRAM_DB, path: join(mini.root, TELEGRAM_DB) }], idmap: { tasks: {}, agents: {} } }, 20_000);
+  const run = () => legacyInvoke(h!, "channel-telegram", mini.root, [TELEGRAM_DB]);
   for (let i = 0; i < 2; i++) {
     const r = await run();
-    expect(r).toMatchObject({ ok: true, value: { counts: {}, obligations: [{ key: "pairing:telegram_bot", state: "pairing.owner", file: TELEGRAM_DB }] } });
+    expect(r).toMatchObject({ ok: true, value: { counts: {}, dropped: [{ table: "events" }, { table: "kv" }, { table: "notify_sent" }, { table: "pair_code" }, { table: "thread" }, { table: "urgent_dms" }] } });
     expect((r as { value: { dropped: { table: string }[] } }).value.dropped.map((d) => d.table).sort()).toEqual(["events", "kv", "notify_sent", "pair_code", "thread", "urgent_dms"]);
   }
 });

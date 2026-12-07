@@ -5,6 +5,7 @@ import { buildLegacyMini } from "../../../test/fixtures/legacy-mini/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { MEETINGS_DB } from "../src/legacy-import.ts";
 import { meetingsWorld } from "./world.ts";
+import { legacyInvoke } from "../../../test/legacy-stage.ts";
 
 let h: HostWorld | undefined;
 let close: (() => void) | undefined;
@@ -64,7 +65,7 @@ function legacy() {
   return mini;
 }
 
-const run = (x: HostWorld, root: string) => x.host.workers.invoke("meetings", "legacy_import:meetings", { files: [{ rel: MEETINGS_DB, path: join(root, MEETINGS_DB) }], idmap: { tasks: { "legacy-issue-1": "42" }, agents: {} } }, 20_000);
+const run = (x: HostWorld, root: string) => legacyInvoke(x, "meetings", root, [MEETINGS_DB], { tasks: { "legacy-issue-1": "42" }, agents: {} });
 const state = async (x: HostWorld) =>
   (await store(x, "select (select count(*)::int from mod_meetings.sources) s, (select count(*)::int from mod_meetings.decisions) d, (select count(*)::int from mod_meetings.meetings) m, (select count(*)::int from mod_meetings.meeting_sources) l, (select count(*)::int from mod_meetings.publications) p, (select count(*)::int from mod_meetings.actions_filed) a"))[0];
 

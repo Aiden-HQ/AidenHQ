@@ -1,10 +1,10 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { Cursor } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { KIND, listed } from "./idmap.ts";
-import { sqliteFiles } from "./legacy.ts";
+import { sqliteFiles, stateFiles } from "./legacy.ts";
 import { importSourceState, type SourceScopeState } from "./cursors.ts";
 import { declares, moduleOwners } from "./map.ts";
 import type { Counts, ModuleImports, StepCtx } from "./step.ts";
@@ -46,6 +46,8 @@ const Result = z.object({
  * committed WAL data is included) and holding nothing of the store's other tables.
  */
 function snapshot(from: string, to: string, tables: string[] | "all"): void {
+  // A JSON state file is staged as it is.
+  if (from.endsWith(".json")) return copyFileSync(from, to);
   const src = new DatabaseSync(from, { readOnly: true });
   // A store the module owns whole is copied with its whole schema (indexes, views, triggers), WAL data included.
   if (tables === "all") {
@@ -82,10 +84,15 @@ function snapshot(from: string, to: string, tables: string[] | "all"): void {
   }
 }
 
-async function idmaps(ctx: StepCtx): Promise<{ tasks: Record<string, string>; agents: Record<string, string> }> {
+async function idmaps(ctx: StepCtx): Promise<{ tasks: Record<string, string>; numbers: Record<string, string>; agents: Record<string, string> }> {
   const { rows } = await ctx.owner.pool.query("select kind, legacy_id, new_id from cutover.idmap where workspace_id = $1 and kind in ($2, $3)", [ctx.ws, KIND.task, KIND.agent]);
   const of = (kind: string) => Object.fromEntries(rows.filter((r) => r.kind === kind).map((r) => [String(r.legacy_id), String(r.new_id)]));
-  return { tasks: of(KIND.task), agents: of(KIND.agent) };
+  const tasks = of(KIND.task);
+  // The task numbers modules key their own rows by (Intake's markers), by legacy id.
+  const n = await ctx.owner.pool.query("select id::text, number::text from core.tasks where workspace_id = $1 and id = any($2::uuid[])", [ctx.ws, Object.values(tasks)]);
+  const number = new Map(n.rows.map((r) => [String(r.id), String(r.number)]));
+  const numbers = Object.fromEntries(Object.entries(tasks).flatMap(([legacy, id]) => (number.has(id) ? [[legacy, number.get(id) ?? ""]] : [])));
+  return { tasks, numbers, agents: of(KIND.agent) };
 }
 
 /** Runs every loaded module's `legacy_import` over snapshots of the legacy tables it owns. */
@@ -93,7 +100,7 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
   const counts: Counts = { legacy: 0, imported: 0, dropped: {} };
   // Each module's tables, by store, from every SQLite store the install has.
   const owned = new Map<string, { rel: string; tables: string[] | "all" }[]>();
-  for (const rel of sqliteFiles(ctx.src.root))
+  for (const rel of [...sqliteFiles(ctx.src.root), ...stateFiles(ctx.src.root)])
     for (const o of moduleOwners(rel)) owned.set(o.module, [...(owned.get(o.module) ?? []), { rel, tables: o.tables }]);
   if (!owned.size) return counts;
   const port = ctx.modules;

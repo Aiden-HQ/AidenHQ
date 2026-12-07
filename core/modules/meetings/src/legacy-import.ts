@@ -4,19 +4,36 @@
 // source still waiting for a match or a publish is carried in its state and reported as owed. The vault (routing, targets,
 // local transcripts) has no counterpart: the new module keeps notes on the meeting row.
 import { createHash } from "node:crypto";
-import { legacyImport, type LegacyResult } from "@aidenhq/core-sdk";
-import { actionKey, type Extraction } from "./extraction.ts";
+import { legacyImport, z, type LegacyResult } from "@aidenhq/core-sdk";
+import { actionKey } from "./extraction.ts";
 import { renderNote } from "./note.ts";
 import { lockRevs } from "./store.ts";
 
 export const MEETINGS_DB = "data/modules/meetings/ops-mcp/state.sqlite";
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-const json = <T>(v: unknown): T => JSON.parse(String(v)) as T;
+const Extraction = z.object({
+  summary: z.string(),
+  decisions: z.array(z.object({ text: z.string(), kind: z.enum(["explicit", "probable"]) })),
+  actions: z.array(z.object({ owner: z.string().nullable(), action: z.string(), key: z.string().exactOptional(), deadline: z.string().nullable(), source_quote: z.string().exactOptional() })),
+  open_questions: z.array(z.string()),
+  context: z.array(z.string()),
+  people: z.array(z.string()),
+  topics: z.array(z.string()),
+});
+const Attendees = z.array(z.object({ name: z.string().optional(), email: z.string().optional(), self: z.boolean().optional() }));
+// A revision's metadata; `pending_extraction` is the draft a vault retry kept when a revision was split from its meeting.
+const SourceMeta = z.object({
+  title_hint: z.string().optional(),
+  filename: z.string().optional(),
+  date_hint: z.string().optional(),
+  start_hint: z.string().optional(),
+  user_note: z.string().optional(),
+  drive: z.object({ web_link: z.string().optional(), version: z.string().optional(), account: z.string().optional() }).optional(),
+  pending_extraction: Extraction.optional(),
+});
 const STATUS = new Set(["pending", "matched", "needs_review", "unmatched", "processed", "failed", "superseded", "ignored"]);
 // A source the scan still lists for work (tools.ts WORK): a failed or unmatched revision is given up after three tries.
 const owed = (status: string, attempts: number) => ["pending", "matched", "needs_review"].includes(status) || (["unmatched", "failed"].includes(status) && attempts < 3);
-
-type SourceMeta = { title_hint?: string; filename?: string; date_hint?: string; start_hint?: string; user_note?: string; drive?: { web_link?: string; version?: string; account?: string } };
 
 export default legacyImport("meetings", async (run) => {
   const src = run.store(MEETINGS_DB);
@@ -29,19 +46,19 @@ export default legacyImport("meetings", async (run) => {
   // The document text of each revision, keyed as ops-mcp stored it at registration.
   const text = new Map(src.rows("select file_id, revision, content from drive_registrations").map((r) => [`${String(r.file_id)}\u0000${String(r.revision)}`, String(r.content)]));
   const skipped: string[] = [];
-  const sources = new Map<string, { id: string; file_id: string; title: string; web_link?: string; status: string }>();
+  const sources = new Map<string, { id: string; file_id: string; title: string; web_link?: string; status: string; draft?: z.infer<typeof Extraction> }>();
   const legacySources = src.rows(
     "select id, source_type, external_id, content_hash, modified_at, first_seen_at, status, status_detail, attempts, metadata_json from sources order by first_seen_at, revision",
   );
   const meetingRows = src.rows("select * from meetings where match_status = 'matched' order by updated_at");
   const meetingOf = new Map(meetingRows.map((m) => [String(m.id), String(m.calendar_event_id)]));
-  const attendees = (m: Record<string, unknown>) => json<{ name?: string; email?: string; self?: boolean }[]>(m.attendees_json).filter((a) => !a.self).map((a) => ({ name: a.name, email: a.email }));
+  const attendees = (m: Record<string, unknown>) => Attendees.parse(JSON.parse(String(m.attendees_json))).filter((a) => !a.self).map((a) => ({ name: a.name, email: a.email }));
   const links = src.rows("select meeting_id, source_id from meeting_sources");
 
   await run.db.tx(async (q) => {
     await lockRevs(q.query);
     for (const r of legacySources) {
-      const md = json<SourceMeta>(r.metadata_json);
+      const md = SourceMeta.parse(JSON.parse(String(r.metadata_json)));
       const fileId = String(r.external_id);
       const doc = r.source_type === "google_drive" ? text.get(`${fileId}\u0000${md.drive?.version ?? String(r.modified_at)}`) : undefined;
       // Only a Drive revision whose kept text is exactly the revision's own can be read by the new module.
@@ -60,7 +77,7 @@ export default legacyImport("meetings", async (run) => {
         [id, fileId, md.drive?.version ?? String(r.modified_at), md.drive?.account ?? null, title, r.modified_at ?? r.first_seen_at, md.drive?.web_link ?? null, doc, r.content_hash, JSON.stringify(hints), status, r.status_detail ?? null, r.attempts, md.user_note ?? null, r.first_seen_at],
       );
       n("sources", rowCount);
-      sources.set(String(r.id), { id, file_id: fileId, title, ...(md.drive?.web_link ? { web_link: md.drive.web_link } : {}), status });
+      sources.set(String(r.id), { id, file_id: fileId, title, ...(md.drive?.web_link ? { web_link: md.drive.web_link } : {}), status, ...(md.pending_extraction ? { draft: md.pending_extraction } : {}) });
       if (owed(status, Number(r.attempts)) && r.status_detail !== "no usable content") owe(String(r.id), `source:${id}`, `source.${String(r.status)}`);
     }
 
@@ -77,7 +94,8 @@ export default legacyImport("meetings", async (run) => {
     const behind = (legacyMeeting: string) => links.filter((l) => String(l.meeting_id) === legacyMeeting).flatMap((l) => sources.get(String(l.source_id)) ?? []);
     for (const m of meetingRows) {
       const id = String(m.calendar_event_id);
-      const x = m.extraction_json ? json<Extraction>(m.extraction_json) : undefined;
+      // The meeting's own extraction, else the draft a vault retry kept on one of its revisions.
+      const x = m.extraction_json ? Extraction.parse(JSON.parse(String(m.extraction_json))) : behind(String(m.id)).find((b) => b.draft)?.draft;
       const keyed = x && { ...x, actions: x.actions.map((a) => ({ ...a, key: a.key ?? actionKey(a.owner, a.action) })) };
       const published = Boolean(m.canonical_note_hash && keyed);
       const tz = m.timezone ? String(m.timezone) : "UTC";

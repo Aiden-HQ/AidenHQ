@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MONITORING_DIR } from "../src/legacy-import.ts";
 import { monitoringWorld, type MonitoringWorld } from "./world.ts";
+import { legacyInvoke } from "../../../test/legacy-stage.ts";
 
 let h: MonitoringWorld | undefined;
 afterEach(async () => {
@@ -22,7 +23,7 @@ test("legacy state imports and re-imports idempotently", async () => {
   const g = new DatabaseSync(join(root, rel));
   g.exec("create table dashboard (id integer primary key, title text); insert into dashboard values (1, 'Host')");
   g.close();
-  const run = () => h!.host.workers.invoke("monitoring", "legacy_import:monitoring", { files: [{ rel, path: join(root, rel) }], idmap: { tasks: {}, agents: {} } }, 20_000);
+  const run = () => legacyInvoke(h!, "monitoring", root, [rel]);
   const before = (await h.db.owner.pool.query("select (select count(*)::int from mod_monitoring.filed) f, (select count(*)::int from mod_monitoring.deliveries) d")).rows[0];
   for (let i = 0; i < 2; i++) {
     const r = await run();

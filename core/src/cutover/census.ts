@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { declares as covers, EVENT_RELEASES, moduleOwners, READER, REQUESTER_KINDS, STORE_PREFIXES, STORES, WAREHOUSE_IGNORED, WAREHOUSE_SCHEMAS } from "./map.ts";
-import { openSqlite, readOnlyPg, sqliteFiles, type LegacySources, type Sqlite } from "./legacy.ts";
+import { declares as covers, EVENT_RELEASES, JSON_STATE, moduleOwners, READER, REQUESTER_KINDS, STORE_PREFIXES, STORES, WAREHOUSE_IGNORED, WAREHOUSE_SCHEMAS } from "./map.ts";
+import { openSqlite, readOnlyPg, sqliteFiles, stateFiles, type LegacySources, type Sqlite } from "./legacy.ts";
 
 export type Unclassified = { store: string; table: string };
 export type Owed = { store: string; state: string; count: number };
@@ -30,6 +30,11 @@ const OWED: { store: string; state: string; sql: string }[] = [
   { store: "data/modules/intake/intake/intake.db", state: "pending.queued", sql: "select count(*) n from pending where state = 'queued'" },
   { store: "data/modules/intake/intake/intake.db", state: "pending.offered", sql: "select count(*) n from pending where state = 'offered'" },
   { store: "data/modules/intake/intake/intake.db", state: "outbox", sql: "select count(*) n from outbox" },
+  // The source adapters' queues and sends legacy still owed (its own `dead` rows were given up). Modules report each as an
+  // obligation of the same state.
+  ...["data/modules/telegram/telegram-live/telegram-live.sqlite", "data/modules/whatsapp/whatsapp-live/whatsapp-live.sqlite", "data/modules/linear/linear-sync/linear-sync.sqlite", "data/modules/notion/notion-sync/notion-sync.sqlite"].map((store) => ({ store, state: "outbox", sql: "select count(*) n from outbox where dead = 0" })),
+  ...["data/modules/telegram/telegram-live/telegram-live.sqlite", "data/modules/whatsapp/whatsapp-live/whatsapp-live.sqlite"].flatMap((store) => ["sending", "unknown"].map((s) => ({ store, state: `writes.${s}`, sql: `select count(*) n from writes where state = '${s}'` }))),
+  { store: "data/modules/telegram/telegram-live/telegram-live.sqlite", state: "agent_pending.open", sql: "select count(*) n from agent_pending where final_message_id is null and error is null" },
 ];
 
 /** Whether the map names this store, and the fate of each table it holds. */
@@ -76,6 +81,15 @@ function undeclared(dbs: Map<string, Sqlite>, declares?: (module: string) => rea
   );
 }
 
+// A `state.json` the map does not name, and a JSON state file handed to a module must be declared like a store.
+function jsonCensus(root: string, declares?: (module: string) => readonly string[] | undefined): Unclassified[] {
+  const files = stateFiles(root).filter((f) => !STORE_PREFIXES.some((p) => f.startsWith(p.prefix)));
+  return [
+    ...files.filter((f) => !(f in JSON_STATE)).map((store) => ({ store, table: "*" })),
+    ...(declares ? files.flatMap((store) => moduleOwners(store).filter((o) => !covers(declares(o.module), store)).map((o) => ({ store, table: `legacy_import:${o.module}` }))) : []),
+  ];
+}
+
 function owedCounts(dbs: Map<string, Sqlite>): Owed[] {
   return OWED.flatMap((o) => {
     const db = dbs.get(o.store);
@@ -114,7 +128,7 @@ export async function census(src: LegacySources, o: { declares?(module: string):
       const db = openSqlite(src.root, rel);
       if (db) dbs.set(rel, db);
     }
-    const unclassified = [...[...dbs.values()].flatMap(sqliteCensus), ...undeclared(dbs, o.declares), ...valueCensus(dbs), ...(await warehouseCensus(src.warehouseUrl))];
+    const unclassified = [...[...dbs.values()].flatMap(sqliteCensus), ...undeclared(dbs, o.declares), ...jsonCensus(src.root, o.declares), ...valueCensus(dbs), ...(await warehouseCensus(src.warehouseUrl))];
     return { unclassified, obligations: owedCounts(dbs) };
   } finally {
     for (const db of dbs.values()) db.close();

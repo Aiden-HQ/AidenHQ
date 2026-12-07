@@ -15,6 +15,7 @@ import { TASK_STEPS } from "./tasks.ts";
 import { importObligations } from "./effects.ts";
 import { readerPositions, sourceScopes } from "./cursors.ts";
 import { importModuleStores } from "./modules.ts";
+import { importPairings } from "./pairings.ts";
 import { eventsTail, routingTail } from "./events.ts";
 
 export { census, type Census, type Owed, type Unclassified } from "./census.ts";
@@ -42,6 +43,7 @@ export const identityStep: ImportStep = { name: "identity", stage: "final", run:
 const STEPS: ImportStep[] = [
   { name: "warehouse", stage: "pre", run: (ctx) => warehousePre(ctx, ctx.dumpSchema) },
   identityStep,
+  { name: "pairings", stage: "final", run: importPairings },
   { name: "projects", stage: "final", run: importProjects },
   ...TASK_STEPS,
   { name: "settings", stage: "final", run: settingsFinal },

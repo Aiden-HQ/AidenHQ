@@ -27,7 +27,7 @@ export default legacyImport("telegram", async (run) => {
   const obligations: NonNullable<LegacyResult["obligations"]> = [];
   const owed = (ref: unknown, state: string) => obligations.push({ legacyRef: String(ref), key: `${state}:${String(ref)}`, state, file: TELEGRAM_DB });
   for (const r of src.rows("select chat_id, temp_message_id, write_id from agent_pending where final_message_id is null and error is null")) owed(`${String(r.chat_id)}/${String(r.temp_message_id)}`, "agent_pending.open");
-  for (const r of src.rows("select seq, target from outbox where dead = 0")) owed(r.seq, `outbox.${String(r.target)}`);
+  for (const r of src.rows("select seq from outbox where dead = 0")) owed(r.seq, "outbox");
   for (const r of src.rows("select id, state from writes where state in ('sending', 'unknown')")) owed(r.id, `writes.${String(r.state)}`);
   return { counts: {}, dropped: DROPPED, obligations };
 });

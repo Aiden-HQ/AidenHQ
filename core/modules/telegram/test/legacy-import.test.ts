@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { buildLegacyMini } from "../../../test/fixtures/legacy-mini/index.ts";
 import { TELEGRAM_DB as DB } from "../src/legacy-import.ts";
+import { legacyInvoke } from "../../../test/legacy-stage.ts";
 
 let h: HostWorld | undefined;
 let close: (() => void) | undefined;
@@ -41,7 +42,7 @@ function legacy() {
 
 type Out = { ok: boolean; value: { counts: Record<string, number>; cursors?: unknown[]; dropped: { table: string }[]; obligations: { state: string; key: string }[] } };
 const run = (x: HostWorld, rootDir: string) =>
-  x.host.workers.invoke("telegram", "legacy_import:telegram", { files: [{ rel: DB, path: join(rootDir, DB) }], idmap: { tasks: {}, agents: {} } }, 20_000) as Promise<Out>;
+  legacyInvoke(x, "telegram", rootDir, [DB]) as Promise<Out>;
 
 test("legacy state imports and re-imports idempotently", async () => {
   h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000 });
@@ -51,7 +52,7 @@ test("legacy state imports and re-imports idempotently", async () => {
   expect(first.ok).toBe(true);
   // Nothing is carried (the new module has no table of its own); the owed work is reported once, keyed.
   expect(first.value.counts).toEqual({});
-  expect(first.value.obligations.map((o) => o.state).sort()).toEqual(["agent_pending.open", "outbox.warehouse", "writes.sending", "writes.unknown"]);
+  expect(first.value.obligations.map((o) => o.state).sort()).toEqual(["agent_pending.open", "outbox", "writes.sending", "writes.unknown"]);
   expect(new Set(first.value.obligations.map((o) => o.key)).size).toBe(first.value.obligations.length);
   // Every owned table is dropped with a reason.
   expect(first.value.dropped.length).toBeGreaterThan(0);

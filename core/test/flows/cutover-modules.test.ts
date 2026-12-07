@@ -70,7 +70,7 @@ describe("cutover module imports", () => {
     expect(call?.input.idmap.agents["pc-ada"]).toBe(s.agent);
     // The file was there while the op ran, and the staging is gone after.
     expect(s.seen[0]).toContain("meta");
-    expect(s.seen[0]).not.toContain("markers");
+    expect(s.seen[0]).toContain("markers");
     expect(s.seen[1]).toEqual(["cursor"]);
     expect(existsSync(join(s.dir, "intake"))).toBe(false);
     const [acct] = await s.w.q("select live, live_since from core.source_accounts where source = 'mail'");
@@ -150,5 +150,49 @@ describe("cutover module imports", () => {
     const found = await census(s.ctx.src, { declares: (m) => (m === "intake" ? [] : [INTAKE]) });
     expect(found.unclassified).toContainEqual({ store: INTAKE, table: "legacy_import:intake" });
     expect((await census(s.ctx.src, { declares: () => [INTAKE] })).unclassified.filter((u) => u.table.startsWith("legacy_import:"))).toEqual([]);
+  });
+
+  test("a module's JSON state file is census-checked, staged as it is, and a retired one is dropped", async () => {
+    const s = await setup(RESULT);
+    const { mkdirSync, writeFileSync, readFileSync } = await import("node:fs");
+    const put = (rel: string, text: string) => {
+      mkdirSync(join(s.mini.root, rel, ".."), { recursive: true });
+      writeFileSync(join(s.mini.root, rel), text);
+    };
+    put("data/modules/ship/ship/state.json", '{"records":{}}');
+    put("data/modules/fleet-steward/steward/state.json", "{}");
+    put("data/modules/other/other/state.json", "{}");
+    const found = await census(s.ctx.src, { declares: (m) => (m === "intake" ? [INTAKE] : undefined) });
+    // Ship owns its file and declares nothing; the Steward's is retired by design; an unmapped one is named.
+    expect(found.unclassified).toContainEqual({ store: "data/modules/ship/ship/state.json", table: "legacy_import:ship" });
+    expect(found.unclassified).toContainEqual({ store: "data/modules/other/other/state.json", table: "*" });
+    expect(found.unclassified.filter((u) => u.store.includes("fleet-steward"))).toEqual([]);
+    const staged: string[] = [];
+    s.ctx.modules = {
+      ...s.ctx.modules!,
+      files: (m) => (m === "intake" ? [INTAKE] : m === "ship" ? ["data/modules/ship/ship/state.json"] : undefined),
+      stage: () => ({ dir: s.dir, at: "/legacy" }),
+      invoke: async (module, input) => {
+        if (module === "ship") staged.push(readFileSync(join(s.dir, module, "data/modules/ship/ship/state.json"), "utf8"));
+        void input;
+        return { ok: true, value: { counts: {} } };
+      },
+    };
+    await importModuleStores(s.ctx);
+    expect(staged).toEqual(['{"records":{}}']);
+  });
+
+  test("owed outbox rows of every source adapter are counted for verification", async () => {
+    const s = await setup(RESULT);
+    const TG = "data/modules/telegram/telegram-live/telegram-live.sqlite";
+    const m = buildLegacyMini({ stores: [TG] });
+    try {
+      m.insert(TG, "outbox", { target: "warehouse", payload: "{}", created_at: 1, dead: 0 });
+      m.insert(TG, "outbox", { target: "kernel", payload: "{}", created_at: 1, dead: 1 });
+      const owed = (await census({ ...s.ctx.src, root: m.root })).obligations;
+      expect(owed).toContainEqual({ store: TG, state: "outbox", count: 1 });
+    } finally {
+      m.close();
+    }
   });
 });

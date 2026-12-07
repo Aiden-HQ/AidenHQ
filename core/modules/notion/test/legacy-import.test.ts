@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { buildLegacyMini } from "../../../test/fixtures/legacy-mini/index.ts";
 import { NOTION_DB } from "../src/legacy-import.ts";
+import { legacyInvoke } from "../../../test/legacy-stage.ts";
 
 const here = new URL("..", import.meta.url).pathname;
 let h: HostWorld | undefined;
@@ -25,10 +26,10 @@ test("legacy state imports and re-imports idempotently", async () => {
   const at = Date.now();
   mini.insert(NOTION_DB, "outbox", { target: "kernel", payload: "{}", created_at: at, dead: 0 });
   mini.insert(NOTION_DB, "outbox", { target: "kernel", payload: "{}", created_at: at, dead: 1 });
-  const run = () => h!.host.workers.invoke("notion", "legacy_import:notion", { files: [{ rel: NOTION_DB, path: join(mini.root, NOTION_DB) }], idmap: { tasks: {}, agents: {} } }, 20_000);
+  const run = () => legacyInvoke(h!, "notion", mini.root, [NOTION_DB]);
   for (let i = 0; i < 2; i++) {
     const r = await run();
     expect(r).toMatchObject({ ok: true, value: { counts: {}, dropped: [{ table: "outbox" }] } });
-    expect((r as { value: { obligations: { legacyRef: string; key: string; state: string; file: string }[] } }).value.obligations).toEqual([{ legacyRef: "1", key: "outbox:1", state: "outbox.kernel", file: NOTION_DB }]);
+    expect((r as { value: { obligations: { legacyRef: string; key: string; state: string; file: string }[] } }).value.obligations).toEqual([{ legacyRef: "1", key: "outbox:1", state: "outbox", file: NOTION_DB }]);
   }
 });

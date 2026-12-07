@@ -86,7 +86,8 @@ export const STORES: Record<string, Record<string, Fate>> = {
   "data/modules/chat-lane/lane/lane.sqlite": { lane_owed: imp("obligations"), lane_wakes: imp("obligations"), lane_turns: HISTORY, kv: CACHE },
   "data/modules/owner-channel/slack-live/lane.sqlite": { lane_owed: imp("obligations"), lane_wakes: imp("obligations"), lane_turns: HISTORY, lane_messages: HISTORY },
   "data/modules/intake/intake/intake.db": {
-    markers: imp("markers"),
+    // Core carries the open ones as task markers; Intake keeps its own copy of the table (its readers use it).
+    markers: mod("intake"),
     ...allOf(["batches", "counts", "decisions", "effects", "meta", "outbox", "pending", "processed", "proposals", "replies", "rules"], mod("intake")),
   },
   "data/modules/owner-channel/notify/notify.sqlite": { told: HISTORY, kv: mod("owner-channel"), waiting: mod("owner-channel") },
@@ -118,6 +119,17 @@ export const STORES: Record<string, Record<string, Fate>> = {
   "data/modules/linear/linear-sync/linear-sync.sqlite": { outbox: mod("linear") },
   "data/apps-mcp/apps-mcp.sqlite": allOf(["builds", "deploys", "incidents", "ports", "previews", "running", "shots", "withheld"], mod("apps-platform")),
   "data/modules/sessions/sessions/sessions.db": allOf(["meta", "watches"], { fate: "retired", why: "the Sessions module is retired (2026-12-06)" }),
+};
+
+/**
+ * Module state kept in a JSON file rather than a SQLite store (`state.json` of a legacy service), by path under the legacy
+ * root. A module that owns one declares it in `legacy_import.files` like a store.
+ */
+export const JSON_STATE: Record<string, Fate> = {
+  "data/modules/aria/aria/state.json": mod("aria"),
+  "data/modules/maintainer/maintainer/state.json": mod("maintainer"),
+  "data/modules/ship/ship/state.json": mod("ship"),
+  "data/modules/fleet-steward/steward/state.json": { fate: "retired", why: "the Fleet Steward is retired: the journal and leases replace its state (2026-12-06)" },
 };
 
 /**
@@ -158,6 +170,8 @@ export function moduleOwners(store: string): { module: string; tables: string[] 
     for (const [table, fate] of Object.entries(tables)) if (fate.fate === "module") by.set(fate.module, [...(by.get(fate.module) ?? []), table]);
     return [...by].map(([module, t]) => ({ module, tables: t }));
   }
+  const json = JSON_STATE[store];
+  if (json) return json.fate === "module" ? [{ module: json.module, tables: "all" }] : [];
   const whole = STORE_PREFIXES.find((p) => store.startsWith(p.prefix))?.fate;
   return whole?.fate === "module" ? [{ module: whole.module, tables: "all" }] : [];
 }

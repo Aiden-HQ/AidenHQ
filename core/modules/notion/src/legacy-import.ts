@@ -10,6 +10,6 @@ export default legacyImport("notion", async (run) => {
   if (!src) return { counts: {} };
   const obligations: NonNullable<LegacyResult["obligations"]> = [];
   // A dead row was given up on by legacy itself; only a live one was still owed.
-  for (const r of src.rows("select seq, target from outbox where dead = 0")) obligations.push({ legacyRef: String(r.seq), key: `outbox:${String(r.seq)}`, state: `outbox.${String(r.target)}`, file: NOTION_DB });
+  for (const r of src.rows("select seq from outbox where dead = 0")) obligations.push({ legacyRef: String(r.seq), key: `outbox:${String(r.seq)}`, state: "outbox", file: NOTION_DB });
   return { counts: {}, obligations, dropped: [{ table: "outbox", why: "legacy's delivery queue to the kernel; the new source reads the window again, and each live row is reported as owed" }] };
 });

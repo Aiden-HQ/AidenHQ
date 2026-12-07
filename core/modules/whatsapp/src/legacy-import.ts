@@ -27,7 +27,7 @@ export default legacyImport("whatsapp", async (run) => {
   if (!src) return { counts: {} };
   const obligations: NonNullable<LegacyResult["obligations"]> = [];
   const owed = (ref: unknown, state: string) => obligations.push({ legacyRef: String(ref), key: `${state}:${String(ref)}`, state, file: WHATSAPP_DB });
-  for (const r of src.rows("select seq, target from outbox where dead = 0")) owed(r.seq, `outbox.${String(r.target)}`);
+  for (const r of src.rows("select seq from outbox where dead = 0")) owed(r.seq, "outbox");
   for (const r of src.rows("select id, state from writes where state in ('sending', 'unknown')")) owed(r.id, `writes.${String(r.state)}`);
   return { counts: {}, dropped: DROPPED, obligations };
 });
