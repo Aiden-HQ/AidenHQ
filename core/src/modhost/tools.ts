@@ -7,6 +7,8 @@ import type { CredentialStore } from "./credentials.ts";
 import type { Credentials } from "./host-api.ts";
 import type { Mcp } from "./mcp.ts";
 import type { NetPolicy } from "./netpolicy.ts";
+import { ADDED_MODULE, RAW_TOOLS, rawGet, rawPlan } from "./raw-http.ts";
+import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./render-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { ownerOnly } from "./setup.ts";
@@ -37,7 +39,8 @@ type ToolHost = {
   // Every connection's tool list into the catalog, with the drift rule. `live: false` reads the lists stored last time
   // instead of asking vendors, so a start applies a known drift before it serves anything.
   // `module`: only that module's code connections, whose tools its revision's worker declares (it just went live).
-  refresh(o?: { live: boolean; module?: string }): Promise<void>;
+  // `connection`: that one connection's list.
+  refresh(o?: { live: boolean; module?: string; connection?: string }): Promise<void>;
   stop(): Promise<void>;
 };
 type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; timeoutOf(connection: string): number; adapterAccount?: (connection: string) => Promise<string | undefined> };
@@ -54,9 +57,9 @@ const Listed = z.object({
   name: z.string(),
   description: z.string().optional(),
   inputSchema: z.unknown().optional(),
-  annotations: z.object({ readOnlyHint: z.boolean().optional() }).loose().optional(),
+  annotations: z.object({ readOnlyHint: z.boolean().optional(), destructiveHint: z.boolean().optional() }).loose().optional(),
 });
-type Listed = z.infer<typeof Listed>;
+export type Listed = z.infer<typeof Listed>;
 const ListPage = z.object({ tools: z.array(z.unknown()), nextCursor: z.string().optional() });
 const Declared = z.record(z.string(), z.record(z.string(), z.object({ description: z.string().optional(), input_schema: z.unknown().optional() })));
 
@@ -136,6 +139,27 @@ const isSelector = (schema: unknown) => isMap(schema) && isMap(schema.properties
 // A deadline and a signal for one call and every stage of it: a module's own call bounds a read it makes, and ending
 // that call ends the read at whatever stage it is in.
 type Bounds = { deadline: number; signal: AbortSignal };
+
+/** An MCP server's complete tools/list, page by page (at most 50); undefined when it can't be had whole, so a partial
+ *  list never counts as the vendor's. */
+export async function listAll(mcp: Pick<Mcp, "request">, connection: string): Promise<Listed[] | undefined> {
+  const tools: Listed[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; ; page++) {
+    if (page >= 50) return undefined;
+    const r = await mcp.request(connection, "default", "tools/list", cursor ? { cursor } : {}, { write: false });
+    const p = r.kind === "ok" ? ListPage.safeParse(r.result) : undefined;
+    if (!p?.success) return undefined;
+    // One unreadable entry makes the whole list unusable, never a shorter one.
+    for (const t of p.data.tools) {
+      const l = Listed.safeParse(t);
+      if (!l.success) return undefined;
+      tools.push(l.data);
+    }
+    cursor = p.data.nextCursor;
+    if (!cursor) return tools;
+  }
+}
 
 export function createToolHost(d: Deps): ToolHost {
   const owner = (connection: string): { m: LoadedModule; c: Connection } | undefined => {
@@ -257,18 +281,30 @@ export function createToolHost(d: Deps): ToolHost {
     const signal = b ? { signal: b.signal } : {};
     let out: ToolResult;
     switch (o.c.transport.kind) {
-      case "worker":
-      case "http": {
+      case "http":
+        if (o.m.name === ADDED_MODULE) {
+          // An owner-added API: the built-in `get`, with the connection's credential.
+          if (c.tool !== "get") return refuse("unknown_tool", `${c.connection}.${c.tool} is not a read`);
+          const auth = o.c.transport.auth;
+          const headers = auth === "none" ? {} : await d.credentials.headers(bound).catch(() => undefined);
+          if (!headers) return refuse("not_connected", `${c.connection} has no credential for ${bound.account}: connect it in Settings → Connections`);
+          out = await rawGet(o.c, p.args, { net: d.net, headers, timeoutMs: left(b, c.connection), ...signal });
+          break;
+        }
+      // falls through: a module's http connection reads through its worker
+      case "worker": {
         const r = await d.workers.invoke(o.m.name, `tool:${c.connection}.${c.tool}`, p.args, left(b, c.connection), { ...(ref ? { ref } : {}), bound, ...signal, read: true });
         out = "ok" in r ? { kind: "ok", result: r.value } : invokeFailure(r);
         break;
       }
       case "mcp": {
         const r = await d.mcp.request(c.connection, bound.account, "tools/call", { name: c.tool, arguments: p.args }, { write: false, timeoutMs: left(b, c.connection), ...signal });
-        if (r.kind === "ok") out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: mcpText(r.result) } : { kind: "ok", result: isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result) };
+        // A vendor that echoes the call's credential headers never hands them to the agent.
+        const secrets = o.c.transport.auth === "none" ? [] : secretsOf(await d.credentials.headers(bound).catch(() => undefined));
+        if (r.kind === "ok") out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: redactText(mcpText(r.result), secrets) } : { kind: "ok", result: redactValue(isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result), secrets) };
         else if (r.kind === "too_big") return c.uncapped ? { kind: "failed", error: `oversized: ${c.connection}.${c.tool} answered ${r.bytes} bytes, too many for one read` } : { kind: "ok", result: oversized(c.connection, c.tool, r.bytes) };
         else if (r.kind === "rpc_error") out = { kind: "failed", error: `${c.connection} refused the call (${r.code}): ${r.message}` };
-        else if (r.kind === "http") out = { kind: "failed", error: `${c.connection} answered ${r.status}: ${r.body}` };
+        else if (r.kind === "http") out = { kind: "failed", error: `${c.connection} answered ${r.status}: ${redactText(r.body, secrets)}` };
         else if (r.kind === "session_ended") out = { kind: "failed", error: `${c.connection} ended the session` };
         else out = { kind: "failed", error: `${c.connection}: ${r.why}` };
         break;
@@ -301,9 +337,18 @@ export function createToolHost(d: Deps): ToolHost {
     const { rows } = await d.store.pool.query("select signs, sends from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, c.connection, c.tool]);
     const tool = RenderRow.safeParse(rows[0]);
     if (!tool.success) return refuse("unknown_tool", `${c.connection}.${c.tool} is not offered`);
-    const r = await d.workers.invoke(o.m.name, `plan:${c.connection}.${c.tool}`, c.args, d.timeoutOf(c.connection), { ...(ref ? { ref } : {}), bound: { connection: c.connection, account: c.account ?? "default" } });
-    if (!("ok" in r)) return refuse(r.error === "no_handler" ? "no_plan" : "plan_failed", `${c.connection}.${c.tool} has no plan that renders its request: ${r.why}`);
-    const plan = Plan.safeParse(r.value);
+    let planned: unknown;
+    if (o.m.name === ADDED_MODULE) {
+      // An owner-added API: the built-in `request` renders the agent's own args.
+      const raw = rawPlan(o.c, c.tool, c.args, d.net.allowHttp);
+      if (typeof raw === "string") return refuse("plan_failed", raw);
+      planned = raw;
+    } else {
+      const r = await d.workers.invoke(o.m.name, `plan:${c.connection}.${c.tool}`, c.args, d.timeoutOf(c.connection), { ...(ref ? { ref } : {}), bound: { connection: c.connection, account: c.account ?? "default" } });
+      if (!("ok" in r)) return refuse(r.error === "no_handler" ? "no_plan" : "plan_failed", `${c.connection}.${c.tool} has no plan that renders its request: ${r.why}`);
+      planned = r.value;
+    }
+    const plan = Plan.safeParse(planned);
     if (!plan.success) return refuse("plan_invalid", `${c.connection}.${c.tool}'s plan is not a request list or a webpush: ${plan.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ").slice(0, 500)}`);
     const { signs, sends } = tool.data;
     const bad = await checkPlan(o.c, { tool: { ...(signs ? { signs } : {}), ...(sends?.verify ? { verify: sends.verify } : {}) }, plan: plan.data, args: c.args, allowHttp: d.net.allowHttp });
@@ -340,25 +385,12 @@ export function createToolHost(d: Deps): ToolHost {
   // connections. Undefined when it can't be had whole, so a partial list never counts as the vendor's.
   async function listOf(name: string, m: LoadedModule, c: Connection): Promise<Listed[] | undefined> {
     if (c.transport.kind === "mcp") {
-      const tools: Listed[] = [];
-      let cursor: string | undefined;
-      for (let page = 0; ; page++) {
-        if (page >= 50) return undefined;
-        const r = await d.mcp.request(name, "default", "tools/list", cursor ? { cursor } : {}, { write: false });
-        const p = r.kind === "ok" ? ListPage.safeParse(r.result) : undefined;
-        if (!p?.success) return undefined;
-        // One unreadable entry makes the whole list unusable, never a shorter one.
-        for (const t of p.data.tools) {
-          const l = Listed.safeParse(t);
-          if (!l.success) return undefined;
-          tools.push(l.data);
-        }
-        cursor = p.data.nextCursor;
-        if (!cursor) break;
-      }
+      const tools = await listAll(d.mcp, name);
+      if (!tools) return undefined;
       const deny = c.deny ? new RegExp(c.deny) : undefined;
       return tools.filter((t) => !deny?.test(t.name));
     }
+    if (c.transport.kind === "http" && m.name === ADDED_MODULE) return RAW_TOOLS;
     if (!m.bundle || c.transport.kind === "adapter") return undefined;
     const r = await d.workers.invoke(m.name, "hook:tools", {}, d.timeoutOf(name), {});
     const declared = "ok" in r ? Declared.safeParse(r.value) : undefined;
@@ -431,18 +463,30 @@ export function createToolHost(d: Deps): ToolHost {
   // One pass at a time; `stop` waits for the one running.
   let running: Promise<void> = Promise.resolve();
   let stopped = false;
-  const refresh = (o: { live: boolean; module?: string } = { live: true }): Promise<void> => {
-    running = running.then(() => (stopped ? undefined : pass(o.live, o.module))).catch((err: unknown) => console.error("modhost: a tool refresh failed", err));
+  // One refresh at a time per connection, so a slow list never lands over a newer one; a single connection's refresh
+  // waits only for that connection, never behind a whole pass.
+  const lanes = new Map<string, Promise<void>>();
+  const lane = (name: string, f: () => Promise<void>): Promise<void> => {
+    const run = (lanes.get(name) ?? Promise.resolve()).then(f);
+    const settled = run.catch(() => undefined);
+    lanes.set(name, settled);
+    void settled.then(() => lanes.get(name) === settled && lanes.delete(name));
+    return run;
+  };
+  const refresh = (o: { live: boolean; module?: string; connection?: string } = { live: true }): Promise<void> => {
+    if (o.connection !== undefined) return stopped ? Promise.resolve() : pass(o.live, { connection: o.connection }).catch((err: unknown) => console.error("modhost: a tool refresh failed", err));
+    running = running.then(() => (stopped ? undefined : pass(o.live, o.module === undefined ? {} : { module: o.module }))).catch((err: unknown) => console.error("modhost: a tool refresh failed", err));
     return running;
   };
-  async function pass(live: boolean, only?: string): Promise<void> {
+  async function pass(live: boolean, only: { module?: string; connection?: string } = {}): Promise<void> {
     for (const m of d.registry.modules.values()) {
-      if (only !== undefined && m.name !== only) continue;
+      if (only.module !== undefined && m.name !== only.module) continue;
       for (const [name, c] of Object.entries(m.manifest.connections ?? {})) {
+        if (only.connection !== undefined && name !== only.connection) continue;
         // Only the connections whose tools the revision's worker lists; vendors' lists stay on the background refresh.
-        if (only !== undefined && (c.transport.kind === "mcp" || c.transport.kind === "adapter")) continue;
+        if (only.module !== undefined && (c.transport.kind === "mcp" || c.transport.kind === "adapter")) continue;
         try {
-          await refreshOne(name, m, c, live);
+          await lane(name, () => refreshOne(name, m, c, live));
         } catch (err) {
           // One vendor's failure never stops the others; the next pass tries again.
           console.error(`modhost: refreshing ${name}'s tools failed`, err);

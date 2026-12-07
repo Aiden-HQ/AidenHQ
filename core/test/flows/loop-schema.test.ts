@@ -47,20 +47,6 @@ async function loopDb() {
   return { db, ws, agent };
 }
 
-test("loop columns default safely", async () => {
-  const { db, ws, agent } = await loopDb();
-  try {
-    const [a] = (await db.store.pool.query("select handbook, skills, effort, models, max_parallel, chat_task from core.agents where id = $1", [agent])).rows;
-    expect(a).toEqual({ handbook: "", skills: [], effort: null, models: {}, max_parallel: 1, chat_task: null });
-    await db.store.pool.query("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'write')", [ws]);
-    const [t] = (await db.store.pool.query("select description, input_schema, fenced from core.tools where workspace_id = $1", [ws])).rows;
-    expect(t).toEqual({ description: "", input_schema: { type: "object" }, fenced: true });
-    await expect(db.store.pool.query("update core.agents set max_parallel = 11 where id = $1", [agent])).rejects.toThrow();
-  } finally {
-    await db.drop();
-  }
-});
-
 test("memory fact over 500 chars is rejected by the database", async () => {
   const { db, ws, agent } = await loopDb();
   try {

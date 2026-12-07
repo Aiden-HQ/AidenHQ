@@ -1,13 +1,13 @@
 // Module pages (Decision 8): each `pages` view is an MCP Apps resource its module serves, framed on this origin under its
 // own sandbox CSP, so the module's HTML reaches nothing but the web's postMessage bridge. The page calls only the tools
 // it declares, through the route below; a settings change it proposes is inert until the owner's Save.
-import type { InvokeResult } from "../modhost/index.ts";
+import type { InvokeResult, LoadedModule } from "../modhost/index.ts";
 import { z } from "zod";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { CORE_CONNECTION, moduleScope, type Catalog, type ModuleFacts, type Settings, type SettingsPorts } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import type { ToolResult, Writes } from "../writes/index.ts";
-import { Ok, PageToolAnswer, PageToolInput, SecretMapInput, SecretMaps } from "./contract.ts";
+import { Ok, PagesList, PageToolAnswer, PageToolInput, SecretMapInput, SecretMaps } from "./contract.ts";
 import { NoInput, route, type AnyRoute, type RawRoute } from "./route.ts";
 
 const VIEW_MIME = "text/html;profile=mcp-app";
@@ -22,6 +22,51 @@ const PAGE_ID = /^[a-z][a-z0-9-]{0,30}$/;
 export type SecretMapDecl = { secret: string; keys_from: string; fields: z.infer<typeof SecretMaps>["maps"][number]["fields"] };
 /** One declared page, from its module's validated manifest; `connection` is one of that module's own connections. */
 export type PageDecl = { id: string; title: string; icon: string; order: number; module: string; connection: string; view: string; tools: string[]; settings?: string[]; secret_maps?: SecretMapDecl[] };
+
+// One `pages:` entry as a manifest declares it (the key is the page id). A page without `view` serves `ui://<module>/page`.
+const PageEntry = z.object({
+  title: z.string().min(1),
+  icon: z.string().min(1),
+  order: z.number(),
+  connection: z.string().min(1),
+  view: z.string().startsWith("ui://").optional(),
+  tools: z.array(z.string().min(1)).default([]),
+  settings: z.array(z.string().min(1)).optional(),
+  secret_maps: z.array(z.object({ secret: z.string().min(1), keys_from: z.string().min(1), fields: SecretMaps.shape.maps.element.shape.fields })).optional(),
+});
+
+/**
+ * The pages the given modules declare, read through `PageEntry`: a page whose entry doesn't parse, whose id is not a page
+ * id, or whose connection is not its module's own, or whose id another module's page already took, is left out, loudly.
+ * Sorted by `order`, then id.
+ */
+export function declaredPages(modules: Iterable<Pick<LoadedModule, "name" | "later" | "manifest">>): PageDecl[] {
+  const out: PageDecl[] = [];
+  // In name order, so of two modules declaring one page id the same one keeps it on every read.
+  for (const m of [...modules].sort((a, b) => a.name.localeCompare(b.name))) {
+    const raw = m.later.pages;
+    if (raw === undefined) continue;
+    const entries = z.record(z.string(), z.unknown()).safeParse(raw);
+    if (!entries.success) {
+      console.error(`board: module ${m.name}'s pages block is not a map; its pages are left out`);
+      continue;
+    }
+    for (const [id, v] of Object.entries(entries.data)) {
+      const e = PageEntry.safeParse(v);
+      if (out.some((p) => p.id === id)) {
+        console.error(`board: module ${m.name}'s page ${id} is left out: module ${out.find((p) => p.id === id)?.module ?? "?"} already has a page by that id`);
+        continue;
+      }
+      if (!PAGE_ID.test(id) || !e.success || !Object.hasOwn(m.manifest.connections ?? {}, e.data.connection)) {
+        console.error(`board: module ${m.name}'s page ${id} is left out: ${e.success ? "its id or connection is not the module's" : e.error.message}`);
+        continue;
+      }
+      const { view, settings, secret_maps, ...rest } = e.data;
+      out.push({ id, module: m.name, view: view ?? `ui://${m.name}/page`, ...rest, ...(settings ? { settings } : {}), ...(secret_maps ? { secret_maps } : {}) });
+    }
+  }
+  return out.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+}
 
 /** Phase 3a's module host as pages use it: the pages of enabled modules, `Workers.invoke` for a page's view, the host's
  * read path for its read tools (`readOwner`) and `registerOpNamespace`. */
@@ -237,5 +282,17 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
     },
   });
 
-  return [frame, tool, listMaps, putMap];
+  const list = route({
+    method: "GET",
+    path: "/api/pages",
+    auth: "session",
+    input: NoInput,
+    output: PagesList,
+    handle: async (ctx) => {
+      if (!ctx.user) return refuse("not_owner", "sign in as the owner");
+      return { pages: d.pages.pages(ctx.ws).map((p) => ({ id: p.id, title: p.title, icon: p.icon, order: p.order, module: p.module })) };
+    },
+  });
+
+  return [list, frame, tool, listMaps, putMap];
 }

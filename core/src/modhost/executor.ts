@@ -8,6 +8,7 @@ import { TOKEN_SLOT, type Credentials } from "./host-api.ts";
 import type { Mcp, McpOutcome } from "./mcp.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
+import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { pointerGet, pushRequest, Rendered, targetOf, type PlanRequest } from "./render-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { ownerOnly } from "./setup.ts";
@@ -281,8 +282,9 @@ export function createExecutor(d: Deps): Executor {
       if (typeof have === "string") token = have;
       else headers = have;
     }
-    // A vendor's error text may echo the path it was called at.
-    const redact = (t: string) => (token ? t.split(token).join("<redacted>").split(encodeURIComponent(token)).join("<redacted>") : t);
+    // A vendor's answer or error text may echo the path it was called at, or the credential headers it was sent.
+    const secrets = secretsOf(headers, [token]);
+    const redact = (t: string) => redactText(t, secrets);
     const answers: unknown[] = [];
     const sent: number[] = [];
     const refValue = (ref: string): unknown => {
@@ -375,7 +377,7 @@ export function createExecutor(d: Deps): Executor {
     const keep = z.array(z.string()).safeParse(kept[0]?.keep);
     const last = answers.at(-1) ?? null;
     const answer = keep.success ? Object.fromEntries(keep.data.flatMap((k) => (isMap(last) && Object.hasOwn(last, k) ? [[k, last[k]]] : []))) : last;
-    return { outcome: "delivered", result: JSON.parse(redact(JSON.stringify(capped(answer, r)))) };
+    return { outcome: "delivered", result: redactValue(capped(answer, r), secrets) };
   }
 
   return {

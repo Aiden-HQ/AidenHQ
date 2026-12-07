@@ -1,0 +1,82 @@
+// Every ready-made reviewer a run can tick (service/src/catalog.json), one entry per upstream tool, skill or engine. An option runs its
+// upstream command, skill or engine as shipped (pinned in the computer image); its output is mapped to findings (sarif.ts). No reviewer prompts of ours.
+import { globRe } from "./review-checklist.ts";
+import type { SkillRef } from "./engines.ts";
+
+export const LENSES = ["correctness", "security", "maintainability", "performance", "ui"] as const;
+export const MODES = ["one_off", "continuous"] as const;
+export const KINDS = ["tool", "skill", "engine"] as const;
+/** How a tool's output is read: SARIF, a named JSON/text mapper (sarif.ts), or `findings` (a skill or engine restates its own). */
+export const OUTPUTS = ["sarif", "vulture", "scc", "gcc", "findings"] as const;
+export type Lens = (typeof LENSES)[number];
+export type Mode = (typeof MODES)[number];
+
+/**
+ * One option. `recommended`: the modes it is ticked by default in. `when`: file globs over the snapshot's paths (none: always).
+ * `run`: a tool's shell command (run in the checkout copy, stdout is the output) and `exits`, the exit codes of a finished scan
+ * (default [0]; any other code is a failed tool), a skill's harness, `skills` (a spec and arguments each, run in order in one session;
+ * its `tree` contract is what a whole-repo review runs instead: other arguments, or false to leave a change-only skill out) and the
+ * extra Claude Code `tools` they need, or an engine's id. `runs_code`: the tool can run the repo's code (a JS config it imports):
+ * only a tool, never on a fork's PR, after the others (tools.ts). `severity: "nit"` caps a tool that marks everything an error. An
+ * `unavailable` option is never run. `source.version` is the pin. A model option's repo review runs once per area of the plan (plan.ts)
+ * unless `scope` says otherwise (`repo`: once over the whole repo; `map`: once over it, given the plan's areas); `stack` runs it only
+ * on the areas tagged with that stack.
+ */
+export interface Option {
+  id: string; lens: Lens; modes: Mode[]; recommended: Mode[]; kind: (typeof KINDS)[number];
+  source: { repo: string; version: string; licence: string };
+  run: { cmd?: string | undefined; exits?: number[] | undefined; harness?: string | undefined; skills?: SkillRef[] | undefined; tools?: string[] | undefined; engine?: string | undefined; max_cost_usd?: number | undefined };
+  when: string[]; output: (typeof OUTPUTS)[number]; runs_code: boolean; cost: "free" | "low" | "high"; unavailable?: string | undefined; severity?: "nit" | undefined; name?: string | undefined; description?: string | undefined; needs?: string | undefined;
+  stack?: string | undefined; scope?: "repo" | "map" | undefined;
+}
+
+const bad = (id: unknown, why: string): never => { throw new Error(`catalog entry ${String(id)}: ${why}`); };
+const text = (v: unknown, n = 300) => typeof v === "string" && v.trim() !== "" && v.length <= n;
+const subset = (a: unknown, of: readonly string[]) => Array.isArray(a) && a.every((x) => of.includes(x)) && new Set(a).size === a.length;
+
+/** The catalog from its JSON text; throws on a bad entry (a missing field, an unknown lens, a duplicate id, an unpinned source). */
+export function loadCatalog(source: string): Option[] {
+  const list = JSON.parse(source);
+  if (!Array.isArray(list)) throw new Error("the catalog is a list of options");
+  const seen = new Set<string>();
+  for (const o of list) {
+    const id = o?.id;
+    if (typeof id !== "string" || !/^(cor|sec|maint|perf|ui)\.[a-z0-9-]+$/.test(id)) bad(id, "id is <lens prefix>.<name>");
+    if (seen.has(id)) bad(id, "duplicate id");
+    seen.add(id);
+    if (!LENSES.includes(o.lens)) bad(id, "unknown lens");
+    if (!subset(o.modes, MODES) || !o.modes.length) bad(id, "modes lists one_off and/or continuous");
+    if (!subset(o.recommended, o.modes)) bad(id, "recommended is within modes");
+    if (!KINDS.includes(o.kind)) bad(id, "unknown kind");
+    if (!text(o.source?.repo) || !text(o.source?.version) || !text(o.source?.licence)) bad(id, "source needs repo, a pinned version and a licence");
+    if (!OUTPUTS.includes(o.output)) bad(id, "unknown output");
+    const run = o.run ?? {};
+    if (o.kind === "tool" ? !text(run.cmd, 2000) || o.output === "findings" : o.output !== "findings" || (o.kind === "skill" ? !text(run.harness) || !(Array.isArray(run.skills) && run.skills.length && run.skills.every((x: SkillRef) => text(x?.skill) && typeof x.args === "string" && (x.also === undefined || (Array.isArray(x.also) && x.also.every((a: unknown) => text(a)))) && (x.uncommitted === undefined || typeof x.uncommitted === "boolean") && (x.tree === undefined || x.tree === false || typeof x.tree === "string")) && (run.tools === undefined || (Array.isArray(run.tools) && run.tools.every((t: unknown) => text(t))))) : !text(run.engine))) bad(id, `${o.kind} has the run fields (and the output) its kind takes`);
+    if (!Array.isArray(o.when) || o.when.some((g: unknown) => !text(g))) bad(id, "when is a list of globs");
+    if (o.kind === "skill" && o.modes.includes("one_off") && run.skills.every((x: SkillRef) => x.tree === false)) bad(id, "a one_off skill option has a skill that runs on a whole repo (tree isn't false)");
+    if (run.exits !== undefined && (o.kind !== "tool" || !Array.isArray(run.exits) || !run.exits.length || run.exits.some((c: unknown) => !Number.isInteger(c) || (c as number) < 0 || (c as number) > 255))) bad(id, "exits is a tool's list of exit codes");
+    if (run.max_cost_usd !== undefined && (o.kind !== "engine" || !(typeof run.max_cost_usd === "number" && run.max_cost_usd > 0))) bad(id, "max_cost_usd is an engine's spend cap in dollars");
+    // Repo code runs only where no model token is: a tool, or the ui-review engine (its repo-code step is the token-free
+    // `code-review-ui` check; its model step runs none).
+    if (o.runs_code === true && o.kind !== "tool" && !(o.kind === "engine" && run.engine === "ui-review")) bad(id, "only a tool option or the ui-review engine runs repo code (runs_code)");
+    if (typeof o.runs_code !== "boolean" || !["free", "low", "high"].includes(o.cost)) bad(id, "runs_code is a boolean and cost is free, low or high");
+    if (o.severity !== undefined && o.severity !== "nit") bad(id, "severity is nit or absent");
+    if (o.stack !== undefined && (o.kind === "tool" || typeof o.stack !== "string" || !/^[a-z][a-z0-9-]{0,30}$/.test(o.stack) || !o.when.length)) bad(id, "stack is a model option's stack tag, with the globs (when) that find it");
+    if (o.scope !== undefined && (o.kind === "tool" || !["repo", "map"].includes(o.scope) || o.stack !== undefined)) bad(id, "scope is a model option's repo or map, never with a stack");
+  }
+  return list;
+}
+
+export function detect(paths: string[], catalog: Option[], mode: Mode): { available: Option[]; recommended: string[] } {
+  const available = catalog.filter((o) => !o.unavailable && o.modes.includes(mode) && (o.when.length === 0 || o.when.map(globRe).some((re) => paths.some((p) => re.test(p)))));
+  return { available, recommended: available.filter((o) => o.recommended.includes(mode)).map((o) => o.id) };
+}
+
+/** What a tools check carries per selected tool option (the check's `options` spec field, by id): the catalog file isn't in the box. */
+export type ToolSpec = Record<string, { lens: Lens; cmd: string; output: Exclude<Option["output"], "findings">; severity?: "nit" | undefined; exits?: number[] | undefined; runs_code?: true | undefined }>;
+export function toolSpec(options: Option[]): ToolSpec {
+  return Object.fromEntries(options.filter((o) => o.kind === "tool").map((o) => [o.id, {
+    lens: o.lens, cmd: o.run.cmd!, output: o.output as ToolSpec[string]["output"],
+    ...(o.severity ? { severity: o.severity } : {}), ...(o.run.exits ? { exits: o.run.exits } : {}), ...(o.runs_code ? { runs_code: true as const } : {}),
+  }]));
+}

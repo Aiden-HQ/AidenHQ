@@ -63,8 +63,8 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     };
     const out: Record<string, unknown> = {};
     for (const key of HOST_KEYS) out[key] = await asOf(key);
-    // Each foreign-runtime module as of r too: its latest change at or before r, else the value before its first later
-    // change, else its row now.
+    // Each foreign-runtime module as of r too: its latest change at or before r that did not fail, else what the host ran
+    // before the module's first change (never a later revision's `before`, which may be a failed switch), else its row now.
     const foreign: string[] = [];
     const own: string[] = [];
     for (const m of ports.modules(ws).filter((x) => x.foreign)) {
@@ -74,15 +74,16 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
          where c.workspace_id = $1 and c.subject_key = $2 and v.seq <= $3 and coalesce(v.host_state, '') not in ('failed', 'superseded') order by v.seq desc limit 1`,
         [ws, key, r.seq],
       );
-      const later = asOf.rows[0] ? undefined : await tx.query(
+      const first = asOf.rows[0] ? undefined : await tx.query(
         `select c.before from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
-         where c.workspace_id = $1 and c.subject_key = $2 and v.seq > $3 order by v.seq limit 1`,
-        [ws, key, r.seq],
+         where c.workspace_id = $1 and c.subject_key = $2 order by v.seq limit 1`,
+        [ws, key],
       );
-      const now$ = asOf.rows[0] || later?.rows[0] ? undefined : await tx.query("select enabled from core.modules where workspace_id = $1 and name = $2", [ws, m.name]);
-      // A reset journals `after: null` and restored the manifest's seeded value.
-      const seeded = asOf.rows[0] && asOf.rows[0].after === null ? (await tx.query("select seeded from core.subject_revs where workspace_id = $1 and subject_key = $2", [ws, key])).rows[0]?.seeded : undefined;
-      const on = asOf.rows[0] ? On.parse(asOf.rows[0].after ?? seeded ?? {}).on : later?.rows[0] ? On.parse(later.rows[0].before ?? {}).on : now$?.rows[0]?.enabled === true;
+      const now$ = asOf.rows[0] || first?.rows[0] ? undefined : await tx.query("select enabled from core.modules where workspace_id = $1 and name = $2", [ws, m.name]);
+      // A reset journals `after: null` and restored the manifest's seeded value; `before` is always the effective value.
+      const seeded = async () => (await tx.query("select seeded from core.subject_revs where workspace_id = $1 and subject_key = $2", [ws, key])).rows[0]?.seeded;
+      const was = asOf.rows[0] ? (asOf.rows[0].after ?? (await seeded())) : first?.rows[0]?.before;
+      const on = asOf.rows[0] || first?.rows[0] ? On.parse(was ?? {}).on : now$?.rows[0]?.enabled === true;
       if (on) (m.tier === "official" ? foreign : own).push(m.name);
     }
     foreign.sort();

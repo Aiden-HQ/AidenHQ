@@ -416,3 +416,13 @@ signins:
     route: {}
     missing: The agents can't reach your Google account until it is connected.
     stopped: The agents can't reach your Google account.
+sources:
+  gmail:
+    connection: google_workspace
+    reads:
+      - gmail_read_thread
+    summon: {}
+  docs:
+    connection: google_workspace
+    reads:
+      - drive_read_file

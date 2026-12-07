@@ -108,8 +108,16 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
       http: { fetch: async (req) => Fetched.parse(await h("http.fetch", req)) },
       stream: {
         async open(req, onFrame) {
+          // Frames may arrive before the open is answered, so the handler is set first; a refused open gives the earlier one back.
+          const was = l.onFrame;
           l.onFrame = onFrame;
-          await h("stream.open", req);
+          try {
+            await h("stream.open", req);
+          } catch (err) {
+            if (was) l.onFrame = was;
+            else delete l.onFrame;
+            throw err;
+          }
         },
         async send(frame) {
           await h("stream.send", { frame });

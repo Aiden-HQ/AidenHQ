@@ -77,6 +77,8 @@ export type Provider = {
   id: ProviderId;
   /** The data terms shown beside this choice in the provider selector. */
   terms: string;
+  /** Takes a pasted API key, read from this vault secret; absent, it signs in another way. */
+  key?: { secret: string };
   picks(): Picks;
   prices(): Promise<CatalogModel[]>;
   send(body: RequestBody, x: { signal: AbortSignal; affinity: string }): Promise<Response>;

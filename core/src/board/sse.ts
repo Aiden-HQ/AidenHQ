@@ -19,7 +19,7 @@ export function boardEventOf(kind: string, task?: string | null, chatTasks?: Rea
   if (is("decision", "write")) names.push("approvals", "home");
   if (is("task", "comment", "attempt")) names.push("tasks", "home");
   if (is("task", "comment") && task && chatTasks?.has(task)) names.push("chat");
-  if (is("attempt", "agent")) names.push("fleet");
+  if (is("attempt", "agent", "module")) names.push("fleet");
   if (kind === "connection.status") names.push("connections", "home");
   if (is("setup")) names.push("setup", "home");
   if (kind === "settings.changed") names.push("settings");

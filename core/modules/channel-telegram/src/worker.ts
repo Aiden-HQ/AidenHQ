@@ -1,5 +1,6 @@
 import { defineModule } from "@aidenhq/core-sdk";
 import { handle } from "./chat.ts";
+import { NOTICE, sendNotice } from "./notice.ts";
 import { DECL, listen, webhook } from "./updates.ts";
 
 export default defineModule({
@@ -16,4 +17,6 @@ export default defineModule({
     // `subscriber:channel-telegram.<handler>`.
     subscriber: (rest, input) => handle(rest.slice(rest.indexOf(".") + 1), input),
   },
+  hooks: { tools: () => ({ telegram_bot: { send_notice: { description: "A notice to the owner's own paired Telegram chat (the kernel's notice queue sends these).", input_schema: NOTICE } } }) },
+  plans: { telegram_bot: { send_notice: sendNotice } },
 });
