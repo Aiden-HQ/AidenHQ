@@ -13,10 +13,9 @@ calls that are theirs, through `notify` as step 2 says.
 1. Read the asking task (`task_get`) and what it points at. Check "Owner decisions" in `owner_profile`
    and weigh it with your advisor (`advisor_ask`, when you have it). When a standing decision already answers it, answer
    as the paragraph above says: the decision in a line, why in a line, what to do next.
-2. Otherwise ask the owner with `notify` on the "Decide for the owner" task (`task` set to it, `kind: decision`), always as
-   multiple choice in `questions`, in plain words a busy person reads in ten seconds: `text` says what is being decided and
-   why it matters to them, and each question has 2-5 options with your recommendation first. Then end your turn: their
-   answer comes back to that task and wakes you.
+2. Otherwise ask the owner with `ask` on the "Decide for the owner" task, always as multiple choice in `questions`, in plain
+   words a busy person reads in ten seconds: `question` says what is being decided and why it matters to them, and each
+   question has 2-5 options with your recommendation first. Their answer comes back to this run.
 3. Pass the answer on: on a task the Fleet Steward filed, end with a reply quoting the owner's words, which reaches the
    Steward's task and lets it answer the asking agent; on any other, `task_comment` the asking task with their words. When it should hold from now on, record it (see below). Then close the "Decide for the owner"
    task with `task_close` and one line: what was decided, on which task.

@@ -53,7 +53,7 @@ async function list<T>(tx: Tx, schema: z.ZodType<T>, sql: string, params: unknow
 const ROUTINE_COLS = `s.key as routine, a.key as agent, s.id::text as schedule,
   coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || lower(s.id::text) || ':paused'), 0) as paused_rev`;
 
-export async function fleetStatus(tx: Tx, ws: string, now: Date): Promise<FleetStatus> {
+export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0): Promise<FleetStatus> {
   const before = (ms: number) => new Date(now.getTime() - ms);
   const title = `left(t.title, ${TITLE}) as title`;
   return {
@@ -94,9 +94,9 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date): Promise<FleetS
       tx,
       Owner,
       `select t.number, ${title}, t.updated_at as since from core.tasks t join core.users u on u.workspace_id = t.workspace_id and u.id = t.assignee_user_id
-       where t.workspace_id = $1 and u.role = 'owner' and t.status in ('open', 'waiting_owner') and t.merged_into is null and t.updated_at < $2
-       order by t.updated_at`,
-      [ws, before(OWNER_STALE_MS)],
+       where t.workspace_id = $1 and u.role = 'owner' and t.status in ('open', 'waiting_owner') and t.merged_into is null and t.updated_at < $2 and t.number > $3
+       order by t.number`,
+      [ws, before(OWNER_STALE_MS), ownerAfter],
     ),
     // Ended runs only: a superseded or refused run is the core's own doing, never the agent's failure.
     failing_agents: await list(

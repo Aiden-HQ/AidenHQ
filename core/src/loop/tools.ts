@@ -89,7 +89,7 @@ const Schemas = {
   advisor_ask: z.object({ question: z.string().min(1).max(QUESTION_MAX), context: z.string().max(ADVICE_CONTEXT_MAX).optional() }),
   fanout_map: z.object({ instruction: z.string().min(1).max(4_000), items: z.array(z.string().max(FANOUT_ITEM_CHARS)).min(1).max(FANOUT_ITEMS) }),
   owner_profile: z.object({}),
-  fleet_status: z.object({ agent: z.string().min(1).max(100).optional() }),
+  fleet_status: z.object({ agent: z.string().min(1).max(100).optional(), owner_after: z.number().int().positive().optional() }),
 } as const;
 type Name = keyof typeof Schemas;
 const isName = (n: string): n is Name => Object.hasOwn(Schemas, n);
@@ -107,7 +107,7 @@ const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fence
     text: "Tell the owner directly, on the first of their channels that delivers it. `kind`: `decision` needs their call, `alert` something wrong now, `report` one they scheduled (these go at once); `done` a finished result and `info` news wait for their 9:00 digest. The same words about the same task within 10 minutes go once (`dedupe_key` names that sameness yourself, on the same task). `questions`: up to 5 options for a decision, the recommended one first.",
   },
   notify_recent: { access: "read", fenced: true, text: "What the owner was told in the last 14 days, from any agent or task, and what waits in their next digest: each notice's time, kind, text, task and state, newest first. A long history comes in pages: pass `more_before` back as `before`." },
-  task_assign: { access: "write", fenced: false, text: "Reassign this task, or a task under it, to another agent by key. The fleet's settler may move any open agent task." },
+  task_assign: { access: "write", fenced: false, text: "Reassign this task, or a task under it, to another agent by key. The fleet's settler may move any open agent task, and a task an agent handed to the owner." },
   ask: { access: "write", fenced: false, text: "Ask whoever decides this task a question, and wait for the answer. Offer `questions` with options (recommended first) when the answer is a choice: the owner taps one." },
   task_list: { access: "read", fenced: true, text: "Open tasks: `mine` for those assigned to you, `due` for your own reminders and checks still to come." },
   task_get: { access: "read", fenced: true, text: "A task by number: its title, status, body and latest comments." },
@@ -123,7 +123,7 @@ const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fence
   fleet_status: {
     access: "read",
     fenced: true,
-    text: "The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours, agents and routines whose last 3 runs failed, routines whose schedule is overdue, and paused routines (each with its schedule id and the revision of its `paused` field, for change_settings). With `agent` (a key): that agent's handbook, skills, grants, latest 20 runs and memory, to review it.",
+    text: "The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, and paused routines (each with its schedule id and the revision of its `paused` field, for change_settings). With `agent` (a key): that agent's handbook, skills, grants, latest 20 runs and memory, to review it.",
   },
 };
 
@@ -207,7 +207,7 @@ export async function sideCall(e: Pick<ToolEnv, "a" | "store" | "models" | "bill
 }
 
 const agentTask = async (store: Store, ws: string, task: TaskId) =>
-  ((await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id is not null", [ws, task]))).rowCount ?? 0) > 0;
+  ((await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and (assignee_agent_id is not null or created_by->>'kind' = 'agent')", [ws, task]))).rowCount ?? 0) > 0;
 // A fleet read stays whole JSON inside one tool reply: the longest list gives up its last rows (marked `more`) until it fits.
 const FLEET_REPLY_MAX = 14_000;
 function fitted(v: unknown): string {
@@ -436,7 +436,7 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
         if (!(await holds(tx, refOf(a)))) throw stale();
         const settler = await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, a.agent]);
         if (!settler.rowCount) return { refused: true };
-        if (p.agent === undefined) return { status: await fleetStatus(tx, ws, e.now()) };
+        if (p.agent === undefined) return { status: await fleetStatus(tx, ws, e.now(), p.owner_after) };
         return { agent: (await agentReview(tx, ws, p.agent, (id) => memoryView(tx, ws, AgentId.parse(id)))) ?? null };
       });
       const r = z.object({ refused: z.literal(true).optional(), status: z.unknown().optional(), agent: z.unknown().optional() }).parse(out);

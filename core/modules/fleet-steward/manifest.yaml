@@ -72,9 +72,9 @@ routines:
     title: "Owner tasks: re-triage"
     agent: fleet-steward
     description: |
-      Now {{timestamp}}. `fleet_status` lists the owner's open tasks untouched for 48 hours (`owner_stale`, at most 20, oldest
-      first). Follow your owner-triage skill's "Closing on evidence" for each: close one its source shows handled, with the
-      evidence, and cancel duplicates. Then close this task with the counts.
+      Now {{timestamp}}. `fleet_status` lists the owner's open tasks untouched for 48 hours (`owner_stale`, 20 at a time;
+      while `more`, read on with `owner_after` the last number). Follow your owner-triage skill's "Closing on evidence" for
+      each: close one its source shows handled, with the evidence, and cancel duplicates. Then close this task with the counts.
     concurrency: skip_if_active
     schedules:
       - { schedule: "40 */6 * * *", timezone: "${settings.timezone}", label: "every 6 hours" }

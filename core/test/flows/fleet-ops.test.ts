@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
-import { TaskId, type AgentId } from "../../src/kinds/index.ts";
-import { agentReview, createTask, fleetStatus, syncModuleSubscriptions, type Delivered } from "../../src/work/index.ts";
+import { AttemptId, TaskId, UserId, type AgentId } from "../../src/kinds/index.ts";
+import { agentReview, close, createTask, fleetStatus, syncModuleSubscriptions, type Delivered } from "../../src/work/index.ts";
 import { isLocalCore } from "../../src/loop/index.ts";
-import { world, type World } from "../fixture.ts";
+import { external, world, type World } from "../fixture.ts";
 import { settingsWorld } from "../settings-fixture.ts";
 import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
@@ -209,3 +209,41 @@ test("the settler pauses a failing routine with change_settings from what fleet_
   expect(isLocalCore("change_settings")).toBe(false);
   expect(isLocalCore("fleet_status")).toBe(true);
 }, 60_000);
+
+test("closing the settler's question task releases the asking task's wait", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  const b = await l.agent("b");
+  const asking = await fromSchedule(l, b, "a routine run");
+  let got: unknown;
+  l.replyAs(b, { events: calls(call("q1", "core__ask", { question: "Which repo?" })) }, { events: answer("Carried on.") });
+  l.replyAs(steward, { events: answer("Looking.") });
+  const settle = await until("the question task", async () => (await l?.q("select id from core.tasks where assignee_agent_id = $1", [steward]))?.[0]?.id);
+  await l.settled(TaskId.parse(settle));
+  await l.tx((t) => close(t, TaskId.parse(settle), "cancelled", l?.owner ?? external));
+  await until("the asking task resumes", async () => (await l?.attempts(asking))?.[0]?.state === "done");
+  got = (await l.q("select status from core.tasks where id = $1", [asking]))[0].status;
+  expect(got).toBe("open");
+  expect(JSON.stringify(inputOf(l.bodies(b).at(-1)))).toContain("No answer came before the question expired");
+}, 30_000);
+
+test("the settler moves a task an agent handed to the owner, never one the owner filed, and pages the owner's stale tasks", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  const b = await l.agent("b");
+  const owner = UserId.parse(z.object({ user: z.string() }).parse(l.owner).user);
+  const handed = await l.tx((t) => createTask(t, { title: "run the audit command", assignee: { user: owner }, by: { kind: "agent", agent: b, attempt: AttemptId.parse("x") }, authority: "owner" }));
+  const own = await l.tx((t) => createTask(t, { title: "my own errand", assignee: { user: owner }, by: l?.owner ?? external, authority: "owner" }));
+  await l.q("update core.tasks set updated_at = now() - interval '3 days' where id = any($1)", [[handed, own]]);
+  const [nh, no] = [await numberOf(l, handed), await numberOf(l, own)];
+  l.replyAs(steward, { events: calls(call("a1", "core__task_assign", { task: nh, to: "b" }), call("a2", "core__task_assign", { task: no, to: "b" })) }, { events: answer("Moved.") });
+  l.replyAs(b, { events: answer("On it.") });
+  const run = await l.task(steward, { title: "Fleet Ops: check" });
+  await l.settled(run);
+  expect(outputs(l.bodies(steward)[1])).toEqual([`task #${nh} reassigned to b`, expect.stringContaining("not_yours")]);
+  // The owner's stale tasks page by number: the first page's last number reads on.
+  const first = await l.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
+  expect(first.owner_stale.items.map((t) => t.number)).toEqual([no]);
+  const next = await l.tx((x) => fleetStatus(x.tx, x.ws, new Date(), no));
+  expect(next.owner_stale.items).toEqual([]);
+}, 30_000);
