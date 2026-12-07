@@ -12,7 +12,7 @@ import { next, type LoopState } from "./decide.ts";
 import { createProgress } from "./progress.ts";
 import { fence } from "./fence.ts";
 import { parse, type ParseTurn } from "./parse.ts";
-import { suspends, type Item } from "./render.ts";
+import { fromComputer, suspends, type Item } from "./render.ts";
 import type { CodeSession } from "../sandbox/index.ts";
 import type { DeployPort, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
 import type { StreamBus } from "./stream.ts";
@@ -30,14 +30,14 @@ export { resultText } from "./dispatch.ts";
 export const PAUSE_MS = 5 * 60_000;
 // An engineer run (one granted code_session) whose only tool calls were the core's status calls (`status` in its table) made
 // no work, so a report built from any other read (GitHub, Glean) is work. Its retries are legacy's six tries less the first.
-const NO_WORK_RETRIES = 5;
+export const NO_WORK_RETRIES = 5;
 // The same read made this many times since the last write moves the run to a fresh routing session (and again at each multiple).
 const REROUTE_AFTER = 3;
 const NO_WORK_CONTINUE = "You wrote a message and stopped, but nothing is done: do the work now (run code_session), or close, block or hand off the task, and then report what you did.";
 // A model call the provider refused for its key or sign-in ends the run: waiting five minutes would only repeat it, and the chat would say "working" forever.
 class AuthEnd extends Error {}
 const AUTH_STOPPED = "I couldn't think just now: the model provider didn't accept its key or sign-in. Reconnect it in Settings > Model and provider, then send this again.";
-const NO_WORK_STOPPED = "**Stopped before finishing:** the run stopped after only writing a message, with no code change. Say continue to try again.";
+export const NO_WORK_STOPPED = "**Stopped before finishing:** the run stopped after only writing a message, with no code change. Say continue to try again.";
 // A run ending with nothing said, closed or armed, on a task its agent still holds, after a wake or a refused call, goes back
 // once: the follow-up it was woken for, or the one a refused call left, would otherwise be dropped without a word.
 const SILENT_END = (why: string) =>
@@ -136,7 +136,7 @@ export function createBody(d: BodyDeps): AttemptBody {
       // A model or effort the owner set on this task wins over its agent's pick, on the provider it was picked for.
       const ex = row.executor && (!row.executor.provider || row.executor.provider === models.provider()) ? row.executor : undefined;
       const pick = { model: ex?.model ?? own.model, effort: ex?.effort ?? own.effort };
-      const offered = ctx.tools;
+      const offered = ctx.tools.filter((t) => !fromComputer(t));
       const schemas = offered.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
       // A run that makes no progress is stopped (progress.ts).
       const progress = createProgress({ now: d.now });

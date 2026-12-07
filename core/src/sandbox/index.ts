@@ -2,7 +2,7 @@ export { checkVerdict, codeStatus, desiredRun, sandboxStep, type ItemOwner, type
 
 export { sandboxCaller, verifySandboxToken } from "./token.ts";
 export { codeHostFor, githubCodeHost, localCodeHost, repoScope, type CodeHost } from "./codehost.ts";
-export { gitCache, type GitCache } from "./git.ts";
+export { gitCache, stagedRef, type GitCache } from "./git.ts";
 export { globRe, KeptEntry } from "./repair.ts";
 export { type GatewayDeps } from "./gateway.ts";
 export { readTools } from "./tools.ts";
@@ -25,5 +25,5 @@ export { publishParts, type Branch, type Part, type Ship } from "./publish.ts";
 export { localChanges, LocalRefused, type LocalChanges } from "./local-changes.ts";
 export { serveAgentMcp, type AgentCalls, type AgentTool } from "./agent-mcp.ts";
 export { INPUT_WAIT_MS, serveAck, serveInput, type AgentInbox, type AgentInput } from "./agent-input.ts";
-export { agentRuns, agentVolume, THREAD_RUNS, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "./agent-run.ts";
+export { agentRuns, agentVolume, mentionedRepos, THREAD_RUNS, type AgentRunAsk, type AgentRunEnd, type AgentRuns, type Named } from "./agent-run.ts";
 export { stallJudge, WINDOW_MS, type Step } from "./stall.ts";

@@ -22,7 +22,8 @@ export type HarnessOpts = {
 };
 /** `poll` answers the comments not yet read, held open a while for one to arrive; `read` says which the turn has read. */
 export type Inbox = { poll(signal: AbortSignal): Promise<{ id: string; text: string }[]>; read(ids: string[]): Promise<void> };
-export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string };
+// `steps`: the work a Codex turn did in its box (commands, file changes, web searches), never its MCP calls (the kernel counts those).
+export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string; steps?: number };
 export type Harness = { name: "codex" | "claude"; run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> };
 
 // An adapter writes the session id here the moment it knows it, so it travels in the checkpoint's harness.tar.

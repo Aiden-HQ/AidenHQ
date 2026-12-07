@@ -74,7 +74,7 @@ async function turn(env: Record<string, string>, inbox: Inbox) {
 test("a comment that arrives mid-turn is steered into it and acknowledged once its message is read", async () => {
   const { inbox, acked } = scripted([[{ id: "c1", text: "Also check staging." }]]);
   const r = await turn({ FAKE_CODEX_MODE: "steer", FAKE_CODEX_STEERS: "1" }, inbox);
-  expect(r.result).toEqual({ exit: "done", final: "all done", session: "thr-1" });
+  expect(r.result).toMatchObject({ exit: "done", final: "all done", session: "thr-1" });
   // Sent as the running turn's steer, naming that turn.
   expect(r.steers).toEqual([{ threadId: "thr-1", expectedTurnId: "turn-1", input: [{ type: "text", text: "Also check staging.", text_elements: [] }] }]);
   expect(acked).toEqual([["c1"]]);
