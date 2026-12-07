@@ -215,6 +215,10 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       if (cred.kind === "header" && typeof auth === "object" && "header" in auth) return { [auth.header]: `${auth.prefix ?? ""}${cred.value}` };
       return undefined;
     },
+    async pathToken(b) {
+      const cred = await get(b.connection, b.account);
+      return cred?.kind === "path_token" ? cred.value : undefined;
+    },
     async put(borrower, account, token, still) {
       const connection = lender(borrower);
       if (!ACCOUNT.test(account)) throw new Error(`bad account name ${account}`);
