@@ -278,3 +278,13 @@ describe("manifest", () => {
     ]);
   });
 });
+
+describe("oauth scope groups", () => {
+  const withScopes = (scopes: Record<string, unknown>) =>
+    base({ connections: { demo: { transport: { kind: "http", base: "https://api.example.test", auth: { oauth: { register: "dynamic", scopes } } }, tools: { read: ["list"], write: [], destructive: [] } } } });
+  test("labels and the ticked-by-default groups must name an optional group", () => {
+    expect(errorsOf(withScopes({ always: ["read"], optional: { write: ["post"] }, labels: { write: "Post as you" }, recommended: ["write"] }))).toEqual([]);
+    expect(errorsOf(withScopes({ always: ["read"], optional: { write: ["post"] }, labels: { nope: "x" } })).join("\n")).toContain("nope is not one of the optional scope groups");
+    expect(errorsOf(withScopes({ always: ["read"], optional: { write: ["post"] }, recommended: ["nope"] })).join("\n")).toContain("nope is not one of the optional scope groups");
+  });
+});

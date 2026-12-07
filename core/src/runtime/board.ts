@@ -112,7 +112,8 @@ const pastedSecret = (c: Connection): string | undefined => {
  * token the kernel holds) is `internal`: no tile while it works, and one when it has a problem.
  */
 export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>, board: URL | undefined): ConnectionDecl[] {
-  return [...modules].flatMap((m) =>
+  const mods = [...modules];
+  return mods.flatMap((m) =>
     Object.entries(m.manifest.connections ?? {}).map(([name, c]): ConnectionDecl => {
       const added = m.name === ADDED_MODULE;
       const base = { name, module: m.name, title: c.title ?? m.manifest.title, kind: "connection" as const, ...(c.accounts === "many" ? { many: true } : {}), ...(added ? { added: true } : {}) };
@@ -129,7 +130,10 @@ export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>,
       const redirect = s.route.https_only ? "https" : s.route.loopback_only ? "loopback" : oauth?.register === "dynamic" ? "register" : "preregistered";
       const route = resolveRoute({ redirect, ...(s.route.named_host ? { namedHost: true } : {}), ...(board ? { board } : {}), host: board?.host ?? "", signedBefore: false, ...(s.route.also_loopback ? { alsoLoopback: true } : {}) });
       const mode = adapter ? "qr" : oauth?.device ? "device" : oauth ? "redirect" : "none";
-      const groups = Object.keys(oauth?.scopes.optional ?? {});
+      const optional = oauth?.scopes.optional ?? {};
+      // Ticked to start: the module's recommended groups, and a group named for a loaded module that requires this one (github's `ci` while the ci module runs its runners).
+      const wanted = (id: string) => oauth?.scopes.recommended?.includes(id) === true || mods.some((x) => x.name === id && x.manifest.requires?.includes(m.name) === true);
+      const groups = Object.entries(optional).map(([id, scopes]) => ({ id, label: oauth?.scopes.labels?.[id] ?? id, scopes, on: wanted(id) }));
       return { ...base, why: s.missing, signin: { id: s.id, label: s.label, callbackPath: s.callback_path ?? `/${s.id}/callback`, mode, ...(s.phone ? { phone: true } : {}), ...(groups.length ? { groups } : {}), route } };
     }),
   );

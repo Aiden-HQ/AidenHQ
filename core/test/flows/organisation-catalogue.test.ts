@@ -95,10 +95,10 @@ test("Polygon's read-only Slack app offers no write scope group, your own app do
   const vault = h.vault.vault;
   vault.put("secrets/slack/slack_client_id", "111111.222222");
   const scopes = (url: string) => (query(url).get("user_scope") ?? query(url).get("scope") ?? "").split(/[ ,]/);
-  expect(scopes((await start(h, "slack", ["write"])).url)).toContain("chat:write");
+  expect(scopes((await start(h, "slack", ["post", "react"])).url)).toEqual(expect.arrayContaining(["chat:write", "reactions:write"]));
 
   expect(await choose(h, "polygon")).not.toHaveProperty("kind");
-  const shared = scopes((await start(h, "slack", ["write"])).url);
+  const shared = scopes((await start(h, "slack", ["post", "react"])).url);
   expect(shared.length).toBeGreaterThan(1);
   expect(shared.filter((s) => /:write$/.test(s))).toEqual([]);
 }, 120_000);

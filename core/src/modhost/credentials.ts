@@ -28,9 +28,13 @@ export type CredentialStore = Credentials & {
   // Whether calls naming no account get nothing: no default account, or its token no longer matches the connection's
   // destination. Always false for a connection that holds no credentials.
   unbound(connection: string): Promise<boolean>;
+  // Whether the default account was granted to another sign-in app than the one configured now (a `client_bound` connection after the owner pasted another client id).
+  appChanged(connection: string): Promise<boolean>;
   // Deletes the account and returns the token it held, so the caller can revoke it at the vendor.
   remove(connection: string, account: string): Promise<StoredToken | undefined>;
   accounts(connection: string): Promise<{ account: string; isDefault: boolean }[]>;
+  // The scopes the default account's saved grant records, read as saved (nothing is refreshed, no status moves); undefined with no grant or none recorded.
+  grantedScopes(connection: string): Promise<string[] | undefined>;
   // Whether the connection's calls carry a sign-in or key (its own or the one it borrows); false for `auth: none` and
   // pairing, whose callers name no saved account.
   signsIn(connection: string): boolean;
@@ -119,7 +123,15 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     const c = connOf(connection);
     const auth = c ? authOf(c) : "none";
     if (typeof auth === "object" && !("oauth" in auth) && tooShort(t.access_token)) return false;
-    return t.endpoint === b.endpoint && t.resource === b.resource && t.tenant === b.tenant && t.auth === b.auth;
+    return t.endpoint === b.endpoint && t.resource === b.resource && t.tenant === b.tenant && t.auth === b.auth && !appChanged(connection, t);
+  };
+  // A `client_bound` grant made with a client id other than the one configured now. No configured id, or a grant that records none, compares nothing.
+  const appChanged = (connection: string, t: StoredToken) => {
+    const c = connOf(connection);
+    const auth = c ? authOf(c) : "none";
+    const spec = typeof auth === "object" && "oauth" in auth && auth.oauth.client_bound ? auth.oauth.client : undefined;
+    const now = spec?.id_secret ? d.vault.get(`secrets/${d.registry.ownerOf(connection)?.name ?? ""}/${spec.id_secret}`) : undefined;
+    return Boolean(now && t.client_id && now !== t.client_id);
   };
 
   // Every connection that signs with this one's credentials reports the same status. All their rows are locked first,
@@ -293,6 +305,19 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       const account = await resolve(connection);
       const t = account ? read(connection, account) : undefined;
       return !t || !bound(connection, t);
+    },
+    async grantedScopes(borrower) {
+      const connection = lender(borrower);
+      const account = await resolve(connection);
+      const t = account ? read(connection, account) : undefined;
+      const scopes = t?.scope ? t.scope.split(/[\s,]+/).filter(Boolean) : [];
+      return scopes.length ? scopes : undefined;
+    },
+    async appChanged(borrower) {
+      const connection = lender(borrower);
+      const account = await resolve(connection);
+      const t = account ? read(connection, account) : undefined;
+      return t !== undefined && appChanged(connection, t);
     },
     async remove(borrower, account) {
       const connection = lender(borrower);

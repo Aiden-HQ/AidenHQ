@@ -57,6 +57,11 @@ const PlanRequest = z.strictObject({
   headers: z.record(z.string(), z.string()).optional(),
   body: z.unknown().optional(),
   body_base64: z.string().optional(),
+  // A read-back after the write: in the JSON answer, the list at `at` (or, with `each`, the lists at `each` in every item of the array at `at`)
+  // must hold `includes` somewhere. An answer that proves it did not (a list without it) fails the write with `why` (Gmail answers a label change
+  // 200 and may leave the thread as it was); an answer that proves nothing (not JSON, no such list) leaves the write unknown. `omitted: "empty"`: the
+  // vendor leaves an empty list out of an item (Gmail omits `labelIds` from a message with none), so an item without it holds nothing.
+  expect: z.strictObject({ at: z.string(), each: z.string().optional(), omitted: z.literal("empty").optional(), includes: z.string().min(1), why: z.string().min(1).max(200) }).optional(),
 });
 export type PlanRequest = z.infer<typeof PlanRequest>;
 const Webpush = z.strictObject({
@@ -431,6 +436,8 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
   }
   const scoped = new Set([...recipients(verify), ...(verify.content ? [verify.content] : [])].filter((pt) => pt.route !== undefined && fieldAt(args, pt.arg) !== undefined));
   for (const [i, req] of plan.requests.entries()) {
+    // A read-back is the last request: it proves what the requests before it wrote, so none of them is left out of its verdict.
+    if (req.expect !== undefined && (req.method !== "GET" || i !== 1 || plan.requests.length !== 2)) return `request ${i}: a read-back is the second request of a plan of exactly two: the one write it proves, then a GET`;
     if (openers.has(i)) continue;
     for (const ref of refsOf(req)) {
       const at = refIndex(ref);

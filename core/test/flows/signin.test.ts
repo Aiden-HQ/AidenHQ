@@ -36,6 +36,7 @@ connections:
   sgn-dyn: ${mcp("{ oauth: { register: dynamic, scopes: { always: [read] } } }", "many")}
   sgn-glean: ${mcp("{ oauth: { register: dynamic, scopes: { always: [read] } } }")}
   sgn-google: ${mcp("{ oauth: { register: preregistered, client: { id_secret: google_id, secret_secret: google_secret }, scopes: { always: [read] } } }")}
+  sgn-bound: ${mcp("{ oauth: { register: preregistered, client_bound: true, client: { id_secret: bound_id }, scopes: { always: [read] } } }")}
   sgn-device: ${mcp("{ oauth: { register: preregistered, device: true, client: { id_secret: device_id }, scopes: { always: [read] } } }")}
   sgn-public: ${mcp("{ oauth: { register: preregistered, device: true, client: { id: \"${settings.public_client}\" }, scopes: { always: [read] } } }")}
   sgn-borrow: ${mcp("{ credential: sgn-public }")}
@@ -45,6 +46,7 @@ signins:
   - { id: sgn-dyn, label: Dyn, connection: sgn-dyn, route: {}, missing: not connected, stopped: stopped }
   - { id: glean, label: Glean, connection: sgn-glean, route: {}, callback_path: /callback, missing: not connected, stopped: stopped }
   - { id: google, label: Google, connection: sgn-google, route: { named_host: true }, missing: not connected, stopped: stopped }
+  - { id: sgn-bound, label: Bound, connection: sgn-bound, route: {}, missing: not connected, stopped: stopped }
   - { id: sgn-device, label: Device, connection: sgn-device, route: {}, missing: not connected, stopped: stopped }
   - { id: sgn-public, label: Public, connection: sgn-public, route: {}, missing: not connected, stopped: stopped }
 settings:
@@ -69,6 +71,7 @@ async function setup(o: { probeKey?: string; expiresIn?: number; openid?: boolea
   w.vault.put("secrets/sgnvendor/google_id", "google-client");
   w.vault.put("secrets/sgnvendor/google_secret", "google-secret-value");
   w.vault.put("secrets/sgnvendor/device_id", "device-client");
+  w.vault.put("secrets/sgnvendor/bound_id", "app-one");
   const http = w.core.http;
   if (!http) throw new Error("no http listener");
   // The kernel's identity on the same database and secret: the owner signs in for real (password and TOTP).
@@ -101,6 +104,35 @@ async function setup(o: { probeKey?: string; expiresIn?: number; openid?: boolea
   return { w, v, http, cookie, post, authorize, land, connect, status: (c: string) => w.q("select status, problem from core.connections where workspace_id = $1 and name = $2", [w.ws, c]).then((r) => r[0]) };
 }
 const tokenFile = (w: HostWorld, c: string, a: string) => join(w.vault.dir, "connections", w.ws, c, `${a}.json`);
+
+test("a client-bound grant reads as signed out once the owner pastes another app's client id, and Connect again signs in with the new one", async () => {
+  const s = await setup();
+  await s.connect("sgn-bound");
+  expect(await s.status("sgn-bound")).toEqual({ status: "connected", problem: null });
+  expect((await s.w.host.credentials.get("sgn-bound"))?.value).toBeTruthy();
+  // The same id pasted again changes nothing.
+  expect(await s.w.host.saveSecret("sgnvendor", "bound_id", "app-one")).toEqual({ ok: true });
+  expect((await s.status("sgn-bound"))?.status).toBe("connected");
+  // Another app: the old grant is never sent, and the tile says why.
+  expect(await s.w.host.saveSecret("sgnvendor", "bound_id", "app-two")).toEqual({ ok: true });
+  expect(await s.status("sgn-bound")).toEqual({ status: "needs_connect", problem: "Your Sign-in vendor app changed since it was connected: Connect again" });
+  expect(await s.w.host.credentials.get("sgn-bound")).toBeUndefined();
+  // Connect again signs in as the new app, and the connection is whole again.
+  const again = await s.authorize("sgn-bound");
+  expect(again.start.searchParams.get("client_id")).toBe("app-two");
+  expect((await s.land(again.back)).status).toBe(200);
+  expect(await s.status("sgn-bound")).toEqual({ status: "connected", problem: null });
+  // A tab opened for the app the owner has since replaced never saves over the new grant.
+  const staleTab = await s.authorize("sgn-bound");
+  await s.w.host.saveSecret("sgnvendor", "bound_id", "app-three");
+  const stale = await s.land(staleTab.back);
+  expect(stale.status).not.toBe(200);
+  expect(await s.status("sgn-bound")).toMatchObject({ status: "needs_connect" });
+  // A connection that is not client-bound keeps its grant when its client id changes (the app it was granted with still refreshes it).
+  await s.connect("sgn-google");
+  s.w.vault.put("secrets/sgnvendor/google_id", "another-google-client");
+  expect((await s.w.host.credentials.get("sgn-google"))?.value).toBeTruthy();
+});
 
 test("fresh connect and reconnect", async () => {
   const s = await setup();
@@ -430,4 +462,18 @@ test("a vendor's sign-in dialect: comma scopes, opt-in groups, extra parameters,
   expect((await s.w.host.credentials.get("sgn-dialect"))?.value).toMatch(/^at-/);
   const more = await s.authorize("sgn-dialect", { groups: ["write"] });
   expect(more.start.searchParams.get("scope")).toBe("read,more,post,offline_access");
+});
+
+test("access() says which optional groups the saved grant already holds, read as saved", async () => {
+  const s = await setup();
+  const { signin, credentials } = s.w.host;
+  // No grant, nothing to start the picker from.
+  expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false });
+  await credentials.put("sgn-dialect", "default", { access_token: "tok-1234567890-1234567890", scope: "read,more,offline_access" });
+  expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false, granted: [] });
+  await credentials.put("sgn-dialect", "default", { access_token: "tok-1234567890-1234567890", scope: "read,more,post,offline_access" });
+  expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false, granted: ["write"] });
+  // A grant that records no scopes says nothing (the recommended set stands in).
+  await credentials.put("sgn-dialect", "default", { access_token: "tok-1234567890-1234567890" });
+  expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false });
 });
