@@ -1,0 +1,327 @@
+{
+ "board": {
+  "kind": "table",
+  "cols": [
+   "board_id integer",
+   "name text",
+   "type text",
+   "project_keys text[]",
+   "filter_id text",
+   "filter_jql text",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint"
+  ]
+ },
+ "board_sprint": {
+  "kind": "table",
+  "cols": [
+   "board_id integer",
+   "sprint_id integer",
+   "state text",
+   "start_date timestamp with time zone",
+   "end_date timestamp with time zone",
+   "complete_date timestamp with time zone",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint"
+  ]
+ },
+ "board_sprints": {
+  "kind": "view",
+  "cols": [
+   "board_id integer",
+   "sprint_id integer",
+   "state text",
+   "start_date timestamp with time zone",
+   "end_date timestamp with time zone",
+   "complete_date timestamp with time zone",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint"
+  ]
+ },
+ "boards": {
+  "kind": "view",
+  "cols": [
+   "board_id integer",
+   "name text",
+   "type text",
+   "project_keys text[]",
+   "filter_id text",
+   "filter_jql text",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint"
+  ]
+ },
+ "change": {
+  "kind": "table",
+  "cols": [
+   "seq bigint",
+   "entity text",
+   "entity_id text",
+   "scope text",
+   "field text",
+   "old_value text",
+   "new_value text",
+   "url text",
+   "observed_at timestamp with time zone"
+  ]
+ },
+ "changes": {
+  "kind": "view",
+  "cols": [
+   "seq bigint",
+   "entity text",
+   "entity_id text",
+   "scope text",
+   "field text",
+   "old_value text",
+   "new_value text",
+   "url text",
+   "observed_at timestamp with time zone",
+   "baseline boolean"
+  ]
+ },
+ "confluence_page": {
+  "kind": "table",
+  "cols": [
+   "page_id text",
+   "space text",
+   "title text",
+   "url text",
+   "owner_id text",
+   "owner_name text",
+   "last_modified_by text",
+   "created_at_src timestamp with time zone",
+   "source_updated_at timestamp with time zone",
+   "version text",
+   "body_excerpt text",
+   "summary text",
+   "summary_rev text",
+   "summary_model text",
+   "summary_prompt text",
+   "summarized_at timestamp with time zone",
+   "summary_error text",
+   "tsv tsvector",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint"
+  ]
+ },
+ "confluence_pages": {
+  "kind": "view",
+  "cols": [
+   "page_id text",
+   "space text",
+   "title text",
+   "url text",
+   "owner_id text",
+   "owner_name text",
+   "last_modified_by text",
+   "created_at_src timestamp with time zone",
+   "source_updated_at timestamp with time zone",
+   "version text",
+   "body_excerpt text",
+   "summary text",
+   "summary_rev text",
+   "summary_model text",
+   "summary_prompt text",
+   "summarized_at timestamp with time zone",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint",
+   "tsv tsvector"
+  ]
+ },
+ "issue": {
+  "kind": "table",
+  "cols": [
+   "key text",
+   "project text",
+   "issue_type text",
+   "summary text",
+   "description text",
+   "description_truncated boolean",
+   "status text",
+   "status_category text",
+   "assignee_id text",
+   "assignee text",
+   "reporter_id text",
+   "priority text",
+   "labels text[]",
+   "fix_versions text[]",
+   "parent_key text",
+   "sprint text",
+   "sprint_ids integer[]",
+   "due_date date",
+   "resolution text",
+   "resolved_at timestamp with time zone",
+   "created_at_src timestamp with time zone",
+   "source_updated_at timestamp with time zone",
+   "url text",
+   "deleted boolean",
+   "story_points double precision",
+   "tsv tsvector",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint"
+  ]
+ },
+ "issue_change": {
+  "kind": "table",
+  "cols": [
+   "issue_key text",
+   "entry_no integer",
+   "item_no integer",
+   "project text",
+   "changed_at timestamp with time zone",
+   "author_id text",
+   "author text",
+   "field text",
+   "field_id text",
+   "from_id text",
+   "from_value text",
+   "to_id text",
+   "to_value text",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint"
+  ]
+ },
+ "issue_changelog": {
+  "kind": "view",
+  "cols": [
+   "issue_key text",
+   "project text",
+   "changed_at timestamp with time zone",
+   "field text",
+   "from_value text",
+   "to_value text",
+   "from_id text",
+   "to_id text",
+   "author_id text",
+   "author text",
+   "field_id text",
+   "entry_no integer",
+   "item_no integer",
+   "seq bigint",
+   "ingested_at timestamp with time zone",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone"
+  ]
+ },
+ "issue_changelog_sync": {
+  "kind": "table",
+  "cols": [
+   "issue_key text",
+   "synced_for timestamp with time zone",
+   "fields_key text",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint"
+  ]
+ },
+ "issues": {
+  "kind": "view",
+  "cols": [
+   "key text",
+   "project text",
+   "issue_type text",
+   "summary text",
+   "description text",
+   "description_truncated boolean",
+   "status text",
+   "status_category text",
+   "assignee_id text",
+   "assignee text",
+   "reporter_id text",
+   "priority text",
+   "labels text[]",
+   "fix_versions text[]",
+   "parent_key text",
+   "sprint text",
+   "sprint_ids integer[]",
+   "due_date date",
+   "resolution text",
+   "resolved_at timestamp with time zone",
+   "created_at_src timestamp with time zone",
+   "source_updated_at timestamp with time zone",
+   "url text",
+   "deleted boolean",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint",
+   "tsv tsvector",
+   "story_points double precision"
+  ]
+ },
+ "scope": {
+  "kind": "table",
+  "cols": [
+   "scope text",
+   "baselined_at timestamp with time zone",
+   "cursor text",
+   "updated_at timestamp with time zone"
+  ]
+ },
+ "sprint": {
+  "kind": "table",
+  "cols": [
+   "sprint_id integer",
+   "board_id integer",
+   "name text",
+   "state text",
+   "start_date timestamp with time zone",
+   "end_date timestamp with time zone",
+   "complete_date timestamp with time zone",
+   "goal text",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint"
+  ]
+ },
+ "sprints": {
+  "kind": "view",
+  "cols": [
+   "sprint_id integer",
+   "board_id integer",
+   "name text",
+   "state text",
+   "start_date timestamp with time zone",
+   "end_date timestamp with time zone",
+   "complete_date timestamp with time zone",
+   "goal text",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint"
+  ]
+ },
+ "users": {
+  "kind": "table",
+  "cols": [
+   "user_id text",
+   "handle text",
+   "display_name text",
+   "email text",
+   "is_bot boolean",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint"
+  ]
+ }
+}

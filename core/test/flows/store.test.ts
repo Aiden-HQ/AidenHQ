@@ -23,6 +23,30 @@ test("migrate applies once and refuses an edited migration", async () => {
   }
 });
 
+test("migrate applies an unapplied file numbered below the newest applied one, in number order", async () => {
+  const db = await emptyDb();
+  try {
+    const dir = mkdtempSync(join(tmpdir(), "core-migrations-"));
+    const at = pathToFileURL(`${dir}/`);
+    const put = (name: string, sql: string) => writeFileSync(join(dir, name), sql);
+    put("0001_a.sql", "create table out_of_order (n int);");
+    put("0004_d.sql", "insert into out_of_order values (4);");
+    expect((await migrate(db.store, at)).applied).toEqual(["0001_a.sql", "0004_d.sql"]);
+    // Two lanes' files merge afterwards, numbered below the newest applied; the later one needs the earlier one's column.
+    put("0002_b.sql", "alter table out_of_order add column note text;");
+    put("0003_c.sql", "insert into out_of_order values (3, 'c');");
+    expect((await migrate(db.store, at)).applied).toEqual(["0002_b.sql", "0003_c.sql"]);
+    const rows = await db.store.tx((tx) => tx.query("select id from core_meta.migrations order by applied_at, id"));
+    expect(rows.rows.map((r) => r.id)).toEqual([1, 4, 2, 3]);
+    expect((await migrate(db.store, at)).applied).toEqual([]);
+    // An applied file still may not change.
+    put("0002_b.sql", "alter table out_of_order add column note text; ");
+    await expect(migrate(db.store, at)).rejects.toThrow(/0002_b\.sql was edited after it was applied/);
+  } finally {
+    await db.drop();
+  }
+});
+
 test("two concurrent migrators apply each file once", async () => {
   const db = await emptyDb();
   try {

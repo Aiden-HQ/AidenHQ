@@ -18,7 +18,8 @@ export type LoadedSource = { module: string; connection: string; decl: ParsedSou
 // while `holds()` says the lease holds and ends when `signal` aborts.
 export type SourceCalls = {
   scopes(src: LoadedSource, account: string, deadlineMs: number): Promise<unknown>;
-  start(src: LoadedSource, account: string, scope: string, since: Date | "now", deadlineMs: number): Promise<unknown>;
+  // `now` is the instant the kernel took as "now" (a new scope's `live_since`): a module times a cursor from now by it.
+  start(src: LoadedSource, account: string, scope: string, since: Date | "now", deadlineMs: number, now: Date): Promise<unknown>;
   fetch(src: LoadedSource, account: string, scope: string, from: FetchFrom, mode: Walk, state: Record<string, unknown>, deadlineMs: number): Promise<unknown>;
   // Routing's settle run: whether the source excludes the summoned conversation (`ok` or `excluded`).
   summonCheck(src: LoadedSource, account: string, input: { conversation: string; message: string }, deadlineMs: number): Promise<unknown>;
@@ -178,9 +179,9 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     if (s.state === "starting") {
       // S2: the live cursor is taken before any history page is read, so nothing between the two is missed.
       const liveSince = deps.now();
-      const live = await leased(ctx, () => startCursor(deps, src, key, "now", deadline()));
+      const live = await leased(ctx, () => startCursor(deps, src, key, "now", deadline(), liveSince));
       if ("windowExpired" in live) return fail("the vendor refused a cursor from now");
-      const history = s.historyDays > 0 ? await leased(ctx, () => startCursor(deps, src, key, new Date(liveSince.getTime() - s.historyDays * DAY), deadline())) : null;
+      const history = s.historyDays > 0 ? await leased(ctx, () => startCursor(deps, src, key, new Date(liveSince.getTime() - s.historyDays * DAY), deadline(), liveSince)) : null;
       // The live cursor and, when the vendor lists only from `earliest`, the uncovered range commit together.
       const expired = history && "windowExpired" in history ? history.windowExpired.earliest : undefined;
       const r = await deps.store.tx(async (tx) => {
@@ -212,7 +213,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
         // Recorded only while this pass still owns the scope.
         await deps.store.tx(async (tx) => {
           const cur = await loadScope(tx, ws, key, { lock: true });
-          if (cur?.liveRun === ctx.runId) await disposition(tx, ws, subjectOf(key), { outcome: "too_large", why: "the scope's module state would exceed 8 MiB", detail: {} });
+          if (cur?.liveRun === ctx.runId) await disposition(tx, ws, subjectOf(key), { outcome: "too_large", why: "the scope's module state would exceed 8 MiB", detail: {} }, { key });
         });
         return fail("the scope's module state would exceed 8 MiB");
       }
@@ -232,7 +233,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
       });
       if ("kind" in out) {
         if (out.code === "too_large") {
-          await deps.store.tx((tx) => disposition(tx, ws, subjectOf(key), { outcome: "too_large", why: out.why, detail: {} }));
+          await deps.store.tx((tx) => disposition(tx, ws, subjectOf(key), { outcome: "too_large", why: out.why, detail: {} }, { key }));
           return fail(out.why);
         }
         return stop;
@@ -275,8 +276,8 @@ async function repair(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: Loa
   return "kind" in r ? stop : { done: false, stop: false, rows: 0 };
 }
 
-async function startCursor(deps: SourcesDeps, src: LoadedSource, key: SourceKey, since: Date | "now", deadlineMs: number) {
-  return StartResult.parse(await deps.calls.start(src, key.account, key.scope, since, deadlineMs));
+async function startCursor(deps: SourcesDeps, src: LoadedSource, key: SourceKey, since: Date | "now", deadlineMs: number, now = deps.now()) {
+  return StartResult.parse(await deps.calls.start(src, key.account, key.scope, since, deadlineMs, now));
 }
 
 // The scheduler's due pass: one run per due scope, spawned in the transaction that sets `live_run`, so a scope never
@@ -414,8 +415,8 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   const s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false }));
   if (!s) return refuse("unknown_scope", "no such scope");
   const open = await deps.store.pool.query(
-    "select detail from core.dispositions where workspace_id = $1 and subject = $2 and outcome = 'window_expired' and resolved_at is null order by at desc limit 1",
-    [ws, subjectOf(key)],
+    "select detail from core.dispositions where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and outcome = 'window_expired' and resolved_at is null order by at desc limit 1",
+    [ws, key.source, key.account, key.scope],
   );
   const range = z.object({ from: z.string(), to: z.string() }).safeParse(open.rows[0]?.detail);
   if (!range.success) return refuse("nothing_to_resync", "the scope has no uncovered range");

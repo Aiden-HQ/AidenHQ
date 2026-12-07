@@ -41,6 +41,8 @@ agents:
         - github_pr_threads
         - github_pr_thread_reply
         - github_pr_thread_resolve
+      # Logs, metrics and traces when Grafana Cloud is connected (legacy: the runner's grafana-read job capability).
+      grafana?: read
       code_review?:
         - code_review_findings
         - code_review_resolve

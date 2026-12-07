@@ -7,6 +7,9 @@ import type { Json } from "./module.ts";
 
 const Json: z.ZodType<Json> = z.lazy(() => z.union([z.null(), z.boolean(), z.number(), z.string(), z.array(Json), z.record(z.string(), Json)]));
 
+// The one JSON schema modules parse untrusted values with.
+export const JsonSchema = Json;
+
 const iso = z.iso.datetime({ offset: true });
 // Identifiers the kernel puts into generated SQL: lowercase, short, never quoted.
 export const Ident = z.string().regex(/^[a-z_][a-z0-9_]{0,62}$/, "use lowercase letters, digits and _ (at most 63)");
@@ -17,7 +20,7 @@ export const COLUMN_TYPES = ["text", "boolean", "integer", "bigint", "numeric", 
 
 // The columns the kernel adds to every table (and the two tables it adds to every schema): a module may not declare them.
 export const HOST_COLUMNS = ["workspace_id", "baseline", "first_seen_at", "ingested_at", "seq", "tsv"] as const;
-export const HOST_TABLES = ["scope", "change"] as const;
+export const HOST_TABLES = ["change"] as const;
 
 export const Table = z.strictObject({
   name: Ident,

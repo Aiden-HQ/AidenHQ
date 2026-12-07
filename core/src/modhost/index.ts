@@ -9,7 +9,7 @@ import type { Executor, ReviewHook, ToolPorts, ToolResult } from "../writes/inde
 import { appsAccess, type Apps } from "./apps.ts";
 import { credentialStore, type CredentialStore } from "./credentials.ts";
 import { createExecutor } from "./executor.ts";
-import { hostFns, type Credentials } from "./host-api.ts";
+import { hostFns, ownSourceRead, type Credentials } from "./host-api.ts";
 import { createMcp } from "./mcp.ts";
 import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
@@ -309,6 +309,11 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       const r = await toolHost.readFor(ref, c, call);
       const after = await store.tx(async (tx) => authorize(tx, ref, c, await o.limits(tx, ref.ws)));
       return after.kind === "refused" ? after : r;
+    }
+    // A source's read of its own connection runs as the module itself (checked by host-api's `ownSourceRead`).
+    // The account is the invocation's own, whatever the worker's arguments name.
+    if (ownSourceRead(registry, call, c) && call.bound) {
+      return toolHost.readFor(undefined, { ...c, account: call.bound.account, uncapped: true }, call);
     }
     const as = call.module.manifest.calls?.as;
     if (typeof as !== "string") return { kind: "refused", code: "no_identity", why: `module ${call.module.name} declares no calls.as agent for calls outside an attempt` };

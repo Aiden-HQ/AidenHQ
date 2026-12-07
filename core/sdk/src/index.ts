@@ -5,6 +5,7 @@ export * from "./protocol.ts";
 export { endsSigned, fieldAt, withField } from "./signature.ts";
 export { runWorker, type LoadedModule } from "./worker.ts";
 export * from "./source.ts";
+export * from "./source-module.ts";
 // Module code validates and describes its tools with the kernel's zod (a module bundles no npm dependency of its own).
 export { z } from "zod";
 export * from "./searchable.ts";
