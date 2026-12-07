@@ -258,7 +258,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
       )).rowCount > 0;
     if (r.fork && r.head !== "" && r.state === "active" && f.state === "open") return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "a new commit came from the fork, so it needs a new hand-off" }, out);
     // A new head starts its own counters, and resumes a PR held by a cap or a stalled fix; a retargeted PR's new head has its base.
-    await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, wakes = 0, merge_asked = null, merge_asked_at = null, state = case when state = 'held' and held_kind in ('cap', 'stall') then 'active' else state end, held_kind = case when state = 'held' and held_kind in ('cap', 'stall') then null else held_kind end where repo = $1 and number = $2", [repo, n, f.head, regen]);
+    await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, wakes = 0, merge_asked = null, merge_asked_at = null, state = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then 'active' else state end, held_kind = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_kind end where repo = $1 and number = $2", [repo, n, f.head, regen]);
     r = (await adoption(q, repo, n)) ?? r;
   }
   // A fork whose author stopped letting maintainers push: Ship can't work it.
@@ -281,10 +281,13 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     else if (f.dirty && !(await q("select 1 from fixes where marker like $1", [`${markerPrefix(e.repo, n, at)}conflicts%`])).rowCount) return [...out, ...(await note(q, e, n, r, { kind: "idle", why: rep.why }))];
   }
   // What the approval check says while it fails, and whether a review fix was already asked in this hand-off (its threads are then Ship's to resolve).
-  const carry = f.holds === "fail" ? await carryWhy(ctx, e.repo, n).catch(() => null) : null;
-  const threadsAsked = (await q("select 1 from fixes where repo = $1 and number = $2 and generation = $3 and marker ~ ':(\\w+\\+)*review(\\+\\w+)*$'", [repo, n, r.generation])).rowCount > 0;
-  const carryHead = r.carry_head;
-  const partial = { carry, carryHead, threadsAsked };
+  const carry = f.holds === "fail" ? await carryWhy(ctx, e.repo, n, f.head).catch(() => null) : null;
+  // The threads a fix task was asked to answer: those of earlier heads' tasks are Ship's to resolve once their push landed; those asked at
+  // this head wait for their task.
+  const taken = (await q("select head, ended, threads from fixes where repo = $1 and number = $2 and generation = $3 and threads <> '[]'::jsonb", [repo, n, r.generation])).rows;
+  const ids = (rs: Record<string, unknown>[]) => rs.flatMap((x) => z.array(z.number()).catch([]).parse(x.threads));
+  const here = taken.filter((x) => x.head === f.head);
+  const partial = { carry, carryHead: r.carry_head, threads: { before: ids(taken.filter((x) => x.head !== f.head)), here: here.length ? { ids: ids(here), ended: here.every((x) => x.ended === true) } : null } };
   const wantedFixes = f.state === "open" ? wantedAll(s, leftover ? { ...f, dirty: true } : f, partial) : [];
   // A task asked at this head for any of what is wanted now: waited for, or ended with nothing pushed (a kind no task covers is asked for).
   const asked = wantedFixes.length ? (await q("select marker, ended from fixes where repo = $1 and number = $2 and head = $3 and generation = $4 and marker like 'ship:fix:%'", [repo, n, f.head, r.generation])).rows : [];
@@ -329,7 +332,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   if (d.kind === "merge") {
     // The approval check's stored verdict, held to the PR as it stands now, right before the merge or the enqueue is asked: an old
     // green check that no longer matches (a retarget, a dismissal, a changed setting) sends nothing. A repo the module is off for passes.
-    const verified = await carryVerify(ctx, e.repo, n, f.head).catch((err: unknown) => ({ pass: false, why: `the approval check could not be read: ${err instanceof Error ? err.message : String(err)}` }));
+    const verified = f.holds === "absent" ? { pass: true, why: "no approval check on this head" } : await carryVerify(ctx, e.repo, n, f.head).catch((err: unknown) => ({ pass: false, why: `the approval check could not be read: ${err instanceof Error ? err.message : String(err)}` }));
     if (!verified.pass) return [...out, ...(await note(q, e, n, r, { kind: "idle", why: verified.why }))];
     // The code host's merge, bound to this head: its own merge rule (the gate this verdict came from) is checked again at
     // intent and right before sending, so Ship makes it as a module write with no agent and no review (`tools.gated`).
@@ -343,7 +346,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   if (d.kind === "ask" && d.ask === "retarget") await q("update adoptions set retargeted = true where repo = $1 and number = $2", [repo, n]);
   if (d.kind === "fix") {
     const task = fixTask(e, n, at, d.fixes, s, f, d.fixes.includes("conflicts") ? leftover : undefined);
-    const first = await q("insert into fixes (marker, repo, number, head, generation) values ($1, $2, $3, $4, $5) on conflict do nothing returning marker", [task.markers[0], repo, n, f.head, r.generation]);
+    const first = await q("insert into fixes (marker, repo, number, head, generation, threads) values ($1, $2, $3, $4, $5, $6) on conflict do nothing returning marker", [task.markers[0], repo, n, f.head, r.generation, JSON.stringify(d.fixes.includes("review") ? f.threads.map((t) => t.comment) : [])]);
     if (first.rowCount) {
       await q("update adoptions set wakes = wakes + 1, rounds = rounds + 1 where repo = $1 and number = $2", [repo, n]);
       // The one smaller retry of the approval check is asked at this head: a later head that still fails is dismissed.

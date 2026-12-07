@@ -18,7 +18,7 @@ function configOf(ctx: HostApi): Config {
     const repos = z.object({ repos: z.record(z.string(), z.object({ enabled: z.boolean().optional() }).loose()) }).safeParse(row);
     return repos.success ? Object.entries(repos.data.repos).filter(([, v]) => v.enabled === true).map(([k]) => k) : [];
   };
-  return { orgs: () => get("github_orgs"), coverage: () => get("github_warehouse_coverage"), repos: async () => [...new Set([...(await get("github_repos")), ...(await enabled())])] };
+  return { orgs: () => get("github_orgs"), coverage: () => get("github_warehouse_coverage"), repos: async () => [...new Set([...(await get("github_repos")), ...(await enabled())])], queued: enabled };
 }
 
 const Scoped = z.object({ account: z.string().optional(), scope: z.string() });

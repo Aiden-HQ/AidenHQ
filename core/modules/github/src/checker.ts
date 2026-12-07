@@ -60,13 +60,13 @@ export const checkerReads: Record<string, Read> = {
     },
   ),
   checker_base_at: read(
-    "The base branch the pull request had at a time: its current base, unless the PR was retargeted after that time, when the answer is a name no branch has (so a compare against it finds nothing and the retarget is plain).",
+    "The base branch the pull request had at a time: its current base, unless the PR was retargeted at or after that time (GitHub stamps whole seconds, so the same second counts as after), when the answer is a name no branch has (so a compare against it finds nothing and the retarget is plain).",
     z.object({ repo: repoArg, number, at: z.string().datetime({ offset: true }) }),
     async (a, { gh }) => {
       const { owner, name } = splitRepo(a.repo);
       const at = Date.parse(a.at);
       const events = await pages(gh, `/repos/${owner}/${name}/issues/${a.number}/timeline`);
-      const moved = events.some((e) => str(dig(e, "event")) === "base_ref_changed" && Date.parse(str(dig(e, "created_at"))) > at);
+      const moved = events.some((e) => str(dig(e, "event")) === "base_ref_changed" && Date.parse(str(dig(e, "created_at"))) >= at);
       if (moved) return { base_ref: RETARGETED };
       return { base_ref: str(dig(await gh.get(`/repos/${owner}/${name}/pulls/${a.number}`), "base", "ref")) };
     },

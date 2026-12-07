@@ -175,21 +175,22 @@ export async function workflowRun(ctx: HostApi, repo: string, head: string, work
 }
 
 /** The approval check's verdict reason for a failing head, as Ship reads it. `null`: nothing to act on (judging, or no verdict). */
-export async function carryWhy(ctx: HostApi, repo: string, number: number): Promise<"outage" | "person" | "substantive" | null> {
-  const r = z.object({ reason: z.string().optional() }).loose().parse(await read(ctx, CARRY_STATUS.connection, CARRY_STATUS.tool, { repo, number }));
+export async function carryWhy(ctx: HostApi, repo: string, number: number, head: string): Promise<"outage" | "person" | "substantive" | null> {
+  const r = z.object({ reason: z.string().optional(), head: z.string().optional() }).loose().parse(await read(ctx, CARRY_STATUS.connection, CARRY_STATUS.tool, { repo, number }));
+  // The newest verdict is for another head: it says nothing of this one yet.
+  if (r.head !== undefined && r.head !== head) return null;
   if (r.reason === "substantive") return "substantive";
   if (r.reason === "missing_approval" || r.reason === "changes_requested") return "person";
   return r.reason === "outage" ? "outage" : null;
 }
 
 /**
- * Right before a merge or an enqueue: the approval check's stored verdict held to the PR as it stands now. A repo the module is
- * off for, or no approval-carry module at all, passes (Ship works without it); an answer that can't be had does not.
+ * Right before a merge or an enqueue: the approval check's stored verdict held to the PR as it stands now. Asked only where the
+ * required check is on the head (Ship works without the module, and the observe check never gates); an answer that can't be had,
+ * a refusal included, does not pass.
  */
 export async function carryVerify(ctx: HostApi, repo: string, number: number, head: string): Promise<{ pass: boolean; why: string }> {
   const a = Answer.parse(await ctx.tools.call(VERIFY.connection, VERIFY.tool, { repo, number, head }));
-  // No module serving the connection (it answers `unavailable`, or the optional grant was never made for it): Ship works without it.
-  if (a.kind === "refused" && (a.code === "unavailable" || a.code === "not_granted")) return { pass: true, why: "approval carry-forward is not installed" };
   if (a.kind !== "ok") return { pass: false, why: `the approval check could not be read: ${a.kind === "refused" ? a.why : a.kind === "failed" ? a.error : "no answer"}` };
   return z.object({ pass: z.boolean(), why: z.string() }).parse(a.result);
 }

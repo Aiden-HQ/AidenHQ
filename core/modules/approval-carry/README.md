@@ -34,7 +34,7 @@ needs the repository in the install's scope.
 
 The check is posted by its own GitHub App, so a ruleset can pin the required check to it and nothing else can post a passing
 result. Create an App with these permissions: checks (write), pull requests (write), contents (read) and metadata (read). Install
-it on the repository, and paste its id and key through the GitHub module's `checker-app` setup flow. The App also needs the
+it on the repository, and paste its App ID and private key in the GitHub module's `checker-app` setup flow (the GitHub module's set-up page in the Board, `#/connections/setup/github`). The App also needs the
 repository's review-dismissal grant for `approval_carry_dismiss`.
 
 The module reads and writes only through the GitHub module's App-only connection `github_checker`; it never sees the key.

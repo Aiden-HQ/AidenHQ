@@ -24,8 +24,7 @@ export function fakeGithub() {
     }
     const url = new URL(req.url);
     if (req.graphql) {
-      // A repo with no merge queue, unless a test serves one.
-      const handler = graphql.get(req.graphql.document) ?? (req.graphql.document === "merge_queue" ? () => ({ data: { repository: { mergeQueue: null } } }) : undefined);
+      const handler = graphql.get(req.graphql.document);
       if (!handler) throw new Error(`no graphql document ${req.graphql.document} served`);
       const vars = req.graphql.variables ?? {};
       queries.push({ document: req.graphql.document, vars });
@@ -82,7 +81,8 @@ export function fakeGithub() {
 }
 export type FakeGithub = ReturnType<typeof fakeGithub>;
 
-export const config = (c: Partial<{ orgs: string[]; coverage: string[]; repos: string[] }> = {}): Config => ({
+export const config = (c: Partial<{ orgs: string[]; coverage: string[]; repos: string[]; queued: string[] }> = {}): Config => ({
+  queued: async () => c.queued ?? [],
   orgs: async () => c.orgs ?? [],
   coverage: async () => c.coverage ?? [],
   repos: async () => c.repos ?? [],

@@ -53,7 +53,7 @@ async function shipWorld(ci: (n: number) => string, o: { ship?: unknown; comment
       const body = json(r);
       const q = String(body.query);
       const n = Number((body.variables as Record<string, unknown> | undefined)?.number);
-      return { status: 200, body: q.includes("reviewThreads") ? noComments : mergeState(n, ci(n)) };
+      return { status: 200, body: q.includes("reviewThreads") && !q.includes("defaultBranchRef") ? noComments : mergeState(n, ci(n)) };
     }
     if (p === "/repos/acme/api/collaborators/maya/permission") return { status: 200, body: { permission: "write" } };
     if (p === "/user") return { status: 200, body: { login: "owner" } };

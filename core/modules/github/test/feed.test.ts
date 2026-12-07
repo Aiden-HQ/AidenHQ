@@ -9,10 +9,10 @@ import { REPO, STEPS, at } from "./scenario.ts";
 const T0 = Date.parse("2026-12-01T12:00:00Z");
 const SHA2 = "d".repeat(40);
 
-function setup(repo = "o/r") {
+function setup(repo = "o/r", queued: string[] = []) {
   const gh = fakeGithub();
   const clock = { now: T0 };
-  const source = githubSource({ http: gh.http, now: () => clock.now, config: config({ repos: [repo] }) });
+  const source = githubSource({ http: gh.http, now: () => clock.now, config: config({ repos: [repo], queued }) });
   const scope = scopeDriver(source, `feed:${repo}`);
   return { gh, clock, source, scope, repo };
 }
@@ -159,7 +159,7 @@ test("a review dismissed with a push is announced once, and a retarget is its ow
 });
 
 test("merge queue: a group commit is announced once with every entry up to it, a rebuild closes the old one, and a long queue is read whole", async () => {
-  const s = setup();
+  const s = setup("o/r", ["o/r"]);
   s.gh.quietRepo(s.repo, { pulls: [] });
   s.gh.head(s.repo, "a".repeat(40), 0);
   const entry = (i: number) => ({ position: i, headCommit: { oid: i.toString(16).padStart(40, "0") }, pullRequest: { number: 100 + i, headRefOid: (i + 1000).toString(16).padStart(40, "0") } });

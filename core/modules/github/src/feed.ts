@@ -77,7 +77,8 @@ export const parseState = (v: unknown): RepoState | undefined => {
 
 type Pass = { state: RepoState; events: FeedEvent[]; first: boolean; loss?: string };
 
-export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefined, t: number): Promise<Pass> {
+// `queue`: read the default branch's merge queue (only where approval-carry needs its groups). A repo it is off for forgets its groups, so turning it on announces what is queued then.
+export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefined, t: number, queue = false): Promise<Pass> {
   const first = saved === undefined;
   // A working copy: nothing is kept unless the whole pass succeeds.
   const rs: RepoState = saved ? structuredClone(saved) : emptyState(t);
@@ -379,7 +380,8 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   // 6b. The default branch's merge queue (GraphQL, the owner's sign-in): each queue entry's group commit is announced once with
   // every PR up to it, and a group commit the queue no longer lists is closed. Read in full (every page), and announced at the
   // baseline too: a group already queued still needs its check, and the source ids keep a repeat from doubling it.
-  if (rs.branch) {
+  if (!queue) rs.groups = {};
+  if (queue && rs.branch) {
     const [owner = "", name = ""] = repo.split("/");
     const entries: { oid: string; number: number; head: string }[] = [];
     for (let after: string | undefined; ; ) {

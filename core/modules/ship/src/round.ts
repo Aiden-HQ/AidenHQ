@@ -36,8 +36,8 @@ export type Book = {
   carry: Carry | null;
   /** The head the one smaller retry of the approval check was asked at; a later head that still fails is dismissed. */
   carryHead: string | null;
-  /** A review fix was asked in this hand-off: the threads it left open are Ship's to resolve. */
-  threadsAsked: boolean;
+  /** The review threads (root comment ids) fix tasks of this hand-off were asked to answer: `before` at earlier heads (their push landed: Ship resolves them), `here` at this head (their task is still to push). */
+  threads: { before: number[]; here: { ids: number[]; ended: boolean } | null };
   /** The PR's head is in a fork: no fix of the Engineer's can be pushed there. */
   fork: boolean;
   /** The repo's regenerating workflow owed a run on this head (made by a conflict fix): its newest run, and the head's age. */
@@ -88,12 +88,13 @@ export function conventionalTitle(title: string): string | undefined {
 }
 
 /** Whether a fix kind is asked of the Engineer now, and which comes first: a conflict hides the checks, checks hide comments. */
-export function wantedAll(s: Settings, f: Facts, b: Pick<Book, "carry" | "carryHead" | "threadsAsked">): Fix[] {
+export function wantedAll(s: Settings, f: Facts, b: Pick<Book, "carry" | "carryHead" | "threads">): Fix[] {
   const out: Fix[] = [];
   if (f.dirty && s.fix.includes("conflicts")) out.push("conflicts");
   if (f.checks.state === "red" && s.fix.includes("ci")) out.push("ci");
-  // Open threads are asked for once per hand-off; after that fix they are resolved, not fixed again.
-  if ((f.member_comments > 0 || f.open_findings > 0 || (f.threads.length > 0 && !b.threadsAsked)) && s.fix.includes("review")) out.push("review");
+  // An open thread no task was asked to answer is asked for once; after that fix it is resolved, not fixed again.
+  const unasked = f.threads.some((t) => !b.threads.before.includes(t.comment) && !b.threads.here?.ids.includes(t.comment));
+  if ((f.member_comments > 0 || f.open_findings > 0 || unasked) && s.fix.includes("review")) out.push("review");
   // The approval check could not carry the approval: one smaller retry at this head, before anyone is asked.
   if (f.holds === "fail" && b.carry === "substantive" && (b.carryHead === null || b.carryHead === f.head)) out.push("carry");
   return out;
@@ -149,13 +150,16 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
     if (fixes.includes("ci") && over(s.caps.ci_rounds, b.ciRounds)) return { kind: "hold", hold: "cap", why: `the CI fix rounds reached the cap (${s.caps.ci_rounds})` };
     return { kind: "fix", fixes };
   }
-  // Review threads still open once their fix is in (a repo may require them resolved to merge): one resolve per head; one that
-  // GitHub did not take, or none the token may resolve, is a person's.
+  // Review threads still open (a repo may require them resolved to merge): those a task answered at an earlier head are resolved, once
+  // per head; those asked at this head wait for their task; one that GitHub did not take, or none the token may resolve, is a person's.
   if (f.threads.length) {
-    const mine = f.threads.filter((t) => t.canResolve);
-    if (!b.threadsAsked) return { kind: "idle", why: "review threads are open and this repo's fixes don't cover them" };
-    if (!mine.length) return { kind: "hold", hold: "stall", why: "a review thread is open and Ship can't resolve it: a person resolves it" };
-    if (b.asked.resolve === undefined) return { kind: "resolve", threads: mine.map((t) => t.comment) };
+    const here = b.threads.here;
+    if (here && f.threads.some((t) => here.ids.includes(t.comment))) return here.ended ? { kind: "hold", hold: "stall", why: "the review fix ended without a new commit" } : { kind: "idle", why: "waiting for the review fix" };
+    const mine = f.threads.filter((t) => b.threads.before.includes(t.comment));
+    if (!mine.length) return { kind: "idle", why: "review threads are open and this repo's fixes don't cover them" };
+    const can = mine.filter((t) => t.canResolve);
+    if (!can.length) return { kind: "hold", hold: "stall", why: "a review thread is open and Ship can't resolve it: a person resolves it" };
+    if (b.asked.resolve === undefined) return { kind: "resolve", threads: can.map((t) => t.comment) };
     if (b.asked.resolve >= LAND_MS) return { kind: "hold", hold: "stall", why: "a review thread is still open after Ship resolved it: a person resolves it" };
     return { kind: "idle", why: "the review threads are being resolved" };
   }
