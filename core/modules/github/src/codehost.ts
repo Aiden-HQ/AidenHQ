@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { z, type HostApi } from "@aidenhq/core-sdk";
-import { HttpError, NAME, Refused, request, splitRepo, type GitHub } from "./client.ts";
-import { decide, MergeState } from "./merge-rule.ts";
+import { HttpError, NAME, Refused, request, splitRepo, UNTRUSTED, type GitHub } from "./client.ts";
+import { checksOf, decide, MergeState, type Review } from "./merge-rule.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { publicText } from "./scrub.ts";
-import { write, type Ctx, type Write } from "./tool.ts";
+import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
 // The code host's pull request writes on the github connection, ported from the legacy github service's PR, merge, close
 // and branch kinds. Each is a plan the kernel checks against the manifest's `verify` and sends with the connection's
@@ -21,6 +21,15 @@ const number = z.number().int().min(1).max(9_999_999_999);
 const branchArg = z.string().min(1).max(255).regex(/^(?!-|\/)(?!.*\.\.)[^\s~^:?*[\\]+$/, "a branch name");
 
 const Ok = z.object({ ok: z.literal(true) });
+const Verdict = z.union([z.object({ none: z.literal(true) }), z.object({ verdict: z.literal("pass") }), z.object({ verdict: z.literal("wait"), reasons: z.array(z.object({ text: z.string() })) })]);
+
+/** Code review's verdict on the head, through the kernel; an answer out of shape refuses rather than passes. */
+async function reviewOf(ctx: HostApi, repo: string, number: number, head: string): Promise<Review> {
+  const v = Verdict.safeParse(await ctx.host("codehost.review_gate", { repo, number, head }));
+  if (!v.success) throw new Refused(`code review's verdict on ${repo}#${number} could not be read: nothing was merged`);
+  if ("none" in v.data) return "none";
+  return v.data.verdict === "pass" ? { verdict: "pass" } : { verdict: "wait", reasons: v.data.reasons.map((r) => r.text) };
+}
 const HostRefusal = z.object({ kind: z.literal("refused"), why: z.string() });
 
 /** The kernel's verdict on publishing `branch` of `repo` from the call's own task: refused with its words, or nothing. */
@@ -35,16 +44,17 @@ async function defaultBranch(gh: GitHub, owner: string, name: string): Promise<s
   return (await gh.get<{ default_branch: string }>(`/repos/${owner}/${name}`)).default_branch;
 }
 
-/** The product repo's public text is scrubbed of owner data, as issues and comments there are. */
-async function cleanBody(ctx: HostApi, repo: string, body: string | undefined): Promise<string | undefined> {
-  if (body === undefined) return undefined;
+/** The product repo's public text (a PR's title and description) is scrubbed of owner data, as issues and comments there are. */
+async function cleanText<T extends { title?: string | undefined; body?: string | undefined }>(ctx: HostApi, repo: string, a: T): Promise<T> {
   const p = await publicTerms(ctx);
-  return p.repo === repo.toLowerCase() ? publicText(body, p.terms, "pull request") : body;
+  if (p.repo !== repo.toLowerCase()) return a;
+  return { ...a, ...(a.title === undefined ? {} : { title: publicText(a.title, p.terms, "pull request title") }), ...(a.body === undefined ? {} : { body: publicText(a.body, p.terms, "pull request") }) };
 }
-async function checkBody(ctx: HostApi, repo: string, body: string | undefined): Promise<void> {
-  if (body === undefined) return;
+async function checkText(ctx: HostApi, repo: string, a: { title?: string | undefined; body?: string | undefined }): Promise<void> {
   const p = await publicTerms(ctx);
-  if (p.repo === repo.toLowerCase()) signedClean(body, p.terms, "pull request");
+  if (p.repo !== repo.toLowerCase()) return;
+  if (a.body !== undefined) signedClean(a.body, p.terms, "pull request");
+  if (a.title !== undefined && publicText(a.title, p.terms, "pull request title") !== a.title) throw new Refused("the pull request title carries owner data: it was not sent");
 }
 
 const openInput = z.object({
@@ -76,13 +86,40 @@ const runnerInput = z.object({
   runner_group: z.string().min(1).max(100).optional().describe("The org's runner group the runner joins (applied by the host, not sent to GitHub)"),
 });
 
+export const codehostReads: Record<string, Read> = {
+  pr_state: read(
+    "A pull request as the merge rule sees it: open, merged or closed, head commit and branch, draft, from a fork or not, labels, GitHub's merge state, its checks by name (newest run each), and `merge`: what pr_merge would do at its head now (merge, or wait/fail/done with why).",
+    z.object({ repo: repoArg, number }),
+    async (a, { gh, ctx }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const state = MergeState.parse(await gh.graphql("merge_state", { owner, name, number: a.number }));
+      const pr = state.repository?.pullRequest;
+      if (!pr) throw new Refused(`${owner}/${name}#${a.number} not found`);
+      const review = pr.state === "OPEN" ? await reviewOf(ctx, `${owner}/${name}`, a.number, pr.headRefOid) : "none";
+      return {
+        untrusted: UNTRUSTED,
+        state: pr.state,
+        head: pr.headRefOid,
+        head_ref: pr.headRefName ?? null,
+        base_ref: pr.baseRefName,
+        draft: pr.isDraft ?? false,
+        fork: pr.isCrossRepository ?? false,
+        labels: (pr.labels?.nodes ?? []).map((l) => l.name),
+        merge_state: pr.mergeStateStatus ?? null,
+        checks: checksOf(pr),
+        merge: decide(state, pr.headRefOid, Date.now(), review),
+      };
+    },
+  ),
+};
+
 export const codehostWrites: Record<string, Write> = {
   pr_open: write(
     "Open a pull request, signed by you, from a branch of the same repository (agent/<task number>/<topic>, already pushed with code.push) into its default branch, or `base`. Returns GitHub's PR (number, html_url). Opening it records this task as the PR's owner, so later pushes onto the branch land.",
     openInput,
     async (a, { ctx }) => {
       const { owner, name } = splitRepo(a.repo);
-      await checkBody(ctx, a.repo, a.body);
+      await checkText(ctx, `${owner}/${name}`, a);
       return { requests: [request("POST", `/repos/${owner}/${name}/pulls`, { title: a.title, head: a.head, base: a.base, body: a.body, ...(a.draft === undefined ? {} : { draft: a.draft }) })] };
     },
     async (a, { gh, ctx }) => {
@@ -93,8 +130,11 @@ export const codehostWrites: Record<string, Write> = {
       if (!task) throw new Refused("a pull request is a task's work");
       const base = a.base ?? (await defaultBranch(gh, owner, name));
       if (base === a.head) throw new Refused(`\`${a.head}\` is the PR's own base: publish a branch and open the PR from it`);
+      // The task owns the branch's PR only if it opens the first: an open one is someone's to verify, never this task's.
+      const open = await gh.get<{ number: number }[]>(`/repos/${owner}/${name}/pulls`, { head: `${owner}:${a.head}`, state: "open", per_page: 1 });
+      if (open[0]) throw new Refused(`#${open[0].number} is already open from \`${a.head}\`: push to it, or open from a new branch`);
       await ctx.db.query("insert into pr_tasks (repo, branch, task_id) values ($1, $2, $3) on conflict (repo, branch) do update set task_id = excluded.task_id, opened_at = now()", [repo.toLowerCase(), a.head, task]);
-      return { ...a, repo, base, body: (await cleanBody(ctx, repo, a.body)) ?? a.body };
+      return { ...(await cleanText(ctx, repo, a)), repo, base };
     },
   ),
   pr_update: write(
@@ -103,26 +143,27 @@ export const codehostWrites: Record<string, Write> = {
     async (a, { ctx }) => {
       const { owner, name } = splitRepo(a.repo);
       if (a.title === undefined && a.body === undefined && a.base === undefined) throw new Refused("give a title, body or base to change");
-      await checkBody(ctx, a.repo, a.body);
+      await checkText(ctx, `${owner}/${name}`, a);
       return { requests: [request("PATCH", `/repos/${owner}/${name}/pulls/${a.number}`, { ...(a.title === undefined ? {} : { title: a.title }), ...(a.body === undefined ? {} : { body: a.body }), ...(a.base === undefined ? {} : { base: a.base }) })] };
     },
     async (a, { ctx }) => {
-      const body = await cleanBody(ctx, a.repo, a.body);
-      return { ...a, ...(body === undefined ? {} : { body }) };
+      const { owner, name } = splitRepo(a.repo);
+      const repo = `${owner}/${name}`;
+      return { ...(await cleanText(ctx, repo, a)), repo };
     },
   ),
   pr_merge: write(
-    "Merge a pull request at the head you name, once it is ready: open on the default branch, still at that head, every check on the head green, code review's verdict passed on it, and GitHub able to merge it. If it isn't ready the call is refused with why (`wait: …` comes right by itself, so ask again later; `fail: …` needs a fix). Nothing here updates, rebases or re-runs a PR.",
+    "Merge a pull request at the head you name, once it is ready: open on the default branch, still at that head, every check on the head green, code review's verdict passing it, and GitHub able to merge it. If it isn't ready the call is refused with why (`wait: …` comes right by itself, so ask again later; `fail: …` needs a fix). Nothing here updates, rebases or re-runs a PR.",
     mergeInput,
     async (a) => {
       const { owner, name } = splitRepo(a.repo);
       if (!a.method || !a.mark) throw new Refused("the merge was not checked: ask for it again");
       return { requests: [request("PUT", `/repos/${owner}/${name}/pulls/${a.number}/merge`, { sha: a.head, merge_method: a.method, commit_message: a.mark })] };
     },
-    async (a, { gh }) => {
+    async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
       const state = MergeState.parse(await gh.graphql("merge_state", { owner, name, number: a.number }));
-      const d = decide(state, a.head, Date.now());
+      const d = decide(state, a.head, Date.now(), await reviewOf(ctx, `${owner}/${name}`, a.number, a.head));
       if (d.do !== "merge") throw new Refused(`${d.do === "done" ? "done" : d.do}: ${owner}/${name}#${a.number} ${d.why}`);
       // Fresh for every merge asked: the mark is how a lost answer is proved this write's, never another merge's.
       return { ...a, repo: `${owner}/${name}`, method: d.method, mark: `AidenHQ-Merge: ${randomUUID()}` };
@@ -137,7 +178,8 @@ export const codehostWrites: Record<string, Write> = {
     branchInput,
     async (a) => {
       const { owner, name } = splitRepo(a.repo);
-      return { requests: [{ method: "DELETE", path: `/repos/${owner}/${name}/git/refs/heads/${a.branch}` }] };
+      // Each part of the name as path data: a `#` or `?` in a branch name is never a fragment or a query.
+      return { requests: [{ method: "DELETE", path: `/repos/${owner}/${name}/git/refs/heads/${a.branch.split("/").map(encodeURIComponent).join("/")}` }] };
     },
     async (a, { gh }) => {
       const { owner, name } = splitRepo(a.repo);

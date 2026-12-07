@@ -203,8 +203,8 @@ export async function startCore(
   const sb = deps.sandbox;
   // The holder tools every loaded module's `publish_scope` names, read live so an enabled or removed module counts at once.
   const holderTools = sb?.publish?.holderTools ?? (() => [...(host?.registry.modules.values() ?? [])].flatMap((m) => (m.manifest.publish_scope ? [m.manifest.publish_scope.holder_tool] : [])));
-  // Without the install's publish settings nothing names where scoped work may go, so it may go nowhere.
-  if (host) bindCodeHostFns(host, store, host.registry.ws, { holderTools, securityPrs: sb?.publish?.securityPrs ?? (() => undefined), agentsOrgs: sb?.scope.agentsOrgs ?? (() => []), instanceRepo: sb?.publish?.instanceRepo ?? (() => undefined), platform: sb?.publish?.platform ?? (() => false) });
+  // Without the install's publish settings (the protected repos) no PR opens, as no push lands.
+  if (host) bindCodeHostFns(host, store, host.registry.ws, sb?.publish ? { ...sb.publish, holderTools, agentsOrgs: sb.scope.agentsOrgs } : undefined);
   const git = sb ? gitCache(sb.dataDir, sb.codeHost) : undefined;
   const launcher = sb ? launcherClient({ url: sb.launcher.url, key: sb.launcher.key }) : undefined;
   const now = deps.now ?? (() => new Date());

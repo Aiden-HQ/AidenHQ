@@ -1,6 +1,6 @@
 import { defineModule, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
 import { client, GITHUB, Refused, type Api } from "./client.ts";
-import { codehostWrites, proveWrite, publishFacts } from "./codehost.ts";
+import { codehostReads, codehostWrites, proveWrite, publishFacts } from "./codehost.ts";
 import { maintainerReads, maintainerWrites } from "./maintainer.ts";
 import { linkReads, productReads, productWrites } from "./product.ts";
 import { reads as coreReads } from "./reads.ts";
@@ -15,7 +15,7 @@ export const CONNECTION = "github";
 const LINK = "github_report_link";
 
 export function github(api: Api): ModuleDef {
-  const reads: Record<string, Read> = { ...coreReads, ...productReads, ...maintainerReads };
+  const reads: Record<string, Read> = { ...coreReads, ...productReads, ...maintainerReads, ...codehostReads };
   const writes: Record<string, Write> = { ...coreWrites, ...productWrites, ...maintainerWrites, ...codehostWrites };
   const ctxOf = (ctx: HostApi): Ctx => ({ gh: client(ctx, api), ctx });
   // A refusal is the agent's to read; GitHub's own errors pass through with their status in the words.

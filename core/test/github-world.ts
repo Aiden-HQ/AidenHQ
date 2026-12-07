@@ -2,6 +2,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { netPolicy } from "../src/modhost/index.ts";
+import { localCodeHost } from "../src/sandbox/index.ts";
 import type { ToolResult } from "../src/writes/index.ts";
 import { fakeHttp } from "./fakes/http-vendor.ts";
 import { hostWorld } from "./modhost-world.ts";
@@ -16,7 +17,8 @@ export const CONN = "github";
 
 // `stubs`: other official modules beside it (a manifest body and, optionally, a worker entry), such as one declaring a
 // `publish_scope`.
-export async function githubWorld(o: { stubs?: Record<string, { manifest: string; main?: string }> } = {}) {
+// `publish`: the install's publish settings (no computers run here: the launcher is unreachable), so PRs may open.
+export async function githubWorld(o: { stubs?: Record<string, { manifest: string; main?: string }>; publish?: { instanceRepo?: string } } = {}) {
   const vendor = await fakeHttp();
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-github-"));
@@ -41,6 +43,20 @@ export async function githubWorld(o: { stubs?: Record<string, { manifest: string
     review: async () => ({ decision: "approve", reason: "test" }),
     net: netPolicy({ allow: [host], allowHttp: true }),
     credentials: { [`${CONN}/default`]: { authorization: "Bearer token-gh" } },
+    ...(o.publish
+      ? {
+          code: {
+            launcher: { url: "http://127.0.0.1:9", key: () => "k", boxUrl: "http://127.0.0.1:9" },
+            codeHost: localCodeHost(join(root, "repos")),
+            dataDir: join(root, "data"),
+            scope: { listed: () => true, agentsOrgs: () => [] },
+            publish: { instanceRepo: () => o.publish?.instanceRepo, productRepo: () => undefined, platform: () => false, securityPrs: () => undefined },
+            price: () => "unlisted" as const,
+            openrouterKey: () => undefined,
+            image: () => "img",
+          },
+        }
+      : {}),
   });
   await h.host.credentials.put(CONN, "default", { access_token: "token-gh" });
   await h.host.refresh();

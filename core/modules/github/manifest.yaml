@@ -57,6 +57,7 @@ connections:
         - github_search_issues
         - github_job_log
         - github_pr_files
+        - pr_state
         - github_pr_threads
         - github_product_issue_status
         - github_issue_list

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { TaskId } from "../../../src/kinds/index.ts";
+import { TaskId, type AgentId } from "../../../src/kinds/index.ts";
 import { moduleFacts } from "../../../src/runtime/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
@@ -24,7 +24,7 @@ const json = (r: Seen | undefined): Record<string, unknown> => JSON.parse(r?.bod
 const sent = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET" && !(path(r) === "/graphql" && String(json(r).query).startsWith("query")));
 
 // A tool call from a fresh task of the agent, whose arguments may name the task's number (its branch namespace).
-async function callIn(w: GithubWorld, tool: string, args: (n: number) => unknown, o: { agent?: string; parent?: TaskId } = {}): Promise<{ result: ToolResult; task: TaskId }> {
+async function callIn(w: GithubWorld, tool: string, args: (n: number) => unknown, o: { agent?: AgentId; parent?: TaskId } = {}): Promise<{ result: ToolResult; task: TaskId }> {
   const agent = o.agent ?? w.agent;
   let result: ToolResult | undefined;
   w.h.bodies.set(agent, async (a) => {
@@ -37,11 +37,8 @@ async function callIn(w: GithubWorld, tool: string, args: (n: number) => unknown
 }
 
 // GitHub's merge state for a PR at HEAD: open on main, `ci` and the review status as given, mergeable as given.
-function mergeState(o: { checks?: { name: string; conclusion: string | null }[]; review?: string | null; head?: string; merge?: string } = {}) {
-  const nodes = [
-    ...(o.checks ?? [{ name: "ci", conclusion: "SUCCESS" }]).map((c, i) => ({ __typename: "CheckRun", databaseId: 10 + i, name: c.name, status: c.conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion: c.conclusion, startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" })),
-    ...(o.review === null ? [] : [{ __typename: "StatusContext", context: "aidenhq/review", state: o.review ?? "SUCCESS", description: "no open findings", createdAt: "2026-12-07T10:06:00Z" }]),
-  ];
+function mergeState(o: { checks?: { name: string; conclusion: string | null }[]; head?: string; merge?: string; fork?: boolean } = {}) {
+  const nodes = (o.checks ?? [{ name: "ci", conclusion: "SUCCESS" }]).map((c, i) => ({ __typename: "CheckRun", databaseId: 10 + i, name: c.name, status: c.conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion: c.conclusion, startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" }));
   return {
     data: {
       repository: {
@@ -53,6 +50,8 @@ function mergeState(o: { checks?: { name: string; conclusion: string | null }[];
           number: 7,
           state: "OPEN",
           isDraft: false,
+          isCrossRepository: o.fork ?? false,
+          headRefName: "fix",
           headRefOid: o.head ?? HEAD,
           baseRefName: "main",
           mergeStateStatus: o.merge ?? "CLEAN",
@@ -69,11 +68,12 @@ function mergeState(o: { checks?: { name: string; conclusion: string | null }[];
 }
 
 test("a PR opens from the task's own branch, signed, and records its task once; another branch is refused unsent", async () => {
-  g = await githubWorld();
+  g = await githubWorld({ publish: { instanceRepo: "acme/instance" } });
   g.vendor.state.answer = (r) => {
     const p = path(r);
     if (p === "/repos/acme/api") return { status: 200, body: { default_branch: "main" } };
     if (p === "/repos/acme/api/pulls" && r.method === "POST") return { status: 201, body: { number: 7, html_url: "https://github.com/acme/api/pull/7" } };
+    if (p === "/repos/acme/api/pulls") return { status: 200, body: r.path.includes("already") ? [{ number: 5 }] : [] };
     return { status: 404 };
   };
   const first = await callIn(g, "pr_open", (n) => ({ repo: "acme/api", head: `agent/${n}/fix`, title: "Fix", body: "Fixes the thing." }));
@@ -93,12 +93,26 @@ test("a PR opens from the task's own branch, signed, and records its task once; 
 
   const foreign = await callIn(g, "pr_open", () => ({ repo: "acme/api", head: "someone-else", title: "Fix", body: "x" }));
   expect(foreign.result).toMatchObject({ kind: "refused", why: expect.stringContaining("isn't this task's branch") });
+  // A branch someone already opened a PR from, and the instance repo, are refused too, and none of them is recorded.
+  const taken = await callIn(g, "pr_open", (n) => ({ repo: "acme/api", head: `agent/${n}/already`, title: "Fix", body: "x" }));
+  expect(taken.result).toMatchObject({ kind: "refused", why: expect.stringContaining("#5 is already open") });
+  const instance = await callIn(g, "pr_open", (n) => ({ repo: "acme/instance", head: `agent/${n}/fix`, title: "Fix", body: "x" }));
+  expect(instance.result).toMatchObject({ kind: "refused", why: expect.stringContaining("changes only through apply") });
   expect(sent(g)).toHaveLength(1);
   expect((await g.h.db.owner.pool.query("select 1 from mod_github.pr_tasks")).rowCount).toBe(1);
 }, 90_000);
 
+test("with no publish settings no PR opens", async () => {
+  g = await githubWorld();
+  g.vendor.state.answer = () => ({ status: 200, body: [] });
+  const r = await callIn(g, "pr_open", (n) => ({ repo: "acme/api", head: `agent/${n}/fix`, title: "Fix", body: "x" }));
+  expect(r.result).toMatchObject({ kind: "refused", why: expect.stringContaining("publish settings") });
+  expect(sent(g)).toHaveLength(0);
+}, 60_000);
+
 test("delegated security work opens no PR where security fixes may not go, and nothing reaches GitHub", async () => {
   g = await githubWorld({
+    publish: {},
     stubs: {
       security: {
         manifest: `connections:
@@ -115,7 +129,7 @@ worker: { entry: src/main.ts }`,
     },
   });
   const w = g;
-  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api" ? { status: 200, body: { default_branch: "main" } } : { status: 201, body: { number: 8 } });
+  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api" ? { status: 200, body: { default_branch: "main" } } : r.method === "GET" ? { status: 200, body: [] } : { status: 201, body: { number: 8 } });
   const sec = await w.h.agent("security-watch");
   await w.h.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'security', 'finding_verdict')", [w.h.ws, sec]);
   w.h.bodies.set(sec, async () => ({}));
@@ -128,22 +142,26 @@ worker: { entry: src/main.ts }`,
   expect(sent(w)).toHaveLength(1);
 }, 90_000);
 
-test("merge waits and fails by the merge rule, then merges once at the bound head with its own mark", async () => {
-  g = await githubWorld();
+// Code review as the merge rule reads it: PR 8 still has open findings, every other PR passes.
+const REVIEW = {
+  manifest: "provides: [review_gate]\nworker: { entry: src/main.ts }",
+  main: `export default { ops: { review: (rest, input) => input.number === 8 ? { verdict: "wait", reasons: [{ code: "open_findings", text: "2 open findings" }] } : { verdict: "pass", reasons: [] } } };`,
+};
+
+test("merge waits and fails by the merge rule and code review's verdict, then merges once at the bound head with its own mark", async () => {
+  g = await githubWorld({ stubs: { "code-review": REVIEW } });
   let state = mergeState({ checks: [{ name: "ci", conclusion: null }] });
   const w = g;
   w.vendor.state.answer = (r) => {
     const p = path(r);
     if (p === "/graphql") return { status: 200, body: state };
-    if (p === "/repos/acme/api/pulls/7/merge" && r.method === "PUT") return { status: 200, body: { merged: true, sha: "c".repeat(40) } };
+    if (/^\/repos\/acme\/api\/pulls\/\d+\/merge$/.test(p) && r.method === "PUT") return { status: 200, body: { merged: true, sha: "c".repeat(40) } };
     return { status: 404 };
   };
-  const merge = () => w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD });
+  const merge = (number = 7) => w.call("pr_merge", { repo: "acme/api", number, head: HEAD });
   expect(await merge()).toMatchObject({ kind: "refused", why: expect.stringContaining("wait: acme/api#7 checks are still running") });
-  state = mergeState({ review: null });
-  expect(await merge()).toMatchObject({ kind: "refused", why: expect.stringContaining("waiting for code review's verdict") });
-  state = mergeState({ review: "FAILURE" });
-  expect(await merge()).toMatchObject({ kind: "refused", why: expect.stringContaining("fail: acme/api#7 code review: no open findings") });
+  state = mergeState();
+  expect(await merge(8)).toMatchObject({ kind: "refused", why: expect.stringContaining("wait: acme/api#8 code review: 2 open findings") });
   state = mergeState({ checks: [{ name: "ci", conclusion: "FAILURE" }] });
   expect(await merge()).toMatchObject({ kind: "refused", why: expect.stringContaining("1 check(s) failed") });
   state = mergeState({ head: "b".repeat(40) });
@@ -186,6 +204,20 @@ test("a merge whose answer was lost is proved by its own mark: someone else's me
   expect(await status()).toMatchObject({ state: "delivered", result: { merged: true, sha: "d".repeat(40) } });
   // The merge itself went out once.
   expect(sent(w).filter((r) => path(r).endsWith("/merge"))).toHaveLength(1);
+
+  // An answer dropped after GitHub merged it with this write's mark is delivered at once, never parked as unknown.
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/graphql") return { status: 200, body: mergeState() };
+    if (p === "/repos/acme/api/pulls/7/merge") {
+      merged = { message: `Fix (#7)\n\n${String(json(r).commit_message)}` };
+      return { drop: true };
+    }
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: { state: "closed", merged: true, merge_commit_sha: "d".repeat(40), head: { sha: HEAD } } };
+    if (p === `/repos/acme/api/commits/${"d".repeat(40)}`) return { status: 200, body: { sha: "d".repeat(40), commit: { message: merged?.message ?? "" } } };
+    return { status: 404 };
+  };
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok", result: { merged: true, sha: "d".repeat(40) } });
 }, 90_000);
 
 test("the default branch is never deleted, and a runner token is asked of the org", async () => {
@@ -200,21 +232,40 @@ test("the default branch is never deleted, and a runner token is asked of the or
   expect(await w.call("branch_delete", { repo: "acme/api", branch: "main" })).toMatchObject({ kind: "refused", why: expect.stringContaining("never deleted") });
   expect(await w.call("branch_delete", { repo: "acme/api", branch: "agent/3/fix" })).toMatchObject({ kind: "ok" });
   expect(await w.call("runner_registration_token", { org: "acme", runner_group: "fleet" })).toMatchObject({ kind: "ok", result: { token: "reg-token" } });
-  expect(sent(w).map((r) => `${r.method} ${path(r)}`)).toEqual(["DELETE /repos/acme/api/git/refs/heads/agent/3/fix", "POST /orgs/acme/actions/runners/registration-token"]);
+  expect(await w.call("branch_delete", { repo: "acme/api", branch: "agent/3/fix#2" })).toMatchObject({ kind: "ok" });
+  expect(sent(w).map((r) => `${r.method} ${r.path}`)).toEqual(["DELETE /repos/acme/api/git/refs/heads/agent/3/fix", "POST /orgs/acme/actions/runners/registration-token", "DELETE /repos/acme/api/git/refs/heads/agent/3/fix%232"]);
 }, 90_000);
 
-test("publish facts fail closed: the module's answer, else the floor, and an error refuses", async () => {
-  g = await githubWorld();
+test("publish facts fail closed: an adoption wins, then the task's own PR, else the floor, and an error refuses", async () => {
+  g = await githubWorld({
+    stubs: {
+      ship: {
+        manifest: "provides: [publish_facts]\nworker: { entry: src/main.ts }",
+        main: `export default { ops: { codehost: (rest, input) => input.branch === "adopted" ? { ship: { number: 4, generation: 2, expected: "e", current: 2 } } : {} } };`,
+      },
+    },
+  });
   const w = g;
   const floor = { facts: async () => ({ ship: { number: 9, generation: 0, expected: "", branch: "x" } }) };
   const facts = moduleFacts(w.h.host, floor);
   const task = TaskId.parse("00000000-0000-4000-8000-000000000001");
-  await w.h.db.owner.pool.query("insert into mod_github.pr_tasks (repo, branch, task_id) values ('acme/api', 'agent/1/fix', $1)", [task]);
+  await w.h.db.owner.pool.query("insert into mod_github.pr_tasks (repo, branch, task_id) values ('acme/api', 'agent/1/fix', $1), ('acme/api', 'adopted', $1)", [task]);
   expect(await facts.facts("acme/api", "agent/1/fix", task)).toEqual({ adopted: true });
+  expect(await facts.facts("acme/api", "adopted", task)).toEqual({ ship: { number: 4, generation: 2, expected: "e", current: 2 } });
   expect(await facts.facts("acme/api", "agent/1/other", task)).toMatchObject({ ship: { number: 9 } });
   await w.h.db.owner.pool.query("drop table mod_github.pr_tasks");
   await expect(facts.facts("acme/api", "agent/1/fix", task)).rejects.toThrow(/could not say who owns/);
 }, 90_000);
+
+test("a PR's state shows what a merge would do now, and whether it comes from a fork", async () => {
+  g = await githubWorld();
+  const state = mergeState({ checks: [{ name: "ci", conclusion: null }], fork: true });
+  g.vendor.state.answer = () => ({ status: 200, body: state });
+  expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({
+    kind: "ok",
+    result: { state: "OPEN", head: HEAD, head_ref: "fix", fork: true, draft: false, checks: [{ name: "ci", status: "PENDING" }], merge: { do: "wait", why: "checks are still running on its head" } },
+  });
+}, 60_000);
 
 test("an official module marks a fork's task untrusted through the kernel", async () => {
   g = await githubWorld({

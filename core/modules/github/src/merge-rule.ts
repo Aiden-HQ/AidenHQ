@@ -3,12 +3,15 @@ import { z } from "@aidenhq/core-sdk";
 // The merge rule, ported from legacy merge-gate.ts `decide` (the merge queue's path) and aidenhq-sdk/checks.ts: whether a
 // PR merges now, from GitHub's view of it (graphql/merge_state.graphql). Pure: no I/O. A PR merges only when it is open on
 // the default branch, at the head the caller bound, every named check is green on that head (each name by its newest run,
-// as branch protection judges it), code review's `aidenhq/review` status passed on that head, and GitHub can merge it.
+// as branch protection judges it), code review's verdict passes that head (its `review:gate`, through the kernel), and
+// GitHub can merge it.
 // Anything else waits or fails with the reason; nothing here updates, rebases or re-runs. Missing evidence (no checks, a
 // truncated page of checks, the aggregate gate not yet on the head) never counts as passing.
 
-/** Code review's verdict on a head: the commit status it posts from its findings. */
+/** Legacy code review's commit status: a mirror for people, never a check here (the verdict comes from `review:gate`). */
 const REVIEW_STATUS = "aidenhq/review";
+/** Code review's verdict on the head, or `none` when no code review module is on (nothing gates the review). */
+export type Review = { verdict: "pass" } | { verdict: "wait"; reasons: string[] } | "none";
 /** The aggregate check a repository's CI may end with (the product's `ci-required`). */
 const GATE_CHECK = "ci-required";
 /** The label that holds a PR from every automatic merge. */
@@ -45,12 +48,14 @@ export const MergeState = z.looseObject({
           number: z.number(),
           state: z.string(),
           isDraft: z.boolean().optional(),
+          isCrossRepository: z.boolean().optional(),
+          headRefName: z.string().optional(),
           headRefOid: z.string(),
           baseRefName: z.string(),
           mergeStateStatus: z.string().nullish(),
           reviewDecision: z.string().nullish(),
           mergeCommit: z.looseObject({ oid: z.string(), message: z.string() }).nullish(),
-          labels: z.looseObject({ nodes: z.array(z.looseObject({ name: z.string() })) }).nullish(),
+          labels: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ name: z.string() })) }).nullish(),
           latestOpinionatedReviews: z.looseObject({ nodes: z.array(z.looseObject({ state: z.string() })) }).nullish(),
           files: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }), nodes: z.array(z.looseObject({ path: z.string(), changeType: z.string().nullish() })) }).nullish(),
           commits: z.looseObject({ nodes: z.array(z.looseObject({ commit: z.looseObject({ statusCheckRollup: Rollup }) })) }).nullish(),
@@ -149,7 +154,7 @@ function mergeMethod(s: MergeState): "squash" | "merge" | "rebase" | undefined {
 type Decision = { do: "merge"; method: "squash" | "merge" | "rebase" } | { do: "done" | "wait" | "fail"; why: string };
 
 /** The one readiness rule for a merge at `head`. `now` reads GitHub's BLOCKED as still settling just after the last check. */
-export function decide(s: MergeState, head: string, now: number): Decision {
+export function decide(s: MergeState, head: string, now: number, review: Review): Decision {
   const pr = s.repository?.pullRequest;
   if (!pr) return { do: "fail", why: "not found on GitHub" };
   if (pr.state === "MERGED") return pr.headRefOid === head ? { do: "done", why: "already merged" } : { do: "fail", why: `merged by someone else at \`${pr.headRefOid.slice(0, 12)}\`, not the asked head` };
@@ -159,14 +164,11 @@ export function decide(s: MergeState, head: string, now: number): Decision {
   if (pr.headRefOid !== head) return { do: "fail", why: `its head moved (now \`${pr.headRefOid.slice(0, 12)}\`): ask for its merge at the new head once its checks are green` };
   if (pr.reviewDecision === "CHANGES_REQUESTED" || (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "CHANGES_REQUESTED")) return { do: "fail", why: "changes are requested on it" };
   if (pr.isDraft) return { do: "fail", why: "it is a draft" };
+  if (pr.labels?.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 labels on it, so a hold can't be ruled out" };
   if ((pr.labels?.nodes ?? []).some((l) => l.name === HOLD_LABEL)) return { do: "wait", why: `it carries the \`${HOLD_LABEL}\` label: merged once the label is removed` };
   const rollup = rollupOf(pr);
-  // Code review's own status on the head, never a check run a repo's job named the same.
-  const review = latestChecks(contextChecks(rollup).filter((c) => c.name === REVIEW_STATUS && c.kind === "status"));
-  // A red review is said first: on a repo with no CI, "no checks yet" would hide what to do.
-  if (review.some((c) => !c.pending && !c.ok)) return { do: "fail", why: `code review: ${reviewWords(rollup) ?? "its status is red on its head"}` };
   if (rollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its head, so not all of them can be read" };
-  const all = contextChecks(rollup).filter((c) => c.name !== REVIEW_STATUS);
+  const all = contextChecks(rollup).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status"));
   // The base's rollup has the aggregate gate and the head's does not yet: its jobs are still running.
   const gateComing = names(pr.baseRef?.target?.statusCheckRollup).includes(GATE_CHECK) && !all.some((c) => c.name === GATE_CHECK);
   const named = latestChecks(judgedRuns(all));
@@ -177,7 +179,7 @@ export function decide(s: MergeState, head: string, now: number): Decision {
   if (gateComing || named.some((c) => c.pending)) return { do: "wait", why: "checks are still running on its head" };
   if (all.some((c) => c.name === GATE_CHECK) && !judgedCheck(all, GATE_CHECK)) return { do: "wait", why: "the aggregate that judged its head was superseded; waiting for the run that replaces it (`ci-required`)" };
   if (skippedImageScan(pr)) return { do: "fail", why: "it changes an image but its image-scan check was skipped" };
-  if (!review.length || review.some((c) => c.pending)) return { do: "wait", why: "waiting for code review's verdict on its head" };
+  if (review !== "none" && review.verdict === "wait") return { do: "wait", why: `code review: ${review.reasons.join("; ").replace(/`/g, "'").slice(0, 400) || "its verdict on this head is not in yet"}` };
   const method = mergeMethod(s);
   if (!method) return { do: "fail", why: "the repository allows no merge method" };
   switch (pr.mergeStateStatus) {
@@ -200,9 +202,7 @@ export function decide(s: MergeState, head: string, now: number): Decision {
   }
 }
 
-/** Code review's own words on its status at the head (what unblocks it). */
-function reviewWords(rollup: Rollup): string | undefined {
-  const s = (rollup?.contexts.nodes ?? []).filter((n) => n.__typename === "StatusContext" && n.context === REVIEW_STATUS);
-  const d = s.sort((a, b) => (time(b.createdAt) ?? 0) - (time(a.createdAt) ?? 0))[0]?.description;
-  return d ? d.replace(/`/g, "'").slice(0, 200) : undefined;
+/** A PR head's checks by name, each name's newest run (code review's legacy mirror left out), as pr_state shows them. */
+export function checksOf(pr: Pr): { name: string; status: string | null }[] {
+  return latestChecks(contextChecks(rollupOf(pr)).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status"))).map((c) => ({ name: c.name, status: c.status }));
 }

@@ -440,9 +440,10 @@ const App = z
 // Keys a later phase owns: accepted typed-loose until its owner replaces each with a strict schema.
 const Later = z.union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string(), z.number(), z.boolean()]).optional();
 const laterShape = { pages: Later, teammate: Later, subscribes: Later, summon: Later };
-// What a module answers for the kernel: `publish_facts` is the op `codehost:facts`, who owns a branch's open PRs, which
-// the push gate reads (product-only).
-const Provides = z.array(z.enum(["publish_facts"])).min(1);
+// What a module answers for the kernel (product-only): `publish_facts` is the op `codehost:facts`, who owns a branch's open
+// PRs, which the push gate reads; `review_gate` is the op `review:gate`, code review's verdict on a PR's head, which the
+// code host's merge rule reads.
+const Provides = z.array(z.enum(["publish_facts", "review_gate"])).min(1);
 // Who may publish where, enforced by the kernel over its own tables: work created or held (itself or an ancestor) by an
 // agent granted `holder_tool` publishes only to repos the setting `allow_setting` lists (product-only).
 const PublishScope = z.strictObject({ holder_tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "connection.tool"), allow_setting: name });

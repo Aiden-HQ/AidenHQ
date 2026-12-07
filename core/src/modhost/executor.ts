@@ -356,8 +356,14 @@ export function createExecutor(d: Deps): Executor {
           return worker(r, o.m);
         case "adapter":
           return d.adapter ? d.adapter.execute(call) : failed(`${r.connection} is an adapter connection, and no adapter client is wired in this build`);
-        case "http":
-          return http(r, o.c);
+        case "http": {
+          const out = await http(r, o.c);
+          if (out.outcome !== "unknown" || !o.m.bundle) return out;
+          // A lost answer the module can prove delivered (its own mark at the vendor) is delivered now. Anything else stays
+          // unknown: a request just sent may still be landing, so "not there yet" proves nothing.
+          const proof = await proven(r.effect_key, o.m).catch(() => "unknown" as const);
+          return typeof proof === "object" ? { outcome: "delivered", result: proof.result } : out;
+        }
         default: {
           const never: never = o.c.transport;
           return never;
