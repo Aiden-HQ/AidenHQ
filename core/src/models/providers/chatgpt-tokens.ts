@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Log, SaveSecretPort } from "../types.ts";
+import { errText } from "../../kinds/index.ts";
 
 export const TOKENS = "chatgpt_tokens";
 const ISSUER = "https://auth.openai.com";
@@ -141,7 +142,7 @@ export function createRefresher(o: TokenPorts): (stale: string) => Promise<Token
       body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: CLIENT_ID }),
       signal: AbortSignal.timeout(30_000),
     }).catch((e: unknown) => {
-      throw new RefreshError(false, `OpenAI unreachable (${e instanceof Error ? e.message : String(e)})`);
+      throw new RefreshError(false, `OpenAI unreachable (${errText(e)})`);
     });
     const j: unknown = await r.json().catch(() => ({}));
     // A sign-in completed while this ran replaced the login: its tokens stand, this answer (for the old one) is dropped.

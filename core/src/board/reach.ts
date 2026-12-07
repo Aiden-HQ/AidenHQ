@@ -3,7 +3,7 @@
 // agent (`{ agent, … }`), and for an app the secret map holding its tokens. Real state only: the setting's value and
 // which of the map's keys are stored, never a value or a module's name.
 import { z } from "zod";
-import { refuse, type WorkspaceId } from "../kinds/index.ts";
+import { isMap, refuse, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { TeammateReach } from "./contract.ts";
 import type { PagesDeps } from "./pages.ts";
@@ -12,9 +12,8 @@ import { NoInput, route, type AnyRoute } from "./route.ts";
 const Point = z.object({ id: z.string(), label: z.string(), kind: z.enum(["app", "address"]), setting: z.string(), secret_map: z.string().optional(), status_view: z.string().regex(/^[a-z][a-z0-9_]{0,62}$/).optional() });
 type Row = z.infer<typeof TeammateReach>["rows"][number];
 const AGENT_KEY = /^[a-z0-9][a-z0-9_-]{0,62}$/;
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-export type ReachDeps = Pick<PagesDeps, "store" | "pages" | "settings" | "secrets"> & {
+type ReachDeps = Pick<PagesDeps, "store" | "pages" | "settings" | "secrets"> & {
   // Whether people can already reach every teammate through a connected channel bot of a module offering reach.
   bot(ws: WorkspaceId): Promise<boolean>;
   // The module's own word on an app (its status view): `on` or something wrong, and what to say; undefined when it has none.

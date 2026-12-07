@@ -69,14 +69,22 @@ const keyOf = (name: string, kind: string) => (kind === "teammate" ? `teammate:$
 const TEAMMATE_WRITERS = ["architect"];
 const APP_WRITERS = ["app-maintainer", "ui-designer"];
 
-/** Creates or updates a build record (a merge). Who may: the Agent Architect for a teammate's; for an app's, the app builder, the UI designer and the app's owner. */
+// The owner's own call (the kernel's OWNER_CALL; no agent key holds an @): the owner's Claude, building in Claude Code.
+const OWNER = "@owner";
+
+/**
+ * Creates or updates a build record (a merge). Who may: the Agent Architect for a teammate's; for an app's, the app builder, the
+ * UI designer and the app's owner; and the owner's own Claude (the owner MCP's app_build_update) for either, always as builder `claude`.
+ */
 export async function buildUpdate(input: unknown, ctx: HostApi): Promise<unknown> {
-  const u = parse(BuildUpdate, input, "app_build_update");
   const me = await who(ctx);
+  const owner = me.key === OWNER;
+  if (owner && isMap(input)) input = { ...input, builder: "claude" };
+  const u = parse(BuildUpdate, input, "app_build_update");
   const teammate = u.kind === "teammate";
   const apps = z.array(z.object({ name: z.string(), owner: z.string() }).loose()).parse(await ctx.host("apps.list", {}));
   const owned = !teammate && apps.some((a) => a.name === u.name && a.owner === me.key);
-  const allowed = teammate ? TEAMMATE_WRITERS.includes(me.key) : APP_WRITERS.includes(me.key);
+  const allowed = owner || (teammate ? TEAMMATE_WRITERS.includes(me.key) : APP_WRITERS.includes(me.key));
   if (!owned && !allowed) throw new Error(teammate ? `${me.key} can't change ${u.name}'s build record: the Agent Architect writes a teammate's` : `${me.key} can't change ${u.name}'s build record: the app builder, the UI designer and the app's owner write it`);
   const key = keyOf(u.name, u.kind ?? "app");
   return ctx.db.tx(async ({ query }) => {

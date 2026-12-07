@@ -4,7 +4,7 @@
 import { existsSync, statfsSync } from "node:fs";
 import { dirname } from "node:path";
 
-export const RUNSC_ARGS = ["--overlay2=none"];
+const RUNSC_ARGS = ["--overlay2=none"];
 
 // `--overlay2=x` and the split `--overlay2 x` both go, value included, so no orphaned value is left to read as a command.
 function withoutOverlay(args: string[]): string[] {

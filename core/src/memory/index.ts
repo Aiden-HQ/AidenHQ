@@ -6,8 +6,8 @@ import type { Tx } from "../store/index.ts";
 // Agent memory as rows, with the checks and limits of kernel/src/memory.ts. The view is what a work item's context
 // shows, fenced as data; `note` and `forget` are the agent's only writes, each once per effect key.
 export const MEMORY_MAX = 4096;
-export const FACT_MAX = 500;
-export const SOURCE_MAX = 300;
+const FACT_MAX = 500;
+const SOURCE_MAX = 300;
 
 export const SECRET_SHAPES =
   /\b(sk-[\w-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|ahq[a-z]?_[A-Za-z0-9_.-]{16,})|-----BEGIN [A-Z ]*PRIVATE KEY-----/;

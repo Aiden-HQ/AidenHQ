@@ -33,7 +33,7 @@ routines:
     title: Stale PR nudge
     agent: assistant
     schedules:
-      - schedule: every Monday and Thursday at 10:00
+      - schedule: "0 10 * * 1,4"
     description: |
       Today is {{date}}, now {{timestamp}}. Find the owner's own pull requests that went quiet and name the next step for each. You read only: no comment, review, re-run or merge happens from here.
       Repositories to cover: ${settings.stale_pr_nudge_repos} (empty: all). Quiet means no commit, comment or review for ${settings.stale_pr_nudge_days} days or more.

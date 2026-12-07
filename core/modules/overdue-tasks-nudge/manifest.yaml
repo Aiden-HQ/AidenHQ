@@ -28,7 +28,7 @@ routines:
     # Paused until the core can serve it: it lists tasks waiting on the owner, and task_list has no owner-attention read until phase 2 adds it.
     status: paused
     schedules:
-      - schedule: every weekday at 11:00
+      - schedule: "0 11 * * 1-5"
     description: |
       Today is {{date}}, now {{timestamp}}. Name the owner's board tasks that are past a date they carry. You read only: no task is changed.
 

@@ -65,7 +65,7 @@ export function originOf(e: Exposure): string {
 }
 
 /** The origin template the kernel names app doors by (`{app}` is the app's name), or none where a mode has no doors (tailscale). */
-export function appOriginOf(e: Exposure): string | undefined {
+function appOriginOf(e: Exposure): string | undefined {
   switch (e.mode) {
     case "local":
       return `http://{app}.localhost:3130`;

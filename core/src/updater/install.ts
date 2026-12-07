@@ -7,6 +7,7 @@ import { chooseDefault, type HostFacts, type Switch } from "./exposure.ts";
 import { Refused } from "./manifest.ts";
 import { repair, resume, runUpgrade, type Host } from "./run.ts";
 import type { StateStore } from "./state.ts";
+import { errText } from "../kinds/index.ts";
 
 export type Mode = Exposure["mode"];
 export type InstallFlags = { exposure: "auto" | Mode; domain?: string; oneClick: boolean; setupTokenHash?: string; dryRun: boolean; ownerEmail?: string; ownerName?: string; uninstall: boolean; release?: string };
@@ -45,7 +46,6 @@ export type InstallDeps = {
 
 const STEPS = ["host packages", "directories and vault", "release", "route", "setup link"];
 const progress = (say: InstallDeps["say"], n: number) => say(`AIDENHQ_PROGRESS=${n + 1}/${STEPS.length} ${Math.round(((n + 1) / STEPS.length) * 100)}% ${STEPS[n]}`);
-const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Returns the process exit code. */
 export async function install(d: InstallDeps, f: InstallFlags): Promise<number> {
@@ -121,7 +121,7 @@ export async function install(d: InstallDeps, f: InstallFlags): Promise<number> 
       if (r.ok) live = next;
       else failed = r.hop;
     } catch (e) {
-      failed = why(e);
+      failed = errText(e);
     }
   }
   let route = await d.exposure.verify(live);
@@ -132,7 +132,7 @@ export async function install(d: InstallDeps, f: InstallFlags): Promise<number> 
     // The board stays on the route that verified: the restored previous one, else local (switched to and verified, never assumed).
     if (!route.ok) {
       const home: Exposure = { mode: "local", lan: false };
-      const r = await d.exposure.switch(live, home).catch((e: unknown) => ({ ok: false as const, hop: why(e) }));
+      const r = await d.exposure.switch(live, home).catch((e: unknown) => ({ ok: false as const, hop: errText(e) }));
       if (!r.ok) {
         d.say(`putting the board back on local failed too (${r.hop}): run the installer again to repair access`);
         return 1;

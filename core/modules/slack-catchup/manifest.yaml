@@ -28,7 +28,7 @@ routines:
     title: Slack catch-up
     agent: assistant
     schedules:
-      - schedule: every weekday at 12:00
+      - schedule: "0 12 * * 1-5"
     description: |
       Today is {{date}}, now {{timestamp}}. Find the Slack conversations that wait on the owner.
       Channels to skip: ${settings.slack_catchup_skip_channels}.
