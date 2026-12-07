@@ -176,7 +176,12 @@ cite them) for any change under `core/`.
 - **[R:core.box-no-credentials]** No vendor credential ever enters a box: repos arrive as kernel-made bundles, reads go
   through granted read tools, and writes go through write tools (`code.push`), where the kernel pushes what the session
   left. An untrusted session (its task's code came from outside the repository) gets no read tools and is never pushed.
-  Enforced by: `core/test/flows/sandbox-gateway.test.ts`, `core/test/flows/code-push.test.ts`. See ADR 0022.
+  The one exception is a login the owner supplied for a site, not a vendor connection: a module's box op
+  (`/v1/jobtools/module/<m>/<op>`, `core/src/runtime/box-ops.ts`) may name one entry of its own declared map secret, and
+  the kernel releases that entry's declared fields to a trusted session only as the module decides from the kernel's
+  record of the attempt holding it (Design's app login for its own running pass, owner 2026-12-07); the answer is never
+  logged, stored or a tool result. Enforced by: `core/test/flows/sandbox-gateway.test.ts`,
+  `core/test/flows/code-push.test.ts`, `core/modules/design/test/design.test.ts`. See ADR 0022.
 - **[R:core.repo-declares-computer]** A repo's coding environment and evidence are declared in its own
   `.aidenhq/computer.yaml`, read at launch from the default-branch head; the core assumes no repo, toolchain or host.
   Enforced by: `core/test/flows/sandbox-decide.test.ts`, `core/test/sandbox/code-session.test.ts`.

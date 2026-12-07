@@ -1,4 +1,5 @@
 import { defineModule, z } from "@aidenhq/core-sdk";
+import { boxOp } from "./box.ts";
 import { handle } from "./subscriber.ts";
 import { DESCRIPTIONS, designTools, Inputs, validate } from "./tools.ts";
 
@@ -11,5 +12,7 @@ export default defineModule({
   ops: {
     // `subscriber:design.<handler>`, the handler each `subscribes` entry names.
     subscriber: (rest, input, ctx) => handle(rest.startsWith("design.") ? rest.slice("design.".length) : rest, input, ctx),
+    // `box:<op>`, asked by a pass's coding session through the kernel (runtime/box-ops.ts).
+    box: (rest, input, ctx) => boxOp(rest, input, ctx),
   },
 });

@@ -113,3 +113,45 @@ test("design's agents hold only the tools they need", async () => {
   expect(await granted("ui-reviewer")).toContain("design.design_run_finish");
   expect(await granted("ui-reviewer")).not.toContain("design.design_configure");
 });
+
+test("a pass's session gets its app's supplied login only while it runs that pass, and the login is stored nowhere", async () => {
+  h = await designWorld();
+  const x = h;
+  const boxOp = x.core.boxOp;
+  if (!boxOp) throw new Error("the kernel has no box ops");
+  await setting(x, "ui_testing", { apps: [APP, { name: "board-app", url: "https://board-app.example.com", aidenhq_app: true }] });
+  const login = { login_url: "https://acme.example.com/login", username: "reviewer@acme.example.com", password: "pw-7f3c9a-never-shown" };
+  x.vault.put("secrets/design/ui_logins", JSON.stringify({ acme: { ...login, extra: "not a declared field" }, "board-app": login }));
+  const pass = { ...ref(x), attempt: "a1" };
+  const insert = (id: string, app: string, depth: string) =>
+    x.db.owner.pool.query("insert into mod_design.runs (id, target, kind, app, task, agent, model, status, depth, slot) values ($1, 't', 'pass', $2, $3, $4, 'm', 'running', $5, 1)", [id, app, pass.task, pass.agent, depth]);
+  await insert("r-pass", "acme", "tester");
+  const ask = (r: typeof pass, app: string, op = "login") => boxOp(r as never, "design", op, { app });
+
+  // The pass's own attempt gets the declared fields of its app's entry, nothing more.
+  expect(await ask(pass, "acme")).toEqual({ status: 200, body: login });
+  // Another task or agent (a second session, another agent's job) is refused, as is an unknown app or op.
+  expect(await ask({ ...pass, task: randomUUID() }, "acme")).toEqual({ status: 403, body: { error: expect.stringContaining("isn't acme's running pass") } });
+  expect(await ask({ ...pass, agent: randomUUID() }, "acme")).toMatchObject({ status: 403 });
+  expect(await ask(pass, "nope")).toMatchObject({ status: 403 });
+  expect(await ask(pass, "acme", "app-session")).toMatchObject({ status: 403 });
+  // The pass's evidence goes onto its own run from the box; another agent's box can't write to it.
+  const put = (r: typeof pass) => boxOp(r as never, "design", "evidence-put", { run: "r-pass", files: [{ name: "home.png", data: "aGVsbG8=" }] });
+  expect(await put(pass)).toEqual({ status: 200, body: { stored: 1 } });
+  expect(await put({ ...pass, agent: randomUUID() })).toEqual({ status: 403, body: { error: expect.stringContaining("another agent") } });
+  // An AidenHQ app is read-only: it is never signed in with a supplied login, even with an entry set and a pass running.
+  await insert("r-board", "board-app", "tester");
+  expect(await ask(pass, "board-app")).toEqual({ status: 403, body: { error: expect.stringContaining("AidenHQ app") } });
+  // A scan doesn't sign in; a finished or stopped pass gets nothing.
+  await x.db.owner.pool.query("update mod_design.runs set depth = 'scan' where id = 'r-pass'");
+  expect(await ask(pass, "acme")).toMatchObject({ status: 403 });
+  await x.db.owner.pool.query("update mod_design.runs set depth = 'tester', status = 'done', slot = null where id = 'r-pass'");
+  expect(await ask(pass, "acme")).toMatchObject({ status: 403 });
+
+  // Released only in the answer: no table the kernel or the module writes holds it (events, journals, runs, logs of calls).
+  const tables = await rows(x, "select table_schema as s, table_name as t from information_schema.tables where table_type = 'BASE TABLE' and table_schema not in ('pg_catalog', 'information_schema')");
+  for (const { s, t } of tables) {
+    const hit = await rows(x, `select 1 from "${String(s)}"."${String(t)}" as r where r::text like '%pw-7f3c9a%' limit 1`);
+    expect(`${String(s)}.${String(t)}: ${hit.length}`).toBe(`${String(s)}.${String(t)}: 0`);
+  }
+});

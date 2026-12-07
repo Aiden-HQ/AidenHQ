@@ -112,6 +112,7 @@ async function world(o: { spec?: Partial<SessionSpec>; codeHost?: CodeHost; list
   const codeHost = o.codeHost ?? codeHostFor({ local });
   let woken = 0;
   const reads: { ref: AttemptRef; c: ToolCall }[] = [];
+  const asked: { ref: AttemptRef; module: string; op: string; body: unknown }[] = [];
   const http: Http = startHttp({ port: 0 });
   cleanup.push(() => http.stop());
   for (const r of sandboxRoutes(db.store, {
@@ -124,6 +125,7 @@ async function world(o: { spec?: Partial<SessionSpec>; codeHost?: CodeHost; list
     tools: readTools(db.store, { read: async (r, c) => (reads.push({ ref: r, c }), { kind: "ok", result: (await o.reads?.(r, c)) ?? { ok: c.tool } }) }, () => limits),
     gateway: { limits: () => limits, price: (m) => (m === MODEL ? PRICE : "unlisted"), openrouterKey: () => "or-key", upstream: o.upstream ?? or.url, trueUp: async () => 0.25 },
     wake: () => void woken++,
+    boxOp: async (ref, module, op, body) => (asked.push({ ref, module, op, body }), { status: 200, body: { ok: op } }),
   }))
     http.route(r.method, r.pattern, r.handler, r);
   const token = id.mintSandboxToken(sbx, 1);
@@ -138,7 +140,7 @@ async function world(o: { spec?: Partial<SessionSpec>; codeHost?: CodeHost; list
     cleanup.push(() => client.close());
     return client;
   };
-  return { db, ws, dir, sbx, id, ref, env: env.id, spec, or, http, token, headers, post, children, mcp, reads, local, woken: () => woken, ...ids };
+  return { db, ws, dir, sbx, id, ref, env: env.id, spec, or, http, token, headers, post, children, mcp, reads, asked, local, woken: () => woken, ...ids };
 }
 
 const sse = (...events: Record<string, unknown>[]): Reply => ({ events });
@@ -524,4 +526,23 @@ test("the App's token is narrowed to one repo and cached", async () => {
   expect(await gh.openPulls("acme/app", "fresh")).toEqual([]);
   await expect(gh.openPulls("acme/app", "broken")).rejects.toThrow("could not list");
   await expect(gh.openPulls("acme/app", "hidden")).rejects.toThrow("could not be checked");
+});
+
+test("a box op asks as the attempt that holds the session, never for an untrusted or ended one", async () => {
+  const w = await world();
+  const r = await w.post("/v1/jobtools/module/design/login", { app: "acme", agent: "someone-else", task: "another-task" });
+  expect(r.status).toBe(200);
+  expect(r.headers.get("cache-control")).toBe("no-store");
+  // The caller is the kernel's record of the attempt, whatever the body names.
+  expect(w.asked).toEqual([{ ref: w.ref, module: "design", op: "login", body: { app: "acme", agent: "someone-else", task: "another-task" } }]);
+  expect((await w.post("/v1/jobtools/module/Design/login", {})).status).toBe(404);
+  // Without the launcher's key, with another token, untrusted, or once the work item has no live attempt: nothing is asked.
+  expect((await w.post("/v1/jobtools/module/design/login", {}, { authorization: `Bearer ${w.token}` })).status).toBe(403);
+  expect((await w.post("/v1/jobtools/module/design/login", {}, w.headers(w.id.mintSandboxToken(w.sbx, 2)))).status).toBe(401);
+  await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
+  expect((await w.post("/v1/jobtools/module/design/login", {})).status).toBe(403);
+  await w.db.owner.tx((tx) => tx.query("delete from core.code_untrusted"));
+  await w.db.owner.tx((tx) => tx.query("update core.sandboxes set state = 'exited'"));
+  expect((await w.post("/v1/jobtools/module/design/login", {})).status).toBe(401);
+  expect(w.asked).toHaveLength(1);
 });

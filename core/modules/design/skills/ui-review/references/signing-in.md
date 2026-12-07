@@ -7,9 +7,13 @@ Detail of the "Signing in" step in SKILL.md.
 A signed-in pass signs in with `ui-review login`, which writes a Playwright `state.json`; pass it as `--session state.json` to
 `capture`, `routes`, `ui-review browser start` and `repro`. Take the first rung that applies:
 
-1. **An AidenHQ app** (the pass's task says so): `ui-review login aidenhq --app <app> --out state.json`. A read-only test-user
-   session; review the address it prints (`http://<app>.canary.localhost:<port>/`), not the app's public url.
-2. **A supplied login** (the task says one is set): `ui-review login supplied --app <app> --out state.json`.
+1. **An AidenHQ app** (the pass's task says so): never signed in from a session, and never with a supplied login (the job tool
+   refuses one). Its signed-in pages are the ones `app_view` shows, as a member that may only read: review those and say the
+   pass was read-only.
+2. **A supplied login** (the owner set one for the app): in the session,
+   `AIDENHQ_RUN_TOKEN="$AIDENHQ_SANDBOX_TOKEN" ui-review login supplied --app <app> --out state.json`. The kernel releases it
+   only to the session of the app's own running pass, started by you on this task, at depth `signed-in` or `tester`; any other
+   session, a scan or a finished pass is refused. A login with a TOTP step isn't supported yet: go on to the next rung.
 3. **The repo's own user**, on a local build: a seed or test user the repo creates (fixtures, seed scripts, its README), a
    non-admin one; create one through the app when the repo shows how. Write its password to a file and
    `ui-review login form --url <login url> --user <user> --password-file <f> [--totp-file <f>] --out state.json`. When the repo

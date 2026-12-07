@@ -1,6 +1,6 @@
 # Ported from modules/design/module.yaml (phase 3b Task 7). The Node service is gone: runs and evidence live in mod_design, a pass
-# is a keyed task for the UI Reviewer filed by the subscriber below, and the box-side job tools (login, app-session) are phase 6's
-# code_session. One pass runs per app at a time (a unique slot).
+# is a keyed task for the UI Reviewer filed by the subscriber below, and the reviewer drives the live app from a code_session,
+# whose box asks the job tool `login` (src/box.ts). One pass runs per app at a time (a unique slot).
 protocol: 2
 name: design
 title: Design
@@ -51,7 +51,7 @@ connections:
         none: frees an app's pass in Design's own store; nothing leaves the workspace
 secrets:
   ui_logins:
-    # Released only to a UI review pass's box by code_session (phase 6): the kernel sends it to no host, so the placeholder host is never reached.
+    # Released by the kernel only to the box of the app's own running pass (src/box.ts): it sends it to no host, so the placeholder host is never reached.
     header: x-ui-login
     hosts:
       - ui-login.invalid
@@ -118,6 +118,8 @@ agents:
         - app_view
         - app_check
         - web_view
+      code?:
+        - code_session
       design:
         - design_run_start
         - design_evidence_put
