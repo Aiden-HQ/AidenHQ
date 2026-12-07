@@ -1,4 +1,4 @@
-import { z, type PlanResult } from "@aidenhq/core-sdk";
+import { z, type PlanResult, isMap } from "@aidenhq/core-sdk";
 import { Refused, request } from "./client.ts";
 import { docIdFrom, DocsDocument, flattenTabs, paragraphStarts } from "./doc-text.ts";
 import type { Ctx } from "./tool.ts";
@@ -40,7 +40,6 @@ export const DocsChange = z.discriminatedUnion("op", [
 type DocsChange = z.infer<typeof DocsChange>;
 type SectionBlock = { text: string; namedStyle?: "HEADING_1" | "HEADING_2" | "HEADING_3" | "NORMAL" | undefined; bullet?: boolean | undefined; bold?: [number, number][] };
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 // tableCellLocation holds its tab in the nested tableStartLocation, which is the target found when walking into it.
 const TARGET_KEYS = ["range", "location", "endOfSegmentLocation", "tableStartLocation", "sectionBreakLocation"];

@@ -52,9 +52,12 @@ test("a scan files one fix task per new finding", async () => {
   // The medium finding waits for the weekly summary; each of the others gets one task, marked by its finding.
   expect(effects.map((e) => e.markers)).toEqual([["finding:f1"], ["finding:f2"]]);
   expect(effects[0]).toMatchObject({ kind: "create_task", agent: "security-watch", title: expect.stringContaining("CVE-2026-0001") });
-  // A batch delivered again returns the same effects; a changed row or a repeat scan under new positions files nothing twice.
+  // A batch delivered again returns the same effects; a changed row or a repeat scan under new positions asks again, `once`,
+  // and the kernel files nothing twice for the same marker.
+  expect(effects.every((e) => e.once === true)).toBe(true);
   expect(await op(h, "subscriber:security.on_finding", { events: batch })).toEqual(effects);
-  expect(await op(h, "subscriber:security.on_finding", { events: page.items.map((i) => announced(i.row)) })).toEqual([]);
+  const again = (await op(h, "subscriber:security.on_finding", { events: page.items.map((i) => announced(i.row)) })) as Record<string, unknown>[];
+  expect(again.map((e) => [e.markers, e.once])).toEqual([[["finding:f1"], true], [["finding:f2"], true]]);
   // A resolved finding and a reviewed false positive are no work.
   const gone = announced({ ...finding({ finding_id: "f9" }), present: false });
   const cleared = announced({ ...finding({ finding_id: "f8" }), present: true, verdict: "not-affected" });

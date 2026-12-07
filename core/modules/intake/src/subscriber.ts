@@ -9,6 +9,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { conv, fromOwner, lowValue, matchOf, objectOf, pinnedThread, settle, taskText, type Ctx, type Ev, type Settled } from "./rules.ts";
 import { asEv, base, markers, type Base } from "./store.ts";
+import { isMap } from "@aidenhq/core-sdk";
 
 type Query = HostApi["db"]["query"];
 export const AGENT = "inbox-agent";
@@ -24,7 +25,6 @@ type Out =
   | { kind: "comment"; task: string; body: string } | { kind: "call"; connection: string; tool: string; args: Record<string, unknown> };
 export type Effect = { position: string } & Out;
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 export const JUDGE = { kind: "intake.judgment", text: "Items wait for you. Follow your skill triage: read them with intake_items, act on and decide every item, record the outcomes with intake_decide, then finish with a count line." };
 
 function isDelivered(v: unknown): v is Delivered {

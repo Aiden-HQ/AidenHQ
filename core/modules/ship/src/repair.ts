@@ -11,7 +11,7 @@
 // stale clean read never hides a stuck one); a new one starts only while the PR conflicts. Its own state is one
 // `repairs` row per head and hand-off generation.
 import { createHash } from "node:crypto";
-import { z, type HostApi } from "@aidenhq/core-sdk";
+import { readTool, z, type HostApi } from "@aidenhq/core-sdk";
 import type { Settings } from "./settings.ts";
 
 type Query = HostApi["db"]["query"];
@@ -29,7 +29,6 @@ export type Repair =
   | { kind: "engineer"; why: string }
   | { kind: "hold"; why: string };
 
-const Answer = z.discriminatedUnion("kind", [z.object({ kind: z.literal("ok"), result: z.unknown() }), z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() }), z.object({ kind: z.literal("failed"), error: z.string() }), z.object({ kind: z.literal("unknown") })]);
 const Plan = z.looseObject({
   state: z.string(),
   head: z.string(),
@@ -55,12 +54,6 @@ const Kept = z.object({ entries: z.array(z.looseObject({ path: z.string(), mode:
 const Row = z.object({ attempt: z.number(), check_id: z.string(), hash: z.string(), base: z.string(), base_ref: z.string(), plan: z.unknown(), phase: z.enum(["check", "apply", "noop", "done"]), late: z.boolean() });
 type Row = z.infer<typeof Row>;
 
-async function read(ctx: HostApi, c: { connection: string; tool: string }, args: unknown): Promise<unknown> {
-  const a = Answer.parse(await ctx.tools.call(c.connection, c.tool, args));
-  if (a.kind === "ok") return a.result;
-  throw new Error(`${c.connection} ${c.tool}: ${a.kind === "refused" ? `${a.code}: ${a.why}` : a.kind === "failed" ? a.error : "no answer"}`);
-}
-
 /** The repair's plan: the repo's `generated` setting, else discovery on the target branch. `ci`: the repo's CI regenerates
  *  those paths, so the box takes their base side and runs no generator for them. */
 export function repairPlan(s: Settings, d: { globs: string[]; commands: { dir: string; cmd: string }[] }): { globs: string[]; commands: { dir: string; cmd: string }[]; ci_regenerates?: true } {
@@ -84,7 +77,7 @@ export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { di
 
   // The check, started at the base's live tip; `attempt` 2 is the one retry of a run that didn't finish.
   const start = async (attempt: number): Promise<Repair> => {
-    const p = Plan.parse(await read(ctx, PLAN, { repo: pr.repo, number: pr.number }));
+    const p = Plan.parse(await readTool(ctx, PLAN.connection, PLAN.tool, { repo: pr.repo, number: pr.number }));
     if (p.state !== "open") return { kind: "wait", why: "the PR isn't open" };
     if (p.fork) return { kind: "hold", why: "its head is in a fork, where Ship's repair never writes" };
     if (p.head !== pr.head) return { kind: "wait", why: "the PR moved on: its new head is repaired on its own round" };
@@ -112,7 +105,7 @@ export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { di
       return { kind: "wait", why: "ship's repair at this head already said its outcome" };
     case "noop": {
       // Merging cleanly at the base tip it read: asked again only once the base moved (the only new base Ship repairs onto).
-      const p = Plan.parse(await read(ctx, PLAN, { repo: pr.repo, number: pr.number }));
+      const p = Plan.parse(await readTool(ctx, PLAN.connection, PLAN.tool, { repo: pr.repo, number: pr.number }));
       return p.base !== row.base ? start(1) : { kind: "wait", why: "the head merges its base with no conflict: GitHub's conflict state is stale" };
     }
     case "apply":

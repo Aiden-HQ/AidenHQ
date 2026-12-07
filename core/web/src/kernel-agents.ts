@@ -10,6 +10,7 @@ export type TaskRef = Of<typeof C.TaskRef>;
 export type CostLedger = Of<typeof C.CostLedger>;
 export type FlowRead = Of<typeof C.Flow>;
 export type Journey = Of<typeof C.Journey>;
+export type Lifecycle = Of<typeof C.Lifecycle>;
 export type WhyHit = Of<typeof C.WhyHit>;
 export type IssueView = Of<typeof C.IssueView>;
 export type TeammateRow = Of<typeof C.TeammateRow>;

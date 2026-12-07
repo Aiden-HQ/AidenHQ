@@ -4,6 +4,7 @@
 // went with the service (core's model roles resolve a combo's model at run time).
 import { createHash } from "node:crypto";
 import { DEFAULT_RULES, parseRules, REPO_CLASSES, TIERS, type RepoClass, type Rule, type Tier } from "../recipe/tiers.ts";
+import { isMap } from "@aidenhq/core-sdk";
 
 export const ENGINES = {
   codex: { efforts: ["minimal", "low", "medium", "high", "xhigh"] },
@@ -66,7 +67,6 @@ export const PRESETS = {
 } satisfies Record<string, Record<Tier, TierCfg>>;
 export type Preset = keyof typeof PRESETS;
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isEngine = (v: unknown): v is Engine => typeof v === "string" && Object.hasOwn(ENGINES, v);
 const isPreset = (v: unknown): v is Preset => typeof v === "string" && Object.hasOwn(PRESETS, v);
 const isClass = (v: unknown): v is RepoClass => REPO_CLASSES.some((c) => c === v);

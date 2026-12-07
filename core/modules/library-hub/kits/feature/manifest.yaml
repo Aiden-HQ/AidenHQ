@@ -1,22 +1,22 @@
 protocol: 2
-name: kit
+name: "kit"
 title: Kit
 description: The module template build_kit serves, with one of each power a module declares.
 connections:
-  kit:
+  "kit":
     transport: { kind: worker }
     tools: { read: [kit_list, kit_points], write: [kit_note], destructive: [] }
     sends:
       kit_note: { signs: text }
 settings:
-  kit_greeting: { title: Greeting, default: hello }
+  kit-greeting: { title: Greeting, default: hello }
 agents:
   kit-bot:
     name: Kit
     description: Keeps the kit's notes.
     skills: [kit.kit-howto]
     connections:
-      kit: write
+      "kit": write
 routines:
   kit-daily:
     title: Kit daily note
@@ -25,11 +25,11 @@ routines:
     schedules:
       - { schedule: "0 9 * * 1-5", timezone: "UTC" }
 prompts:
-  - { id: kit-voice, file: prompts/voice.md, when: { fields: { module: kit } } }
+  - { id: kit-voice, file: prompts/voice.md, when: { fields: { module: "kit" } } }
 labels:
   - { name: kit-note, color: "#2563eb" }
 pages:
-  home: { title: Kit, icon: chat, order: 1, connection: kit }
+  home: { title: Kit, icon: chat, order: 1, connection: "kit" }
 points:
   notes: { schema: points/notes.json }
 contributes:

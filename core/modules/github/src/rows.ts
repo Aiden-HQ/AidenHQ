@@ -1,6 +1,6 @@
-import type { Json } from "@aidenhq/core-sdk";
+import { capText, type Json } from "@aidenhq/core-sdk";
 import { aiTools } from "./ai-markers.ts";
-import { capText, dig, flag, isRec, list, lower, numOrNull, sorted, str, strOrNull, type Row } from "./json.ts";
+import { dig, flag, isRec, list, lower, numOrNull, sorted, str, strOrNull, type Row } from "./json.ts";
 
 // The legacy mapping functions (github-mcp sources.ts and velocity.ts at df9722227), read through typed accessors instead
 // of `any`: the same columns from the same fields. A row names its table.

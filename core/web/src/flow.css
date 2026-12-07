@@ -18,3 +18,4 @@
 .flow-why { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
 .flow-why .ui-input { flex: 1 1 18rem; max-width: 30rem; }
 @media (max-width: 560px) { .flow-meta { white-space: normal; } .flow-list li { flex-wrap: wrap; } }
+.flow-note { margin: 0; font-size: var(--text-base); color: var(--muted); }

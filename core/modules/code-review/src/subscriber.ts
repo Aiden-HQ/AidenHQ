@@ -2,7 +2,7 @@
 // tier (no model call), and queues the review runs the tier names for this moment, each started as the module's own
 // `code-review` check (runs.ts). One review per head, moment and combo: the run id makes a replay start nothing twice.
 import { createHash } from "node:crypto";
-import { text, type HostApi } from "@aidenhq/core-sdk";
+import { deliverOnce, isMap, readTool, text, type HostApi } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { readConfig, tierOf, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
 import { capped, openOnlyPr } from "./rubric.ts";
@@ -18,7 +18,6 @@ const OPENS = new Set(["pull_request.opened", "pull_request.ready_for_review", "
 const COMMENTS = new Set(["issue_comment.created", "pull_request_review_comment.created"]);
 const KINDS = new Set([...OPENS, ...COMMENTS, "pull_request.synchronize", "pull_request.edited", "pull_request.converted_to_draft", "pull_request.closed"]);
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 export type Effect = { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] };
 type Delivered = { position: string; kind: string; body: unknown };
@@ -36,12 +35,6 @@ function prOf(body: unknown, kind: string): Pr | undefined {
   return { repo, number: d.number, head: d.head, base: typeof d.base === "string" && /^[0-9a-f]{40}$/.test(d.base) ? d.base : null, base_ref: text(d.base_ref), draft: d.draft === true, fork: d.fork === true, author: isMap(body) ? text(body.author) : "", association: d.author_kind === "owner" ? "MEMBER" : "", own: d.author_kind === "agent" && d.fork !== true, open: !closed, merged: closed && d.merged === true };
 }
 
-/** A read tool's result: the kernel's envelope is `{ kind: "ok", result }`; anything else is a refusal or failure, and the delivery fails so it is tried again. */
-async function readTool(ctx: HostApi, connection: string, tool: string, args: unknown): Promise<unknown> {
-  const r = await ctx.tools.call(connection, tool, args);
-  if (isMap(r) && r.kind === "ok") return r.result;
-  throw new Error(`${connection}.${tool} gave no result: ${JSON.stringify(r).slice(0, 200)}`);
-}
 
 /** The PR's changed files, every page the GitHub module's reader gives (at most TOO_MANY_FILES); null when the PR has more. */
 async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
@@ -255,15 +248,12 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
   const out = await ctx.db.tx(async (tx) => {
     const out: (Effect | CallEffect)[] = [];
     for (const e of events) {
-      const prior = (await tx.query("select effects from deliveries where position = $1", [e.position])).rows[0];
-      if (prior) {
-        out.push(...(Array.isArray(prior.effects) ? prior.effects.flatMap(asEffect) : []));
-        continue;
-      }
-      const repo = COMMENTS.has(e.kind) ? (isMap(e.body) ? text(e.body.resource).toLowerCase() : "") : prOf(e.body, e.kind)?.repo;
-      const entry = cfg.repos.find((r) => r.repo === repo);
-      const mine = COMMENTS.has(e.kind) ? await onComment(tx, entry, e) : await onEvent(ctx, tx, entry, e, overtaken(events, e));
-      await tx.query("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(mine)]);
+      const stored = (effects: unknown) => (Array.isArray(effects) ? effects.flatMap(asEffect) : []);
+      const mine = await deliverOnce(tx.query, e.position, stored, async () => {
+        const repo = COMMENTS.has(e.kind) ? (isMap(e.body) ? text(e.body.resource).toLowerCase() : "") : prOf(e.body, e.kind)?.repo;
+        const entry = cfg.repos.find((r) => r.repo === repo);
+        return COMMENTS.has(e.kind) ? onComment(tx, entry, e) : onEvent(ctx, tx, entry, e, overtaken(events, e));
+      });
       out.push(...mine);
     }
     return out;

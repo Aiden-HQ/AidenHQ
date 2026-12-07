@@ -1,9 +1,9 @@
 // The `security` source: a read model of mod_security.findings and zerowire in src_security, which agents query with
 // source_new and warehouse_query. The module's rows carry a sequence; the cursor is the highest one delivered.
 import type { HostApi } from "@aidenhq/core-sdk";
+import { isMap } from "@aidenhq/core-sdk";
 
 type Row = Record<string, unknown>;
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const PAGE = 500;
 
 const FINDING_COLS = {
