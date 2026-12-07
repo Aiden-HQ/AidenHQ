@@ -155,8 +155,9 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   `config.json`, so every render carries them; the container is `serviceName` on its own network `aidenhq-mod-<module>`, runtime `runsc` when
   docker has it (required for a third-party service, otherwise told to the owner as an updater alert with the fix, the rest of the push
   applying), else `runc` for a local one; read-only root, no capability, socket, vault or secret, the owner's limits, its one folder
-  `<data>/modules/<module>/<service>` at `/data` when `volume`, outbound open (the owner: outbound is free, LAN included; no egress rule). A runsc
-  service resolves public names only (docker's resolver fails under gVisor), so it reaches no sibling service by name; a runc one does. The kernel is
+  `<data>/modules/<module>/<service>` at `/data` when `volume`, outbound open (the plan's placement: its own network "with outbound internet allowed"; no egress rule, so private ranges are reachable too, a trade-off the
+  owner has not ruled on). A runsc service resolves public names only (docker's resolver fails under gVisor), so it reaches no sibling service by name; a runc one
+  does, at the derived `serviceName`. The kernel is
   never attached to a placed network in compose (that would recreate it mid-push): `joinModuleNetworks` (`src/updater/host.ts`) runs
   `docker network connect --gw-priority -1` (a plain join moves the kernel's default route onto the module's bridge) after every `up` and on each health tick. An official module's services are the release's `foreign.<module>.services` in `release-pins.json`
   (`src/updater/module-services.ts`: images, vault files, read-only host mounts, loopback ports, volume owners, and what a cutover
