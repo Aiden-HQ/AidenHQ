@@ -185,6 +185,7 @@ const said = (s: CutoverState, what: string) => `cutover:${s.attempt}:${what}`;
 
 // After the commit point nothing rolls back: a failed check is told once and fixed forward.
 async function finish(d: CutoverDeps, s: CutoverState) {
+  await d.core.exposure().catch((e: unknown) => d.alerts.alert(said(s, "exposure"), `AidenHQ runs on ${s.to.release}, but your board's address could not be carried over (${why(e)}): it is on local for now.`));
   const route = await d.core.verifyRoute().catch((e: unknown) => ({ ok: false as const, hop: why(e) }));
   if (!route.ok) await d.alerts.alert(said(s, "route"), `AidenHQ runs on ${s.to.release}, but its route failed (${route.hop}): run the installer again to repair access.`);
   // Each connection's live sign-in check: a failure marks it needs_connect and is told once by the kernel.

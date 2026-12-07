@@ -65,8 +65,10 @@ export interface CoreSide {
   stage(release: CoreManifest): Promise<void>;
   /** Legacy's vault, as its owner archived it (`archive`), unpacked into the new vault's view for the tail stage; the archive goes. */
   legacyVault(archive: string): Promise<void>;
-  /** The staged copies removed. */
+  /** The staged copies removed (and a vault archive an interrupted attempt left). */
   unstage(): Promise<void>;
+  /** After open: legacy's tailscale or public exposure carried into the new updater's, switched to and verified. */
+  exposure(): Promise<void>;
   /** Paperclip's dump restored into the scratch schema `cutover_pc` (replaced whole, so a repeat converges). */
   restorePaperclip(file: string): Promise<void>;
   /** The held kernel passed its gate (`aidenhq prepared`). */
@@ -105,7 +107,7 @@ export type CoreSideDeps = {
   exec: Exec;
   /** The release Host (its compose prefix is this install's base file) and the render it writes before anything starts. */
   host: Pick<Host, "pull" | "migrate" | "prepared" | "ready" | "open" | "up"> & { render(release: CoreManifest): Promise<void>; installProfiles(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> };
-  setup: { dirs(): void; vault(v: { docker?: boolean }): Promise<unknown>; dockerCaps(): Promise<void>; dockerNeedsVault(): Promise<void>; unit(bin: string, start: boolean): Promise<void> };
+  setup: { dirs(): void; vault(v: { docker?: boolean }): Promise<unknown>; dockerCaps(): Promise<void>; dockerNeedsVault(): Promise<void>; dropLegacyVaultRequirement(): Promise<void>; unit(bin: string, start: boolean): Promise<void> };
   /** postgres.env, kernel.env and the vault's generated secrets, except `skip`. */
   seed(skip: readonly string[]): void;
   legacy: Pick<LegacyHost, "mounts" | "warehouseAccess">;
@@ -179,6 +181,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
   const unstage = () => {
     rmSync(P.dir, { recursive: true, force: true });
     rmSync(P.vault, { recursive: true, force: true });
+    rmSync(P.archive, { force: true });
   };
 
   return {
@@ -319,11 +322,12 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       const runsc = (await ok(["sh", "-c", "command -v runsc"], "finding runsc")).out.trim();
       await d.host.applyDaemonConfig(runsc);
       await d.setup.dockerNeedsVault();
+      await d.setup.dropLegacyVaultRequirement();
       rmSync(override, { force: true });
       await d.host.up(release);
-      // The owner's exposure (a tailnet or public board) carried over, verified on its route.
-      await d.exposure();
     },
+    // Once open (its route verifies only against a ready kernel): the owner's tailnet or public board carried over.
+    exposure: () => d.exposure(),
     open: (release) => d.host.open(release),
     ready: (ms) => d.host.ready(ms),
     verifyRoute: () => d.verifyRoute(),

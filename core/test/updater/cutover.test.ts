@@ -141,6 +141,7 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     stage: () => call("core.stage", () => undefined),
     legacyVault: () => call("core.legacyVault", () => undefined),
     unstage: () => call("core.unstage", () => undefined),
+    exposure: () => call("core.exposure", () => undefined),
     disk: () => call("core.disk", () => ({ free: 500e9, total: 1000e9 })),
     installed: () => call("core.installed", () => C.installed),
     vaultRead: (n) => call(`core.vaultRead ${n}`, () => C.vault.get(n) ?? null),
@@ -242,6 +243,9 @@ describe("cutover", () => {
     expect(legacy.containers.every((c) => !c.present)).toBe(true);
     expect(await t.alerts()).toEqual(["good"]);
     expect(callIndex(t.w.log, "legacy.quiescePaperclip")).toBeLessThan(callIndex(t.w.log, "legacy.dumpPaperclip"));
+    // The board's exposure is carried only once the core is open and ready (its route check needs /ready).
+    expect(callIndex(t.w.log, "core.ready")).toBeLessThan(callIndex(t.w.log, "core.exposure"));
+    expect(callIndex(t.w.log, "core.exposure")).toBeLessThan(callIndex(t.w.log, "core.verifyRoute"));
     // The importer runs its own check, then each stage once, with the owner passed through.
     expect(t.w.log.filter((l) => l.startsWith("kernel "))).toEqual([
       "kernel import --check --owner owner@example.com",

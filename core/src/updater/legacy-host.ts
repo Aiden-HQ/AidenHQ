@@ -213,8 +213,9 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
   // As the legacy runner resolves it: `state_dir` in config/runner.yaml, `~` against the user's home, its `logs` inside.
   const home = async () => (await ok(["getent", "passwd", await userName()], "reading the legacy user's home")).out.split(":")[5]?.trim() || join("/home", await userName());
   const runnerLogs = async () => {
-    const yaml = existsSync(join(root, "config", "runner.yaml")) ? readFileSync(join(root, "config", "runner.yaml"), "utf8") : "";
-    const set = /^state_dir:\s*["']?([^"'\n#]+?)["']?\s*(?:#.*)?$/m.exec(yaml)?.[1]?.trim() || "~/.local/state/aidenhq-runner";
+    const file = join(root, "config", "runner.yaml");
+    const doc = existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : null;
+    const set = z.object({ state_dir: z.string().min(1).optional() }).nullable().parse(doc)?.state_dir ?? "~/.local/state/aidenhq-runner";
     const dir = set.startsWith("~/") ? join(await home(), set.slice(2)) : isAbsolute(set) ? set : join(root, set);
     return join(dir, "logs");
   };
@@ -279,7 +280,12 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       // Created 0600 by root first: the archive holds every secret, and the tar writes into this file, never a new one.
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, "", { mode: 0o600 });
-      await ok(["runuser", "-u", await userName(), "--", "tar", "-C", dir, "-cf", "-", "."], "archiving legacy's vault as its owner", { stdoutFile: file });
+      try {
+        await ok(["runuser", "-u", await userName(), "--", "tar", "-C", dir, "-cf", "-", "."], "archiving legacy's vault as its owner", { stdoutFile: file });
+      } catch (e) {
+        rmSync(file, { force: true });
+        throw e;
+      }
     },
     async warehouseAccess() {
       const w = (await containers()).find(isWarehouse);

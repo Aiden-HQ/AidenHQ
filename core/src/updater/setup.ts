@@ -68,12 +68,10 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
     return r;
   };
   const apt = (...args: string[]) => ok(["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-y", ...args], `apt-get ${args[0] ?? ""}`);
-  // Docker requires the vault: no container starts without its secrets. A legacy install's own requirement (its drop-in for its
-  // vault, which a cutover retires) goes, so Docker no longer depends on the old vault mounting.
+  // Docker requires the vault: no container starts without its secrets.
   const dockerNeedsVault = async () => {
     mkdirSync(join(unitDir, "docker.service.d"), { recursive: true });
     writeFileSync(join(unitDir, "docker.service.d", "aidenhq-core-vault.conf"), DOCKER_NEEDS_VAULT);
-    rmSync(join(unitDir, "docker.service.d", "aidenhq-vault.conf"), { force: true });
     await ok(["systemctl", "daemon-reload"], "reloading systemd");
   };
 
@@ -213,6 +211,12 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
     },
 
     dockerNeedsVault,
+
+    /** After a cutover's commit point: Docker stops requiring the retired legacy install's vault (its own drop-in). */
+    async dropLegacyVaultRequirement(): Promise<void> {
+      rmSync(join(unitDir, "docker.service.d", "aidenhq-vault.conf"), { force: true });
+      await ok(["systemctl", "daemon-reload"], "reloading systemd");
+    },
 
     /** The updater's own unit: installed, enabled and started (it replaces this process on a rerun). */
     async unit(bin: string, start: boolean): Promise<void> {
