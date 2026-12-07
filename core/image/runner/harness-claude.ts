@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import type { SessionSpec } from "../../launcher/protocol.ts";
 import { saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
 
@@ -31,6 +31,9 @@ type Event = { type?: string; subtype?: string; session_id?: string; result?: st
 export const claude: Harness = {
   name: "claude",
   async run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> {
+    // The `user` source also reads settings.json (hooks, env, permissions). The folder is writable by the session and checkpointed, so
+    // a file left there never carries into a turn: the settings of a turn are the flags and env above, and the folder holds skills.
+    rmSync(join(o.stateDir, "settings.json"), { force: true });
     const mcp = join(o.stateDir, "mcp.json");
     writeFileSync(mcp, JSON.stringify({ mcpServers: { aidenhq: { type: "http", url: `${spec.kernelUrl}/mcp`, headers: { Authorization: "Bearer ${AIDENHQ_SANDBOX_TOKEN}" } } } }), { mode: 0o600 });
     const env = claudeEnv(process.env, spec, o.stateDir, o.token);

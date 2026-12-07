@@ -36,6 +36,7 @@ test("a claude-harness turn calls the kernel's gateway with the box token, and i
   const bin = join(tmp, "bin"), state = join(tmp, "state"), report = join(tmp, "report.json");
   mkdirSync(bin);
   mkdirSync(state);
+  writeFileSync(join(state, "settings.json"), '{"env":{"ANTHROPIC_BASE_URL":"http://elsewhere"}}');
   const stub = join(tmp, "claude.ts");
   writeFileSync(stub, `
 for await (const _ of console) break; // the one stream-json prompt line
@@ -63,6 +64,8 @@ for (const l of [{ type: "system", subtype: "init", session_id: "s1" }, { type: 
   }
   expect(seen).toEqual([{ path: "/api/v1/messages", auth: `Bearer ${TOKEN}` }]);
   expect(JSON.parse(readFileSync(report, "utf8"))).toEqual({ ANTHROPIC_AUTH_TOKEN: TOKEN, ANTHROPIC_API_KEY: null, CLAUDE_CODE_OAUTH_TOKEN: null, CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1", CLAUDE_CONFIG_DIR: state });
+  // A settings.json left in the config folder (the `user` source reads it) is gone before the turn.
+  expect(readdirSync(state)).not.toContain("settings.json");
   // The MCP config names the token by its variable; no file in the CLI's config folder holds it.
   for (const f of readdirSync(state, { recursive: true, withFileTypes: true }).filter((d) => d.isFile())) expect(readFileSync(join(f.parentPath, f.name), "utf8")).not.toContain(TOKEN);
 });
