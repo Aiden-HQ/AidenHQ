@@ -91,10 +91,28 @@ export interface LegacyHost {
   connectionFacts(): Promise<ConnectionHostFacts>;
   /** `good`: the unit files and the containers go; `data/` stays as the read-only archive. */
   delete(rec: LegacyRecord): Promise<void>;
+  /** The instance checkout's git, as its owner: null when legacy has no instance checkout or it is not a git repository. */
+  instanceGit(): Promise<InstanceGit | null>;
   /** Rollback: the units enabled and started, and the containers given back their restart policy and started, exactly as
    * `checked` found them. */
   restore(rec: LegacyRecord): Promise<void>;
 }
+
+/** The local modules' commit in the instance repository (local-modules.ts), as the checkout's owner. Each call converges: a commit
+ * whose message carries `AidenHQ-Cutover: <attempt>` is this attempt's, found again on a resume, and its revert (carrying
+ * `AidenHQ-Cutover-Revert: <attempt>`) is never made twice. */
+type InstanceGit = {
+  /** The checkout: where legacy's `.env` names it. */
+  dir: string;
+  head(): Promise<string>;
+  /** `files` (paths inside the checkout) copied from `from` (the same paths under it) and committed alone (anything else staged
+   * stays staged); the sha it is at, and whether this attempt made a commit. */
+  commit(from: string, files: string[], message: string, attempt: string): Promise<{ sha: string; made: boolean }>;
+  /** This attempt's commit reverted by a new commit (never a reset), when there is one not reverted yet; whether one was made. */
+  revert(attempt: string, message: string): Promise<boolean>;
+  /** The checkout's branch pushed to its upstream the way legacy's instance bumps are (the checkout's own credential helper); null without a remote. */
+  push(): Promise<string | null>;
+};
 
 // The push transports keep running through the freeze (plan "Push sources across the freeze"): their envelopes land in the
 // legacy event log, which the tail import carries. Primer's event stream needs its own server and database.
@@ -560,6 +578,52 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       const still = await containers();
       await restartOff(still, "removing legacy restart policies");
       await stop(still.map((c) => c.id));
+    },
+    async instanceGit() {
+      const set = envValue("AIDENHQ_INSTANCE_DIR");
+      const dir = set ? (isAbsolute(set) ? set : join(root, set)) : null;
+      if (!dir || !existsSync(join(dir, ".git"))) return null;
+      const git = async (args: string[], what: string) => (await ok(["runuser", "-u", await userName(), "--", "env", `HOME=${await home()}`, "git", "-C", dir, ...args], what)).out.trim();
+      const mine = async (marker: string) => (await git(["log", "-n", "50", "--format=%H", "--fixed-strings", `--grep=${marker}`], "finding the cutover's commit in the instance repository")).split("\n").filter(Boolean);
+      // A checkout with no identity of its own commits as the install (a person never authored it).
+      const who = async () => ((await run(["runuser", "-u", await userName(), "--", "env", `HOME=${await home()}`, "git", "-C", dir, "config", "user.email"])).code === 0 ? [] : ["-c", "user.name=AidenHQ", "-c", "user.email=aidenhq@localhost"]);
+      return {
+        dir,
+        head: () => git(["rev-parse", "HEAD"], "reading the instance repository's HEAD"),
+        async commit(from, files, message, attempt) {
+          const marker = `AidenHQ-Cutover: ${attempt}`;
+          const [had] = await mine(marker);
+          if (had) return { sha: had, made: true };
+          for (const f of files) {
+            await ok(["runuser", "-u", await userName(), "--", "mkdir", "-p", dirname(join(dir, f))], `making ${f}'s folder`);
+            await ok(["runuser", "-u", await userName(), "--", "cp", join(from, f), join(dir, f)], `copying ${f} into the instance repository`);
+          }
+          if (files.length) await git(["add", "--", ...files], "adding the ported manifests");
+          const changed = files.length > 0 && (await run(["runuser", "-u", await userName(), "--", "env", `HOME=${await home()}`, "git", "-C", dir, "diff", "--cached", "--quiet", "--", ...files])).code !== 0;
+          if (!changed) return { sha: await git(["rev-parse", "HEAD"], "reading the instance repository's HEAD"), made: false };
+          await git([...(await who()), "commit", "-q", "-m", `${message}\n\n${marker}`, "--", ...files], "committing the ported manifests");
+          return { sha: await git(["rev-parse", "HEAD"], "reading the instance repository's HEAD"), made: true };
+        },
+        async revert(attempt, message) {
+          const [sha] = await mine(`AidenHQ-Cutover: ${attempt}`);
+          if (!sha || (await mine(`AidenHQ-Cutover-Revert: ${attempt}`)).length) return false;
+          try {
+            // Only the commit's own files: anything else the owner had staged stays staged, out of the revert.
+            const files = (await git(["diff-tree", "--no-commit-id", "--name-only", "-r", sha], "listing the cutover commit's files")).split("\n").filter(Boolean);
+            await git(["revert", "--no-commit", sha], "reverting the cutover's commit");
+            await git([...(await who()), "commit", "-q", "-m", `${message}\n\nAidenHQ-Cutover-Revert: ${attempt}`, "--", ...files], "committing the revert");
+          } catch (e) {
+            await run(["runuser", "-u", await userName(), "--", "env", `HOME=${await home()}`, "git", "-C", dir, "revert", "--abort"]);
+            throw e;
+          }
+          return true;
+        },
+        async push() {
+          if (!(await git(["remote"], "listing the instance repository's remotes"))) return null;
+          await git(["push", "-q"], "pushing the instance repository");
+          return `pushed ${(await git(["rev-parse", "--short", "HEAD"], "reading the instance repository's HEAD"))} to ${(await git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], "reading the instance repository's upstream"))}`;
+        },
+      };
     },
     async delete(rec) {
       const home = join("/home", await userName());

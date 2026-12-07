@@ -16,7 +16,10 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module, side by side with the legacy `modules/<m>/module.yaml`. Port one with
   `bun core/scripts/port-module.ts <module>` (`--all`, `--check`, `--force`): it writes only under `core/modules/<m>/`, keeps a
   manifest you have edited, and prints every unmapped key, step left for a person (a `TODO(port):` value the loader refuses) and
-  retired key with the file, line and fix. `bun run test:modules` runs it and the completeness gate
+  retired key with the file, line and fix. The codemod itself is `core/src/cutover/port-module.ts`: the cutover runs it on every
+  install's own local modules (`core/src/cutover/local-modules.ts`: committed to the instance repository, pinned when they port
+  clean, left off with one task to the Architect when not), so it stays until every install has passed the checkpoint release.
+  `bun run test:modules` runs it and the completeness gate
   (`test/gate/modules-complete.test.ts`: every legacy module has a row, ported, owned or retired; `core/modules/defaults.json`
   is the default bundle).
 - `core/modules/<m>/adapter/` is a foreign-runtime adapter: its own package, a member of core's Bun workspace beside `sdk` (one

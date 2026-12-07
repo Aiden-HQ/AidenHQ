@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PORT_TODO, parseManifest } from "@aidenhq/core-sdk";
 import YAML from "yaml";
-import { KEY_TABLE } from "./port-map.ts";
-import { exitCode, portModule, render } from "./port-module.ts";
+import { KEY_TABLE } from "../src/cutover/port-map.ts";
+import { exitCode, portModule, render } from "../src/cutover/port-module.ts";
 
 const product = join(import.meta.dir, "../..");
 const tmp = mkdtempSync(join(tmpdir(), "port-module-"));
@@ -90,7 +90,7 @@ describe("port-module", () => {
     const found = r.findings.filter((f) => f.level === "unmapped");
     expect(found.map((f) => f.path).sort()).toEqual(["agents.a.nonsense", "mystery"]);
     expect(found.map((f) => f.line).sort()).toEqual([3, 7]);
-    for (const f of found) expect(f.fix).toContain("core/scripts/port-map.ts");
+    for (const f of found) expect(f.fix).toContain("core/src/cutover/port-map.ts");
     expect(exitCode([r])).toBe(1);
     expect(render(r)).toContain("modules/odd/module.yaml:3: unmapped mystery");
   });

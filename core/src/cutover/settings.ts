@@ -188,6 +188,11 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   for (const m of modules) {
     counts.legacy++;
     const subject: Subject = { kind: "module", module: m.name };
+    // A local module the cutover left off stays off and is listed already, with its reason (local-modules.ts).
+    if ((await owner.pool.query("select 1 from cutover.report where workspace_id = $1 and kind = 'local_module' and ref = $2", [ws, m.name])).rowCount) {
+      dropped(counts, "local_module");
+      continue;
+    }
     const [cur] = await s.read(ws, [subject]);
     if (!cur) {
       if (m.enabled) list("module", m.name, "no module of this name in the new core: not enabled", "no_module");

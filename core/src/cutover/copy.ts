@@ -6,6 +6,7 @@ import { APPS_REGISTRY, GATE_ACCOUNTS } from "./apps.ts";
 import { readOnlySqlite, sqliteFiles, stateFiles, withSqlite } from "./legacy.ts";
 import { STORE_PREFIXES } from "./map.ts";
 import { RUN_DAYS } from "./runs.ts";
+import { INSTANCE_REPO, INSTANCE_SHA } from "./local-modules.ts";
 import { instanceDir } from "./settings.ts";
 import { STORAGE } from "./tasks.ts";
 import { LEGACY_VAPID } from "./vault.ts";
@@ -32,7 +33,8 @@ function copy(from: string, to: string) {
   copyFileSync(from, to);
 }
 
-type CopyOpts = { from: string; to: string; logsFrom?: string; logsTo?: string; notesFrom?: string; now: Date };
+/** `instanceSha`: the instance commit the cutover verb pins the local modules at (local-modules.ts); their files are copied as they are there. */
+type CopyOpts = { from: string; to: string; logsFrom?: string; logsTo?: string; notesFrom?: string; now: Date; instanceSha?: string };
 
 const MEETINGS_STORE = "data/modules/meetings/ops-mcp/state.sqlite";
 /** Where the meetings importer reads the notes the owner edited by hand (map.ts `JSON_STATE`). */
@@ -126,7 +128,28 @@ async function copyStaged(o: CopyOpts): Promise<Staged> {
   const instance = instanceDir(o.from);
   if (instance) {
     for (const f of ["instance.yaml", "apps.yaml"]) if (existsSync(join(instance, f))) copy(join(instance, f), join(o.to, "instance", f));
-    writeFileSync(join(o.to, ".env"), "AIDENHQ_INSTANCE_DIR=instance\n");
+    const env = ["AIDENHQ_INSTANCE_DIR=instance"];
+    const repo = /^\s*AIDENHQ_INSTANCE_REPO=(.*)$/m.exec(existsSync(join(o.from, ".env")) ? readFileSync(join(o.from, ".env"), "utf8") : "")?.[1]?.replace(/^["']|["']$/g, "").trim();
+    if (repo) env.push(`${INSTANCE_REPO}=${repo}`);
+    // The local modules and the agents' instance rules exactly as the pinned commit holds them (never the working tree's edits).
+    if (o.instanceSha) {
+      if (!/^[0-9a-f]{40}$/.test(o.instanceSha)) throw new Error(`--instance-sha ${o.instanceSha} is not a 40-character sha`);
+      rmSync(join(o.to, "instance", "modules"), { recursive: true, force: true });
+      rmSync(join(o.to, "instance", "agents"), { recursive: true, force: true });
+      mkdirSync(join(o.to, "instance"), { recursive: true });
+      const paths = ["modules", "agents"].filter((p) => Bun.spawnSync(["git", "-C", instance, "cat-file", "-e", `${o.instanceSha}:${p}`]).exitCode === 0);
+      if (paths.length) {
+        const tar = Bun.spawnSync(["git", "-C", instance, "archive", "--format=tar", o.instanceSha, "--", ...paths]);
+        if (tar.exitCode !== 0) throw new Error(`reading the instance at ${o.instanceSha.slice(0, 12)} failed: ${tar.stderr.toString().trim().slice(0, 300)}`);
+        const x = Bun.spawnSync(["tar", "-x", "-C", join(o.to, "instance")], { stdin: tar.stdout });
+        if (x.exitCode !== 0) throw new Error(`unpacking the instance at ${o.instanceSha.slice(0, 12)} failed: ${x.stderr.toString().trim().slice(0, 300)}`);
+      }
+      env.push(`${INSTANCE_SHA}=${o.instanceSha}`);
+    } else {
+      // No commit to read them at (the checkout is not under git): as they are, so the import names each one it cannot pin.
+      for (const d of ["modules", "agents"]) if (existsSync(join(instance, d))) cpSync(join(instance, d), join(o.to, "instance", d), { recursive: true, verbatimSymlinks: true });
+    }
+    writeFileSync(join(o.to, ".env"), `${env.join("\n")}\n`);
   }
   // The runner log of every job in the run-history window (a day more, so a job at the edge still finds its log). A log
   // already copied at the same size is kept: an earlier stage's copy is reused.

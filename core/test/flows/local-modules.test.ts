@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { join } from "node:path";
-import { checkLocalModules } from "../../scripts/check-local-modules.ts";
+import { checkLocalModules } from "../../src/cutover/check-local.ts";
 import { appSources } from "../../src/modhost/index.ts";
 import { loginPool } from "../../src/store/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";

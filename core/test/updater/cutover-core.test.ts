@@ -36,6 +36,7 @@ function legacyFake(): LegacyHost {
   const status = async () => ({ frozen: false, running_jobs: 0, running_checks: 0, claimed_records: 0, event_head: 1 });
   return {
     root: "/home/owner/aidenhq",
+    instanceGit: async () => null,
     vaultDir: async () => "/home/owner/.config/aidenhq",
     dataElsewhere: async () => null,
     warehouseReadOnly: async () => false,

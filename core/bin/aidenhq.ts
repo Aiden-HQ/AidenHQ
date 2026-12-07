@@ -14,26 +14,45 @@
 //                               (the warehouse URL defaults to AIDENHQ_LEGACY_WAREHOUSE_URL); prints the report JSON,
 //                               writes it to cutover.report, exits 0 only when every check passes
 //   import --check --from <legacy root> [--connections <file>] [--owner e]   the importer's verdict on a legacy install, read only
-//   import --stage-copy --from <legacy root> --to <dir> [--runner-logs <dir> --logs-to <dir>] [--notes-from <notes vault>]   copy what the import reads
-//                               (run as legacy's own user)
+//   import --stage-copy --from <legacy root> --to <dir> [--runner-logs <dir> --logs-to <dir>] [--notes-from <notes vault>] [--instance-sha <sha>]
+//                               copy what the import reads, the local modules as the instance commit holds them (run as legacy's own user)
+//   import --local-modules --from <legacy root> [--to <dir>]   port each local module of legacy's instance checkout into a scratch copy
+//                               (<dir>/modules/<name>/manifest.yaml; a temporary one without --to) and say which port clean, as JSON
 //   import --stage pre|final|tail --from <staged root> [--pc-schema s] [--ddl d] [--runner-logs d] [--connections f] [--ci-runners "org:n …"]
 //          [--owner e] [--legacy-vault d]   one import stage, run by the held kernel (asked over its cutover socket)
 //   import --connections-plan --from <legacy root>   what carries of each connection (read only; names from AIDENHQ_LEGACY_CONNECTIONS), as JSON
 //   import --apps [--held] --from <legacy root>   each legacy app and what carries into it, as JSON (read only: the release's
-//                               own manifests, or with --held the held kernel's loaded apps; the host's facts in AIDENHQ_LEGACY_APP_HOST)
+//                               own manifests and the local modules that port clean, or with --held the held kernel's loaded apps; the host's facts in AIDENHQ_LEGACY_APP_HOST)
 //   import --report --post      the import report to the owner channel, once
 //   accounts --live             every imported source account live (the cutover's commit point)
 //   signin-check                each connection's live sign-in check, run by the kernel; failures are named to the owner
 //   (the legacy warehouse URL of `import` and `verify` is AIDENHQ_LEGACY_WAREHOUSE_URL, never argv)
 //   launcher                    the sandbox launcher (the compose service `launcher`)
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Manifest } from "@aidenhq/core-sdk";
 import { loadConfig } from "../src/config/index.ts";
 import { migrationsDir, packagedSchema, probeReady, recordOpen, runKernel, runMigrate, runProvision, runReset, runSetupLink } from "../src/lifecycle/index.ts";
-import { accountsLive, appHostOf, appsPlan, askKernel, bundledManifests, connectionHostOf, connectionsPlan, AppsAnswer, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, modulesDir, postReport, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
+import { accountsLive, appHostOf, appsPlan, askKernel, bundledManifests, connectionHostOf, connectionsPlan, AppsAnswer, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, instanceDir, localLine, localManifests, modulesDir, portLocalModules, type LocalModule, postReport, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
 import { bwrapSandbox, fileVault } from "../src/modhost/index.ts";
 import { openStore } from "../src/store/index.ts";
 
 const [cmd, ...args] = process.argv.slice(2);
-const usage = "usage: aidenhq kernel | migrate | schema --packaged | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] [--name n] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u] | import (--check | --apps | --connections-plan | --stage-copy | --stage <s> | --report --post) … | accounts --live | signin-check | launcher";
+
+/** Legacy's local modules ported into `to` (a temporary folder when absent, removed again): each module's state and the manifests that load. */
+function portedLocal(from: string, to?: string): { modules: LocalModule[]; manifests: Manifest[] } {
+  const instance = instanceDir(from);
+  if (!instance) return { modules: [], manifests: [] };
+  const scratch = to ?? mkdtempSync(join(tmpdir(), "local-port-"));
+  try {
+    const modules = portLocalModules(instance, scratch, modulesDir(process.env));
+    return { modules, manifests: localManifests(scratch, modules) };
+  } finally {
+    if (!to) rmSync(scratch, { recursive: true, force: true });
+  }
+}
+const usage = "usage: aidenhq kernel | migrate | schema --packaged | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] [--name n] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u] | import (--check | --apps | --connections-plan | --local-modules | --stage-copy | --stage <s> | --report --post) … | accounts --live | signin-check | launcher";
 const flag = (name: string) => {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : undefined;
@@ -139,8 +158,12 @@ switch (cmd) {
       // `--held`: the held kernel's own apps (the ones the tail writes to); else the release's own manifests (the dry run).
       const plans = args.includes("--held")
         ? AppsAnswer.parse(await askKernel(controlSocket(process.env), "/apps", { from, appHost: appHostOf(process.env) })).apps
-        : appsPlan(manifestApps(bundledManifests(modulesDir(process.env)).manifests.values()), legacyApps(from), appHostOf(process.env));
+        : appsPlan(manifestApps([...bundledManifests(modulesDir(process.env)).manifests.values(), ...portedLocal(from).manifests]), legacyApps(from), appHostOf(process.env));
       console.log(JSON.stringify({ apps: plans.map((p) => ({ ...p, line: planLine(p) })) }));
+    } else if (args.includes("--local-modules")) {
+      if (!from) throw new Error(`import --local-modules needs --from\n${usage}`);
+      const to = flag("--to");
+      console.log(JSON.stringify({ modules: portedLocal(from, to).modules.map((m) => ({ ...m, line: localLine(m) })) }));
     } else if (args.includes("--connections-plan")) {
       if (!from) throw new Error(`import --connections-plan needs --from\n${usage}`);
       console.log(JSON.stringify({ connections: connectionsPlan(bundledManifests(modulesDir(process.env)).manifests, connectionHostOf(process.env)) }));
@@ -162,7 +185,8 @@ switch (cmd) {
       const logsFrom = flag("--runner-logs");
       const logsTo = flag("--logs-to");
       const notesFrom = flag("--notes-from");
-      console.log(JSON.stringify(await stageCopy({ from, to, now: new Date(), ...(logsFrom && logsTo ? { logsFrom, logsTo } : {}), ...(notesFrom ? { notesFrom } : {}) })));
+      const instanceSha = flag("--instance-sha");
+      console.log(JSON.stringify(await stageCopy({ from, to, now: new Date(), ...(logsFrom && logsTo ? { logsFrom, logsTo } : {}), ...(notesFrom ? { notesFrom } : {}), ...(instanceSha ? { instanceSha } : {}) })));
     } else {
       if (!warehouseUrl) throw new Error(`import needs AIDENHQ_LEGACY_WAREHOUSE_URL\n${usage}`);
       const opt = (name: string) => flag(name);
