@@ -15,6 +15,7 @@
 //   kernel/sdk/src/checks.ts         how check results are read, in the code host's merge gate (the kernel imports it from the checkout, which has no service install)
 //   kernel/sdk/src/judge.ts          the judges' models and model call, in the reviewer's service
 //   kernel/sdk/src/{responses,provider}.ts  the Responses reader and the provider's words, in the reviewer's service and the code-review recipe
+//   core/modules/code-review/recipe/{responses,provider}.ts  the new core's copies, in the approval judge's recipe folder (a box sees only its own module's folder)
 //   services/shared/review-files.ts  the changed files as the reviewer reads them, in the reviewer module's service
 //   kernel/sdk/src/{types,engine-io,progress,model-text}.ts  the SDK's engine side, in every module with an sdk/ folder
 //   kernel/sdk/src/ingress-capture.ts  the cutover's ingress tap, in each push transport's service
@@ -65,6 +66,9 @@ function sharedCopies(root = repo) {
     // A check recipe's folder is flat (compile reads regular files only) and its job runs with no node_modules, so the planner's copies sit beside plan.ts.
     "modules/code-review/recipe/" + f,
   ]])),
+  // The new core's check recipes run from their own folder alone (no imports across modules, no node_modules): the approval judge's
+  // copies of code review's Responses reader and provider words sit beside judge.ts.
+  ...Object.fromEntries(["responses.ts", "provider.ts"].map((f) => [`core/modules/code-review/recipe/${f}`, [`core/modules/approval-carry/recipe/${f}`]])),
   // The cutover's ingress tap, in each push transport (their services pin @aidenhq/sdk from npm, so a copy reaches them in the PR that adds it).
   "kernel/sdk/src/ingress-capture.ts": ["modules/slack/connections/slack-live/src/ingress-capture.ts", "modules/telegram/connections/telegram-live/src/ingress-capture.ts", "modules/channel-telegram/connections/telegram/src/ingress-capture.ts", "modules/whatsapp/connections/whatsapp-live/src/ingress-capture.ts", "modules/primer/connections/primer-mcp/src/ingress-capture.ts"],
   // Where a named_host sign-in returns on a board at an IP: the proxies that check that redirect (the board and the Slack app that lists it import it from the SDK; so does Caddy's site).
