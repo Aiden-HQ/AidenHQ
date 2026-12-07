@@ -75,7 +75,8 @@ async function overview(_input: unknown, ctx: HostApi) {
   const setting = await readSetting(ctx);
   // Opening the page is also a prompt: a repo just enabled or switched, and a PR left in an outage, are judged again (as events the subscriber handles).
   const switched = await changedRepos(ctx);
-  for (const repo of switched) for (const p of await gh.openPrs(ctx, repo)) await again(ctx, repo, p.number, `settings:${setting.rev}`);
+  for (const repo of switched.repos) for (const p of await gh.openPrs(ctx, repo)) await again(ctx, repo, p.number, `settings:${setting.rev}`);
+  await switched.seen();
   for (const r of (await ctx.db.query("select distinct on (repo, number) repo, number, reason from verdicts order by repo, number, at desc")).rows.filter((x) => x.reason === "outage")) await again(ctx, text(r.repo), Number(r.number), `outage:${Date.now()}`);
   const repos = [];
   for (const [repo, s] of Object.entries(allRepos(setting.value))) {

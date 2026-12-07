@@ -202,7 +202,7 @@ async function store(ctx: HostApi, repo: string, number: number, head: string, b
   );
   const effects: CallEffect[] = [];
   if (!same || same.conclusion !== v.conclusion || same.title !== v.title || same.summary !== v.summary) effects.push(checkRun(position, set.mode, repo, head, v));
-  if (!latest || latest.head !== head || latest.conclusion !== v.conclusion || latest.reason !== v.reason) effects.push(...(await groupChecks(ctx, repo, number, position)));
+  if (!same || !latest || latest.head !== head || latest.conclusion !== v.conclusion || latest.reason !== v.reason) effects.push(...(await groupChecks(ctx, repo, number, position)));
   return effects;
 }
 
@@ -279,16 +279,22 @@ export async function resync(ctx: HostApi, repo: string, position: string): Prom
 }
 
 
-/** Repos whose setting is newly enabled, or whose mode or model changed since last seen (recorded as seen): their open PRs are judged once, so switching on never leaves a PR waiting at "Expected". */
-export async function changedRepos(ctx: HostApi): Promise<string[]> {
-  const repos = allRepos((await readSetting(ctx)).value);
+/**
+ * Repos whose setting is newly enabled, or whose mode or model changed since last seen: their open PRs are judged once, so switching
+ * on never leaves a PR waiting at "Expected". `seen` records the settings as processed: call it only after every request is queued.
+ */
+export async function changedRepos(ctx: HostApi): Promise<{ repos: string[]; seen(): Promise<void> }> {
+  const all = allRepos((await readSetting(ctx)).value);
   const prior = new Map((await ctx.db.query("select repo, enabled, mode, model from repo_state")).rows.map((r) => [text(r.repo), r]));
-  const out: string[] = [];
-  for (const [repo, s] of Object.entries(repos)) {
+  const repos = Object.entries(all).filter(([repo, s]) => {
     const p = prior.get(repo);
-    if (s.enabled && (!p || p.enabled !== true || p.mode !== s.mode || p.model !== s.model)) out.push(repo);
-    await ctx.db.query("insert into repo_state (repo, enabled, mode, model) values ($1, $2, $3, $4) on conflict (repo) do update set enabled = excluded.enabled, mode = excluded.mode, model = excluded.model", [repo, s.enabled, s.mode, s.model]);
-  }
-  await ctx.db.query("delete from repo_state where not (repo = any($1))", [Object.keys(repos)]);
-  return out;
+    return s.enabled && (!p || p.enabled !== true || p.mode !== s.mode || p.model !== s.model);
+  }).map(([repo]) => repo);
+  return {
+    repos,
+    async seen() {
+      for (const [repo, s] of Object.entries(all)) await ctx.db.query("insert into repo_state (repo, enabled, mode, model) values ($1, $2, $3, $4) on conflict (repo) do update set enabled = excluded.enabled, mode = excluded.mode, model = excluded.model", [repo, s.enabled, s.mode, s.model]);
+      await ctx.db.query("delete from repo_state where not (repo = any($1))", [Object.keys(all)]);
+    },
+  };
 }

@@ -41,7 +41,9 @@ const Group = z.object({ head: z.string(), base_ref: z.string().default(""), prs
 /** A repo newly enabled, or whose mode or model changed, judges its open PRs once (the kernel hands a module no settings events, so the next feed event notices). */
 async function settingsPass(ctx: HostApi, position: string): Promise<CallEffect[]> {
   const out: CallEffect[] = [];
-  for (const repo of await changedRepos(ctx)) for (const p of await openPrs(ctx, repo)) out.push(...(await evaluate(ctx, repo, p.number, position)));
+  const changed = await changedRepos(ctx);
+  for (const repo of changed.repos) for (const p of await openPrs(ctx, repo)) out.push(...(await evaluate(ctx, repo, p.number, position)));
+  await changed.seen();
   return out;
 }
 
