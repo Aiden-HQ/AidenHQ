@@ -935,6 +935,25 @@ export class Workspace {
   }
 
   /**
+   * Restores many threads in one call, answering one result: every thread it restored, and every thread it could not with
+   * why. One thread that lost a message the caller read is reported there, never as a refusal of the whole batch, so a bulk
+   * restore neither stops the others nor asks the owner again per thread. A thread already back in the Inbox counts as done.
+   */
+  async gmailUntrashBatch(threads: { thread_id: string; message_ids: string[] }[]): Promise<{ untrashed: string[]; failed: { thread_id: string; reason: string }[] }> {
+    const untrashed: string[] = [];
+    const failed: { thread_id: string; reason: string }[] = [];
+    for (const t of threads) {
+      try {
+        await this.gmailUntrash(t.thread_id, t.message_ids);
+        untrashed.push(t.thread_id);
+      } catch (err) {
+        failed.push({ thread_id: t.thread_id, reason: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    return { untrashed, failed };
+  }
+
+  /**
    * Puts an archived thread back in the Inbox (the inverse of gmailArchive): adds INBOX only, leaving TRASH, its unread state and
    * every other label as they are. It changes exactly the messages the caller read, never a `threads.modify`: Gmail answers an
    * add-INBOX `threads.modify` on an archived thread with 200 while leaving it archived, so a per-message write is the one the
@@ -958,6 +977,26 @@ export class Workspace {
       if (labels.some((m) => (m?.labelIds ?? []).includes("INBOX"))) return { thread_id: threadId, restored: true };
     }
     throw new Error("Gmail did not put the thread back in the Inbox");
+  }
+
+  /**
+   * Restores many archived threads in one call, answering one result: every thread it put back in the Inbox, and every
+   * thread it could not with why. One thread that lost a message the caller read, or that Gmail left archived, is reported
+   * there, never as a refusal of the whole batch, so a bulk restore neither stops the others nor asks the owner again.
+   * A thread already back in the Inbox counts as done.
+   */
+  async gmailRestoreToInboxBatch(threads: { thread_id: string; message_ids: string[] }[]): Promise<{ restored: string[]; failed: { thread_id: string; reason: string }[] }> {
+    const restored: string[] = [];
+    const failed: { thread_id: string; reason: string }[] = [];
+    for (const t of threads) {
+      try {
+        await this.gmailRestoreToInbox(t.thread_id, t.message_ids);
+        restored.push(t.thread_id);
+      } catch (err) {
+        failed.push({ thread_id: t.thread_id, reason: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    return { restored, failed };
   }
 
   /**

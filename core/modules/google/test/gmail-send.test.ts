@@ -133,3 +133,37 @@ test("gmail_draft_delete's verify binds the deleted draft to the argument, one r
   const many = { requests: [{ method: "DELETE", path: `${gmail}/drafts/d-9` }, { method: "DELETE", path: `${gmail}/drafts/d-8` }] };
   expect(await checkPlan(c, { tool, plan: plan(many), args: { draft_id: "d-9" }, allowHttp: true })).toContain("exactly 1");
 });
+
+test("a restore takes one thread or a batch: a batch plans one batchModify over every id and a lost message refuses the whole call", async () => {
+  // Three threads read by the owner: every entry passes its guard, and the batch reaches Gmail as one write over the flat ids.
+  const threadIds: Record<string, string[]> = { "t-0001": ["m1", "m2"], "t-0002": ["m3"], "t-0003": ["m4", "m5"] };
+  const g: Google = {
+    api,
+    get: async (schema, url, params = {}) => {
+      if (String(url).endsWith("/messages")) {
+        const id = String((params as { q?: string }).q ?? "").replace(/^thread:/, "");
+        return schema.parse({ messages: (threadIds[id] ?? []).map((x) => ({ id: x, threadId: id })) });
+      }
+      const t = /threads\/([^/?]+)/.exec(String(url))?.[1] ?? "";
+      return schema.parse({ messages: (threadIds[t] ?? []).map((x) => ({ id: x })) });
+    },
+    getText: async () => ({ text: "", truncated: false }),
+    readPost: async () => ({}) as never,
+  };
+  const all = [{ thread_id: "t-0001", message_ids: ["m1", "m2"] }, { thread_id: "t-0002", message_ids: ["m3"] }, { thread_id: "t-0003", message_ids: ["m4", "m5"] }];
+  const planned = await gmailWrites.gmail_untrash!.plan({ threads: all }, ctx(g));
+  const [write] = (planned as { requests: { method: string; path: string; body: unknown }[] }).requests;
+  expect(`${write!.method} ${write!.path}`).toBe(`POST ${gmail}/messages/batchModify`);
+  expect(write!.body).toEqual({ ids: ["m1", "m2", "m3", "m4", "m5"], removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] });
+  // The args hook names the flat ids before review, so the manifest's recipient check binds every id the plan writes.
+  const args = await gmailWrites.gmail_untrash!.args!({ threads: all }, ctx(g));
+  const tool = verifyOf("gmail_untrash");
+  expect(await checkPlan(connection(), { tool, plan: plan(planned as never), args, allowHttp: true })).toBeUndefined();
+  // A batch where one thread lost a message the caller read refuses the whole call, naming that thread; nothing is written.
+  const lost = all.map((t) => (t.thread_id === "t-0003" ? { thread_id: "t-0003", message_ids: ["m4", "m9"] } : t));
+  await expect(gmailWrites.gmail_untrash!.plan({ threads: lost }, ctx(g))).rejects.toThrow(/nothing was restored: t-0003 could not be restored/);
+  // A thread that gained a reply after the read is still restored, exactly the messages read.
+  threadIds["t-0003"] = ["m4", "m5", "m6"];
+  const gained = await gmailWrites.gmail_restore_to_inbox!.plan({ thread_id: "t-0003", message_ids: ["m4", "m5"] }, ctx(g));
+  expect((gained as { requests: { body: { ids: string[] } }[] }).requests[0]!.body.ids).toEqual(["m4", "m5"]);
+});

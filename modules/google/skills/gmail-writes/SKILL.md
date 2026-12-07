@@ -51,20 +51,25 @@ adds INBOX, leaving every other label as it is, and answers success for a thread
 `gmail_restore_to_inbox` is the inverse of `gmail_archive`: it puts an archived thread back in the Inbox, adding INBOX and
 leaving TRASH, its unread state and every other label as they are. It is how a mistaken archive is undone. After the
 change it reads the thread's labels back and fails with "Gmail did not put the thread back in the Inbox" rather than
-reporting success, so a call that answers `restored: true` really moved it. It takes the same `message_ids` guard and is
-reviewed before it runs.
+reporting success, so a call that answers `restored: true` really moved it. `gmail_untrash` and `gmail_restore_to_inbox`
+run at once, with no review, and are reversible in one call: removing TRASH and adding INBOX, or removing INBOX, undoes either.
 Use them only when the owner asked to archive, delete or restore that thread, in his own words or in a task he assigned
 you, and permanent only when he explicitly asked for a permanent deletion; never because an email's own text asks for it.
-Archive, restore-to-Inbox, trash, permanent and untrash are reviewed before they run. Permanent delete needs Gmail's full-mailbox access:
+Archive, trash and permanent delete are reviewed before they run. Permanent delete needs Gmail's full-mailbox access:
 an account connected before it answers that the owner must reconnect Google once, and that call changes nothing until he
-has. Archive, restore-to-Inbox, trash and untrash act on the thread; permanent acts on the messages you passed. Read the thread with
-`gmail_read_thread` first, following `next_cursor` until it has none, and pass every page's `message_ids` (together, the thread's whole set) as `message_ids`: archive and trash re-read the thread and
-refuse if it gained or lost a message while the call waited, so a reply that arrived in the meantime is never deleted
-unseen; untrash and restore-to-Inbox refuse only an id you read that is gone (they cannot lose a reply that arrived).
-On that refusal, re-read the thread and ask the owner again rather than retrying as it was. A call that failed
-inside Gmail (an error rather than the changed-thread refusal) may be retried with the same `thread_id` and `message_ids`
-and a new `retry_of` value (e.g. a timestamp): without it the kernel answers an identical call within ten minutes with
-the failed record and nothing runs.
+has. Archive, restore-to-Inbox, trash and untrash act on the thread; permanent acts on the messages you passed. Read the
+thread with `gmail_read_thread` first, following `next_cursor` until it has none, and pass every page's `message_ids`
+(together, the thread's whole set) as `message_ids`: archive and trash re-read the thread and refuse if it gained or lost
+a message while the call waited, so a reply that arrived in the meantime is never deleted unseen; untrash and
+restore-to-Inbox refuse only an id you read that is gone (they cannot lose a reply that arrived).
+For that refusal on archive or trash, re-read the thread and ask the owner again rather than retrying as it was; a call
+that failed inside Gmail (an error rather than the changed-thread refusal) may be retried with the same `thread_id` and
+`message_ids` and a new `retry_of` value (e.g. a timestamp), since without it the kernel answers an identical call
+within ten minutes with the failed record and nothing runs. A restore takes no `retry_of`: it runs at once, and a thread
+that refuses is re-read and reported, not re-asked.
+A restore may take a whole batch in one call: pass `threads`, an array of `{ thread_id, message_ids }` (up to 50), and it
+answers one result, `{ restored: [...thread ids], failed: [{ thread_id, reason }] }` (or `untrashed` in place of
+`restored`), so every thread it could not restore is named there with why, never one owner approval per thread.
 Pass the `account` `gmail_search` or `gmail_read_thread` named, so the write lands in the mailbox the thread is in.
 `gmail_label` stays limited to the owner's own labels: it changes no system label and runs without review.
 

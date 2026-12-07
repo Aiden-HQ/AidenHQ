@@ -2,7 +2,7 @@
 protocol: 2
 name: google
 title: Google Workspace
-description: Gmail, Calendar, Drive, Docs, Sheets and Slides. Agents read them, draft and send mail, change your calendar and edit documents as you; each change is reviewed first, except labels and read marks.
+description: Gmail, Calendar, Drive, Docs, Sheets and Slides. Agents read them, draft and send mail, change your calendar and edit documents as you; each change is reviewed first, except labels, read marks and restoring a thread to the Inbox.
 requires:
   - board
 worker:
@@ -115,6 +115,8 @@ connections:
         gmail_send: ${settings.google_send_needs_owner}
         gmail_label: none
         gmail_mark_read: none
+        gmail_restore_to_inbox: none
+        gmail_untrash: none
     sends:
       calendar_create_event:
         signs: description
