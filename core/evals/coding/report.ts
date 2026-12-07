@@ -22,6 +22,10 @@ export function report(graded: readonly Graded[], items: readonly string[], tie 
     if (got !== wanted) throw new Error(`arm ${arm} has results for ${got.split(",").length} items, not exactly the ${items.length} selected`);
   }
   if (arms.length < 2) throw new Error("a comparison needs two arms");
+  // No pick without check evidence: an item the session left `unverified` (no declared check at its base) has nothing the
+  // grader did not decide alone, so a 0-0 comparison must not fall to the cost tie-break [R:core.evidence-bound].
+  const unverified = graded.filter((x) => x.status === "unverified");
+  if (unverified.length > 0) throw new Error(`no default without check evidence: ${unverified.length} item(s) are unverified; rerun with a declared check at every item base`);
   const detail = arms.map((arm) => {
     const g = graded.filter((x) => x.arm === arm);
     return { arm, cost: median(g.map((x) => x.costUsd)), wall: median(g.map((x) => x.wallMs / 1000)) };
