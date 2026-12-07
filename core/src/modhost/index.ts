@@ -161,7 +161,7 @@ export function pasteableSecrets(m: Pick<LoadedModule, "manifest">): string[] {
     const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
     if (typeof auth !== "object") return [];
     if ("oauth" in auth) return [auth.oauth.client?.id_secret, auth.oauth.client?.secret_secret];
-    return "path_token" in auth ? [auth.path_token] : "header" in auth ? [auth.secret] : [];
+    return "path_token" in auth ? [auth.path_token] : "secret" in auth ? [auth.secret] : [];
   });
   const pasted = (m.manifest.setup_flows ?? []).flatMap((f) => f.steps.map((s) => s.secret));
   return [...new Set([...Object.keys(m.manifest.secrets ?? {}), ...clients, ...pasted].filter((s): s is string => typeof s === "string"))];
@@ -671,7 +671,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const signingWith = (module: string, name: string) =>
     Object.entries(registry.modules.get(module)?.manifest.connections ?? {}).filter(([, c]) => {
       const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
-      return typeof auth === "object" && (("path_token" in auth && auth.path_token === name) || ("header" in auth && auth.secret === name));
+      return typeof auth === "object" && (("path_token" in auth && auth.path_token === name) || ("secret" in auth && auth.secret === name));
     });
   // A secret a connection signs with is a credential, held to a credential's shortest length; an empty one clears it.
   const shortCredential = (module: string, name: string, value: string): Refusal | undefined => {

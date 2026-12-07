@@ -18,7 +18,7 @@ const Appended = z.union([z.object({ position: z.string() }), z.object({ duplica
 const Fetched = z.object({ status: z.number(), headers: z.record(z.string(), z.string()), body: z.string(), body_base64: z.string().exactOptional(), app: z.string().exactOptional() });
 const Handle = z.object({ handle: z.string() });
 
-type Live = { abort: AbortController; deadline: number; onFrame?: (frame: unknown) => void };
+type Live = { abort: AbortController; deadline: number; onFrame?: (frame: unknown) => void; named?: Map<string, (frame: unknown) => void> };
 
 // Finds the handler an op names, or says why there is none.
 function handlerFor(def: ModuleDef, op: string): ((input: unknown, ctx: HostApi) => unknown) | string {
@@ -109,18 +109,26 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
       stream: {
         async open(req, onFrame) {
           // Frames may arrive before the open is answered, so the handler is set first; a refused open gives the earlier one back.
-          const was = l.onFrame;
-          l.onFrame = onFrame;
+          const named = (l.named ??= new Map());
+          const was = req.name === undefined ? l.onFrame : named.get(req.name);
+          if (req.name === undefined) l.onFrame = onFrame;
+          else named.set(req.name, onFrame);
           try {
             await h("stream.open", req);
           } catch (err) {
-            if (was) l.onFrame = was;
-            else delete l.onFrame;
+            if (req.name === undefined) {
+              if (was) l.onFrame = was;
+              else delete l.onFrame;
+            } else if (was) named.set(req.name, was);
+            else named.delete(req.name);
             throw err;
           }
         },
-        async send(frame) {
-          await h("stream.send", { frame });
+        async close(name) {
+          await h("stream.close", name === undefined ? {} : { name });
+        },
+        async send(frame, name) {
+          await h("stream.send", { frame, ...(name === undefined ? {} : { name }) });
         },
       },
       secret: {
@@ -169,7 +177,8 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
       if (!l) return;
       if (note.data.method === "renew") l.deadline = note.data.params.deadline;
       else if (note.data.method === "cancel") l.abort.abort(new Error("cancelled"));
-      else l.onFrame?.(note.data.params.frame);
+      else if (note.data.params.stream === undefined) l.onFrame?.(note.data.params.frame);
+      else l.named?.get(note.data.params.stream)?.(note.data.params.frame);
       return;
     }
     const res = Response.safeParse(msg);
