@@ -348,8 +348,8 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     let secrets: string[] = [];
     const redact = (s: string) => scrubHandoff(secrets.reduce((x, v) => x.replaceAll(v, "***"), s));
     try {
-      // Minted once the render has its slot, so the one-minute handoff covers the run, never the wait; a call that ended
-      // while it waited mints nothing.
+      // Minted once the render has its slot, so the session's minutes cover the run, never the wait; a call that ended while
+      // it waited mints nothing.
       if (call.ended) throw new HostRefused("the call ended before the browser started");
       const m = await mintTestSession({ store: d.store, ws: d.ws }, { agent: ref.agent, task: ref.task, app: a.app, mode: "test-write" });
       if ("kind" in m) throw new HostRefused(m.why);

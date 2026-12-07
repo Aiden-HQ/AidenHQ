@@ -210,7 +210,8 @@ test("a handoff is spent once, bound to its app and state; a check ends the sess
     expect((await w.gate("/v1/gate/test-session/redeem", { code: input.code, app: "other", state: input.state })).status).toBe(401);
     return { output: { error: "refused" } };
   });
-  await w.canary(ref, { name: "site", action: "send-feedback", text: "hi" });
+  // The browser's own checks failing would fail the job, and the call: it returns the browser's deliberate answer.
+  expect(await w.canary(ref, { name: "site", action: "send-feedback", text: "hi" })).toMatchObject({ ok: true, value: { error: "refused" } });
   // A live session: refused for another app (409), ended by a closed task, a removed setting or a new host.
   const live = async (end: () => Promise<unknown>, reason: string) => {
     w.fake.browser(async (_job, input) => {
@@ -225,7 +226,7 @@ test("a handoff is spent once, bound to its app and state; a check ends the sess
       return { output: { error: "ended" } };
     });
     const task = await w.held("scout");
-    await w.canary(task, { name: "site", action: "send-feedback", text: "hi" });
+    expect(await w.canary(task, { name: "site", action: "send-feedback", text: "hi" })).toMatchObject({ ok: true, value: { error: "ended" } });
     const [row] = await w.q("select revoke_reason from core.test_sessions where workspace_id = $1 order by created_at desc limit 1", [w.ws]);
     expect(row?.revoke_reason).toBe(reason);
     return task;
@@ -260,7 +261,7 @@ test("the test user only signals feedback: one unread item per app, counted, an 
     expect(new Set(ids).size).toBe(1);
     return { output: { error: "done" } };
   });
-  await w.canary(await w.held("scout"), { name: "site", action: "send-feedback", text: "hi" });
+  expect(await w.canary(await w.held("scout"), { name: "site", action: "send-feedback", text: "hi" })).toMatchObject({ ok: true, value: { error: "done" } });
   const rows = (await w.db.owner.pool.query(`select kind, email, role, text, context from "mod_apps-platform".requests where app = 'site'`)).rows;
   expect(rows).toEqual([{ kind: "feedback", email: EMAIL, role: "member", text: "25", context: null }]);
   expect(await w.events("app.feedback")).toHaveLength(25);
@@ -273,6 +274,10 @@ test("the test user only signals feedback: one unread item per app, counted, an 
   const after = (await w.db.owner.pool.query(`select text, context from "mod_apps-platform".requests where app = 'site' order by at`)).rows;
   expect(after).toEqual([{ text: "25", context: "read" }, { text: "1", context: null }]);
   expect(await w.gate("/v1/gate/app-request/mine", { host: HOST, email: "v@example.test" })).toMatchObject({ status: 200, body: { requests: [] } });
+  // A feedback row an earlier intake stored with words of its own is left as it is: the signal opens a count item beside it.
+  await w.db.owner.pool.query(`update "mod_apps-platform".requests set text = 'Please add CSV export' where app = 'site' and context is null`);
+  expect((await w.gate("/v1/gate/app-request/new", { host: HOST, email: "v@example.test", kind: "feedback" })).status).toBe(200);
+  expect((await w.db.owner.pool.query(`select text from "mod_apps-platform".requests where app = 'site' and context is null order by at`)).rows).toEqual([{ text: "Please add CSV export" }, { text: "1" }]);
 }, 60_000);
 
 test("ok is a save the page proved: notify fired, the intake answered 2xx and the page showed the reference its answer carried", async () => {

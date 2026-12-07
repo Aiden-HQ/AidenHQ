@@ -10,10 +10,10 @@ import { allowedIn, CANARY_COOKIE, createTestDoor } from "../src/test-door.ts";
 // The test door (legacy test-listener.ts) against a fake kernel and a real app on loopback. The canary browser is "::1" here
 // (the door's canary-peer check); anything else is a peer the door refuses.
 
-const SECRET = "s".repeat(43);
+const SECRET = "gate-secret";
 const sign = signer(generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString());
 const pool = parsePool("127.0.0.0/16");
-const TOKEN = `ahqt_${"a".repeat(43)}`;
+const LIVE = `ahqt_${"a".repeat(43)}`;
 const OTHER = `ahqt_${"b".repeat(43)}`;
 const HOST = "alpha.canary.localhost:3132";
 const ORIGIN = `http://${HOST}`;
@@ -47,7 +47,7 @@ beforeAll(async () => {
       const body = req.method === "POST" ? await req.json() : {};
       kernelSeen.push({ path: u.pathname, body });
       if (u.pathname === "/v1/gate/routes") return Response.json(table());
-      if (u.pathname === "/v1/gate/test-session/redeem") return body.code === "c".repeat(43) && body.app === "alpha" ? Response.json({ token: TOKEN, expires: new Date(Date.now() + 900_000).toISOString() }) : Response.json({ why: "used" }, { status: 401 });
+      if (u.pathname === "/v1/gate/test-session/redeem") return body.code === "c".repeat(43) && body.app === "alpha" ? Response.json({ token: LIVE, expires: new Date(Date.now() + 900_000).toISOString() }) : Response.json({ why: "used" }, { status: 401 });
       if (u.pathname === "/v1/gate/test-session/check") {
         const s = sessions[String(body.token)];
         if (s === "down") return Response.json({ why: "try again" }, { status: 503 });
@@ -74,7 +74,7 @@ beforeEach(() => {
   kernelSeen = [];
   appCookies = [];
   const expires = new Date(Date.now() + 900_000).toISOString();
-  sessions = { [TOKEN]: { app: "alpha", mode: "test-write", expires }, [OTHER]: { app: "alpha", mode: "read", expires } };
+  sessions = { [LIVE]: { app: "alpha", mode: "test-write", expires }, [OTHER]: { app: "alpha", mode: "read", expires } };
 });
 
 type Res = { status: number; headers: IncomingHttpHeaders; body: string };
@@ -90,7 +90,7 @@ function hit(o: { host?: string; path?: string; method?: string; cookie?: string
     r.end(o.body);
   });
 }
-const signedIn = (token = TOKEN) => `${CANARY_COOKIE}=${token}`;
+const signedIn = (token = LIVE) => `${CANARY_COOKIE}=${token}`;
 const claims = (token: string) => JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString());
 
 describe("live-app modes", () => {
@@ -141,7 +141,7 @@ describe("the door", () => {
     expect(await hit({ cookie: `${signedIn()}; ${signedIn(OTHER)}` })).toMatchObject({ status: 401 });
     // A live session for another app is no page here; a kernel that can't answer is a retry, never "sign in".
     expect(await hit({ host: "beta.canary.localhost:3132", cookie: signedIn() })).toMatchObject({ status: 404 });
-    sessions[TOKEN] = "down";
+    sessions[LIVE] = "down";
     expect(await hit({ cookie: signedIn() })).toMatchObject({ status: 503 });
     expect(seen).toEqual([]);
   });
@@ -153,7 +153,7 @@ describe("the door", () => {
     expect(r.status).toBe(302);
     expect(r.headers.location).toBe("/");
     const [cookie = ""] = r.headers["set-cookie"] ?? [];
-    expect(cookie).toStartWith(`${CANARY_COOKIE}=${TOKEN}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=`);
+    expect(cookie).toStartWith(`${CANARY_COOKIE}=${LIVE}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=`);
     expect(cookie).not.toMatch(/domain/i);
     expect(Number(/Max-Age=(\d+)/.exec(cookie)?.[1])).toBeGreaterThan(800);
     expect(kernelSeen.findLast((k) => k.path === "/v1/gate/test-session/redeem")?.body).toEqual({ code: "c".repeat(43), app: "alpha", state: "0".repeat(32) });
@@ -179,7 +179,7 @@ describe("the door", () => {
   });
 
   test("the session's mode decides each request before the app or the intake sees it", async () => {
-    const write = (path: string, method = "POST", token = TOKEN, origin = ORIGIN) => hit({ method, path, cookie: signedIn(token), headers: { origin, "content-type": "application/json", "content-length": "2" }, body: "{}" });
+    const write = (path: string, method = "POST", token = LIVE, origin = ORIGIN) => hit({ method, path, cookie: signedIn(token), headers: { origin, "content-type": "application/json", "content-length": "2" }, body: "{}" });
     expect(await write("/api/feedback", "POST", OTHER)).toMatchObject({ status: 403, body: "blocked by live-app mode\n" });
     expect(await write("/.aidenhq/ask", "POST", OTHER)).toMatchObject({ status: 403 });
     expect(await write("/api/items/1", "DELETE")).toMatchObject({ status: 403 });
@@ -188,14 +188,14 @@ describe("the door", () => {
     expect(seen).toEqual([]);
     expect(await write("/api/feedback/send")).toMatchObject({ status: 200 });
     // A write from another origin never reaches the app.
-    expect(await write("/api/feedback", "POST", TOKEN, "https://evil.example")).toMatchObject({ status: 403 });
+    expect(await write("/api/feedback", "POST", LIVE, "https://evil.example")).toMatchObject({ status: 403 });
     expect(seen.map((s) => s.url)).toEqual(["/api/feedback/send"]);
   });
 
   test("the intake takes only the page's own feedback signal, as the test user's session", async () => {
     const ask = (body: string, origin = ORIGIN, path = "/.aidenhq/ask", method = "POST") => hit({ method, path, cookie: signedIn(), headers: { origin, "content-type": "application/json" }, body });
     expect(await ask('{"kind":"feedback"}')).toMatchObject({ status: 200 });
-    expect(kernelSeen.find((k) => k.path === "/v1/gate/app-request/new")?.body).toEqual({ kind: "feedback", host: HOST, test: TOKEN });
+    expect(kernelSeen.find((k) => k.path === "/v1/gate/app-request/new")?.body).toEqual({ kind: "feedback", host: HOST, test: LIVE });
     expect(await ask('{"text":"hello"}')).toMatchObject({ status: 403, body: "the test user sends feedback only\n" });
     expect(await ask("not json")).toMatchObject({ status: 400 });
     expect(await ask('{"kind":"feedback"}', "https://evil.example")).toMatchObject({ status: 403 });
@@ -214,7 +214,7 @@ describe("the door", () => {
       r.end();
     });
     await Bun.sleep(200);
-    delete sessions[TOKEN];
+    delete sessions[LIVE];
     await door.recheck();
     expect(await closed).toBe(true);
   });

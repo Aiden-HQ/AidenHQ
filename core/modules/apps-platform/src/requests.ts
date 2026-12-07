@@ -22,7 +22,8 @@ const NewRequest = z.object({
   thread: z.string().optional(),
 });
 
-// A person's intake is bounded: this many requests an hour from one person on one app, and this many open on an app.
+// A person's intake is bounded: this many requests an hour from one person on one app, and this many open on an app (feedback
+// items, never limited, don't count toward it).
 const PER_PERSON_HOUR = 20;
 const OPEN_PER_APP = 50;
 
@@ -36,7 +37,7 @@ export async function requestNew(input: unknown, ctx: HostApi): Promise<{ id: st
   // The count and the insert are one transaction under one lock per app, so concurrent submissions at the limit are counted together.
   const limited = await ctx.db.tx(async ({ query }) => {
     await query("select pg_advisory_xact_lock(hashtext($1))", [`requests:${r.app}`]);
-    const n = (await query("select count(*) filter (where email = $2 and at > now() - interval '1 hour')::int as mine, count(*) filter (where status = 'open')::int as open from requests where app = $1", [r.app, r.email])).rows[0];
+    const n = (await query("select count(*) filter (where email = $2 and at > now() - interval '1 hour')::int as mine, count(*) filter (where status = 'open' and kind <> 'feedback')::int as open from requests where app = $1", [r.app, r.email])).rows[0];
     if (Number(n?.mine) >= PER_PERSON_HOUR) return `at most ${PER_PERSON_HOUR} requests an hour from one person: try again later`;
     if (Number(n?.open) >= OPEN_PER_APP) return `${r.app} already has ${OPEN_PER_APP} open requests: try again once they are answered`;
     await query(
@@ -61,7 +62,8 @@ async function feedbackSignal(r: z.infer<typeof NewRequest>, ctx: HostApi): Prom
   const id = await ctx.db.tx(async ({ query }) => {
     await query("select pg_advisory_xact_lock(hashtext($1))", [`requests:${r.app}`]);
     // Only an item still unread takes the signal: one a listing marked read meanwhile is left as its agent read it.
-    const cur = (await query("update requests set text = least(coalesce(nullif(text, '')::int, 1) + 1, 1000)::text where id = (select id from requests where app = $1 and kind = 'feedback' and status = 'open' and context is null limit 1) and context is null returning id", [r.app])).rows[0];
+    // A count item only (its text a number): a feedback row an earlier intake stored with words of its own is left as it is.
+    const cur = (await query("update requests set text = least(text::int + 1, 1000)::text where id = (select id from requests where app = $1 and kind = 'feedback' and status = 'open' and context is null and text ~ '^[0-9]{1,4}$' limit 1) and context is null returning id", [r.app])).rows[0];
     if (cur) return str(cur.id);
     await query("insert into requests (id, app, kind, email, name, role, text) values ($1, $2, 'feedback', $3, $4, $5, '1') on conflict (id) do nothing", [r.id, r.app, r.email, r.name, r.role]);
     return r.id;
@@ -132,10 +134,14 @@ export async function appRequests(input: unknown, ctx: HostApi): Promise<string>
   const apps = await maintained(ctx, a.name);
   // Feedback once listed is read, in the same statement that lists it: a signal after this takes a new unread item (and its own
   // wake) instead of raising a count already read, and an item that arrived meanwhile is neither listed nor marked.
+  // The rows it marks come back as the update left them, so their counts are the ones marked read.
   const rows = (await ctx.db.query(
-    `with marked as (update requests set context = 'read' where app = any($1) and kind = 'feedback' and status = 'open' and context is null returning id)
+    `with marked as (update requests set context = 'read' where app = any($1) and kind = 'feedback' and status = 'open' and context is null returning id, kind, app, email, role, text, context, at)
+     select * from marked
+     union all
      select id, kind, app, email, role, text, context, at from requests
-      where app = any($1) and status = 'open' and (kind = 'access' or (kind = 'feedback' and (context = 'read' or id in (select id from marked)))) order by at`,
+      where app = any($1) and status = 'open' and (kind = 'access' or (kind = 'feedback' and context = 'read')) and id not in (select id from marked)
+     order by at`,
     [apps],
   )).rows;
   const out = rows.map((r) => {

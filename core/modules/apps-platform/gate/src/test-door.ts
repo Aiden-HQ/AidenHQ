@@ -24,7 +24,7 @@ export const CANARY_COOKIE = "__Host-aidenhq-canary.session";
 const APP = /^([a-z][a-z0-9-]{1,30})\.canary\.localhost$/;
 const CODE = /^[A-Za-z0-9_-]{16,200}$/;
 const STATE = /^[0-9a-f]{32}$/;
-const TOKEN = /^ahqt_[A-Za-z0-9_-]{43}$/;
+const SESSION_SHAPE = /^ahqt_[A-Za-z0-9_-]{43}$/;
 const RESERVED = "/.aidenhq";
 const BLOCKED = "blocked by live-app mode";
 const TEST_NAME = "AidenHQ test user";
@@ -80,7 +80,7 @@ export function createTestDoor(d: TestDoorDeps): Server & { recheck(): Promise<v
   /** The session behind this request's one canary cookie. */
   const session = async (req: IncomingMessage, app: string) => {
     const token = cookieOf(req);
-    if (!TOKEN.test(token)) return undefined;
+    if (!SESSION_SHAPE.test(token)) return undefined;
     return { token, s: await d.kernel.testSession({ token, app }) };
   };
   const identity = (app: string, email: string, sub: string) => mint(d.signer(), app, { email, name: TEST_NAME, role: "member", idp: "test", sub });
@@ -121,7 +121,7 @@ export function createTestDoor(d: TestDoorDeps): Server & { recheck(): Promise<v
       if (!CODE.test(code) || !STATE.test(state)) return plain(res, 400, "bad request");
       const r = await d.kernel.testRedeem({ code, app: a.app, state });
       if (r === "down") return plain(res, 503, "unavailable: try again");
-      if (!r || !TOKEN.test(r.token)) {
+      if (!r || !SESSION_SHAPE.test(r.token)) {
         log({ msg: "test handoff refused", app: a.app });
         return plain(res, 401, "this sign-in is used or expired");
       }

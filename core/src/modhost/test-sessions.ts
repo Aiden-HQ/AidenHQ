@@ -15,8 +15,11 @@ import type { Store } from "../store/index.ts";
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 /** How long a canary's session lives (legacy: app_page_canary's is always 15 minutes). */
 const SESSION_MS = 15 * 60_000;
-/** How long a handoff code lives: single use, bound to its app and state. */
-const CODE_MS = 60_000;
+/**
+ * How long a handoff code lives: single use, bound to its app and state, and as long as the session (legacy gave it a minute):
+ * the launcher may still be pulling the browser's image when it is minted, and the run's revoke ends both.
+ */
+const CODE_MS = SESSION_MS;
 const APP = /^[a-z][a-z0-9-]{1,30}$/;
 const OPEN = ["open", "waiting_owner"];
 
