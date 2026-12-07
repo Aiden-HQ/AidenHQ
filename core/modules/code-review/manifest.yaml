@@ -127,6 +127,9 @@ subscribes:
         # `aiden review` (or `recheck`) runs the head's mandatory reviews again; `aiden why` asks the PR reviewer about a review.
         - issue_comment.created
         - pull_request_review_comment.created
+        # A repo's resync (the feed's first read, as after a cutover) names nothing to classify: its delivery starts the reviews
+        # already queued, such as one the cutover carried, without waiting for a pull request event.
+        - github.resync
 # The PR's head, its tier and its review are one journey, correlated by subject (pr:<repo>#<n>) and head.
 journeys:
   review:

@@ -65,6 +65,9 @@ const EDGE_SETTINGS: Record<string, [string, (v: unknown) => unknown]> = {
   // { email, apps } in both: the identity app_page_canary signs in as, and the shared apps it may open.
   test_user: ["test_user", (v) => v],
 };
+/** Legacy's model step state: the provider and its picks (the rest is the sign-in's own state). */
+const PROVIDER_STATE = "data/kernel/provider.json";
+const ProviderState = z.object({ provider: z.string(), picks: z.record(z.string(), z.unknown()).default({}) }).loose();
 /** Host settings the cutover verb does not carry, saved like any setting (the host follows the saved value): legacy read
  * `auto_update` as on unless it was "off". */
 const HOST_CARRIED: Record<string, (v: unknown) => unknown> = { timezone: (v) => v, auto_update: (v) => (v === "off" ? "off" : "on") };
@@ -256,6 +259,30 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   await owner.tx(async (tx) => {
     for (const i of issues) await listed(tx, ws, "final", i);
   });
+  return counts;
+}
+
+// ---- models
+
+/**
+ * The tail step after the credentials: legacy's model step state (kernel/provider.json). The chosen provider and its per-role picks
+ * are the owner's, carried as the `model_provider` and `model_picks` settings once the provider's sign-in is carried (the new core
+ * refuses a provider that isn't connected); the sign-in's probe, privacy acknowledgement and pauses are the new core's own.
+ */
+export async function modelsTail(ctx: StepCtx): Promise<Counts> {
+  const counts = empty();
+  const provider = readJson(join(ctx.src.root, PROVIDER_STATE), ProviderState);
+  if (!provider) return counts;
+  for (const [key, value] of [["model_picks", provider.picks], ["model_provider", provider.provider]] as const) {
+    counts.legacy++;
+    const r = await saveIfDiffers(ctx, { kind: "setting", key }, value);
+    if (r === "saved" || r === "same") counts.imported++;
+    else {
+      const why = "refused" in r ? r.refused : "the core declares no such setting";
+      await ctx.owner.tx((tx) => listed(tx, ctx.ws, "tail", { kind: "setting", ref: key, why: `${why}; choose it again in Settings → Models` }));
+      dropped(counts, "refused");
+    }
+  }
   return counts;
 }
 

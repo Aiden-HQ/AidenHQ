@@ -266,6 +266,7 @@
   "data/bundle-state.json",
   "data/gate/accounts.json",
   "data/kernel/memory/agents/agent-a.json",
+  "data/kernel/provider.json",
   "data/modules/channel-push/push/vapid.json",
   "data/modules/design/evidence/evidence/r-example/queue.json",
   "data/modules/fleet-steward/steward/state.json",

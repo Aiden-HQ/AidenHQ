@@ -176,6 +176,8 @@ export const JSON_STATE: Record<string, Fate> = {
   "data/modules/meetings/notes/state.json": mod("meetings"),
   // Which task opened each PR the code host opened (`held`: the publisher's own `ship:stop`): the github module keeps it as pr_tasks.
   "data/modules/github/cache/pr-tasks.json": mod("github"),
+  // The model step's state: the provider and its picks carry as settings (the models step); the sign-in's own state stays behind.
+  "data/kernel/provider.json": imp("settings"),
   // Read by name by the import steps (copy.ts FILES): the gate's per-app roles (apps), the push keys (vault).
   "data/gate/accounts.json": imp("apps"),
   "data/modules/channel-push/push/vapid.json": imp("vault"),

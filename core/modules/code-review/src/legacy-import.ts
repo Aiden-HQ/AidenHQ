@@ -23,13 +23,15 @@ const json = (v: unknown): Record<string, unknown> => {
   }
 };
 
-type Run = { id: string; status: "queued" | "done" | "failed"; posted: "posted" | "refused" | null; kind: string };
+type Run = { id: string; status: "queued" | "done" | "failed"; posted: "posted" | "refused" | null; kind: string; why?: string };
 
 /**
  * A legacy run as the core records it, or why it is not carried. A skipped run is not carried: the core counts any opening run as
  * the PR's opening review, where legacy counted only a finished one, so a skipped one would stand for a review that never ran. A
- * run still to do, or done but not yet posted, is queued again at the PR's head (the core posts only a review it recorded from a
- * verified receipt, as its migration 0003 does for its own); at an older head it is not carried (the head's own review replaces it).
+ * run still to do at the PR's head is queued again under a new id (the core posts only a review it recorded from a verified receipt,
+ * as its migration 0003 does for its own), so the findings of a review legacy never posted never gate through its replacement. A
+ * finished review whose post legacy had not made at an older head stands as refused there: it holds nothing, the head's own
+ * review replaces it, and a push round it spent stays spent. One still to run at an older head is not carried.
  */
 function runOf(r: Record<string, unknown>, head: string): Run | { skip: string } {
   const id = str(r.id);
@@ -37,8 +39,10 @@ function runOf(r: Record<string, unknown>, head: string): Run | { skip: string }
   if (!ENGINES.has(str(r.engine))) return { skip: `engine ${str(r.engine)}` };
   const status = str(r.status), posted = str(r.posted);
   if (status === "skipped") return { skip: "skipped" };
-  const again = status === "queued" || status === "running" || (status === "done" && posted !== "posted" && posted !== "carried" && posted !== "refused");
-  if (again) return str(r.head) === head ? { id, status: "queued", posted: null, kind: str(r.kind) } : { skip: "unfinished at an older head" };
+  const unposted = status === "done" && posted !== "posted" && posted !== "carried" && posted !== "refused";
+  if (str(r.head) === head && (status === "queued" || status === "running" || unposted)) return { id: `${id}-again`, status: "queued", posted: null, kind: str(r.kind) };
+  if (status === "queued" || status === "running") return { skip: "unfinished at an older head" };
+  if (unposted) return { id, status: "done", posted: "refused", kind: str(r.kind), why: "the cutover stopped its post: the review of the PR's head replaces it" };
   if (status === "done") return { id, status: "done", posted: posted === "refused" ? "refused" : "posted", kind: posted === "carried" ? "carried" : str(r.kind) };
   if (status === "failed") return { id, status: "failed", posted: posted === "refused" ? "refused" : null, kind: str(r.kind) };
   return { skip: `status ${status}` };
@@ -78,7 +82,7 @@ export default legacyImport("code-review", async (run) => {
       ).map((r) => str(r.id)));
       for (const r of src.rows("select * from runs where repo = ? and number = ? and target = 'pr' order by created", str(p.repo), number)) {
         const ran = runOf(r, head);
-        const m = "skip" in ran || ran.kind !== "auto" || str(r.moment) !== "push" || ran.status === "queued" || spent.has(ran.id) ? ran : { ...ran, kind: "carried" };
+        const m = "skip" in ran || ran.kind !== "auto" || str(r.moment) !== "push" || ran.status === "queued" || spent.has(str(r.id)) ? ran : { ...ran, kind: "carried" };
         if ("skip" in m) {
           skipped[m.skip] = (skipped[m.skip] ?? 0) + 1;
           continue;
@@ -89,10 +93,11 @@ export default legacyImport("code-review", async (run) => {
         const n = await q.query(
           `insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why, posted, partial, created_at, started_at, ended_at)
            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) on conflict (id) do nothing`,
-          [m.id, repo, number, str(r.head), str(r.moment) === "push" ? "push" : "open", m.kind, str(r.engine), str(r.model), str(r.effort), Number(r.mandatory) === 1, m.status, m.status === "queued" ? null : opt(r.why)?.slice(0, 500) ?? null, m.posted, partial?.slice(0, 500) ?? null, iso(r.created) ?? new Date(0).toISOString(), m.status === "queued" ? null : iso(r.started), m.status === "queued" ? null : iso(r.ended)],
+          [m.id, repo, number, str(r.head), str(r.moment) === "push" ? "push" : "open", m.kind, str(r.engine), str(r.model), str(r.effort), Number(r.mandatory) === 1, m.status, m.status === "queued" ? null : (m.why ?? opt(r.why))?.slice(0, 500) ?? null, m.posted, partial?.slice(0, 500) ?? null, iso(r.created) ?? new Date(0).toISOString(), m.status === "queued" ? null : iso(r.started), m.status === "queued" ? null : iso(r.ended)],
         );
         counts.runs += n.rowCount;
-        carried.add(m.id);
+        // A run queued again reviews afresh: the findings legacy filed under it are not its own.
+        if (m.status !== "queued") carried.add(str(r.id));
       }
       // One finding per id, from the run legacy's gate read it by: a mandatory, posted run's report first (an important one first),
       // then the newest. Open while any of its reports is open (legacy's own reading); else the outcome and the answer it closed with.
