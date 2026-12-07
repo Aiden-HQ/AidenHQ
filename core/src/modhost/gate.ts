@@ -117,6 +117,11 @@ export async function gateTable(d: GateDeps): Promise<GateTable> {
   };
 }
 
+/** Where people open an app (AIDENHQ_APP_URL): its shared host, else its door; undefined when it has neither. */
+export async function appUrl(d: GateDeps, app: string): Promise<string | undefined> {
+  return Object.values((await gateTable(d)).hosts).find((h) => h.app === app)?.origin;
+}
+
 // ---- Who a visitor is ----
 
 type Who = { email: string; name: string; role: string; app: string } | { status: 401 | 403; why: string };
