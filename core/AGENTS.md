@@ -24,6 +24,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   (`docker buildx build --file core/modules/<m>/adapter/Dockerfile core`). It depends on `core/sdk` as a workspace package, every write
   goes through `adapterGuard` ([R:core.adapter-signed-sends]), and it holds only its vendor session: secrets arrive as files under
   `SECRETS_DIR`. Telegram (TDLib) is the first; its tests run against a scripted TDLib, never the network.
+- Code review (`core/modules/code-review/`) keeps each watched PR's tier, review runs and findings in `mod_code-review`; its pure merge rubric (`src/rubric.ts`) answers the op `review:gate` (`{ repo, number, head }` to pass or wait with reasons), which the merge rule reads (registered in `src/runtime/review-gate.ts`). Its `recipe/` is the legacy review box program, carried with its legacy lint level (`scripts/lint/new-code-bans.ts` `legacyBox`). The AI reviewer module (`core/modules/ai-reviewer/`) is only the exit-test check over core's reviewer prompt; `evals/review.ts` is the code review eval's pass rule.
 - A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` and
   local and third-party ones as `module_services` (`ModuleServiceSpec` and `placement` in `src/kinds`, derived by
   `moduleServices` in `src/modhost/services.ts`); a worker reaches only its own module's service through `services.call`.
