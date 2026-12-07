@@ -179,15 +179,13 @@ test("a recipe run is held to its uses on every route", async () => {
       results.list = await a.tool("list", { connection: "kit", tool: "kit_list", args: {} });
       results.digest = await note(a);
       child = await a.createTask("child", { title: "child", assignee: { agent: bot } });
-      poked = true;
       if (other) await a.comment("poke", "look again", other);
     } else results.child = await note(a);
     return { close: "done" };
   });
-  // The peer may run more than once before the recipe pokes it; only a run after the poke is the recipe's.
-  let poked = false;
+  // The peer may run more than once before the recipe pokes it; the run that carries the recipe's comment is the recipe's.
   h.bodies.set(peer, async (a) => {
-    results[poked ? "other2" : "other1"] = await note(a);
+    results[JSON.stringify(a.inputs).includes("look again") ? "other2" : "other1"] = await note(a);
     return {};
   });
   other = await h.task(peer, { title: "other" });
