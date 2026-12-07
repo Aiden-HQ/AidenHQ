@@ -51,6 +51,24 @@ test("a failed record names what runs, not the followed pin, when the ledger's n
   assert.doesNotMatch(text, /stays on 2026\.11\.2:/);
 });
 
+test("a failed record reads the ledger at failure time, so a rollback since the last pass is what the event names", async () => {
+  const w = world();
+  const first = "b".repeat(40), rolled = "d".repeat(40);
+  mkdirSync(join(w.d.generations!, ".."), { recursive: true });
+  const row = (n: number, product: string) => `${JSON.stringify({ n, at: "2026-11-17T08:00:00Z", product, instance: "c".repeat(40), health: "good" })}\n`;
+  writeFileSync(w.d.generations!, row(6, first));
+  const lines = [], filed = [];
+  const u = kernelSide(w, { lines, filed, now: NIGHT });
+  await u.tick();
+  // The flight is in review; the host then rolls back to an older generation before the record ends.
+  writeFileSync(w.d.generations!, row(6, first) + row(7, rolled));
+  w.records[filed[0].record] = { state: "failed", outcome: { text: "a release image failed to pull" } };
+  await u.tick();
+  const text = lines.find((l) => /didn't install/.test(l.text))?.text ?? "";
+  assert.match(text, /This server stays on generation 7 \(product dddddddddddd\)/);
+  assert.doesNotMatch(text, /generation 6|stays on 2026\.11\.2:/);
+});
+
 test("a release the host's own check prepared is filed at the next poll, and installed as soon as its record ends", async () => {
   const w = world();
   const filed = [];

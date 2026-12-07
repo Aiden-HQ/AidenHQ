@@ -652,8 +652,10 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
       s.last = { release: f.release, outcome: "failed", why, at, by: f.by };
       s.failed = [...new Set([...(s.failed ?? []), f.release])];
       // What the host stays on is what runs (the ledger's newest good generation), not the followed pin: a pin that never landed
-      // must not be named as the release the host is held on. `f.from` is the fallback only when the ledger has no row.
-      const ran = s.running?.name ?? (s.running?.generation != null && s.running.product ? `generation ${s.running.generation} (product ${s.running.product.slice(0, 12)})` : null);
+      // must not be named as the release the host is held on, and a rollback since the last pass must be read, not the stale
+      // value. `f.from` is the fallback only when the ledger has no row.
+      const running = s.current ? place(s, runningRelease(generations, s.current, s.current.kernel)).running : s.running;
+      const ran = running?.name ?? (running?.generation != null && running.product ? `generation ${running.generation} (product ${running.product.slice(0, 12)})` : null);
       event(s, `failed:${f.release}:${at}`, `AidenHQ ${labelOf(f.release)} didn't install: ${why}. This server stays on ${ran ?? f.from}: a failed apply puts the host back on it and holds it there (if that revert fails too, a separate apply alert says so). The night won't file it again; Update now in Settings > Instance does.`);
     }
     delete s.flight;
