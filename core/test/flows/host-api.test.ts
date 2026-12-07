@@ -205,7 +205,7 @@ test("a source reads another module's tool only when that module computes here, 
     writeFileSync(join(local, name, "src", "main.ts"), main);
   };
   // Runs the host calls it is given as its own source, and answers its source declaration.
-  mod("hearer", "connections:\n  hearer:\n    transport: { kind: worker }\n    tools: { read: [look] }\nsources:\n  heard: { connection: hearer }\ncalls:\n  calc: [add]\n  leaky: [peek]\n  gone: [any]\n", `const isMap = (v) => typeof v === "object" && v !== null;
+  mod("hearer", "connections:\n  hearer:\n    transport: { kind: worker }\n    tools: { read: [look] }\nsources:\n  heard: { connection: hearer }\ncalls:\n  calc: [add]\n  leaky: [peek]\n  gone: [any]\n  plain: [peek]\n", `const isMap = (v) => typeof v === "object" && v !== null;
 export default { tools: { hearer: { look: () => "looked" } }, ops: { source: async (rest, input, ctx) => {
   if (rest.endsWith(".decl")) return { decl: { name: "heard", tables: [], cursor: "token", historyDays: 0, everyMs: 0 }, listen: true };
   const out = [];
@@ -213,17 +213,20 @@ export default { tools: { hearer: { look: () => "looked" } }, ops: { source: asy
   return out;
 } } };`);
   mod("calc", "connections:\n  calc:\n    transport: { kind: worker }\n    compute: true\n    tools: { read: [add, other] }\n", `export default { tools: { calc: { add: (a) => ({ sum: a.x + a.y }), other: () => "other" } } };`);
-  mod("leaky", "connections:\n  leaky:\n    transport: { kind: worker }\n    tools: { read: [peek] }\n", `export default { tools: { leaky: { peek: () => "peeked" } } };`);
+  mod("leaky", "http:\n  hosts: [vendor.test]\nconnections:\n  leaky:\n    transport: { kind: worker }\n    compute: true\n    tools: { read: [peek] }\n", `export default { tools: { leaky: { peek: () => "peeked" } } };`);
+  mod("plain", "connections:\n  plain:\n    transport: { kind: worker }\n    tools: { read: [peek] }\n", `export default { tools: { plain: { peek: () => "peeked" } } };`);
   h = await hostWorld({ dirs: { local }, net: net() });
   const steps = (list: { fn: string; args: unknown }[], bound = true) =>
     results((h as HostWorld).host.workers.invoke("hearer", "source:heard.fetch", { steps: list }, 10_000, bound ? { bound: { connection: "hearer", account: "default" } } : {}));
   const call = (connection: string, tool: string, args: unknown = {}) => ({ fn: "tools.call", args: { connection, tool, args } });
-  const r = await steps([call("calc", "add", { x: 2, y: 3 }), call("calc", "other"), call("leaky", "peek"), call("gone", "any")]);
+  const r = await steps([call("calc", "add", { x: 2, y: 3 }), call("calc", "other"), call("leaky", "peek"), call("gone", "any"), call("plain", "peek")]);
   // A tool its calls list, on a module that only computes here: read as the module itself.
   expect(r[0]).toEqual({ ok: { kind: "ok", result: { sum: 5 } } });
-  // A tool its calls don't list, or a connection that doesn't declare it only computes: refused.
+  // A tool its calls don't list, or a module that could pass its input on (it reaches the network): refused.
   expect(r[1]).toEqual({ error: expect.stringContaining("a source reads only the connection its invocation is bound to") });
   expect(r[2]).toEqual({ error: expect.stringContaining("a source reads only the connection its invocation is bound to") });
+  // A connection that doesn't declare it only computes: refused.
+  expect(r[4]).toEqual({ error: expect.stringContaining("a source reads only the connection its invocation is bound to") });
   // A module that isn't loaded (Voice notes off): nothing to read, said so.
   expect(r[3]).toEqual({ ok: { kind: "refused", code: "unavailable", why: expect.any(String) } });
   // Its own source run stages a file under its key (a key staged again replaces it); anything else may not.

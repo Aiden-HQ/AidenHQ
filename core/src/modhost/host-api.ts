@@ -60,8 +60,8 @@ export function ownSourceRead(registry: Registry, call: LiveCall, c: { connectio
   return owner?.name === call.module.name && owner.manifest.connections?.[c.connection]?.tools.read.includes(c.tool) === true;
 }
 // The one read a source run may make outside its own connection: a read tool its `calls` list, on a connection that
-// declares `compute` (its tools only compute on their input, here, and keep nothing: a voice note's audio becomes text).
-// Neither module is third-party. Undefined when the target connection is not loaded (the caller hears "unavailable").
+// declares `compute` (its tools only compute on their input, here, and keep nothing: a voice note's audio becomes text),
+// on a module with no http hosts, secrets or calls. Neither module is third-party. Undefined when the target connection is not loaded (the caller hears "unavailable").
 export function localComputeRead(registry: Registry, call: LiveCall, c: { connection: string; tool: string }): boolean | undefined {
   if (call.ref || opParts(call.op)?.ns !== "source" || !call.bound || call.module.tier === "third-party") return false;
   const listed = call.module.manifest.calls && c.connection !== "as" && Object.hasOwn(call.module.manifest.calls, c.connection) ? call.module.manifest.calls[c.connection] : undefined;
@@ -69,7 +69,9 @@ export function localComputeRead(registry: Registry, call: LiveCall, c: { connec
   const target = registry.ownerOf(c.connection);
   if (!target) return undefined;
   const conn = target.manifest.connections?.[c.connection];
-  return target.name !== call.module.name && target.tier !== "third-party" && conn?.compute === true && conn.tools.read.includes(c.tool);
+  // A module that could pass what it is given on (http hosts, secrets, calls of its own) never qualifies, whatever it declares.
+  const sealed = !target.manifest.http && !Object.keys(target.manifest.secrets ?? {}).length && !target.manifest.calls;
+  return target.name !== call.module.name && target.tier !== "third-party" && sealed && conn?.compute === true && conn.tools.read.includes(c.tool);
 }
 const remaining = (c: LiveCall) => Math.max(1, c.deadline - Date.now());
 
