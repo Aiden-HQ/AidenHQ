@@ -4,6 +4,7 @@ import { buildLegacyMini } from "../../../test/fixtures/legacy-mini/index.ts";
 import { INTAKE_DB } from "../src/legacy-import.ts";
 import { intakeWorld, rows } from "./world.ts";
 import { legacyInvoke } from "../../../test/legacy-stage.ts";
+import { owedIn } from "../../../src/cutover/index.ts";
 
 type IW = Awaited<ReturnType<typeof intakeWorld>>;
 let h: IW | undefined;
@@ -67,4 +68,15 @@ test("the imported backlog is filed once for judgment, and an owner's item keeps
   const { work } = (out as { value: { work: { agent: string; routine: string; key: string }[] } }).value;
   expect(work.map((w) => [w.agent, w.routine, w.key])).toEqual([["inbox-agent", "intake.intake-work", "import:judgment"]]);
   expect((await rows(h, "select id, owner from intake.items order by id")).map((r) => [r.id, r.owner])).toEqual([["slack:o", false], ["slack:own", true], ["slack:q", false]]);
+});
+
+// Verification compares each store's obligations, per state, with what the census counts as owed there: the port's must match.
+test("the owed items the port reports are exactly what the census counts for intake", async () => {
+  h = await intakeWorld();
+  const mini = legacy();
+  const out = (await run(h, mini.root)) as { value: { obligations: { file: string; state: string }[] } };
+  const reported = new Map<string, number>();
+  for (const o of out.value.obligations) reported.set(`${o.file} ${o.state}`, (reported.get(`${o.file} ${o.state}`) ?? 0) + 1);
+  const counted = owedIn(mini.root).filter((o) => o.store === INTAKE_DB && o.count > 0).map((o): [string, number] => [`${o.store} ${o.state}`, o.count]);
+  expect([...reported].sort()).toEqual(counted.sort());
 });

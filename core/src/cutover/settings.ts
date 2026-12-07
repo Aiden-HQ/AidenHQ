@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { nextSlot } from "../schedule/index.ts";
 import pg from "pg";
@@ -48,12 +48,16 @@ const AppsYaml = z.object({ apps: z.array(z.object({ name: z.string() })).option
 
 export const readJson = <T>(path: string, schema: z.ZodType<T>): T | undefined => (existsSync(path) ? schema.parse(JSON.parse(readFileSync(path, "utf8"))) : undefined);
 
-/** The instance checkout the legacy compile read: `AIDENHQ_INSTANCE_DIR` from the legacy root's `.env`. */
-function instanceDir(root: string): string | undefined {
+/**
+ * The instance checkout the legacy compile read: `AIDENHQ_INSTANCE_DIR` from the legacy root's `.env`, relative to the root
+ * when it is not absolute (a staged copy names its own `instance` folder).
+ */
+export function instanceDir(root: string): string | undefined {
   const env = join(root, ".env");
   if (!existsSync(env)) return undefined;
   const m = /^\s*AIDENHQ_INSTANCE_DIR=(.*)$/m.exec(readFileSync(env, "utf8"));
-  return m?.[1]?.replace(/^["']|["']$/g, "").trim() || undefined;
+  const dir = m?.[1]?.replace(/^["']|["']$/g, "").trim();
+  return dir ? resolve(root, dir) : undefined;
 }
 // ---- module enablement and owner settings
 
