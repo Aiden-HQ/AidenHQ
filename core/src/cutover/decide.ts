@@ -20,11 +20,14 @@ export function taskStatus(issue: string): "open" | "done" | "cancelled" | Refus
 /** A legacy authority value (job, wake sender, record requester): only `owner` stays owner; anything else is external. */
 export const authorityOf = (legacy: unknown): Authority => (legacy === "owner" ? "owner" : "external");
 
-/** Decision 11: the importer reads exactly one legacy release, compared by name and product sha. */
-export function checkRelease(found: { name: string; sha: string }, expected: { name: string; sha: string }): Refusal | undefined {
-  if (!expected.name || !expected.sha) return refuse("release_unset", "LEGACY_RELEASE is not set: the core-* candidate names the legacy release it imports");
-  if (found.name !== expected.name || found.sha !== expected.sha)
-    return refuse("wrong_release", `legacy runs ${found.name || "an unnamed release"} at ${found.sha || "an unknown sha"}; this importer reads ${expected.name} at ${expected.sha}`);
+/**
+ * Decision 11: the importer reads exactly one legacy release, by its product sha. A legacy install pinned by sha alone
+ * records no release name, so a name is compared only when both sides have one.
+ */
+export function checkRelease(found: { name?: string; sha: string }, expected: { name?: string; sha: string }): Refusal | undefined {
+  if (!expected.sha) return refuse("release_unset", "LEGACY_RELEASE is not set: the core-* candidate names the legacy product sha it imports");
+  if (found.sha !== expected.sha || (expected.name && found.name && found.name !== expected.name))
+    return refuse("wrong_release", `legacy runs ${found.name || "an unnamed release"} at ${found.sha || "an unknown sha"}; this importer reads ${expected.name || "the release"} at ${expected.sha}`);
   return undefined;
 }
 

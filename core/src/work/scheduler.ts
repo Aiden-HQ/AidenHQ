@@ -139,9 +139,9 @@ export async function runAfterSetup(w: W): Promise<number> {
   await owe(w, "after_setup", "after_setup", []);
   return fileOwed(w);
 }
-/** Owes the trial run of each of the agent's routines that declares one (phase 5's teammate setup calls it). */
-export async function runTrial(w: W, agent: AgentId): Promise<number> {
-  await owe(w, "trial", "trial and agent_id = $2", [agent]);
+/** Owes the trial run of each routine of the module's agents (the teammate and its staff) that declares one (phase 5's teammate setup calls it). */
+export async function runTrial(w: W, module: string, agents: AgentId[]): Promise<number> {
+  await owe(w, "trial", "trial and module = $2 and agent_id = any($3)", [module, agents]);
   return fileOwed(w);
 }
 

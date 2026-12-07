@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { declares as covers, EVENT_RELEASES, importStop, JSON_STATE, moduleOwners, READER, REQUESTER_KINDS, STORE_PREFIXES, STORES, WAREHOUSE_IGNORED, WAREHOUSE_SCHEMAS } from "./map.ts";
+import { JOB_STATES } from "./runs.ts";
 import { openSqlite, readOnlyPg, sqliteFiles, stateFiles, type LegacySources, type Sqlite } from "./legacy.ts";
 
 export type Unclassified = { store: string; table: string };
@@ -11,13 +12,18 @@ const Name = z.object({ name: z.string() });
 
 // Every owed state the plan's state table names, counted where it lives, so verification can compare the totals with
 // what the import stages carried.
-const OWED: { store: string; state: string; sql: string }[] = [
+// `table`: the one an install may never have made (a count of it is then none).
+const OWED: { store: string; state: string; sql: string; table?: string }[] = [
   ...["review", "owner", "approved", "claimed", "unknown"].map((s) => ({ store: "data/kernel/kernel.db", state: `records.${s}`, sql: `select count(*) n from records where state = '${s}'` })),
   { store: "data/kernel/kernel.db", state: "wakes.open", sql: "select count(*) n from wakes where state = 'open'" },
   { store: "data/kernel/kernel.db", state: "wakes.claimed", sql: "select count(*) n from wakes where state = 'claimed'" },
   { store: "data/kernel/kernel.db", state: "wait_parks", sql: "select count(*) n from wait_parks" },
   { store: "data/kernel/kernel.db", state: "wait_holds", sql: "select count(*) n from wait_holds" },
   { store: "data/kernel/kernel.db", state: "owner_notify.unsent", sql: "select count(*) n from owner_notify where taken is null or taken < (cast(strftime('%s', 'now') as integer) * 1000 - 120000)" },
+  // The owner channel's queues: a message still in either is owed to the owner (a sent one is deleted).
+  { store: "data/kernel/kernel.db", state: "channel_outbox", table: "channel_outbox", sql: "select count(*) n from channel_outbox" },
+  { store: "data/modules/owner-channel/notify/notify.sqlite", state: "waiting", sql: "select count(*) n from waiting" },
+  { store: "data/modules/owner-channel/notify/notify.sqlite", state: "digest", sql: "select count(*) n from kv, json_each(kv.v) where kv.k = 'digest:queue' and json_valid(kv.v) and json_type(kv.v) = 'array'" },
   { store: "data/kernel/kernel.db", state: "summons.claimed", sql: "select count(*) n from summons where state = 'claimed'" },
   { store: "data/kernel/kernel.db", state: "summon_lines.pending", sql: "select count(*) n from summon_lines where state = 'pending'" },
   { store: "data/board/board.sqlite", state: "scheduled_moves", sql: "select count(*) n from scheduled_moves" },
@@ -59,6 +65,8 @@ function valueCensus(dbs: Map<string, Sqlite>): Unclassified[] {
   if (kernel) {
     const kinds = kernel.rows(z.object({ kind: z.string().nullable() }), "select distinct json_extract(requester, '$.kind') kind from records");
     for (const { kind } of kinds) if (!REQUESTER_KINDS.some((k) => k === kind)) out.push({ store: kernel.path, table: `records.requester:${kind ?? "null"}` });
+    // Run history maps each job state to a finished attempt or owed work; a state it does not know stops the cutover.
+    for (const { state } of kernel.rows(z.object({ state: z.string() }), "select distinct state from jobs")) if (!(state in JOB_STATES)) out.push({ store: kernel.path, table: `jobs.state:${state}` });
   }
   const events = dbs.get("data/kernel/events.db");
   if (events) {
@@ -93,8 +101,24 @@ function jsonCensus(root: string, declares?: (module: string) => readonly string
 function owedCounts(dbs: Map<string, Sqlite>): Owed[] {
   return OWED.flatMap((o) => {
     const db = dbs.get(o.store);
-    return db ? [{ store: o.store, state: o.state, count: db.rows(Count, o.sql)[0]?.n ?? 0 }] : [];
+    if (!db) return [];
+    const absent = o.table !== undefined && !db.tables().includes(o.table);
+    return [{ store: o.store, state: o.state, count: absent ? 0 : (db.rows(Count, o.sql)[0]?.n ?? 0) }];
   });
+}
+
+/** The owed counts alone (no warehouse): what verification compares each store's obligations with. */
+export function owedIn(root: string): Owed[] {
+  const dbs = new Map<string, Sqlite>();
+  try {
+    for (const rel of sqliteFiles(root)) {
+      const db = openSqlite(root, rel);
+      if (db) dbs.set(rel, db);
+    }
+    return owedCounts(dbs);
+  } finally {
+    for (const db of dbs.values()) db.close();
+  }
 }
 
 async function warehouseCensus(url: string): Promise<Unclassified[]> {

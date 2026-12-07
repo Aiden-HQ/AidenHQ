@@ -27,7 +27,7 @@ import { bindAppDataHostFns } from "./apps-data.ts";
 import { mountAppRequests } from "./app-requests.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
-import { bindCodeHostFns, moduleFacts } from "./codehost.ts";
+import { bindCodeHostFns, moduleFacts, securityPrsFrom } from "./codehost.ts";
 
 export { declsOf, type BoardOpts } from "./board.ts";
 export { retireApps, type AppImages } from "./apps.ts";
@@ -36,7 +36,7 @@ export type { AppTransport } from "./apps-data.ts";
 // The launcher's deploy port, for the kernel entry to bind (only loop and runtime import the sandbox module).
 export { launcherApps, launcherClient, launcherJobs } from "../sandbox/index.ts";
 export { workerSourceCalls } from "./sources.ts";
-export { moduleFacts } from "./codehost.ts";
+export { moduleFacts, securityPrsFrom } from "./codehost.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined> };
@@ -236,7 +236,9 @@ export async function startCore(
   // The holder tools every loaded module's `publish_scope` names, read live so an enabled or removed module counts at once.
   const holderTools = sb?.publish?.holderTools ?? (() => [...(host?.registry.modules.values() ?? [])].flatMap((m) => (m.manifest.publish_scope ? [m.manifest.publish_scope.holder_tool] : [])));
   // Without the install's publish settings (the protected repos) no PR opens, as no push lands.
-  if (host) bindCodeHostFns(host, store, host.registry.ws, sb?.publish ? { ...sb.publish, holderTools, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs } : undefined);
+  // A maintained repo's `security_prs` entry decides where security fixes open PRs; the install's list covers the rest.
+  const publish = sb?.publish ? { ...sb.publish, securityPrs: securityPrsFrom(host, sb.publish.securityPrs) } : undefined;
+  if (host) bindCodeHostFns(host, store, host.registry.ws, publish && sb ? { ...publish, holderTools, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs } : undefined);
   const git = sb ? gitCache(sb.dataDir, sb.codeHost) : undefined;
   const launcher = sb ? launcherClient({ url: sb.launcher.url, key: sb.launcher.key }) : undefined;
   const now = deps.now ?? (() => new Date());
@@ -260,7 +262,7 @@ export async function startCore(
   const hostTools = host?.tools ?? deps.tools;
   const push =
     sb?.publish && git && launcher
-      ? codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? (host ? moduleFacts(host, sb.codeHost) : openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, holderTools } })
+      ? codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? (host ? moduleFacts(host, sb.codeHost) : openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, ...(publish ? { securityPrs: publish.securityPrs } : {}), holderTools } })
       : undefined;
   const noCode = { kind: "refused" as const, code: "not_wired", why: "pushes need the computers launcher and the install's publish settings" };
   const tools: ToolPorts = {
@@ -628,7 +630,7 @@ export async function startCore(
     if (host) bindSourceHostFns(host, { ...sd, ws: runSources.ws, holder: listeners.holder, reader });
     if (http) mountWebhooks(http, { ...sd, ws: runSources.ws, vault: runSources.vault });
   }
-  const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(gate ? { appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) } } : {}), ...(sd ? { sources: { resync: (ws, source, account, scope) => resync(sd, ws, source, account, scope) } } : {}) }, deps.board) : undefined;
+  const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(deps.modules ? { vault: deps.modules.vault } : {}), ...(notices ? { notices } : {}), ...(gate ? { appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) } } : {}), ...(sd ? { sources: { resync: (ws, source, account, scope) => resync(sd, ws, source, account, scope) } } : {}) }, deps.board) : undefined;
   if (http && sb && git && reconciler) {
     const routes = sandboxRoutes(store, {
       launcherKey: sb.launcher.key,

@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
-import type { LauncherClient } from "../../src/sandbox/client.ts";
-import { launcherJobs } from "../../src/sandbox/index.ts";
+import { launcherJobs, type LauncherClient } from "../../src/sandbox/index.ts";
 
 // A cold image pull outlasts the client's own request limit: the job runner asks again instead of failing the render.
 

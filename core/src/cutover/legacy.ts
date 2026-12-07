@@ -1,5 +1,6 @@
 import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
+import { pathToFileURL } from "node:url";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import pg from "pg";
 import { z } from "zod";
@@ -19,11 +20,23 @@ export type LegacySources = {
 
 export type Sqlite = { path: string; rows<T>(schema: z.ZodType<T>, sql: string, ...params: SQLInputValue[]): T[]; tables(): string[]; close(): void };
 
+/**
+ * A legacy SQLite file opened read-only. The cutover mounts legacy read-only, where SQLite cannot create a WAL index: a
+ * store whose writer closed cleanly (no `-wal` beside it) is fully checkpointed and opens `immutable`; one with a `-wal`
+ * (a live writer, or one stopped hard) opens through its existing WAL files.
+ */
+export function readOnlySqlite(path: string): DatabaseSync {
+  if (existsSync(`${path}-wal`)) return new DatabaseSync(path, { readOnly: true });
+  const url = pathToFileURL(path);
+  url.searchParams.set("immutable", "1");
+  return new DatabaseSync(url, { readOnly: true });
+}
+
 /** Opens one legacy SQLite store read-only, or undefined when the install never had it. */
 export function openSqlite(root: string, rel: string): Sqlite | undefined {
   const path = join(root, rel);
   if (!existsSync(path)) return undefined;
-  const db = new DatabaseSync(path, { readOnly: true });
+  const db = readOnlySqlite(path);
   db.exec("PRAGMA busy_timeout = 15000");
   return {
     path: rel,
