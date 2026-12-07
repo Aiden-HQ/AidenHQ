@@ -38,11 +38,15 @@ export async function pairStalled(input: unknown, ctx: HostApi): Promise<{ obser
   // Over the Events API the app's own webhook delivers; there is no socket to describe.
   if ((await readSetting(ctx, "slack_events")) !== "socket") return { observed: [] };
   const { since } = Since.parse(input);
-  const me = await botCall(ctx, "auth.test").catch((err: unknown) => err);
-  const token = me instanceof Error ? `Slack doesn't accept the bot token (${me.message})` : `Slack accepts the bot token (@${str(me.user) ?? "the bot"}, workspace ${str(me.team_id) ?? "?"})`;
+  const bad = (err: unknown) => (err instanceof Error ? err.message : String(err));
+  const me = await botCall(ctx, "auth.test").then(
+    (m) => m,
+    (err: unknown) => bad(err),
+  );
+  const token = typeof me === "string" ? `Slack doesn't accept the bot token (${me})` : `Slack accepts the bot token (@${str(me.user) ?? "the bot"}, workspace ${str(me.team_id) ?? "?"})`;
   // Socket Mode needs the app-level token, and a signed-in account of the bot's workspace to take the events through.
   const noAppToken = await ctx.http.fetch({ url: "https://slack.com/api/auth.test", secret: "slack_live_app_token" }).then(() => false, (err: unknown) => err instanceof Error && /is not set$/.test(err.message));
-  const team = me instanceof Error ? undefined : str(me.team_id);
+  const team = typeof me === "string" ? undefined : str(me.team_id);
   const signedIn = team === undefined || (await ctx.db.query("select 1 from teams where team = $1", [team])).rowCount > 0;
   const w = (await ctx.db.query(`select event_at > $1 as event, dm_at > $1 as dm, refused_at > $1 as refused, socket_up and ${HELD} as up, socket_problem from pair_watch`, [since])).rows[0] ?? {};
   const events = w.refused === true
