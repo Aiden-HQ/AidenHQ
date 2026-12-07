@@ -468,6 +468,7 @@ export const codehostWrites: Record<string, Write> = {
       // A module's own close (a quiet PR's) has no task to answer for it: it is bound to the head and the author's quiet
       // spell it was decided on, checked at intent and again right before sending.
       if (!ctx.call.ref?.task && (!a.head || !a.quiet_since || !a.reminded)) throw new Refused("a module's own close names the head, the author's last activity and the reminder it was decided on");
+      if (a.reminded && !a.quiet_since) throw new Refused("a close bound to a reminder names the author's last activity (quiet_since) it follows");
       if (a.reminded && a.quiet_since && !(await remindedBetween(gh, owner, name, a.number, { ...a.reminded, since: a.quiet_since })))
         throw new Refused(`${owner}/${name}#${a.number} has no reminder of ours posted since the author's last activity and old enough: it stays open`);
       if (a.head && a.quiet_since) await stillQuiet(gh, owner, name, a.number, a.head, a.quiet_since);

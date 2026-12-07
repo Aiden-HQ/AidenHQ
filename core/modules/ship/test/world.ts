@@ -57,7 +57,7 @@ worker: { entry: src/main.ts }`,
 });
 
 /** The facts a test sets: the reduced shape the stand-in turns into pr_state. `failingNames` names the red checks. */
-export type WorldFacts = {
+type WorldFacts = {
   state: "open" | "closed" | "merged"; head: string; headRef: string; title?: string; author?: string; draft: boolean; fork: boolean; canModify?: boolean; labels: string[];
   task: string | null; dirty: boolean; behind?: boolean; retarget?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[];
   tier: "skip" | "trivial" | "standard" | "sensitive" | null; review: { passed: boolean; open_findings: number }; member_comments: number; regenRun?: "none" | "running" | "done" | "failed";

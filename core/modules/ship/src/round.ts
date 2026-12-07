@@ -33,7 +33,7 @@ export type Book = {
   /** How long ago the current head was first seen. */
   headAgeMs: number;
 };
-export type HoldKind = "cap" | "stall" | "fork";
+type HoldKind = "cap" | "stall" | "fork";
 export type Decision =
   | { kind: "idle"; why: string }
   | { kind: "done" }
@@ -45,17 +45,17 @@ export type Decision =
   | { kind: "hold"; hold: HoldKind; why: string; quiet?: true };
 
 /** A re-run is given this long to start before the head's red is judged again. */
-export const RERUN_GRACE_MS = 3 * 60_000;
+const RERUN_GRACE_MS = 3 * 60_000;
 /** A retarget or title edit that did not land is asked again after this long, while the facts still want it. */
-export const ASK_AGAIN_MS = 10 * 60_000;
+const ASK_AGAIN_MS = 10 * 60_000;
 /** Checks still running this long after the head arrived may be wedged (a job finished, its check never caught up). */
-export const WEDGE_MS = 20 * 60_000;
+const WEDGE_MS = 20 * 60_000;
 /** Asked this many times at one head without landing (a retarget, a title edit, a merge), a write holds the PR for a person. */
 export const MAX_TRIES = 3;
 /** How long one asked write (a branch update, the re-run of wedged jobs) has to show before a person is told. */
-export const LAND_MS = 10 * 60_000;
+const LAND_MS = 10 * 60_000;
 /** How long a head made by a conflict fix waits on the repo's regenerating workflow before a person is told. */
-export const REGEN_HOLD_MS = 30 * 60_000;
+const REGEN_HOLD_MS = 30 * 60_000;
 /** The check that judges a PR's title (a Conventional Commit), which no commit turns green. */
 const TITLE_CHECK = "title";
 const TYPES = ["feat", "fix", "docs", "chore", "test", "refactor", "perf", "ci", "build", "style", "revert"];

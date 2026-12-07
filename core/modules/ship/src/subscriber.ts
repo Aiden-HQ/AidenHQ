@@ -19,10 +19,10 @@ import { effective, type Settings } from "./settings.ts";
 export type Query = HostApi["db"]["query"];
 export const ENGINEER = "engineer";
 /** The status note's marker: code review never reads a note carrying it as an answer. */
-export const STATUS_MARKER = "aidenhq-ship";
+const STATUS_MARKER = "aidenhq-ship";
 /** The quiet-PR notes: the nudge, and the closing words once the close is confirmed. */
 export const QUIET_MARKER = "aidenhq-ship-quiet";
-export const CLOSED_MARKER = "aidenhq-ship-closed";
+const CLOSED_MARKER = "aidenhq-ship-closed";
 
 export type Effect =
   | { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] }
@@ -368,15 +368,17 @@ const Outcome = z.object({
   body: z.object({ tool: z.string(), outcome: z.string(), why: z.string(), args: z.object({ repo: z.string(), number: z.number(), head: z.string() }).loose() }).loose(),
 });
 /** One of Ship's own writes that did not deliver (the kernel's `call.outcome`): a merge GitHub refused at the head it was
- *  asked at holds the PR for a person, loudly. Nothing else wakes on it; a refusal before sending is asked again, a few times. */
+ *  asked at holds the PR for a person, loudly. Nothing else wakes on it; one stopped before sending is asked again, a few times. */
 export async function onOutcome(q: Query, raw: unknown): Promise<Effect[]> {
   const o = Outcome.safeParse(raw);
-  if (!o.success || o.data.body.tool !== MERGE.tool || o.data.body.outcome !== "failed") return [];
+  // GitHub's own answer to the merge request; a recheck that stopped it before sending is asked again on the next round.
+  const refused = /^failed: the vendor refused the write: /;
+  if (!o.success || o.data.body.tool !== MERGE.tool || o.data.body.outcome !== "failed" || !refused.test(o.data.body.why)) return [];
   const { repo, number: n, head } = o.data.body.args;
   const row = await adoption(q, repo.toLowerCase(), n);
   if (row?.state !== "active" || row.head !== head || row.merge_asked !== head) return [];
   const e: Ev = { position: o.data.position, kind: "call.outcome", repo, author: "", text: "", bot: false, data: {} };
-  const why = o.data.body.why.replace(/^failed: /, "").slice(0, 300);
+  const why = o.data.body.why.replace(refused, "").slice(0, 300);
   return hold(q, e, n, row, { kind: "hold", hold: "stall", why: `GitHub refused the merge: ${why}`, quiet: true }, []);
 }
 

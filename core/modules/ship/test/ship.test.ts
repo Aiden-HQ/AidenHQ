@@ -291,11 +291,12 @@ test("a merge GitHub refused holds the PR at once, said on the PR; nothing wakes
   expect(await feed(h, event("pull_request.opened", { number: 24, head: "h1" }, { author: "aidenhq" }))).toEqual([merge(24, "h1")]);
   // A refusal before sending, or at a head Ship no longer holds, changes nothing: the merge is asked again later.
   expect(await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h1" }, "refused", "refused (refused): not ready")).toEqual([]);
-  expect(await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h0" }, "failed", "failed: no")).toEqual([]);
+  expect(await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h0" }, "failed", "failed: the vendor refused the write: 405 no")).toEqual([]);
+  expect(await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h1" }, "failed", "failed: no longer allowed, so nothing was sent: checks pending")).toEqual([]);
   // GitHub's own no at the asked head: held, said on the PR; no comment, enqueue or task reaches an agent.
-  const held = await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h1" }, "failed", "failed: GitHub 405: Required status check is expected");
+  const held = await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Required status check is expected");
   expect(held.filter((e) => e.kind !== "call")).toEqual([]);
-  expect(calls(held, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused the merge: GitHub 405") })]);
+  expect(calls(held, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused the merge: 405 Required status check") })]);
   expect((await rows(h, "select state, held_kind from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_kind: "stall" });
 });
 
