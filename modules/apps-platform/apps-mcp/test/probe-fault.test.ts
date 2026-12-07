@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -157,4 +157,69 @@ it("a hosted probe's redirect is the app's response, not a platform fault", asyn
   } finally {
     await new Promise<void>((ok) => server.close(() => ok()));
   }
+});
+
+
+// The identity scan runs the same Docker CLI (ps, inspect, top, the one-shot). A failure one of those calls raised is the
+// tooling's: the platform couldn't run the probe, so it is a non-hard warning (no failed deploy, no app incident). A check
+// this code raised about the app's own containers (no id, no running container) stays a hard finding.
+describe("the identity scan through the Docker client", () => {
+  const scan = (exec: (args: string[]) => Promise<string>) => {
+    const dir = mkdtempSync(join(tmpdir(), "probe-identity-"));
+    const registryPath = join(dir, "apps.modules.yaml");
+    writeFileSync(registryPath, "apps:\n  - { name: notes, repo: example-org/notes, owner: a, description: d, health: { url: http://web:8080/health, grace_sec: 0 } }\n");
+    const p = createPlatform(
+      { registryPath, appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir }, exec },
+      quiet,
+    );
+    const plat = join(dir, ".platform", "notes");
+    mkdirSync(plat, { recursive: true });
+    writeFileSync(join(plat, "compose.sandboxed.json"), JSON.stringify({ services: { web: { image: "x", ports: [{ published: 8080, target: 8080 }] } } }));
+    p.store.addDeploy({ app: "notes", sha: "a".repeat(40), images_json: "[]", by: "reconcile", at: 0, status: "healthy", detail: "" });
+    p.store.setRunning("notes", "a".repeat(40));
+    return p.engine.identity!(p.find("notes"));
+  };
+
+  it("a Docker call that fails is a non-hard platform fault, never a failed deploy", async () => {
+    const r = (await scan(async () => { throw Object.assign(new Error("docker ps failed: Cannot connect to the Docker daemon"), { stdout: "", code: 1, killed: false }); }))!;
+    expect(r.ok).toBe(false); // never a pass: no gate ran. Not hard either, and marked as a fault so `failed()` skips it.
+    expect(r.findings).toEqual([{ hard: false, verdict: "fault", what: expect.stringContaining("not checked: the identity probe couldn't run") }]);
+  });
+
+  // Staging the request file is the platform's own step (writeFileSync in a full or read-only filesystem). A failure
+  // there never reached the one-shot's Docker call, so it must read as a platform fault, not a hard `unconfirmed` finding
+  // that fails the deploy and pages the owner.
+  it("a request file that cannot be staged is a platform fault, not a failed deploy", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "probe-stage-"));
+    const registryPath = join(dir, "apps.modules.yaml");
+    writeFileSync(registryPath, "apps:\n  - { name: notes, repo: example-org/notes, owner: a, description: d, health: { url: http://web:8080/health, grace_sec: 0 } }\n");
+    const id = "a".repeat(64);
+    const p = createPlatform(
+      { registryPath, appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir }, exec: async (args) => {
+        if (args[0] === "ps") return id;
+        if (args[0] === "inspect") return JSON.stringify([{ Id: id, State: { Running: true }, Config: { Labels: { "com.docker.compose.service": "web" }, ExposedPorts: { "8080/tcp": {} } }, NetworkSettings: { Networks: {} } }]);
+        if (args[0] === "top") return "UID PID\n0 1\n";
+        return "";
+      } },
+      quiet,
+    );
+    const plat = join(dir, ".platform", "notes");
+    mkdirSync(plat, { recursive: true });
+    writeFileSync(join(plat, "compose.sandboxed.json"), JSON.stringify({ services: { web: { image: "x", ports: [{ published: 8080, target: 8080 }] } } }));
+    // `.platform/.one-shot` exists as a file, so the request-file directory cannot be created: ENOTDIR/ENOSPC, no Docker.
+    writeFileSync(join(dir, ".platform", ".one-shot"), "not a directory");
+    p.store.addDeploy({ app: "notes", sha: "a".repeat(40), images_json: "[]", by: "reconcile", at: 0, status: "healthy", detail: "" });
+    p.store.setRunning("notes", "a".repeat(40));
+    const r = (await p.engine.identity!(p.find("notes")))!;
+    expect(r.ok).toBe(false);
+    expect(r.fault).toBeTruthy();
+    expect(r.findings).toEqual([{ hard: false, verdict: "fault", what: expect.stringContaining("staging its request failed") }]);
+  });
+
+  it("a container with no id is the app's own hard finding, not tooling's", async () => {
+    // `ps` answers one container; `inspect` returns no id: identityCheck's own check says so, and that is hard.
+    const r = (await scan(async (args) => (args[0] === "ps" ? "deadbeef" : JSON.stringify([{ State: { Running: true }, Config: { Labels: {} } }]))))!;
+    expect(r.ok).toBe(false);
+    expect(r.findings[0]).toMatchObject({ hard: true, verdict: "unconfirmed" });
+  });
 });

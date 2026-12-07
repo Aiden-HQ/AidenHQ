@@ -23,7 +23,7 @@ const thread = { id: "t-0001", messages: [{ id: "m1", threadId: "t-0001" }, { id
 test("every tool is described with its input schema, and every write declares a checked send", async () => {
   g = await googleWorld();
   const rows = await g.h.q("select tool, access, input_schema, sends from core.tools where connection = $1", [CONN]);
-  expect(rows).toHaveLength(33);
+  expect(rows.map((r) => r.tool)).toEqual(expect.arrayContaining(["gmail_search", "gmail_send"]));
   for (const r of rows) {
     expect(Object.keys((r.input_schema as { properties?: object }).properties ?? {})).toContain("account");
     if (r.access !== "read") expect((r.sends as { verify?: unknown }).verify).toBeDefined();

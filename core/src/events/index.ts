@@ -116,3 +116,8 @@ export async function prune(store: Store, ws: WorkspaceId, before: Date): Promis
     return z.number().parse(rows[0]?.n);
   });
 }
+
+/** The `host.alert` event (its source id is the alert's, so a repeat is a no-op): what monitoring files a task from. */
+export async function fileHostAlert(store: Store, ws: WorkspaceId, a: { id: string; text: string; severity: "warning" | "critical"; at: Date }): Promise<void> {
+  await store.tx((tx) => append(tx, ws, { source: "core", sourceId: `host.alert:${a.id}`, kind: "host.alert", actor: { kind: "system" }, body: { id: a.id, text: a.text, severity: a.severity, at: a.at.toISOString() } }));
+}

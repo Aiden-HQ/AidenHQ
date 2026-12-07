@@ -146,7 +146,15 @@ When a tool can't do a step, file the product bug and block on its fix task; thi
 
 ## Each run: the daily run
 
-Work through every maintained repo by its own `settings`. Where `fixes` is on: its open labelled issues with no open
+Work through every maintained repo by its own `settings`: they are the ones `github_issue_list`'s description lists after
+`Maintained repos:`, and every one of its tools takes a `repo` argument from that list. Where that description says none
+are configured (`none configured (setting maintainer_repos)`), settle which case it is with one `github_issue_list` call
+whose `repo` is a placeholder such as `none/none`: the list is empty, so no entry can match it. An answer `no repos are configured (setting
+maintainer_repos)` means the daily run is skipped for want of a repo: do no other work and close with one line,
+`Skipped: no maintained repositories configured (maintainer_repos); add one on the Maintainer page.` — never `Nothing to triage today`.
+An answer `maintainer_repos is invalid: <reason>` is a broken setting, which also renders as none configured: close naming
+that refusal (the owner fixes the setting), never the skip line.
+Where `fixes` is on: its open labelled issues with no open
 labelled-issue task of yours (`task_list` with `mine: true`; each task names its issue in its first description line) get
 picked up here, unless the fix label landed in the last hour (the watcher's task has it): check by the skill
 `resolved-check`, and a real issue with no fix task gets its brief. Where `triage` is `new+backlog`: judge the unlabelled

@@ -59,8 +59,7 @@ const tlsLook = (host, port) => new Promise((done) => {
   s.on("data", (d) => { got = Buffer.concat([got, d]); end(); });
   s.on("timeout", end); s.on("end", end); s.on("error", end);
 });
-let s = "";
-process.stdin.on("data", (c) => (s += c)).on("end", async () => {
+request().then(async (s) => {
   const r = JSON.parse(s);
   const proc = r.proc ?? "/proc";
   // Hosted (kube-runtime.ts scan): the pod's address only, from outside it, and every listener (no fd table to hold them).

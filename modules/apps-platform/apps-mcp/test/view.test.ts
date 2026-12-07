@@ -87,16 +87,25 @@ describe("web_view", () => {
 });
 
 describe("renderer", () => {
-  it("runs the host's computer image, non-root, without capabilities, read-only and limited, with no mounts, secrets or token", () => {
+  it("runs the host's computer image, non-root, without capabilities, read-only and limited; only the request file is mounted", () => {
     const a = renderArgs(`container:${ID}`, BROWSER_IMAGE);
     const after = (f: string) => a[a.indexOf(f) + 1];
     expect([after("--network"), after("--pull"), after("--cap-drop"), after("--security-opt"), after("--user")]).toEqual([`container:${ID}`, "never", "ALL", "no-new-privileges", "65534:65534"]);
-    for (const f of ["--rm", "-i", "--init", "--read-only", "--memory", "--cpus", "--pids-limit"]) expect(a).toContain(f);
+    for (const f of ["--rm", "--init", "--read-only", "--memory", "--cpus", "--pids-limit"]) expect(a).toContain(f);
+    expect(a).toContain("-i"); // no file: the caller still passes the request on stdin (the e2e suite)
     expect(a.slice(-4)).toEqual([BROWSER_IMAGE, "node", "-e", VIEW_SCRIPT]);
     expect(BROWSER_IMAGE).toBe("aidenhq/computer:current"); // the host's own build (ops/computer-images.sh), never pulled
-    expect(a.slice(0, -1).join(" ")).not.toMatch(/token|secret|authorization|bearer|-v |--volume|--mount|--privileged|--cap-add/i);
+    expect(a.join(" ")).not.toMatch(/token|secret|authorization|bearer|-v |--volume|--privileged|--cap-add/i);
     expect(renderArgs(WEB_NETWORK, BROWSER_IMAGE)).toContain(WEB_NETWORK);
     for (const n of ["host", "bridge", "container:abc", "app-roadmap-keeper"]) expect(() => renderArgs(n, BROWSER_IMAGE), n).toThrow(/network/);
+
+    // A request file's read-only bind is the one mount, at the same path inside as the host path it was written to.
+    const request = "/repo/data/apps/.platform/.one-shot/render-abc.json";
+    const m = renderArgs(`container:${ID}`, BROWSER_IMAGE, VIEW_SCRIPT, request);
+    expect(m[m.indexOf("--mount") + 1]).toBe(`type=bind,source=${request},target=${request},readonly`);
+    expect(m.slice(-5)).toEqual([BROWSER_IMAGE, "node", "-e", VIEW_SCRIPT, request]);
+    expect(m).not.toContain("-i"); // the file replaces stdin: no hijacked attach through the proxy
+    expect(m.join(" ")).not.toMatch(/--privileged|--cap-add|-v \/var|--volume/);
   });
   it("answers with the fenced snapshot, and the screenshot only when taken", () => {
     const c = viewContent(PAGE);

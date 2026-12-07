@@ -29,7 +29,8 @@ Not in the default bundle. Nothing runs until the module is on and `ci_runners` 
   sign-in may serve.
 - **Token.** For each container it starts, the kernel mints the org's one-hour registration token as the owner
   (`POST /orgs/{org}/actions/runners/registration-token`). A refused mint waits 1 s, doubling to a minute, and starts again at a
-  second after 15 quiet minutes. A missing permission is a GitHub card line at once; any other refusal after ten minutes.
+  second after 15 quiet minutes. A missing permission is a GitHub card line at once; any other refusal after ten minutes. The same moment files a `host.alert` for the
+  fleet's operator (monitoring makes a task): legacy's CiRunnersDown and CiRunnerBackoff, which watched systemd units no longer there.
 - **Container.** The launcher's `runner` kind (`core/launcher/runner.ts`) runs the release's `ci-runner` image
   (`runner/Dockerfile`, built by the core release). The container is legacy's:
   - runc, `--init`, removed when it exits;
