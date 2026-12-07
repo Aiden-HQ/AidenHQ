@@ -278,7 +278,7 @@ test("a link starts the chat source's account and an unlink stops it", async () 
   expect(await accounts()).toEqual([{ account: "telegram:42", on: true }]);
   // The source run told the owner, once under its key however many passes ran, with no attempt to tell it on.
   await until("the notice was recorded", async () => ((await w.q("select actor, body from events.log where workspace_id = $1 and kind = 'notice.owner' and source = 'pairvendor'", [w.ws])).length ? true : undefined));
-  expect(await w.q("select source_id, body->>'text' as text from events.log where workspace_id = $1 and kind = 'notice.owner'", [w.ws])).toEqual([{ source_id: "notice:session:1", text: "The session ended." }]);
+  expect(await w.q("select source_id, body->>'text' as text from events.log where workspace_id = $1 and kind = 'notice.owner'", [w.ws])).toEqual([{ source_id: "source-notice:session:1", text: "The session ended." }]);
   await call("POST", "/api/connections/:id/disconnect", { id: "pair_tg" });
   await until("the unlinked account's source is stopped", async () => {
     await w.core.pass();

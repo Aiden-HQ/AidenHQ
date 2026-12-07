@@ -154,8 +154,10 @@ export async function feedPage(ctx: HostApi, connection: string, tool: string, t
 
 // What the owner is to be told about an adapter's session (`<service>_notices`), each under its own stable key, so a repeat tells them once.
 export async function raiseNotices(ctx: HostApi, connection: string, tool: string): Promise<void> {
-  const r = z.object({ notices: z.array(z.object({ key: z.string(), kind: z.enum(["alert", "info"]), text: z.string() })) }).parse(toolObject(tool, await readTool(ctx, connection, tool, {})));
-  for (const n of r.notices) await ctx.notify(n.text, { key: n.key, kind: n.kind });
+  const r = z.object({ notices: z.array(z.unknown()) }).parse(toolObject(tool, await readTool(ctx, connection, tool, {})));
+  // The host's own bounds, so a notice it would refuse is skipped and reported here rather than failing the feed read on every pass.
+  const Notice = z.object({ key: z.string().min(1).max(200), kind: z.enum(["alert", "info"]), text: z.string().trim().min(1).max(4_000) });
+  for (const n of parseFeed(r.notices, Notice, tool)) await ctx.notify(n.text, { key: n.key, kind: n.kind });
 }
 
 // The records of an adapter's feed that fit `schema`. One that doesn't is a permanent fault of that record (the adapter wrote it), so it is skipped and
