@@ -972,3 +972,19 @@ test("a status note counts as said only once its post is delivered: a failed pos
   await said(h, ref, "pr_note", "failed", "late");
   expect((await rows(h, "select said from mod_ship.adoptions"))[0]?.said).toEqual(expect.stringContaining("taking this pull request"));
 });
+
+test("a hold's status note whose post failed is sent again while the PR is still held, and never once it is delivered", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1" });
+  await feed(h, event("pull_request.opened", { number: 26, head: "h1" }, { author: "aidenhq" }));
+  const held = await outcome(h, "pr_merge", { repo: REPO, number: 26, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Required status check is expected");
+  const ref = String(held.find((e) => e.tool === "pr_note")?.ref);
+  await said(h, ref, "pr_note", "failed", "the vendor refused the write: 502");
+  const again = await feedRaw(h, event("status", { head: "h1", prs: [26] }));
+  expect(calls(again, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused the merge: 405 Required status check") })]);
+  // The assignment and the task comment a hold makes are not repeated with it.
+  expect(again.filter((e) => e.kind !== "call" || e.tool === "pr_assign")).toEqual([]);
+  await delivered(h, again);
+  expect(calls(await feedRaw(h, event("status", { head: "h1", prs: [26] })), "pr_note")).toEqual([]);
+});

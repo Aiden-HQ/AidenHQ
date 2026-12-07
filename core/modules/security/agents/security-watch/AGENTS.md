@@ -169,8 +169,8 @@ over several runs instead of never.
      `- { ecosystem: <npm|pypi|docker|github-action|github-release|apt>, package: <name>, version: <the fixed version>, advisory: <GHSA or CVE id>, reason: <what it fixes and why it can't wait> }`,
      in the same PR as the bump (CI reads the list from the head; the code review is the approval).
    - **The brief names one change** (a base-image move or a lockfile bump is always available), and Aiden routes it to the Engineer as a PR. A pending `host` reboot is the exception the paragraph above
-     names: it is the owner's timing, filed as their task. Any other step that only the host can run (`sudo`, host Docker, a
-     root unit) is a separate gap in automation and goes to a product issue, never to the owner as a chore.
+     names: it is the owner's timing, filed as their task. A one-time host-root step (`sudo`, host Docker) is an operator ask (step 6); only a step
+     that needs new automation (a root unit, a setup change) is a gap in automation and goes to a product issue. Neither goes to the owner as a chore.
      When you find, before filing, that no published tag clears a row yet (floors such as Go, `golang.org/x/net` and
      `golang.org/x/text` versions no tag carries), the follow-up is parked and you hold it: one task with
      `assignee: { agent: security-watch }`, marker `security:parked:<target>` (an `@` in the target written as `/`),
@@ -190,7 +190,7 @@ over several runs instead of never.
 6. **Tell the owner only what is theirs:** a decision, a credential or a security trade-off; `kind: alert` only for a
    confirmed critical exploited in the wild and reachable in our setup. Send at most one owner message per result; send
    another only when its state changes. A host-root step no agent can run is an operator ask, never a message to the owner:
-   file it on a task assigned to the Fleet Steward, whose `route-security-fix` skill puts it on the operator chat with its
+   file it on a task assigned to the Fleet Steward, whose `route-security-fix` skill turns it into an operator ask with its
    command and done condition; with no Fleet Steward installed, keep it tracked on its fix task. If the Fleet Steward
    declines to route it, take the refusal back to that same task, not to the owner. A pending reboot still waits on the
    owner's window under step 5: re-read `security:reboot:<target>` on each run and, once they name a window, file one task

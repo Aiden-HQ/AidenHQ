@@ -10,12 +10,12 @@
 //   re-round   a fix task that ended, a resync of the repo, or the code host's own PR change rounds the PR again.
 //   tick       the daily duties (quiet PRs, the branch sweep) and the PRs waiting on time (duties.ts).
 import type { HostApi } from "@aidenhq/core-sdk";
-import { createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { deliverOnce, z } from "@aidenhq/core-sdk";
 import { repairConflict } from "./repair.ts";
 import { ASSIGN, carryVerify, carryWhy, DISMISS, isMember, MERGE, NOTE, readFacts, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
-import { decide, HELD, PAUSED, statusLine, wantedAll, type Ask, type Book, type Decision, type Fix } from "./round.ts";
+import { decide, HELD, PAUSED, statusLine, wantedAll, type Ask, type Book, type Decision, type Fix, type HoldKind } from "./round.ts";
 import { effective, type Settings } from "./settings.ts";
 
 export type Query = HostApi["db"]["query"];
@@ -66,6 +66,7 @@ const RowSchema = z.object({
   retargeted: z.boolean(),
   carry_head: z.string().nullable(),
   held_for: z.string().nullable(),
+  held_why: z.string().nullable(),
   regen: z.boolean(),
   head_age: z.number(),
   handed_at: z.string(),
@@ -77,7 +78,7 @@ export const MERGE_WAIT = "10 minutes";
 // A status note sent and not yet heard delivered holds back a repeat of itself this long; after it the next round sends it again.
 const NOTE_WAIT = "10 minutes";
 async function adoption(q: Query, repo: string, number: number): Promise<Row | undefined> {
-  const r = (await q(`select state, via, head, generation, wakes, rounds, merge_asked, stack_head, merge_asks, coalesce(merge_asked_at > now() - interval '${MERGE_WAIT}', false) as merge_recent, fork, can_modify, task, author, said, case when saying_at > now() - interval '${NOTE_WAIT}' then saying end as saying, held_kind, retargeted, carry_head, held_for, regen, (extract(epoch from now() - head_at) * 1000)::float8 as head_age, to_json(at) #>> '{}' as handed_at from adoptions where repo = $1 and number = $2`, [repo, number])).rows[0];
+  const r = (await q(`select state, via, head, generation, wakes, rounds, merge_asked, stack_head, merge_asks, coalesce(merge_asked_at > now() - interval '${MERGE_WAIT}', false) as merge_recent, fork, can_modify, task, author, said, case when saying_at > now() - interval '${NOTE_WAIT}' then saying end as saying, held_kind, retargeted, carry_head, held_for, held_why, regen, (extract(epoch from now() - head_at) * 1000)::float8 as head_age, to_json(at) #>> '{}' as handed_at from adoptions where repo = $1 and number = $2`, [repo, number])).rows[0];
   return r ? RowSchema.parse(r) : undefined;
 }
 
@@ -117,7 +118,7 @@ async function adopt(q: Query, e: Ev, n: number, via: string, by: string | null,
   await q(
     `insert into adoptions (repo, number, state, via, head, handed_by, author, fork, can_modify, head_repo) values ($1, $2, 'active', $3, $4, $5, $6, $7, $8, $9)
      on conflict (repo, number) do update set state = 'active', via = excluded.via, handed_by = excluded.handed_by, generation = adoptions.generation + 1, head = excluded.head, regen = false, carry_head = null, held_for = null,
-       wakes = 0, rounds = 0, merge_asked = null, held_why = null, held_kind = null, said = null, saying = null, saying_at = null, at = now(), fork = excluded.fork or adoptions.fork,
+       wakes = 0, rounds = 0, merge_asked = null, held_why = null, held_kind = null, said = null, saying = null, saying_ref = null, saying_at = null, at = now(), fork = excluded.fork or adoptions.fork,
        can_modify = excluded.can_modify, head_repo = coalesce(excluded.head_repo, adoptions.head_repo), author = coalesce(excluded.author, adoptions.author)`,
     [e.repo.toLowerCase(), n, via, e.data.head ?? "", by, author, pr?.fork === true, pr?.fork === true && pr.canModify, pr?.fork ? pr.headRepo : null],
   );  // A new hand-off tries again each code-made write a hold may have come from (one that did not land); the head's one re-run stays spent.
@@ -403,13 +404,16 @@ function askEffect(e: Ev, n: number, f: Facts, d: Extract<Decision, { kind: "ask
  *  here, so an unchanged status posts nothing, and nothing is ever edited); a fleet PR only a hold. A note counts as said only once
  *  its post is delivered (`onOutcome`): one that failed is sent again by the next round, one still in flight is not sent twice. */
 async function note(q: Query, e: Ev, n: number, r: Row, d: Decision | { kind: "stopped" }): Promise<Effect[]> {
-  if (!member(r) && d.kind !== "hold") return [];
+  // A PR still held says why, again if the post of that note failed (the hold itself is decided once).
+  const heldAgain = d.kind === "idle" && r.state === "held" && r.held_why !== null && r.held_kind !== null;
+  if (!member(r) && d.kind !== "hold" && !heldAgain) return [];
   // The hand-off line once, and again only when Ship works a PR it had said was held or paused.
   const resumed = r.saying === null && (r.said === null || r.said === PAUSED || r.said.startsWith(HELD));
-  const line = statusLine(d) ?? (resumed && member(r) ? statusLine({ kind: "adopted" }) : undefined);
+  const line = heldAgain ? statusLine({ kind: "hold", hold: r.held_kind as HoldKind, why: r.held_why ?? "" }) : (statusLine(d) ?? (resumed && member(r) && r.state !== "held" ? statusLine({ kind: "adopted" }) : undefined));
   if (!line || line === r.said || line === r.saying) return [];
-  await q("update adoptions set saying = $3, saying_at = now() where repo = $1 and number = $2", [e.repo.toLowerCase(), n, line]);
-  return [call(e.position, NOTE, { repo: e.repo, number: n, marker: STATUS_MARKER, body: line }, noteRef(e.repo, n, line))];
+  const ref = noteRef(e.repo, n);
+  await q("update adoptions set saying = $3, saying_ref = $4, saying_at = now() where repo = $1 and number = $2", [e.repo.toLowerCase(), n, line, ref]);
+  return [call(e.position, NOTE, { repo: e.repo, number: n, marker: STATUS_MARKER, body: line }, ref)];
 }
 
 /** A hold tells someone: a fleet PR's own task hears it (not for a merge GitHub would not make: its agent's push would cancel
@@ -459,8 +463,9 @@ export async function again(q: Query, ctx: HostApi, position: string, pr: { repo
 
 const mergeRef = (repo: string, n: number, head: string, stack = false) => `merge${stack ? "-stack" : ""}:${repo.toLowerCase()}#${n}@${head}`;
 const askRef = (kind: "update" | "unwedge", repo: string, n: number, head: string) => `${kind}:${repo.toLowerCase()}#${n}@${head}`;
-const noteRef = (repo: string, n: number, line: string) => `note:${repo.toLowerCase()}#${n}@${createHash("sha256").update(line).digest("hex").slice(0, 16)}`;
-const NoteRef = /^note:([\w.-]+\/[\w.-]+)#(\d+)@([0-9a-f]{16})$/;
+// One ref per send, so a receipt settles only the send it is for, whenever it arrives.
+const noteRef = (repo: string, n: number) => `note:${repo.toLowerCase()}#${n}@${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+const NoteRef = /^note:([\w.-]+\/[\w.-]+)#(\d+)@[0-9a-f]{16}$/;
 const AskRef = /^(update|unwedge):([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
 const MergeRef = /^merge(-stack)?:([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
 /** Ship's repair commit at a head, so its outcome finds its repair row. */
@@ -483,11 +488,8 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
   // A status note's post: delivered (or of unknown end, which a repeat could double) makes it said; a failed or refused one is cleared, so the next round sends it again.
   const nt = NoteRef.exec(o.data.body.ref);
   if (nt) {
-    const [repo, n, hash] = [nt[1]!, Number(nt[2]), nt[3]!];
-    const row = await adoption(q, repo, n);
-    if (!row?.saying || createHash("sha256").update(row.saying).digest("hex").slice(0, 16) !== hash) return [];
     const kept = o.data.body.outcome === "delivered" || o.data.body.outcome === "unknown";
-    await q(`update adoptions set ${kept ? "said = saying, " : ""}saying = null, saying_at = null where repo = $1 and number = $2`, [repo, n]);
+    await q(`update adoptions set ${kept ? "said = saying, " : ""}saying = null, saying_ref = null, saying_at = null where repo = $1 and number = $2 and saying_ref = $3`, [nt[1]!, Number(nt[2]), o.data.body.ref]);
     return [];
   }
   const k = AskRef.exec(o.data.body.ref);

@@ -18,12 +18,12 @@ in skill `fleet-check`.
 - **Another repo that takes security PRs**: the same, naming `owner/name`.
 - **App repo**: the app's owner (else the app builder) with the change, done "merged and deployed, app healthy".
 - **Host step** (a package, the kernel, a service restart): a one-time command the operator can run on the existing host is an
-  operator ask: `task_comment` its command and done condition on the operator chat (the owner's live `chat`-labelled task with
-  the chief of staff, the most recently active) and keep the security task open until the next scan clears it. A step that
+  operator ask: `task_create` for `chief-of-staff`, titled "Operator ask: <the command>", with the command and its done
+  condition (core's operator channel is the chief of staff's chat), and keep the security task open until the next scan clears it. A step that
   needs new automation (a root unit, a setup change) is a gap in automation, not a task for any agent or the owner: a product
   bug through `fleet-check`'s reference. A pending reboot is the owner's own step (its timing is theirs): one task for the
   owner naming the installed fix and the reboot it needs, priority `high` for critical or high; once they name a window, put
-  the execution on the operator chat with that window.
+  the execution in an operator ask with that window.
 - **A repo that doesn't take security PRs**: the finding is the owner's to receive privately: comment it back to
   `security-watch` to report, and close your routing.
 
