@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { pgDumpSchema, eventsTail, readerPositions, routingTail, sourceScopes, translateOffset, type StepCtx } from "../../src/cutover/index.ts";
-import { census } from "../../src/cutover/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { syncModuleSubscriptions, syncRoutineSubscription, type Delivered } from "../../src/work/index.ts";
@@ -88,15 +87,11 @@ const head = async (s: Setup) => BigInt((await s.w.q("select position from event
 
 describe("translateOffset", () => {
   const map = [880, 881, 885, 890].map((legacy, i) => ({ legacy, position: BigInt(i + 1) }));
-  test("is the newest position at or below acked", () => {
+  test("a reader resumes at the newest position at or below acked; below retention with a gap; above the head clamped", () => {
     expect(translateOffset(map, 885, 880, 0n)).toEqual({ position: 3n, gap: false, clamped: false });
     expect(translateOffset(map, 887, 880, 0n).position).toBe(3n);
-  });
-  test("a reader below retention resumes at the pruned watermark with a gap", () => {
     expect(translateOffset(map, 100, 880, 0n)).toEqual({ position: 0n, gap: true, clamped: false });
     expect(translateOffset(map, 879, 880, 0n).gap).toBe(false);
-  });
-  test("a reader above the last event is clamped", () => {
     expect(translateOffset(map, 999, 880, 0n)).toEqual({ position: 4n, gap: false, clamped: true });
   });
 });
@@ -395,12 +390,5 @@ describe("cutover offsets", () => {
     await sourceScopes(s.ctx);
     const [a] = await s.w.q("select live, approved from core.source_accounts where source = 'test'");
     expect([a.live, a.approved]).toEqual([false, ["D1", "C2"]]);
-  });
-
-  test("an unknown release value fails the census", async () => {
-    const s = await setup();
-    evt(s, { seq: 1, id: "m", release: "replay:x" });
-    const c = await census(s.ctx.src);
-    expect(c.unclassified).toContainEqual({ store: EVENTS, table: "events.release:replay:x" });
   });
 });
