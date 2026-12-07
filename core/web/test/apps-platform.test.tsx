@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { appsApi } from "../src/modules/apps-platform/apps-api";
-import { readApps, readDeploys, readLogs, sharedUrl, whoOpens, writeFailure } from "../src/modules/apps-platform/data";
+import { readApps, readDeploys, readLogs, sharedUrl, whoOpens, writeBuilding, writeFailure } from "../src/modules/apps-platform/data";
 import { RunControls } from "../src/modules/apps-platform/RunControls";
 import { Sharing } from "../src/modules/apps-platform/Sharing";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
@@ -55,6 +55,10 @@ describe("reading the platform's answers", () => {
     expect(readLogs({ log: "line" })).toBe("line");
     expect(() => readLogs({})).toThrow();
     expect(writeFailure({ ok: true, gen: 1 })).toBeUndefined();
+    // A deploy still building its image did not fail: it goes on by itself.
+    expect(writeFailure({ ok: true, building: true, sha: "a".repeat(40) })).toBeUndefined();
+    expect(writeBuilding({ ok: true, building: true, sha: "a".repeat(40) })).toBe(true);
+    expect(writeBuilding({ ok: true, gen: 1 })).toBe(false);
     expect(writeFailure({ ok: false, detail: "another deploy is running" })).toBe("another deploy is running");
     const none = { app: "a", host: null, aud: null, default_role: "blocked", roles: [] };
     expect(whoOpens(none)).toBeUndefined();
@@ -77,7 +81,7 @@ describe("the page's tool calls", () => {
       }),
     );
     expect((await appsApi.list()).apps).toHaveLength(3);
-    expect(await appsApi.run("app_restart", "alpha", "11111111-2222")).toMatch(/no healthy generation/);
+    expect((await appsApi.run("app_restart", "alpha", "11111111-2222")).failure).toMatch(/no healthy generation/);
     await expect(appsApi.logs("alpha")).rejects.toThrow(/serves no tool/);
     expect(sent.map((s) => s.path)).toEqual(["/api/pages/apps/tools/app_list", "/api/pages/apps/tools/app_restart", "/api/pages/apps/tools/app_logs"]);
     expect(sent[0]?.body).toEqual({ arguments: {} });

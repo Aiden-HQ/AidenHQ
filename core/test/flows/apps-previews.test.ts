@@ -60,6 +60,7 @@ async function previewWorld() {
   const built: { name: string; sha: string | undefined; repo: string | undefined; branch: string | undefined }[] = [];
   const held = new Map<string, () => void>();
   const images: AppImages = {
+    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40),
     async image(app, at) {
       built.push({ name: app.name, sha: at, repo: app.repo, branch: app.branch });
       if (at && held.has(at)) await new Promise<void>((ok) => held.set(at, ok));

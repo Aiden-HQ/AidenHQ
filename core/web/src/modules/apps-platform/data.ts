@@ -150,6 +150,9 @@ export function readLogs(result: unknown): string {
   return log;
 }
 
+/** A deploy still building its image: it goes on by itself once built. */
+export const writeBuilding = (result: unknown): boolean => isObj(result) && result.building === true;
+
 /** What a write tool answered, in words: the module's `detail` when it didn't act, else nothing. */
 export function writeFailure(result: unknown): string | undefined {
   if (!isObj(result) || result.ok !== false) return undefined;

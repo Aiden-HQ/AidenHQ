@@ -10,10 +10,11 @@ import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
 import { appNetwork, appVolume, baseDir, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
-import { APP_BODY_CAP, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStatus, type RunnerSpec, appRunId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
+import { APP_BODY_CAP, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStatus, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 import { claudeBox, EXEC_ROUTE } from "./claude-box.ts";
 import { ciNetworkReady, runnerBusy, startRunner } from "./runner.ts";
+import { appBuilds, LABELS } from "./appbuild.ts";
 
 class Problem extends Error {
   status: number;
@@ -26,6 +27,8 @@ class Problem extends Error {
 }
 
 const JSON_MAX = 1024 * 1024;
+// The labels an app image may carry of ours: the ones its build set.
+const IMAGE_LABELS = new Set<string>(Object.values(LABELS));
 const PROGRESS_PAGE = 1000;
 const digest = (v: string) => createHash("sha256").update(v).digest();
 
@@ -121,6 +124,7 @@ export async function sweepJobs(state: string, list: Box[], now: number): Promis
 export function controlServer(cfg: Config, runtime: string) {
   const ctx = (): Ctx => ({ state: cfg.state, runtime, network: cfg.network.name, boxUrl: cfg.boxUrl, user: `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`, now: Date.now() });
   const latest = (list: Box[]) => list.sort((a, b) => b.gen - a.gen)[0];
+  const builds = appBuilds({ state: cfg.state });
   const locks = new Map<string, Promise<unknown>>();
   // One mutation of a run at a time (launch, publish a context, stop, purge), so two PUTs of one generation make one container.
   // An app's requests in flight (shared): a lifecycle step on the run waits for them, and they wait for it, so a request never
@@ -414,6 +418,12 @@ export function controlServer(cfg: Config, runtime: string) {
       const p = await docker(["pull", spec.image], { timeoutMs: RUN_MS });
       if (p.exitCode !== 0) throw new Problem(500, "docker_pull_failed", p.stderr.trim());
     }
+    // A container inherits its image's labels: one naming Docker Compose's or the launcher's own would make the app pass for
+    // a release service (the updater's compose finds its services by label) or a box. Refused before anything is replaced.
+    const labels = await docker(["image", "inspect", "-f", "{{json .Config.Labels}}", spec.image]);
+    const keys = Object.keys(z.record(z.string(), z.string()).nullable().parse(JSON.parse(labels.stdout.trim() || "null")) ?? {});
+    const taken = keys.find((k) => k.startsWith("com.docker.compose.") || (k.startsWith("aidenhq.") && !IMAGE_LABELS.has(k)));
+    if (labels.exitCode !== 0 || taken) throw new Problem(400, "refused", taken ? `image ${spec.image} carries the label ${taken}, which only Docker Compose or the launcher sets` : `image ${spec.image} could not be read`);
     const subnet = await ensureAppNetwork(appNetwork(id), id, cfg.apps.pool, cfg.apps.members);
     if (spec.stateful) {
       const owner = await volumeOwner(id);
@@ -532,6 +542,36 @@ export function controlServer(cfg: Config, runtime: string) {
     }
   }
 
+  // An app build's context: the app's folder at one commit, as a tar the build reads on its stdin. A build already running
+  // or ready is joined, its upload left unread.
+  async function putAppBuild(app: string, id: string, req: http.IncomingMessage) {
+    const now = await builds.status(app, id);
+    if (now.state === "building" || now.state === "ready") return req.resume(), now;
+    if (Number(req.headers["content-length"] ?? 0) > CONTEXT_MAX) throw new Problem(413, "too_large");
+    const at = builds.dir(id), tar = join(at, "context.tar"), ctx = builds.context(id);
+    rmSync(at, { recursive: true, force: true });
+    mkdirSync(ctx, { recursive: true });
+    let size = 0;
+    req.on("data", (c: Buffer) => ((size += c.length) > CONTEXT_MAX && req.destroy()));
+    try {
+      await pipeline(req, createWriteStream(tar));
+      if (size > CONTEXT_MAX) throw new Problem(413, "too_large");
+      // A folder, so the build reads its `.dockerignore` as legacy's checkout did; its links stay links (BuildKit sends them as
+      // links). The files buildx itself opens here must be the commit's own files, never a link out of the folder.
+      await unpack(tar, ctx, "-dl");
+      for (const f of ["Dockerfile", "Dockerfile.dockerignore", ".dockerignore"]) {
+        const st = lstatSync(join(ctx, f), { throwIfNoEntry: false });
+        if (st && !st.isFile()) throw new Problem(400, "bad_context", `${f} is not a regular file`);
+      }
+    } catch (e) {
+      rmSync(at, { recursive: true, force: true });
+      throw e;
+    } finally {
+      rmSync(tar, { force: true });
+    }
+    return builds.start(app, id);
+  }
+
   const logs = async (name: string) => {
     const r = await docker(["logs", "--tail", "400", name], { max: 64 * 1024 });
     // Postgres keeps no NUL in text or JSON.
@@ -610,6 +650,18 @@ export function controlServer(cfg: Config, runtime: string) {
       const r = await docker(["rmi", ref]);
       if (r.exitCode === 0 || /No such image/i.test(r.stderr)) return json(res, 200, { removed: ref });
       throw new Problem(409, "in_use", r.stderr.trim().slice(0, 300));
+    }
+    const ab = /^\/app-builds\/([^/]+)$/.exec(p);
+    if (ab) {
+      const id = BuildId.parse(ab[1]), app = ImageApp.parse(url.searchParams.get("app") ?? "");
+      if (m === "GET") return json(res, 200, await builds.status(app, id));
+      if (m === "PUT") return json(res, 200, await serial(id, () => putAppBuild(app, id, req)));
+      throw new Problem(404, "not_found");
+    }
+    const ai = /^\/app-images\/([^/]+)$/.exec(p);
+    if (m === "DELETE" && ai) {
+      const keep = url.searchParams.getAll("keep").map((k) => z.string().regex(/^sha256:[0-9a-f]{64}$/).parse(k));
+      return json(res, 200, { removed: await builds.prune(ImageApp.parse(ai[1]), keep) });
     }
     const r = /^\/runs\/([^/]+)(?:\/(context|result|progress|app|logs|exec|request|files\/.+))?$/.exec(p);
     if (!r) throw new Problem(404, "not_found");
@@ -708,6 +760,8 @@ export function controlServer(cfg: Config, runtime: string) {
     if (left.length) throw new Problem(500, "remove_failed", `${left.map((b) => b.name).join(", ")} could not be removed`);
     // The folder, and an app's network and data, go only when no container of the run remains.
     if (mode === "purge" && (await boxes(id)).length === 0) {
+      // A purged app (a preview torn down) takes the images built for it (legacy `compose down --rmi local`).
+      if (id.startsWith("app-")) await builds.prune(id.slice("app-".length), []);
       await removeAppNetwork(appNetwork(id));
       await removeCanaryNetwork(id);
       if ((await volumeOwner(id)) === id) {
@@ -803,11 +857,22 @@ function checkpoint(out: string) {
 }
 
 // The archive is listed before it is unpacked: no link or device member, no absolute or climbing path.
-async function unpack(tar: string, into: string) {
-  const names = await exec("tar", ["-tf", tar]), kinds = await exec("tar", ["-tvf", tar]);
+// The archive is listed before it is unpacked: no device or other special member, no absolute or climbing path. `types`: the
+// member kinds allowed (tar -tv's first letter): a box context holds files and folders, an app build's links too, and then no
+// member may sit under a link (unpacking it would write through the link).
+async function unpack(tar: string, into: string, types = "-d") {
+  const names = await exec("tar", ["-tf", tar], { timeoutMs: 10 * 60_000 }), kinds = await exec("tar", ["-tvf", tar], { timeoutMs: 10 * 60_000 });
   if (names.exitCode !== 0) throw new Problem(400, "bad_context", `not a tar archive: ${names.stderr.trim()}`);
-  for (const n of names.stdout.split("\n").filter(Boolean)) if (n.startsWith("/") || n.split("/").includes("..")) throw new Problem(400, "bad_context", `member ${n} leaves the folder`);
-  for (const l of kinds.stdout.split("\n").filter(Boolean)) if (!"-d".includes(l[0] ?? "?")) throw new Problem(400, "bad_context", `member is not a regular file or folder: ${l.slice(0, 120)}`);
+  const list = names.stdout.split("\n").filter(Boolean), modes = kinds.stdout.split("\n").filter(Boolean);
+  for (const n of list) if (n.startsWith("/") || n.split("/").includes("..")) throw new Problem(400, "bad_context", `member ${n} leaves the folder`);
+  for (const l of modes) if (!types.includes(l[0] ?? "?")) throw new Problem(400, "bad_context", `member is not a regular file or folder: ${l.slice(0, 120)}`);
+  if (list.length !== modes.length) throw new Problem(400, "bad_context", "the archive's listings differ");
+  const plain = (n: string) => n.replace(/^\.\//, "").replace(/\/$/, "");
+  const links = new Set(list.filter((_, i) => modes[i]?.startsWith("l")).map(plain));
+  for (const n of list) {
+    const parts = plain(n).split("/");
+    for (let i = 1; i < parts.length; i++) if (links.has(parts.slice(0, i).join("/"))) throw new Problem(400, "bad_context", `member ${n} is under a link`);
+  }
   const r = await exec("tar", ["-xf", tar, "-C", into, "--no-same-owner"], { timeoutMs: 10 * 60_000 });
   if (r.exitCode !== 0) throw new Problem(400, "bad_context", r.stderr.trim());
 }

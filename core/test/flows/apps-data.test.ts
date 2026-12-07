@@ -58,7 +58,7 @@ async function dataWorld(o: { run?: boolean } = {}) {
     },
     ...(o.run === false ? {} : { run: async (name, gen, script, timeoutMs) => (ran.push({ name, gen, script, timeoutMs }), { exitCode: 0, timedOut: false, output: `ran ${script}` }) }),
   };
-  const images: AppImages = { image: async () => ({ image: `example.test/x@sha256:${"a".repeat(64)}`, sha: "a".repeat(40) }) };
+  const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async () => ({ image: `example.test/x@sha256:${"a".repeat(64)}`, sha: "a".repeat(40) }) };
   const sourceVault = memVault();
   const w = await hostWorld({
     http: true,
@@ -125,7 +125,7 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   if (!first) throw new Error("nothing sent");
   // To the routed generation, which the launcher checks is the one running.
   expect(first.gen).toBe(3);
-  expect(claims(first)).toMatchObject({ iss: "aidenhq-apps", aud: "tracker", sub: "agent:reader-bot", kind: "agent", role: "member", methods: ["GET"], path: "/api/read/items" });
+  expect(claims(first)).toMatchObject({ iss: "aidenhq-apps", aud: "tracker", sub: "agent:reader-bot", kind: "agent", role: "member", methods: ["GET"], path: "/api/read/items", idp: "aidenhq-apps" });
   expect(signedByApps(a, first.headers["x-aidenhq-identity"] ?? "")).toBe(true);
   // Never outside the read prefixes, never a traversal, never an app that serves none, nor one that isn't running.
   for (const path of ["/api/agent/x", "/api/reader", "/api/read/../agent", "api/read"]) expect(await a.fails(() => a.read("app_query", { name: "tracker", path }))).toBeDefined();
@@ -154,7 +154,8 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   const post = a.sent.at(-1);
   if (!post) throw new Error("nothing sent");
   expect(post).toMatchObject({ method: "POST", url: "http://10.232.0.5:8080/api/agent/items", body: JSON.stringify({ t: 1 }) });
-  expect(claims(post)).toMatchObject({ sub: "agent:tracker-bot", role: "admin", methods: ["POST"], path: "/api/agent/items" });
+  // One signer (app-identity.ts agentSigner): the same `idp` as an app identity's agent token.
+  expect(claims(post)).toMatchObject({ sub: "agent:tracker-bot", role: "admin", methods: ["POST"], path: "/api/agent/items", idp: "aidenhq-apps" });
   expect(JSON.stringify(done)).not.toContain(post.headers["x-aidenhq-identity"] ?? "no token");
   expect(await a.write("app_api", { name: "tracker", method: "POST", path: "/api/public/x" })).toMatchObject({ ok: false, error: expect.stringContaining("isn't under tracker's agent API paths") });
   // An object caller keeps to its one route; as member a plain caller reaches the app's member paths.

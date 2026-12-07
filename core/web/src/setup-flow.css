@@ -45,6 +45,11 @@
 
 .setup-qr { flex: none; width: 132px; height: 132px; border-radius: var(--radius-md); border: 1px solid var(--border); }
 
+.setup-pair { display: grid; gap: 12px; }
+.setup-pair-link { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.setup-pair-link .setup-hint { margin: 0 0 10px; }
+.setup-code { padding: 12px 14px; border-radius: var(--radius-md); background: var(--surface-2); border: 1px solid var(--border-strong); font: 600 var(--text-sm)/1.4 var(--mono); overflow-wrap: anywhere; user-select: all; }
+
 .devsign { display: grid; gap: 14px; }
 .devsign-lead { margin: 0; line-height: 1.5; }
 .devsign-code { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 18px; border-radius: var(--radius-md); background: var(--surface-2); border: 1px solid var(--border-strong); }

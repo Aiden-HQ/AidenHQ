@@ -14,7 +14,7 @@ remove a safeguard; the owner keeps `autonomy` (`off`, `tier0`, `full`) to gate 
 - Agents change settings through three core tools on the one write record: `change_settings` (write, plain changes),
   `change_authority` (destructive, AI-reviewed, open to any request so an agent asks rather than being refused; an
   owner-only rating turns the reviewer's approve into the owner's decision) and `record_decision` (the owner profile's
-  writer tool, `needs_owner`: only the owner's own request records a standing decision). The owner's own save applies
+  writer tool, write with Undo: only the owner's own words in the run's input record a standing decision). The owner's own save applies
   at once.
 - The rating comes from the effective change under the subjects' locks, is bound into the digested args at intent and
   recomputed at execute; any difference refuses. Local modules and settings declaring `authority: true` (the timezone)

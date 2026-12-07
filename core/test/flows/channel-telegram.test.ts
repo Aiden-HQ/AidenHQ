@@ -63,6 +63,11 @@ test("a notice goes to the paired chat, as plain text with its questions numbere
   expect(sent?.method).toBe("POST");
   expect(sent?.path).toBe(`/bot${TOKEN}/sendMessage`);
   expect(JSON.parse(sent?.body.toString("utf8") ?? "null")).toEqual({ chat_id: "4242", text: "🚨 Needs you now\nThe deploy is stuck\n1. Retry it?\n2. Roll back?", disable_web_page_preview: true });
+  // Options about a task are one-tap answers on the notice (the numbered list still carries them as words).
+  const task = "11111111-2222-4333-8444-555555555555";
+  expect(await notice({ kind: "decision", text: "Retry the deploy?", task, questions: ["Retry (recommended)", "Roll back"] })).toMatchObject({ kind: "ok" });
+  const withButtons = v.seen.filter((r) => r.path.endsWith("/sendMessage")).map((r) => JSON.parse(r.body.toString("utf8")) as { reply_markup?: { inline_keyboard: { text: string; callback_data: string }[][] } }).at(-1);
+  expect(withButtons?.reply_markup?.inline_keyboard).toEqual([[{ text: "Retry (recommended)", callback_data: "o:0" }], [{ text: "Roll back", callback_data: "o:1" }]]);
 }, 60_000);
 
 test("the owner's Telegram message reaches the agent's chat, the answer goes back to that chat once, a long one cut with a pointer, and a Board chat stays on the Board", async () => {
