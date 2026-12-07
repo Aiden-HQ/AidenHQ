@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { AttemptId, type TaskId } from "../../src/kinds/index.ts";
+import { fileVault } from "../../src/modhost/index.ts";
+import { computersOpts } from "../../src/runtime/index.ts";
 import { codeHostFor, codePush, gitCache, launcherClient, localCodeHost, openPrFacts, proposalRefusal, publishParts, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
 import { secretIn } from "../../src/sources/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
@@ -31,10 +33,10 @@ const run = async (cwd: string, ...cmd: string[]) => {
 const git = (cwd: string, ...args: string[]) => run(cwd, "git", ...args);
 
 type Rig = Awaited<ReturnType<typeof setup>>;
-async function setup(o: { facts?: PublishFacts; codeHost?: (local: CodeHost) => CodeHost; securityPrs?: (repo: string) => boolean | undefined; review?: "approve" | "reject" } = {}) {
+async function setup(o: { kernelWiring?: boolean; facts?: PublishFacts; codeHost?: (local: CodeHost) => CodeHost; securityPrs?: (repo: string) => boolean | undefined; review?: "approve" | "reject" } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "p6d-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-  const remotes = join(dir, "local");
+  const remotes = join(dir, "codehost-local");
   mkdirSync(remotes);
   const work = join(dir, "work");
   await git(dir, "init", "-q", "-b", "main", work);
@@ -66,9 +68,19 @@ async function setup(o: { facts?: PublishFacts; codeHost?: (local: CodeHost) => 
   const unlisted = new Set<string>();
   const scope = { listed: (repo: string) => repo.startsWith("local/") && !unlisted.has(repo), agentsOrgs: () => [] };
   const publish = { instanceRepo: () => "local/instance", productRepo: () => undefined, platform: () => false, securityPrs: o.securityPrs ?? (() => undefined) };
+  // The release kernel's own wiring: the same options `runKernel` builds from its environment (launcher address and key file, local code host
+  // under the data dir, publish facts), instead of the literal ones.
+  const keyFile = join(dir, "launcher-key");
+  await Bun.write(keyFile, "k\n");
+  const wired = o.kernelWiring
+    ? computersOpts(
+        { AIDENHQ_COMPUTER_IMAGE: "img", AIDENHQ_LAUNCHER_URL: `http://127.0.0.1:${server.port}`, AIDENHQ_LAUNCHER_BOX_URL: "http://10.231.10.1:8200", AIDENHQ_LAUNCHER_KEY_FILE: keyFile, AIDENHQ_INSTANCE_REPO: "local/instance" },
+        { vault: fileVault(join(dir, "vault")), models: { catalog: () => "cold" } as never, dataDir: dir, agentsOrgs: () => [] },
+      )
+    : undefined;
   const x = await world({
     review: async (r) => (reviews.push(r.write.tool), reviewed.push(r.write.args), { decision: o.review ?? "approve", reason: "test" }),
-    sandbox: {
+    sandbox: wired ?? {
       launcher: { url: `http://127.0.0.1:${server.port}`, key: () => "k", boxUrl: "http://10.231.10.1:8200" },
       codeHost,
       dataDir: dir,
@@ -174,6 +186,20 @@ test("push lands the session's head once", async () => {
   expect(await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toBe("unknown");
   await git(r.remotes, "--git-dir", join(r.remotes, "demo.git"), "update-ref", `refs/heads/agent/${p.number}/topic`, r.base);
   expect(await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toBe("unknown");
+}, 60_000);
+
+test("the release kernel's computers wiring pushes a session's head to the code host", async () => {
+  const r = await setup({ kernelWiring: true });
+  const p = await pusher(r);
+  const head = await session(r, { id: "sbx_k", task: p.task, agent: p.agent, branch: `agent/${p.number}/topic` });
+  await p.push({ name: "p1", session: "sbx_k" });
+  // Not `not_wired`: the launcher, the code host and the publish facts all came from the kernel's environment.
+  expect(code(p.got.get("p1"))).toBe("ok");
+  expect(await tip(r, `agent/${p.number}/topic`)).toBe(head);
+  // And its publish facts hold: the instance repo named in the environment is never pushed to.
+  await session(r, { id: "sbx_i", task: p.task, agent: p.agent, repo: "local/instance", branch: `agent/${p.number}/x` });
+  await p.push({ name: "p2", session: "sbx_i" });
+  expect(code(p.got.get("p2"))).toBe("instance-repo");
 }, 60_000);
 
 test("publish rules refuse what legacy refuses", async () => {

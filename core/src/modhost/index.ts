@@ -28,7 +28,7 @@ import { reportModuleStatus, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, startWorkers, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 
-export { adapterClient, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts, type AdapterPairing } from "./adapter-client.ts";
+export { adapterClient, adapterKeys, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts, type AdapterPairing } from "./adapter-client.ts";
 export { ADDED_CALLBACK, ADDED_MODULE, ADDED_NAME, propose, type Added, type AddedAuth, type AddedDef, type AddedRow, type AddedSecrets, type AddedTool, type DraftTest } from "./added.ts";
 export { appSchema, appSources, appTokenSecret, mountAppCalls, type AppCaller, type AppCalls, type Apps } from "./apps.ts";
 export { connectionDir, type Credential, type CredentialStore } from "./credentials.ts";
@@ -67,7 +67,7 @@ export type ModuleHostOpts = {
   net?: NetPolicy;
   livenessMs?: number;
   // The foreign-runtime adapters' client (Task 8); absent, adapter writes fail before anything is sent.
-  adapter?: Executor & { account?(connection: string): Promise<string | undefined>; pair?: AdapterPairing };
+  adapter?: Executor & { account?(connection: string): Promise<string | undefined>; read?(connection: string, tool: string, args: unknown, timeoutMs?: number): Promise<{ ok: true; result: unknown } | { ok: false; error: string }>; pair?: AdapterPairing };
   // How the loader writes a manifest value the owner may change; default: the home row (phase 5 binds `seedDefault`).
   seed?: Seed;
   // The instance's own rules per agent key (its `agents/<key>.md`), appended to that agent's handbook.
@@ -165,7 +165,9 @@ export function fileVault(dir: string): Vault {
   return {
     get(name) {
       const p = path(name);
-      return existsSync(p) ? readFileSync(p, "utf8").trim() : undefined;
+      // An empty file is a placeholder (a container mounts it before the owner pastes the secret): it reads as unset.
+      const text = existsSync(p) ? readFileSync(p, "utf8").trim() : "";
+      return text === "" ? undefined : text;
     },
     put(name, value) {
       const p = path(name);
@@ -592,7 +594,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   });
   // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused
   // since its rows were written serves nothing.
-  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}) });
+  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}) });
   const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}) });
   const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: (connection) => toolHost.refresh({ live: true, connection }), resetSessions: (c) => mcp.reset(c), ...(addedTaken ? { unavailable: addedTaken } : {}) });
   const mine = addedTaken ? undefined : await added.module();

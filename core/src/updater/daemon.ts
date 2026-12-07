@@ -27,3 +27,15 @@ export function mergeDaemon(existing: string, runscPath: string): string {
   const text = `${JSON.stringify({ ...cfg, runtimes: { ...runtimes, runsc } }, null, 2)}\n`;
   return text === existing ? existing : text;
 }
+
+/** The host-wide Docker caps an install sets only where `daemon.json` has none: live-restore (containers survive a daemon restart)
+ * and a build-cache cap. An operator's own value is never replaced. */
+export function mergeCaps(existing: string): string {
+  const doc: unknown = existing.trim() ? JSON.parse(existing) : {};
+  if (typeof doc !== "object" || doc === null || Array.isArray(doc)) throw new Error("daemon.json is not a JSON object");
+  const cfg: Record<string, unknown> = { ...doc };
+  if (!("live-restore" in cfg)) cfg["live-restore"] = true;
+  if (!("builder" in cfg)) cfg.builder = { gc: { enabled: true, defaultKeepStorage: "5GB" } };
+  const text = `${JSON.stringify(cfg, null, 2)}\n`;
+  return text === existing ? existing : text;
+}
