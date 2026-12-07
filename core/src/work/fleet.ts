@@ -19,6 +19,10 @@ const MISSED_MS = 15 * 60_000;
 const SOURCE_FAILS = 3;
 // A shortfall or a cut is listed while it is this recent (the legacy detector's window).
 const INCOMPLETE_MS = 8 * 24 * HOUR;
+/** No finished pass from any connected source for this long, with a poll overdue, is a fleet-wide stop: `all-sources-silent`. */
+const SILENT_MS = 10 * 60_000;
+/** A closed gap stays listed this long so the hourly Steward can read it (the row then leaves the list). */
+const GAP_KEEP_MS = 2 * HOUR;
 /** The owner's open tasks untouched this long (and not snoozed on Home) are rechecked against their sources. */
 const OWNER_STALE_MS = 48 * HOUR;
 /** The last this many ended runs all failed: an agent or a routine that keeps failing. */
@@ -66,6 +70,23 @@ const Incomplete = z.object({
 // A module that reports its own work failing while it stays up (`module.health`): its words, fenced by the tool.
 const Degraded = z.object({ module: z.string(), detail: z.string(), since: z.date() });
 
+// No connected source finished a pass for 10 minutes. `since` is the last finished pass before the gap, `until` the first
+// one after it (null while the gap is still open); `expected` is true when the kernel's own heartbeat shows the host slept or
+// restarted instead of the fleet stalling (a boot or suspend mark, or the kernel/postgres starting inside the gap), so the
+// Steward logs a note rather than opening an incident. A live scheduler whose heartbeat went stale is an incident: the host
+// is up but the kernel stopped ticking.
+const Silent = z.object({
+  since: z.date(),
+  until: z.date().nullable(),
+  gap_ms: z.coerce.number(),
+  expected: z.boolean(),
+  reason: z.string().nullable(),
+  kernel_boot: z.date().nullable(),
+  heartbeat_at: z.date().nullable(),
+  postgres_started_at: z.date().nullable(),
+  applied_at: z.date().nullable(),
+});
+
 type List<T> = { items: T[]; more: boolean };
 type FleetStatus = {
   stuck: List<z.infer<typeof Task>>;
@@ -78,6 +99,7 @@ type FleetStatus = {
   paused_routines: List<z.infer<typeof Routine>>;
   failing_sources: List<z.infer<typeof Source>>;
   incomplete_sources: List<z.infer<typeof Incomplete>>;
+  all_sources_silent: List<z.infer<typeof Silent>>;
   degraded_modules: List<z.infer<typeof Degraded>>;
 };
 
@@ -202,6 +224,96 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
        order by l.source, l.scope`,
       [ws, before(INCOMPLETE_MS)],
     ),
+    // One row per all-sources stop: no pass for ten minutes while a connected, enabled scope is ten minutes past the poll it
+    // scheduled, or a failed pass's own scheduled retry is ten minutes overdue (so a vendor's rate-limit delay is not a stall);
+    // and a gap that closed within two hours, for the hourly Steward to read. Each source's own scheduled poll decides a closed
+    // gap, and only a scope that stayed eligible across that gap counts (so a faster source added later, or a deliberate
+    // disconnect and reconnect, does not rewrite history). `passes` counts every finished error-free pass, retired scopes
+    // included: the fleet's timeline is what happened.
+    // The kernel's own heartbeat says whether the host slept or restarted through the gap (a mark, or a boot inside it),
+    // which makes it a note, not an incident; a kernel that ticked straight through, or one that went silent on an awake
+    // host, leaves `expected` false. `applied_at` is the latest apply the kernel opened inside the gap
+    // (`core_meta.reopened`), evidence only.
+    all_sources_silent: (await tx.query("select to_regclass('src_meta.ingest_run') is not null as present")).rows[0]?.present
+      ? await list(
+      tx,
+      Silent,
+      `with hb as (select at, boot, coalesce(events, '[]'::jsonb) as events from core.kernel_heartbeat where workspace_id = $1),
+       passes as (select i.source, i.scope, i.finished_at, i.next_at from src_meta.ingest_run i
+                  where i.workspace_id = $1 and i.status is null and i.error is null and i.finished is true),
+       eligible as (select s.source, s.account || '/' || s.scope as run_scope, s.every_ms, s.next_at, s.live_run,
+                           coalesce(s.live_since, a.live_since) as start_at
+                    from core.source_scopes s
+                    join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
+                    join core.source_schemas ss on ss.workspace_id = s.workspace_id and ss.source = s.source
+                    join core.modules m on m.workspace_id = ss.workspace_id and m.name = ss.module and m.state = 'loaded' and m.enabled
+                    where s.workspace_id = $1 and s.state in ('starting', 'history', 'live', 'needs_authorization')
+                      and s.every_ms > 0 and a.live and a.disconnected_at is null
+                      and exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.module = ss.module and c.status = 'connected')),
+       last as (select max(finished_at) as at from passes),
+       first as (select min(e.start_at) as at from eligible e),
+       gaps as (
+         select coalesce(l.at, f.at) as starts, null::timestamptz as ends from last l, first f
+         where coalesce(l.at, f.at) is not null and coalesce(l.at, f.at) <= $3
+           and (exists (select 1 from eligible e where e.live_run is null
+                          and $2 >= coalesce(e.next_at, e.start_at + make_interval(secs => e.every_ms::double precision / 1000.0)) + make_interval(secs => $4))
+                or (coalesce(l.at, f.at) <= $2 - make_interval(secs => $4)
+                    and exists (select 1 from src_meta.ingest_run i join eligible e on e.run_scope = i.scope and e.source = i.source
+                                where i.workspace_id = $1 and i.finished_at > coalesce(l.at, f.at) and i.finished_at <= $2
+                                  and (i.error is not null or i.finished is not true)
+                                  -- The poll the failed pass scheduled (its cadence, or a vendor's retry deadline) is itself ten
+                                  -- minutes overdue: a retry the vendor asked to wait for is not a stall.
+                                  and coalesce(i.next_at, i.finished_at + make_interval(secs => e.every_ms::double precision / 1000.0)) <= $2 - make_interval(secs => $4))))
+         union all
+         select p.starts, p.ends from (select lag(q.finished_at) over (order by q.finished_at) as starts, q.finished_at as ends
+                                       from (select distinct finished_at from passes) q) p
+         where p.starts is not null and p.ends > $2 - make_interval(secs => $5)
+           and p.ends - p.starts >= make_interval(secs => $4)
+           and exists (select 1 from eligible e
+                       -- Only a scope that was eligible across the whole gap counts: a reconnect restarts its start, so a
+                       -- deliberate disconnect and reconnect does not pair the passes on either side of it.
+                       where e.start_at <= p.starts
+                         -- The scope's own latest pass at or before the gap decides it, never an older one: its scheduled
+                         -- poll (cadence, or a vendor's Retry-After) plus the bound must be at or before the closing pass,
+                         -- so a source polling on time is not flagged off the first pass it ever made.
+                         and p.ends >= (select coalesce(q1.next_at, q1.finished_at + make_interval(secs => e.every_ms::double precision / 1000.0))
+                                        from passes q1
+                                        where q1.source = e.source and q1.scope = e.run_scope and q1.finished_at <= p.starts
+                                        order by q1.finished_at desc limit 1) + make_interval(secs => $4)
+                         and exists (select 1 from passes q2 where q2.source = e.source and q2.scope = e.run_scope and q2.finished_at >= p.ends))),
+       pg as (select pg_postmaster_start_time() as started),
+       marks as (select (e->>'at')::timestamptz as at, e->>'kind' as kind from hb cross join lateral jsonb_array_elements(hb.events) e),
+       stop as (select g.starts, g.ends,
+                       (g.ends is not null and h.boot between g.starts and g.ends) or (g.ends is null and h.boot between g.starts and $2 and h.boot >= $2 - interval '10 minutes') as boot_now,
+                       (g.ends is not null and pg.started between g.starts and g.ends) or (g.ends is null and pg.started between g.starts and $2 and pg.started >= $2 - interval '10 minutes') as pg_now,
+                       exists (select 1 from marks m where m.kind = 'boot' and m.at between g.starts and coalesce(g.ends, $2)
+                              and (g.ends is not null or m.at >= $2 - interval '10 minutes')) as booted,
+                       exists (select 1 from marks m where m.kind = 'suspend' and m.at between g.starts and coalesce(g.ends, $2)
+                              and (g.ends is not null or m.at >= $2 - interval '10 minutes')) as slept,
+                       -- The scheduler ticked through the gap, as the kernel's own heartbeat shows. (No heartbeat at all is
+                       -- not this: a fresh kernel that has not written one yet only excuses a gap through a boot mark.)
+                       g.ends is null and (h.at is null or h.at < $2 - interval '2 minutes') as stale,
+                       g.ends is null and (h.at is null or h.at < g.starts) as unheard
+                from gaps g left join hb h on true cross join pg)
+       select s.starts as since, s.ends as until, floor(extract(epoch from coalesce(s.ends, $2) - s.starts) * 1000)::bigint as gap_ms,
+         -- Only the host-not-running evidence excuses a gap: a boot or suspend mark in it, or the kernel/postgres starting
+         -- inside it. A live but stale heartbeat is the scheduler wedged on an awake host, so it raises an incident, not a note.
+         coalesce(s.pg_now, false) or coalesce(s.boot_now, false) or coalesce(s.booted, false) or coalesce(s.slept, false) as expected,
+         -- Host-not-running evidence names the reason first, so a note says what explained the gap (a stale heartbeat is only
+         -- reported when nothing did, and then it is an incident).
+         case when coalesce(s.pg_now, false) then 'postgres started inside the gap'
+              when coalesce(s.boot_now, false) or coalesce(s.booted, false) then 'the kernel started inside the gap'
+              when coalesce(s.slept, false) then 'the host was suspended: the kernel saw wall time pass that its monotonic clock did not'
+              when coalesce(s.stale, false) then 'the kernel heartbeat stopped while the process ran: the scheduler is not ticking'
+              when coalesce(s.unheard, false) then 'no kernel heartbeat through the gap'
+              else null end as reason,
+         h.boot as kernel_boot, h.at as heartbeat_at, pg.started as postgres_started_at,
+         (select max(r.at) from core_meta.reopened r where r.at between s.starts and coalesce(s.ends, $2)) as applied_at
+       from stop s left join hb h on true cross join pg
+       order by s.starts`,
+      [ws, now, before(SILENT_MS), SILENT_MS / 1000, GAP_KEEP_MS / 1000],
+    )
+      : { items: [], more: false },
     degraded_modules: await list(tx, Degraded, "select h.module, left(h.detail, 300) as detail, h.since from core.module_health h join core.modules m on m.workspace_id = h.workspace_id and m.name = h.module and m.state = 'loaded' and m.enabled where h.workspace_id = $1 order by h.since", [ws]),
   };
 }
