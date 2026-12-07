@@ -445,4 +445,7 @@ test("a continuation turn on the same thread is not handed the comments an earli
   expect(await inboxOf(l).next({ ...second, ref: second.ref })).toEqual([]);
   // The earlier box's own next is unchanged by it.
   expect(await inboxOf(l).next(await b1.caller())).toEqual([]);
+  // A continuation that starts a fresh thread has none of it, and is handed the comment.
+  await l.q("update core.sandboxes set spec = '{\"mode\":\"agent\",\"fresh\":true}' where id = 'sbx_0123456789abcdef01234567'");
+  expect((await inboxOf(l).next({ ...second, ref: second.ref }))?.map((c) => c.id)).toEqual([said]);
 }, 30_000);

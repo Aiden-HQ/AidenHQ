@@ -65,8 +65,8 @@ export function codexInbox(d: { store: Store; attests(connection: string): boole
     await tx.query("select 1 from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 for no key update", [c.ws, c.ref.agent, c.ref.task]);
   };
   const boxOf = async (tx: Tx, ws: string, sandbox: string, forUpdate = false) => {
-    const { rows } = await tx.query(`select run_state, gen, state from core.sandboxes where workspace_id = $1 and id = $2${forUpdate ? " for update" : ""}`, [ws, sandbox]);
-    return rows[0] ? { state: RunState.parse(rows[0].run_state ?? {}), gen: z.number().parse(rows[0].gen), live: ["launching", "running"].includes(z.string().parse(rows[0].state)) } : undefined;
+    const { rows } = await tx.query(`select run_state, gen, state, spec->>'fresh' = 'true' as fresh from core.sandboxes where workspace_id = $1 and id = $2${forUpdate ? " for update" : ""}`, [ws, sandbox]);
+    return rows[0] ? { state: RunState.parse(rows[0].run_state ?? {}), gen: z.number().parse(rows[0].gen), live: ["launching", "running"].includes(z.string().parse(rows[0].state)), fresh: rows[0].fresh === true } : undefined;
   };
   // What the box's turn has read in a generation: a replacement box starts over, and is handed them again.
   const readIn = (box: { state: RunState } | undefined, gen: number) => (box?.state.read?.gen === gen ? box.state.read.ids : []);
@@ -81,7 +81,9 @@ export function codexInbox(d: { store: Store; attests(connection: string): boole
         if (!c.item) return undefined;
         const held = await tx.query("select 1 from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 and item = $4 and live_run = $5", [c.ws, c.ref.agent, c.ref.task, c.item, c.ref.attempt]);
         if (!held.rowCount) return undefined;
-        const said = new Set([...readIn(await boxOf(tx, c.ws, c.sandbox), c.gen), ...(await readBefore(tx, { ws: c.ws, item: c.item, sandbox: c.sandbox }))]);
+        const box = await boxOf(tx, c.ws, c.sandbox);
+        // A turn on a fresh thread (the first, or one that rotated) has none of what the earlier turns read.
+        const said = new Set([...readIn(box, c.gen), ...(box?.fresh ? [] : await readBefore(tx, { ws: c.ws, item: c.item, sandbox: c.sandbox }))]);
         const found = (await owed(tx, c)).filter((o) => o.comment_id !== null && !said.has(o.comment_id)).slice(0, BATCH);
         if (!found.length) return [];
         const roles = new Map<string, "owner" | "member">(
