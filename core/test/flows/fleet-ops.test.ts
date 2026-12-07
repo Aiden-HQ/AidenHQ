@@ -227,7 +227,7 @@ test("closing the settler's question task releases the asking task's wait", asyn
   expect(JSON.stringify(inputOf(l.bodies(b).at(-1)))).toContain("No answer came before the question expired");
 }, 30_000);
 
-test("the settler moves a task an agent handed to the owner, never one the owner filed, and pages the owner's stale tasks", async () => {
+test("the settler moves no task assigned to the owner, even one an agent filed, and pages the owner's stale tasks", async () => {
   l = await loopWorld();
   const steward = await l.agent("steward", true);
   const b = await l.agent("b");
@@ -240,10 +240,10 @@ test("the settler moves a task an agent handed to the owner, never one the owner
   l.replyAs(b, { events: answer("On it.") });
   const run = await l.task(steward, { title: "Fleet Ops: check" });
   await l.settled(run);
-  expect(outputs(l.bodies(steward)[1])).toEqual([`task #${nh} reassigned to b`, expect.stringContaining("not_yours")]);
+  expect(outputs(l.bodies(steward)[1])).toEqual([expect.stringContaining("not_yours"), expect.stringContaining("not_yours")]);
   // The owner's stale tasks page by number: the first page's last number reads on.
   const first = await l.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
-  expect(first.owner_stale.items.map((t) => t.number)).toEqual([no]);
-  const next = await l.tx((x) => fleetStatus(x.tx, x.ws, new Date(), no));
-  expect(next.owner_stale.items).toEqual([]);
+  expect(first.owner_stale.items.map((t) => t.number)).toEqual([nh, no]);
+  const next = await l.tx((x) => fleetStatus(x.tx, x.ws, new Date(), nh));
+  expect(next.owner_stale.items.map((t) => t.number)).toEqual([no]);
 }, 30_000);

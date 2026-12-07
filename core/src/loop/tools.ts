@@ -106,7 +106,7 @@ const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fence
     text: "Tell the owner directly, on the first of their channels that delivers it. `kind`: `decision` needs their call, `alert` something wrong now, `report` one they scheduled (these go at once); `done` a finished result and `info` news wait for their 9:00 digest. The same words about the same task within 10 minutes go once (`dedupe_key` names that sameness yourself, on the same task). `questions`: up to 5 options for a decision, the recommended one first.",
   },
   notify_recent: { access: "read", fenced: true, text: "What the owner was told in the last 14 days, from any agent or task, and what waits in their next digest: each notice's time, kind, text, task and state, newest first. A long history comes in pages: pass `more_before` back as `before`." },
-  task_assign: { access: "write", fenced: false, text: "Reassign this task, or a task under it, to another agent by key. The fleet's settler may move any open agent task, and a task an agent handed to the owner." },
+  task_assign: { access: "write", fenced: false, text: "Reassign this task, or a task under it, to another agent by key. The fleet's settler may move any open agent task." },
   ask: { access: "write", fenced: false, text: "Ask whoever decides this task a question, and wait for the answer. Offer `questions` with options (recommended first) when the answer is a choice: the owner taps one." },
   task_list: { access: "read", fenced: true, text: "Open tasks: `mine` for those assigned to you, `due` for your own reminders and checks still to come." },
   task_get: { access: "read", fenced: true, text: "A task by number: its title, status, body and latest comments." },
@@ -206,7 +206,7 @@ export async function sideCall(e: Pick<ToolEnv, "a" | "store" | "models" | "bill
 }
 
 const agentTask = async (store: Store, ws: string, task: TaskId) =>
-  ((await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and (assignee_agent_id is not null or created_by->>'kind' = 'agent')", [ws, task]))).rowCount ?? 0) > 0;
+  ((await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id is not null", [ws, task]))).rowCount ?? 0) > 0;
 // A fleet read stays whole JSON inside one tool reply: the longest list gives up its last rows (marked `more`) until it fits.
 const FLEET_REPLY_MAX = 14_000;
 function fitted(v: unknown): string {
