@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -31,7 +31,7 @@ test("a failed reload puts the old file back, so the next call reloads again", a
   writeFileSync(daemonFile, "{}");
   let fail = true;
   const exec: Exec = async () => (fail ? { code: 1, out: "", err: "no" } : { code: 0, out: "", err: "" });
-  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, daemonFile, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, pullBackoff: async () => undefined, daemonFile, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
   await expect(host.applyDaemonConfig(RUNSC)).rejects.toThrow("reloading docker");
   expect(readFileSync(daemonFile, "utf8")).toBe("{}");
   fail = false;
@@ -50,7 +50,7 @@ test("the host writes the merge, reloads docker once, and does nothing when conv
   writeFileSync(daemonFile, '{"log-driver": "local"}');
   const calls: string[] = [];
   const exec: Exec = async (argv) => (calls.push(argv.join(" ")), { code: 0, out: "", err: "" });
-  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, daemonFile, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, pullBackoff: async () => undefined, daemonFile, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
   expect(await host.applyDaemonConfig(RUNSC)).toBe(true);
   expect(JSON.parse(readFileSync(daemonFile, "utf8"))).toMatchObject({ "log-driver": "local", runtimes: { runsc: { path: RUNSC, runtimeArgs: ["--overlay2=none"] } } });
   expect(await host.applyDaemonConfig(RUNSC)).toBe(false);
@@ -166,7 +166,7 @@ test("a failed docker pull keeps the end of its output, marked as truncated, and
   const dir = mkdtempSync(join(tmpdir(), "ahq-pull-tail-"));
   const progress = "Pulling fs layer:".padEnd(500, "x");
   const exec: Exec = async () => ({ code: 1, out: "", err: `${progress} EACCES: provisioning the vault files` });
-  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, daemonFile: join(dir, "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, pullBackoff: async () => undefined, daemonFile: join(dir, "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
   const error = await host.pull(["ghcr.io/aiden-hq/aidenhq:x"]).then(() => null, (e: unknown) => e);
   expect(error).toBeInstanceOf(CommandFailed);
   if (!(error instanceof CommandFailed)) throw new Error("pull did not fail with CommandFailed");
@@ -178,6 +178,41 @@ test("a failed docker pull keeps the end of its output, marked as truncated, and
   expect(error.detail()).toContain("Pulling fs layer:");
   expect(error.detail()).toContain("stderr:");
   expect(error.detail().length).toBeGreaterThan(message.length);
+});
+
+test("a pull that fails once is retried and succeeds, and one that fails every attempt refuses with the reset text", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-pull-retry-"));
+  const image = "ghcr.io/aiden-hq/aidenhq:x";
+  const reset = "failed to copy: read tcp [::1]:51398->[2606:50c0:8001::154]:443: read: connection reset by peer";
+  const host = (outcomes: number[]) => {
+    const seen: string[] = [];
+    let n = 0;
+    const exec: Exec = async (argv) => {
+      seen.push(argv.join(" "));
+      const code = outcomes[Math.min(n++, outcomes.length - 1)]!;
+      return { code, out: "", err: code === 0 ? "" : reset };
+    };
+    return {
+      seen,
+      run: dockerHost({ paths: { ...Paths, opt: dir }, exec, pullBackoff: async () => undefined, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined }),
+    };
+  };
+  // One reset then a clean pull: no throw, two attempts, and one line naming the image as it finished.
+  const lines: string[] = [];
+  const spy = spyOn(console, "error").mockImplementation((line: string) => void lines.push(line));
+  try {
+    const once = host([1, 0]);
+    await once.run.pull([image]);
+    expect(once.seen).toEqual([`docker pull --quiet ${image}`, `docker pull --quiet ${image}`]);
+    expect(lines.some((l) => l.includes(image) && /pulled/.test(l))).toBe(true);
+  } finally { spy.mockRestore(); }
+  // Every attempt resets: it refuses after the last one, and the message carries the reset text rather than a generic failure.
+  const all = host([1]);
+  const quiet = spyOn(console, "error").mockImplementation(() => undefined);
+  const error = await all.run.pull([image]).then(() => null, (e: unknown) => e).finally(() => quiet.mockRestore());
+  if (!(error instanceof CommandFailed)) throw new Error("a pull that never succeeds did not refuse with CommandFailed");
+  expect(error.message).toContain("connection reset by peer");
+  expect(all.seen.length).toBe(3);
 });
 
 test("CommandFailed keeps both streams whole in detail() and only the end in its message", () => {
@@ -192,7 +227,7 @@ test("outputTail drops trailing stack frames so the error line survives, keeping
   const progress = "Pulling fs layer:".padEnd(500, "x");
   const frames = Array.from({ length: 40 }, (_, i) => `    at frame${i} (/home/runner/x.ts:${i}:1)`).join("\n");
   const exec: Exec = async () => ({ code: 1, out: "", err: `Pulling fs layer: ${progress}\nEACCES: provisioning the vault files\n${frames}` });
-  const host = dockerHost({ paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tail-stack-")) }, exec, daemonFile: join(mkdtempSync(join(tmpdir(), "ahq-tail-stack-")), "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const host = dockerHost({ paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tail-stack-")) }, exec, pullBackoff: async () => undefined, daemonFile: join(mkdtempSync(join(tmpdir(), "ahq-tail-stack-")), "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
   const error = await host.pull(["ghcr.io/aiden-hq/aidenhq:x"]).then(() => null, (e: unknown) => e);
   if (!(error instanceof CommandFailed)) throw new Error("pull did not fail with CommandFailed");
   expect(error.message).toContain("EACCES: provisioning the vault files");
@@ -206,7 +241,7 @@ test("outputTail drops trailing stack frames so the error line survives, keeping
 test("outputTail reports the last characters of long output when there is no stack", async () => {
   const head = "start ".repeat(200);
   const exec: Exec = async () => ({ code: 1, out: "", err: `${head}the real cause at the end` });
-  const host = dockerHost({ paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tail-end-")) }, exec, daemonFile: join(mkdtempSync(join(tmpdir(), "ahq-tail-end-")), "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const host = dockerHost({ paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tail-end-")) }, exec, pullBackoff: async () => undefined, daemonFile: join(mkdtempSync(join(tmpdir(), "ahq-tail-end-")), "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
   const error = await host.pull(["ghcr.io/aiden-hq/aidenhq:x"]).then(() => null, (e: unknown) => e);
   if (!(error instanceof CommandFailed)) throw new Error("pull did not fail with CommandFailed");
   expect(error.message.endsWith("the real cause at the end")).toBe(true);
