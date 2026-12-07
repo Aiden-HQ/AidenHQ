@@ -502,7 +502,7 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
   // The volumes no box uses whose idle or closed time has passed: asked for the batch, and again for one volume under its lock.
   const due = (db: Pick<Tx, "query">, volume?: string, limit = batch) =>
     db.query(
-      `select v.workspace_id, v.volume from (
+      `select v.workspace_id, v.volume, v.task_id from (
          select workspace_id, volume, task_id, bool_or(state in ${LIVE}) as live, max(created_at) as started, max(coalesce(ended_at, updated_at)) as ended
          from core.sandboxes where volume is not null and volume = coalesce($4, volume) group by workspace_id, volume, task_id) v
        left join core.tasks t on t.workspace_id = v.workspace_id and t.id = v.task_id
@@ -517,6 +517,8 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
     try {
       await store.tx(async (tx) => {
         await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [volume]);
+        // The task row stays as read until the removal commits: a reopen waits for it, then finds the volume gone and starts afresh.
+        if (r.task_id) await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for share", [r.workspace_id, r.task_id]);
         // A task reopened or a box queued since the batch was read keeps its volume.
         if (!(await due(tx, volume, 1)).rowCount) return;
         // Docker keeps a volume a container still mounts: left for the next pass.
