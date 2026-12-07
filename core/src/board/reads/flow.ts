@@ -104,15 +104,18 @@ function shape(d: JourneyDecl, it: Item) {
   const phases: { name: string; label: string; id?: string; startedAt: Date; endedAt: Date | null; rounds: number }[] = [];
   const waits: { reason: string; label: string; id?: string; startedAt: Date; endedAt: Date | null }[] = [];
   for (const e of it.events) {
-    const last = phases.at(-1);
-    for (const x of d.phases) if (last && !last.endedAt && last.name === x.name && x.until.includes(e.kind) && (x.by === null || last.id === valueAt(e.body, x.by))) last.endedAt = e.at;
+    for (const x of d.phases) {
+      const ending = x.until.includes(e.kind) ? phases.findLast((b) => b.name === x.name && !b.endedAt && (x.by === null || b.id === valueAt(e.body, x.by))) : undefined;
+      if (ending) ending.endedAt = e.at;
+    }
     const p = d.phases.find((x) => x.from.includes(e.kind) && fits(x.where, e));
     if (p) {
-      const now = phases.at(-1);
       const id = valueAt(e.body, p.by);
-      if (now && !now.endedAt && now.name === p.name && (p.by === null || now.id === id)) now.rounds++;
+      // A further event of the open step is another round; with `by`, only one of the same id (checks of one step may overlap, each ending at its own finish).
+      const same = phases.findLast((b) => b.name === p.name && !b.endedAt && (p.by === null || b.id === id));
+      if (same && (p.by !== null || same === phases.at(-1))) same.rounds++;
       else {
-        if (now) now.endedAt ??= e.at;
+        for (const b of phases) if (!b.endedAt && (p.by === null || b.name !== p.name)) b.endedAt = e.at;
         phases.push({ name: p.name, label: p.label, ...(id === undefined ? {} : { id }), startedAt: e.at, endedAt: null, rounds: 1 });
       }
     }

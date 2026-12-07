@@ -46,6 +46,10 @@ test("a pull request's journey shows its steps, rounds, waits and author; checks
   const ev = (source: string, sourceId: string, kind: string, minutesAgo: number, body: object) => x.tx((t) => append(t.tx, x.ws, { source, sourceId, kind, actor: { kind: "system" }, body: { account: "", resource: "acme/api", ...body }, at: new Date(now - minutesAgo * 60_000) }));
   // PR 8 (a bot's) opens first, so the merge group below names it (the log is read in the order it was written).
   await ev("github", "acme/api#8:opened", "pull_request.opened", 120, { author: "dependabot[bot]", bot: true, data: { number: 8, author_kind: "outside" } });
+  // PR 8's two reviews overlap: each step ends at its own finish.
+  await ev("core", "check.started:chk_p", "check.started", 118, { sandbox: "chk_p", run: "code-review", repo: "acme/api", spec: { pr: "8" } });
+  await ev("core", "check.started:chk_q", "check.started", 117, { sandbox: "chk_q", run: "code-review", repo: "acme/api", spec: { pr: "8" } });
+  await ev("core", "check.finished:chk_p:1", "check.finished", 110, { sandbox: "chk_p", verdict: "pass" });
   // PR 7 (an agent's): opened, checked, pushed again, pushed twice (one step, two rounds), AI-reviewed, reviewed by a person, queued, merged.
   await ev("github", "acme/api#7:opened", "pull_request.opened", 300, { author: "aiden-bot", text: "Fix the export", data: { number: 7, author_kind: "agent" } });
   await ev("github", "check:1", "check_run.completed", 280, { data: { head: "h1", prs: [7] } });
@@ -83,13 +87,14 @@ test("a pull request's journey shows its steps, rounds, waits and author; checks
   expect(row("acme/api#7")?.steps.map((s) => [s.name, min(s.startedAt, s.endedAt), s.rounds])).toEqual([["open", 60, 1], ["pushed", 10, 2], ["ai_review", 30, 1], ["reviewed", 50, 1], ["merge_queue", 5, 1]]);
   expect(row("acme/api#7")?.waits.map((s) => [s.reason, min(s.startedAt, s.endedAt)]).sort()).toEqual([["ai_review", 30], ["checks", 20], ["checks", 180], ["merge_queue", 5], ["review", 150]].sort());
   // In progress: the checks wait is still open on PR 8 (the other head's check named PR 99).
-  expect(row("acme/api#8")?.waits).toMatchObject([{ reason: "checks", endedAt: null }, { reason: "review", endedAt: null }, { reason: "merge_queue", endedAt: expect.any(String) }]);
-  expect(row("acme/api#8")?.steps).toMatchObject([{ name: "open", endedAt: expect.any(String) }, { name: "merge_queue", endedAt: expect.any(String) }]);
+  expect(row("acme/api#8")?.waits.map((w) => [w.reason, w.endedAt !== null])).toEqual([["checks", false], ["review", false], ["ai_review", true], ["ai_review", false], ["merge_queue", true]]);
+  // Its two overlapping reviews are two steps, each ending at its own finish (the second is cut off by the queue).
+  expect(row("acme/api#8")?.steps.map((s) => [s.name, min(s.startedAt, s.endedAt)])).toEqual([["open", 2], ["ai_review", 8], ["ai_review", 17], ["merge_queue", 5]]);
   expect(row("acme/api#9")?.waits).toMatchObject([{ reason: "checks", endedAt: expect.any(String) }, { reason: "review", endedAt: null }]);
   // Authors: our agent, a bot account, a person.
   expect([7, 8, 9].map((n) => row(`acme/api#${n}`)?.author)).toEqual([{ name: "aiden-bot", kind: "agent" }, { name: "dependabot[bot]", kind: "bot" }, { name: "dana", kind: "human" }]);
   // Where the time went: every step that took place and what items waited on.
   expect(pr?.steps.map((s) => s.name)).toEqual(["open", "pushed", "ai_review", "reviewed", "merge_queue"]);
   expect(pr?.idle.find((i) => i.reason === "checks")).toMatchObject({ n: 4 });
-  expect(pr?.idle.find((i) => i.reason === "ai_review")).toMatchObject({ n: 1, medianMs: 30 * 60_000 });
+  expect(pr?.idle.find((i) => i.reason === "ai_review")).toMatchObject({ n: 2, medianMs: 19 * 60_000 });
 });
