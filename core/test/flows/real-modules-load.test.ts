@@ -187,6 +187,17 @@ describe("on the real modules' boot", () => {
     expect(applies(rule, view(["core.task_get"]))).toBe(false);
   }, 120_000);
 
+  test("the product-bug prompt reaches an agent that can file or link a product issue, and no other", async () => {
+    const h = shared();
+    const row = (await h.q("select text, applies from core.module_prompts where module = 'github' and id = 'product-bugs'"))[0];
+    expect(String(row?.text)).toContain("core__task_search");
+    const rule = PromptApplies.parse(row?.applies);
+    const view = (tools: string[]) => ({ tools: new Set(tools), modules: ["github"], fields: {} });
+    expect(applies(rule, view(["github.github_product_issue"]))).toBe(true);
+    expect(applies(rule, view(["github_report_link.github_issue_link"]))).toBe(true);
+    expect(applies(rule, view(["github.github_issue_read"]))).toBe(false);
+  }, 120_000);
+
   // Each source module's worker answers the `decl` op with a declaration the kernel accepts, and a first cursor as the runner asks for it
   // (scopes read the module's settings, which this host leaves unset; Graph's first cursor takes the kernel's clock in `now`).
   test("each source module declares its source from its worker", async () => {

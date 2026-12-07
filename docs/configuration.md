@@ -375,7 +375,7 @@ run `node scripts/sync-shared.ts`.
 
 An app is always part of a module (official or local): its module's `apps:` entry (fields: `modules/apps-platform/apps-mcp/src/registry.ts`)
 is its one definition, beside the agent that owns it (`owner`), its routines and its grants. New apps start from the
-`app` template (`modules/agent-builder/templates/app`: its code in its own agents-org repository). An app's code is either in its module's folder (`path:`; deployed from
+`app` kit (`core/modules/library-hub/kits/app/`: its code in its own agents-org repository). An app's code is either in its module's folder (`path:`; deployed from
 the applied commit, built in a build box for a local module) or in its own repository (`own_repo:`, with `branch:` and `path:` inside it; deployed from that branch's head like any repo app, with pull request
 previews for the agents org's repos). A module app's `repo:` only names where its source is published.
 

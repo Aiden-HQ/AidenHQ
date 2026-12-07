@@ -116,9 +116,17 @@ export const AppSpec = z
     // The latest time (epoch ms) this generation may replace the running one. An image pull that ends later is refused
     // (`too_late`): the image is kept, the running generation untouched, and the next start is quick.
     startBy: z.number().int().positive().optional(),
+    // Linux capabilities the app adds back after dropping all (its declaration's `caps`; official and local modules only).
+    caps: z.array(z.string().regex(/^[A-Z][A-Z_]{1,31}$/, "a capability name like NET_ADMIN")).max(16).optional(),
+    // Runs only under gVisor (its declaration's `isolation: untrusted`, and every third-party module's app): refused without it.
+    untrusted: z.boolean().optional(),
   })
   .strict();
 export type AppSpec = z.infer<typeof AppSpec>;
+
+// One app's use of its limits, read once per health look (`docker stats`): CPU as a percent of one core, memory in bytes.
+export const AppStats = z.object({ cpu_pct: z.number().nonnegative(), mem_bytes: z.number().nonnegative(), mem_limit_bytes: z.number().nonnegative() }).strict();
+export type AppStats = z.infer<typeof AppStats>;
 
 export const AppStatus = z
   .object({
@@ -146,6 +154,8 @@ export type AppPort = {
   stop(name: string, gen: number, o?: { remove?: boolean }): Promise<void>;
   status(name: string): Promise<AppStatus | null>;
   logs(name: string): Promise<string>;
+  // Every running app's CPU and memory, by app name, in one read. A deployer that cannot read them leaves it out.
+  stats?(): Promise<Record<string, AppStats>>;
   // `npm run <script>` once inside the running generation `gen`, killed at `timeoutMs`; argv only, no shell. A deployer that
   // cannot run commands in an app leaves it out.
   run?(name: string, gen: number, script: string, timeoutMs: number): Promise<AppRun>;
@@ -367,6 +377,10 @@ export const BUILDKIT_IMAGE = "docker.io/moby/buildkit:v0.35.1-rootless@sha256:7
 
 // The pinned syft the launcher inventories a check's images with (legacy's SBOM pin): the box sees SBOMs, never layers.
 export const SYFT_IMAGE = "anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a";
+
+// What the host scan leaves out, relative to /: other projects' trees (homes), runtime and scratch trees, Docker's own storage,
+// and cached .deb archives (installed once, not now: syft would catalogue them as packages).
+export const HOST_SKIP = ["home", "root", "proc", "sys", "dev", "run", "tmp", "var/lib/docker", "var/lib/containerd", "var/cache/apt/archives"];
 
 // The largest request a box may send through the launcher to the kernel (a model call's whole conversation).
 export const BOX_BODY_MAX = 32 * 1024 * 1024;

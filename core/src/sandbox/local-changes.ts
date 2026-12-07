@@ -23,7 +23,8 @@ export type LocalChanges = {
   // The branch's tip, or undefined when the repo has no such branch.
   tip(repo: string, branch: string): Promise<string | undefined>;
   // Lands change `n` at exactly `head` once `verify(head)` (called under the lock) answers no reason; else throws the reason.
-  land(repo: string, n: number, head: string, verify: (head: string) => Promise<string | undefined>): Promise<{ sha: string }>;
+  // Answers the squashed commit, the default branch it landed on and that branch's tip before.
+  land(repo: string, n: number, head: string, verify: (head: string) => Promise<string | undefined>): Promise<{ sha: string; branch: string; before: string }>;
 };
 
 export class LocalRefused extends Error {}
@@ -154,7 +155,7 @@ export function localChanges(dir: string): LocalChanges {
           throw new LocalRefused(`${def} of ${repo} moved while change ${n} merged (conflict): ask again`);
         });
         await run(repo, ["update-ref", "-d", `refs/heads/${c.branch}`, head], { ok: [1, 128] });
-        return { sha };
+        return { sha, branch: def, before: main };
       });
     },
   };

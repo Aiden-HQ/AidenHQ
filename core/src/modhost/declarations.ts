@@ -46,7 +46,7 @@ const refuse = (why: string): never => {
 const WEB_SEARCH = "web.search";
 const WEB_FETCH = "web.fetch";
 // The coding tools (the core's `code` connection, sandbox/session.ts) an untrusted (third-party) module's agent never holds.
-const NEVER_UNTRUSTED = new Set(["code.code_session", "code.push", "code.push_reviewed", "code.propose_module", "code.library_change"]);
+const NEVER_UNTRUSTED = new Set(["code.code_session", "code.push", "code.push_reviewed", "code.propose_module", "code.publish_app", "code.library_change"]);
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const bare = (key: string) => key.replace(/\?$/, "");

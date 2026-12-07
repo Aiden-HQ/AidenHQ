@@ -61,7 +61,7 @@ export async function runEnv(d: EnvDeps, a: AttemptCtx): Promise<{ row: AgentRow
     ...(d.fetchPage ? { fetchPage: d.fetchPage } : {}),
     ...(d.searchTasks ? { searchTasks: d.searchTasks } : {}),
     ...(d.deploy ? { deploy: d.deploy } : {}),
-    counters: { created: 0 },
+    counters: { created: 0, advice: 0 },
   };
   return { row, chat, standing, scope, taskSince, env };
 }

@@ -27,6 +27,8 @@ export const RunState = z.object({
   reported: z.string().optional(),
   worked: z.boolean().default(false),
   created: z.number().int().default(0),
+  // Advisor calls this run made: the cap holds across the run's calls, as the loop's per-run counter does.
+  advice: z.number().int().default(0),
 });
 export type RunState = z.infer<typeof RunState>;
 
@@ -67,6 +69,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       const { env } = await runEnv(d, a);
       const before = await readState(caller.ws, caller.sandbox);
       env.counters.created = before.created;
+      env.counters.advice = before.advice;
       // No call is replayed, so each is its own step; every effect it makes is keyed, so asking twice acts once.
       let r: Awaited<ReturnType<typeof runCall>>;
       try {
@@ -90,6 +93,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         if (r.reply) s.reported = s.reported ? `${s.reported}\n\n${r.reply}` : r.reply;
         if (r.moved && !(tool.connection === "core" && coreToolOf(tool.tool)?.status)) s.worked = true;
         s.created = env.counters.created;
+        s.advice = env.counters.advice;
         await tx.query("update core.sandboxes set run_state = $3 where workspace_id = $1 and id = $2", [caller.ws, caller.sandbox, JSON.stringify(s)]);
       });
       // Images a tool returned reach Codex beside the text, which already says they are data.

@@ -91,7 +91,12 @@ export default defineModule({
       // check passed there, verified on its receipt.
       async change_merge(a, ctx) {
         const r = await merging(a, ctx, false);
-        return { change: url(repoOf(a), numberOf(a)), merged: isMap(r) ? text(r.sha) : "" };
+        const sha = isMap(r) ? text(r.sha) : "";
+        // The default branch moved, said as the change feed says a GitHub branch move (`push`): the apps built from it deploy it.
+        if (isMap(r) && /^[0-9a-f]{40}$/.test(sha) && text(r.branch)) {
+          await ctx.events.append({ kind: "push", sourceId: `push:${repoOf(a)}:${sha}`, body: { resource: repoOf(a), data: { ref: `refs/heads/${text(r.branch)}`, before: text(r.before), after: sha } } });
+        }
+        return { change: url(repoOf(a), numberOf(a)), merged: sha };
       },
     },
   },

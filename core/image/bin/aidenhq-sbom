@@ -2,6 +2,7 @@
 # aidenhq-sbom [command...]: a check run's inventory. Writes an SBOM batch in the shape legacy ops/security-sbom.sh wrote and
 # the security scan recipe reads, then runs the command with SBOM_DIR naming it. Targets:
 #   repo:<AIDENHQ_REPO>  the check's workspace, inventoried here (its commit column is AIDENHQ_HEAD)
+#   host                 the host's OS packages, inventoried by the launcher (/aidenhq-images/host.json, or host.err saying why not)
 #   image:<ref>          each image the launcher inventoried for a check with `images` (/aidenhq-images: its SBOMs, never layers)
 # targets.tsv (target, file, error, commit, out-of-scope reason) gets one line per target: its syft-json file, or `-` and the
 # error, never a silent gap. It is written last, so its mtime is the batch's time. images.complete marks a batch whose image
@@ -28,6 +29,13 @@ if [ -n "${AIDENHQ_REPO:-}" ]; then
   fi
 fi
 if [ -f /aidenhq-images/index.tsv ]; then
+  if [ -f /aidenhq-images/host.json ]; then
+    next
+    if cp /aidenhq-images/host.json "$out/$f"; then printf 'host\t%s\t\t\n' "$f" >> "$index"
+    else printf 'host\t-\t%s\t\n' "its SBOM could not be read" >> "$index"; fi
+  elif [ -f /aidenhq-images/host.err ]; then
+    printf 'host\t-\t%s\t\n' "$(clean "$(cat /aidenhq-images/host.err)")" >> "$index"
+  fi
   while IFS=$'\t' read -r file ref err; do
     [ -n "$ref" ] || continue
     if [ "$file" = "-" ]; then printf 'image:%s\t-\t%s\t\n' "$ref" "$(clean "$err")" >> "$index"; continue; fi

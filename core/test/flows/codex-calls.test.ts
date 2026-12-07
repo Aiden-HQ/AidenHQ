@@ -77,10 +77,15 @@ test("a box's calls run the loop's tools as the attempt, detach writes, and keep
   expect((await l.comments(task as TaskId)).map((c) => c.body)).toContain("progress so far");
   const closed = await ac.call(caller(), "core__task_close", { status: "done", note: "All done." });
   expect(closed.text).toContain("closes as done");
-  expect(await state()).toEqual({ close: "done", closeNote: "All done.", worked: true, created: 0 });
+  expect(await state()).toEqual({ close: "done", closeNote: "All done.", worked: true, created: 0, advice: 0 });
+  // The advisor cap counts the whole run, across its calls: a run that used its five is refused the sixth.
+  await l.q("update core.sandboxes set run_state = jsonb_set(run_state, '{advice}', '5') where id = $1", [SBX]);
+  const advice = await ac.call(caller(), "core__advisor_ask", { question: "Which way?", context: "x".repeat(400) });
+  expect(advice.text).toContain("advisor_limit");
+  await l.q("update core.sandboxes set run_state = jsonb_set(run_state, '{advice}', '0') where id = $1", [SBX]);
   // The latest close stands whole: a later one with no note drops the earlier note.
   await ac.call(caller(), "core__task_close", { status: "cancelled" });
-  expect(await state()).toEqual({ close: "cancelled", worked: true, created: 0 });
+  expect(await state()).toEqual({ close: "cancelled", worked: true, created: 0, advice: 0 });
 }, 30_000);
 
 test("an untrusted run gets only the core's tools, and a run that lost its task acts on nothing", async () => {
