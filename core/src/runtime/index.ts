@@ -7,9 +7,10 @@ import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import { resultText, type HostPorts } from "../loop/index.ts";
 import { refuse, WorkspaceId, type Actor, type AttemptRef, type Refusal, type SandboxId } from "../kinds/index.ts";
-import { appSources, mountAppCalls, mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { appSources, mountAppCalls, mountSetup, mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { createNotices, type Channel, type Notices } from "../notify/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
-import { CORE_CONNECTION, createSettings, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
+import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { importBody } from "../cutover/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
@@ -106,6 +107,8 @@ type CoreDeps = {
   trueUp?: TrueUp;
   // Kernel-composed receipts allowed as system writes, such as the summon reaction.
   systemTools?: readonly { connection?: string; tool: string }[];
+  // The owner's notice transports without the module host (tests); with it, every loaded module's declared `channel`.
+  notices?: { ws: WorkspaceId; channels: Channel[]; leaseMs?: number };
   // The source runner without the module host (tests): the loaded sources (their declarations are applied as schemas at
   // start) and the port that runs their ops. With the module host and no `sources`, every source a loaded module declares
   // runs on its worker. Absent both, no source runs.
@@ -167,6 +170,7 @@ export async function startCore(
   settings: Settings;
   view: SettingsView;
   modules?: ModuleHost;
+  notices?: Notices;
   http?: Http;
   sources?: SourcesApi;
   subscriptions: SubscriptionsApi;
@@ -191,6 +195,7 @@ export async function startCore(
   let loadedHost: ModuleHost | undefined;
   const ports = deps.settings ?? (deps.modules ? registrySettingsPorts(() => loadedHost) : NO_MODULES);
   const settings = createSettings(store, ports, deps.now ?? (() => new Date()));
+  await store.tx((tx) => installCoreTools(tx));
   const view = await startSettingsView(store, settings.catalog);
   const limits: LimitsOf = deps.limits ?? settings.limits;
   const billingDeps = { store, limits, effectKey, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) };
@@ -282,6 +287,10 @@ export async function startCore(
     // The sources' views may have changed: every app login reads exactly its declared sources' views again.
     await host?.apps.reconcile();
   }
+  const channels = (): Channel[] =>
+    host
+      ? [...host.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) => (c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true }] : [])))
+      : (deps.notices?.channels ?? []);
   const runSources = srcCfg && sourceList.size > 0 ? srcCfg : undefined;
   let sourcesDeps: SourcesDeps | undefined;
   let writes: Writes | undefined;
@@ -296,8 +305,12 @@ export async function startCore(
     const src = [...sourceList.values()].find((x) => x.connection === connection && x.summon);
     return src?.summon ? { src, react: src.summon.react } : undefined;
   };
-  // The summon reaction of every loaded source is a kernel receipt.
-  const systemTools = [...(deps.systemTools ?? []), ...[...sourceList.values()].flatMap((x) => (x.summon?.react ? [{ connection: x.connection, tool: x.summon.react }] : []))];
+  // Kernel receipts: the caller's, each source's summon reaction and every channel's notice transport.
+  const systemTools = [
+    ...(deps.systemTools ?? []),
+    ...[...sourceList.values()].flatMap((x) => (x.summon?.react ? [{ connection: x.connection, tool: x.summon.react }] : [])),
+    ...channels().map((c) => ({ connection: c.connection, tool: c.tool })),
+  ];
   const summonCheck: SourceCalls["summonCheck"] = runSources ? (...a) => runSources.calls.summonCheck(...a) : async () => {
     throw new Error("no source runs in this build");
   };
@@ -346,6 +359,30 @@ export async function startCore(
     { leaseSeconds: deps.leaseSeconds ?? 120, retry: deps.retry ?? ATTEMPT_RETRY, ...(deps.reopen ? { open: opened } : {}) },
   );
   if (!writes) throw new Error("runtime: the engine started without building its handlers");
+  // Owner notices: the intake follows the log's `notice.owner` events and delivers each through a channel's system write.
+  let notices: Notices | undefined;
+  const noticeWs = host?.registry.ws ?? deps.notices?.ws;
+  if (noticeWs) {
+    const ws = noticeWs;
+    const wr = writes;
+    notices = createNotices({
+      store,
+      ws,
+      // Every channel; up unless its connection is known and not connected now (a credential-free one, like push, is
+      // connected once loaded).
+      channels: async () => {
+        const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and status <> 'connected'", [ws]);
+        const down = new Set(rows.map((r) => String(r.name)));
+        return channels().map((c) => ({ ...c, up: !down.has(c.connection) }));
+      },
+      moduleOf: (connection) => [...(host?.registry.modules.values() ?? [])].find((m) => Object.hasOwn(m.manifest.connections ?? {}, connection))?.name ?? channels().find((c) => c.connection === connection)?.module,
+      setting: (key) => view.get(ws, key),
+      systemWrite: (w, call) => wr.systemWrite(w, call),
+      systemResume: (w, call) => wr.systemResume(w, call),
+      now: base.now,
+      ...(deps.notices?.leaseMs ? { leaseMs: deps.notices.leaseMs } : {}),
+    });
+  }
   const work: WorkDeps = { ...base, engine: started.engine };
   const w = writes;
   const sd = sourcesDeps;
@@ -490,6 +527,8 @@ export async function startCore(
         : {}),
     });
     const consumer = startConsumer(store, work, { route: router.pass, ports: { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()] }), ...(deps.consumer && deps.sources ? { ...deps.consumer, workspace: deps.sources.ws } : {}) } });
+    // Owner notices send like every other writer: only once the kernel is open.
+    notices?.start();
     return { scheduler, consumer, hostApply: startHostApply(store, ports, deps.updater, { now: base.now }) };
   };
   // Behind the reopen gate with the other writers: a held kernel starts or stops no module.
@@ -513,6 +552,7 @@ export async function startCore(
   const listen = deps.board ? boardListen(deps.board.listen) : deps.http;
   const http = listen ? startHttp({ ...listen, ...(deps.reopen ? { held: () => !deps.reopen?.isOpen() } : {}) }) : undefined;
   if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session, ...(deps.probeKey ? { probeKey: deps.probeKey } : {}) });
+  if (http && host) mountSetup(http, { ws: host.registry.ws, registry: host.registry, session: identity.session, ownerWrite: (ws, x) => w.ownerWrite(ws, x) });
   if (http && host) {
     const ws = host.registry.ws;
     mountAppCalls(http, {
@@ -564,6 +604,7 @@ export async function startCore(
     settings,
     view,
     ...(host ? { modules: host } : {}),
+    ...(notices ? { notices } : {}),
     ...(sd && listeners ? { sources: sourcesApi(sd, listeners) } : {}),
     ...(http ? { http } : {}),
     ...(code && reconciler
@@ -604,6 +645,7 @@ export async function startCore(
       await writers?.scheduler.close();
       await sourcesReconciling;
       await started.close();
+      await notices?.stop();
       await modulesLive?.close();
       await host?.stop();
       await reader?.close();

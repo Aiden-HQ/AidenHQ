@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { Cron } from "croner";
 import { z } from "zod";
 import type { Engine } from "../engine/index.ts";
-import { append, lockHead } from "../events/index.ts";
+import { append, lockHead, recordNotice } from "../events/index.ts";
 import { Actor as ActorSchema, AgentId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { authorityOf, isOwnerPrincipal, scopeOf } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
@@ -247,6 +247,9 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
       return;
     case "retire_pending":
       await applyPending(w, { agent: fx.agent, task }, { kind: "retire" });
+      return;
+    case "notice":
+      await recordNotice(w.tx, w.ws, { source: "core", key: `${task}:${fx.key}`, actor: actor ?? { kind: "system" }, task, notice: fx.notice });
       return;
     case "event": {
       // A task's end and a reassignment name its number too, for subscribers that track tasks by the number people see;
