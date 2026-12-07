@@ -305,6 +305,11 @@ test("a fork PR is reviewed by code review before Ship does anything else with i
   expect(calls(second, "code_review_run")).toHaveLength(1);
   expect(calls(second, "pr_merge")).toEqual([]);
   expect(await rows(h, "select kind, tries, landed from mod_ship.asks")).toEqual([{ kind: "fork_review", tries: 2, landed: false }]);
+  // A delivered call whose runs none could start is no review: not landed, asked again.
+  await h.db.owner.pool.query(`update "mod_code-review".answers set f = '{"runs":[{"head":"h1","status":"failed"}]}'`);
+  expect(await said(h, ref, "code_review_run", "delivered")).toEqual([]);
+  expect(await rows(h, "select kind, landed from mod_ship.asks")).toEqual([{ kind: "fork_review", landed: false }]);
+  await h.db.owner.pool.query(`update "mod_code-review".answers set f = '{"runs":[{"head":"h1","status":"running"}]}'`);
   // Once the ask delivered, the PR is rounded at once and goes on as any other: the merge, asked at its head.
   const landed = await said(h, ref, "code_review_run", "delivered");
   expect(landed).toEqual(expect.arrayContaining([merge(22, "h1")]));
@@ -567,12 +572,12 @@ test("the fix wake lists the repo's protected paths under cautious and none unde
   expect(String(full[0]?.body)).not.toContain("Do not change these paths");
 });
 
-test("ship's manifest loads and calls the code host's tools as its own, and reads nothing of code review (its one call there is a fork's review)", () => {
+test("ship's manifest loads and calls the code host's tools as its own, and reaches code review only for a fork's review and its runs", () => {
   const r = parseManifest(parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
   if (!r.ok) throw new Error(JSON.stringify(r));
   const m = r.manifest;
   expect(m.calls).toMatchObject({ as: "ship" });
-  expect(m.calls?.code_review).toEqual(["code_review_run"]);
+  expect(m.calls?.code_review).toEqual(["code_review_run", "code_review_runs"]);
   expect(Object.keys(m.settings ?? {}).sort()).toEqual(["ship", "ship_fleet", "ship_paused"]);
 });
 

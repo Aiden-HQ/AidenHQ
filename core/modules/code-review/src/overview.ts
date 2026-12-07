@@ -32,7 +32,7 @@ export async function overview(_input: unknown, ctx: HostApi) {
         const open = (await tx.query("select id, severity, path, line, title from findings where repo = $1 and number = $2 and outcome is null order by (severity = 'important') desc, id", [e.repo, at.number])).rows;
         prs.push({ number: at.number, head: text(r.head), author: text(r.author), draft: r.draft === true, fork: r.fork === true, tier: text(r.tier) || null, why: text(r.tier_why), verdict: v.verdict, blocked: v.open_important > 0, requires_review: v.requires_review, reasons: v.reasons.map((x) => x.text), findings: open });
       }
-      repos.push({ repo: e.repo, preset: e.preset, repo_class: e.repo_class, drafts: e.drafts, forks: e.forks, total, prs });
+      repos.push({ repo: e.repo, fleet: Boolean(cfg.fleet) && e.repo.startsWith(`${cfg.fleet}/`), listed: cfg.repos.some((x) => x.repo === e.repo), preset: e.preset, repo_class: e.repo_class, drafts: e.drafts, forks: e.forks, total, prs });
     }
     return { repos, errors: cfg.errors };
   });

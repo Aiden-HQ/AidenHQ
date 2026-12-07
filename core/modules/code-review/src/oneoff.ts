@@ -86,15 +86,11 @@ export async function oneoff(input: unknown, ctx: HostApi) {
   const rows = (await ctx.db.query("select id, status, why from runs where id = any($1)", [out.ids])).rows;
   // Every run already ended (none could start): this reply says so, and no summary follows.
   const ended = rows.every((r) => r.status === "failed" || r.status === "skipped");
-  if (ended) {
-    await ctx.db.query("update asks set told_position = 'reply' where id = $1", [out.ask]);
-    // Loud, so a caller that must know a review began (Ship's fork review) hears a failure, not a delivery.
-    throw new Error(`no review could start: ${rows.map((r) => text(r.why)).filter(Boolean).join("; ").slice(0, 300) || "every run ended"}`);
-  }
+  if (ended) await ctx.db.query("update asks set told_position = 'reply' where id = $1", [out.ask]);
   return {
     pr: `${repo}#${number}`, head: pr.head,
     runs: out.ids.map((id, i) => { const r = rows.find((x) => x.id === id); return { run: id, combo: label(out.combos[i] ?? ADVICE[0]!), status: text(r?.status), ...(r?.why ? { why: text(r.why) } : {}) }; }),
-    note: asker ? "Each review posts to the pull request. One summary comes back to this task once every run has settled." : "Each review posts to the pull request.",
+    note: ended ? "No review could start (each run's why says so): nothing posts, and no summary follows." : asker ? "Each review posts to the pull request. One summary comes back to this task once every run has settled." : "Each review posts to the pull request.",
   };
 }
 

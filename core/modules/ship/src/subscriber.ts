@@ -12,7 +12,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
 import { repairConflict } from "./repair.ts";
-import { ASSIGN, carryVerify, carryWhy, DISMISS, FORK_REVIEW, isMember, MERGE, NOTE, readFacts, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
+import { ASSIGN, carryVerify, carryWhy, DISMISS, forkReviewBegan, FORK_REVIEW, isMember, MERGE, NOTE, readFacts, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
 import { decide, statusLine, wantedAll, type Ask, type Book, type Decision, type Fix } from "./round.ts";
 import { effective, type Settings } from "./settings.ts";
@@ -481,9 +481,10 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
       if (o.data.body.outcome === "delivered") await q("update asks set landed = true where repo = $1 and number = $2 and head = $3 and kind = 'unwedge'", [repo, n, head]);
       return [];
     }
-    // The fork's review is asked: its PR is rounded at once (a refused or failed ask is asked again by a later round).
+    // The fork's review began: its PR is rounded at once (an ask that failed, or began no review, is asked again by a later round).
     if (kind === "fork_review") {
-      if (o.data.body.outcome !== "delivered") return [];
+      // A delivered call may have queued runs none could start (a spend cap, a repo out of reach): that is not a review.
+      if (o.data.body.outcome !== "delivered" || !(await forkReviewBegan(ctx, repo, n, head))) return [];
       await q("update asks set landed = true where repo = $1 and number = $2 and head = $3 and kind = 'fork_review'", [repo, n, head]);
       return again(q, ctx, o.data.position, { repo, number: n }, cfg);
     }

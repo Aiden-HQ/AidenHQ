@@ -74,7 +74,7 @@ calls:
   # The approval check's own tools. Ship never requires the module: with it off or absent, Ship works unchanged.
   approval_carry: [approval_carry_dismiss, approval_carry_verify, approval_carry_status]
   # A fork's pull request is reviewed once by code review before Ship does anything else with it (a one-off review, never gating).
-  code_review: [code_review_run]
+  code_review: [code_review_run, code_review_runs]
 agents:
   ship:
     name: Sam
@@ -86,7 +86,7 @@ agents:
       ship: [ship_config, ship_status, ship_configure]
       github: [github_issue_read, pr_close, pr_state, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, branch_sweep, branch_delete, pr_resolve_thread]
       approval_carry?: [approval_carry_dismiss, approval_carry_verify, approval_carry_status]
-      code_review: [code_review_run]
+      code_review: [code_review_run, code_review_runs]
       apps?: [app_view, web_view]
     teammate:
       job: Release manager

@@ -24,6 +24,8 @@ export const ASSIGN = githubTool("pr_assign");
 export const RESOLVE_THREAD = githubTool("pr_resolve_thread");
 /** Code review's one-off review of a pull request link: the review Ship asks of a fork before touching it. */
 export const FORK_REVIEW = { connection: "code_review", tool: "code_review_run" } as const;
+/** The runs of a PR, to see that the fork's review began. */
+export const REVIEW_RUNS = { connection: "code_review", tool: "code_review_runs" } as const;
 const approvalCarry = <T extends string>(t: T) => ({ connection: "approval_carry", tool: t }) as const;
 /** The approval check's own tools (the approval-carry module, which Ship never requires): the one gated action, and the two reads. */
 export const DISMISS = approvalCarry("approval_carry_dismiss");
@@ -152,6 +154,12 @@ async function read(ctx: HostApi, connection: string, tool: string, args: unknow
   throw new Error(`${connection} ${tool}: ${a.kind === "refused" ? `${a.code}: ${a.why}` : a.kind === "failed" ? a.error : "no answer"}`);
 }
 
+
+/** Whether a review of the fork's PR at `head` began: code review's run for it is waiting, running or done (a call that queued runs none could start is not a review). */
+export async function forkReviewBegan(ctx: HostApi, repo: string, number: number, head: string): Promise<boolean> {
+  const r = z.object({ runs: z.array(z.object({ head: z.string(), status: z.string() }).loose()) }).parse(await read(ctx, REVIEW_RUNS.connection, REVIEW_RUNS.tool, { repo, number }));
+  return r.runs.some((x) => x.head === head && ["queued", "running", "done"].includes(x.status));
+}
 
 /** Members' comments since the hand-off: `since`, the PR author's own and the repo's ignored logins left out. */
 export type Comments = { since: string; author?: string; ignore: string[] };

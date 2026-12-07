@@ -435,7 +435,7 @@ test("a repo of the fleet's org is reviewed with the default settings unless the
   expect(await deliver(h, event("pull_request.opened", A), outside)).toHaveLength(1);
   expect(await rows(h, `select repo, number, moment, mandatory from ${T}.runs`)).toEqual([{ repo: REPO, number: 7, moment: "open", mandatory: true }]);
   // The Board's page shows it, and a repo the setting names with an entry it refuses never falls back to the default.
-  expect(await tool(h, "code_review_overview", {}, "owner")).toMatchObject({ ok: { repos: [{ repo: REPO, prs: [{ number: 7 }] }] } });
+  expect(await tool(h, "code_review_overview", {}, "owner")).toMatchObject({ ok: { repos: [{ repo: REPO, fleet: true, listed: false, prs: [{ number: 7 }] }] } });
   const bad = readConfig({ repos: [{ repo: "acme/x", preset: "nope" }] }, "acme");
   expect(entryOf(bad, "acme/x")).toBeUndefined();
   expect(entryOf(bad, "acme/y")?.repo).toBe("acme/y");
