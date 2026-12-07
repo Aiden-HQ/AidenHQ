@@ -223,13 +223,36 @@ test("a paste step's value is stored through the setup step route and reaches it
     expect(body).not.toContain(value);
     expect(secret(name)).toBe(value);
   }
-  // The connection's sign-in uses what was pasted: the vendor is asked with that client id, and the code redeems.
+  // The connection's sign-in uses what was pasted: the vendor is asked with that client id, and the code redeems only with that secret.
+  s.v.cfg.clientSecret = "pasted-client-secret";
   const started = await s.authorize("hubspot");
   expect(started.start.searchParams.get("client_id")).toBe("pasted-client-id");
   expect((await s.land("hubspot", started)).status).toBe(200);
   expect((await s.status("hubspot"))?.status).toBe("connected");
   // A step the module does not declare stores nothing.
   expect((await step("not_a_step", "x")).status).toBeGreaterThanOrEqual(400);
+});
+
+test("a paste step that declares a shape rejects a malformed value and stores a good one for its connection", async () => {
+  // A kernel-level fixture (the route is generic): one connection whose bearer secret must look like `tok-` and eight letters.
+  const root = mkdtempSync(join(tmpdir(), "ahq-p5paste-"));
+  mkdirSync(join(root, "pasty"));
+  const secrets = { tok: { header: "authorization", prefix: "Bearer ", hosts: ["example.test"], shape: { pattern: "^tok-[a-z]{8}$" } } };
+  const connections = { pasty: { transport: { kind: "http", base: "https://example.test", auth: { header: "authorization", secret: "tok", prefix: "Bearer " } }, tools: { read: [] } } };
+  const setup_flows = [{ id: "pasty", label: "Pasty", steps: [{ id: "tok", kind: "paste", secret: "tok" }] }];
+  writeFileSync(join(root, "pasty", "manifest.yaml"), stringify({ protocol: 2, name: "pasty", title: "Pasty", description: "A paste-only fixture.", connections, secrets, setup_flows }));
+  h = await hostWorld({ withBoard: true, dirs: { official: root } });
+  const w = h;
+  const http = w.core.http;
+  if (!http) throw new Error("no http listener");
+  const cookie = await ownerCookie(w);
+  const step = (value: string) => fetch(`${http.url}/api/connections/setup/pasty`, { method: "POST", headers: { cookie, origin: http.url, "content-type": "application/json" }, body: JSON.stringify({ flow: "pasty", step: "tok", input: { value } }) });
+  const bad = await step("not-a-token");
+  expect(bad.status).toBeGreaterThanOrEqual(400);
+  expect(w.vault.vault.get("secrets/pasty/tok")).toBeUndefined();
+  expect((await step("tok-abcdefgh")).status).toBe(200);
+  expect(w.vault.vault.get("secrets/pasty/tok")).toBe("tok-abcdefgh");
+  expect(await w.host.credentials.headers({ connection: "pasty", account: "default" })).toEqual({ authorization: "Bearer tok-abcdefgh" });
 });
 
 test("POST /api/secrets takes no secret without an owner session", async () => {

@@ -16,8 +16,9 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
   const stats = { register: 0, refresh: 0, tokens: 0, followed: 0, deviceClients: [] as string[], revoked: [] as string[] };
   // `hold`: a refresh answers only once the test releases it.
   // `redirect`: the token endpoint answers a same-origin 307, which a client must not follow.
+  // `clientSecret`: the code exchange must carry exactly this secret (in the body or as Basic auth), else invalid_client.
   // `tokenBody`: the token endpoint answers 200 with this raw text instead of a token.
-  const cfg: { expiresIn: number; revoked: boolean; redirect: boolean; revokeStatus: number; tokenBody?: string; hold?: Promise<void> } = { expiresIn: o.expiresIn ?? 3600, revoked: false, redirect: false, revokeStatus: 200 };
+  const cfg: { expiresIn: number; revoked: boolean; redirect: boolean; revokeStatus: number; clientSecret?: string; tokenBody?: string; hold?: Promise<void> } = { expiresIn: o.expiresIn ?? 3600, revoked: false, redirect: false, revokeStatus: 200 };
   let n = 0;
   const issue = (client: string) => {
     n += 1;
@@ -85,6 +86,9 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
           if (cfg.redirect) return new Response(null, { status: 307, headers: { location: `${base}/token-moved` } });
           if (cfg.tokenBody !== undefined) return new Response(cfg.tokenBody, { headers: { "content-type": "application/json" } });
           const grant = form?.get("grant_type");
+          const basic = req.headers.get("authorization");
+          const given = form?.get("client_secret") ?? (basic?.startsWith("Basic ") ? atob(basic.slice(6)).split(":").slice(1).join(":") : undefined);
+          if (cfg.clientSecret !== undefined && given !== cfg.clientSecret) return json({ error: "invalid_client" }, 401);
           if (grant === "authorization_code") {
             const c = codes.get(form?.get("code") ?? "");
             codes.delete(form?.get("code") ?? "");
