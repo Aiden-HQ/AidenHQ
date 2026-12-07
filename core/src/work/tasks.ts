@@ -287,8 +287,10 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
       const parent = z.object({ number: z.coerce.number(), title: z.string() }).parse(
         (await w.tx.query("select number, title from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0],
       );
+      // Lock the part before reading it: a close or reassignment that ran first has retired its pending row, so this
+      // transaction sees the new state and makes a fresh part instead of enqueuing into a retired one.
       const found = await w.tx.query(
-        "select id from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_agent_id = $3 and status not in ('done', 'cancelled') order by number limit 1",
+        "select id from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_agent_id = $3 and status not in ('done', 'cancelled') order by number limit 1 for no key update",
         [w.ws, task, fx.agent],
       );
       const key = `owner-reply:${fx.comment ?? randomUUID()}`;
