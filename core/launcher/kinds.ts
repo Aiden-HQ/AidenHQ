@@ -20,6 +20,8 @@ export const appVolume = (id: string) => `aidenhq-${id}-data`;
 export const imagesDir = (state: string, id: string) => join(runDir(state, id), "images");
 // A build's base as an OCI layout (`docker save`), beside its context, and the digest of the manifest to build from.
 export const baseDir = (state: string, id: string) => join(runDir(state, id), "base");
+// That a build's image is in Docker: the launcher's own record, outside every folder a box mounts.
+export const loadedMarker = (state: string, id: string, gen: number) => join(runDir(state, id), "loaded", `g${gen}`);
 
 // Checks and builds carry no limits of their own on the wire.
 const FIXED: Limits = { memoryMb: 6144, cpus: 2, pids: 1024 };
