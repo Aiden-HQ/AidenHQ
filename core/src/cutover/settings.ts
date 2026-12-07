@@ -49,6 +49,9 @@ export function legacyConnections(root: string, legacy: z.infer<typeof GrantsJso
 export const CI_RUNNERS = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}:[1-9][0-9]{0,2}( [A-Za-z0-9][A-Za-z0-9-]{0,38}:[1-9][0-9]{0,2})*$/;
 /** Legacy settings whose default the new core changed: an install that never set one ran legacy's default, which is carried. */
 export const LEGACY_DEFAULTS: Record<string, unknown> = { primer_mode: "self-host" };
+/** Legacy settings the new core declares under another name: the product repo is the github module's own (legacy's `@product`
+ * runner grant and the product-bug destination alike). */
+const SETTING_RENAMES: Record<string, string> = { product_repo: "github_product_repo" };
 /** Legacy `settings.edge` fields the new core keeps as settings of its own, each as that setting's value. */
 const EDGE_SETTINGS: Record<string, [string, (v: unknown) => unknown]> = {
   identity: ["app_identity", (v) => v],
@@ -174,8 +177,9 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   const catalog = s.catalog(ws);
   // A legacy default the new core does not share is carried as the value legacy ran (its self-hosted Primer).
   const legacySettings = { ...LEGACY_DEFAULTS, ...(instance?.settings ?? {}) };
-  for (const [key, value] of Object.entries(legacySettings)) {
-    if (key === "edge") continue;
+  for (const [legacyKey, value] of Object.entries(legacySettings)) {
+    if (legacyKey === "edge") continue;
+    const key = SETTING_RENAMES[legacyKey] ?? legacyKey;
     counts.legacy++;
     if (HOST_KEYS.some((h) => h === key)) {
       list("setting", key, "a host setting: the cutover verb carries the host's own configuration", "host");

@@ -584,6 +584,10 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         if (enable.length) await ok([...c, "enable", ...enable], `enabling legacy ${scope} units`);
         const active = unitsBy(rec, scope, (u) => u.active);
         if (active.length) await ok([...c, "start", ...active], `starting legacy ${scope} units`);
+        // The new core's layout rewrote the `aidenhq_ci` table without legacy's gateway exception; the oneshot unit stays active
+        // (RemainAfterExit), so a start alone would never apply legacy's rule again: it is restarted.
+        const ciNet = active.filter((u) => u === "aidenhq-ci-net.service");
+        if (ciNet.length) await ok([...c, "restart", ...ciNet], "applying legacy's CI firewall again");
       }
     },
   };

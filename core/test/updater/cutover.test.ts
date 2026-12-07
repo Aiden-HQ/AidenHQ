@@ -877,6 +877,18 @@ describe("legacy host commands", () => {
     expect(calls.find((c) => c.includes("stop"))).toEqual(expect.arrayContaining(["stop", "aidenhq-ci-runner@1.service", "aidenhq-ci-runner@Aiden-HQ-2.service"]));
   });
 
+  test("an early rollback applies legacy's CI firewall again (the new layout rewrote its table)", async () => {
+    const calls: string[][] = [];
+    const exec: Exec = async (argv) => {
+      calls.push(argv);
+      if (argv[0] === "id") return { code: 0, out: "owner\n", err: "" };
+      return { code: 0, out: "", err: "" };
+    };
+    const host = legacyHost({ root: mkdtempSync(join(tmpdir(), "ahq-restore-")), exec, sleep: async () => undefined });
+    await host.restore({ units: [{ name: "aidenhq-ci-net.service", scope: "system", enabled: true, active: true }, { name: "aidenhq-ci-runner@1.service", scope: "user", enabled: true, active: true }], containers: [] });
+    expect(calls).toContainEqual(["systemctl", "restart", "aidenhq-ci-net.service"]);
+  });
+
   test("a runner Docker can't read counts as busy; a vanished one as idle", async () => {
     const exec: Exec = async (argv) => {
       if (argv[0] === "id") return { code: 0, out: "owner\n", err: "" };

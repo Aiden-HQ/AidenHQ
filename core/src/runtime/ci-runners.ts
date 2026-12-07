@@ -37,8 +37,8 @@ export function startCiRunners(d: { store: Store; host: ModuleHost; ws: Workspac
       return RunnerPlan.parse(r.value);
     },
     async orgs() {
-      // The product repo the install runs (legacy's `@product`), not where bug reports go.
-      const product = (d.productRepo() ?? "").split("/")[0] ?? "";
+      // The product repo (legacy's `@product`, settings.product_repo, carried by the cutover as the owner-only github_product_repo).
+      const product = (d.productRepo() || text(d.view.get(d.ws, "github_product_repo"))).split("/")[0] ?? "";
       return { fleet: text(d.view.get(d.ws, "github_fleet_org")), trusted: [...list(d.view.get(d.ws, "github_orgs")), ...(product ? [product] : [])] };
     },
     mint: (org) =>
