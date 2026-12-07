@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { cpSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { dropModuleRoles } from "../harness.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 
@@ -9,10 +10,13 @@ let h: HostWorld | undefined;
 const extra: { close(): Promise<void> }[] = [];
 afterEach(async () => {
   for (const c of extra.splice(0)) await c.close();
-  // The test closes the first kernel itself, so the world's own close fails on it; its database still goes.
+  // The test closes the first kernel itself, so the world's own close would close it twice: its database and roles go here.
   const world = h;
-  await world?.close().catch(() => world.db.drop());
   h = undefined;
+  if (world) {
+    await world.db.drop();
+    await dropModuleRoles(world.db.url);
+  }
 });
 
 test("a built-in source enabled live connects under local and ingests with no restart", async () => {
