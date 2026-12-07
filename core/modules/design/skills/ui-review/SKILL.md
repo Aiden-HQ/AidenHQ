@@ -129,7 +129,7 @@ A pass's task ("UI review pass: <app> (<depth>)") names the design run, target, 
 
 ## Learning taste
 
-Every design correction the owner makes becomes a rule in `library.owner-taste` with `self_change`: the rule, its reason, and
+Every design correction the owner makes becomes a rule in `library.owner-taste` with `library_change` (a `skill` change; add the skill to yourself once with a `skills` change): the rule, its reason, and
 `(inferred)` after the reason when it is a guess. State it as what to do, with the value.
 
 ## Regression set

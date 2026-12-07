@@ -21,7 +21,7 @@ import { tooShort } from "./redact.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, rezoneRoutines, type Seed } from "./declarations.ts";
 import { codeRefused, KERNEL_DIGEST, loadModules, lockDeclarations, publishOrder, readNamed, refuseModule, publishModule, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
-import { marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type Instance, type Marketplace } from "./fetch.ts";
+import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type Instance, type Marketplace } from "./fetch.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
@@ -119,6 +119,8 @@ export type ModuleHost = {
   executor: Executor;
   // Every connection's tool list into the catalog (tools/list and the workers' hook:tools), with the drift rule.
   refresh(): Promise<void>;
+  // The digest a local module's folder has at `sha` of the instance repository (fetched into the pin store), for its pinned source.
+  localDigest(name: string, sha: string, url: string): Promise<{ digest: string } | { refused: string }>;
   // A module's setting changed: sessions to the old address end and every tool list is asked for again.
   settingsChanged(): Promise<void>;
   // The install's timezone changed: the routines that run in it move to it.
@@ -709,6 +711,11 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     tools: toolHost.ports,
     executor,
     refresh: () => toolHost.refresh(),
+    localDigest: async (name, sha, url) => {
+      if (!o.pins) return { refused: "this install keeps no pin store" };
+      const got = await fetchLocal(o.pins.fetch, o.pins.root, { url }, name, sha);
+      return "refused" in got ? got : { digest: got.digest };
+    },
     settingsChanged: async () => {
       mcp.reset();
       await toolHost.refresh();
