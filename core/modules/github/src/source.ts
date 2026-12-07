@@ -13,9 +13,9 @@ import { velocityFetch } from "./velocity.ts";
 //   velocity:<repo>  pull requests with reviews, timeline, size, checks, comments, threads and files: 365 days of history
 // Mapping only: the host owns the store, cursors, backoff and history. `config` says what to cover; `http` is the host's.
 
-// The feature modules whose enablement needs the feed: code review (repos listed for review), Ship and the Maintainer.
+// The feature modules whose enablement needs the feed: code review (repos listed for review), Ship, the Maintainer and approval carry-forward.
 // Everything else ingests only with the connection's bulk toggle on.
-const FEED_REQUIRED_BY = ["code-review", "ship", "maintainer"];
+const FEED_REQUIRED_BY = ["code-review", "ship", "maintainer", "approval-carry"];
 const FEED_EVERY_MS = 30_000;
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 const REPO = /^[\w.-]+\/[\w.-]+$/;
@@ -91,7 +91,8 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
     if (kind !== "feed") throw new Error(`unknown scope ${scope}`);
     // A feed has no history: its first read is its baseline.
     if (r.mode === "history") return { page: { items: [], done: true } };
-    const pass = await feedPass(r.gh, name, parseState(r.state["feed"]), t);
+    const queue = (await deps.config.queued?.())?.[name.toLowerCase()] ?? null;
+    const pass = await feedPass(r.gh, name, parseState(r.state["feed"]), t, queue);
     // The time of the read, with its milliseconds: an event is news only when it is not before the scope started.
     const at = new Date(t).toISOString();
     const lost = pass.loss ? { lost: { from: isoZ(pass.state.base), to: isoZ(t) } } : {};

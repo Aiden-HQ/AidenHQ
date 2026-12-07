@@ -12,7 +12,10 @@ type Level = "read" | "write";
 /** The kernel's App: a token for one target and these permissions with the App's id, undefined where it doesn't cover them, a throw when it is set up but unusable. */
 // `fresh`: a cached "not covered" is read again (a write about to be filed as the owner).
 export type AppMint = { token(target: string, permissions: Record<string, Level>, o?: { fresh?: boolean }): Promise<{ token: string; app: string } | undefined>; forget(target: string): void };
-type AppNeed = { target: string; permissions: Record<string, Level> };
+/** Which of the install's Apps signs: its code host's own, or the second (the checker's). */
+export type GithubAppId = "install" | "checker";
+export type AppMints = Partial<Record<GithubAppId, AppMint>>;
+type AppNeed = { target: string; permissions: Record<string, Level>; identity: GithubAppId };
 
 const TARGET = /^(?!\.\.?\/)[A-Za-z0-9_.-]{1,100}\/(?!\.\.?$)[A-Za-z0-9_.-]{1,100}$/;
 const whole = (source: string) => new RegExp(`^(?:${source})$`);
@@ -28,7 +31,7 @@ export function appNeed(c: Connection, method: string, url: URL): AppNeed | unde
   const route = c.app.routes.find((r) => whole(r.path).test(path));
   if (!target || !route || !TARGET.test(target)) return undefined;
   const level: Level = method === "GET" || method === "HEAD" ? "read" : "write";
-  return { target, permissions: Object.fromEntries([route.permission].flat().map((p) => [p, level])) };
+  return { target, permissions: Object.fromEntries([route.permission].flat().map((p) => [p, level])), identity: c.app.identity ?? "install" };
 }
 
 /** What a whole plan needs: every request on one target with a route, their permissions merged (write wins); else undefined. */
@@ -40,7 +43,7 @@ export function planNeed(c: Connection, requests: readonly unknown[]): AppNeed |
     if (!one || (need && need.target.toLowerCase() !== one.target.toLowerCase())) return undefined;
     const permissions: Record<string, Level> = { ...need?.permissions };
     for (const [p, l] of Object.entries(one.permissions)) if (permissions[p] !== "write") permissions[p] = l;
-    need = { target: one.target, permissions };
+    need = { target: one.target, permissions, identity: one.identity };
   }
   return need;
 }

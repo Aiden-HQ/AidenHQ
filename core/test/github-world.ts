@@ -21,15 +21,15 @@ export const CONN = "github";
 // the folder of the local code host's bare repos (`local/<name>` is `<repos>/<name>.git`), which the kernel's git cache fetches.
 // `review`: the AI reviewer, run between a destructive write's intent and its send (default: approve).
 // `modules`: other real official modules loaded beside it unchanged (their tests left out), such as ship and code-review.
-// `app`: the install's GitHub App, minted against the fake's address.
-export async function githubWorld(o: { modules?: string[]; stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; localStubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean; repos?: string }; review?: () => Promise<void>; app?: (api: string) => AppMint } = {}) {
+// `app`, `checker`: the install's GitHub App and the checker App, minted against the fake's address.
+export async function githubWorld(o: { modules?: string[]; stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; localStubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean; repos?: string }; review?: () => Promise<void>; app?: (api: string) => AppMint; checker?: (api: string) => AppMint } = {}) {
   const vendor = await fakeHttp();
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-github-"));
   const dir = join(root, "github");
   cpSync(GITHUB, dir, { recursive: true });
   const manifest = readFileSync(join(dir, "manifest.yaml"), "utf8")
-    .replace("base: https://api.github.com", `base: "${vendor.url}"`)
+    .replaceAll("base: https://api.github.com", `base: "${vendor.url}"`)
     .replace(/entry: src\/main\.ts/, "entry: src/test-main.ts")
     .replace("host: api.github.com", `host: "${host}"`)
     .replace(/\nhttp:\n {2}hosts:\n(?: {4}- .+\n)+/, `\nhttp:\n  hosts:\n    - "${host}"\n`);
@@ -56,7 +56,7 @@ export async function githubWorld(o: { modules?: string[]; stubs?: Record<string
     review: async () => (await o.review?.(), { decision: "approve", reason: "test" }),
     net: netPolicy({ allow: [host], allowHttp: true }),
     credentials: { [`${CONN}/default`]: { authorization: "Bearer token-gh" } },
-    ...(o.app ? { app: o.app(vendor.url) } : {}),
+    ...(o.app || o.checker ? { mints: { ...(o.app ? { install: o.app(vendor.url) } : {}), ...(o.checker ? { checker: o.checker(vendor.url) } : {}) } } : {}),
     ...(o.publish
       ? {
           code: {

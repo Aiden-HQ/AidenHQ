@@ -22,7 +22,7 @@ http:
   read_posts:
     - host: api.github.com
       path: /graphql
-      graphql: [project_read, project_meta, issue_closer, review_threads, boards, board_items, pr_window, pr_reviews, pr_timeline, pr_comments, pr_threads, pr_files, pr_checks, commits, releases, deployments, merge_state, branch_prs, issue_edited, comment_edits, pr_parent, member_comments, branch_sweep]
+      graphql: [project_read, project_meta, issue_closer, review_threads, boards, board_items, pr_window, pr_reviews, pr_timeline, pr_comments, pr_threads, pr_files, pr_checks, commits, releases, deployments, merge_state, merge_queue, branch_prs, issue_edited, comment_edits, pr_parent, member_comments, branch_sweep]
 connections:
   github:
     transport:
@@ -100,6 +100,8 @@ connections:
         - pr_note
         - pr_note_put
         - pr_assign
+        # A review thread resolved by its root comment (Ship's, once the fix that answered it landed): reversible, no text.
+        - pr_resolve_thread
       destructive:
         - pr_merge
         # Ship's conflict repair: one merge commit of the head and the base's tip with the repair check's generated files.
@@ -294,6 +296,15 @@ connections:
             - POST /repos/[^/]+/[^/]+/issues/\d+/comments
           content: { arg: body, at: /body }
           only: { body: [body] }
+      pr_resolve_thread:
+        none: marks a review thread resolved; it carries no text
+        verify:
+          format: json
+          routes:
+            - POST /graphql
+          only: { body: [query, variables] }
+          fixed:
+            /query: "mutation($thread: ID!) { resolveReviewThread(input: { threadId: $thread }) { thread { id isResolved } } }"
       pr_note_put:
         signs: body
         verify:
@@ -470,6 +481,71 @@ connections:
             - POST /repos/[^/]+/[^/]+/issues/\d+/comments
             - PATCH /repos/[^/]+/[^/]+/issues/\d+
           only: { body: [prerelease, make_latest, body, state, state_reason, tag_name, name, target_commitish] }
+  # GitHub as the checker App: the approval-carry module's own identity, which a repository's ruleset pins its required check to.
+  # Only that App signs here (no sign-in is ever used), every request is REST under /repos/<repo>/, and only approval-carry is
+  # granted these tools. Set up from the `checker-app` flow (an App id and key the owner pastes); see approval-carry's README.
+  github_checker:
+    transport:
+      kind: http
+      base: https://api.github.com
+      auth: none
+    app:
+      identity: checker
+      only: true
+      target: /repos/([^/]+/[^/]+)(?:/.*)?
+      routes:
+        - { path: "/repos/[^/]+/[^/]+/(?:commits/[^/]+/)?check-(?:runs|suites)(?:/.*)?", permission: checks }
+        - { path: "/repos/[^/]+/[^/]+/pulls(?:/.*)?", permission: pull_requests }
+        - { path: "/repos/[^/]+/[^/]+/issues/\\d+/timeline", permission: pull_requests }
+        - { path: "/repos/[^/]+/[^/]+/(?:compare|commits|contents|git)(?:/.*)?", permission: contents }
+        - { path: "/repos/[^/]+/[^/]+(?:/collaborators/[^/]+/permission)?", permission: metadata }
+    guide: "The approval checker's GitHub: a pull request's reviews, commits and review comments, how two commits relate, and the aidenhq/approval-holds check it posts. Granted to the approval-carry module only."
+    tools:
+      read:
+        - checker_pr
+        - checker_base_at
+        - checker_reviews
+        - checker_commits
+        - checker_threads
+        - checker_open_prs
+        - checker_compare
+      write:
+        - checker_check_run
+        - checker_request_reviewers
+      destructive:
+        - checker_dismiss_review
+      # Its own check (the PR still open at the head it names, the review still an approval, made again right before sending)
+      # is its gate: approval-carry dismisses with no agent and no review.
+      gated:
+        - checker_dismiss_review
+    sends:
+      checker_check_run:
+        none: posts a check result (a verdict title and summary rendered in code) on a commit
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/check-runs
+          only: { body: [name, head_sha, status, conclusion, output] }
+          allowed:
+            /status: [in_progress, completed]
+            /conclusion: [success, failure, neutral]
+      checker_request_reviewers:
+        none: asks people to review a pull request; it carries no text
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/pulls/\d+/requested_reviewers
+          only: { body: [reviewers] }
+      checker_dismiss_review:
+        recheck: true
+        none: dismisses one approving review of a pull request, only while it is still at the head the dismissal was decided on; its message is fixed words
+        verify:
+          format: json
+          routes:
+            - PUT /repos/[^/]+/[^/]+/pulls/\d+/reviews/\d+/dismissals
+          only: { body: [message] }
+          fixed:
+            /message: "AidenHQ's approval check can't carry this approval to the current head; a fresh review is needed"
   # A product-bug report as a prefilled "new issue" link, for an install where GitHub isn't connected: no credential.
   github_report_link:
     transport: { kind: worker }
@@ -593,6 +669,16 @@ settings:
     default: https://api.githubcopilot.com/mcp/
     type: url
     host: api.githubcopilot.com
+setup_flows:
+  - id: checker-app
+    label: Approval checker App (its App ID, then its private key)
+    steps:
+      - id: github_checker_app_id
+        kind: paste
+        secret: github_checker_app_id
+      - id: github_checker_app_key
+        kind: paste
+        secret: github_checker_app_key
 signins:
   - id: github
     label: GitHub

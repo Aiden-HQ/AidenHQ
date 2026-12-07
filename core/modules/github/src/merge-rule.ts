@@ -14,6 +14,9 @@ const REVIEW_STATUS = "aidenhq/review";
 export type Review = { verdict: "pass" } | { verdict: "wait"; reasons: string[] } | "unchecked";
 /** What `decide` says of a PR that merges on GitHub's side when code review was not asked. */
 export const UNCHECKED = "code review's verdict was not asked";
+/** The checks approval-carry posts: the required one, and its observe twin. */
+const APPROVAL_CHECK = "aidenhq/approval-holds";
+const APPROVAL_OBSERVE = "aidenhq/approval-holds (observe)";
 /** The aggregate check a repository's CI may end with (the product's `ci-required`). */
 const GATE_CHECK = "ci-required";
 /** The label that holds a PR from every automatic merge. */
@@ -67,8 +70,10 @@ export const MergeState = z.looseObject({
           reviewDecision: z.string().nullish(),
           reviewRequests: z.looseObject({ totalCount: z.number() }).nullish(),
           mergeCommit: z.looseObject({ oid: z.string(), message: z.string() }).nullish(),
+          // The open threads: the first hundred, and whether more follow (then the full read is made).
+          reviewThreads: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ id: z.string(), isResolved: z.boolean(), viewerCanResolve: z.boolean().optional(), path: z.string().nullish(), comments: z.looseObject({ nodes: z.array(z.looseObject({ fullDatabaseId: z.string().nullish(), author: z.looseObject({ login: z.string() }).nullish() })) }).optional() })) }).nullish(),
           labels: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ name: z.string() })) }).nullish(),
-          latestOpinionatedReviews: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ state: z.string() })) }).nullish(),
+          latestOpinionatedReviews: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean(), endCursor: z.string().nullish() }).optional(), nodes: z.array(z.looseObject({ state: z.string(), author: z.looseObject({ login: z.string() }).nullish() })) }).nullish(),
           files: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }), nodes: z.array(z.looseObject({ path: z.string(), changeType: z.string().nullish() })) }).nullish(),
           commits: z.looseObject({ nodes: z.array(z.looseObject({ commit: z.looseObject({ statusCheckRollup: Rollup }) })) }).nullish(),
           baseRef: z.looseObject({ target: z.looseObject({ statusCheckRollup: Rollup.optional() }).nullish() }).nullish(),
@@ -197,7 +202,8 @@ export function decide(s: MergeState, head: string, now: number, review: Review,
   if ((pr.labels?.nodes ?? []).some((l) => l.name === HOLD_LABEL)) return { do: "wait", why: `it carries the \`${HOLD_LABEL}\` label: merged once the label is removed` };
   const rollup = rollupOf(pr);
   if (rollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its head, so not all of them can be read" };
-  const all = contextChecks(rollup).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status"));
+  // The observe twin of the approval check never gates (neutral, or in progress while the module judges); the required one gates when it failed.
+  const all = contextChecks(rollup).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status") && c.name !== APPROVAL_OBSERVE);
   // The base is read only to tell whether an aggregate gate is still to come on a head that lacks it.
   if (!all.some((c) => c.name === GATE_CHECK) && pr.baseRef?.target?.statusCheckRollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its base, so its aggregate gate can't be ruled out" };
   // The base's rollup has the aggregate gate and the head's does not yet: its jobs are still running.
@@ -207,7 +213,8 @@ export function decide(s: MergeState, head: string, now: number, review: Review,
   // Check names are set by whoever can push to the repo: counted, never quoted.
   const red = named.filter((c) => !c.ok && !c.pending);
   if (red.length) return { do: "fail", why: `${red.length} check(s) failed on its head` };
-  if (gateComing || named.some((c) => c.pending)) return { do: "wait", why: "checks are still running on its head" };
+  // A pending approval check is GitHub's required-check rule's to hold and approval-carry's verdict's (Ship asks it): a module turned off mid-judge never finishes it.
+  if (gateComing || named.some((c) => c.pending && c.name !== APPROVAL_CHECK)) return { do: "wait", why: "checks are still running on its head" };
   if (all.some((c) => c.name === GATE_CHECK) && !judgedCheck(all, GATE_CHECK)) return { do: "wait", why: "the aggregate that judged its head was superseded; waiting for the run that replaces it (`ci-required`)" };
   if (skippedImageScan(pr)) return { do: "fail", why: "it changes an image but its image-scan check was skipped" };
   if (review !== "unchecked" && review.verdict === "wait") return { do: "wait", why: `code review: ${review.reasons.join("; ").replace(/`/g, "'").slice(0, 400) || "its verdict on this head is not in yet"}` };

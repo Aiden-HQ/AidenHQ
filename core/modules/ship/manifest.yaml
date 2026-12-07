@@ -70,7 +70,9 @@ pages:
 calls:
   as: ship
   paused_by: ship_paused
-  github: [pr_state, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_close, branch_sweep, branch_delete]
+  github: [pr_state, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_close, branch_sweep, branch_delete, pr_resolve_thread]
+  # The approval check's own tools. Ship never requires the module: with it off or absent, Ship works unchanged.
+  approval_carry: [approval_carry_dismiss, approval_carry_verify, approval_carry_status]
 agents:
   ship:
     name: Sam
@@ -80,7 +82,8 @@ agents:
     skills: []
     connections:
       ship: [ship_config, ship_status, ship_configure]
-      github: [github_issue_read, pr_close, pr_state, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, branch_sweep, branch_delete]
+      github: [github_issue_read, pr_close, pr_state, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, branch_sweep, branch_delete, pr_resolve_thread]
+      approval_carry?: [approval_carry_dismiss, approval_carry_verify, approval_carry_status]
       apps?: [app_view, web_view]
     teammate:
       job: Release manager

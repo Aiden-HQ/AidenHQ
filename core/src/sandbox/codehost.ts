@@ -40,6 +40,13 @@ const API = "https://api.github.com";
 const LOOKUP_MS = 10 * 60_000;
 // A cached installation token is used until this long before GitHub expires it.
 const TOKEN_SLACK_MS = 5 * 60_000;
+/** A private key whose line breaks a single-line paste box took out (`-----BEGIN … KEY----- MIIE… -----END … KEY-----` on one line) put back in PEM's 64-character lines. */
+function wholePem(key: string): string {
+  const m = /-----BEGIN ([A-Z ]+)-----([\s\S]*?)-----END \1-----/.exec(key);
+  const body = m?.[2]?.replace(/\s+/g, "");
+  if (!m || !body || !/^[A-Za-z0-9+/]+=*$/.test(body)) return key;
+  return `-----BEGIN ${m[1]}-----\n${body.match(/.{1,64}/g)?.join("\n") ?? body}\n-----END ${m[1]}-----\n`;
+}
 const b64url = (v: unknown) => Buffer.from(typeof v === "string" ? v : JSON.stringify(v)).toString("base64url");
 
 /** RS256 App JWT: issued 60 s in the past (clock drift), valid 9 minutes (GitHub's cap is 10). */
@@ -69,20 +76,22 @@ const OpenPulls = z.looseObject({
 export type AppMint = { token(repo: string, permissions: Record<string, "read" | "write">, o?: { fresh?: boolean }): Promise<{ token: string; app: string } | undefined>; forget(repo: string): void };
 class NotSetUp extends Error {}
 
-// The App's id and key are read from the credential store on every mint (`github-app/app_id`, `github-app/key.pem`),
-// so a new App works without a restart. The key is used only to sign here and is never logged.
-export function githubCodeHost(secret: (name: string) => string | undefined, o: { fetchImpl?: typeof fetch; now?: () => number; api?: string } = {}): CodeHost & { app: AppMint } {
+// The App's id and key are read from the credential store on every mint (`github-app/app_id`, `github-app/key.pem`; the
+// checker App's are the github module's pasted secrets, `names`), so a new App works without a restart. The key is used only
+// to sign here and is never logged.
+export function githubCodeHost(secret: (name: string) => string | undefined, o: { fetchImpl?: typeof fetch; now?: () => number; api?: string; names?: { id: string; key: string; label: string } } = {}): CodeHost & { app: AppMint } {
+  const names = o.names ?? { id: "github-app/app_id", key: "github-app/key.pem", label: "GitHub App" };
   const fetchImpl = o.fetchImpl ?? fetch;
   const now = o.now ?? Date.now;
   const api = o.api ?? API;
   const installs = new Map<string, { id: number | null; permissions: Record<string, string>; at: number }>();
   const tokens = new Map<string, { token: string; expiresAt: Date }>();
   const creds = () => {
-    const id = secret("github-app/app_id")?.trim();
-    const key = secret("github-app/key.pem");
-    if (!id && !key) throw new NotSetUp("the GitHub App is not set up: its id or key is missing");
-    if (!id || !/^[0-9]{1,12}$/.test(id) || !key?.includes("PRIVATE KEY")) throw new Error("the GitHub App's id or key in the vault is not usable");
-    return { id, key };
+    const id = secret(names.id)?.trim();
+    const key = secret(names.key);
+    if (!id && !key) throw new NotSetUp(`the ${names.label} is not set up: its id or key is missing`);
+    if (!id || !/^[0-9]{1,12}$/.test(id) || !key?.includes("PRIVATE KEY")) throw new Error(`the ${names.label}'s id or key in the vault is not usable`);
+    return { id, key: wholePem(key) };
   };
   const call = async (method: string, path: string, auth: string, body?: unknown) => {
     const res = await fetchImpl(`${api}${path}`, {

@@ -297,9 +297,9 @@ async function prFiles(r: Ref, opts: { patches?: boolean | undefined; offset?: n
   return build(shown);
 }
 
-type Thread = { id: string; comment: number; resolved: boolean; outdated: boolean; path: string; line: number | null; finding: string | null; author: string; body: string; replies: { id: number; author: string; body: string }[] };
+type Thread = { id: string; comment: number; canResolve: boolean; resolved: boolean; outdated: boolean; path: string; line: number | null; finding: string | null; author: string; body: string; replies: { id: number; author: string; body: string }[] };
 type RawComment = { fullDatabaseId?: string | null; url: string; body: string; author: { login: string } | null };
-type RawThread = { id: string; isResolved: boolean; isOutdated: boolean; path: string; line: number | null; comments: { nodes: RawComment[] } };
+type RawThread = { id: string; isResolved: boolean; viewerCanResolve?: boolean; isOutdated: boolean; path: string; line: number | null; comments: { nodes: RawComment[] } };
 type ThreadPage = { repository?: { pullRequest?: { reviewThreads?: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: RawThread[] } | null } | null } | null };
 const FINDING_MARK = /<!-- aidenhq-finding: ([A-Za-z0-9_-]{6,64}) -->/;
 
@@ -324,6 +324,7 @@ export async function threads(r: Ref, gh: Ctx["gh"]): Promise<Thread[]> {
       out.push({
         id: n.id,
         comment,
+        canResolve: n.viewerCanResolve !== false,
         resolved: n.isResolved,
         outdated: n.isOutdated,
         path: n.path,

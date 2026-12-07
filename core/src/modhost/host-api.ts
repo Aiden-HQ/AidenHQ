@@ -7,7 +7,7 @@ import { z } from "zod";
 import { AgentNotice, append, NOTICE_EVENT, type OwnerNotice } from "../events/index.ts";
 import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
-import { appNeed, appOf, type AppMint } from "./app-account.ts";
+import { appNeed, appOf, type AppMints } from "./app-account.ts";
 import { reportNeed } from "./status.ts";
 import type { ModDb, Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
@@ -32,8 +32,8 @@ type HostDeps = {
   vault: Vault;
   net: NetPolicy;
   credentials: Credentials;
-  // The install's code-host App: a credentialed read of a connection that declares `app` goes as it where it covers the read.
-  app?: AppMint;
+  // The install's Apps: a credentialed read of a connection that declares `app` goes as its identity's App where it covers the read.
+  mints?: AppMints;
   // Records the owner notice under the module's key, as the attempt when there is one and as the module itself from a source run (which has no
   // attempt); the notice intake delivers it.
   notify(ref: AttemptRef | undefined, n: { key: string; notice: OwnerNotice; module: string }): Promise<void>;
@@ -124,7 +124,7 @@ type FetchArgs = z.infer<typeof Fetch>;
 // Builds the request a module asked for, with the injection the live invoke allows and nothing more. Credentials come
 // only from the kernel's record of the call (its bound connection and account), never from the worker's arguments;
 // a request carrying one may read (GET, HEAD, a declared read POST or a named query), never write.
-async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ url: URL; method: string; headers: Record<string, string>; body?: Buffer; token?: string; redact?: string; download?: true; app?: { id: string; target: string } }> {
+async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ url: URL; method: string; headers: Record<string, string>; body?: Buffer; token?: string; redact?: string; download?: true; app?: { id: string; target: string; identity: "install" | "checker" } }> {
   const m = call.module.manifest;
   // The module's own connection with its settings resolved: the worker's copy of the manifest still holds placeholders.
   const ownConnection = (name: string) => {
@@ -157,7 +157,7 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
   let redact: string | undefined;
   let token: string | undefined;
   let download = false;
-  let asApp: { id: string; target: string } | undefined;
+  let asApp: { id: string; target: string; identity: "install" | "checker" } | undefined;
   if (a.credential) {
     if (!call.bound) refuse("this call is bound to no connection, so it carries no credential");
     const bound = call.bound ?? refuse("unreachable");
@@ -188,10 +188,15 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
       // The App where it covers this read (a REST read of one repository it is installed on with the permission), else
       // the connection's own sign-in; a broken App fails the read rather than switch identity. A call bound to the App
       // (a write's recheck) reads as the owner where the App can't.
-      const need = conn.app && d.app && !a.graphql && (method === "GET" || method === "HEAD") ? appNeed(conn, method, url) : undefined;
+      const need = conn.app && !a.graphql && (method === "GET" || method === "HEAD") ? appNeed(conn, method, url) : undefined;
+      const mint = need ? d.mints?.[need.identity] : undefined;
       let minted: { token: string; app: string } | undefined;
-      if (need && d.app) minted = await d.app.token(need.target, need.permissions).catch((err: unknown) => refuse(`${bound.connection}'s App can't be used: ${err instanceof Error ? err.message : String(err)}`));
-      if (minted && need) asApp = { id: minted.app, target: need.target };
+      if (need && mint) minted = await mint.token(need.target, need.permissions).catch((err: unknown) => refuse(`${bound.connection}'s App can't be used: ${err instanceof Error ? err.message : String(err)}`));
+      // An App-only connection has no sign-in to fall back on: a read its App can't send is refused.
+      if (conn.app?.only && !minted) refuse(need ? `app_required: the ${need.identity} App is not installed on ${need.target}, or is not set up` : `app_required: ${bound.connection} is the ${conn.app.identity ?? "install"} App's alone, and this request is not a repository read it can send`);
+      if (minted && need) asApp = { id: minted.app, target: need.target, identity: need.identity };
+      // What the vendor echoes of the App's token is cut out of its answer, as a connection's own credential is.
+      if (minted) redact = minted.token;
       const creds = minted ? { authorization: `Bearer ${minted.token}` } : ((await d.credentials.headers(appOf(bound.account) !== undefined ? { connection: bound.connection, account: "default" } : bound)) ?? missing());
       for (const k of Object.keys(creds)) if (Object.keys(headers).some((h) => h.toLowerCase() === k.toLowerCase())) refuse(`header ${k} is the kernel's to set`);
       Object.assign(headers, creds);
@@ -342,7 +347,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       if (bytes && res.status >= 200 && res.status < 300) return { status: res.status, headers: cut.length ? Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, clean(v)])) : res.headers, body: "", body_base64: res.body.toString("base64"), ...(r.app ? { app: r.app.id } : {}) };
       const text = res.body.toString("utf8");
       // A refused App token is dropped, so the next read mints a fresh one; this read is never sent again as the owner.
-      if (r.app && (res.status === 401 || res.status === 403)) d.app?.forget(r.app.target);
+      if (r.app && (res.status === 401 || res.status === 403)) d.mints?.[r.app.identity]?.forget(r.app.target);
       return { status: res.status, headers: cut.length ? Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, clean(v)])) : res.headers, body: clean(text), ...(r.app ? { app: r.app.id } : {}) };
     } finally {
       e.done();

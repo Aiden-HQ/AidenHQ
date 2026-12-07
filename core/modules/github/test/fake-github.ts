@@ -81,7 +81,8 @@ export function fakeGithub() {
 }
 export type FakeGithub = ReturnType<typeof fakeGithub>;
 
-export const config = (c: Partial<{ orgs: string[]; coverage: string[]; repos: string[] }> = {}): Config => ({
+export const config = (c: Partial<{ orgs: string[]; coverage: string[]; repos: string[]; queued: string[] }> = {}): Config => ({
+  queued: async () => Object.fromEntries((c.queued ?? []).map((r) => [r.toLowerCase(), "k"])),
   orgs: async () => c.orgs ?? [],
   coverage: async () => c.coverage ?? [],
   repos: async () => c.repos ?? [],

@@ -195,9 +195,13 @@ const Connection = z
     // The install's code-host App as this connection's account `app` (docs/design/github-identity.md): a request whose path
     // under the base names a `target` (its one capture group, whole match) and a `routes` entry (the first whose `path`
     // matches whole) goes as the App, with that permission or every one of a list (read for GET and HEAD, else write), where it is installed on
-    // the target and has accepted it. Product-only.
+    // the target and has accepted it. Product-only. `identity`: which of the install's Apps signs (the code host's own, or the
+    // second one `checker`, whose key only an `only` connection reaches); `only`: the connection is the App's alone, so a read
+    // or write the App can't send is refused, never sent as the owner.
     app: z
       .strictObject({
+        identity: z.enum(["install", "checker"]).optional(),
+        only: z.literal(true).optional(),
         target: Regex,
         routes: z.array(z.strictObject({ path: Regex, permission: z.union([AppPermission, z.array(AppPermission).min(1).max(5)]) })).min(1),
       })
@@ -226,6 +230,7 @@ const Connection = z
   })
   .superRefine((c, ctx) => {
     if (c.app && c.transport.kind !== "http") ctx.addIssue({ code: "custom", path: ["app"], message: "app signs planned http requests: only an http connection can declare it" });
+    if (c.app?.only && !(c.transport.kind === "http" && c.transport.auth === "none")) ctx.addIssue({ code: "custom", path: ["app", "only"], message: "an App-only connection has no credential of its own: declare auth: none" });
     for (const [t, send] of Object.entries(c.sends)) {
       if (send.recheck && c.transport.kind !== "http") ctx.addIssue({ code: "custom", path: ["sends", t, "recheck"], message: "recheck runs before an http plan is sent: only an http connection's tool can declare it" });
     }
@@ -283,6 +288,8 @@ export const SettingDecl = z.strictObject({
   required: z.boolean().optional(),
   install: z.boolean().optional(),
   apply: z.enum(["live", "host"]).optional(),
+  // Modules that may also read it through settings.read: the change feed reads the repos a feature turns on.
+  read_by: z.array(z.string().min(1)).optional(),
   when: z.record(z.string(), SettingScalar).optional(),
 });
 export type SettingDecl = z.infer<typeof SettingDecl>;

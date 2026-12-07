@@ -6,9 +6,13 @@
 import type { Facts } from "./codehost.ts";
 import type { Settings } from "./settings.ts";
 
-export type Fix = "conflicts" | "ci" | "review";
+export type Fix = "conflicts" | "ci" | "review" | "carry";
+/** What the approval check said, as Ship reads it (approval-carry's verdict reason): `outage` and `pending` are the checker's to finish, `person` needs a person's approval, `substantive` is a change a person must see. */
+export type Carry = "outage" | "person" | "substantive";
 /** The code-made writes Ship makes at most once per head. */
 export type Ask = "retarget" | "update" | "rerun" | "unwedge" | "title";
+/** The writes kept in `asks`: the code-made ones above, and one resolve of the open review threads per head. */
+export type Asked = Ask | "resolve";
 export type Book = {
   state: "active" | "stopped" | "held" | "closed";
   head: string;
@@ -18,16 +22,22 @@ export type Book = {
   mergeAsked: string | null;
   ciRounds: number;
   /** How long ago (ms) each code-made write was asked at this head, and how many times it was asked. */
-  asked: Partial<Record<Ask, number>>;
-  tries: Partial<Record<Ask, number>>;
+  asked: Partial<Record<Asked, number>>;
+  tries: Partial<Record<Asked, number>>;
   /** The code-made writes GitHub took (their call delivered), by kind: only a re-run that happened starts a wait on it. */
-  landed: Partial<Record<Ask, boolean>>;
+  landed: Partial<Record<Asked, boolean>>;
   /** How many times the merge was asked at this head. */
   mergeAsks: number;
   /** The PR was moved onto the default branch: its base is brought in before it merges (until a new head shows it in). */
   retargeted: boolean;
-  /** The fix asked at this head: whether its task has ended (then it ended with nothing pushed). */
-  fixAsked: { fix: Fix; ended: boolean } | null;
+  /** The fix asked at this head (whatever it covered): whether its task has ended (then it ended with nothing pushed). */
+  fixAsked: { ended: boolean } | null;
+  /** What the approval check says while it fails (null when it doesn't, or the module isn't answering). */
+  carry: Carry | null;
+  /** The head the one smaller retry of the approval check was asked at; a later head that still fails is dismissed. */
+  carryHead: string | null;
+  /** The review threads (root comment ids) fix tasks of this hand-off were asked to answer: `before` at earlier heads (their push landed: Ship resolves them), `here` at this head (their task is still to push). */
+  threads: { before: number[]; here: { ids: number[]; ended: boolean } | null };
   /** The PR's head is in a fork: no fix of the Engineer's can be pushed there. */
   fork: boolean;
   /** The repo's regenerating workflow owed a run on this head (made by a conflict fix): its newest run, and the head's age. */
@@ -39,7 +49,11 @@ type HoldKind = "cap" | "stall" | "fork";
 export type Decision =
   | { kind: "idle"; why: string }
   | { kind: "done" }
-  | { kind: "fix"; fix: Fix }
+  | { kind: "fix"; fixes: Fix[] }
+  // The retry did not carry the approval: dismiss what could not be carried and ask a person to look again.
+  | { kind: "reapprove" }
+  // The review threads still open (a repo may require them resolved): by the root comment each resolve names.
+  | { kind: "resolve"; threads: number[] }
   | { kind: "ask"; ask: Ask; title?: string }
   | { kind: "merge" }
   // `quiet`: a merge GitHub would not make waits for a person on the PR itself; its task's agent is not woken (its push
@@ -74,11 +88,16 @@ export function conventionalTitle(title: string): string | undefined {
 }
 
 /** Whether a fix kind is asked of the Engineer now, and which comes first: a conflict hides the checks, checks hide comments. */
-export function wanted(s: Settings, f: Facts): Fix | undefined {
-  if (f.dirty && s.fix.includes("conflicts")) return "conflicts";
-  if (f.checks.state === "red" && s.fix.includes("ci")) return "ci";
-  if ((f.member_comments > 0 || f.open_findings > 0) && s.fix.includes("review")) return "review";
-  return undefined;
+export function wantedAll(s: Settings, f: Facts, b: Pick<Book, "carry" | "carryHead" | "threads">): Fix[] {
+  const out: Fix[] = [];
+  if (f.dirty && s.fix.includes("conflicts")) out.push("conflicts");
+  if (f.checks.state === "red" && s.fix.includes("ci")) out.push("ci");
+  // An open thread no task was asked to answer is asked for once; after that fix it is resolved, not fixed again.
+  const unasked = f.threads.some((t) => !b.threads.before.includes(t.comment) && !b.threads.here?.ids.includes(t.comment));
+  if ((f.member_comments > 0 || f.open_findings > 0 || unasked) && s.fix.includes("review")) out.push("review");
+  // The approval check could not carry the approval: one smaller retry at this head, before anyone is asked.
+  if (f.holds === "fail" && b.carry === "substantive" && (b.carryHead === null || b.carryHead === f.head)) out.push("carry");
+  return out;
 }
 
 const over = (cap: number | null, n: number) => cap !== null && n >= cap;
@@ -108,9 +127,14 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   // Nothing moves on the head it was retargeted at: the update's new head (or GitHub's word that there is nothing to bring in,
   // subscriber.ts `onOutcome`) ends the wait.
   if (b.retargeted) return b.asked.update === undefined ? update("it must take the default branch in") : behind();
-  const fix = wanted(s, f);
+  const fixes = wantedAll(s, f, b);
+  const fix = fixes[0];
   // A fix already asked at this head is waited for; one whose task ended with nothing pushed needs a person.
-  if (fix && b.fixAsked?.fix === fix) return b.fixAsked.ended ? { kind: "hold", hold: "stall", why: `the ${fix} fix ended without a new commit` } : { kind: "idle", why: `waiting for the ${fix} fix` };
+  if (fix && b.fixAsked) return b.fixAsked.ended ? { kind: "hold", hold: "stall", why: `the ${fixes.join(" and ")} fix ended without a new commit` } : { kind: "idle", why: `waiting for the ${fixes.join(" and ")} fix` };
+  // The retry did not carry the approval (a later head fails again): the approvals it could not carry are dismissed and a person is asked.
+  if (!fix && f.holds === "fail" && b.carry === "substantive" && b.carryHead !== null) return { kind: "reapprove" };
+  // The approval check is the checker's or a person's to finish, not Ship's: no re-run, no fix.
+  if (!fix && f.holds === "fail") return { kind: "idle", why: b.carry === "person" ? "waiting for a person's approval" : "the approval checker is judging this head" };
   if (fix === "ci") {
     const title = f.checks.failing.every((n) => n.toLowerCase() === TITLE_CHECK) ? conventionalTitle(f.title) : undefined;
     if (title) return again(b, "title", "the title fix", { kind: "ask", ask: "title", title }, "the title was fixed; its check runs again");
@@ -120,11 +144,24 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   }
   if (fix) {
     // The push gate can't verify an Engineer's push onto a fork's branch yet: a fork's fix is a person's.
-    if (b.fork) return { kind: "hold", hold: "fork", why: `it needs a ${fix} fix, and Ship can't push fixes to a fork` };
+    if (b.fork) return { kind: "hold", hold: "fork", why: `it needs a ${fixes.join(" and ")} fix, and Ship can't push fixes to a fork` };
     if (over(s.caps.rounds, b.rounds)) return { kind: "hold", hold: "cap", why: `the round cap (${s.caps.rounds}) is reached` };
     if (over(s.caps.wakes_per_head, b.wakes)) return { kind: "hold", hold: "cap", why: `the fixes asked at this head reached the cap (${s.caps.wakes_per_head})` };
-    if (fix === "ci" && over(s.caps.ci_rounds, b.ciRounds)) return { kind: "hold", hold: "cap", why: `the CI fix rounds reached the cap (${s.caps.ci_rounds})` };
-    return { kind: "fix", fix };
+    if (fixes.includes("ci") && over(s.caps.ci_rounds, b.ciRounds)) return { kind: "hold", hold: "cap", why: `the CI fix rounds reached the cap (${s.caps.ci_rounds})` };
+    return { kind: "fix", fixes };
+  }
+  // Review threads still open (a repo may require them resolved to merge): those a task answered at an earlier head are resolved, once
+  // per head; those asked at this head wait for their task; one that GitHub did not take, or none the token may resolve, is a person's.
+  if (f.threads.length) {
+    const here = b.threads.here;
+    if (here && f.threads.some((t) => here.ids.includes(t.comment))) return here.ended ? { kind: "hold", hold: "stall", why: "the review fix ended without a new commit" } : { kind: "idle", why: "waiting for the review fix" };
+    const mine = f.threads.filter((t) => b.threads.before.includes(t.comment));
+    if (!mine.length) return { kind: "idle", why: "review threads are open and this repo's fixes don't cover them" };
+    const can = mine.filter((t) => t.canResolve);
+    if (!can.length) return { kind: "hold", hold: "stall", why: "a review thread is open and Ship can't resolve it: a person resolves it" };
+    if (b.asked.resolve === undefined) return { kind: "resolve", threads: can.map((t) => t.comment) };
+    if (b.asked.resolve >= LAND_MS) return { kind: "hold", hold: "stall", why: "a review thread is still open after Ship resolved it: a person resolves it" };
+    return { kind: "idle", why: "the review threads are being resolved" };
   }
   if (f.checks.state === "pending") {
     // Only a re-run GitHub took starts the wait for a hold; one refused (no stuck job yet: checks still really running) is
@@ -136,7 +173,8 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   if (f.checks.state !== "green") return { kind: "idle", why: "a check is red and this repo's fixes don't cover it" };
   // Behind a branch that requires up-to-date PRs, or a repo that keeps every PR current: GitHub's update branch, once per head.
   if (f.behind) return behind();
-  if (s.rebase === "behind" && !b.fork && b.asked.update === undefined) return { kind: "ask", ask: "update" };
+  // After a person approved, no optional update: each push cancels an approval a repo's rules may count.
+  if (s.rebase === "behind" && !f.approved && !b.fork && b.asked.update === undefined) return { kind: "ask", ask: "update" };
   // The code host's own verdict (checks, code review, receipts, the merge queue) comes first: a merge is asked only when it says merge.
   if (!f.ready) return { kind: "idle", why: "waiting for the code host's merge verdict" };
   // A repo code review doesn't watch has no tier: its own `unwatched` rule says whether Ship merges it.
@@ -153,9 +191,12 @@ export function statusLine(d: Decision | { kind: "adopted" } | { kind: "stopped"
     case "adopted":
     case "fix":
     case "ask":
+    case "resolve":
       return "Ship is taking this pull request to merge: it fixes conflicts, red checks and review comments, and merges once everything passes. Add the `ship:stop` label to stop it.";
     case "merge":
       return "Ship asked to merge this pull request: everything passed at its current head.";
+    case "reapprove":
+      return "Ship asked for a fresh review of this pull request: the approval check could not carry the earlier approval to its current head. A person's new approval resumes it.";
     case "hold":
       return `Ship stopped working on this pull request: ${d.why}. A new commit or a new hand-off (the \`ship\` label or \`/ship\`) resumes it.`;
     case "stopped":

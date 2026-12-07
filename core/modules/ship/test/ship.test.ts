@@ -725,3 +725,147 @@ test("a PR GitHub won't queue because it is part of a stack holds for a person, 
   expect(calls(held, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("a person queues it") })]);
   expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("part of a stack") });
 });
+
+// Approval carry-forward: Ship's side. The approval-carry module is a stand-in that answers the verdict reads and records the dismissal.
+const dismiss = (n: number, head: string) => expect.objectContaining({ kind: "call", connection: "approval_carry", tool: "approval_carry_dismiss", args: { repo: REPO, number: n, head } });
+
+test("after a person approved, Ship makes no optional update from the base; unapproved it asks once; a required one still goes", async () => {
+  h = await shipWorld();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { rebase: "behind" } } });
+  await h.facts({ approved: true });
+  expect(calls(await feed(h, event("pull_request.labeled", { number: 70, label: "ship", actor: "maya" })), "pr_update_branch")).toEqual([]);
+  await h.facts({ approved: false });
+  expect(calls(await feed(h, event("check_run.completed", { head: "h1", prs: [70] })), "pr_update_branch")).toEqual([expect.objectContaining({ repo: REPO, number: 70 })]);
+  await h.facts({ approved: true, behind: true, head: "h2" });
+  expect(calls(await feed(h, event("pull_request.synchronize", { number: 70, head: "h2" })), "pr_update_branch")).toEqual([expect.objectContaining({ repo: REPO, number: 70, head: "h2" })]);
+});
+
+test("everything blocking at one moment goes to the Engineer as one task", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ dirty: true, checks: { state: "red", failing: 1 }, member_comments: 2 });
+  const out = await throughRepair(h, event("pull_request.labeled", { number: 71, label: "ship", actor: "maya" }));
+  expect(tasks(out)).toEqual([expect.objectContaining({ title: expect.stringContaining("fix conflicts and ci and review"), markers: [`ship:fix:${REPO}#71:h1:g1:conflicts+ci+review`] })]);
+  expect((await rows(h, "select rounds from mod_ship.adoptions"))[0]?.rounds).toBe(1);
+});
+
+test("a failing approval check is no CI work: one smaller retry, then the dismissal and a hold for a person", async () => {
+  h = await shipWorld({ carry: true });
+  await h.setting("ship", ship);
+  const failing = { pass: false, why: "a change since maya's approval needs a person" };
+  await h.carry({ status: { reason: "substantive" }, verify: failing });
+  await h.facts({ approved: true, holds: "fail" });
+  const first = await feed(h, event("pull_request.labeled", { number: 72, label: "ship", actor: "maya" }));
+  expect(calls(first, "pr_rerun")).toEqual([]);
+  expect(tasks(first)).toEqual([expect.objectContaining({ title: expect.stringContaining("fix carry"), markers: [`ship:fix:${REPO}#72:h1:g1:carry`], body: expect.stringContaining("as small as it can be") })]);
+  // The retry pushed h2 and the check still fails: the uncovered approvals are dismissed, once, and a person is asked.
+  await h.facts({ approved: true, holds: "fail", head: "h2" });
+  const second = await feed(h, event("pull_request.synchronize", { number: 72, head: "h2" }));
+  expect(tasks(second)).toEqual([]);
+  expect(calls(second, "approval_carry_dismiss")).toEqual([{ repo: REPO, number: 72, head: "h2" }]);
+  expect(second).toContainEqual(dismiss(72, "h2"));
+  expect((await rows(h, "select state, held_for from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_for: "reapprove" });
+  // A fresh approval lands at the same head, and the check passes: the PR resumes with no new hand-off and merges (verified).
+  await h.carry({ status: { reason: "ok" } });
+  await h.facts({ approved: true, holds: "pass", head: "h2" });
+  const resumed = await feed(h, event("pull_request_review.submitted", { number: 72, state: "APPROVED", head: "h2" }));
+  expect((await rows(h, "select state, held_for from mod_ship.adoptions"))[0]).toEqual({ state: "active", held_for: null });
+  expect(without(resumed, "pr_note")).toEqual([merge(72, "h2")]);
+  expect((await h.carried()).verifies.at(-1)).toEqual({ repo: REPO, number: 72, head: "h2" });
+});
+
+test("the observe context never makes work: neutral beside green, Ship merges as before and never dismisses", async () => {
+  h = await shipWorld({ carry: true });
+  await h.setting("ship", ship);
+  await h.facts({ holds: "observe", approved: true });
+  const out = await feed(h, event("pull_request.labeled", { number: 73, label: "ship", actor: "maya" }));
+  expect(without(out, "pr_note")).toEqual([merge(73, "h1")]);
+  expect(tasks(out)).toEqual([]);
+  expect((await h.carried()).dismissals).toEqual([]);
+});
+
+test("Ship re-checks the approval verdict right before it merges: a changed binding sends nothing, a matching one merges once", async () => {
+  h = await shipWorld({ carry: true });
+  await h.setting("ship", ship);
+  await h.facts({ approved: true, holds: "pass" });
+  await h.carry({ verify: { pass: false, why: "the approval check does not match the pull request as it stands now" } });
+  const stale = await feed(h, event("pull_request.labeled", { number: 74, label: "ship", actor: "maya" }));
+  expect(without(stale, "pr_note")).toEqual([]);
+  expect((await h.carried()).verifies).toEqual([{ repo: REPO, number: 74, head: "h1" }]);
+  await h.carry({ verify: { pass: true, why: "ok" } });
+  const fresh = await feed(h, event("check_run.completed", { head: "h1", prs: [74] }));
+  expect(without(fresh, "pr_note")).toEqual([merge(74, "h1")]);
+});
+
+test("a judge outage is not carry work: Ship idles, and the PR merges once the check passes", async () => {
+  h = await shipWorld({ carry: true });
+  await h.setting("ship", ship);
+  await h.carry({ status: { reason: "outage" }, verify: { pass: false, why: "the approval checker could not rate the change" } });
+  await h.facts({ approved: true, holds: "fail" });
+  const idle = await feed(h, event("pull_request.labeled", { number: 75, label: "ship", actor: "maya" }));
+  expect(without(idle, "pr_note")).toEqual([]);
+  expect((await h.carried()).dismissals).toEqual([]);
+  await h.carry({ status: { reason: "ok" }, verify: { pass: true, why: "ok" } });
+  await h.facts({ approved: true, holds: "pass" });
+  expect(without(await feed(h, event("check_run.completed", { head: "h1", prs: [75] })), "pr_note")).toEqual([merge(75, "h1")]);
+});
+
+test("open review threads: one fix names them, and after its push Ship resolves each once and merges nothing while one is open", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ holds: "pass", threads: [{ id: "T1", comment: 101 }, { id: "T2", comment: 102 }] });
+  const first = await feed(h, event("pull_request.labeled", { number: 76, label: "ship", actor: "maya" }));
+  expect(tasks(first)).toEqual([expect.objectContaining({ title: expect.stringContaining("fix review"), body: expect.stringContaining("101, 102") })]);
+  // While that task has not pushed, nothing is resolved: the threads wait for their fix.
+  expect(calls(await feed(h, event("pull_request_review_comment.created", { number: 76 })), "pr_resolve_thread")).toEqual([]);
+  // A push that came while the task was still open is not its answer: nothing is resolved, and no second task is filed.
+  await h.facts({ holds: "pass", threads: [{ id: "T1", comment: 101 }, { id: "T2", comment: 102 }], head: "h2" });
+  const meanwhile = await feed(h, event("pull_request.synchronize", { number: 76, head: "h2" }));
+  expect(tasks(meanwhile)).toEqual([]);
+  expect(calls(meanwhile, "pr_resolve_thread")).toEqual([]);
+  // Once the task ended, its threads are resolved.
+  await h.db.owner.pool.query("update mod_ship.fixes set ended = true");
+  const pushed = await feed(h, event("pull_request_review_comment.created", { number: 76 }));
+  expect(tasks(pushed)).toEqual([]);
+  expect(await h.resolved()).toEqual([]);
+  expect(calls(pushed, "pr_resolve_thread")).toEqual([{ repo: REPO, number: 76, comment: 101 }, { repo: REPO, number: 76, comment: 102 }]);
+  expect(without(pushed, "pr_note", "pr_resolve_thread")).toEqual([]);
+  // Asked once per head. A thread nobody was asked to answer (one added since) is asked for, not resolved.
+  expect(calls(await feed(h, event("pull_request_review_comment.created", { number: 76 })), "pr_resolve_thread")).toEqual([]);
+  await h.facts({ holds: "pass", threads: [{ id: "T4", comment: 104 }], head: "h3" });
+  const added = await feed(h, event("pull_request.synchronize", { number: 76, head: "h3" }));
+  expect(calls(added, "pr_resolve_thread")).toEqual([]);
+  expect(tasks(added)).toEqual([expect.objectContaining({ body: expect.stringContaining("104") })]);
+  // One the token can't resolve, once its fix landed, is a person's.
+  await h.db.owner.pool.query("update mod_ship.fixes set ended = true");
+  await h.facts({ holds: "pass", threads: [{ id: "T4", comment: 104, canResolve: false }], head: "h4" });
+  await feed(h, event("pull_request.synchronize", { number: 76, head: "h4" }));
+  expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toMatchObject({ state: "held", held_why: expect.stringContaining("resolve") });
+});
+
+test("without the approval check an open thread is no work: a ready PR merges as it always did", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ threads: [{ id: "T9", comment: 109 }] });
+  const out = await feed(h, event("pull_request.labeled", { number: 78, label: "ship", actor: "maya" }));
+  expect(without(out, "pr_note")).toEqual([merge(78, "h1")]);
+  expect(tasks(out)).toEqual([]);
+});
+
+test("a failed approval check the module no longer enforces is an old result: Ship merges, as after the teardown order", async () => {
+  h = await shipWorld({ carry: true });
+  await h.setting("ship", ship);
+  await h.carry({ verify: { pass: true, why: "approval carry-forward is not on for this repository" }, status: { reason: "substantive" } });
+  await h.facts({ approved: true, holds: "fail" });
+  const out = await feed(h, event("pull_request.labeled", { number: 79, label: "ship", actor: "maya" }));
+  expect(tasks(out)).toEqual([]);
+  expect(without(out, "pr_note")).toEqual([merge(79, "h1")]);
+  expect((await h.carried()).dismissals).toEqual([]);
+});
+
+test("Ship loads and merges with no approval-carry module installed", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ approved: true });
+  expect(without(await feed(h, event("pull_request.labeled", { number: 77, label: "ship", actor: "maya" })), "pr_note")).toEqual([merge(77, "h1")]);
+});

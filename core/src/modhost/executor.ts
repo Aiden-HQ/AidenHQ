@@ -4,7 +4,7 @@ import { z } from "zod";
 import { AgentId, AttemptId, Authority, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor } from "../writes/index.ts";
-import { appOf, planNeed, type AppMint } from "./app-account.ts";
+import { appOf, planNeed, type AppMints } from "./app-account.ts";
 import type { CredentialStore } from "./credentials.ts";
 import { TOKEN_SLOT, type Credentials } from "./host-api.ts";
 import type { Mcp, McpOutcome } from "./mcp.ts";
@@ -30,8 +30,8 @@ type Deps = {
   // The header credentials every vendor call signs with, and the store that holds a path token's value.
   credentials: Credentials;
   creds: CredentialStore;
-  // The install's code-host App, for writes filed as a connection's account `app`.
-  app?: AppMint;
+  // The install's Apps, for writes filed as a connection's account `app`.
+  mints?: AppMints;
   // Holds the Web Push VAPID key.
   vault: Vault;
   timeoutOf(connection: string): number;
@@ -323,11 +323,14 @@ export function createExecutor(d: Deps): Executor {
     // A write filed as the App goes as the App or not at all: no answer here, nor GitHub's refusal later, sends it as the owner.
     const filedAs = appOf(r.account);
     const app = filedAs !== undefined ? planNeed(c, rendered.data.requests) : undefined;
+    // An App-only connection's write is always filed as its App.
+    if (c.app?.only && filedAs === undefined) return failed(`${r.connection} is its App's alone, and this write was not filed as it, so nothing was sent`);
     if (filedAs !== undefined) {
-      if (!app || !d.app || !c.app) return failed(`${r.connection}'s App can't send this write, so nothing was sent`);
+      const mint = app ? d.mints?.[app.identity] : undefined;
+      if (!app || !mint || !c.app) return failed(`${r.connection}'s App can't send this write, so nothing was sent`);
       let minted: { token: string; app: string } | undefined;
       try {
-        minted = await d.app.token(app.target, app.permissions);
+        minted = await mint.token(app.target, app.permissions);
       } catch (err) {
         return failed(`${r.connection}'s App can't be used, so nothing was sent: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -419,7 +422,7 @@ export function createExecutor(d: Deps): Executor {
         // Redacted before it is cut, so a token cut in two can't slip through.
         const shown = redact(text).slice(0, 300);
         // A refused App reads its installation again before the next filing chooses who sends.
-        if (app && (res.status === 401 || res.status === 403)) d.app?.forget(app.target);
+        if (app && (res.status === 401 || res.status === 403)) d.mints?.[app.identity]?.forget(app.target);
         if (i === 0 && (res.status === 401 || res.status === 403 || noEffect(c, { status: res.status, error: text }))) return failed(`the vendor refused the write: ${res.status} ${shown}`);
         return { outcome: "unknown", why: `the vendor answered ${res.status} to request ${i}: ${shown}`, sent };
       }

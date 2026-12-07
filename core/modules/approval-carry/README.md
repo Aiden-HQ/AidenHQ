@@ -34,7 +34,7 @@ needs the repository in the install's scope.
 
 The check is posted by its own GitHub App, so a ruleset can pin the required check to it and nothing else can post a passing
 result. Create an App with these permissions: checks (write), pull requests (write), contents (read) and metadata (read). Install
-it on the repository, and paste its id and key through the GitHub module's `checker-app` setup flow. The App also needs the
+it on the repository, and paste its App ID and private key in the GitHub module's `checker-app` setup flow (the GitHub module's set-up page in the Board, `#/connections/setup/github`). It must be a different App from the install's own (a ruleset pins the required check to this App's identity, so the two must not share one). The App also needs the
 repository's review-dismissal grant for `approval_carry_dismiss`.
 
 The module reads and writes only through the GitHub module's App-only connection `github_checker`; it never sees the key.
@@ -65,7 +65,7 @@ group is checked again whenever a member's verdict changes.
 ## Teardown order
 
 The check is required, so if the module is down a PR waits (fail-closed). Stop requiring the check, then turn the module off,
-then remove the App.
+then remove the App. A check the module left failed on an open PR's head stays red until that PR gets a new commit or its checks re-run; Ship, finding the module no longer enforcing, stops treating it as work and the code host's merge rule reports it as a failed check for a person.
 
 ## New installs
 
