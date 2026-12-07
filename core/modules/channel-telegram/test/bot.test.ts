@@ -347,7 +347,17 @@ test("a connected bot that is not paired yet is still offered its setup", async 
   h = await botWorld();
   const x = h;
   const decl = declsOf(x.host.registry.modules.values(), undefined).find((d) => d.name === "telegram_bot");
-  expect(decl?.pairs).toBe(true);
+  expect(decl?.pairs).toBe("telegram_bot");
+}, 60_000);
+
+test("a code unused for a minute is stalled, with nothing observed where the connection declares no pair_stalled", async () => {
+  h = await botWorld();
+  const x = h;
+  const r = await x.host.pairing.mint("telegram_bot");
+  if ("kind" in r) throw new Error(r.why);
+  expect(await x.host.pairing.status("telegram_bot")).toEqual({ paired: false });
+  await x.db.owner.pool.query("update core.pairing_codes set expires_at = expires_at - interval '2 minutes' where connection = 'telegram_bot' and used_at is null");
+  expect(await x.host.pairing.status("telegram_bot")).toEqual({ paired: false, stalled: { observed: [] } });
 }, 60_000);
 
 const press = (callback: string, extra: Record<string, unknown> = {}) => [{ position: "9", kind: "callback", actor: { kind: "connector", attestedOwner: true }, body: { text: callback, data: { callback, ...extra } }, source: "telegram_bot" }];

@@ -142,6 +142,9 @@ connections:
       slack_complete_file_upload:
         none: finishes a file upload the owner's account started; it carries no message text
     attests: true
+    # The owner pairs by sending the bot a code in a DM (the link opens that DM); what the module saw of a code that did not pair.
+    pair_link: slack_live.pair_link
+    pair_stalled: slack_live.pair_stalled
     accounts: many
     # The source reads the Web API (slack.com) with the same sign-in the MCP url (mcp.slack.com) uses.
     hosts:
@@ -153,6 +156,8 @@ connections:
       read:
         - slack_owner
         - slack_channel_context
+        - pair_link
+        - pair_stalled
       write:
         - channel_memory
       destructive: []
@@ -489,7 +494,16 @@ setup_flows:
           {#app} Open **Basic Information**, scroll to **App-Level Tokens**, press **Generate Token and Scopes**, add the scope `connections:write`, press **Generate** and paste the token (it starts xapp-) below. Slack has no API that makes this token, so it is the one copy by hand.
       - id: pair
         kind: wait
+        pairs: slack
+        pending_on: slack_bot
+        title: Pair with the bot
+        check:
+          - 'App Home: Messages Tab is on and "Allow users to send Slash commands and messages from the messages tab" is ticked'
+          - 'Event Subscriptions lists message.im (an app made before this page needs "Update my app" and a reinstall)'
+          - A workspace admin has approved the install
         text: |
+          Open the DM with the bot and send it the code below as your message. That DM becomes your chat with Aiden.
+
           The bot's `@handle` is fixed when the app is first installed: this app is named after this instance, so it won't collide with another AidenHQ bot in the same workspace. Renaming it later changes only the label, not the handle.
 
           > **Don't turn on token rotation when the bot and the sign-in share one app.** Slack's **Token Rotation** (`oauth_config.token_rotation_enabled` in the app's manifest) rotates every token the app issues, the bot token (`xoxb-`) included. The bot reads its token once and never refreshes it, so after a rotation the bot's posts and replies stop working until you paste the new token here.
@@ -506,6 +520,10 @@ setup_flows:
         secret: slack_signing_secret
       - id: pair
         kind: wait
+        pairs: slack
+        pending_on: slack_bot
+        title: Pair with the bot
+        text: Open the DM with the bot and send it the code below as your message. That DM becomes your chat with Aiden.
 prompts:
   - id: slack-threads
     file: prompts/slack-threads.md

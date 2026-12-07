@@ -288,4 +288,17 @@ describe("oauth scope groups", () => {
     expect(errorsOf(withScopes({ always: ["read"], optional: { write: ["post"] }, labels: { nope: "x" } })).join("\n")).toContain("nope is not one of the optional scope groups");
     expect(errorsOf(withScopes({ always: ["read"], optional: { write: ["post"] }, recommended: ["nope"] })).join("\n")).toContain("nope is not one of the optional scope groups");
   });
+
+  test("pairing declarations name read tools of the module, and a pairing step's extras belong to a step that pairs", () => {
+    const two = (over: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+      base({ connections: { demo: conn({ attests: true, tools: { read: ["list"], write: [], destructive: [] }, sends: {}, ...over }), other: conn({ tools: { read: ["link"], write: [], destructive: [] }, sends: {} }) }, ...extra });
+    expect(errorsOf(two({ pair_link: "list", pair_stalled: "other.link" }))).toEqual([]);
+    expect(errorsOf(two({ pair_link: "other.nope" })).join()).toContain("pair_link other.nope must be a read tool of one of this module's connections");
+    expect(errorsOf(two({ pair_stalled: "missing" })).join()).toContain("pair_stalled missing must be a read tool of an attesting connection");
+    expect(errorsOf(base({ connections: { demo: conn({ tools: { read: ["list"], write: [], destructive: [] }, sends: {}, pair_stalled: "list" }) } })).join()).toContain("must be a read tool of an attesting connection");
+    const flow = (step: Record<string, unknown>) => ({ setup_flows: [{ id: "f", label: "F", steps: [{ id: "pair", kind: "wait", ...step }] }] });
+    expect(errorsOf(two({}, flow({ pairs: "demo", pending_on: "other", check: ["Check the thing"] })))).toEqual([]);
+    expect(errorsOf(two({}, flow({ pairs: "demo", pending_on: "nope" }))).join()).toContain("nope must be one of this module's connections");
+    expect(errorsOf(two({}, flow({ check: ["Check the thing"] }))).join()).toContain("pending_on and check belong to a step that pairs");
+  });
 });

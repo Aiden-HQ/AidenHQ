@@ -9,6 +9,7 @@ import { rates as shared, type Rates } from "./rate.ts";
 import { linkReads, productReads, productWrites } from "./product.ts";
 import { reads as coreReads } from "./reads.ts";
 import { proveRepair, repairReads, repairWrites } from "./repair.ts";
+import { setupReads, setupWrites } from "./setup.ts";
 import { statusWrites } from "./status.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
 import { sourceOp } from "./source-op.ts";
@@ -26,8 +27,8 @@ const LINK = "github_report_link";
 
 // `rates`: the worker's one record of GitHub's budgets, shared with the source (a test passes its own).
 export function github(api: Api, rates: Rates = shared): ModuleDef {
-  const reads: Record<string, Read> = { ...coreReads, ...productReads, ...maintainerReads, ...codehostReads, ...upkeepReads, ...repairReads, ...waitReads };
-  const writes: Record<string, Write> = { ...coreWrites, ...productWrites, ...maintainerWrites, ...statusWrites, ...codehostWrites, ...upkeepWrites, ...repairWrites };
+  const reads: Record<string, Read> = { ...coreReads, ...productReads, ...maintainerReads, ...codehostReads, ...upkeepReads, ...repairReads, ...setupReads, ...waitReads };
+  const writes: Record<string, Write> = { ...coreWrites, ...productWrites, ...maintainerWrites, ...statusWrites, ...codehostWrites, ...upkeepWrites, ...repairWrites, ...setupWrites };
   const ctxOf = (ctx: HostApi): Ctx => ({ gh: client(ctx, api, rates), ctx });
   // A refusal is the agent's to read; GitHub's own errors pass through with their status in the words.
   const words = async <T>(f: () => Promise<T>): Promise<T> => {

@@ -94,7 +94,7 @@ worker:
 # review reads its PR's head and base with github_issue_read (code takes those fields alone).
 calls:
   as: review-status
-  github: [github_pr_files, github_issue_read, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment]
+  github: [github_pr_files, github_issue_read, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment, setup_pending, pr_setup]
 # The commit status is written only by this module's own subscriber (the `calls` grant above), never by an agent that reads
 # untrusted pull request text.
 # The module's own event: a head's verdict may have changed, so its aidenhq/review commit status is set again (src/status.ts).
@@ -146,7 +146,7 @@ checks:
     title: the code review
     # target: pr, or tree (the whole repo at head); the spec carries the merge base, the repo's ignore globs and max_nits, and the
     # PR's still-open findings (previous*) for a recheck. `result` is the Review JSON.
-    spec: { base: merge_base, run: text, incremental_from: merge_base, pr: text, target: text, option: text, lens: text, combo: json, focus: text, previous: json, previous_b: json, previous_c: json, previous_d: json, previous_e: json, previous_f: json, intent: text, threads: text, area: json, area_map: json, unseen: json }
+    spec: { base: merge_base, run: text, incremental_from: merge_base, pr: text, target: text, option: text, lens: text, setup_files: json, combo: json, focus: text, previous: json, previous_b: json, previous_c: json, previous_d: json, previous_e: json, previous_f: json, intent: text, threads: text, area: json, area_map: json, unseen: json }
     model: true
     result: true
     keep: true
@@ -198,6 +198,9 @@ agents:
         - github_pr_review
         - github_pr_line_comment
         - github_issue_comment
+        # deepsec's setup PR and the open one it waits on (src/setup.ts).
+        - setup_pending
+        - pr_setup
   reviewer-manager:
     name: Max
     title: Sets up code review when the owner asks, starts one-off reviews and answers questions on its reviews.
@@ -235,4 +238,6 @@ agents:
         - github_issue_read
         - github_pr_threads
         - github_issue_comment
+        # The open deepsec setup PR, which a repository audit it starts hands to deepsec (src/setup.ts).
+        - setup_pending
     effort: high
