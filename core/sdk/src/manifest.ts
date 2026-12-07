@@ -180,7 +180,7 @@ const Connection = z
     guide: z.string().optional(),
     lead: z.record(z.string(), z.string()).optional(),
     deny: Regex.optional(),
-    timeout_s: z.number().int().positive().max(180, "timeout_s is at most 180").optional(),
+    timeout_s: z.number().int().positive().max(300, "timeout_s is at most 300").optional(),
     returns: z.enum(["trusted", "untrusted"]).default("untrusted"),
     read_hint: z.enum(["trust", "ignore"]).default("trust"),
     attests: z.boolean().optional(),

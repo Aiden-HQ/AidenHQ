@@ -152,7 +152,7 @@ export type ModuleHost = {
 };
 
 // A tool call's bound unless its connection sets `timeout_s`: the manifest's own ceiling, so a slow vendor tool is not cut early.
-const TOOL_MS = 180_000;
+const TOOL_MS = 300_000;
 
 /** The secrets the owner may paste for a module: its host-bound `secrets`, its sign-in clients' values and its setup
  *  flows' paste steps. */
