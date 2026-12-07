@@ -8,7 +8,7 @@ import type { ModuleFacts, Settings, SettingsPorts } from "../settings/index.ts"
 // and a module reaches its own settings through `settings.read` (its own keys, plus the core settings it may phrase its
 // answers in) and `settings.save` (a writer tool's change, `moduleSave`'s rules).
 
-// How times read to the owner: any module with settings may read these.
+// How times read to the owner: any module may read these, settings of its own or none.
 const TIME_CORE: readonly string[] = ["timezone", "time_format"];
 // Who the owner is: an official or local module's, never a third-party one's.
 const OWNER_CORE: readonly string[] = ["owner_name", "owner_email"];
@@ -17,7 +17,6 @@ const Read = z.strictObject({ keys: z.array(z.string().min(1)).max(100) });
 // `base`: the revision the tool computed its value from, so a change made since is refused rather than overwritten.
 const Save = z.strictObject({ changes: z.array(z.strictObject({ key: z.string().min(1), value: z.unknown(), base: z.number().int().min(0).optional() })).min(1).max(50) });
 
-const hasSettings = (m: LoadedModule) => Object.keys(m.manifest.settings ?? {}).length > 0;
 
 function factsOf(m: LoadedModule): ModuleFacts {
   const connections = Object.entries(m.manifest.connections ?? {});
@@ -71,7 +70,7 @@ export function bindSettingsHostFns(host: ModuleHost, settings: Settings, ws: Wo
       const rows = await settings.read(ws, keys.map((key) => ({ kind: "setting" as const, key })));
       return Object.fromEntries(rows.map((r) => [r.key.replace(/^setting:/, ""), { value: r.value, rev: r.rev }]));
     },
-    hasSettings,
+    () => true,
   );
   host.registerHostFn(
     "settings.save",

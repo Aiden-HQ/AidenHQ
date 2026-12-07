@@ -21,6 +21,7 @@ import { marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type In
 import type { AdapterPairing } from "./adapter-client.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
+import { pairing, pairingFns, type Pairing } from "./pairing.ts";
 import { signins, type Signin } from "./signin.ts";
 import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
 import { reportModuleStatus, reportStatus } from "./status.ts";
@@ -44,6 +45,7 @@ export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox
 export { describeCron, isRefusal as isScheduleRefusal, minGapOf, MIN_GAP_MINUTES, parseSchedule } from "./schedule.ts";
 export { moduleServices, serviceSettings } from "./services.ts";
 export { mountSignin, type Signin } from "./signin.ts";
+export { PAIR_CODE_MS, type Pairing } from "./pairing.ts";
 export { exportTree, MODULE_LIMITS, shareFns, type Exported, type Finding, type MarketplaceHeads, type RepoTrees, type Sensitive } from "./share.ts";
 export { reportModuleStatus, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
 export { oversized } from "./tools.ts";
@@ -115,6 +117,8 @@ export type ModuleHost = {
   // An organisation's shared values over the owner's own, all or nothing: `set` keeps the owner's value aside the first
   // time; `unset` puts it back (one the owner pasted since stays). A failed write restores everything it touched.
   shareSecrets(set: { module: string; secret: string; value: string }[], unset: { module: string; secret: string }[]): Promise<{ ok: true } | Refusal>;
+  // Code pairing: the owner's identity on an attesting connection (pairing.ts).
+  pairing: Pairing;
   // The runtime's review hook, with each destructive tool's declared `review` applied first.
   review(inner: ReviewHook): ReviewHook;
   registerHostFn(name: string, args: z.ZodType, run: (call: LiveCall, args: unknown) => Promise<unknown>, declared: HostFn["declared"]): void;
@@ -399,6 +403,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   })) fns.set(k, f);
   for (const [k, f] of shareFns({ store, ws: o.ws, vault: o.vault, ...(o.repos ? { repos: o.repos } : {}), ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}) })) fns.set(k, f);
   for (const [k, f] of serviceFns({ urlOf: o.serviceUrl ?? defaultServiceUrl })) fns.set(k, f);
+  for (const [k, f] of Object.entries(pairingFns({ store, ws: o.ws, registry }))) fns.set(k, f);
   // The entries other modules contribute to one of the calling module's own points.
   fns.set("points.read", {
     args: z.object({ point: z.string() }),
@@ -570,6 +575,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         return { kind: "refused", code: "refused", why: `the organisation's values could not be saved: ${e instanceof Error ? e.message : String(e)}` };
       }
     },
+    pairing: pairing({ store, ws: o.ws, registry }),
     review: (inner) => async (r) => {
       // This host's workspace only; a write it can't find there goes to the owner, the strictest rule.
       const { rows } = await store.pool.query(
