@@ -16,7 +16,7 @@ import { cap, fence } from "./fence.ts";
 import { parse, type ParseTurn } from "./parse.ts";
 import { suspends, type Item, type ToolView } from "./render.ts";
 import type { CodeSession } from "../sandbox/index.ts";
-import type { AppRequestPort, DeployPort, PageFetch, SetupGuidePort } from "./core-kit.ts";
+import type { DeployPort, PageFetch, SetupGuidePort } from "./core-kit.ts";
 import type { StreamBus } from "./stream.ts";
 import { billedTurn } from "./billing.ts";
 import { coreToolOf, refOf, runCore, sideCall, type BilledCall, type Status, type ToolEnv } from "./tools.ts";
@@ -60,8 +60,6 @@ type BodyDeps = ContextDeps & {
   // The coding tool, when the core runs a launcher: a granted tool whose call spans journal steps and a wait.
   code?: CodeSession;
   isolated?: IsolatedRun;
-  // Files the owner's access request for an app in the apps platform, when one is loaded.
-  appRequest?: AppRequestPort;
   setupGuide?: SetupGuidePort;
   fetchPage?: PageFetch;
   deploy?: DeployPort;
@@ -184,7 +182,6 @@ export function createBody(d: BodyDeps): AttemptBody {
         scope,
         ...(taskSince ? { taskSince } : {}),
         ...(d.isolated ? { isolated: d.isolated } : {}),
-        ...(d.appRequest ? { appRequest: d.appRequest } : {}),
         ...(d.setupGuide ? { setupGuide: d.setupGuide } : {}),
         ...(d.fetchPage ? { fetchPage: d.fetchPage } : {}),
         ...(d.deploy ? { deploy: d.deploy } : {}),

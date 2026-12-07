@@ -26,7 +26,8 @@ import { bindAppHostFns, retireApps, type AppsHost } from "./apps.ts";
 import { appImages, launcherBuilds } from "./app-images.ts";
 import { bindPreviewHostFns } from "./app-previews.ts";
 import { bindAppDataHostFns } from "./apps-data.ts";
-import { mountAppRequests, ownerAppRequest } from "./app-requests.ts";
+import { mountAppRequests } from "./app-requests.ts";
+import { bindOwnerWords } from "./owner-words.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { declsOf, seedProviders, setupFlows, startBoard, type BoardOpts } from "./board.ts";
 import { boxAppSessions } from "./app-sessions.ts";
@@ -288,7 +289,7 @@ export async function startCore(
     sb && git && launcher
       ? codeSession({ store, codeHost: sb.codeHost, git, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, limits, launcher, boxUrl: sb.launcher.boxUrl, baseImage: sb.image, now, ...(sb.harness ? { harness: sb.harness } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) })
       : undefined;
-  const loop = deps.loop?.({ store, billing, ...(host ? { host: { modules: host.loaded, skills: host.skills, appRequest: ownerAppRequest(host), setupGuide: (module) => setupGuide({ flows: (m) => setupFlows(host, m), connection: (m) => declsOf(host.registry.modules.values(), boardHttps ? new URL(boardHttps) : undefined).find((c) => c.module === m && c.signin)?.name, status: host.signin.status }, module, new URL(deps.board?.origin ?? "http://localhost").host) } } : {}), ...(code ? { code } : {}) });
+  const loop = deps.loop?.({ store, billing, ...(host ? { host: { modules: host.loaded, skills: host.skills, setupGuide: (module) => setupGuide({ flows: (m) => setupFlows(host, m), connection: (m) => declsOf(host.registry.modules.values(), boardHttps ? new URL(boardHttps) : undefined).find((c) => c.module === m && c.signin)?.name, status: host.signin.status }, module, new URL(deps.board?.origin ?? "http://localhost").host) } } : {}), ...(code ? { code } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
   // An imported write's self-task runs its obligation, every other task the loop.
@@ -329,6 +330,7 @@ export async function startCore(
   const origin = deps.board?.origin;
   const base = { now: deps.now ?? (() => new Date()), attests, ...(failedReply ? { failedReply } : {}), ...(origin ? { taskLink: (n: number) => `${origin}/#/t/${taskIdentifier(n)}` } : {}) };
   const sourceList = new Map<string, LoadedSource>();
+  if (host) bindOwnerWords(host, { store, ws: host.registry.ws, work: base });
   if (host) registerSourceOps(host);
   // The apps gate's view of the install (its route table, who a visitor is): the deployed apps' keys and addresses come from it too.
   const gateDeps: GateDeps | undefined = host && deps.modules

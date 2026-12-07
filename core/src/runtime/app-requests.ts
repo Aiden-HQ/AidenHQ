@@ -3,7 +3,6 @@ import { z } from "zod";
 import { AgentId, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Http } from "../http/index.ts";
 import { canaryApp, checkTestSession, whoIs, type GateDeps, type ModuleHost } from "../modhost/index.ts";
-import type { AppRequestPort } from "../loop/index.ts";
 import { comment, createTask, type WorkDeps } from "../work/index.ts";
 
 // What people in an app ask of it (phase 3b Task 9; the legacy board's `app-request` routes). The gate verifies the visitor and
@@ -39,9 +38,6 @@ async function appsWorker(host: ModuleHost, op: string, input: unknown): Promise
   if ("error" in r) throw new Error(r.why);
   return r.value;
 }
-
-/** The loop's port for the owner's access request (`app_request_from_owner`): stored by the apps platform, never by a task. */
-export const ownerAppRequest = (host: ModuleHost): AppRequestPort => async (a) => z.object({ id: z.string() }).parse(await appsWorker(host, "request_owner", a));
 
 type AppRequests = { fromGate(req: Request): boolean; gate: GateDeps; host: ModuleHost; work: WorkDeps };
 

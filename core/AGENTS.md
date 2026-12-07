@@ -63,7 +63,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   paths against the app's `api`, `src/runtime/app-api.ts`, signs the identity token and sends it through the deploy port's `request`: the launcher, which reaches every app network from the host, sends it to the routed generation at the address it inspects itself, `POST /runs/<id>/request`), app_check's agent probe (`apps.agent_probe`: the declaration's `checks.agent` or `<first api path>/schema`, GET as the platform's `deploy-check`, only the status and whether it was JSON come back),
   `warehouse_query`, `source_new` and `source_ack` (the kernel's `warehouse.read` runs one statement as the `agents_open` reader login,
   `warehouseReader` in `src/sources/schema.ts`; cursors are the module's own table), in-app requests (the gate's `/.aidenhq/ask` and `/.aidenhq/requests` forward each, with the visitor it verified, to
-  `/v1/gate/app-request/{new,one,mine}`, `src/runtime/app-requests.ts`: one child task per viewer under the app's durable task),
+  `/v1/gate/app-request/{new,one,mine}`, `src/runtime/app-requests.ts`: one child task per viewer under the app's durable task; the owner's own request is the chief of staff's `app_request_from_owner` tool),
   people roles (`core.app_roles`), `app_run_request` (`AppPort.run`, the launcher's `/runs/<id>/exec`), build records and the people
   tables. The apps connection opens no tool to apps (`tools.app: []`): an app reads sources through its own login only.
 - Pull request previews (setting `app_previews`): the apps platform's subscriber (`core/modules/apps-platform/src/previews.ts`) keeps the
@@ -107,9 +107,11 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   the files (`task_files`, `task_file_read`: text, a PDF as its text (poppler's pdftotext, run in the module workers' bwrap sandbox: no network, no vault, no kernel env), or a PNG/JPEG/GIF/WebP up to 5 MB the model sees as an `input_image` part after the call batch; `task_file_upload`), `task_block` (first-class blockers, `core.task_blockers`: the
   blocked task's agent runs again when the last one closes), `task_handoff`, `task_join` and `task_approvals`. The rest are granted
   per agent like any connection's tools (`core: [<tool>]`, rows written at start; a tool's `granted` and `settler` flags in `src/loop/tools.ts` and `src/loop/task-tools.ts`): the chief of staff's
-  fleet reads and `fleet_control`, `chat_open`, `app_request_from_owner` (files the owner's words as an in-app access request in the apps platform, `apps.request_owner`; the app builder answers it by id), `task_stale`, and the Researcher's `task_recurring`,
-  `task_merge` and `task_pass_on`. A tool that carries the owner's words (`task_pass_on`, `chat_open`, `app_request_from_owner`,
-  `fleet_control`'s quote) takes the id of the owner's own comment and copies it as theirs, never text from the agent.
+  fleet reads and `fleet_control`, `chat_open`, `task_stale`, and the Researcher's `task_recurring`,
+  `task_merge` and `task_pass_on`. A tool that carries the owner's words (`task_pass_on`, `chat_open`,
+  `fleet_control`'s quote) takes the id of the owner's own comment and copies it as theirs, never text from the agent. A module tool that does
+  (the apps platform's `app_request_from_owner`: files the words as an in-app access request, which the app builder answers by id) reads them
+  through the host function `owner.words` (`src/runtime/owner-words.ts`, the same check), never from its arguments.
   `self_change` (every crew agent, a default grant of the tasks module) writes the caller's own rules (a module agent's instance rules, a hand-made agent's handbook) as a plain settings revision with Undo; skills, skill lists and routines are `code.library_change` (a reviewed commit on the local `library` module, then pinned: `src/sandbox/library.ts`; the module's `agent_skills` reach other modules' agents). `record_decision` is a plain revision with Undo, offered in the chat: its `decision` is the owner's own words, which must be in an owner message the run received (`ownerSaid` in `src/settings/executor.ts`; relayed and operator posts and quoted or fenced text are not theirs), dated by the core.
   `test/flows/real-modules-load.test.ts` fails when a handbook, skill or routine names a tool its agent isn't offered.
 - Agent teams (the core setting `teams`): each member is an agent copied from its team's template (`core.agents.template`,

@@ -13,8 +13,6 @@ import type { IsolatedRun } from "./pdf.ts";
 
 export type BilledCall = <T>(ref: AttemptRef, step: string, o: BilledOpts<T>) => Promise<T>;
 export type Status = "done" | "cancelled";
-// Files the owner's own words as an in-app access request in the apps platform's store; throws when none is loaded.
-export type AppRequestPort = (a: { id: string; app: string; email: string; text: string }) => Promise<{ id: string }>;
 /** A module's setup steps as a person reads them here (the Board's setup page answer): the address its sign-in returns to, and each way's steps with their text. */
 export type SetupGuide = { redirect?: { url: string; via: "callback" | "loopback" } | undefined; flows: { id: string; label: string; steps: { id: string; kind: string; title?: string | undefined; text?: string | undefined; secret?: string | undefined }[] }[] };
 export type SetupGuidePort = (module: string) => Promise<SetupGuide | undefined>;
@@ -48,7 +46,6 @@ export type ToolEnv = {
   scope: string[] | null;
   taskSince?: Date;
   isolated?: IsolatedRun;
-  appRequest?: AppRequestPort;
   setupGuide?: SetupGuidePort;
   fetchPage?: PageFetch;
   // The updater's view of the live deploy; absent where the install has no updater (a development run).
