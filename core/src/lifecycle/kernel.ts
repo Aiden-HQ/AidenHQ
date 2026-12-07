@@ -112,7 +112,8 @@ export async function runKernel(env: Env): Promise<void> {
       log: (m, f) => console.error(m, f ?? ""),
       ...(keyed ? { keys: { openrouter: { secret: keyed.secret, check: keyCheck((key) => createOpenRouter({ secret: { secret: (n) => (n === keyed.secret ? key : vault.get(n)) } })) } } } : {}),
     });
-XX = createLoop({
+  await models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable yet", err));
+  const loop = createLoop({
     models,
     prompts: loadPrompts(PROMPTS_DIR),
     skills: () => new Map(),
