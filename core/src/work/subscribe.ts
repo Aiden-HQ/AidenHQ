@@ -737,12 +737,26 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         // In a thread, the run to stop is that thread's chat's, not the DM's: a thread with no chat of its own has no run to stop.
         const where = ev.actor.kind === "connector" ? eventConversation(ev.actor.connection, ev.body) : undefined;
         const inThread = where?.thread !== undefined;
-        const saidChat = agent && where ? (await w.tx.query("select id from core.tasks where workspace_id = $1 and chat_agent = $2 and conversation = $3", [w.ws, agent, where.key])).rows[0] : undefined;
+        // A `/stop` written in a thread without a mention carries no entry, so its key lacks the `|slack:bot` a bot mention's
+        // chat was opened with. Match the thread's chat by its conversation's base (the key without the entry), so the stop
+        // reaches the chat the mention made; the base is an exact key or one with an entry after it, never another thread's.
+        const base = where === undefined || where.thread === undefined ? undefined : where.key.split("|").slice(0, 4).join("|");
+        const saidChat = agent && where
+          ? (await w.tx.query(
+              `select id, conversation from core.tasks where workspace_id = $1 and chat_agent = $2
+                 and (conversation = $3 or ($4::text is not null and starts_with(conversation, $4 || '|')))
+               order by conversation = $3 desc limit 1 for no key update`,
+              [w.ws, agent, where.key, base ?? null],
+            )).rows[0]
+          : undefined;
         // The agent's own DM chat is the fallback only for a message on the main timeline, never for a thread: a thread with no chat
         // of its own has nothing running to stop, so it must not fall back to the DM's and stop that unrelated run.
         const target = inThread ? saidChat?.id : (saidChat?.id ?? chat?.rows[0]?.chat_task);
         const task = TaskId.nullable().catch(null).parse(target ?? null);
         const emptyThread = inThread && !target;
+        // The answer goes back through the chat's own conversation, so a thread chat opened by a bot mention is answered as that
+        // entry; a thread with no chat of its own answers with the words' own conversation.
+        const saidEntry = typeof saidChat?.conversation === "string" ? saidChat.conversation.split("|")[4] : undefined;
         // Still that agent's chat (a chat task reassigned on the Board is not), read under the task's lock.
         const mine = agent && task ? (await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 for no key update", [w.ws, task, agent])).rowCount === 1 : false;
         // An earlier message in this batch whose run start was deferred starts first, so the stop sees it, as it would
@@ -760,7 +774,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         // The owner hears how it went where they asked, as a reply on that channel, in the thread they asked in.
         if (owner && ev.actor.kind === "connector") {
           const said = outcome === "stopped" ? "Stopped." : outcome === "idle" ? "Nothing was running to stop." : `Couldn't stop it: ${why ?? "refused"}.`;
-          await recordNotice(w.tx, w.ws, { source: "core", key: `${sk}:said`, actor: { kind: "system" }, ...(task ? { task } : {}), notice: { kind: "reply", text: said, dedupe_key: sk, via: ev.actor.connection, ...(where?.channel && where.thread ? { channel: where.channel, thread: where.thread } : {}) } });
+          await recordNotice(w.tx, w.ws, { source: "core", key: `${sk}:said`, actor: { kind: "system" }, ...(task ? { task } : {}), notice: { kind: "reply", text: said, dedupe_key: sk, via: ev.actor.connection, ...(where?.channel && where.thread ? { channel: where.channel, thread: where.thread, ...(saidEntry ? { entry: saidEntry } : {}) } : {}) } });
         }
         await append(w.tx, w.ws, { source: s.module, sourceId: `${sk}:${outcome}`, kind: STOP_RECEIPT, actor: { kind: "system" }, body: { position: e.position, task, outcome, ...(why ? { why } : {}) } });
         break;

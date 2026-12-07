@@ -5,7 +5,7 @@ import { append, prune } from "../../src/events/index.ts";
 import { TaskId, type AgentId, type WorkspaceId } from "../../src/kinds/index.ts";
 import type { Tx } from "../../src/store/index.ts";
 import { whyNot } from "../../src/sources/index.ts";
-import { assign, close, matches, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, type Delivered } from "../../src/work/index.ts";
+import { assign, close, conversationChat, matches, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -734,6 +734,29 @@ test("a stop in a thread with no chat of its own stops nothing, never the DM's c
     // The stop names no run in that thread, so it is idle; the DM's run was never touched.
     expect((await s.w.q("select body from events.log where kind = 'stop.outcome' order by position")).map((r) => r.body.outcome)).toEqual(["idle"]);
     expect((await s.w.attempts(dm)).some((a) => a.state === "running")).toBe(true);
+    gate.resolve();
+  }));
+
+test("a /stop written in a thread without a mention reaches the chat the bot mention opened, and answers as its entry", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("aide");
+    // The bot mention opened thread 5.1's chat through `slack:bot`: the chat's key carries that entry.
+    const thread = { key: `${CONN}|acct|C1|5.1|slack:bot`, channel: "C1", thread: "5.1", url: "https://example.slack.com/archives/C1/p51" };
+    const chat = await s.w.tx((x) => conversationChat(x, agent, s.w.owner, thread));
+    if (!chat) throw new Error("the thread's chat was not made");
+    const gate = Promise.withResolvers<void>();
+    s.w.bodies.set(agent, async () => (await gate.promise, {}));
+    await until("the thread chat's run is live", async () => (await s.w.attempts(chat)).length === 1);
+    const sub = await s.sub();
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "stop", position: e.position, agent: "aide" }));
+    // The owner's own /stop in that thread with no mention: Slack's event carries no entry, so its key has no `|slack:bot`.
+    await s.post({ id: "x1", text: "/stop", owner: true, thread: "5.1", account: "acct" });
+    await drained(s, sub);
+    expect((await s.w.attempts(chat))[0]).toMatchObject({ state: "superseded", why: "stopped by the owner" });
+    expect((await s.w.q("select body from events.log where kind = 'stop.outcome'")).map((r) => (r.body as { outcome: string }).outcome)).toEqual(["stopped"]);
+    // The answer goes back in the thread, as the entry the chat was opened with (the bot the owner mentioned).
+    const notice = (await s.w.q("select body from events.log where kind = 'notice.owner' and body->>'kind' = 'reply'"))[0]?.body as Record<string, unknown>;
+    expect(notice).toMatchObject({ channel: "C1", thread: "5.1", entry: "slack:bot" });
     gate.resolve();
   }));
 
