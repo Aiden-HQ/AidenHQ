@@ -1,5 +1,5 @@
-import { z } from "zod";
 import { afterEach, expect, test } from "bun:test";
+import { securityPrsFrom } from "../../src/runtime/codehost.ts";
 import type { Seen } from "../fakes/http-vendor.ts";
 import { githubWorld, type GithubWorld } from "../github-world.ts";
 
@@ -122,10 +122,11 @@ test("hand-graduating needs the product repo setting, and only a listed repo", a
   expect(g.vendor.seen).toHaveLength(0);
 });
 
-test("the security-PRs gate reads the repos whose entry sets security_prs,", async () => {
+test("the security-PRs gate asks the Maintainer's entries first, the install's list for any other repo", async () => {
   g = await githubWorld();
-  g.h.host.registerOpNamespace("maintained", z.string());
-  const ask = async () => g?.h.host.workers.invoke("github", "maintained:security_prs", {}, 20_000, {});
+  const base = (repo: string) => (repo === "acme/elsewhere" ? true : undefined);
+  const ask = securityPrsFrom(g.h.host, base);
   await g.setting("maintainer_repos", { repos: [{ repo: "Acme/Api", security_prs: true }, { repo: "acme/web" }, "acme/docs"] });
-  expect(await ask()).toMatchObject({ ok: true, value: { repos: ["acme/api"] } });
+  expect([await ask("acme/api"), await ask("ACME/WEB"), await ask("acme/docs")]).toEqual([true, false, false]);
+  expect([await ask("acme/elsewhere"), await ask("acme/other")]).toEqual([true, undefined]);
 });

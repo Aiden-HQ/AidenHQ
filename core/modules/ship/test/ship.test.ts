@@ -2,7 +2,6 @@ import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { parse } from "yaml";
-import { z } from "zod";
 import { shipWorld, type ShipWorld } from "./world.ts";
 
 let h: ShipWorld | undefined;
@@ -210,8 +209,6 @@ test("the push gate asks codehost:facts: an adopted branch answers as Ship's ado
   await h.setting("ship", ship);
   h.facts({ checks: { state: "red", failing: 1 } });
   await feed(h, event("pull_request.labeled", { number: 7, label: "ship", actor: "maya" }));
-  // C1 registers the `codehost` namespace in the kernel; the test host stands in for it.
-  h.host.registerOpNamespace("codehost", z.string());
   const ask = (branch: string) => op(h as ShipWorld, "codehost:facts", { repo: REPO, branch, task: "t1" });
   // Until the fix task's own `task.created` is seen, no task is the adoption's: every push is refused by the gate (filedOn is empty).
   expect(await ask("agent/1/x")).toEqual({ ship: { task: "t1", filedOn: [], number: 7, generation: 1, expected: "h1", head: "h1", headRef: "agent/1/x", branch: "agent/1/x", current: 1 } });

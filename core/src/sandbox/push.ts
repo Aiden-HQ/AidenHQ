@@ -31,7 +31,7 @@ export type PushScope = {
   instanceRepo(): string | undefined;
   productRepo(): string | undefined;
   platform(agent: string): boolean;
-  securityPrs(repo: string): boolean | undefined;
+  securityPrs(repo: string): boolean | undefined | Promise<boolean | undefined>;
   // The tools (`connection.tool`) the loaded modules' `publish_scope` names as holding scoped work (the security module's
   // `security.finding_verdict`); none declared, no work is scoped.
   holderTools(): string[];
@@ -78,7 +78,7 @@ function headElsewhere(facts: Awaited<ReturnType<PublishFacts["facts"]>>, repo: 
 // facts say: a task created or held, itself or an ancestor, by an agent granted a loaded module's `publish_scope` holder
 // tool. The holders and the task chain are read from core tables; `code.push` and the code host's PR writes both ask it.
 export async function publishScopeRefusal(tx: Tx, ws: WorkspaceId, task: TaskId, repo: string, scope: Pick<PushScope, "securityPrs" | "agentsOrgs" | "holderTools">): Promise<Refusal | undefined> {
-  const listed = scope.securityPrs(repo);
+  const listed = await scope.securityPrs(repo);
   const open = listed ?? scope.agentsOrgs().some((o) => o.toLowerCase() === repo.split("/")[0]?.toLowerCase());
   if (open) return undefined;
   const tools = scope.holderTools();

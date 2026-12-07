@@ -19,7 +19,7 @@ fixer with no settings but its own: `claude -p` with `--setting-sources user`, `
 1. Implement the change with Claude Code or Codex, headless, through the gateway your box already has (a job's env carries `OPENROUTER_BASE_URL` and `OPENROUTER_API_KEY`, the gateway's `/api/v1` and
    the run token):
    `claude -p "<the improvement>" --model anthropic/claude-sonnet-5.5` with `ANTHROPIC_BASE_URL` = `OPENROUTER_BASE_URL`
-   without its `/v1`, `ANTHROPIC_AUTH_TOKEN` = `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY` empty and the three
+   without its `/v1`, `ANTHROPIC_AUTH_TOKEN` set from `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY` empty and the three
    `ANTHROPIC_DEFAULT_*_MODEL` variables set to the model; or `codex exec` on `openai/gpt-6.2-sol` with a provider whose
    `base_url` is `OPENROUTER_BASE_URL`, `env_key = "OPENROUTER_API_KEY"` and `wire_api = "responses"`. The same base URL and run
    token your own harness uses.

@@ -334,7 +334,7 @@ connections:
       write: []
       destructive: []
 # Who owns a branch's open PRs (`codehost:facts`), which the kernel's push gate reads.
-provides: [publish_facts]
+provides: [publish_facts, security_prs]
 sources:
   github:
     connection: github

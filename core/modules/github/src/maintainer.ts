@@ -282,12 +282,12 @@ async function decisionComment(gh: GitHub, r: MaintainedRepo, number: number, co
 }
 
 // A close's note must cite a PR as owner/name#number or its full /pull/ URL: a bare "PR #<n>" links nowhere.
-const PR_TOKEN = /(?<!\w)PR\s*#\s*\d+\b/gi;
+const BARE_PR = /(?<!\w)PR\s*#\s*\d+\b/gi;
 const OWNER_NAME_PR = /(?<![\w./:-])[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+\b/g;
 export function noteProblem(note: string, state: "open" | "closed"): string | undefined {
   if (state !== "closed") return undefined;
   const cited = [...note.matchAll(OWNER_NAME_PR)].map((m) => ({ from: m.index ?? 0, to: (m.index ?? 0) + m[0].length }));
-  for (const m of note.matchAll(PR_TOKEN)) {
+  for (const m of note.matchAll(BARE_PR)) {
     const from = m.index ?? 0;
     if (!cited.some((c) => from >= c.from && from + m[0].length <= c.to)) return "cite the PR as owner/name#number or its full /pull/ URL; a bare 'PR #N' is not read as a citation";
   }
@@ -373,7 +373,7 @@ export const maintainerWrites: Record<string, Write> = {
 
 export type { Ctx };
 
-/** The repos whose Maintainer entry sets `security_prs`: the security-PRs push gate's allowlist (`maintained:security_prs`). */
-export async function securityPrRepos(ctx: HostApi): Promise<{ repos: string[] }> {
-  return { repos: (await maintained(ctx)).filter((r) => r.security_prs).map((r) => r.repo.toLowerCase()) };
+/** Each maintained repo with whether its entry sets `security_prs`: the security-PRs push gate's answer (`maintained:security_prs`); a repo not listed is the install's own allowlist's. */
+export async function securityPrRepos(ctx: HostApi): Promise<{ repos: { repo: string; security_prs: boolean }[] }> {
+  return { repos: (await maintained(ctx)).map((r) => ({ repo: r.repo.toLowerCase(), security_prs: r.security_prs })) };
 }
