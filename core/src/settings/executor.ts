@@ -48,7 +48,7 @@ const changesSchema = {
 
 /** The core tools' rows; the loader writes them like any connection's tools. */
 const CORE_TOOLS = [
-  { tool: "change_settings", access: "write", needsOwner: false, description: "Change settings, agents, grants, schedules or modules where the change widens no authority. Applies at once with Undo.", inputSchema: changesSchema },
+  { tool: "change_settings", access: "write", needsOwner: false, description: "Change settings, agents, grants, schedules or modules where the change widens no authority. Applies at once with Undo. A schedule's `cron` is a five-field cron line (minute hour day month weekday): write it from the owner's words.", inputSchema: changesSchema },
   {
     tool: "change_authority",
     access: "destructive",

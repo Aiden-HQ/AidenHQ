@@ -1,7 +1,7 @@
 import { endsSigned, fieldAt, writeDigest, type Connection } from "@aidenhq/core-sdk";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { AgentId, AttemptId, Authority, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, AttemptId, type AttemptRef, Authority, errText, isMap, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor } from "../writes/index.ts";
 import { appOf, planNeed, type AppMints } from "./app-account.ts";
@@ -12,7 +12,7 @@ import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { SignInUnavailable } from "./oauth.ts";
 import { redactText, redactValue, secretsOf } from "./redact.ts";
-import { pointerGet, pushRequest, Rendered, targetOf, type PlanRequest } from "./render-check.ts";
+import { pointerGet, pushRequest, Rendered, targetOf, type PlanRequest } from "./plan-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { ownerOnly } from "./setup.ts";
 import { capped, mcpText } from "./tools.ts";
@@ -88,7 +88,6 @@ function encodeBody(req: PlanRequest, headers: Record<string, string>, fill: (v:
 
 const failed = (error: string): Outcome => ({ outcome: "failed", error });
 const ToolAnswer = z.object({ content: z.array(z.unknown()) }).loose();
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 // The checks every transport runs before sending: the row hashes to its digest, and a signing tool's field ends with
 // the signature recorded at intent (an owner's own action carries the owner's words, unsigned).
@@ -258,7 +257,7 @@ export function createExecutor(d: Deps): Executor {
     try {
       built = pushRequest(p, sub.data, key.data);
     } catch (err) {
-      return `the push could not be built: ${err instanceof Error ? err.message : String(err)}`;
+      return `the push could not be built: ${errText(err)}`;
     }
     const url = new URL(built.url);
     if (url.protocol !== "https:" && !(d.net.allowHttp && url.protocol === "http:")) return `${url.origin} is not https`;
@@ -306,7 +305,7 @@ export function createExecutor(d: Deps): Executor {
         // Any other answer after the push left (a gateway's 502) may have been delivered.
         else unsure = `device ${p.subscription} answered ${res.status} after the push left`;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = errText(err);
         if (left) unsure = `device ${p.subscription} may have received it: ${msg}`;
         else why.push(`device ${p.subscription}: ${msg}`);
       }
@@ -346,7 +345,7 @@ export function createExecutor(d: Deps): Executor {
       try {
         minted = await mint.token(app.target, app.permissions);
       } catch (err) {
-        return failed(`${r.connection}'s App can't be used, so nothing was sent: ${err instanceof Error ? err.message : String(err)}`);
+        return failed(`${r.connection}'s App can't be used, so nothing was sent: ${errText(err)}`);
       }
       if (!minted) return failed(`${r.connection}'s App no longer covers ${app.target} with what this write needs, so nothing was sent: ask for it again`);
       if (minted.app !== filedAs) return failed(`${r.connection}'s App was replaced since this write was filed, so nothing was sent: ask for it again`);
@@ -432,7 +431,7 @@ export function createExecutor(d: Deps): Executor {
       try {
         res = await d.net.request(url, { method, headers: out, ...(body ? { body } : {}), timeoutMs: Math.min(d.timeoutOf(r.connection), budget), maxBytes: MAX_HTTP_REPLY, onConnect: () => (left = true) });
       } catch (err) {
-        const why = err instanceof Error ? err.message : String(err);
+        const why = errText(err);
         if (!left) return stopped(i, why);
         sent.push(i);
         return { outcome: "unknown", why: redact(`request ${i} may have been received, and no answer came: ${why}`), sent };

@@ -7,6 +7,7 @@ import type { CoreManifest, UpdaterState } from "./decide.ts";
 import { runningOf, settled } from "./decide.ts";
 import { Refused } from "./manifest.ts";
 import { Busy, type Alert, type StateStore } from "./state.ts";
+import { errText } from "../kinds/index.ts";
 
 export type Available = { release: string; kernel: string; manifest_sha256: string; upgrade: "auto" | "manual"; notes: string[]; /** The verified manifest itself, for the update review (an image or a foreign service can change with no kernel diff). */ manifest: Record<string, unknown> };
 /** What the owner's settings ask of the host (`HostConfig` in core/src/settings, as the kernel pushes it). */
@@ -57,7 +58,7 @@ const json = (body: unknown, status = 200) => Response.json(body, { status, head
 const refuse = (status: number, error: string, extra: Record<string, unknown> = {}) => json({ error, ...extra }, status);
 
 /** The last run, for the Instance page: how long each phase took, and the error that ended it. */
-export type LastRun = { phases: Record<string, number>; error?: string };
+type LastRun = { phases: Record<string, number>; error?: string };
 
 export function createApi(d: ApiDeps) {
   // The one run this process has going (a second POST /update while it runs is `busy`, before the file lock is even asked).
@@ -111,7 +112,7 @@ export function createApi(d: ApiDeps) {
         lastRun = { phases: { ...phaseAt, total: Math.round((Date.now() - started) / 1000) }, ...(end.phase === "failed" || end.phase === "failed_forward" || end.phase === "failed_hard" ? { error: end.why } : {}) };
       })
       .catch((e: unknown) => {
-        lastRun = { phases: {}, error: e instanceof Error ? e.message : String(e) };
+        lastRun = { phases: {}, error: errText(e) };
       })
       .finally(() => {
         release();

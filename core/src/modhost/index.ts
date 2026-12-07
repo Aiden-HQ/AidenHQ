@@ -36,40 +36,40 @@ export { secretMaps, type SecretMaps };
 import { reportModuleStatus, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, OWNER_CALL, startWorkers, type CallBy, type HostFn, type LiveCall, type Workers } from "./workers.ts";
+import { errText } from "../kinds/index.ts";
 
-export { adapterClient, adapterKeys, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts, type AdapterPairing } from "./adapter-client.ts";
-export { ADDED_CALLBACK, ADDED_MODULE, ADDED_NAME, propose, type Added, type AddedAuth, type AddedDef, type AddedRow, type AddedSecrets, type AddedTool, type DraftTest } from "./added.ts";
-export { appSchema, appSources, appTokenSecret, mountAppCalls, type AppCaller, type AppCalls, type Apps } from "./apps.ts";
-export { log as logRole, lockRole, setDefault, setRole } from "./app-roles.ts";
-export { accountEmail, canaryApp, checkTestSession, endTestSession, mintTestSession, TestUser, testUserOf, type TestMode } from "./test-sessions.ts";
-export { AppIdentity, MyApps, appUrl, appUrls, createGate, gateSecret, gateTable, identityKeys, whoIs, myAppsFor, GATE_HEADER, type Gate, type GateDeps, type GateTable } from "./gate.ts";
-export { connectionDir, credentialStore, type Credential, type CredentialStore } from "./credentials.ts";
+export { adapterClient, adapterKeys, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient } from "./adapter-client.ts";
+export { ADDED_CALLBACK, ADDED_MODULE, propose, type Added, type AddedAuth, type AddedDef, type AddedTool } from "./added.ts";
+export { appSchema, appSources, appTokenSecret, mountAppCalls, type Apps } from "./apps.ts";
+export { log as logRole, lockRole, setRole } from "./app-roles.ts";
+export { canaryApp, checkTestSession, endTestSession, mintTestSession, TestUser } from "./test-sessions.ts";
+export { AppIdentity, MyApps, appUrl, appUrls, createGate, gateSecret, gateTable, identityKeys, whoIs, myAppsFor, GATE_HEADER, type Gate, type GateDeps } from "./gate.ts";
+export { connectionDir, credentialStore, type Credential } from "./credentials.ts";
 export { createExecutor } from "./executor.ts";
 export type { AppMint, AppMints, GithubAppId } from "./app-account.ts";
 export { planNeed } from "./app-account.ts";
-export { checkPlan } from "./render-check.ts";
+export { checkPlan } from "./plan-check.ts";
 export { canRefresh, refresh, SignInError, SignInUnavailable, StoredToken } from "./oauth.ts";
 export { hostMatches, type Credentials } from "./host-api.ts";
-export { createMcp, type Mcp, type McpOutcome } from "./mcp.ts";
+export { createMcp } from "./mcp.ts";
 export type { Vault } from "./moddb.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { ownerAction } from "./setup.ts";
-export { readOrganisations, type OrgEntry } from "./organisations.ts";
-export { ceilingOf, seedGrants, syncTeams, WEB_SEARCH, type DeclOpts, type Seed, type Subject } from "./declarations.ts";
-export { publishModule, treeDigest, type LoadedModule, type ModuleDirs, type PublishOpts, type Registry, type SettingsView } from "./registry.ts";
-export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
-export { KERNEL_DIGEST, loadModules, notReadOnly, seedKernelModule, type PinnedDir } from "./registry.ts";
-export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, THIRD_PARTY_HOSTS, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
-export { bwrapSandbox, detectSandbox, devSandbox, isolatedRunner, type IsolatedRun, type Sandbox } from "./sandbox.ts";
-export { coincide, describeCron, isRefusal as isScheduleRefusal, parseSchedule } from "./schedule.ts";
+export { readOrganisations } from "./organisations.ts";
+export { ceilingOf, syncTeams, type Seed, type Subject } from "./declarations.ts";
+export { type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
+export { resolveRoute, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
+export { KERNEL_DIGEST, loadModules, notReadOnly, seedKernelModule } from "./registry.ts";
+export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, placeLocal, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
+export { bwrapSandbox, detectSandbox, isolatedRunner, type IsolatedRun, type Sandbox } from "./sandbox.ts";
 export { asEnv, moduleServices, ownServiceUrl, SERVICE_CORE_SETTINGS, serviceSettings } from "./services.ts";
 export { mountSignin, signins, type Signin } from "./signin.ts";
-export { PAIR_CODE_MS, type Pairing } from "./pairing.ts";
-export { exportTree, shareFns, type Exported, type Finding, type MarketplaceHeads, type RepoTrees, type Sensitive } from "./share.ts";
-export { reportModuleStatus, reportNeed, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
+export { type Pairing } from "./pairing.ts";
+export { shareFns, type Finding, type MarketplaceHeads, type RepoTrees } from "./share.ts";
+export { reportNeed, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
 export { oversized } from "./tools.ts";
 export { normaliseToolSchema } from "./tool-schema.ts";
-export { HostRefused, type HostFn, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";
+export { HostRefused, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";
 
 export type ModuleHostOpts = {
   ws: WorkspaceId;
@@ -322,7 +322,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // before keeps it, and owner-added connections are then not served (said once, loudly).
   const addedTaken = await seedKernelModule(store, o.ws, ADDED_MODULE, []).then(
     () => undefined,
-    (err: unknown) => `a module named ${ADDED_MODULE} holds the name the owner's connections use: ${err instanceof Error ? err.message : String(err)}`,
+    (err: unknown) => `a module named ${ADDED_MODULE} holds the name the owner's connections use: ${errText(err)}`,
   );
   if (addedTaken) console.error(`modhost: ${addedTaken}`);
   const registry = await loadModules(store, o.ws, await dirsNow(), {
@@ -816,7 +816,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           if (t.aside === undefined) o.vault.remove(asideOf(t.module, t.secret));
           else o.vault.put(asideOf(t.module, t.secret), t.aside);
         }
-        return { kind: "refused", code: "refused", why: `the organisation's values could not be saved: ${e instanceof Error ? e.message : String(e)}` };
+        return { kind: "refused", code: "refused", why: `the organisation's values could not be saved: ${errText(e)}` };
       }
     },
     async pairedAccounts(connection) {

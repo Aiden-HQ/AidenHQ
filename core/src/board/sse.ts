@@ -7,7 +7,7 @@ import type { Store } from "../store/index.ts";
 import { type RawRoute } from "./route.ts";
 
 const BOARD_EVENTS = ["approvals", "tasks", "chat", "fleet", "connections", "setup", "home", "settings"] as const;
-export type BoardEvent = (typeof BOARD_EVENTS)[number];
+type BoardEvent = (typeof BOARD_EVENTS)[number];
 
 /** The loop's live-text bus, of which the Board only listens. */
 export type StreamBus = Pick<LoopStream, "subscribe">;
