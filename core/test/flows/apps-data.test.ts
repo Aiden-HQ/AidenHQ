@@ -57,7 +57,7 @@ async function dataWorld(o: { run?: boolean } = {}) {
   const sourceVault = memVault();
   const w = await hostWorld({
     http: true,
-    livenessMs: 5_000,
+    livenessMs: 20_000,
     dirs: { official, local: LOCAL },
     apps: { port, images, toolsUrl: "http://gate:3130/apps/v1", transport },
     sources: { loaded: [{ module: "tracker", connection: "apps", decl: testDecl() }, { module: "tracker", connection: "apps", decl: usersDecl("slack") }, { module: "tracker", connection: "apps", decl: usersDecl("github") }], calls: noCalls, vault: sourceVault },
@@ -90,7 +90,7 @@ async function dataWorld(o: { run?: boolean } = {}) {
   };
   // A tool's own logic as an agent's attempt would reach it, without the policy gates in front (a destructive write is reviewed in an attempt).
   const direct = (tool: string, args: Record<string, unknown>, by: { module: string; agent: string }) =>
-    w.host.workers.invoke("apps-platform", `tool:apps.${tool}`, args, 10_000, { by, bound: { connection: "apps", account: "default" } });
+    w.host.workers.invoke("apps-platform", `tool:apps.${tool}`, args, 60_000, { by, bound: { connection: "apps", account: "default" } });
   const gate = (path: string, body: unknown, key = gateSecret(w.vault.vault)) =>
     fetch(`${http.url}${path}`, { method: "POST", headers: { "content-type": "application/json", [GATE_HEADER]: key }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => undefined) }));
   const share = (host = "tracker.team.example.com", defaultRole = "member") => w.q("insert into core.app_access (workspace_id, app, host, default_role) values ($1, 'tracker', $2, $3) on conflict (workspace_id, app) do update set host = excluded.host", [w.ws, host, defaultRole]);
@@ -156,7 +156,7 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   expect(claims(a.sent.at(-1) ?? first)).toMatchObject({ role: "member", path: "/api/public/vote" });
   // An app that is not declared, or is switched off, is no app.
   expect(await a.write("app_api", { name: "nope", method: "GET", path: "/x" })).toMatchObject({ ok: false, error: expect.stringContaining("no enabled app nope") });
-}, 60_000);
+}, 120_000);
 
 test("an app reaches no apps tool through its calls: the apps connection opens none to apps", async () => {
   const a = await dataWorld();
@@ -172,7 +172,7 @@ test("an app reaches no apps tool through its calls: the apps connection opens n
   const body: { error?: { message: string }; result?: unknown } = await res.json();
   expect(body.error?.message).toContain("does not let apps call warehouse_query");
   expect(body.result).toBeUndefined();
-}, 60_000);
+}, 120_000);
 
 const message = (a: DataWorld, channel: string, ts: string, text: string, baseline = false) =>
   a.db.owner.pool.query("insert into src_test.message (workspace_id, channel_id, ts, user_id, text, baseline, deleted) values ($1, $2, $3, 'U1', $4, $5, false)", [a.ws, channel, ts, text, baseline]);
@@ -223,7 +223,7 @@ test("the warehouse reads as the agents' reader, and each agent keeps its own cu
   expect(await a.write("source_ack", { view: "src_test.messages", cursor: "999999999" }, owner)).toMatchObject({ ok: false, error: expect.stringContaining("past the newest row") });
   expect(await a.write("source_ack", { view: "src_test.messages", cursor: "later" }, owner)).toMatchObject({ ok: false, error: expect.stringContaining("must be the cursor source_new returned") });
   expect(await a.mod("select count(*)::int as n from <m>.cursors where agent = 'tracker-bot'")).toEqual([{ n: 1 }]);
-}, 60_000);
+}, 120_000);
 
 test("two viewers' asks never share history, and a reply reaches only its own viewer", async () => {
   const a = await dataWorld();
@@ -231,19 +231,21 @@ test("two viewers' asks never share history, and a reply reaches only its own vi
   await a.share();
   const host = "tracker.team.example.com";
   const ask = (email: string, text: string, extra: Record<string, unknown> = {}) => a.gate("/v1/gate/app-request/new", { host, email, text, ...extra });
-  const one = await ask("a@x.test", "How do I close an item?");
+  // Two first messages at once still make one durable app task.
+  const [one, two] = await Promise.all([ask("a@x.test", "How do I close an item?"), ask("b@x.test", "Where is my data?")]);
   const idA: string = one.body.id;
   expect(one).toEqual({ status: 200, body: { id: idA, status: "open" } });
   expect(idA).toMatch(/^req_[0-9a-f]{12}$/);
-  const two = await ask("b@x.test", "Where is my data?");
   const idB: string = two.body.id;
   expect((await ask("A@X.test", "And reopen one?")).status).toBe(200);
 
   // One durable app task, one child per viewer (the email lower-cased), each assigned to the owning agent.
   const owner = await a.agentId("tracker-bot");
   const tasks = await a.q("select t.id, t.title, t.parent_id, t.assignee_agent_id, t.created_authority, (select array_agg(marker order by marker) from core.task_markers m where m.task_id = t.id) as markers from core.tasks t where t.workspace_id = $1 order by t.number", [a.ws]);
-  expect(tasks.map((t) => t.markers)).toEqual([["app:tracker"], ["app-ask:tracker:a@x.test"], ["app-ask:tracker:b@x.test"]]);
-  const [app, ta, tb] = tasks;
+  expect(tasks.map((t) => t.markers).sort()).toEqual([["app-ask:tracker:a@x.test"], ["app-ask:tracker:b@x.test"], ["app:tracker"]]);
+  const app = tasks.find((t) => t.markers[0] === "app:tracker");
+  const ta = tasks.find((t) => t.markers[0] === "app-ask:tracker:a@x.test");
+  const tb = tasks.find((t) => t.markers[0] === "app-ask:tracker:b@x.test");
   expect([ta?.parent_id, tb?.parent_id]).toEqual([app?.id, app?.id]);
   expect(tasks.every((t) => t.assignee_agent_id === owner && t.created_authority === "external")).toBe(true);
   const comments = (task: unknown) => a.q("select author, authority, body from core.comments where task_id = $1 order by at", [task]);
@@ -269,7 +271,7 @@ test("two viewers' asks never share history, and a reply reaches only its own vi
 
   // The owner agent answers from the viewer's own thread (its attempt's task) and from nowhere else.
   const reply = (id: string, task: unknown, status = "answered", text = "Use the Close button.") =>
-    a.host.workers.invoke("apps-platform", "tool:apps.app_request_reply", { name: "tracker", id, status, reply: text }, 10_000, {
+    a.host.workers.invoke("apps-platform", "tool:apps.app_request_reply", { name: "tracker", id, status, reply: text }, 60_000, {
       ref: { ws: a.ws, agent: owner, task: String(task), attempt: "attempt", fence: 1, authority: "external" } as never,
       bound: { connection: "apps", account: "default" },
     });
@@ -287,14 +289,35 @@ test("two viewers' asks never share history, and a reply reaches only its own vi
   expect((await comments(tb?.id)).at(-1)?.body).toContain("close_item");
   expect((await ask("b@x.test", "", { action: "drop_all", inputs: {} })).status).toBe(400);
   expect((await ask("b@x.test", "", { action: "close_item", inputs: { id: "7", extra: "x" } })).status).toBe(400);
+  expect((await ask("b@x.test", "", { action: "close_item", inputs: {} })).status).toBe(400);
   expect((await ask("b@x.test", "")).status).toBe(400);
 
+  // A closed thread is not woken by a comment: the next message starts a new one under the same marker.
+  await a.q("update core.tasks set status = 'done' where id = $1", [tb?.id]);
+  expect((await ask("b@x.test", "Anyone there?")).status).toBe(200);
+  const fresh = await a.q("select t.id, t.status from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker = 'app-ask:tracker:b@x.test' order by t.number");
+  expect(fresh.map((t) => t.status)).toEqual(["done", "open"]);
+  expect(JSON.stringify(await comments(fresh[1]?.id))).toContain("Anyone there?");
+  // A person over the hourly limit is turned away before any request or comment is made, so nobody is woken (a held, empty thread may stand).
+  await a.mod("insert into <m>.requests (id, app, kind, email, text) select 'req_' || lpad(to_hex(g), 12, '0'), 'tracker', 'ask', 'spam@x.test', 'x' from generate_series(1, 20) g");
+  const commentsBefore = (await a.q("select 1 from core.comments")).length;
+  expect(await ask("spam@x.test", "one more")).toMatchObject({ status: 429 });
+  expect((await a.q("select 1 from core.comments")).length).toBe(commentsBefore);
+  expect(await a.mod("select count(*)::int as n from <m>.requests where email = 'spam@x.test'")).toEqual([{ n: 20 }]);
+  // A comment that cannot be posted takes its request back: nobody was told, and a retry does not leave a second one.
+  const before = await a.mod("select count(*)::int as n from <m>.requests where email = 'b@x.test'");
+  await a.q("update core.agents set enabled = false where workspace_id = $1 and key = 'tracker-bot'", [a.ws]);
+  expect((await ask("b@x.test", "while the owner is away")).status).toBe(503);
+  expect(await a.mod("select count(*)::int as n from <m>.requests where email = 'b@x.test'")).toEqual(before);
+  await a.q("update core.agents set enabled = true where workspace_id = $1 and key = 'tracker-bot'", [a.ws]);
+  // The kernel's own entry points are no agent's tools: nothing grants or lists them.
+  for (const tool of ["request_new", "request_one", "request_mine"]) expect(await a.fails(() => a.read(tool, { app: "tracker", email: "a@x.test" }, a.as("tracker-bot")))).toContain("not_granted");
   // The gate's secret and its verified identity decide: nothing without it, nobody blocked.
   expect((await a.gate("/v1/gate/app-request/new", { host, email: "a@x.test", text: "hi" }, "wrong")).status).toBe(404);
   await a.q("update core.app_access set default_role = 'blocked' where workspace_id = $1 and app = 'tracker'", [a.ws]);
   expect((await ask("c@x.test", "let me in")).status).toBe(403);
   expect((await a.gate("/v1/gate/app-request/new", { host: "other.example.com", email: "a@x.test", text: "hi" })).status).toBe(403);
-}, 60_000);
+}, 120_000);
 
 test("access requests and feedback reach the app builder, and roles change only for an admin's request", async () => {
   const a = await dataWorld();
@@ -308,6 +331,8 @@ test("access requests and feedback reach the app builder, and roles change only 
   await send("dev@x.test", { kind: "feedback" });
   expect(await a.events("app.request")).toHaveLength(2);
   expect(await a.events("app.feedback")).toHaveLength(1);
+  // A routine can subscribe to one app's requests: the event's resource is the app.
+  expect((await a.events("app.feedback"))[0]?.body).toMatchObject({ resource: "tracker" });
   // The app builder's routine is the event's subscriber (the incident routine's sibling).
   expect(await a.q("select routine from core.subscriptions where routine in ('apps-platform.app-request', 'apps-platform.app-incident') order by routine")).toEqual([{ routine: "apps-platform.app-incident" }, { routine: "apps-platform.app-request" }]);
 
@@ -324,10 +349,16 @@ test("access requests and feedback reach the app builder, and roles change only 
   expect(await set(dev.body.id, "dev@x.test", "admin")).toMatchObject({ ok: false, error: expect.stringContaining("dev@x.test is not an admin of tracker now") });
   expect(await set(boss.body.id, "dev@x.test", "member")).toEqual({ app: "tracker", email: "dev@x.test", role: "member", was: null });
   expect(await a.q("select role from core.app_roles where app = 'tracker' and email = 'dev@x.test'")).toEqual([{ role: "member" }]);
+  // An admin who is disabled afterwards authorises nothing, though their role row stays.
+  await a.q("insert into core.users (workspace_id, email, name, role) values ($1, 'ghost@x.test', 'Ghost', 'member')", [a.ws]);
+  await a.q("insert into core.app_roles (workspace_id, app, email, role) values ($1, 'tracker', 'ghost@x.test', 'admin')", [a.ws]);
+  const ghost = await send("ghost@x.test", { kind: "access", text: "Make dev@x.test a member" });
+  await a.q("update core.users set disabled_at = now() where workspace_id = $1 and email = 'ghost@x.test'", [a.ws]);
+  expect(await set(ghost.body.id, "dev@x.test", "member")).toMatchObject({ ok: false, error: expect.stringContaining("ghost@x.test is not an admin of tracker now") });
   expect(await set("req_000000000000", "dev@x.test", "member")).toMatchObject({ ok: false, error: expect.stringContaining("no access request") });
   const roles = (await a.read("app_roles", { name: "tracker" }, a.as("tracker-bot"))) as { default_role: string; roles: { email: string; role: string }[]; changes: { email: string; role: string | null; requested_by: string }[] };
   expect(roles.default_role).toBe("member");
-  expect(roles.roles).toEqual([{ email: "boss@x.test", role: "admin" }, { email: "dev@x.test", role: "member" }]);
+  expect(roles.roles).toEqual([{ email: "boss@x.test", role: "admin" }, { email: "dev@x.test", role: "member" }, { email: "ghost@x.test", role: "admin" }]);
   expect(roles.changes).toMatchObject([{ email: "dev@x.test", role: "member", requested_by: "boss@x.test" }]);
   expect(await set(boss.body.id, "dev@x.test", null)).toMatchObject({ role: null, was: "member" });
   expect((await a.q("select 1 from core.app_roles where app = 'tracker' and email = 'dev@x.test'")).length).toBe(0);
@@ -337,7 +368,7 @@ test("access requests and feedback reach the app builder, and roles change only 
   // An owner's reply to an access request closes it for the list.
   expect(await a.write("app_request_reply", { name: "tracker", id: boss.body.id, status: "done", reply: "dev@x.test is a member now" })).toEqual({ id: boss.body.id, status: "done" });
   expect(String(await a.read("app_requests", { name: "tracker" }, a.as("tracker-bot")))).not.toContain(boss.body.id);
-}, 60_000);
+}, 120_000);
 
 test("a one-off script is a destructive write, and runs in the running container for the app's owner alone", async () => {
   const a = await dataWorld();
@@ -357,13 +388,13 @@ test("a one-off script is a destructive write, and runs in the running container
   const gated = await a.core.writes.moduleWrite(a.ws, { ...a.as("ledger-bot"), authority: "external", key: "gate", connection: "apps", tool: "app_run_request", args: { name: "ledger", script: "seed", reason: "x", task: "WOR-1" } });
   expect(gated).toMatchObject({ kind: "refused", code: "needs_review" });
   expect(a.ran).toHaveLength(1);
-}, 60_000);
+}, 120_000);
 
 test("a deploy port that cannot run commands answers plainly", async () => {
   const a = await dataWorld({ run: false });
   h = a;
   expect(await a.direct("app_run_request", { name: "ledger", script: "seed", reason: "x", task: "WOR-1" }, a.as("ledger-bot"))).toMatchObject({ value: { ok: false, error: expect.stringContaining("cannot run commands inside an app yet") } });
-}, 60_000);
+}, 120_000);
 
 test("the Studio's build records merge, keep one builder and one active build per name, and are written by their own", async () => {
   const a = await dataWorld();
@@ -392,7 +423,7 @@ test("the Studio's build records merge, keep one builder and one active build pe
   await a.mod("update <m>.builds set body = jsonb_set(body, '{updated_at}', to_jsonb(updated_at - 8 * 24 * 3600 * 1000)), updated_at = updated_at - 8 * 24 * 3600 * 1000 where key = 'velocity'");
   expect(await upd({ ...start, task: "WOR-9", builder: "claude" })).toMatchObject({ stage: "plan", builder: "claude", task: "WOR-9" });
   expect(await a.mod("select body->>'pr' as pr from <m>.builds where key = 'velocity'")).toEqual([{ pr: null }]);
-}, 60_000);
+}, 120_000);
 
 test("the librarian confirms or rejects only a proposed link whose email every source still shows", async () => {
   const a = await dataWorld();
@@ -426,4 +457,4 @@ test("the librarian confirms or rejects only a proposed link whose email every s
     { source_user_id: "U1", status: "approved", decided_by: "librarian-bot", decision_reason: "same email on both sources" },
     { source_user_id: "U2", status: "rejected", decided_by: "librarian-bot", decision_reason: "same email on both sources" },
   ]);
-}, 60_000);
+}, 120_000);

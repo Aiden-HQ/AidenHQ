@@ -62,27 +62,28 @@ export async function warehouseQuery(input: unknown, ctx: HostApi): Promise<unkn
 // ---- Source streams ----
 
 type Stream = { schema: string; view: string; cols: Set<string> };
-/** The views the reader can see (the grants are the control) with their columns: a stream has `seq`. */
-async function streams(ctx: HostApi): Promise<Map<string, Stream>> {
-  const rows = await read(ctx, `SELECT table_schema AS s, table_name AS v, column_name AS c FROM information_schema.columns WHERE table_schema LIKE 'src\\_%' AND table_schema <> 'src_meta'`);
+// The views the reader can see in one source schema (the grants are the control), one row per view with its columns: a stream has
+// `seq`. Asked for one schema at a time, so a long column list never meets the read's row cap.
+async function viewsOf(ctx: HostApi, schema: string): Promise<Map<string, Stream>> {
+  const rows = await read(ctx, `SELECT table_name AS v, array_agg(column_name::text) AS c FROM information_schema.columns WHERE table_schema = $1 GROUP BY table_name`, [schema]);
   const out = new Map<string, Stream>();
   for (const r of rows) {
-    const s = z.string().parse(r.s);
-    const v = z.string().parse(r.v);
-    const key = `${s}.${v}`;
-    const have = out.get(key) ?? { schema: s, view: v, cols: new Set<string>() };
-    have.cols.add(z.string().parse(r.c));
-    out.set(key, have);
+    const cols = new Set(z.array(z.string()).parse(r.c));
+    if (cols.has("seq")) out.set(`${schema}.${z.string().parse(r.v)}`, { schema, view: z.string().parse(r.v), cols });
   }
-  for (const [k, s] of out) if (!s.cols.has("seq")) out.delete(k);
   return out;
 }
-const pick = (all: Map<string, Stream>, name: string): Stream => {
-  if (!VIEW.test(name)) throw new Error("view is a source view as schema.view, like src_github.issues");
-  const s = all.get(name);
-  if (!s) throw new Error(`unknown view ${name} (one of ${[...all.keys()].sort().join(", ") || "none: no source is on"})`);
-  return s;
-};
+async function pick(ctx: HostApi, name: string): Promise<{ stream: Stream; siblings: Map<string, Stream> }> {
+  const m = VIEW.exec(name);
+  if (!m?.[1]) throw new Error("view is a source view as schema.view, like src_github.issues");
+  const siblings = await viewsOf(ctx, m[1]);
+  const stream = siblings.get(name);
+  if (!stream) {
+    const some = siblings.size ? [...siblings.keys()].sort() : [];
+    throw new Error(`unknown view ${name} (${some.length ? `${m[1]} has ${some.join(", ")}` : `no readable ${m[1]}: is the source on?`})`);
+  }
+  return { stream, siblings };
+}
 
 const Filter = z.object({
   channels: z.array(z.string().max(30)).max(200).optional(),
@@ -138,14 +139,14 @@ export function newRowsSql(s: Stream, f: Filter, cursor: number | null, limit: n
 }
 
 /** Refuses scope values with no row in the view's source: a guessed name would read nothing and say nothing. */
-async function checkScopes(ctx: HostApi, s: Stream, f: Filter, all: Map<string, Stream>): Promise<void> {
+async function checkScopes(ctx: HostApi, s: Stream, f: Filter, siblings: Map<string, Stream>): Promise<void> {
   const bad: string[] = [];
   for (const [k, candidates] of FILTERS) {
     const want = [...new Set(f[k] ?? [])];
     if (!want.length) continue;
     // A changes view has rows only for changed entities, so every view of the same source counts.
-    const homes = [...all.values()].flatMap((x) => {
-      const col = x.schema === s.schema ? columnOf(x, candidates) : undefined;
+    const homes = [...siblings.values()].flatMap((x) => {
+      const col = columnOf(x, candidates);
       return col ? [{ ...x, col }] : [];
     });
     const exists = (u: string) => homes.map((h) => `EXISTS (SELECT 1 FROM ${ident(h.schema)}.${ident(h.view)} WHERE ${ident(h.col)} = ${u})`).join(" OR ");
@@ -170,11 +171,10 @@ export async function sourceNew(input: unknown, ctx: HostApi): Promise<unknown> 
   const { view, limit: asked, ...filter } = parse(NewArgs, input, "source_new");
   const limit = asked ?? 100;
   const agent = (await who(ctx)).key;
-  const all = await streams(ctx);
-  const s = pick(all, view);
+  const { stream: s, siblings } = await pick(ctx, view);
   const key = filterKey(filter);
   newRowsSql(s, filter, null, limit);
-  await checkScopes(ctx, s, filter, all);
+  await checkScopes(ctx, s, filter, siblings);
   // A filtered read starts after the later of its own cursor and the unfiltered one (whose reads covered every scope), or a day back.
   const cur = await ctx.db.query("select seq from cursors where agent = $1 and view = $2 and filter_key in ('', $3)", [agent, view, key]);
   // A view's rows are never deleted, so its seq only grows: a stored cursor past the newest seq cannot be a read position
@@ -204,7 +204,7 @@ const AckArgs = z.strictObject({ view: z.string().max(100), cursor: z.string().m
 export async function sourceAck(input: unknown, ctx: HostApi): Promise<{ view: string; cursor: string }> {
   const a = parse(AckArgs, input, "source_ack");
   const agent = (await who(ctx)).key;
-  const s = pick(await streams(ctx), a.view);
+  const { stream: s } = await pick(ctx, a.view);
   const m = TOKEN.exec(a.cursor);
   if (!m) throw new Error("cursor must be the cursor source_new returned");
   // A cursor past the view's newest row is not a position in it: refuse it, so a bad ack can't wedge the read again.

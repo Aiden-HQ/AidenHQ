@@ -31,7 +31,6 @@ const IDENTITY_TTL_S = 300;
 const SESSION_HEADERS = new Set(["set-cookie", "set-cookie2"]);
 const HEADER_CAP = 4096;
 const SCRIPT = /^[a-z0-9][a-z0-9:_-]{0,63}$/;
-const SERVICE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/;
 // A script runs inside the tool call (the apps connection's 180 s), so its own limit sits under it.
 const RUN_LIMIT_MS = 150_000;
 const ROLE = /^[a-z][a-z0-9-]{1,30}$/;
@@ -193,12 +192,11 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   );
 
   // `app_run_request`: `npm run <script>` once in the running app, by its owner alone (never a platform agent, never an app).
-  add("apps.exec", z.strictObject({ name: NAME, script: z.string(), service: z.string().optional() }), (call, a) => before(async () => {
+  add("apps.exec", z.strictObject({ name: NAME, script: z.string() }), (call, a) => before(async () => {
     const who = await whoOf(call);
     const app = await appOf(a.name);
     if (who.app !== undefined || who.key !== app.owner) throw new HostRefused(`only ${app.name}'s owner (${app.owner}) can run commands in it`);
     if (!SCRIPT.test(a.script)) throw new HostRefused(`bad script name "${a.script}" (lowercase letters, digits, ':', '_', '-')`);
-    if (a.service !== undefined && !SERVICE.test(a.service)) throw new HostRefused("bad service name");
     const run = d.port.run;
     if (!run) throw new HostRefused("this install's deploy port cannot run commands inside an app yet");
     const s = await d.port.status(app.name);
@@ -207,13 +205,17 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   }));
 
   // The people roles of a shared app (core.app_roles, core.app_access: the gate reads them).
-  const adminNow = async (name: string, email: string): Promise<boolean> => {
-    const { rows } = await d.store.pool.query(
-      `select exists (select 1 from core.users where workspace_id = $1 and lower(email) = $2 and role = 'owner' and disabled_at is null)
-           or exists (select 1 from core.app_roles where workspace_id = $1 and app = $3 and email = $2 and role = 'admin') as admin`,
+  // Admin now: the workspace owner, or an explicit app admin, and in either case an account that is not disabled (the gate
+  // refuses a disabled account everywhere, so an outstanding request of one authorises nothing).
+  const adminNow = async (q: { query: Store["pool"]["query"] }, name: string, email: string): Promise<boolean> => {
+    const { rows } = await q.query(
+      `select exists (select 1 from core.users where workspace_id = $1 and lower(email) = $2 and disabled_at is not null) as disabled,
+              exists (select 1 from core.users where workspace_id = $1 and lower(email) = $2 and role = 'owner' and disabled_at is null) as owner,
+              exists (select 1 from core.app_roles where workspace_id = $1 and app = $3 and email = $2 and role = 'admin') as admin`,
       [d.ws, email, name],
     );
-    return rows[0]?.admin === true;
+    const r = rows[0];
+    return r?.disabled !== true && (r?.owner === true || r?.admin === true);
   };
   const shared = async (call: LiveCall, name: string) => {
     const who = await whoOf(call);
@@ -232,11 +234,17 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   // own record of the request; the platform's rule is then applied here, to the live roles.
   add("apps.role_set", z.strictObject({ name: NAME, requester: EMAIL, email: EMAIL, role: z.string().regex(ROLE).nullable() }), async (call, a) => {
     const s = await shared(call, a.name);
-    if (!(await adminNow(a.name, a.requester))) throw new HostRefused(`${a.requester} is not an admin of ${a.name} now: the request cannot change anyone's role`);
-    const was = (await d.store.pool.query("select role from core.app_roles where workspace_id = $1 and app = $2 and email = $3", [d.ws, a.name, a.email])).rows[0]?.role;
-    if (a.role === null) await d.store.pool.query("delete from core.app_roles where workspace_id = $1 and app = $2 and email = $3", [d.ws, a.name, a.email]);
-    else await d.store.pool.query("insert into core.app_roles (workspace_id, app, email, role) values ($1, $2, $3, $4) on conflict (workspace_id, app, email) do update set role = excluded.role", [d.ws, a.name, a.email, a.role]);
-    return { app: a.name, email: a.email, role: a.role, was: typeof was === "string" ? was : null, agent: s.who.key };
+    // The admin check and the write are one transaction, the requester's rows share-locked: a role revoked or an account disabled
+    // meanwhile waits for this to finish, and no change lands on a request whose requester stopped being an admin.
+    return d.store.tx(async (tx) => {
+      await tx.query("select 1 from core.app_roles where workspace_id = $1 and app = $2 and email = $3 for share", [d.ws, a.name, a.requester]);
+      await tx.query("select 1 from core.users where workspace_id = $1 and lower(email) = $2 for share", [d.ws, a.requester]);
+      if (!(await adminNow(tx, a.name, a.requester))) throw new HostRefused(`${a.requester} is not an admin of ${a.name} now: the request cannot change anyone's role`);
+      const was = (await tx.query("select role from core.app_roles where workspace_id = $1 and app = $2 and email = $3", [d.ws, a.name, a.email])).rows[0]?.role;
+      if (a.role === null) await tx.query("delete from core.app_roles where workspace_id = $1 and app = $2 and email = $3", [d.ws, a.name, a.email]);
+      else await tx.query("insert into core.app_roles (workspace_id, app, email, role) values ($1, $2, $3, $4) on conflict (workspace_id, app, email) do update set role = excluded.role", [d.ws, a.name, a.email, a.role]);
+      return { app: a.name, email: a.email, role: a.role, was: typeof was === "string" ? was : null, agent: s.who.key };
+    });
   });
 
   // The warehouse read: one statement as the agents' reader login (the views granted to agents, nothing else).

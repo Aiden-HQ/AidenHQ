@@ -22,19 +22,34 @@ const NewRequest = z.object({
   thread: z.string().optional(),
 });
 
+// A person's intake is bounded: this many requests an hour from one person on one app, and this many open on an app.
+const PER_PERSON_HOUR = 20;
+const OPEN_PER_APP = 50;
+
 /**
- * The kernel's call when the gate forwards a request (`tool:apps.request_new`, never an agent's tool): stores it and, for an
- * access request or the app's own intake, tells the app builder with an event.
+ * The kernel's call when the gate forwards a request (`tool:apps.request_new`, never an agent's tool): stores it unless the
+ * person or the app is over its limit and, for an access request or the app's own intake, tells the app builder with an event.
  */
-export async function requestNew(input: unknown, ctx: HostApi): Promise<{ id: string; status: string }> {
+export async function requestNew(input: unknown, ctx: HostApi): Promise<{ id: string; status: string } | { limited: string }> {
   const r = parse(NewRequest, input, "request_new");
+  const n = (await ctx.db.query("select count(*) filter (where email = $2 and at > now() - interval '1 hour')::int as mine, count(*) filter (where status = 'open')::int as open from requests where app = $1", [r.app, r.email])).rows[0];
+  if (Number(n?.mine) >= PER_PERSON_HOUR) return { limited: `at most ${PER_PERSON_HOUR} requests an hour from one person: try again later` };
+  if (Number(n?.open) >= OPEN_PER_APP) return { limited: `${r.app} already has ${OPEN_PER_APP} open requests: try again once they are answered` };
   await ctx.db.query(
     "insert into requests (id, app, kind, email, name, role, text, context, action, inputs, thread) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (id) do nothing",
     [r.id, r.app, r.kind, r.email, r.name, r.role, r.text ?? "", r.context ?? null, r.action ?? null, r.inputs ? JSON.stringify(r.inputs) : null, r.thread ?? null],
   );
-  if (r.kind === "access") await ctx.events.append({ kind: "app.request", sourceId: `request:${r.id}`, body: { app: r.app } });
-  if (r.kind === "feedback") await ctx.events.append({ kind: "app.feedback", sourceId: `request:${r.id}:${Date.now()}`, body: { app: r.app } });
+  // The event's resource is the app, so a routine can subscribe to one app's requests.
+  if (r.kind === "access") await ctx.events.append({ kind: "app.request", sourceId: `request:${r.id}`, body: { resource: r.app } });
+  if (r.kind === "feedback") await ctx.events.append({ kind: "app.feedback", sourceId: `request:${r.id}:${Date.now()}`, body: { resource: r.app } });
   return { id: r.id, status: "open" };
+}
+
+/** Takes back a request whose thread could not be told (the kernel's call): only while nobody has answered it. */
+export async function requestDrop(input: unknown, ctx: HostApi): Promise<{ dropped: boolean }> {
+  const a = parse(z.object({ id: Id }), input, "request_drop");
+  const r = await ctx.db.query("delete from requests where id = $1 and status = 'open' and kind in ('ask', 'action')", [a.id]);
+  return { dropped: r.rowCount === 1 };
 }
 
 const Mine = z.object({ app: z.string(), email: z.string(), id: Id.optional() });
@@ -113,7 +128,10 @@ export async function appRoleSet(input: unknown, ctx: HostApi): Promise<unknown>
   if (!row || row.app !== a.name || row.kind !== "access") throw new Error(`no access request ${a.request_id} on ${a.name}`);
   if (row.status !== "open") throw new Error(`request ${a.request_id} is already ${str(row.status)}: a role changes only for an open request`);
   const r = RoleSetAnswer.parse(await ctx.host("apps.role_set", { name: a.name, requester: str(row.email), email: a.email, role: a.role }));
-  await ctx.db.query("insert into role_changes (app, email, was, role, by_agent, requested_by, request_id) values ($1, $2, $3, $4, $5, $6, $7)", [a.name, r.email, r.was, r.role, r.agent, str(row.email), a.request_id]);
-  return { app: r.app, email: r.email, role: r.role, was: r.was };
+  // The role has changed: whatever the audit does, this is an answer that it did (never a refusal).
+  const audit = await ctx.db
+    .query("insert into role_changes (app, email, was, role, by_agent, requested_by, request_id) values ($1, $2, $3, $4, $5, $6, $7)", [a.name, r.email, r.was, r.role, r.agent, str(row.email), a.request_id])
+    .then(() => undefined, (e: unknown) => (e instanceof Error ? e.message : String(e)));
+  return { app: r.app, email: r.email, role: r.role, was: r.was, ...(audit ? { audit_failed: audit } : {}) };
 }
 

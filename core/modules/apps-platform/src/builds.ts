@@ -80,7 +80,9 @@ export async function buildUpdate(input: unknown, ctx: HostApi): Promise<unknown
   if (!owned && !allowed) throw new Error(teammate ? `${me.key} can't change ${u.name}'s build record: the Agent Architect writes a teammate's` : `${me.key} can't change ${u.name}'s build record: the app builder, the UI designer and the app's owner write it`);
   const key = keyOf(u.name, u.kind ?? "app");
   return ctx.db.tx(async ({ query }) => {
-    const prev = (await query("select body from builds where key = $1 for update", [key])).rows[0];
+    // Two first updates of one name wait for each other here (a row lock cannot: there is no row yet).
+    await query("select pg_advisory_xact_lock(hashtext($1))", [`build:${key}`]);
+    const prev = (await query("select body from builds where key = $1", [key])).rows[0];
     const b = mergeBuild(prev && isMap(prev.body) ? Row.parse(prev.body) : undefined, input);
     await query("insert into builds (key, body, stage, updated_at) values ($1, $2, $3, $4) on conflict (key) do update set body = excluded.body, stage = excluded.stage, updated_at = excluded.updated_at", [keyOf(b.name, b.kind), JSON.stringify(b), b.stage, b.updated_at]);
     return b;

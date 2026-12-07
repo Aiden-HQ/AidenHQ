@@ -52,7 +52,8 @@ export async function decideIdentity(input: unknown, ctx: HostApi): Promise<unkn
       if (other) throw new Error(`${at}: this person already has ${a.source}/${String(other.source_user_id)} approved, so a second ${a.source} account can't be confirmed (leave it proposed with the reason)`);
     }
     const next = a.decision === "confirm" ? "approved" : "rejected";
-    await query("update person_identity set status = $3, decided_at = now(), decided_by = $4, decision_reason = $5 where source = $1 and source_user_id = $2 and status = 'proposed'", [a.source, a.source_user_id, next, by, a.reason]);
+    const done = await query("update person_identity set status = $3, decided_at = now(), decided_by = $4, decision_reason = $5 where source = $1 and source_user_id = $2 and status = 'proposed'", [a.source, a.source_user_id, next, by, a.reason]);
+    if (done.rowCount !== 1) throw new Error(`${at} was decided at the same time; read it again`);
     return { source: a.source, source_user_id: a.source_user_id, status: next, decided_by: by };
   });
 }

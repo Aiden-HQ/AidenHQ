@@ -114,7 +114,34 @@ const callerPath = (url: string) => {
 
 type Refusal = { status: number; msg: string; location?: string; cookies?: string[] };
 type Pass = { app: string; at: { host: string; port: number }; token: string; host: string; proto: string; strip?: string };
-type Decision = { refuse: Refusal } | { handoff: URLSearchParams } | { signOut: string } | { pass: Pass };
+type Intake = { op: "new" | "one" | "mine"; id?: string; who: { host: string; session: string } | { host: string; email: string } };
+type Decision = { refuse: Refusal } | { handoff: URLSearchParams } | { signOut: string } | { intake: Intake } | { pass: Pass };
+const ASK_ONE = /^\/\.aidenhq\/ask\/(req_[0-9a-f]{12})$/;
+/** The gate's own intake paths on an app host: a visitor's ask or action, one of their own, and their own list. */
+const intakeOf = (method: string, path: string): { op: Intake["op"]; id?: string } | undefined => {
+  if (method === "POST" && path === "/.aidenhq/ask") return { op: "new" };
+  const one = method === "GET" ? ASK_ONE.exec(path)?.[1] : undefined;
+  if (one) return { op: "one", id: one };
+  return method === "GET" && path === "/.aidenhq/requests" ? { op: "mine" } : undefined;
+};
+const INTAKE_BODY = 64 * 1024;
+/** The JSON object a visitor posted (at most 64 KB), or undefined. */
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown> | undefined> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req) {
+    const b = Buffer.isBuffer(c) ? c : Buffer.from(String(c));
+    size += b.length;
+    if (size > INTAKE_BODY) return undefined;
+    chunks.push(b);
+  }
+  try {
+    const v: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    return typeof v === "object" && v !== null && !Array.isArray(v) ? Object.fromEntries(Object.entries(v)) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 const no = (status: number, msg: string, extra: Omit<Refusal, "status" | "msg"> = {}): Decision => ({ refuse: { status, msg, ...extra } });
 export type Log = (o: Record<string, unknown>) => void;
 
@@ -198,7 +225,13 @@ export function createGate(d: GateDeps): Server {
     }
 
     if (who.app !== site.app) return no(503, "unavailable: this host changed apps: reload");
-    if (under(norm, raw, "aidenhq")) return no(404, "not found"); // the gate's own paths on an app host (the app's intake joins in E2c)
+    if (under(norm, raw, "aidenhq")) {
+      // The gate's own paths on an app host: only the visitor's intake, and the kernel names the visitor, never the request's body.
+      const i = ENCODED.test(raw) ? undefined : intakeOf(req.method ?? "", norm.pathname);
+      if (!i || upgrade) return no(404, "not found");
+      if (i.op === "new" && !sameOrigin(req, origin)) return no(403, "forbidden: cross-origin");
+      return { intake: { ...i, who: sessions ? { host, session } : { host, email: fe?.email ?? "" } } };
+    }
     if ((upgrade || !read) && !sameOrigin(req, origin)) return no(403, "forbidden: cross-origin");
     const at = Object.hasOwn(t.apps, site.app) ? target(t.apps[site.app]?.address ?? null, d.pool) : undefined;
     if (!at) return no(503, "unavailable: this app isn't running");
@@ -244,6 +277,19 @@ export function createGate(d: GateDeps): Server {
     plain(res, 303, "signed out", { "set-cookie": [SESSION_CLEAR], location: `${board}/` });
   }
 
+  const replyJson = (res: ServerResponse, status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
+  async function intake(req: IncomingMessage, res: ServerResponse, a: Intake) {
+    let body: Record<string, unknown> = {};
+    if (a.op === "new") {
+      const raw = await readJson(req);
+      if (!raw) return replyJson(res, 400, { error: "send a JSON object of at most 64 KB" });
+      // Only these fields; the visitor's host, email and session below are the gate's own.
+      for (const k of ["kind", "text", "context", "action", "inputs"]) if (raw[k] !== undefined) body[k] = raw[k];
+    }
+    const r = await d.kernel.request(a.op, { ...body, ...(a.id ? { id: a.id } : {}), ...a.who });
+    replyJson(res, r.status, r.body);
+  }
+
   const answer = (res: ServerResponse, r: Refusal) =>
     plain(res, r.status, r.msg, { ...(r.location ? { location: r.location } : {}), ...(r.cookies ? { "set-cookie": r.cookies } : {}) });
 
@@ -262,6 +308,7 @@ export function createGate(d: GateDeps): Server {
     if ("refuse" in a) return answer(res, a.refuse);
     if ("handoff" in a) return handoff(req, res, a.handoff);
     if ("signOut" in a) return signOut(req, res, a.signOut);
+    if ("intake" in a) return intake(req, res, a.intake);
     const p = a.pass;
     proxyHttp(req, res, { host: p.at.host, port: p.at.port, method: req.method, path: req.url, headers: upstreamHeaders(req, p.token, { upgrade: false, proto: p.proto, host: p.host, ...(p.strip ? { strip: p.strip } : {}) }) }, (h: IncomingHttpHeaders) => {
       delete h["set-auth-token"];

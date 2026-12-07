@@ -11,7 +11,6 @@ const Args = z.strictObject({
   script: z.string().regex(/^[a-z0-9][a-z0-9:_-]{0,63}$/, "a package.json script name, lowercase letters, digits, ':', '_', '-'"),
   reason: z.string().max(1000),
   task: z.string().max(64),
-  service: z.string().optional(),
 });
 const Done = z.object({ exitCode: z.number().nullable(), timedOut: z.boolean(), output: z.string() });
 
@@ -20,7 +19,7 @@ export async function runRequest(input: unknown, ctx: HostApi): Promise<unknown>
   const p = Args.safeParse(input);
   if (!p.success) return { ok: false, error: `app_run_request: ${p.error.issues.map((i) => `${i.path.join(".") || "args"}: ${i.message}`).join("; ")}` };
   const a = p.data;
-  const got = await ctx.host("apps.exec", { name: a.name, script: a.script, ...(a.service ? { service: a.service } : {}) });
+  const got = await ctx.host("apps.exec", { name: a.name, script: a.script});
   const no = z.object({ refused: z.string() }).safeParse(got);
   if (no.success) return { ok: false, error: no.data.refused };
   const r = Done.parse(got);

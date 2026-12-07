@@ -25,7 +25,7 @@ const NewBody = Viewer.extend({
   inputs: z.record(z.string().max(100), z.string().max(4000)).optional(),
 });
 const OneBody = Viewer.extend({ id: z.string().regex(/^req_[0-9a-f]{12}$/) });
-const Answer = z.object({ id: z.string(), status: z.string() });
+const Made = z.union([z.object({ id: z.string(), status: z.string() }), z.object({ limited: z.string() })]);
 
 const DECL = z.object({ actions: z.array(z.object({ name: z.string(), inputs: z.array(z.string()).default([]), does: z.string() })).optional() });
 
@@ -39,7 +39,7 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
   const worker = async (op: string, input: unknown): Promise<unknown> => {
     const m = [...d.host.registry.modules.values()].find((x) => x.manifest.apps_host === true);
     if (!m) throw new Error("no apps platform is loaded");
-    const r = await d.host.workers.invoke(m.name, `tool:apps.${op}`, input, 15_000, { bound: { connection: "apps", account: "default" } });
+    const r = await d.host.workers.invoke(m.name, `tool:apps.${op}`, input, 30_000, { bound: { connection: "apps", account: "default" } });
     if ("error" in r) throw new Error(r.why);
     return r.value;
   };
@@ -49,28 +49,29 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
     return "status" in w ? w : { ok: w };
   };
 
-  // The viewer's thread: the app's durable task (once), then this viewer's child of it (once), under one lock so two first
-  // messages make one thread. The viewer is named by the lowercase email the gate verified.
-  async function thread(app: string, owner: string, viewer: { email: string; name: string }, id: string, body: string): Promise<string> {
+  // The viewer's thread: the app's durable task (once), then this viewer's child of it (once), found by marker and made again
+  // only when the last one was closed (a comment on a closed task wakes nobody). One lock per app serialises both lookups, so
+  // two first messages make one parent. The viewer is named by the lowercase email the gate verified.
+  async function thread(app: string, owner: string, viewer: { email: string; name: string }): Promise<TaskId> {
     return d.gate.store.tx(async (tx) => {
       const w = { ...d.work, tx, ws };
       const agent = (await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [ws, owner])).rows[0];
       if (!agent) throw new Error(`app ${app}'s owner agent ${owner} is not available`);
       const assignee = { agent: AgentId.parse(agent.id) };
-      await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`app-thread:${ws}:${app}:${viewer.email}`]);
-      const marked = async (marker: string) => {
-        const r = (await tx.query("select task_id from core.task_markers where workspace_id = $1 and marker = $2", [ws, marker])).rows[0];
-        return r ? TaskId.parse(r.task_id) : undefined;
+      await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`app-thread:${ws}:${app}`]);
+      const live = async (marker: string) => {
+        const r = (await tx.query("select t.id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id where m.workspace_id = $1 and m.marker = $2 and t.status in ('open', 'waiting_owner') order by t.number desc limit 1", [ws, marker])).rows[0];
+        return r ? TaskId.parse(r.id) : undefined;
       };
       const appMarker = `app:${app}`;
-      const appTask = (await marked(appMarker)) ?? (await createTask(w, { title: `App ${app}`, body: `Everything people ask of app ${app} arrives as one thread per person under this task.`, assignee, markers: [appMarker], by: { kind: "system" }, authority: "external", hold: true }));
+      const appTask = (await live(appMarker)) ?? (await createTask(w, { title: `App ${app}`, body: `Everything people ask of app ${app} arrives as one thread per person under this task.`, assignee, markers: [appMarker], by: { kind: "system" }, authority: "external", hold: true }));
       const marker = `app-ask:${app}:${viewer.email}`;
-      const mine =
-        (await marked(marker)) ??
-        (await createTask(w, { title: `${app}: ${viewer.name || viewer.email}`.slice(0, 200), assignee, parent: appTask, markers: [marker], by: { kind: "system" }, authority: "external", hold: true }));
-      await comment(w, mine, { body, by: { kind: "connector", connection: "apps", externalId: viewer.email, attestedOwner: false }, effect: { key: `app-request:${id}`, item: id } });
-      return mine;
+      return (await live(marker)) ?? (await createTask(w, { title: `${app}: ${viewer.name || viewer.email}`.slice(0, 200), assignee, parent: appTask, markers: [marker], by: { kind: "system" }, authority: "external", hold: true }));
     });
+  }
+  // The comment is what wakes the owning agent: it is posted last, once the request is stored and names this thread.
+  async function post(task: TaskId, viewer: { email: string }, id: string, body: string): Promise<void> {
+    await d.gate.store.tx((tx) => comment({ ...d.work, tx, ws }, task, { body, by: { kind: "connector", connection: "apps", externalId: viewer.email, attestedOwner: false }, effect: { key: `app-request:${id}`, item: id } }));
   }
 
   http.route("POST", "/v1/gate/app-request/new", async (req) => {
@@ -93,19 +94,31 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
     let action: { name: string; does: string } | undefined;
     if (kind === "action") {
       const declared = DECL.parse(row.decl).actions?.find((x) => x.name === b.data.action);
-      if (!declared || Object.keys(b.data.inputs ?? {}).some((k) => !declared.inputs.includes(k))) return json(400, { error: `${app} declares no such action, or not with those inputs` });
+      const given = Object.keys(b.data.inputs ?? {});
+      // Exactly the inputs the app declared for it: a missing one would leave the owning agent to guess the target.
+      if (!declared || given.some((k) => !declared.inputs.includes(k)) || declared.inputs.some((k) => !given.includes(k))) return json(400, { error: `${app} declares no such action, or not with exactly those inputs` });
       action = declared;
     }
     const id = `req_${randomBytes(6).toString("hex")}`;
+    const viewer = { email, name };
+    let task: TaskId | undefined;
     try {
-      let threadTask: string | undefined;
-      if (kind === "ask" || kind === "action") {
-        const said = kind === "ask" ? text : `Action ${b.data.action ?? ""} (${action?.does ?? ""})\n${JSON.stringify(b.data.inputs ?? {})}`;
-        threadTask = await thread(app, String(row.owner), { email, name }, id, `Request ${id} (${kind}) from ${name || email}, role ${role}:\n${said}`);
-      }
-      const made = Answer.parse(
-        await worker("request_new", { id, app, kind, email, name, role, ...(text ? { text } : {}), ...(b.data.context !== undefined ? { context: b.data.context } : {}), ...(b.data.action !== undefined ? { action: b.data.action, inputs: b.data.inputs ?? {} } : {}), ...(threadTask ? { thread: threadTask } : {}) }),
+      if (kind === "ask" || kind === "action") task = await thread(app, String(row.owner), viewer);
+      // The request is stored (and counted against the person's and the app's limits) before anything wakes the owning agent.
+      const made = Made.parse(
+        await worker("request_new", { id, app, kind, email, name, role, ...(text ? { text } : {}), ...(b.data.context !== undefined ? { context: b.data.context } : {}), ...(b.data.action !== undefined ? { action: b.data.action, inputs: b.data.inputs ?? {} } : {}), ...(task ? { thread: task } : {}) }),
       );
+      if ("limited" in made) return json(429, { error: made.limited });
+      if (task) {
+        const said = kind === "ask" ? text : `Action ${b.data.action ?? ""} (${action?.does ?? ""})\n${JSON.stringify(b.data.inputs ?? {})}`;
+        try {
+          await post(task, viewer, id, `Request ${id} (${kind}) from ${name || email}, role ${role}:\n${said}`);
+        } catch (e) {
+          // Nobody was told: the request goes too, so a retry does not leave a second one nobody will answer.
+          await worker("request_drop", { id }).catch((err: unknown) => console.error("app request drop failed", err));
+          throw e;
+        }
+      }
       return json(200, made);
     } catch (e) {
       console.error("app request failed", e);

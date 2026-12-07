@@ -2,7 +2,7 @@ import { objectSchema, type HostApi } from "@aidenhq/core-sdk";
 import { buildUpdate } from "./builds.ts";
 import { decideIdentity } from "./people.ts";
 import { appApi, appQuery } from "./query.ts";
-import { appRequests, appRoles, appRoleSet, requestMine, requestNew, requestOne, requestReply } from "./requests.ts";
+import { appRequests, appRoles, appRoleSet, requestDrop, requestMine, requestNew, requestOne, requestReply } from "./requests.ts";
 import { runRequest } from "./run.ts";
 import { sourceAck, sourceNew, warehouseQuery } from "./warehouse.ts";
 
@@ -34,6 +34,7 @@ export const dataTools: Record<string, Handler> = {
   source_ack: answering(sourceAck),
   // The kernel's own calls (the gate forwards a person's request): no agent is granted these, and the manifest does not list them.
   request_new: requestNew,
+  request_drop: requestDrop,
   request_one: requestOne,
   request_mine: requestMine,
 };
@@ -55,7 +56,7 @@ export const dataDeclared: Record<string, { description: string; input_schema: u
   app_run_request: {
     description:
       "Run a one-off command in an app you own (migration, seed, backfill): `npm run <script>` from the app's package.json in its running container, once, with a 150-second limit. The AI reviewer decides it first; the outcome and the output tail come back here. Only the app's owner may ask.",
-    input_schema: objectSchema({ name, script: { type: "string", description: "a package.json script name, e.g. seed:backfill" }, reason: { type: "string", maxLength: 1000, description: "one line: why, and what it changes" }, task: { type: "string", maxLength: 64, description: "your current task (identifier)" }, service: { type: "string", description: "compose service (default: the app's only one)" } }, ["name", "script", "reason", "task"]),
+    input_schema: objectSchema({ name, script: { type: "string", description: "a package.json script name, e.g. seed:backfill" }, reason: { type: "string", maxLength: 1000, description: "one line: why, and what it changes" }, task: { type: "string", maxLength: 64, description: "your current task (identifier)" } }, ["name", "script", "reason", "task"]),
   },
   app_requests: {
     description:

@@ -32,7 +32,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
 - The apps platform's data tools (`core/modules/apps-platform/src/data.ts`): `app_query` and `app_api` (the kernel checks the caller and
   paths against the app's `api`, `src/runtime/app-api.ts`, signs the identity token and sends; `AppsHost.transport` is the seam),
   `warehouse_query`, `source_new` and `source_ack` (the kernel's `warehouse.read` runs one statement as the `agents_open` reader login,
-  `warehouseReader` in `src/sources/schema.ts`; cursors are the module's own table), in-app requests (the gate forwards each to
+  `warehouseReader` in `src/sources/schema.ts`; cursors are the module's own table), in-app requests (the gate's `/.aidenhq/ask` and `/.aidenhq/requests` forward each, with the visitor it verified, to
   `/v1/gate/app-request/{new,one,mine}`, `src/runtime/app-requests.ts`: one child task per viewer under the app's durable task),
   people roles (`core.app_roles`), `app_run_request` (`AppPort.run`, the launcher's `/runs/<id>/exec`), build records and the people
   tables. The apps connection opens no tool to apps (`tools.app: []`): an app reads sources through its own login only.
