@@ -518,7 +518,8 @@ const groupsOf = (items: SinceItem[]) => {
   for (const i of items) by.set(i.agent?.key ?? "", [...(by.get(i.agent?.key ?? "") ?? []), i]);
   return [...by.values()];
 };
-const sinceFace = (a: FaceRef | null, size: number) => (a ? face(a, size) : <Monogram name="Tasks" size={size} />);
+/** A system notice has no teammate: it carries the AidenHQ mark, at the size of the face it stands in for. */
+const sinceFace = (a: FaceRef | null, size: number) => (a ? face(a, size) : <img className="home-since-mark" src="/icon.png" alt="" style={{ width: size, height: size }} />);
 
 /** The top of what changed, grouped by teammate; "All N" opens every item in place, under the card. */
 function SinceCard({ visit, reopen, markSeen }: { visit: Visit; reopen: (task: string) => Promise<unknown>; markSeen: () => Promise<unknown> }) {
