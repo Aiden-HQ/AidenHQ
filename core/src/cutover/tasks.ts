@@ -4,7 +4,7 @@ import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { AgentId, TaskId, UserId, type Actor, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
-import { createAgent, importHistory, type HistoricalAttachment, type HistoricalComment, type HistoricalTask } from "../work/index.ts";
+import { createAgent, importHistory, routeTo, type HistoricalAttachment, type HistoricalComment, type HistoricalTask } from "../work/index.ts";
 import { agentKey, commentAuthor, IMPORTED_ATTEMPT, legacyAgentKey, openOwnerWait, parentsFirst, taskStatus, type LegacyFact } from "./decide.ts";
 import { KIND, listed, mapped, upsertMapped } from "./idmap.ts";
 import type { Counts, ImportStep, StepCtx } from "./step.ts";
@@ -226,6 +226,8 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
       await listed(tx, ws, ctx.stage, { kind: "task", ref: ref(issue), why: `reassigned: assignee retired, moved to ${CHIEF}` });
     }
     const parent = issue.parent_id ? await mapped(tx, ws, KIND.task, issue.parent_id) : undefined;
+    // An open task legacy left on a team's address (never placed) goes to a member now, as new work to it would.
+    if ("agent" in assignee && status === "open") assignee = { agent: (await routeTo(tx, ws, assignee.agent, { title: issue.title, body: issue.description ?? "", parent: parent ? TaskId.parse(parent) : null })).agent };
     if (issue.project && !projects.has(issue.project))
       await listed(tx, ws, ctx.stage, { kind: "task.project", ref: ref(issue), why: `project "${issue.project}" has no core.projects row; imported without a project` });
     const found = status === "open" ? openOwnerWait(issue.id, factsByTask.get(issue.id) ?? []) : undefined;

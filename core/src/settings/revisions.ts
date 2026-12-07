@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import { Actor, Authority, refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { syncTeams } from "../modhost/index.ts";
 import type { Tx } from "../store/index.ts";
 import { catalogOf, type Catalog } from "./catalog.ts";
 import { planUndo, Subject, subjectKey, ModuleValue, type JournalChange } from "./decide.ts";
@@ -168,6 +169,8 @@ export async function save(tx: Tx, ws: WorkspaceId, b: SaveInput, ctx: KindCtx, 
   // After the home rows and before the event head: the order a claim takes them (grants, then autonomy, then the head),
   // so a claim either commits first or waits and reads the new value (index.ts `autonomy`).
   if (plan.some((p) => p.key === "setting:autonomy")) await tx.query("select pg_advisory_xact_lock(hashtext('core.autonomy:' || $1))", [ws]);
+  // The team members the `teams` setting lists are agents: written now, so a saved team routes its next task.
+  if (plan.some((p) => p.key === "setting:teams")) await syncTeams(tx, ws, seedDefault);
   await append(tx, ws, { source: "core", sourceId: `settings.changed:${revision}`, kind: "settings.changed", actor: b.by, body: { revision, subjects: plan.map((p) => p.key) } });
   // The module host starts or stops a module, or loads its new source, from this event.
   for (const p of plan) {

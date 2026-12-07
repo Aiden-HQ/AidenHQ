@@ -7,6 +7,7 @@ import { Actor as ActorSchema, AgentId, Authority, refuse, TaskId, UserId, Works
 import { authorityOf, isOwnerPrincipal, scopeOf } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { TaskWaits } from "../writes/index.ts";
+import { routeTo } from "./teams.ts";
 import { pendingStep, taskStep, type Assignee, type PendingEvent, type PendingState, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
 
 export const ATTEMPT_CONTRACT = 1;
@@ -385,6 +386,9 @@ export async function createTask(
     if (!c.fresh) return TaskId.parse(c.ref);
   }
   const tools = b.tools ?? (await scopeOfActor(w, b.by));
+  // Work given to a team's address goes to one of its members.
+  const routed = "agent" in b.assignee ? await routeTo(w.tx, w.ws, b.assignee.agent, { title: b.title, body: b.body ?? "", parent: b.parent ?? null }) : undefined;
+  const assignee: Assignee = routed ? { agent: routed.agent } : b.assignee;
   await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
   const { rows } = await w.tx.query(
     `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools)
@@ -397,8 +401,8 @@ export async function createTask(
       b.body ?? "",
       b.project ?? null,
       b.parent ?? null,
-      "agent" in b.assignee ? b.assignee.agent : null,
-      "user" in b.assignee ? b.assignee.user : null,
+      "agent" in assignee ? assignee.agent : null,
+      "user" in assignee ? assignee.user : null,
       JSON.stringify(b.by),
       b.authority,
       b.waiting ? "waiting_owner" : "open",
@@ -410,10 +414,11 @@ export async function createTask(
   for (const m of new Set(b.markers ?? [])) await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [w.ws, m, id]);
   // The number people see and the markers a source conversation finds the task by, for subscribers that map them.
   await emit(w, "task.created", { actor: b.by, task: id, body: { number: z.coerce.number().parse(rows[0]?.number), markers: [...new Set(b.markers ?? [])] } });
+  if (routed?.decision) await notice(w, id, { body: routed.decision, by: b.by, effectKey: `routed:${id}` });
   if (b.waiting) await emit(w, "task.waiting_owner", { actor: b.by, task: id });
-  else if ("agent" in b.assignee) {
+  else if ("agent" in assignee) {
     const input = { sender: b.by, authority: b.authority, body: b.input?.body ?? { kind: "assigned" } };
-    await enqueue(w, { agent: b.assignee.agent, task: id, ...(b.input?.key ? { key: b.input.key } : {}), ...(b.due ? { due: b.due } : {}), ...(b.hold ? { hold: true } : {}), input });
+    await enqueue(w, { agent: assignee.agent, task: id, ...(b.input?.key ? { key: b.input.key } : {}), ...(b.due ? { due: b.due } : {}), ...(b.hold ? { hold: true } : {}), input });
   }
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
@@ -529,7 +534,15 @@ async function userRole(w: W, user: UserId) {
 }
 
 export const reopen = (w: W, task: TaskId, b: { by: Actor; authority: Authority }) => applyTask(w, task, { kind: "reopen", ...b }, b.by);
-export const assign = (w: W, task: TaskId, b: { to: Assignee; by: Actor; authority: Authority }) => applyTask(w, task, { kind: "assign", ...b }, b.by);
+export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; authority: Authority }) {
+  if (!("agent" in b.to)) return applyTask(w, task, { kind: "assign", ...b }, b.by);
+  // Work given to a team's address goes to one of its members.
+  const t = z.object({ title: z.string(), body: z.string(), parent_id: TaskId.nullable() }).parse((await w.tx.query("select title, body, parent_id from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]);
+  const routed = await routeTo(w.tx, w.ws, b.to.agent, { title: t.title, body: t.body, parent: t.parent_id, task });
+  const out = await applyTask(w, task, { kind: "assign", ...b, to: { agent: routed.agent } }, b.by);
+  if (routed.decision) await notice(w, task, { body: routed.decision, by: b.by, effectKey: `routed:${task}:${routed.agent}` });
+  return out;
+}
 // Closes a task and supersedes its live run (A7). With `effect`, a rerun of the same step changes nothing.
 export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Actor, effect?: { key: string; item: string }): Promise<void> {
   if (effect && !(await claimEffect(w, effect.key, effect.item, "close")).fresh) return;

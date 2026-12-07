@@ -8,7 +8,7 @@ import type { Settings } from "../settings/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
 import { importBoard, importMarkers, importMemoryFiles, importProjects } from "./board.ts";
-import { grantsFinal, pausesFinal, schedulesFinal, settingsFinal } from "./settings.ts";
+import { grantsFinal, pausesFinal, schedulesFinal, settingsFinal, teamsFinal } from "./settings.ts";
 import { spendFinal } from "./spend.ts";
 import { pgDumpSchema, warehousePre, warehouseTail } from "./warehouse.ts";
 import { TASK_STEPS } from "./tasks.ts";
@@ -25,6 +25,7 @@ export type { LegacySources } from "./legacy.ts";
 export type { Counts, DumpSchema, ImportReport, ImportStep, Stage, StepCtx } from "./step.ts";
 export { pgDumpSchema, warehouseDiff } from "./warehouse.ts";
 export { TASK_STEPS } from "./tasks.ts";
+export { teamsFinal } from "./settings.ts";
 export { importBody } from "./resume.ts";
 export { importObligations } from "./effects.ts";
 export { eventsTail, routingTail } from "./events.ts";
@@ -47,6 +48,8 @@ const STEPS: ImportStep[] = [
   identityStep,
   pairingsStep,
   { name: "projects", stage: "final", run: importProjects },
+  // The team members are agents before the agents step maps the legacy ones.
+  { name: "teams", stage: "final", run: teamsFinal },
   ...TASK_STEPS,
   { name: "settings", stage: "final", run: settingsFinal },
   { name: "grants", stage: "final", run: grantsFinal },

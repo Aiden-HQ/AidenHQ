@@ -8,7 +8,7 @@ import { z } from "zod";
 import { AgentId, type WorkspaceId } from "../kinds/index.ts";
 import { applies, loadSkills, type SkillIndex } from "../loop/index.ts";
 import type { Tx } from "../store/index.ts";
-import { retractRoutineSubscriptions, Selector, syncRoutineSubscription } from "../work/index.ts";
+import { readTeams, retractRoutineSubscriptions, Selector, syncRoutineSubscription } from "../work/index.ts";
 import type { LoadedModule } from "./module.ts";
 
 // The loader of a module's declarations (agents, grants, routines, recipes, skills, prompts, labels, points), the same
@@ -165,7 +165,9 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
     await tx.query("update core.agents set reports_to = $3 where workspace_id = $1 and key = $2", [ws, key, to ? Row.parse(to.rows[0]).id : null]);
   }
   // An agent this revision no longer declares stops; it keeps its key, so no other module takes its history.
-  await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2 and not (key = any($3))", [ws, m.name, keys]);
+  await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2 and not (key = any($3)) and template is null", [ws, m.name, keys]);
+  // Team members copied from this module's agents (the `teams` setting).
+  await syncTeams(tx, ws, o.seed, m.name);
   // `provides: [fleet_ops]`: the module's one agent is the fleet's settler (work/requester.ts); one module provides it.
   const settles = man.provides?.includes("fleet_ops") === true;
   if (settles && keys.length !== 1) refuse(`provides fleet_ops makes the module's one agent the settler: module ${m.name} declares ${keys.length} agents`);
@@ -497,7 +499,7 @@ function expand(connection: string, g: "read" | "write" | string[], tools: ToolR
   return tools.filter((t) => (t.access === "read" && !t.named) || (g === "write" && t.access === "write")).map((t) => t.tool);
 }
 
-const AgentRow = z.object({ id: AgentId, key: z.string(), name: z.string(), module: z.string(), model: z.string(), effort: z.string().nullable(), enabled: z.boolean(), settler: z.boolean(), max_parallel: z.number() });
+const AgentRow = z.object({ id: AgentId, key: z.string(), name: z.string(), module: z.string(), model: z.string(), effort: z.string().nullable(), enabled: z.boolean(), settler: z.boolean(), max_parallel: z.number(), template: z.string().nullable() });
 
 /**
  * The tools (`<connection>.<tool>`) an agent may hold. A third-party module's agent keeps writes only on its own
@@ -523,7 +525,7 @@ export async function ceilingOf(tx: Tx, ws: WorkspaceId, agent: AgentId, tools: 
  */
 export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule) {
   const { tx, ws, admitted } = l;
-  const rows = (await tx.query("select id, key, name, module, model, effort, enabled, settler, max_parallel from core.agents where workspace_id = $1 and module is not null order by key", [ws])).rows.map((r) => AgentRow.parse(r));
+  const rows = (await tx.query("select id, key, name, module, model, effort, enabled, settler, max_parallel, template from core.agents where workspace_id = $1 and module is not null order by key", [ws])).rows.map((r) => AgentRow.parse(r));
   const toolCache = new Map<string, ToolRow[] | undefined>();
   const tools = async (c: string) => {
     if (!toolCache.has(c)) toolCache.set(c, await toolsOn(l, c));
@@ -532,7 +534,8 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
   const desired = new Map<string, string[]>();
   const modules = [...admitted.keys()].sort();
   for (const a of rows) {
-    const decl = admitted.get(a.module)?.manifest.agents?.[a.key];
+    // A team member holds its template's grants.
+    const decl = admitted.get(a.module)?.manifest.agents?.[a.template ?? a.key];
     if (!decl) continue;
     const mine = publishing?.name === a.module;
     const held = new Map<string, Set<string>>();
@@ -622,4 +625,69 @@ export async function retractDeclarations(tx: Tx, ws: WorkspaceId, module: strin
   await tx.query("delete from core.module_labels where workspace_id = $1 and module = $2", [ws, module]);
   await tx.query("delete from core.module_contributions where workspace_id = $1 and contributor = $2", [ws, module]);
   await tx.query("update core.agents set enabled = false where workspace_id = $1 and module = $2", [ws, module]);
+}
+
+// ---- Teams
+
+// A team's members (the `teams` setting) as agents: each a copy of the template agent with the team's defaults, then its
+// own fields, over it. Written when the template's module publishes and when the setting changes, through the loader's
+// seed, so a field the owner saved on a member stays.
+
+const TeamTemplate = z.object({
+  id: AgentId,
+  key: z.string(),
+  module: z.string(),
+  model: z.string(),
+  effort: z.string().nullable(),
+  skills: z.array(z.string()),
+  description: z.string(),
+  handbook: z.string(),
+  models: z.unknown(),
+  max_parallel: z.coerce.number(),
+  enabled: z.boolean(),
+  reports_to: AgentId.nullable(),
+});
+
+/** Writes every team's members (those whose template's module is `module`, when given); a member no longer listed stops. */
+export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed, module?: string): Promise<void> {
+  const teams = await readTeams(tx, ws);
+  const listed = new Map<string, string[]>();
+  for (const team of Object.values(teams)) {
+    const [mod = "", key = ""] = team.template.split(".");
+    if (module !== undefined && mod !== module) continue;
+    const got = (await tx.query("select id, key, module, model, effort, skills, description, handbook, models, max_parallel, enabled, reports_to from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [ws, key, mod])).rows[0];
+    // The template's module isn't loaded: its members wait for its publish.
+    if (!got) continue;
+    const tpl = TeamTemplate.parse(got);
+    listed.set(`${mod}.${key}`, Object.keys(team.members));
+    const grants = (await tx.query("select connection, array_agg(tool order by tool) as tools from core.grants where workspace_id = $1 and agent_id = $2 group by connection", [ws, tpl.id])).rows.map((r) =>
+      z.object({ connection: z.string(), tools: z.array(z.string()) }).parse(r),
+    );
+    for (const [k, m] of Object.entries(team.members)) {
+      const own = { ...team.defaults, ...m };
+      // A member key the install already had as a plain agent (an earlier import) is adopted; another module's never.
+      const up = await tx.query(
+        `insert into core.agents (workspace_id, key, name, model, effort, skills, module, description, template) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         on conflict (workspace_id, key) do update set model = excluded.model, effort = excluded.effort, skills = excluded.skills, description = excluded.description,
+           module = excluded.module, template = excluded.template
+         where (core.agents.module = excluded.module and core.agents.template = excluded.template) or (core.agents.module is null and core.agents.template is null)
+         returning id`,
+        [ws, k, own.name ?? k, own.model ?? tpl.model, own.reasoning_effort ?? tpl.effort, tpl.skills, tpl.module, tpl.description, tpl.key],
+      );
+      const row = up.rows[0];
+      if (!row) continue;
+      const id = AgentId.parse(row.id);
+      const handbook = [tpl.handbook, own.handbook?.trim()].filter(Boolean).join("\n\n");
+      for (const [field, value] of [["name", own.name ?? k], ["models", tpl.models ?? {}], ["enabled", tpl.enabled], ["handbook", handbook], ["max_parallel", own.max_parallel ?? tpl.max_parallel]] as const)
+        await seed(tx, ws, { kind: "agent", agent: id, field }, value);
+      await tx.query("update core.agents set reports_to = $3 where workspace_id = $1 and id = $2", [ws, id, tpl.reports_to]);
+      for (const g of grants) await seed(tx, ws, { kind: "grant", agent: id, connection: g.connection }, g.tools);
+    }
+  }
+  // A member of a team that no longer lists it, or of a team that is gone, stops (it keeps its key and history).
+  const { rows } = await tx.query("select id, key, module, template from core.agents where workspace_id = $1 and template is not null and enabled and ($2::text is null or module = $2)", [ws, module ?? null]);
+  for (const r of rows.map((x) => z.object({ id: AgentId, key: z.string(), module: z.string(), template: z.string() }).parse(x))) {
+    if (listed.get(`${r.module}.${r.template}`)?.includes(r.key)) continue;
+    await seed(tx, ws, { kind: "agent", agent: r.id, field: "enabled" }, false);
+  }
 }

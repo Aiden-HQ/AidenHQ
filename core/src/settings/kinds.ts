@@ -3,7 +3,7 @@ import { z } from "zod";
 import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
 import type { Tx } from "../store/index.ts";
-import { resumeRoutineSubscriptions } from "../work/index.ts";
+import { resumeRoutineSubscriptions, teamProblems } from "../work/index.ts";
 import type { Catalog, ModuleFacts } from "./catalog.ts";
 import { MarketplaceValue, ModuleValue, validateValue, type Subject } from "./decide.ts";
 
@@ -53,8 +53,9 @@ const setting: SubjectKind = {
     const row = await one(tx, "select value from core.settings where workspace_id = $1 and key = $2", [ws, s.key]);
     return row ? { value: row.value } : { value: ctx.catalog.decl(s.key)?.decl.default ?? null };
   },
-  // A plan provider that isn't signed in can't run the agents: choosing it is refused.
   async check(tx, ws, s, after) {
+    if (s.kind === "setting" && s.key === "teams") return teamsProblem(tx, ws, after);
+    // A plan provider that isn't signed in can't run the agents: choosing it is refused.
     if (s.kind !== "setting" || s.key !== "model_provider" || (after !== "chatgpt" && after !== "claude")) return undefined;
     const row = await one(tx, "select status from core.connections where workspace_id = $1 and name = $2", [ws, after]);
     return row?.status === "connected" ? undefined : refuse("not_connected", `sign in to ${after === "chatgpt" ? "ChatGPT" : "Claude"} first: it isn't connected`);
@@ -65,6 +66,31 @@ const setting: SubjectKind = {
     else await tx.query("insert into core.settings (workspace_id, key, value) values ($1, $2, $3) on conflict (workspace_id, key) do update set value = excluded.value", [ws, s.key, JSON.stringify(v)]);
   },
 };
+
+// Each team well formed, its template a module agent that is no other team's, its member keys new or already its members
+// (or plain agents an import left, which the team adopts).
+async function teamsProblem(tx: Tx, ws: WorkspaceId, after: unknown): Promise<Refusal | undefined> {
+  if (after === null || after === undefined) return undefined;
+  const teams = z.record(z.string(), z.unknown()).safeParse(after);
+  if (!teams.success) return refuse("invalid", "teams: a map of team names");
+  const problems = Object.entries(teams.data).flatMap(([name, t]) => teamProblems(name, t));
+  if (problems.length) return refuse("invalid", problems.join("; "));
+  const Shape = z.object({ template: z.string(), members: z.record(z.string(), z.unknown()) });
+  const seen = new Map<string, string>();
+  for (const [name, raw] of Object.entries(teams.data)) {
+    const t = Shape.parse(raw);
+    const [module = "", key = ""] = t.template.split(".");
+    if (seen.has(t.template)) return refuse("invalid", `teams.${name}.template: ${t.template} is already team ${seen.get(t.template)}'s`);
+    seen.set(t.template, name);
+    if (!(await one(tx, "select 1 from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [ws, key, module]))) return refuse("invalid", `teams.${name}.template: ${t.template} isn't a module agent`);
+    for (const k of Object.keys(t.members)) {
+      const row = await one(tx, "select module, template from core.agents where workspace_id = $1 and key = $2", [ws, k]);
+      const ok = !row || (row.module === null && row.template === null) || (row.module === module && row.template === key);
+      if (!ok) return refuse("invalid", `teams.${name}.members.${k}: the key is already another agent's`);
+    }
+  }
+  return undefined;
+}
 
 const AGENT_SCHEMA = {
   name: z.string().trim().min(1).max(80),

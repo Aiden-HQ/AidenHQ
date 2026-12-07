@@ -225,6 +225,13 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     default: "send",
     values: ["send", "mute"],
   },
+  teams: {
+    title: "Agent teams",
+    doc: "Teams of agents: each `<name>: { template: <module>.<agent>, members: { <key>: { name, repos?, model?, reasoning_effort?, max_parallel?, handbook? } }, defaults?, routing?: { weights: { repo, continuity, load } } }`. Every member is an agent copied from the template; work given to the template goes to the member whose repos match, then the one that worked on the same parent or repo lately, then the least loaded.",
+    type: "object",
+    default: {},
+    writers: ["owner"],
+  },
   model_picks: {
     title: "Model picks",
     doc: "Per-provider model overrides: a map keyed by provider, each with optional default, checker, advisor and chat.",
