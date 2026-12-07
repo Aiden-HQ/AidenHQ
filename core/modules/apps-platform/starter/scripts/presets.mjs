@@ -1,6 +1,6 @@
 // Theme presets are data (src/styles/presets.json); this writes src/styles/presets/<name>.css from it.
 // vite.config.ts calls writePresets() on every start (dev, build, catalog); the generated files are not committed.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 
 const dir = new URL("../src/styles/", import.meta.url);
 export const readPresets = () => JSON.parse(readFileSync(new URL("presets.json", dir), "utf8"));
@@ -29,6 +29,9 @@ ${decls(p.dark, "  ")}}
 
 export function writePresets() {
   const out = new URL("presets/", dir);
+  const presets = readPresets();
   mkdirSync(out, { recursive: true });
-  for (const [name, p] of Object.entries(readPresets())) writeFileSync(new URL(`${name}.css`, out), presetCss(name, p));
+  // A preset renamed or removed in the data leaves no sheet behind.
+  for (const f of readdirSync(out)) if (!(f.slice(0, -4) in presets)) rmSync(new URL(f, out));
+  for (const [name, p] of Object.entries(presets)) writeFileSync(new URL(`${name}.css`, out), presetCss(name, p));
 }

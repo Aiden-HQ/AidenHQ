@@ -23,9 +23,14 @@ function blocks(css) {
 const base = blocks(readFileSync(new URL("../src/styles/tokens.css", import.meta.url), "utf8"));
 const presets = Object.entries(readPresets());
 
-test("there are presets and each generates a stylesheet", () => {
+test("there are presets, each generates a stylesheet, and every colour is a six-digit hex the check can read", () => {
   assert.ok(presets.length >= 8);
-  for (const [name, p] of presets) assert.match(presetCss(name, p), new RegExp(`^:root\\[data-palette="${name}"\\] \\{`, "m"));
+  const colour = /^(bg|surface(-[a-z0-9]+)?|line(-strong)?|text|text-muted|accent(-[a-z0-9]+)?|focus|chart-\d|(ok|warn|danger|info)(-[a-z]+)*|sidebar-[a-z-]+)$/;
+  for (const [name, p] of presets) {
+    assert.match(presetCss(name, p), new RegExp(`^:root\\[data-palette="${name}"\\] \\{`, "m"));
+    for (const [k, v] of [...Object.entries(p.light), ...Object.entries(p.dark)])
+      if (colour.test(k) && !k.endsWith("-grad")) assert.match(v, /^#[0-9a-f]{6}$/, `${name}: --${k} is ${v}`);
+  }
 });
 
 test("every preset passes AA in light and dark, over the tokens it doesn't set", () => {

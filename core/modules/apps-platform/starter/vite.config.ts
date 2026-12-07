@@ -6,7 +6,15 @@ import { writePresets } from "./scripts/presets.mjs";
 
 export default defineConfig({
   // The theme presets are data (src/styles/presets.json); the stylesheets they generate are not committed.
-  plugins: [{ name: "presets", config: () => void writePresets() }, react(), tailwindcss()],
+  plugins: [{
+      name: "presets",
+      config: () => void writePresets(),
+      configureServer(server) {
+        const json = fileURLToPath(new URL("./src/styles/presets.json", import.meta.url));
+        server.watcher.add(json);
+        server.watcher.on("change", (f) => f === json && writePresets());
+      },
+    }, react(), tailwindcss()],
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   // Every asset is a file served from 'self': nothing is inlined as a data: URL, so the CSP needs no data: source.
   build: { assetsInlineLimit: 0 },
