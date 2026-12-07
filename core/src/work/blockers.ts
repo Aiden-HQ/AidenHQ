@@ -38,7 +38,10 @@ export async function block(w: W, task: TaskId, blockers: TaskId[], by: { actor:
       [w.ws, task, id, by.authority],
     );
   // The whole wait resumes with the least authority any of its blocks had, whatever order its blockers close in.
-  if (by.authority === "external") await w.tx.query("update core.task_blockers set authority = 'external' where workspace_id = $1 and task_id = $2", [w.ws, task]);
+  await w.tx.query(
+    "update core.task_blockers set authority = 'external' where workspace_id = $1 and task_id = $2 and exists (select 1 from core.task_blockers x where x.workspace_id = $1 and x.task_id = $2 and x.authority = 'external')",
+    [w.ws, task],
+  );
   await emit(w, "task.blocked", { actor: by.actor, task, body: { blockers: found.filter((r) => r.id !== task).map((r) => r.number) } });
   return { ok: true };
 }

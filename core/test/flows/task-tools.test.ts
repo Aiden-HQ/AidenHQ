@@ -119,6 +119,12 @@ test("task_block waits on tasks and resumes by itself once the last one closes; 
   await l.tx((x) => block(x, c, [b], { actor: l.owner, authority: "external" }));
   expect(await l.q("select distinct authority from core.task_blockers where task_id = $1", [c])).toEqual([{ authority: "external" }]);
   await l.tx((x) => close(x, c, "cancelled", l.owner));
+  const d = await agentTask(l, helper, { title: "d" });
+  await l.settled(d);
+  await l.tx((x) => block(x, d, [a], { actor: l.owner, authority: "external" }));
+  await l.tx((x) => block(x, d, [b], { actor: l.owner, authority: "owner" }));
+  expect(await l.q("select distinct authority from core.task_blockers where task_id = $1", [d])).toEqual([{ authority: "external" }]);
+  await l.tx((x) => close(x, d, "cancelled", l.owner));
 
   const runs = (await l.attempts(task)).length;
   await l.tx((x) => close(x, a, "done", l.owner));
