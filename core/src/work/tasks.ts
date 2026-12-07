@@ -378,9 +378,9 @@ export async function chatTask(w: W, agent: AgentId, by: Actor): Promise<TaskId 
   const row = (lock: string) => w.tx.query(`select name, chat_task from core.agents where workspace_id = $1 and id = $2 and enabled ${lock}`, [w.ws, agent]);
   let { rows } = await row("");
   if (rows[0] && !rows[0].chat_task) {
-    // The event head first, as every pending transition takes it: a run holding the head inserts a work item that needs this row shared.
+    // The event head first, as every pending transition takes it. The row is locked without its key, so an attempt's insert (a foreign key share on it) never waits on this lock.
     await lockHead(w.tx, w.ws);
-    ({ rows } = await row("for update"));
+    ({ rows } = await row("for no key update"));
   }
   if (!rows[0]) return undefined;
   const current = TaskId.nullable().catch(null).parse(rows[0].chat_task ?? null);
