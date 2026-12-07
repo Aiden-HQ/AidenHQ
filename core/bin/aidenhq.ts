@@ -2,7 +2,7 @@
 // the kernel; the kernel itself is `aidenhq kernel`.
 //   kernel                      the kernel: held until its release's reopen row exists, drains on SIGTERM
 //   migrate                     apply the packaged migrations in one transaction (and make the install's workspace row)
-//   schema --packaged           print the highest migration id in this image (no database)
+//   schema --packaged           print how many migrations this image packages (no database)
 //   prepared                    exit 0 when the held kernel passed its gate (asks the listener)
 //   open --release <r>          insert core_meta.reopened for <r> (idempotent) and wake the held kernel
 //   ready                       exit 0 when the kernel is open and ready

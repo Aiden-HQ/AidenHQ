@@ -145,13 +145,15 @@ export type Faults = {
   deadCursor?: boolean;
   // A call that dies mid-page (S5 backoff; the next pass re-reads).
   deadline?: boolean;
+  // Items also delivered through the webhook entry, each twice (a vendor's retried delivery), while polling lists them.
+  dupPush?: boolean;
 };
 export type ReplayReport = {
   liveSince: string;
   expected: { events: number; rows: number };
   events: { missing: string[]; extra: string[]; twice: string[] };
   rows: { missing: string[]; extra: string[]; baselineWrong: string[]; dataWrong: string[] };
-  injected: { deadCursor: number; deadline: number; late: number };
+  injected: { deadCursor: number; deadline: number; late: number; pushed: number };
   // Each source's scope at the end and its dispositions: what to read when the report is not clean.
   scopes: { source: string; state: string; error: string | null; dispositions: string[] }[];
 };
@@ -222,11 +224,17 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
     start: (src, ...a) => feed(src.decl.name).vendor.calls.start(src, ...a),
     fetch: (src, ...a) => feed(src.decl.name).vendor.calls.fetch(src, ...a),
     summonCheck: (src, ...a) => feed(src.decl.name).vendor.calls.summonCheck(src, ...a),
-    webhook: (src, ...a) => feed(src.decl.name).vendor.calls.webhook(src, ...a),
+    // A pushed delivery names one captured item by id; the webhook maps it exactly as the vendor lists it.
+    webhook: async (src, envelope) => {
+      const id = z.object({ id: z.string() }).parse(envelope.payload).id;
+      const hit = feed(src.decl.name).items.find((i) => i.id === id);
+      if (!hit?.item) throw new Error(`no captured item ${id}`);
+      return { account: "acct", scope: "all", items: [hit.item] };
+    },
     listen: (src, ...a) => feed(src.decl.name).vendor.calls.listen(src, ...a),
   };
 
-  const w = await world({ sources: { loaded, calls, vault: memVault(), needs: { bulkIngest: async () => true, enabled: async () => ({ features: [], appSources: [] }) } } });
+  const w = await world({ sources: { loaded, calls, vault: memVault() }, sourceNeeds: { bulkIngest: async () => true, enabled: async () => ({ features: [], appSources: [] }) } });
   try {
     w.clock.offsetMs = clock.offsetMs;
     const api = w.core.sources;
@@ -254,7 +262,7 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
     };
 
     // Late items are held back and listed only after the first walk; the faults sit at random fetches.
-    const injected = { deadCursor: 0, deadline: 0, late: 0 };
+    const injected = { deadCursor: 0, deadline: 0, late: 0, pushed: 0 };
     const held = new Map<string, VItem[]>();
     for (const [name, f] of feeds) {
       const future = f.items.filter((i) => i.at >= liveSince);
@@ -263,6 +271,17 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
       held.set(name, late);
       injected.late += late.length;
       add(f, future.filter((i) => !late.includes(i)));
+      if (o.faults.dupPush && name !== ROWS) {
+        // At or after the scope's own cutoff: between the account's connect and the scope's `live_since` a push is news the
+        // poll never lists, which the oracle does not model.
+        for (const i of future.filter((x) => x.at >= cutoffOf(name) && random() < 0.05)) {
+          for (let n = 0; n < 2; n++) {
+            const r = await api.push(w.ws, { source: name }, { type: "event", payload: { id: i.id } }, { via: "webhook" });
+            if (!("committed" in r)) throw new Error(`push of ${i.id} was refused: ${r.why}`);
+          }
+          injected.pushed++;
+        }
+      }
       const pages = Math.ceil(f.vendor.items.length / (o.pageSize ?? 250)) + 4;
       for (let k = 0; k < pages * 2; k++) {
         const r = random();

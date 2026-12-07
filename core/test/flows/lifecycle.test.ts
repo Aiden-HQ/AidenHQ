@@ -85,15 +85,15 @@ test("/ready is held, then held prepared, then ready", async () => {
   expect(await status("/webhook", "POST")).toEqual([200, '{"ok":true}']);
 });
 
-test("the packaged schema is the highest migration id, with no database", async () => {
+test("the packaged schema is the migration count, with no database", async () => {
   const dir = new URL("../../migrations/", import.meta.url);
-  const highest = Math.max(...readdirSync(dir).filter((f) => /^\d{4}_/.test(f)).map((f) => Number(f.slice(0, 4))));
-  expect(packagedSchema(dir)).toBe(highest);
+  const count = readdirSync(dir).filter((f) => /^\d{4}_/.test(f)).length;
+  expect(packagedSchema(dir)).toBe(count);
   const r = await aidenhq(["schema", "--packaged"], {});
-  expect([r.code, r.out.trim()]).toEqual([0, String(highest)]);
+  expect([r.code, r.out.trim()]).toEqual([0, String(count)]);
   const extra = new URL("../restart/migrations-extra/", import.meta.url);
   const merged = migrationsDir({ AIDENHQ_MIGRATIONS_EXTRA: extra.pathname });
-  expect(packagedSchema(merged)).toBe(100);
+  expect(packagedSchema(merged)).toBe(count + 1);
   expect(readdirSync(merged).length).toBe(readdirSync(dir).filter((f) => /^\d{4}_.+\.sql$/.test(f)).length + 1);
   expect(readFileSync(new URL("0100_upgrade_probe.sql", merged), "utf8")).toContain("upgrade_probe");
 });
