@@ -362,7 +362,11 @@ export function withDecision(profile: string, decision: string, replaces?: strin
     const old = replaces.trim().replace(/^-\s+/, "");
     const at = head < 0 ? -1 : lines.findIndex((l, i) => isDecision(l, i) && l.trim().replace(/^-\s+/, "") === old);
     if (at < 0) return refuse("invalid", 'profile: the decision `replaces` names isn\'t under "Owner decisions" now: read it again');
-    lines[at] = entry;
+    // A changed decision moves to the end, with the newest, so it stays in the block every run carries.
+    lines.splice(at, 1);
+    let end = sectionEnd();
+    while (end > head + 1 && !lines[end - 1]?.trim()) end--;
+    lines.splice(end, 0, entry);
     return done();
   }
   const key = normalise(decision);

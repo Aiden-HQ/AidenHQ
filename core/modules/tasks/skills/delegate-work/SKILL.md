@@ -25,7 +25,7 @@ description: "Covers handing work to another agent (`task_create` with an assign
 
 ## Done, and after
 
-- Done means merged and, for an app, deployed and healthy, read from the source (the repository, the app's status), not taken from the report: the agent's report is its claim. When a condition is unmet, `task_comment` the exact unmet condition and how to see it.
+- Done means the done condition holds, read from the source, not taken from the report (the agent's report is its claim): for code, merged; for an app, deployed and healthy. When a condition is unmet, `task_comment` the exact unmet condition and how to see it.
 - A new app is done when it is live and whoever asked has its link: the Engineer's PR merges, the app builder (`app-maintainer`) deploys it, and you send the app's link from its status.
 - A promise to report later rests on the delegated task under yours: its outcome wakes you there. Close your own task with `task_close` once the work is verified.
 - Work that spans several tasks has one spec the tasks link; each brief adds only its own part.

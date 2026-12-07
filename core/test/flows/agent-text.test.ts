@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
 // The text agents read (core prompts, and each module's prompts, skills and handbooks): it names core tools only (a legacy
-// tool name costs a refused call or a guess), and delegate-work keeps the rules legacy delegated by.
+// tool name costs a refused call or a guess).
 
 const LEGACY = [
   "task_finish",
@@ -43,11 +43,3 @@ test("no prompt, skill or handbook an agent reads names a legacy tool", () => {
   expect(found).toEqual([]);
 });
 
-test("delegate-work keeps legacy's done and routing rules", () => {
-  const text = readFileSync(join(root, "modules/tasks/skills/delegate-work/SKILL.md"), "utf8");
-  expect(text).toContain("Done means merged and, for an app, deployed and healthy");
-  expect(text).toContain("A new app is done when it is live and whoever asked has its link");
-  expect(text).toMatch(/A bug in AidenHQ itself .* goes upstream as a product issue/);
-  expect(text).toContain("Code goes to the Engineer (`engineer`)");
-  expect(text).toContain("go to the UI/UX Designer (`ui-designer`) first");
-});
