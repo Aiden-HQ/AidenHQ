@@ -290,9 +290,14 @@ export async function startCore(
   };
   // Kernel receipts: the caller's, each source's summon reaction and every channel's notice transport, typing and
   // unpaired line.
-  const systemTools = () => [
+  // The summon reactions are this start's (a module reload keeps them); the channels' are read at each write, so a
+  // channel turned on live can send.
+  const startReceipts = [
     ...(deps.systemTools ?? []),
     ...[...sourceList.values()].flatMap((x) => (x.summon?.react ? [{ connection: x.connection, tool: x.summon.react }] : [])),
+  ];
+  const systemTools = () => [
+    ...startReceipts,
     ...channels().flatMap((c) => [c.tool, c.typing, c.unpaired].flatMap((tool) => (tool ? [{ connection: c.connection, tool }] : []))),
   ];
   const summonCheck: SourceCalls["summonCheck"] = runSources ? (...a) => runSources.calls.summonCheck(...a) : async () => {
@@ -442,7 +447,7 @@ export async function startCore(
     for (const l of await hostSources(host, schemaDeps, host.registry.ws, changed)) {
       const { summon, ...rest } = l;
       // A reaction-less summon needs no receipt; a reaction must be one of this start's.
-      const receipt = summon && reactionAllowed(host, l) && (summon.react === undefined || systemTools().some((t) => t.connection === l.connection && t.tool === summon.react));
+      const receipt = summon && reactionAllowed(host, l) && (summon.react === undefined || startReceipts.some((t) => t.connection === l.connection && t.tool === summon.react));
       const src = receipt ? l : rest;
       sourceList.set(l.decl.name, src);
       added.push(src);

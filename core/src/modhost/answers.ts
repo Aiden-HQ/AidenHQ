@@ -27,10 +27,11 @@ export function answerFns(d: { store: Store; ws: WorkspaceId }): Record<string, 
           params.push(at.split("/").slice(1), value);
           return `w.outcome #>> $${params.length - 1}::text[] = $${params.length}`;
         });
-        // The write of the notice's own try, found by its run (set before the queue settles the notice).
+        // The write of the notice's delivered try. The queue links it the moment the send returns, long before a person
+        // can read the message and reply.
         const { rows } = await d.store.pool.query(
           `select n.source, n.kind, n.task_id from core.notices n
-             join core.writes w on w.workspace_id = n.workspace_id and starts_with(w.origin->>'run', 'notice:' || n.id || ':')
+             join core.writes w on w.workspace_id = n.workspace_id and w.id = n.write_id
            where n.workspace_id = $1 and w.connection = $2 and w.state = 'delivered' and n.created_at > now() - interval '14 days' and ${conds.join(" and ")}
            order by n.created_at desc limit 1`,
           params,
