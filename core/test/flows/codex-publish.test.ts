@@ -103,13 +103,14 @@ async function rig(o: { facts?: PublishFacts } = {}) {
     expect(await cache.stage(repo, file, stagedRef(SBX, branch))).toBe(sha);
     return sha;
   };
-  const publish = (branch: string, o: { repo?: string; tool?: string; untrusted?: boolean } = {}) => ac.call(caller(o.untrusted), `code__${o.tool ?? "publish"}`, { repo: o.repo ?? "local/demo", branch });
+  const publish = (branch: string, o: { repo?: string; tool?: string; untrusted?: boolean; head?: string } = {}) =>
+    ac.call(caller(o.untrusted), `code__${o.tool ?? "publish"}`, { repo: o.repo ?? "local/demo", branch, ...(o.head ? { head: o.head } : {}) });
   const tip = async (branch: string, repo = "demo") => {
     const p = Bun.spawn(["git", "--git-dir", join(remotes, `${repo}.git`), "rev-parse", "--verify", "-q", `refs/heads/${branch}`], { stdout: "pipe" });
     const out = (await new Response(p.stdout).text()).trim();
     return (await p.exited) === 0 ? out : null;
   };
-  return { l, agent, task, number, ac, caller, upload, publish, tip, reviewed, base, cache };
+  return { l, agent, task, number, ac, caller, upload, publish, tip, reviewed, base, cache, dir, remotes };
 }
 
 test("code.publish pushes the branch the run uploaded, through code.push's write record and rules", async () => {
@@ -122,15 +123,21 @@ test("code.publish pushes the branch the run uploaded, through code.push's write
 
   const branch = `agent/${r.number}/topic`;
   const head = await r.upload(branch);
-  const out = await r.publish(branch);
+  // A remote branch named like the commit (the kernel's cache mirrors it) never stands in for the commit pushed.
+  await git(r.dir, "--git-dir", join(r.remotes, "demo.git"), "update-ref", `refs/heads/${head}`, r.base);
+  const out = await r.publish(branch, { head });
   expect(out.isError).toBe(false);
   expect(await r.tip(branch)).toBe(head);
+  // Published: its staged upload is gone.
+  expect(await r.cache.resolve("local/demo", stagedRef(SBX, branch))).toBeUndefined();
   const [write] = await r.l.q("select tool, state, args from core.writes where connection = 'code'");
   expect(write).toMatchObject({ tool: "publish", args: { session: SBX, repo: "local/demo", branch, head } });
   expect(await r.l.q("select body from events.log where kind = 'code.pushed'")).toHaveLength(1);
   // A later upload of the branch is a later publish; the first write's head was the one it sent.
   const next = await r.upload(branch, { from: head });
-  expect((await r.publish(branch)).isError).toBe(false);
+  // A call naming the commit it uploaded refuses when the branch was uploaded again since.
+  expect((await r.publish(branch, { head })).text).toContain("state_mismatch");
+  expect((await r.publish(branch, { head: next })).isError).toBe(false);
   expect(await r.tip(branch)).toBe(next);
 }, 60_000);
 

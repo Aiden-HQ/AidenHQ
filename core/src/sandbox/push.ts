@@ -46,7 +46,8 @@ const isProposal = (tool: string) => tool === "propose_module" || tool === "libr
 
 const MAX_DEPTH = 25;
 const PushArgs = z.object({ session: SandboxId }).strict();
-const BoxPublishArgs = z.object({ repo: z.string().min(1).max(200), branch: z.string().min(1).max(200) }).strict();
+// `head`: the commit the caller uploaded; a later upload of the branch in between refuses the call rather than push that one.
+const BoxPublishArgs = z.object({ repo: z.string().min(1).max(200), branch: z.string().min(1).max(200), head: z.string().regex(/^[0-9a-f]{40}$/).optional() }).strict();
 const PUSH_TOOLS = new Set(["push", "push_reviewed", "publish", "publish_reviewed"]);
 const isBoxPublish = (tool: string) => tool === "publish" || tool === "publish_reviewed";
 // A reviewed push carries the diff it publishes, so the reviewer reads the code itself; `cut` marks one past DIFF_MAX.
@@ -314,13 +315,13 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     if (!ref) return refuse("not_allowed", "a push is an agent's, from its own session");
     if (!PUSH_TOOLS.has(c.tool)) return refuse("unknown_tool", `no code tool ${c.tool}`);
     let id: string;
-    let upload: z.infer<typeof BoxPublishArgs> | undefined;
+    let upload: { repo: string; branch: string } | undefined;
     if (isBoxPublish(c.tool)) {
       const args = BoxPublishArgs.safeParse(c.args);
       if (!args.success) return refuse("bad_args", "pass { repo, branch }");
       if (!ref.box) return refuse("not_in_computer", "code.publish publishes a branch from an agent's own run in its computer");
       id = ref.box.sandbox;
-      upload = args.data;
+      upload = { repo: args.data.repo, branch: args.data.branch };
     } else {
       const args = PushArgs.safeParse(c.args);
       if (!args.success) return refuse("bad_args", "pass { session }");
@@ -329,6 +330,8 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     const s = await standing(c.ws, id, ref, upload);
     if ("kind" in s) return s;
     const { repo, branch, head } = s;
+    const wanted = isBoxPublish(c.tool) ? BoxPublishArgs.parse(c.args).head : undefined;
+    if (wanted && wanted !== head) return refuse("state_mismatch", `${branch} was uploaded again since ${wanted.slice(0, 12)}: publish again`);
     let p: Plan | Refusal;
     try {
       p = await plan(s, ref.agent);
@@ -451,6 +454,8 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
         if (proven !== head) return { outcome: "unknown", why: "the push's answer was lost" };
       }
       await pushed(w.ws, w.effectKey, ready.task, { repo, branch, head, session: id });
+      // A published upload is done with: its staged ref goes (unless the run uploaded the branch again since).
+      if (ready.upload) await git.unstage(repo, stagedRef(id, branch), head).catch(() => undefined);
       return { outcome: "delivered", result: { repo, branch, head } };
     },
     // Only the remote branch at the pushed head proves delivery: a tip still where it was cannot show the push never

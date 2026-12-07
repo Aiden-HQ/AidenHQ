@@ -198,7 +198,11 @@ const PUSH_SCHEMA = { type: "object", required: ["session"], properties: { sessi
 const BOX_PUBLISH_SCHEMA = {
   type: "object",
   required: ["repo", "branch"],
-  properties: { repo: { type: "string", description: "The repository (owner/name)" }, branch: { type: "string", description: "The branch `aidenhq publish` uploaded" } },
+  properties: {
+    repo: { type: "string", description: "The repository (owner/name)" },
+    branch: { type: "string", description: "The branch `aidenhq publish` uploaded" },
+    head: { type: "string", description: "The commit it uploaded (full sha): refused if the branch was uploaded again since" },
+  },
   additionalProperties: false,
 };
 // The coding tool is granted, never a write; `push` is the one write; `push_reviewed` is the same push when it holds a

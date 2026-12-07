@@ -189,6 +189,11 @@ test("an Engineer's run brings the repos its task names in scope with the push p
   const said = (await l.comments(task)).map((c) => c.body);
   expect(said).toContain("Patched and published.");
   expect(said).not.toContain("I'll patch it next.");
+  // Once the task holds code from outside the repository, its runs bring no named repo and no note.
+  await l.q("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [l.ws, task]);
+  await l.tx((x) => comment(x, task, { body: "carry on", by: l.owner }));
+  const third = await box(l, task, 3);
+  expect([third.spec.repos, third.spec.notes]).toEqual([[], []]);
 
   // An agent that doesn't publish code is given no repos, whatever its task names.
   const crew = await l.agent("crew");

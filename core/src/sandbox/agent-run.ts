@@ -159,7 +159,8 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
         // Built through the runner's own schema, so a spec the box would refuse fails here, loudly.
         const spec = AgentSessionSpec.parse({
           mode: "agent", sandbox: id, agent: ask.agentName, harness: "codex", model: ask.model, effort: ask.effort, models: [ask.model], skills: ask.skills,
-          repos: ask.repos, notes: ask.notes, web: ask.web && !untrusted, handbook: thread.handbook, fresh: thread.fresh, prompt: ask.prompt, fullPrompt: ask.fullPrompt, deadlineAt: deadline.toISOString(), kernelUrl: d.boxUrl,
+          // An untrusted task's box brings no repo its text names (ADR 0022: its code reaches nothing beyond what it holds).
+          repos: untrusted ? [] : ask.repos, notes: untrusted ? [] : ask.notes, web: ask.web && !untrusted, handbook: thread.handbook, fresh: thread.fresh, prompt: ask.prompt, fullPrompt: ask.fullPrompt, deadlineAt: deadline.toISOString(), kernelUrl: d.boxUrl,
         });
         await tx.query(
           `insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, wait, spec, envelope, untrusted, deadline_at, provider, volume)

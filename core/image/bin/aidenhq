@@ -44,14 +44,17 @@ out=$(post application/octet-stream --data-binary "@$tmp/branch.bundle" "$AIDENH
 
 # The run's own tool, over its MCP: answered as the attempt that holds the task now (503 while between attempts).
 call() {
-  body=$(jq -nc --arg t "$1" --arg r "$repo" --arg b "$branch" '{jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: $t, arguments: {repo: $r, branch: $b}}}')
+  body=$(jq -nc --arg t "$1" --arg r "$repo" --arg b "$branch" --arg h "$sha" '{jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: $t, arguments: {repo: $r, branch: $b, head: $h}}}')
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     out=$(post application/json --data "$body" "$AIDENHQ_GATEWAY_URL/mcp" 2>/dev/null) || out=$(printf '\n000')
     [ "$(printf '%s' "$out" | tail -n 1)" = 503 ] || break
     sleep 2
   done
   [ "$(printf '%s' "$out" | tail -n 1)" = 200 ] || { say "the kernel refused $1: $(printf '%s' "$out" | sed '$d' | head -c 300)"; exit 1; }
-  printf '%s' "$out" | sed '$d' | jq -r '[.result.content[]? | select(.type == "text") | .text] | join("\n")'
+  # A JSON-RPC error, or an answer with no text, is a failure (said as one), never an empty success.
+  printf '%s' "$out" | sed '$d' | jq -r 'if .error then "error: " + (.error.message // "the call failed")
+    else ([.result.content[]? | select(.type == "text") | .text] | join("\n")) as $t | if $t == "" then "error: the call gave no answer" else $t end end' \
+    || printf 'error: the kernel answered something that is not JSON-RPC'
 }
 said=$(call code__publish)
 case "$said" in "error: needs_review:"*) said=$(call code__publish_reviewed);; esac

@@ -1,12 +1,11 @@
 ---
 name: publish
-description: "Publishes a branch with `aidenhq publish`: self-review, PR title and body, Evidence and Fixes lines. Use right before every `aidenhq publish`, whether it opens a new PR or pushes to one."
+description: "Publishes a branch with `aidenhq publish` and its PR with pr_open or pr_update: self-review, PR title and body, Evidence and Fixes lines. Use right before every `aidenhq publish`, whether it opens a new PR or pushes to one."
 ---
 
 # Publishing a branch
 
-1. **Self-review each branch at its current head.** Commit, refresh with `aidenhq clone <org/repo>`, check the branch
-   out, and from the repo's clone run:
+1. **Self-review each branch at its current head.** Commit, check the branch out, and from the repo's clone run:
 
    ```sh
    node /opt/aidenhq/code-review/self-review.ts <base-branch> <branch>
@@ -21,12 +20,12 @@ description: "Publishes a branch with `aidenhq publish`: self-review, PR title a
      itself could not finish, judge any findings as for exit 1 and publish with the outcome and its cause.
 
    `aidenhq publish` takes only a head self-review ran on: run it after every new commit.
-2. **Title:** a Conventional Commit (`fix(scope): …`): the branch's first commit, or `--title` on every publish when the
-   PR's title differs from it.
-3. **Body:** facts about the change, starting with why. `--body-file` replaces the description with that file whole, so pass
-   all of it every time (on GitHub, `gh pr view <url> --json title,body` prints the current one). Without it a publish
-   keeps the description: only for a title-only republish. `--fixes <owner>/<repo>#<n>` puts each
-   closing line in the body and needs `--body-file`. The body ends with `## Evidence`:
+   `aidenhq publish <org/repo> <branch>` pushes the branch; its PR is the `github` connection's `pr_open` (head: the
+   branch), or `pr_update` for the PR already open on it.
+2. **Title:** a Conventional Commit (`fix(scope): …`): the branch's first commit, or the PR's own title when it differs.
+3. **Body:** facts about the change, starting with why. `pr_update`'s body replaces the description whole, so pass all of
+   it every time (on GitHub, `gh pr view <url> --json title,body` prints the current one). A `Fixes <owner>/<repo>#<n>` line
+   per closed issue goes in the body. The body ends with `## Evidence`:
    - every `self-review:` line, for each branch;
    - the commands you ran and their results;
    - before/after screenshots of a visible change (from `.aidenhq/out/`), numbers for performance work;

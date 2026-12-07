@@ -837,6 +837,11 @@ test("an agent run's `aidenhq publish` uploads its branch through the box listen
     call: async (_c, name, args) => (called.push({ name, args }), name === "code__publish" ? { text: "error: needs_review:\nthis push needs review", isError: true } : { text: "{\"repo\":\"acme/app\"}", isError: false }),
   };
   const w = await world({ agent: { repos: ["acme/app"] }, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), agentCalls, listed: (r) => r === "acme/app" });
+  const grant = (tool: string) =>
+    w.db.owner.tx(async (tx) => {
+      await tx.query("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'code', $2, 'write') on conflict do nothing", [w.ws, tool]);
+      await tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', $3)", [w.ws, w.agent, tool]);
+    });
   // The launcher's box listener in front of the kernel, as the computer reaches it.
   const fwd = boxServer({ kernelUrl: w.http.url, key: LAUNCHER_KEY });
   await new Promise<void>((r) => fwd.listen(0, "127.0.0.1", r));
@@ -862,14 +867,19 @@ test("an agent run's `aidenhq publish` uploads its branch through the box listen
     return { code, out, err };
   };
 
+  // An agent that may not publish code stages nothing.
+  const refused = await cli("acme/app", "agent/1/fix");
+  expect(refused.code).toBe(1);
+  expect(refused.err).toContain("may not publish code");
+  await grant("publish");
   const r = await cli("acme/app", "agent/1/fix");
   expect(r.err).toBe("");
   expect(r.code).toBe(0);
   expect(r.out).toContain(`acme/app agent/1/fix at ${sha.slice(0, 12)}`);
   // The push needs review: the command asks code.publish, then code.publish_reviewed, for the repo and branch it uploaded.
   expect(called).toEqual([
-    { name: "code__publish", args: { repo: "acme/app", branch: "agent/1/fix" } },
-    { name: "code__publish_reviewed", args: { repo: "acme/app", branch: "agent/1/fix" } },
+    { name: "code__publish", args: { repo: "acme/app", branch: "agent/1/fix", head: sha } },
+    { name: "code__publish_reviewed", args: { repo: "acme/app", branch: "agent/1/fix", head: sha } },
   ]);
   // Staged in the kernel's cache under this run and branch: what code.publish pushes.
   expect(await sh(dir, "git", "--git-dir", join(w.dir, "git", "acme", "app.git"), "rev-parse", stagedRef(w.sbx, "agent/1/fix"))).toBe(sha);
