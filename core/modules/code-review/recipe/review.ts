@@ -68,7 +68,10 @@ interface Result {
   downgraded: number;
   /** A note on coverage that isn't a gap (an engine that doesn't report what it read); never posted, never incomplete. */
   coverage_note?: string | undefined;
+  /** Where each important finding's thread sits on the PR's diff (anchorsOf); one with none goes in the post's body. */
+  anchors?: Record<string, Anchor> | undefined;
 }
+export type Anchor = { line: number; start_line?: number | undefined; moved?: true | undefined };
 export type Unsafe = { id: string; why: string; line?: number | undefined };
 const RANK: Record<Severity, number> = { important: 0, nit: 1, pre_existing: 2 };
 const MAX_PRE = 5;
@@ -235,6 +238,66 @@ export function unreadDiffs(answers: EngineResult[], reviewed: string[], t: Retu
   // A file the tool can't diff by path (one the head deleted) is read only through the whole diff.
   const own = (p: string) => { try { return starts(String(t.diff!.run({ path: p }))); } catch { return undefined; } };
   return reviewed.filter((p) => { if (wholes.has(p) || viaTree(p)) return false; const got = fetched(p), s = own(p); return !s || !s.every((x) => got.has(x)); });
+}
+
+/** The new side's lines git shows for a file's change from `base` to HEAD with three lines of context, as GitHub's diff does. */
+export function rightLines(diff: string): Set<number> {
+  const out = new Set<number>();
+  for (const m of diff.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
+    const from = Number(m[1]), n = m[2] === undefined ? 1 : Number(m[2]);
+    for (let i = from; i < from + n; i++) out.add(i);
+  }
+  return out;
+}
+
+/** Where each important finding's thread can sit on GitHub's diff of the PR (the merge base `base` to the head, renames followed,
+ *  the new side): its own lines when all are on it, else the nearest line of its file's diff (`moved`, said in the comment). A
+ *  finding whose file has no lines on the diff (not changed, binary, only deleted) has no anchor: the post's body carries it,
+ *  never a line comment GitHub would refuse. Ported from legacy review-render.ts `anchors` over the poster's diff read. */
+export function anchorsOf(git: Git, base: string, findings: readonly Placed[]): Record<string, Anchor> {
+  const important = findings.filter((f) => f.severity === "important");
+  if (!important.length) return {};
+  // The renamed files' old paths, so each file's diff is read with rename detection as GitHub shows it.
+  const renamed = new Map<string, string>();
+  const t = git(["diff", "--no-ext-diff", "-M", "--name-status", "-z", base, "HEAD"]).split("\0");
+  for (let i = 0; i < t.length; ) {
+    const status = t[i] ?? "";
+    if (/^[RC]/.test(status)) {
+      const [from, to] = [t[i + 1], t[i + 2]];
+      if (from && to) renamed.set(to, from);
+      i += 3;
+    } else i += 2;
+  }
+  const lines = new Map<string, Set<number>>();
+  const linesOf = (path: string) => {
+    let l = lines.get(path);
+    if (!l) {
+      const old = renamed.get(path);
+      try {
+        l = rightLines(git(["diff", "--no-ext-diff", "--no-textconv", "-M", "-U3", base, "HEAD", "--", `:(literal)${path}`, ...(old ? [`:(literal)${old}`] : [])]));
+      } catch {
+        l = new Set();
+      }
+      lines.set(path, l);
+    }
+    return l;
+  };
+  const out: Record<string, Anchor> = {};
+  for (const f of important) {
+    const l = linesOf(f.path);
+    if (!l.size) continue;
+    const to = f.end_line && f.end_line > f.line ? f.end_line : f.line;
+    let whole = true;
+    for (let i = f.line; i <= to && whole; i++) whole = l.has(i);
+    if (whole) {
+      out[f.id] = to > f.line ? { line: to, start_line: f.line } : { line: f.line };
+      continue;
+    }
+    let best = 0;
+    for (const n of l) if (!best || Math.abs(n - f.line) < Math.abs(best - f.line)) best = n;
+    out[f.id] = { line: best, moved: true };
+  }
+  return out;
 }
 
 export function touched(git: Git, from: string, path: string) {
@@ -572,6 +635,8 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
     Object.assign(result.coverage, { eligible: reviewed, reviewed: actual, counts: { eligible: reviewed.length, reviewed: actual.length } });
   }
   if (spec.option) for (const f of result.findings) Object.assign(f, { option: spec.option, ...(spec.lens ? { lens: spec.lens } : {}) });
+  // A PR's post anchors each important finding on the diff GitHub resolves line comments against: merge base to head.
+  if (!tree) result.anchors = anchorsOf(h.git, h.base, result.findings);
   return bound(result);
 }
 

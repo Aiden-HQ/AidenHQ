@@ -21,8 +21,10 @@ import { Receipt } from "./receipts.ts";
 // read, and `images` is an official module's power (the box then reads an SBOM of every running image). The receipt signs
 // what this records, so it is only as true as these.
 
-// How each spec field is written (legacy `checkjobs.ts` KINDS); `merge_base` is a commit of the repo whose merge base with
-// the head the kernel lays (a branch tip stands for its PR's base).
+// How each spec field is written (legacy `checkjobs.ts` KINDS); `merge_base` is a commit of the repo, or a branch whose tip the
+// kernel reads from the code host when it lays the check, and the kernel lays its merge base with the head.
+// A branch name git accepts as written: no leading `-` or `/`, no `..`, no `//`, no trailing `/` or `.lock`.
+const BRANCH = /^(?![-/])(?!.*\.\.)(?!.*\/\/)(?!.*(?:\/|\.lock)$)[\w./-]{1,200}$/;
 const isObject = (v: string) => {
   try {
     const j: unknown = JSON.parse(v);
@@ -33,7 +35,7 @@ const isObject = (v: string) => {
 };
 const SPEC_KINDS: Record<CheckSpecKind, (v: string) => boolean> = {
   sha: (v) => SHA.test(v),
-  merge_base: (v) => SHA.test(v),
+  merge_base: (v) => SHA.test(v) || BRANCH.test(v),
   slug: (v) => /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(v),
   policy: (v) => /^[0-9a-f]{7,64}$/.test(v),
   dir: (v) => /^(\.|(?!.*(^|\/)\.\.(\/|$))[\w.-]+(\/[\w.-]+)*)$/.test(v),

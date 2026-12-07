@@ -545,7 +545,8 @@ const LATER_KEYS = Object.keys({ pages: Pages, ...laterShape, ...portShape });
 
 // How a check's spec field is written (legacy `checkjobs.ts` KINDS): a commit, a repo, a policy hash, a folder in the
 // workspace, a whole number, dollars, short text, a JSON object, an uploaded input's sha256. `merge_base`: a commit the head
-// is compared against; the kernel lays the merge base of it and the head (a branch tip stands for its PR's base).
+// is compared against, or a branch (its tip read from the code host when the check is laid, so a PR's base is never stale);
+// the kernel lays the merge base of it and the head.
 export const CHECK_SPEC_KINDS = ["sha", "merge_base", "slug", "policy", "dir", "int", "usd", "text", "json", "input"] as const;
 export type CheckSpecKind = (typeof CHECK_SPEC_KINDS)[number];
 // A check recipe the kernel runs in a credential-free box (phase 6's `runCheck`), started through the host function `checks.run`:
