@@ -132,7 +132,9 @@ export const setupReads: Record<string, Read> = {
       const { owner, name } = splitRepo(a.repo);
       const repo = `${owner}/${name}`;
       const open = await openPulls(gh, owner, name);
-      const found = open.find((p) => SETUP_BRANCH.test(p.head.ref) && p.head.repo !== null && same(p.head.repo.full_name, repo));
+      // Into the default branch only: one retargeted elsewhere is no longer the repository's setup PR.
+      const def = Repo.parse(await gh.get(`/repos/${owner}/${name}`)).default_branch;
+      const found = open.find((p) => p.base.ref === def && SETUP_BRANCH.test(p.head.ref) && p.head.repo !== null && same(p.head.repo.full_name, repo));
       if (!found) return { pr: null };
       const tip = found.head.sha;
       const listed = TreeWithSize.parse(await gh.get(`/repos/${owner}/${name}/git/trees/${tip}`, { recursive: 1 }));

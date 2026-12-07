@@ -153,7 +153,9 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
   });
   const owed = done ? await owedPost(ctx, run.id, position) : [];
   // deepsec set the repository up in this run: its set-up files go up as one setup PR.
-  const setup = done && run.number === 0 && isMap(review) && review.setup !== undefined ? await setupCall(ctx, run.repo, review.setup, position) : [];
+  // Only a deepsec run's `setup` counts: another engine's result carries none.
+  const deepsec = done && run.number === 0 && isMap(review) && review.setup !== undefined && (await ctx.db.tx(async (tx) => (await tx.query("select engine from runs where id = $1", [run.id])).rows[0]?.engine)) === "deepsec";
+  const setup = deepsec && isMap(review) ? await setupCall(ctx, run.repo, review.setup, position) : [];
   return [...owed, ...setup];
 }
 

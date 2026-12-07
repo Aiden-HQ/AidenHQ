@@ -355,6 +355,13 @@ test("a deepsec run's set-up files are filed once as a setup PR, only the allowe
   expect(setupCalls(await finishCheck(h, fourth, { findings: [], setup: SETUP_FILES }))).toHaveLength(1);
 });
 
+test("only a deepsec run's set-up files are filed: another engine's result carrying them asks for nothing", async () => {
+  h = await reviewWorld({ code_review: WATCHED });
+  const out = (await tool(h, "code_review_audit", { repo: REPO, commit: A, lenses: ["security"] }, "owner")) as { ok: { runs: { run: string }[] } };
+  expect(setupCalls(await finishCheck(h, out.ok.runs[0]!.run, { findings: [], setup: SETUP_FILES }))).toEqual([]);
+  expect(await rows(h, `select 1 from ${T}.setups`)).toEqual([]);
+});
+
 test("an open setup PR blocks a second request and its small files go to the next deepsec run", async () => {
   const pending = { pr: { number: 9, files: { ".deepsec/deepsec.config.ts": "export default {};\n", ".deepsec/package.json": "{}\n", ".deepsec/data/api/INFO.md": "# api\n" } } };
   h = await reviewWorld({ code_review: WATCHED }, [], {}, pending);

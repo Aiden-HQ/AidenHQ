@@ -123,3 +123,23 @@ test("a module from outside the product can't make the gated setup with no revie
   expect(x.reads()).toBe(0);
   expect(sent(x.w)).toHaveLength(0);
 }, 120_000);
+
+test("setup_pending finds the open setup PR into the default branch past the first page, with its allowed files, and ignores one retargeted", async () => {
+  g = await githubWorld({ publish: {} });
+  const w = g;
+  const page = (n: number) => Array.from({ length: n }, (_, i) => ({ number: 100 + i, head: { ref: `feature-${i}`, sha: OLD, repo: { full_name: "o/r" } }, base: { ref: "main" } }));
+  const setupPr = (base: string) => ({ number: 4, head: { ref: "aidenhq/setup-0123456789ab", sha: OLD, repo: { full_name: "o/r" } }, base: { ref: base } });
+  let base = "main";
+  w.vendor.state.answer = (req) => {
+    const p = path(req);
+    if (p === "/repos/o/r") return { status: 200, body: { default_branch: "main" } };
+    if (p === "/repos/o/r/pulls") return { status: 200, body: req.path.includes("page=2") ? [setupPr(base)] : page(100) };
+    if (p === `/repos/o/r/git/trees/${OLD}`) return { status: 200, body: { tree: [{ path: ".deepsec", type: "tree", sha: TREE }, { path: ".deepsec/package.json", type: "blob", sha: "1".repeat(40), size: 3 }, { path: "src/a.ts", type: "blob", sha: "2".repeat(40), size: 3 }] } };
+    if (p === `/repos/o/r/git/blobs/${"1".repeat(40)}`) return { status: 200, body: { encoding: "base64", content: Buffer.from("{}\n").toString("base64") } };
+    return { status: 404, body: { message: "Not Found" } };
+  };
+  const got = await w.call("setup_pending", { repo: "o/r" });
+  expect(got).toMatchObject({ kind: "ok", result: { pr: { number: 4, branch: "aidenhq/setup-0123456789ab", tip: OLD, files: { ".deepsec/package.json": "{}\n" } } } });
+  base = "release";
+  expect(await w.call("setup_pending", { repo: "o/r" })).toMatchObject({ kind: "ok", result: { pr: null } });
+}, 120_000);
