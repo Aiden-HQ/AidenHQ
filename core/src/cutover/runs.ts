@@ -78,6 +78,8 @@ export async function runCutoff(store: Store, ws: WorkspaceId): Promise<Date | u
 // Postgres JSON holds no NUL and no lone surrogate (a cut can split a pair): both are taken out before a value is stored.
 const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const clean = (s: string) => s.replaceAll("\u0000", "").replace(LONE, "\uFFFD");
+/** A JSON replacer that cleans every string value the same way, wherever it sits. */
+const storable = (_key: string, v: unknown) => (typeof v === "string" ? clean(v) : v);
 const cut = (s: string) => clean(s.length > TEXT_MAX ? `${s.slice(0, TEXT_MAX)}… (${s.length - TEXT_MAX} more characters)` : s);
 const texts = (v: unknown): string =>
   Array.isArray(v) ? v.map((x) => (typeof x === "string" ? x : typeof x === "object" && x && "text" in x && typeof x.text === "string" ? x.text : "")).filter(Boolean).join("\n") : "";
@@ -159,7 +161,7 @@ async function writeRun(tx: Tx, ws: WorkspaceId, r: Run): Promise<void> {
   await tx.query(
     `insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, outcome, started_at, ended_at, why)
      values ($1, $2, $3, $4, $2, $2, $5, $6, $7, $8, $9, $10) on conflict (workspace_id, id) do update set outcome = excluded.outcome`,
-    [ws, r.id, r.agent, r.task, r.authority, r.state, JSON.stringify(r.outcome), r.started, r.ended, r.why],
+    [ws, r.id, r.agent, r.task, r.authority, r.state, JSON.stringify(r.outcome, storable), r.started, r.ended, r.why === null ? null : clean(r.why)],
   );
   const { items, omitted } = capped(r.items);
   const step = (n: number) => `import:${String(n).padStart(4, "0")}`;
@@ -178,7 +180,7 @@ async function writeRun(tx: Tx, ws: WorkspaceId, r: Run): Promise<void> {
   await tx.query(
     `insert into core.model_outputs (workspace_id, work_item, step, output, at)
      select $1, $2, x.step, x.output, x.at from jsonb_to_recordset($3::jsonb) as x(step text, output jsonb, at timestamptz) on conflict do nothing`,
-    [ws, r.id, JSON.stringify(rows).replaceAll("\\u0000", "")],
+    [ws, r.id, JSON.stringify(rows, storable)],
   );
 }
 

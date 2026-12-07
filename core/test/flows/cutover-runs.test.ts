@@ -94,6 +94,15 @@ describe("run history and the vault map", () => {
     expect(await open.q("select outcome->>'transcript' as t from core.attempts where id = 'import-run-j-late'")).toEqual([{ t: "carried" }]);
   });
 
+  test("output Postgres JSON cannot hold is cleaned, and a literal backslash-u stays as written", async () => {
+    open = await importedWorld();
+    open.mini.insert(KERNEL, "jobs", { id: "j-nul", module: "dispatch", agent: open.pc.eng, task: open.pc.issue, engine: "codex-openrouter", pid: 0, log: "/x/WOR-8-8.log", dir: "", at: Date.now() - 60_000, jobcaps: "[]", observing: 0, live_input: 0, state: "done", final: "" });
+    const line = JSON.stringify({ method: "item/completed", params: { item: { type: "commandExecution", id: "c", command: "git status -z", aggregatedOutput: "a\u0000b \\u0000 \ud800", exitCode: 0, completedAtMs: Date.now() - 50_000 } } });
+    writeFileSync(join(open.deps.logs, "WOR-8-8.log"), `${line}\n`);
+    await importLegacy(open.w.core.store, open.owner, open.src, "tail", { now: () => new Date(), settings: createSettings(open.w.core.store, NO_MODULES), runnerLogs: open.deps.logs, only: ["runs"] });
+    expect(await open.q("select output->>'text' as text from core.model_outputs where work_item = 'import-run-j-nul'")).toEqual([{ text: "ab \\u0000 \ufffd" }]);
+  });
+
   test("a copy that lands in the checkout is refused before anything is touched", async () => {
     open = await importedWorld();
     await expect(stageCopy({ from: open.mini.root, to: join(open.mini.root, "data"), now: new Date() })).rejects.toThrow("overlaps");
@@ -102,11 +111,11 @@ describe("run history and the vault map", () => {
   test("a codex log's items become outputs; another log keeps its tail", () => {
     const line = JSON.stringify({ method: "item/completed", params: { item: { type: "commandExecution", id: "c", command: "ls", aggregatedOutput: "a\n", exitCode: 0, completedAtMs: 5 } } });
     expect(transcript(`# x\n${line}\n{"broken`)).toEqual([{ at: 5, output: { kind: "imported", type: "commandExecution", command: "ls", exitCode: 0, text: "a\n" } }]);
-    const claude = [{ type: "assistant", message: { content: [{ type: "text", text: "on it" }, { type: "tool_use", name: "Bash", input: { command: "ls" } }] } }, { type: "user", message: { content: [{ type: "tool_result", content: "a\u0000b" }] } }].map((l) => JSON.stringify(l)).join("\n");
+    const claude = [{ type: "assistant", message: { content: [{ type: "text", text: "on it" }, { type: "tool_use", name: "Bash", input: { command: "ls" } }] } }, { type: "user", message: { content: [{ type: "tool_result", content: "a\u0000b\\u0000c\ud800" }] } }].map((l) => JSON.stringify(l)).join("\n");
     expect(transcript(claude).map((i) => i.output)).toEqual([
       { kind: "imported", type: "agentMessage", text: "on it" },
       { kind: "imported", type: "toolCall", tool: "Bash", arguments: '{"command":"ls"}' },
-      { kind: "imported", type: "toolResult", text: "ab" },
+      { kind: "imported", type: "toolResult", text: "ab\\u0000c\ufffd" },
     ]);
     expect(transcript("plain opencode output")).toEqual([{ at: null, output: { kind: "imported", type: "log", text: "plain opencode output" } }]);
   });

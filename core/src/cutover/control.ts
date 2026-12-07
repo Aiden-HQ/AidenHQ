@@ -21,7 +21,7 @@ import type { ImportReport, ModuleImports } from "./step.ts";
 
 const CONTROL_SOCKET = "cutover.sock";
 /** The one folder of the new vault the cutover copies legacy's vault into: the only one a stage ever removes. */
-export const LEGACY_VAULT_COPY = "cutover-legacy";
+const LEGACY_VAULT_COPY = "cutover-legacy";
 /** The kernel's run directory (its own default when the release topology names none) and the control socket in it. */
 export const kernelRunDir = (env: Record<string, string | undefined>) => env.AIDENHQ_RUN_DIR ?? join(tmpdir(), "aidenhq-run");
 export const controlSocket = (env: Record<string, string | undefined>) => join(kernelRunDir(env), CONTROL_SOCKET);
