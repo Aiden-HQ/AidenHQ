@@ -241,6 +241,8 @@ test("app_check passes an app that refuses a forged or missing identity, and fai
   // A schema too long to read whole is unverified, not invalid.
   reply = () => ({ status: 200, body: '{"tools":[', cut: true });
   expect(await agentCheck()).toMatchObject({ ok: true, findings: [{ hard: false, what: expect.stringContaining("too long or broke off") }] });
+  reply = () => ({ status: 200, body: "", cut: true });
+  expect(await agentCheck()).toMatchObject({ ok: true, findings: [{ hard: false }] });
   reply = () => ({ status: 200, body: "<html>", cut: true });
   expect(await agentCheck()).toMatchObject({ ok: false, findings: [{ hard: true, what: "answered 200 but not with JSON" }] });
   reply = () => ({ status: 503, body: "" });

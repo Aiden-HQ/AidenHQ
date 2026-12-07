@@ -161,8 +161,8 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     for (const p of probes) {
       try {
         const { res } = await send(app, "deploy-check", { method: "GET", path: p.path, deadline: call.deadline }, "admin");
-        // A partial body can only still be JSON if it starts like a JSON document.
-        let json: boolean | null = res.cut || res.interrupted ? (/^\s*[[{]/.test(res.body) ? null : false) : true;
+        // A partial body can only still be JSON if it is empty so far or starts like a JSON document.
+        let json: boolean | null = res.cut || res.interrupted ? (/^\s*(?:[[{]|$)/.test(res.body) ? null : false) : true;
         if (json)
           try {
             JSON.parse(res.body);
