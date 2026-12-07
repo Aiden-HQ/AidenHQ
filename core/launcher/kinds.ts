@@ -41,7 +41,8 @@ export class Refused extends Error {}
 const limits = (l: Limits) => ["--memory", `${l.memoryMb}m`, "--memory-swap", `${l.memoryMb}m`, "--cpus", String(l.cpus), "--pids-limit", String(l.pids)];
 
 // Secrets go in a 0600 env file the launcher deletes once docker has read it, never on the command line.
-export const sessionSecrets = (token: string): Record<string, string> => ({ AIDENHQ_SANDBOX_TOKEN: token, OPENROUTER_API_KEY: token });
+// `AIDENHQ_RUN_TOKEN`: the name the computer image's toolkits (`ui-review`'s job tools) read the same token by.
+export const sessionSecrets = (token: string): Record<string, string> => ({ AIDENHQ_SANDBOX_TOKEN: token, OPENROUTER_API_KEY: token, AIDENHQ_RUN_TOKEN: token });
 
 // The `docker run` line for one run, ported from legacy dockerRunArgs, jobMounts, checkMounts, buildRunArgs and claudeBoxArgs.
 export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): string[] {
