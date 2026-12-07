@@ -57,7 +57,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   tables. The apps connection opens no tool to apps (`tools.app: []`): an app reads sources through its own login only.
 - Pull request previews (setting `app_previews`): the apps platform's subscriber (`core/modules/apps-platform/src/previews.ts`) keeps the
   open PRs from the change feed's events and, on each event and its minute tick, asks the kernel to run the newest 3 same-repository PRs
-  into each eligible app's deploy branch (a shared app whose `own_repo`/`repo` is in an agents org) and to remove the rest. The kernel
+  into each eligible app's deploy branch (a shared app whose `own_repo`/`repo` is in an agents org and in `github_repos`) and to remove the rest. The kernel
   (`src/runtime/app-previews.ts`, table `core.app_previews`) builds and runs each in the background as `<app>-pr-<n>`, never a
   `core.apps` row (so `retireApps` and the deploy path never see one): the parent's spec with its own empty login and schema reading the
   parent's sources (`apps.previewDb`), placeholder secrets, no calls or API, never stateful. The gate routes `pr-<n>.<host>` with the

@@ -152,7 +152,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
   }
 
   // A pull request preview's own login and schema (`<app>-pr-<n>`, a name no declared app may take): made like an app's,
-  // reading the parent's sources, and dropped with everything it owns when the preview goes.
+  // reading the parent's current sources, and dropped with everything it owns when the preview goes.
   // One at a time: two previews granting on one database or schema at once collide in Postgres ("tuple concurrently updated").
   let previewing: Promise<unknown> = Promise.resolve();
   const queued = (run: () => Promise<void>): Promise<void> => {
@@ -160,7 +160,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     previewing = next.catch(() => undefined);
     return next;
   };
-  function previewDb(name: string, sources: readonly string[]): Promise<void> {
+  function previewDb(name: string, parent: string): Promise<void> {
     if (!PREVIEW.test(name)) throw new Error(`${name} is not a preview`);
     const run = async () => {
       await provisionDb(name);
@@ -170,7 +170,13 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
         await admin.tx(async (tx) => {
           // Under the grants' own lock, as `reconcile` takes it.
           await tx.query("select pg_advisory_xact_lock(hashtext('core.apps.reconcile:' || $1))", [o.ws]);
-          await grantSourceReads(tx, o.ws, role, sources);
+          // The parent's sources as declared now, read under the lock `reconcile` takes: never a declaration from before a change.
+          const { rows: live } = await tx.query(
+            `select a.decl from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+             where a.workspace_id = $1 and a.name = $2 and a.enabled`,
+            [o.ws, parent],
+          );
+          await grantSourceReads(tx, o.ws, role, live[0] ? sourcesOf(z.record(z.string(), z.unknown()).parse(live[0].decl)) : []);
         });
       } finally {
         await admin.close();

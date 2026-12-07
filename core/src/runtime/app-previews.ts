@@ -15,7 +15,7 @@ import { Decl, DEFAULT_GRACE_S, healthOf, limitsOf, START_WINDOW_MS, type AppsHo
 //   - no calls (no app credential, no tools address), no agent API (the gate routes people only), and never stateful;
 //   - the parent's limits.
 // An app gets previews when the owner turned them on (`app_previews`), it is shared at a host of its own, and its code is in
-// a repository of the instance's agents orgs. A failed preview only says so on its PR: nothing waits on one.
+// a repository of the instance's agents orgs that the change feed watches (`github_repos`). A failed preview only says so on its PR: nothing waits on one.
 
 /** The preview of `app`'s pull request `pr`. */
 const previewName = (app: string, pr: number): string => `${app}-pr-${pr}`;
@@ -46,6 +46,8 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
   const parents = async (only?: string): Promise<Parent[]> => {
     if (d.setting?.("app_previews") !== true) return [];
     const orgs = new Set((d.agentsOrgs?.() ?? []).map((o) => o.toLowerCase()));
+    // Only a repository the change feed watches: its PR events are how previews follow it.
+    const watched = new Set(z.array(z.string()).catch([]).parse(d.setting?.("github_repos")).map((r) => r.toLowerCase()));
     const { rows } = await q.query(
       `select a.name, a.decl, x.host from core.apps a
          join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
@@ -56,7 +58,7 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
     return rows.flatMap((r) => {
       const decl = Decl.safeParse(r.decl);
       const repo = decl.success ? (decl.data.own_repo ?? decl.data.repo) : undefined;
-      if (!decl.success || !repo || !orgs.has(repo.split("/")[0]?.toLowerCase() ?? "")) return [];
+      if (!decl.success || !repo || !orgs.has(repo.split("/")[0]?.toLowerCase() ?? "") || !watched.has(repo.toLowerCase())) return [];
       return [{ app: String(r.name), repo, branch: decl.data.branch ?? "main", host: String(r.host), decl: decl.data }];
     });
   };
@@ -100,7 +102,7 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
       await q.query("update core.app_previews set gen = $3, secrets = $4 where workspace_id = $1 and name = $2", [d.ws, row.name, gen, JSON.stringify(secrets)]);
       const all = { ...secrets };
       if (parent.decl.database) {
-        await host.apps.previewDb(row.name, parent.decl.sources ?? []);
+        await host.apps.previewDb(row.name, row.app);
         const url = `postgres://${encodeURIComponent(await host.apps.login(row.name))}:${encodeURIComponent(host.apps.password(row.name))}@postgres:5432/${encodeURIComponent(d.database)}`;
         for (const key of parent.decl.secrets ?? []) if (key.endsWith("DATABASE_URL")) all[key] = url;
         all.DATABASE_URL = url;
@@ -144,7 +146,7 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
   // The preview of one PR at its head, started in the background; the same head again changes nothing (a failed head waits
   // for the next push). Answers its state.
   add("apps.preview_put", Pr.extend({ sha: z.string().regex(SHA) }), async (a) => {
-    if (!(await parents(a.app)).length) throw new HostRefused(`app ${a.app} gets no previews: it must be shared, its code in an agents org repository, and previews on`);
+    if (!(await parents(a.app)).length) throw new HostRefused(`app ${a.app} gets no previews: it must be shared, its code in a watched agents org repository, and previews on`);
     const name = previewName(a.app, a.pr);
     if (name.length > NAME_MAX) throw new HostRefused(`${name} is longer than ${NAME_MAX} characters: this PR gets no preview`);
     const { rows } = await q.query(

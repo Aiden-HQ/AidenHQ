@@ -110,6 +110,12 @@ test("a shared app's newest three same-repository PRs into its branch preview at
   expect(await a.rows()).toEqual([]);
   await a.share("dash", "dash.example.com", "aud-dash");
   await a.setting("app_previews", true);
+  // A repository the change feed doesn't watch gets none.
+  await Bun.sleep(300);
+  await a.tick();
+  expect(await a.rows()).toEqual([]);
+  // Watched by the change feed: previews follow its events.
+  await a.setting("github_repos", ["Example-Org/dash"]);
   await until("previews on", async () => (await a.tick(), (await a.rows()).length > 0));
   await a.upNow(["dash-pr-1"]);
 
@@ -184,6 +190,7 @@ test("the gate opens a preview with its parent's role, never lists it on My apps
   h = a;
   await a.share("dash", "dash.example.com");
   await a.setting("app_previews", true);
+  await a.setting("github_repos", ["example-org/dash"]);
   await a.resync();
   await a.pr("pull_request.opened", 9, sha("9"));
   await a.upNow(["dash-pr-9"]);
@@ -203,6 +210,7 @@ test("a preview that fails says why on its PR and never holds up a production de
   h = a;
   await a.share("dash", "dash.example.com");
   await a.setting("app_previews", true);
+  await a.setting("github_repos", ["example-org/dash"]);
   await a.resync();
   // A build that never comes back while the app deploys: the deploy goes through.
   a.held.set(sha("c"), () => undefined);
@@ -238,11 +246,20 @@ test("a note carried from legacy waits for its repository's baseline, then rewri
   h = a;
   await a.share("dash", "dash.example.com");
   await a.setting("app_previews", true);
+  await a.setting("github_repos", ["example-org/dash"]);
   await a.db.owner.pool.query(`insert into "mod_apps-platform".previews (name, app, pr, said, comment) values ('dash-pr-4', 'dash', 4, $1, 4242)`, [`${sha("4")}:carried`]);
   // Before the feed's first read nothing says PR 4 closed: the note stays.
   expect(await a.take()).toEqual([]);
   expect((await a.db.owner.pool.query(`select name from "mod_apps-platform".previews`)).rows).toEqual([{ name: "dash-pr-4" }]);
   // The baseline has it closed: legacy's own comment says the preview is gone.
   await a.resync();
-  expect((await a.take()).map((x) => [x.args.number, x.args.comment, x.args.body])).toEqual([[4, 4242, "<!-- aidenhq-preview-dash -->\n**Preview** of `444444444444` removed."]]);
+  const gone = await a.take();
+  expect(gone.map((x) => [x.args.number, x.args.comment, x.args.body])).toEqual([[4, 4242, "<!-- aidenhq-preview-dash -->\n**Preview** of `444444444444` removed."]]);
+  // GitHub refused it: said again on the next pass; once delivered, the note is done.
+  const outcome = (o: string) => a.invoke("on_previews", [{ position: `o-${o}`, kind: "call.outcome", body: { ref: gone[0]?.ref ?? "", connection: "github", tool: "pr_note_put", outcome: o } }]);
+  expect(await a.take()).toEqual([]);
+  await outcome("refused");
+  expect((await a.take()).map((x) => x.args.number)).toEqual([4]);
+  await outcome("delivered");
+  expect((await a.db.owner.pool.query(`select name from "mod_apps-platform".previews`)).rows).toEqual([]);
 }, 60_000);

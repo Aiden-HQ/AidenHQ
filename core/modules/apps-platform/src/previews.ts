@@ -7,13 +7,15 @@ import { z } from "@aidenhq/core-sdk";
 // says what should run, and each PR gets one note with its preview's address, rewritten as it changes. A failed preview says
 // so on its PR; nothing waits on it, and the next push tries again.
 //   on_github     the change feed's PR events keep `prs` (the open PRs), then a pass
-//   on_previews   the module's tick (a pass), and the kernel's word on a note (a failed post is said again next pass)
+//   on_previews   the module's tick (a pass), and the kernel's word on a note (one GitHub didn't take is said again next pass)
 
 type Query = HostApi["db"]["query"];
 export type Effect = { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown>; ref?: string | undefined };
 
 export const PER_APP = 3;
 const SHA = /^[0-9a-f]{40}$/;
+// A removal note sent and waiting on GitHub's word: `said` is gone:<sha>.
+const GONE = "gone:";
 const NOTE = { connection: "github", tool: "pr_note_put" } as const;
 // A redelivered event is answered from here this long.
 const KEEP_DELIVERIES = "2 days";
@@ -83,21 +85,29 @@ async function pass(q: Query, ctx: HostApi, position: string): Promise<Effect[]>
   const notes = new Map((await q("select name, app, pr, repo, said, comment from previews")).rows.map((r) => [String(r.name), r]));
   const out: Effect[] = [];
   const say = (n: { app: string; pr: number; repo: string; comment?: unknown }, body: string, ref?: string) =>
-    out.push({ position, kind: "call", ...NOTE, args: { repo: n.repo, number: n.pr, marker: marker(n.app), body: `<!-- ${marker(n.app)} -->\n${body}`, ...(typeof n.comment === "string" || typeof n.comment === "number" ? { comment: Number(n.comment) } : {}) }, ...(ref ? { ref } : {}) });
+    out.push({ position, kind: "call", ...NOTE, args: { repo: n.repo, number: n.pr, marker: marker(n.app), body: `<!-- ${marker(n.app)} -->\n${body}`, ...(typeof n.comment === "string" || typeof n.comment === "number" ? { comment: Number(n.comment), starts: "**Preview** of `" } : {}) }, ...(ref ? { ref } : {}) });
 
-  // Gone: its PR closed or merged, fell out of the newest, or its app no longer gets previews. Its note says so once.
+  // Gone: its PR closed or merged, fell out of the newest, or its app no longer gets previews. Its note says so, and the row
+  // stays (`said` gone:<sha>) until GitHub took it: a refused or failed post is said again on the next pass.
   for (const p of live) if (!want.has(p.name) && p.state !== "removing") await ctx.host("apps.preview_remove", { app: p.app, pr: p.pr });
   for (const [n, row] of notes) {
     if (want.has(n)) continue;
+    const said = typeof row.said === "string" ? row.said : null;
+    if (said?.startsWith(GONE)) continue;
     const at = repoOf.get(String(row.app));
-    if (typeof row.said === "string" && row.said.endsWith(":carried") && at && !known.has(at.toLowerCase())) continue;
-    const repo = typeof row.repo === "string" ? row.repo : apps.find((a) => a.app === row.app)?.repo;
-    const sha = live.find((p) => p.name === n)?.sha ?? (typeof row.said === "string" ? row.said.split(":")[0] : undefined);
-    if (repo && sha && (row.said !== null || row.comment !== null)) say({ app: String(row.app), pr: Number(row.pr), repo, comment: row.comment }, noteBody({ app: String(row.app), sha, state: "removed" }));
-    await q("delete from previews where name = $1", [n]);
+    if (said?.endsWith(":carried") && at && !known.has(at.toLowerCase())) continue;
+    const repo = typeof row.repo === "string" ? row.repo : at;
+    const sha = live.find((p) => p.name === n)?.sha ?? said?.split(":")[0];
+    if (!repo || !sha || !SHA.test(sha) || (said === null && row.comment === null)) {
+      await q("delete from previews where name = $1", [n]);
+      continue;
+    }
+    say({ app: String(row.app), pr: Number(row.pr), repo, comment: row.comment }, noteBody({ app: String(row.app), sha, state: "removed" }), `preview:${n}:${GONE}${sha}`);
+    await q("update previews set said = $2, repo = $3 where name = $1", [n, `${GONE}${sha}`, repo]);
   }
   for (const [n, w] of want) {
-    await q("insert into previews (name, app, pr, repo) values ($1, $2, $3, $4) on conflict (name) do update set repo = excluded.repo", [n, w.app, w.pr, w.repo]);
+    // A PR back while its removal note waits: its note is said afresh.
+    await q(`insert into previews (name, app, pr, repo) values ($1, $2, $3, $4) on conflict (name) do update set repo = excluded.repo, said = case when previews.said like '${GONE}%' then null else previews.said end`, [n, w.app, w.pr, w.repo]);
     try {
       await ctx.host("apps.preview_put", { app: w.app, pr: w.pr, sha: w.sha });
     } catch (e) {
@@ -153,8 +163,13 @@ export const onPreviews = (input: unknown, ctx: HostApi) =>
   once(ctx, input, async (q, events) => {
     for (const e of events) {
       const o = e.kind === "call.outcome" ? Outcome.safeParse(e.body) : undefined;
-      const m = o?.success && o.data.outcome === "failed" ? /^preview:([a-z][a-z0-9-]*-pr-[0-9]+):([0-9a-f]{40}:\w+:[0-9a-f]{8})$/.exec(o.data.ref) : null;
-      if (m) await q("update previews set said = null where name = $1 and said = $2", [m[1], m[2]]);
+      const m = o?.success ? /^preview:([a-z][a-z0-9-]*-pr-[0-9]+):(.+)$/.exec(o.data.ref) : null;
+      if (!o?.success || !m) continue;
+      const [, name, key] = m;
+      // Sent, or perhaps sent (unknown): a removal note's row goes; a note GitHub didn't take is said again on the next pass.
+      const sent = o.data.outcome === "delivered" || o.data.outcome === "unknown";
+      if (key?.startsWith(GONE)) await q(sent ? "delete from previews where name = $1 and said = $2" : "update previews set said = $3 where name = $1 and said = $2", [name, key, ...(sent ? [] : [`${key.slice(GONE.length)}:retry`])]);
+      else if (!sent) await q("update previews set said = null where name = $1 and said = $2", [name, key]);
     }
     const tick = events.findLast((e) => e.kind.endsWith(".tick"));
     return tick ? pass(q, ctx, tick.position) : [];

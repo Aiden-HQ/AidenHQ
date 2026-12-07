@@ -23,7 +23,7 @@ const NOTE_PAGES = 10;
  * The comment to rewrite for a note: `hint` when it is still on this PR and this connection's, else the newest comment of this
  * connection's that opens with the marker (written as the App when the read went as it, else as its sign-in); none: post.
  */
-async function ownNote(gh: GitHub, { owner, name, n, marker, hint }: { owner: string; name: string; n: number; marker: string; hint?: number | undefined }): Promise<number | undefined> {
+async function ownNote(gh: GitHub, { owner, name, n, marker, hint, starts }: { owner: string; name: string; n: number; marker: string; hint?: number | undefined; starts?: string | undefined }): Promise<number | undefined> {
   // Only a comment the edit's own identity wrote: a read that went as the App means the write goes as it too (the same route).
   let me: string | undefined;
   const mine = async (c: z.infer<typeof NoteRow>, app: string | undefined) => {
@@ -34,7 +34,10 @@ async function ownNote(gh: GitHub, { owner, name, n, marker, hint }: { owner: st
   if (hint) {
     const got = await gh.raw(`/repos/${owner}/${name}/issues/comments/${hint}`);
     const c = got.status < 300 ? NoteRow.safeParse(parse(got.body)) : undefined;
-    if (c?.success && c.data.issue_url?.endsWith(`/issues/${n}`) && (await mine(c.data, got.app))) return c.data.id;
+    // Only a note: one already carrying the marker, or one opening as the caller says its earlier notes did (`starts`).
+    const body = c?.success ? (c.data.body ?? "") : "";
+    const note = body.startsWith(`<!-- ${marker} -->`) || (!!starts && body.startsWith(starts));
+    if (c?.success && note && c.data.issue_url?.endsWith(`/issues/${n}`) && (await mine(c.data, got.app))) return c.data.id;
   }
   const mark = `<!-- ${marker} -->`;
   let found: number | undefined;
@@ -206,14 +209,14 @@ export const upkeepWrites: Record<string, Write> = {
     },
   ),
   pr_note_put: write(
-    "Post your one note on a pull request, or edit it in place: the newest comment of yours on the PR that opens with `<!-- marker -->` (or `comment`, an earlier comment of yours on this PR) is rewritten; with none, a new one is posted. Signed by you.",
-    z.object({ repo: repoArg, number, marker: z.string().regex(MARKER), body: z.string().min(1).max(20_000), comment: z.number().int().positive().optional().describe("An earlier comment of yours on this PR to rewrite, when it may not carry the marker yet") }),
+    "Post your one note on a pull request, or edit it in place: the newest comment of yours on the PR that opens with `<!-- marker -->` (or `comment`, an earlier note of yours on this PR that opens as `starts` says) is rewritten; with none, a new one is posted. Signed by you.",
+    z.object({ repo: repoArg, number, marker: z.string().regex(MARKER), body: z.string().min(1).max(20_000), comment: z.number().int().positive().optional().describe("An earlier note of yours on this PR to rewrite, when it may not carry the marker yet"), starts: z.string().min(8).max(100).optional().describe("How that earlier note opens: `comment` is rewritten only when it carries the marker or opens with this") }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
       const p = await publicTerms(ctx);
       if (p.repo === `${owner}/${name}`.toLowerCase()) signedClean(a.body, p.terms, "note");
       noInstanceDetails(a.body, "note", deny);
-      const id = await ownNote(gh, { owner, name, n: a.number, marker: a.marker, hint: a.comment });
+      const id = await ownNote(gh, { owner, name, n: a.number, marker: a.marker, hint: a.comment, starts: a.starts });
       return { requests: [id ? request("PATCH", `/repos/${owner}/${name}/issues/comments/${id}`, { body: a.body }) : request("POST", `/repos/${owner}/${name}/issues/${a.number}/comments`, { body: a.body })] };
     },
     async (a, { ctx }) => {
@@ -223,7 +226,7 @@ export const upkeepWrites: Record<string, Write> = {
       const text = withoutInstanceDetails(a.body.startsWith(mark) ? a.body.slice(mark.length).trimStart() : a.body);
       const p = await publicTerms(ctx);
       const clean = p.repo === repo.toLowerCase() ? publicText(text, p.terms, "note") : text;
-      return { repo, number: a.number, marker: a.marker, body: `${mark}\n${clean}`, ...(a.comment ? { comment: a.comment } : {}) };
+      return { repo, number: a.number, marker: a.marker, body: `${mark}\n${clean}`, ...(a.comment ? { comment: a.comment } : {}), ...(a.starts ? { starts: a.starts } : {}) };
     },
   ),
   pr_assign: write(

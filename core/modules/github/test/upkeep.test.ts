@@ -109,8 +109,10 @@ test("a put note rewrites the one comment of ours that carries its marker, or a 
   // Ours, found by its marker: rewritten, signed; one someone else wrote with the marker is never touched.
   expect(await put()).toMatchObject({ kind: "ok" });
   // A carried comment of ours on this PR is rewritten; one on another PR, or gone, is not, and the marker finds ours instead.
+  expect(await put({ comment: 3, starts: "**Preview** of " })).toMatchObject({ kind: "ok" });
+  // One that is no note (it neither carries the marker nor opens as the caller said) is never rewritten.
   expect(await put({ comment: 3 })).toMatchObject({ kind: "ok" });
-  expect(await put({ comment: 4 })).toMatchObject({ kind: "ok" });
+  expect(await put({ comment: 4, starts: "another PR" })).toMatchObject({ kind: "ok" });
   expect(await put({ comment: 99 })).toMatchObject({ kind: "ok" });
   // None of ours: a new comment.
   list = comments.filter((c) => c.id === 1);
@@ -119,6 +121,7 @@ test("a put note rewrites the one comment of ours that carries its marker, or a 
   expect(writes.map((r) => [r.method, path(r)])).toEqual([
     ["PATCH", "/repos/acme/api/issues/comments/2"],
     ["PATCH", "/repos/acme/api/issues/comments/3"],
+    ["PATCH", "/repos/acme/api/issues/comments/2"],
     ["PATCH", "/repos/acme/api/issues/comments/2"],
     ["PATCH", "/repos/acme/api/issues/comments/2"],
     ["POST", "/repos/acme/api/issues/7/comments"],
