@@ -10,7 +10,7 @@ import { bot, pushFor } from "./live.ts";
 // Only one connection per app-level token: a second consumer splits Slack's events between the two. The token belongs to the
 // bot's workspace, so only the account `webhook` would bind a delivery to opens it; every other account's listen waits.
 
-const APP_TOKEN = "slack_live_app_token";
+const APP_VAULT_NAME = "slack_live_app_token";
 const API = "https://slack.com/api/apps.connections.open";
 // Waiting for the owner to configure it (the setting, the bot, the app-level token) or for this account to be the one.
 const IDLE_MS = 30_000;
@@ -31,12 +31,12 @@ const Frame = z.looseObject({ type: z.string().optional(), envelope_id: z.string
 const Closed = z.object({ closed: z.string() });
 const ENVELOPES = new Map([["events_api", "ordered"], ["slash_commands", "own"], ["interactive", "own"]]);
 
-const NOT_SET = `secret ${APP_TOKEN} is not set`;
+const NOT_SET = `secret ${APP_VAULT_NAME} is not set`;
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
 
 // Slack's ticket to one connection: the address carries it, so it appears in no message of ours.
 async function openAddress(ctx: HostApi): Promise<string> {
-  const res = await ctx.http.fetch({ url: API, method: "POST", secret: APP_TOKEN });
+  const res = await ctx.http.fetch({ url: API, method: "POST", secret: APP_VAULT_NAME });
   if (res.status === 429) throw new Retry(`slack: apps.connections.open is rate limited`, (Number(res.headers["retry-after"]) || BACKOFF_MIN_MS / 1000) * 1000);
   let json: unknown;
   try {
