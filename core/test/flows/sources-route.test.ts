@@ -428,6 +428,19 @@ test("with summons off, the owner's `cc <name>` goes to triage and the router re
     expect((await s.dispositions()).filter((d) => d.outcome === "refused").map((d) => d.why)).toEqual([expect.stringContaining("summons are off")]);
   }));
 
+test("with summons off, a line that names another teammate in an open summons still says no new one opened", () =>
+  run({}, async (s) => {
+    const bea = await s.agent("bea", "Bea");
+    await s.post({ id: "h1", text: "cc Ada check the invoice", owner: true });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    await summonOff(s);
+    await s.post({ id: "h2", text: "cc Bea too", owner: true });
+    await pass(s.w);
+    expect(await s.tasksOf(bea)).toEqual([]);
+    expect((await s.dispositions()).filter((d) => d.outcome === "refused")).toHaveLength(1);
+  }));
+
 test("with summons off, follow-ups on an open summons stay with it, and routing honours a save at once", () =>
   run({}, async (s) => {
     await s.post({ id: "f1", text: "cc Ada check the invoice", owner: true });

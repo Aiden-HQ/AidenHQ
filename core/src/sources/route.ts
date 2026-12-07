@@ -135,11 +135,10 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     return;
   }
   for (const id of r.close) await tx.query("update core.summon_claims set state = 'closed' where workspace_id = $1 and id = $2", [ws, id]);
-  if (r.route === "deliver") {
-    // Summons are off and this message would have opened a claim: it goes to triage like any other, and says so.
-    if (r.declined) await eventDisposition(tx, ws, e, "refused", "summons are off (the setting `summon`): this message went to triage", { connection });
-    return;
-  }
+  // Summons are off and this message would have opened a claim: it opens none, and says so (what happens to the line itself
+  // follows from the claims already open: a held or pending line stays with them, any other goes to triage).
+  if ("declined" in r && r.declined) await eventDisposition(tx, ws, e, "refused", "summons are off (the setting `summon`): this message opened no summons", { connection });
+  if (r.route === "deliver") return;
   // Each filed teammate's task gets the line as a comment: the owner's words as the owner's, anyone else's fenced.
   const tasks: TaskId[] = [];
   for (const id of r.filed) {

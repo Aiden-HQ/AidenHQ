@@ -262,8 +262,8 @@ export type Route =
   // `declined`: summons are off and this message would have opened a claim.
   | { route: "deliver"; strip: boolean; close: string[]; declined?: true }
   | { route: "echo"; strip: boolean }
-  | { route: "pending"; strip: boolean; attach: string[]; open: Teammate[]; filed: string[]; close: string[] }
-  | { route: "held"; strip: boolean; filed: string[]; close: string[] };
+  | { route: "pending"; strip: boolean; attach: string[]; open: Teammate[]; filed: string[]; close: string[]; declined?: true }
+  | { route: "held"; strip: boolean; filed: string[]; close: string[]; declined?: true };
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -302,7 +302,8 @@ export function route(i: RouteInput): Route {
   // A line reaches every teammate holding the conversation: attached to each pending claim, a comment on each filed task.
   const pending = open.filter((c) => c.state === "pending").map((c) => c.id);
   const filed = open.filter((c) => c.state === "filed").map((c) => c.id);
-  if (opens.length || pending.length) return { route: "pending", strip, attach: pending, open: opens, filed, close };
-  if (filed.length) return { route: "held", strip, filed, close };
-  return { route: "deliver", strip, close, ...(wanted.length && !i.on ? { declined: true as const } : {}) };
+  const declined = wanted.length && !i.on ? { declined: true as const } : {};
+  if (opens.length || pending.length) return { route: "pending", strip, attach: pending, open: opens, filed, close, ...declined };
+  if (filed.length) return { route: "held", strip, filed, close, ...declined };
+  return { route: "deliver", strip, close, ...declined };
 }
