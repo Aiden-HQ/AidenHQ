@@ -163,13 +163,14 @@ export async function whoIs(d: GateDeps, q: { host: string; email?: string; sess
   return { email, name, role, app: site.app };
 }
 
+type Exec = { query: Store["pool"]["query"] };
 type Visitor = { user: z.infer<typeof UserRow> | undefined; email: string; name: string };
 /** Who a session (bound to its host) or a verified email names; a disabled account and, at a door, anyone but the owner, is refused. */
-async function visitorOf(d: GateDeps, q: { host: string; email?: string; session?: string }, door: boolean): Promise<Visitor | { status: 401 | 403; why: string }> {
+async function visitorOf(d: GateDeps, q: { host: string; email?: string; session?: string }, door: boolean, x: Exec = d.store.pool): Promise<Visitor | { status: 401 | 403; why: string }> {
   let user: z.infer<typeof UserRow> | undefined;
   let email: string;
   if (q.session !== undefined) {
-    const { rows } = await d.store.pool.query(
+    const { rows } = await x.query(
       `${userQuery} and id = (select user_id from core.gate_sessions where token_hash = $2 and host = $3 and workspace_id = $1 and expires_at > now())`,
       [d.ws, sha256(q.session), q.host],
     );
@@ -179,7 +180,7 @@ async function visitorOf(d: GateDeps, q: { host: string; email?: string; session
   } else {
     email = (q.email ?? "").trim().toLowerCase();
     if (!email.includes("@")) return { status: 401, why: "unauthorized" };
-    const { rows } = await d.store.pool.query(`${userQuery} and lower(email) = $2`, [d.ws, email]);
+    const { rows } = await x.query(`${userQuery} and lower(email) = $2`, [d.ws, email]);
     user = rows[0] ? UserRow.parse(rows[0]) : undefined;
   }
   if (user && !user.live) return { status: 403, why: "forbidden: this account is disabled" };
@@ -188,8 +189,8 @@ async function visitorOf(d: GateDeps, q: { host: string; email?: string; session
 }
 
 /** `email`'s role on each of `apps`: its assignment, the app's default, else blocked (a role that isn't a role name is blocked too). */
-async function rolesOf(d: GateDeps, email: string, apps: string[]): Promise<Map<string, string>> {
-  const { rows } = await d.store.pool.query(
+async function rolesOf(d: GateDeps, email: string, apps: string[], x: Exec = d.store.pool): Promise<Map<string, string>> {
+  const { rows } = await x.query(
     `select a.app, coalesce(r.role, a.default_role, 'blocked') as role
        from core.app_access a left join core.app_roles r on r.workspace_id = a.workspace_id and r.app = a.app and r.email = $3
       where a.workspace_id = $1 and a.app = any($2::text[])`,
@@ -227,14 +228,25 @@ type Failure = { status: 400 | 401 | 403 | 404; why: string };
  * app now (the owner is one of every app; anyone else by their own `admin` role; a disabled account is nobody). The app must be
  * shared at a host of its own.
  */
-async function adminOf(d: GateDeps, q: AccessWho, app: string): Promise<{ email: string; host: string } | Failure> {
+async function adminOf(d: GateDeps, q: AccessWho, app: string, tx?: Exec): Promise<{ email: string; host: string } | Failure> {
   const t = await gateTable(d);
   if (!t.my_apps || t.my_apps.host !== q.host) return { status: 403, why: "forbidden: this host lists no apps" };
-  const v = await visitorOf(d, q, false);
+  const x = tx ?? d.store.pool;
+  const v = await visitorOf(d, q, false, x);
   if ("status" in v) return v;
   const shared = Object.entries(t.hosts).find(([, h]) => h.app === app && !h.door);
   if (!shared) return { status: 404, why: "no such app" };
-  if (v.user?.role !== "owner" && (await rolesOf(d, v.email, [app])).get(app) !== "admin") return { status: 403, why: "only this app's admins manage its access" };
+  // In a transaction (a change), the caller's account and role rows are held until it ends: a revocation either lands before this
+  // check or waits for the change, never in between.
+  if (tx) {
+    await tx.query("select 1 from core.users where workspace_id = $1 and lower(email) = $2 for share", [d.ws, v.email]);
+    await tx.query("select 1 from core.app_roles where workspace_id = $1 and app = $2 and email = $3 for share", [d.ws, app, v.email]);
+    const again = await visitorOf(d, q, false, tx);
+    if ("status" in again) return again;
+    if (again.user?.role !== "owner" && (await rolesOf(d, again.email, [app], tx)).get(app) !== "admin") return { status: 403, why: "only this app's admins manage its access" };
+    return { email: again.email, host: shared[0] };
+  }
+  if (v.user?.role !== "owner" && (await rolesOf(d, v.email, [app], x)).get(app) !== "admin") return { status: 403, why: "only this app's admins manage its access" };
   return { email: v.email, host: shared[0] };
 }
 
@@ -251,9 +263,9 @@ const EMAIL = /^[^@\s]+@[^@\s]+$/;
  * admin. Logged with the admin's email.
  */
 async function accessChangeFor(d: GateDeps, q: AccessWho, app: string, c: { email: string; role: string | null } | { default: string }): Promise<{ ok: true } | Failure> {
-  const a = await adminOf(d, q, app);
-  if ("status" in a) return a;
   return d.store.tx(async (tx) => {
+    const a = await adminOf(d, q, app, tx);
+    if ("status" in a) return a;
     const known = await knownRoles(tx, d.ws, app);
     if ("default" in c) {
       if (c.default === "admin") return { status: 400 as const, why: "the default can't be admin" };

@@ -285,4 +285,15 @@ test("app hostnames in other zones change only the tunnel's routes: no exposure 
   expect(r.state).toBe("failed");
   expect(r.detail).toContain("cloudflared did not restart");
   expect(down.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test" });
+  // The old routes were put back (the config and the tunnel), not left half changed.
+  expect(down.calls.filter((c) => c.startsWith("routes"))).toEqual(["routes a.other.test", "routes "]);
+  // A name the domain's wildcard covers is no change at all, and a name that can't be routed fails only a tunnel.
+  const quiet = applier();
+  await quiet.push(cf);
+  const n = quiet.calls.length;
+  expect((await quiet.push({ ...cf, revision: "r2", app_hosts: ["roadmap.example.test"] })).state).toBe("applied");
+  expect(quiet.calls.length).toBe(n);
+  expect((await quiet.push({ revision: "r3", exposure: "local", app_hosts: ["bad host", "xn--80ak6aa92e.xn--p1ai"] })).state).toBe("applied");
+  expect((await quiet.push({ ...cf, revision: "r4", app_hosts: ["xn--80ak6aa92e.xn--p1ai"] })).state).toBe("applied");
+  expect(quiet.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", hosts: ["xn--80ak6aa92e.xn--p1ai"] });
 });

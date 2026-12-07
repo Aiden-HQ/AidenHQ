@@ -5,7 +5,7 @@ import { z } from "zod";
 import { refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { AppAccess, AppAccessList, AppAccessSet, AppNameParam, AppRoleSet } from "./contract.ts";
-import { log as logRole, setRole } from "../modhost/app-roles.ts";
+import { lockRole, logRole, setRole } from "../modhost/index.ts";
 import { NoInput, route, type AnyRoute } from "./route.ts";
 
 export type AppAccessDeps = { store: Store; origin(): string };
@@ -81,24 +81,29 @@ export function appAccessRoutes(d: AppAccessDeps): AnyRoute[] {
       if (typeof name !== "string") return name;
       const { host, aud, default_role: role } = ctx.input;
       if (host && host === board()) return refuse("host_taken", "that is the Board's own address");
-      const was = role === undefined ? undefined : String((await pool.query("select default_role from core.app_access where workspace_id = $1 and app = $2", [ctx.ws, name])).rows[0]?.default_role ?? "blocked");
-      // One statement, so two overlapping saves each change only the fields they name: an omitted field keeps the row's value, an
-      // explicit null clears it, and an audience tag belongs to its host (a new host with none named drops the old one's).
+      // One transaction, so what the log says was there is what was: the person's lock, the old default, the save, the log line.
+      const by = role === undefined ? "" : await emailOf(ctx.ws, ctx.user);
       try {
-        await pool.query(
-          `insert into core.app_access (workspace_id, app, host, aud, default_role) values ($1, $2, $3, $4, coalesce($7, 'blocked'))
-           on conflict (workspace_id, app) do update set
-             host = case when $5 then excluded.host else core.app_access.host end,
-             aud = case when $6 then excluded.aud when $5 and excluded.host is distinct from core.app_access.host then null else core.app_access.aud end,
-             default_role = coalesce($7, core.app_access.default_role)`,
-          [ctx.ws, name, host ?? null, aud ?? null, host !== undefined, aud !== undefined, role ?? null],
-        );
+        await d.store.tx(async (tx) => {
+          if (role !== undefined) await lockRole(tx, ctx.ws, name, "(default)");
+          const was = role === undefined ? undefined : String((await tx.query("select default_role from core.app_access where workspace_id = $1 and app = $2", [ctx.ws, name])).rows[0]?.default_role ?? "blocked");
+          // One statement, so two overlapping saves each change only the fields they name: an omitted field keeps the row's value, an
+          // explicit null clears it, and an audience tag belongs to its host (a new host with none named drops the old one's).
+          await tx.query(
+            `insert into core.app_access (workspace_id, app, host, aud, default_role) values ($1, $2, $3, $4, coalesce($7, 'blocked'))
+             on conflict (workspace_id, app) do update set
+               host = case when $5 then excluded.host else core.app_access.host end,
+               aud = case when $6 then excluded.aud when $5 and excluded.host is distinct from core.app_access.host then null else core.app_access.aud end,
+               default_role = coalesce($7, core.app_access.default_role)`,
+            [ctx.ws, name, host ?? null, aud ?? null, host !== undefined, aud !== undefined, role ?? null],
+          );
+          if (role !== undefined && was !== undefined) await logRole(tx, ctx.ws, name, "(default)", was, role, by);
+        });
       } catch (err) {
         // core.app_access.host is unique across apps: one host opens one app.
         if (typeof err === "object" && err !== null && "code" in err && err.code === "23505") return refuse("host_taken", "another app is shared at that address");
         throw err;
       }
-      if (role !== undefined && was !== undefined) await logRole(pool, ctx.ws, name, "(default)", was, role, await emailOf(ctx.ws, ctx.user));
       // The tunnel routes every app hostname: the host apply is told to look again.
       if (host !== undefined) await pool.query("select pg_notify('core_settings', $1)", [ctx.ws]);
       return read(ctx.ws, name);

@@ -270,7 +270,10 @@ export function createGate(d: GateDeps): Server {
       // An app's Access page (its admins; the kernel checks): read, or a form post from exactly this origin.
       if (norm.pathname === ACCESS_PATH && !ENCODED.test(raw)) {
         if (!read && req.method !== "POST") return no(404, "not found");
-        if (!read && req.headers.origin !== origin) return no(403, "forbidden: cross-origin");
+        // Exactly this origin; a form post from a page that sends no referrer carries `Origin: null`, which only the browser's own
+        // Sec-Fetch-Site (a header no page can set) says came from this origin.
+        const o = req.headers.origin;
+        if (!read && !(o === origin || (o === "null" && req.headers["sec-fetch-site"] === "same-origin"))) return no(403, "forbidden: cross-origin");
         return { access: { who: q, write: !read } };
       }
       // The list itself, read only: nothing else lives here, and the gate's own /.aidenhq paths are an app host's.

@@ -2,10 +2,9 @@ import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto
 import { z } from "zod";
 import type { AppPort } from "../../launcher/protocol.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { HostRefused, identityKeys, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
+import { HostRefused, identityKeys, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
 import type { warehouseReader } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
-import { setRole } from "../modhost/app-roles.ts";
 import { authorize, checkRead, METHODS } from "./app-api.ts";
 
 // The apps platform's data host functions (phase 3b Task 9): reaching an app's own API (`app_query`, `app_api`), one-off

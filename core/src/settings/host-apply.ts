@@ -14,6 +14,8 @@ export type UpdaterClient = { config(body: HostConfig): Promise<HostResult>; sta
 const Pending = z.object({ workspace_id: WorkspaceId, id: z.string(), seq: z.coerce.number(), by: Actor, authority: Authority, via: z.string(), undoes: z.string().nullable() });
 // One driver pushes at a time across every kernel process sharing the database.
 const HOST_LOCK = 7_204_118_005;
+// A name a tunnel can route (the updater's check): lower-case labels of 1 to 63 characters. A shared name that isn't one is never pushed.
+const DNS_NAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const On = z.object({ on: z.boolean() }).catch({ on: false });
 const ChangeRow = z.object({ subject_key: z.string(), subject: Subject, after: z.unknown(), rev: z.number() });
 type Pending = z.infer<typeof Pending>;
@@ -99,7 +101,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       [ws],
     );
     const board = new Set([out.board_hostname].filter((h): h is string => typeof h === "string"));
-    const appHosts = [...new Set([...hosts.rows.map((r) => String(r.host)), ...(mine.success ? [mine.data.host] : [])])].filter((h) => !board.has(h)).sort();
+    const appHosts = [...new Set([...hosts.rows.map((r) => String(r.host)), ...(mine.success ? [mine.data.host] : [])])].filter((h) => !board.has(h) && DNS_NAME.test(h)).sort();
     const opt = (k: string) => (out[k] === null || out[k] === undefined ? {} : { [k]: out[k] });
     return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure ?? null, ...opt("domain"), ...opt("board_hostname"), ...opt("app_front"), app_hosts: appHosts, ...opt("deadman_url"), foreign_enabled: foreign, foreign_env: foreignEnv, module_services: services });
   }

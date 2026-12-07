@@ -376,4 +376,10 @@ test("every hostname an app or My apps is shared at reaches the updater, and a B
   if ("kind" in r) throw new Error(r.why);
   await host.kick();
   expect(u.pushes.at(-1)?.app_hosts).toEqual(["aidenhq-apps.app.example.test", "roadmap.other.test"]);
+  // A shared name no tunnel can route (a label over 63 characters) is never pushed, so it can't fail an unrelated apply.
+  await x.q("update core.apps set enabled = true where workspace_id = $1 and name = 'velocity'", [x.ws]);
+  await x.q("update core.app_access set host = $3 where workspace_id = $1 and app = $2", [x.ws, "velocity", `${"a".repeat(64)}.test`]);
+  await share("velocity", `${"a".repeat(64)}.test`).catch(() => undefined);
+  await host.kick();
+  expect(u.pushes.at(-1)?.app_hosts).toEqual(["aidenhq-apps.app.example.test", "roadmap.other.test"]);
 });

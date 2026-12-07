@@ -12,8 +12,12 @@ const ROLE_MEANING: Record<string, string> = {
   admin: "Manages this page and whatever the app gives its admins.",
 };
 
+/** Serialises every writer of one subject (a person's role, or `(default)`) until the transaction ends, so what each reads as "before" is the last write. */
+export const lockRole = (tx: Q, ws: WorkspaceId, app: string, subject: string) => tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`app-role:${ws}:${app}:${subject}`]);
+
 /** One assignment set (`role`) or removed (null), logged; → the role before. `by` is who changed it, `asked` the admin an agent acted for. */
 export async function setRole(tx: Q, ws: WorkspaceId, app: string, email: string, role: string | null, by: string, asked?: { by: string; request?: string }): Promise<string | null> {
+  await lockRole(tx, ws, app, email);
   const before = (await tx.query("select role from core.app_roles where workspace_id = $1 and app = $2 and email = $3", [ws, app, email])).rows[0]?.role;
   if (role === null) await tx.query("delete from core.app_roles where workspace_id = $1 and app = $2 and email = $3", [ws, app, email]);
   else
@@ -29,7 +33,8 @@ export async function setRole(tx: Q, ws: WorkspaceId, app: string, email: string
 
 /** The app's default role set, logged; → the role before. */
 export async function setDefault(tx: Q, ws: WorkspaceId, app: string, role: string, by: string): Promise<string> {
-  const before = String((await tx.query("select default_role from core.app_access where workspace_id = $1 and app = $2 for update", [ws, app])).rows[0]?.default_role ?? "blocked");
+  await lockRole(tx, ws, app, "(default)");
+  const before = String((await tx.query("select default_role from core.app_access where workspace_id = $1 and app = $2", [ws, app])).rows[0]?.default_role ?? "blocked");
   await tx.query(
     `insert into core.app_access (workspace_id, app, default_role) values ($1, $2, $3)
      on conflict (workspace_id, app) do update set default_role = excluded.default_role`,
@@ -75,7 +80,7 @@ export async function accessView(tx: Q, ws: WorkspaceId, app: string, host: stri
   return {
     app,
     host,
-    roles: (await knownRoles(tx, ws, app)).map((name) => ({ name, meaning: ROLE_MEANING[name] ?? "This app's own role." })),
+    roles: (await knownRoles(tx, ws, app)).map((name) => ({ name, meaning: Object.hasOwn(ROLE_MEANING, name) ? (ROLE_MEANING[name] ?? "") : "This app's own role." })),
     default: typeof def === "string" ? def : "blocked",
     assignments: people.rows.map((r) => Person.parse(r)),
     log: changes.rows.map((r) => Change.parse(r)).map((c) => ({ ...c, at: c.at.toISOString() })),

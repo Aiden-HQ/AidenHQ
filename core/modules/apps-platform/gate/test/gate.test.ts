@@ -444,10 +444,14 @@ test("My apps: the Access form posts a role, a removal or the default from exact
   expect(kernelSeen.findLast((k) => k.path === "/v1/gate/access/role")?.body).toEqual({ ...who, target: "bob@x.test", role: null });
   await formPost({ action: "default", app: "alpha", role: "viewer" });
   expect(kernelSeen.find((k) => k.path === "/v1/gate/access/default")?.body).toEqual({ ...who, role: "viewer" });
-  const calls = kernelSeen.filter((k) => k.path.startsWith("/v1/gate/access/")).length;
   // Another origin, none, a JSON body, an unknown action: nothing reaches the kernel.
+  // A page that sends no referrer posts `Origin: null`: accepted only with the browser's own same-origin proof.
+  expect((await formPost({ action: "default", app: "alpha", role: "viewer" }, { origin: "null", "sec-fetch-site": "same-origin" })).status).toBe(303);
+  const calls = kernelSeen.filter((k) => k.path.startsWith("/v1/gate/access/")).length;
   expect((await formPost({ action: "role", app: "alpha", email: "x@x.test", role: "admin" }, { origin: "https://alpha.example.com" })).status).toBe(403);
   expect((await hit({ host: "apps.example.com", path: "/access", method: "POST", headers: { ...session, "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "same-origin" }, body: "action=role" })).status).toBe(403);
+  expect((await formPost({ action: "default", app: "alpha", role: "viewer" }, { origin: "null", "sec-fetch-site": "cross-site" })).status).toBe(403);
+  expect((await formPost({ action: "default", app: "alpha", role: "viewer" }, { origin: "null" })).status).toBe(403);
   expect((await formPost({ action: "other", app: "alpha" })).status).toBe(400);
   expect((await hit({ host: "apps.example.com", path: "/access", method: "POST", headers: { ...session, "content-type": "application/json", origin: "https://apps.example.com" }, body: "{}" })).status).toBe(400);
   expect((await hit({ host: "apps.example.com", path: "/access", method: "POST", headers: { origin: "https://apps.example.com", "content-type": "application/x-www-form-urlencoded" }, body: "action=role" })).status).toBe(401);
