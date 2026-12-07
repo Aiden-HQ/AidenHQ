@@ -29,6 +29,15 @@ export const AppsPlanOut = z.object({ apps: z.array(z.object({ app: z.string(), 
 export type AppsPlanOut = z.infer<typeof AppsPlanOut>;
 export const APP_HOST_ENV = "AIDENHQ_LEGACY_APP_HOST";
 
+/** What the host tells the importer about legacy's vault for the dry run's connections plan: its file paths (names only) and the address each
+ * OAuth token file was signed in at (a public URL, never a token). Passed in AIDENHQ_LEGACY_CONNECTIONS. */
+export const ConnectionHostFacts = z.object({ files: z.array(z.string()), endpoints: z.record(z.string(), z.string()) });
+export type ConnectionHostFacts = z.infer<typeof ConnectionHostFacts>;
+export const CONNECTION_HOST_ENV = "AIDENHQ_LEGACY_CONNECTIONS";
+/** `aidenhq import --connections-plan`: each connection legacy had a sign-in, key or address for, with the line saying how it carries (or why not). */
+export const ConnectionsPlanOut = z.object({ connections: z.array(z.object({ connection: z.string(), carried: z.boolean(), line: z.string() })) });
+export type ConnectionsPlanOut = z.infer<typeof ConnectionsPlanOut>;
+
 export const Connections = z.record(z.string().min(1), z.strictObject({ source: z.string().min(1), account: z.string().min(1) }));
 export type Connections = z.infer<typeof Connections>;
 

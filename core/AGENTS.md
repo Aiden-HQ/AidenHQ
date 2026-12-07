@@ -21,7 +21,11 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   is the default bundle).
 - `core/modules/<m>/adapter/` is a foreign-runtime adapter: its own package, a member of core's Bun workspace beside `sdk` (one
   `bun.lock`; `bun run test` and `bun run typecheck` in its folder) and its own image, built by the distro's `release-core.yml` from this `core/` directory as the context
-  (`docker buildx build --file core/modules/<m>/adapter/Dockerfile core`). It depends on `core/sdk` as a workspace package, every write
+  (`docker buildx build --file core/modules/<m>/adapter/Dockerfile core`). The release places it from `release-pins.json`'s `foreign.<m>` (the image key `<m>-adapter`, the transport's service name, the pasted `secrets` mounted
+  from where the board's paste writes them, `secrets/<m>/<name>` in the vault, the `generated` ones flat, and `legacy`: where the legacy install kept the session). The telegram image loads
+  libtdjson in its build (`smoke.cjs`), so a release never ships an adapter that cannot open a session. A cutover carries the legacy session: `src/updater/adapters-plan.ts` is the one plan
+  (dry run and carry): each `legacy.copy` folder into the adapter's `aidenhq_<m>-data` volume, owned by its user, and each `generated` key (TDLib's) into the vault, after legacy's adapter stopped
+  (one client per session); the module's `adapter_env` (`NAME: ${settings.<key>}`, e.g. the chat exclusion lists) reaches the container through the host-apply body's `foreign_env` and the release's `adapter.env` allow-list, and the kernel pushes the current host state to the updater once at start so an enabled adapter is placed with no setting change; the approved chats keep the account the owner's own stored messages name (`adapterAccount`), and a sign-in made at another address saves that address as the connection's setting (`carryAddress`). It depends on `core/sdk` as a workspace package, every write
   goes through `adapterGuard` ([R:core.adapter-signed-sends]), and it holds only its vendor session: secrets arrive as files under
   `SECRETS_DIR`. Telegram (TDLib) is the first; its tests run against a scripted TDLib, never the network.
 - `core/modules/apps-platform/gate/` is the apps gate: its own package and image (like an adapter: `bun run test` and

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { Manifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
+import { readOnlyPg } from "./legacy.ts";
 
 // The connections map (each legacy event, summons or scope connection → the new core's source and account), derived from the
 // new manifests: legacy's connection names are the new ones. The operator's `--connections` file overrides an entry.
@@ -61,4 +62,37 @@ export function deriveConnections(manifests: Map<string, Manifest>, legacy: read
     else map[c] = d;
   }
   return { map, missing };
+}
+
+/**
+ * The account each adapter reports once it links, as legacy's warehouse shows it: the sender of the owner's own messages (TDLib's and
+ * whatsmeow's `outgoing` flag), the most frequent one. The session is carried with the adapter, so the account that links after the
+ * cutover is this one, and the chats the owner approved (and what was read) stay under it: no "approve again", no new history walk.
+ * The id formats are the adapters' own (`telegram:<user id>`, `whatsapp:<phone JID without its device>`).
+ */
+const ADAPTER_OWNER: Record<string, { sql: string; account(sender: string): string }> = {
+  telegram_account: {
+    sql: "select sender_id as v from src_telegram.messages where outgoing and sender_id ~ '^[0-9]+$' group by sender_id order by count(*) desc, sender_id limit 1",
+    account: (id) => `telegram:${id}`,
+  },
+  whatsapp_account: {
+    sql: "select sender_jid as v from src_whatsapp.messages where outgoing and sender_jid like '%@s.whatsapp.net' group by sender_jid order by count(*) desc, sender_jid limit 1",
+    account: (jid) => `whatsapp:${jid.replace(/:\d+@/, "@")}`,
+  },
+};
+
+/** The account an adapter connection will report, or undefined when legacy's warehouse has no message of the owner's to say (the owner approves its chats again). */
+export async function adapterAccount(warehouseUrl: string, connection: string): Promise<string | undefined> {
+  const known = ADAPTER_OWNER[connection];
+  if (!known) return undefined;
+  const wh = readOnlyPg(warehouseUrl);
+  try {
+    const [row] = await wh.rows(z.object({ v: z.string() }), known.sql);
+    return row ? known.account(row.v) : undefined;
+  } catch {
+    // The source's schema was never made (the module never ran here): nothing to derive.
+    return undefined;
+  } finally {
+    await wh.end();
+  }
 }

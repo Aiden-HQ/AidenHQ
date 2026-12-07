@@ -136,7 +136,7 @@ function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: s
       if (mode === "local") return { mode: "local", lan: false };
       throw new Error(`${mode} needs a domain`);
     },
-    foreign: async (names) => void calls.push(`foreign ${names.join(",")}`),
+    foreign: async (names, env) => void calls.push(`foreign ${names.join(",")}${Object.keys(env).length ? ` ${JSON.stringify(env)}` : ""}`),
     front: async (f) => {
       calls.push(`front ${f ? `${f.address}:${f.port}` : "none"}`);
       if (f && o.frontUp && !o.frontUp(f.address)) throw new Error(`cannot assign ${f.address}`);
@@ -178,6 +178,10 @@ test("foreign modules re-render only when the set changes, gateway is refused an
   await a.push({ foreign_enabled: ["voice"] });
   await a.push({ revision: "r2", foreign_enabled: ["voice"] });
   expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice"]);
+  // A changed environment re-renders too; the same one does not.
+  await a.push({ revision: "r3", foreign_enabled: ["voice"], foreign_env: { voice: { A: "1" } } });
+  await a.push({ revision: "r4", foreign_enabled: ["voice"], foreign_env: { voice: { A: "1" } } });
+  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", 'foreign voice {"voice":{"A":"1"}}']);
   expect((await a.push({ exposure: "gateway" })).detail).toContain("hosted platform");
   expect((await a.push({ exposure: "cloudflare" })).detail).toBe("cloudflare needs a domain");
 });
