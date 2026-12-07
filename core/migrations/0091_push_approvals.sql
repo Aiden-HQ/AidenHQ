@@ -21,3 +21,11 @@ alter table core.notices add column decision_id uuid;
 alter table core.notices add foreign key (workspace_id, decision_id) references core.decisions (workspace_id, id) on delete set null (decision_id);
 -- A tap reads its decision's notices.
 create index notices_decision on core.notices (workspace_id, decision_id) where decision_id is not null;
+-- And the other way: a device revoked elsewhere (its account disabled, or revoked on the Board) stops getting pushes.
+create function core.forget_revoked_push_device() returns trigger language plpgsql as $$
+begin
+  delete from core.push_subscriptions where workspace_id = new.workspace_id and device_id = new.id;
+  return null;
+end $$;
+create trigger push_device_revoked after update of revoked_at on core.devices
+  for each row when (old.revoked_at is null and new.revoked_at is not null) execute function core.forget_revoked_push_device();

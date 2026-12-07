@@ -204,6 +204,11 @@ test("a phone removed from the Board, or forgotten after its push service says i
   expect((await b.h.q("select id from core.push_subscriptions where workspace_id = $1", [b.h.ws])).map((r) => r.id)).toEqual([kept.id]);
   for (const key of [removed.key, gone.key]) expect((await b.tap(key, dec, "approve")).status).toBe(401);
   expect((await b.h.q("select state from core.decisions where id = $1", [dec.id]))[0]?.state).toBe("pending");
+  // A device revoked elsewhere (its account disabled, or revoked on the Board) stops getting pushes too.
+  const other = await b.phone("tablet");
+  const [dev] = await b.h.q("select device_id from core.push_subscriptions where id = $1", [other.id]);
+  await b.h.core.identity.revokeDevice(b.h.ws, String(dev?.device_id));
+  expect((await b.h.q("select 1 from core.push_subscriptions where id = $1", [other.id])).length).toBe(0);
   // Enrolling the same phone again gives it a new key and revokes the old one.
   const again = await b.phone("pixel");
   expect(again.id).toBe(kept.id);
