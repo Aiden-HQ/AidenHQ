@@ -159,6 +159,35 @@ test("a check sees only its snapshot and judge", async () => {
   expect((await x.events("check.finished")).map((e) => e.body)).toEqual([expect.objectContaining({ sandbox: id, verdict: "pass" })]);
 }, 300_000);
 
+test("a check gets its spec and the trees it names, and a model check's token opens only the model routes", async () => {
+  const x = await kernel();
+  const checks = x.core.sandbox?.checks;
+  if (!checks) throw new Error("no sandbox wired");
+  const dir = mkdtempSync(join(data, "probe-"));
+  // The token reaches the model route (past auth: the test's price list knows no model) and is refused by the tool route.
+  writeFileSync(join(dir, "probe.js"), [
+    "const fs = require('fs');",
+    "const h = { authorization: 'Bearer ' + process.env.OPENROUTER_API_KEY, 'content-type': 'application/json' };",
+    `const go = (u, b) => fetch(u, { method: 'POST', headers: h, body: b }).then((r) => r.status, () => 'unreachable');`,
+    `Promise.all([go(process.env.OPENROUTER_BASE_URL + '/responses', JSON.stringify({ model: 'none/x', input: 'hi' })), go('${boxUrl()}/mcp', '{}')]).then((s) => fs.writeFileSync('/aidenhq-out/net.txt', s.join(' ')));`,
+  ].join("\n"));
+  const script = "cp \"$AIDENHQ_SPEC\" /aidenhq-out/spec-copy.txt; ls -A /aidenhq-out/base > /aidenhq-out/base.txt; node /aidenhq-judge/probe.js";
+  const id = await checks.run({
+    ws: x.ws, module: "demo", repo: "local/demo", sha: head, run: "review", spec: { base: head, note: "hello" },
+    recipe: { command: ["sh", "-c", script], timeoutMs: 120_000, readOnly: false, hash: "recipe-hash", judgeDir: dir, model: true, kinds: { base: "merge_base", note: "text" } },
+  });
+  const view = await until(`check ${id} to finish`, async () => {
+    const v = await x.tx((t) => checks.result(t.tx, x.ws, id));
+    return v && v.state !== "launching" && v.state !== "running" ? v : undefined;
+  }, 20 * 60_000);
+  expect(view.receipt).toMatchObject({ verdict: "pass" });
+  expect(JSON.parse(await text(id, "spec-copy.txt"))).toEqual({ base: head, note: "hello", repo: "local/demo", head });
+  expect(await text(id, "base.txt")).toBe(".gitattributes\nVERSION\npackage-lock.json\npackage.json\n");
+  expect(await text(id, "net.txt")).toBe("400 403");
+  // The check's envelope closed with it.
+  expect(await x.q("select status from core.spend where workspace_id = $1 and effect_key like $2 and parent_id is null", [x.ws, `envelope:check:${id}:%`])).toEqual([{ status: "settled" }]);
+}, 300_000);
+
 test("the verdict comes from the out folder, not stdout", async () => {
   const x = await kernel();
   const { view, checks } = await check(x, ["sh", "-c", `echo PASS; echo '{"verdict":"fail","summary":"one case failed"}' > /aidenhq-out/verdict.json`]);

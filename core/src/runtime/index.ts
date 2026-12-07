@@ -33,6 +33,7 @@ export { retireApps, type AppImages } from "./apps.ts";
 export { launcherApps } from "../sandbox/index.ts";
 export { workerSourceCalls } from "./sources.ts";
 export { moduleFacts } from "./codehost.ts";
+export { bindCheckFns, bindLocalRepoFns, recipeOf, type Checks } from "./checks.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined> };

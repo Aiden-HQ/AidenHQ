@@ -602,11 +602,13 @@ function mapChecks(L: Obj, f: Findings, out: Obj, assets: string[]): void {
     for (const [id, job] of Object.entries(L.check_jobs)) {
       if (!isObj(job)) continue;
       f.closed(["check_jobs", id], job, new Set([...CHECK_JOB_KEYS, "dir"]));
-      const dir = str(job.dir);
+      // `judged` (the reviewer eval's legacy layout) and `declares` have no new-core home: the eval is a recipe folder with a typed spec.
+      for (const k of ["judged", "declares"] as const) if (job[k] !== undefined) f.note(["check_jobs", id, k], `${k} is retired: a check is a recipe folder and a typed spec`, "lay the files the check needs in its recipe folder and name its inputs under spec");
+      const dir = str(job.dir) ?? todo(`the folder (inside the module) that holds ${id}'s recipe`);
       // The recipe's folder is laid read-only at /aidenhq-judge in the new core's check box (legacy copied it to /aidenhq-out/recipe).
       const argv = Array.isArray(job.argv) ? job.argv.map((a) => (typeof a === "string" ? a.replace(/^\/aidenhq-out\/recipe\//, "/aidenhq-judge/") : a)) : job.argv;
-      checks[id] = { ...(dir === undefined ? {} : { recipe: dir }), ...pick(job, CHECK_JOB_KEYS), ...(argv === undefined ? {} : { argv }) };
-      if (dir !== undefined) assets.push(dir);
+      checks[id] = { recipe: dir, ...pick(job, CHECK_JOB_KEYS.filter((k) => k !== "judged" && k !== "declares")), ...(argv === undefined ? {} : { argv }) };
+      if (!dir.startsWith(PORT_TODO)) assets.push(dir);
     }
     out.checks = checks;
   }

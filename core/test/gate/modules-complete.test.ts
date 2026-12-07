@@ -128,6 +128,8 @@ const LANDED = new Set<string>([
   // Task 4
   "aria",
   "meetings",
+  // Task 5
+  "codehost-local",
   // Task 6
   "ai-reviewer",
   "code-review",
@@ -235,7 +237,7 @@ describe("phase 3b completeness gate", () => {
     const parsed: unknown = JSON.parse(readFileSync(join(product, "core/modules/defaults.json"), "utf8"));
     const bundle = typeof parsed === "object" && parsed !== null && "bundle" in parsed && Array.isArray(parsed.bundle) ? parsed.bundle.map(String) : [];
     // ship, maintainer and grading join the bundle in the PRs that port them.
-    for (const m of ["code-review", "security", "library-hub"]) expect(bundle).toContain(m);
+    for (const m of ["code-review", "codehost-local", "security", "library-hub"]) expect(bundle).toContain(m);
     for (const m of bundle) expect(existsSync(manifestOf(m))).toBe(true);
     expect(bundle).not.toContain("server-manager");
     for (const m of ["ci", "monitoring", "voice"]) expect(bundle).not.toContain(m);

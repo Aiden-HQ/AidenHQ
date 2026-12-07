@@ -3,6 +3,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { LENSES } from "../recipe/catalog.ts";
 import { DEFAULT_MODEL, type Combo } from "./config.ts";
+import { startQueued } from "./runs.ts";
 import { runId } from "./state.ts";
 import { SLUG } from "./findings.ts";
 import { CATALOG, modelOf, whyNot } from "./catalog.ts";
@@ -35,7 +36,7 @@ export async function audit(input: unknown, ctx: HostApi) {
     if (!lenses.length) throw new Error(`lenses are some of ${LENSES.join(", ")}`);
     for (const lens of lenses) targets.push({ key: lens, why: `audit:${lens}`, combo: COMBO });
   }
-  return ctx.db.tx(async ({ query }) => {
+  const out = await ctx.db.tx(async ({ query }) => {
     const runs: { run: string; target: string }[] = [];
     for (const t of targets) {
       const id = runId({ repo, number: 0, head: commit, moment: "open", kind: `oneoff:${t.key}` }, t.combo);
@@ -47,6 +48,8 @@ export async function audit(input: unknown, ctx: HostApi) {
     }
     return { repo, commit, runs };
   });
+  await startQueued(ctx);
+  return out;
 }
 
 /** A catalog engine's id as a combo engine; the others (deepsec, ui-review, codex-security) run in the recipe under their own names. */

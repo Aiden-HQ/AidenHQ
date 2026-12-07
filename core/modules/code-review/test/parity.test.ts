@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
-import { reviewWorld, type ReviewWorld } from "./world.ts";
+import { finishCheck, newRuns, reviewWorld, type ReviewWorld } from "./world.ts";
 
 let h: ReviewWorld | undefined;
 afterEach(async () => {
@@ -28,18 +28,18 @@ const rows = async (x: HostWorld, sql: string) => (await x.db.owner.pool.query(s
 
 let pos = 100;
 const event = (kind: string, head: string, over: Record<string, unknown> = {}) => ({
-  position: String(pos++), kind, body: { resource: REPO, author: "dev", data: { number: 7, head, base_ref: "main", author_kind: "owner", draft: false, fork: false, ...over } },
+  position: String(pos++), kind, body: { resource: REPO, author: "dev", data: { number: 7, head, base: "e".repeat(40), base_ref: "main", author_kind: "owner", draft: false, fork: false, ...over } },
 });
 type Effect = { kind: string; markers: string[] };
 async function deliver(x: HostWorld, ...events: ReturnType<typeof event>[]): Promise<Effect[]> {
   const r = await x.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events }, 20_000, {});
   if (!("ok" in r)) throw new Error(r.why);
-  return (r.value as Effect[]).filter((e) => e.kind === "create_task");
+  return [...(r.value as Effect[]).filter((e) => e.kind === "create_task"), ...(await newRuns(x))];
 }
 const runOf = (t: Effect | undefined) => (t?.markers[0] ?? "").replace("review:", "");
 type Verdict = { verdict: string; reasons: { code: string }[]; open_important: number };
 const gate = async (x: HostWorld, head: string) => ((await tool(x, "code_review_gate", { repo: REPO, number: 7, head })) as { ok: Verdict }).ok;
-const record = (x: HostWorld, run: string, findings: unknown[], fixed: string[] = []) => tool(x, "code_review_record", { run, result: { findings, fixed } });
+const record = (x: HostWorld, run: string, findings: unknown[], fixed: string[] = []) => finishCheck(x, run, { findings, fixed });
 const posted = (x: HostWorld, run: string) => tool(x, "code_review_posted", { run, state: "posted" });
 const imp = (id: string) => ({ id, severity: "important", path: "src/a.ts", line: 3, title: `bug ${id}`, why: "w", evidence: "e" });
 

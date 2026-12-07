@@ -141,6 +141,8 @@ describe("manifest", () => {
       ["attests: true", { connections: { demo: conn({ attests: true }) } }],
       ["provides", { provides: ["fleet_ops"] }],
       ["publish_scope", { publish_scope: { holder_tool: "demo.list" } }],
+      ["local_repos: true", { local_repos: true }],
+      ["checks.scan.images: true", { checks: { scan: { recipe: "recipe", argv: ["bun", "/aidenhq-judge/scan.ts"], timeout_min: 30, title: "the scan", images: true } } }],
       ["prompts", { prompts: [{ id: "p", text: "Be brief.", when: { fields: { module: "other" } } }] }],
       ["default_grants", { default_grants: [{ id: "g", tools: ["demo.list"] }] }],
     ];

@@ -542,7 +542,6 @@ export type CheckRecipe = z.infer<typeof CheckRecipe>;
 const Checks = z.record(name, CheckRecipe).superRefine((cs, ctx) => {
   for (const [id, c] of Object.entries(cs)) {
     if (c.cwd_from !== undefined && c.spec?.[c.cwd_from] !== "dir") ctx.addIssue({ code: "custom", path: [id, "cwd_from"], message: `cwd_from names a dir field of ${id}'s spec` });
-    if (c.spec && ["repo", "head"].some((k) => Object.hasOwn(c.spec ?? {}, k))) ctx.addIssue({ code: "custom", path: [id, "spec"], message: "repo and head are the kernel's own spec fields" });
   }
 });
 

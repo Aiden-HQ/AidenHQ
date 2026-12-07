@@ -3,6 +3,8 @@ import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { bindCheckFns } from "../../../src/runtime/index.ts";
+import { checkResult, resultHash, runCheck, signReceipt, verifyReceipt, type CodeHost } from "../../../src/sandbox/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 
 const here = new URL("..", import.meta.url).pathname;
@@ -51,7 +53,7 @@ export async function reviewWorld(settings: Record<string, unknown>, files: File
       writeFileSync(join(dir, name, "skills", skill, "SKILL.md"), `---\nname: ${skill}\ndescription: A stand-in skill.\n---\nStand-in.\n`);
     }
   }
-  const h = await hostWorld({ dirs: { official: dir }, livenessMs: 5_000 });
+  const h = await hostWorld({ dirs: { official: dir }, livenessMs: 30_000 });
   const refused = h.host.registry.refused.get("code-review");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("code-review")) throw new Error(`code-review did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
   // The owner's save is the real settings path: the module reads its setting through `settings.read`.
@@ -60,5 +62,40 @@ export async function reviewWorld(settings: Record<string, unknown>, files: File
   if ("code" in saved) throw new Error(`could not save code_review: ${saved.code}`);
   // The Board registers `page` with its page routes; this world has no Board.
   h.host.registerOpNamespace("page", z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
+  // The kernel's real check host functions and check rows, with no launcher: a test ends a check as the reconciler would (finishCheck).
+  const store = h.core.store, limits = h.core.settings.limits;
+  const reach: CodeHost = { reach: async () => true, defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => r, openPulls: async () => [] };
+  bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, listed: () => true, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SECRET, r, b) } });
   return h;
+}
+
+const SECRET = "receipt-secret-0123456789-0123456789";
+const seen = new WeakMap<HostWorld, Set<string>>();
+
+/** The review runs started as checks since the last call, as the work markers a delivery used to file. */
+export async function newRuns(h: HostWorld): Promise<{ kind: "create_task"; markers: string[] }[]> {
+  const s = seen.get(h) ?? new Set<string>();
+  seen.set(h, s);
+  const { rows } = await h.db.owner.pool.query(`select id from "mod_code-review".runs where check_id is not null order by created_at, id`);
+  const fresh = rows.map((r) => String(r.id)).filter((id) => !s.has(id));
+  for (const id of fresh) s.add(id);
+  return fresh.map((id) => ({ kind: "create_task", markers: [`review:${id}`] }));
+}
+
+let position = 900_000;
+/** Ends a run's check as the kernel's reconciler does (the row's record and a receipt signed with the test key, or another key
+ *  when `forged`), then delivers its `check.finished` to the module. Returns what the module filed. */
+export async function finishCheck(h: HostWorld, run: string, review: unknown, o: { verdict?: "pass" | "fail"; forged?: boolean } = {}): Promise<unknown> {
+  const r = (await h.db.owner.pool.query(`select check_id, repo, head from "mod_code-review".runs where id = $1`, [run])).rows[0];
+  if (!r?.check_id) throw new Error(`run ${run} has no check`);
+  const spec = z.object({ recipe: z.object({ hash: z.string() }) }).parse((await h.core.store.pool.query("select spec from core.sandboxes where id = $1", [r.check_id])).rows[0]?.spec);
+  const text = JSON.stringify(review);
+  const receipt = signReceipt(o.forged ? "not-the-kernels-key-0123456789" : SECRET, {
+    check: String(r.check_id), repo: String(r.repo), head: String(r.head), run: "code-review", judge: null, policy: null, hash: spec.recipe.hash,
+    verdict: o.verdict ?? "pass", ran: true, summary: o.verdict === "fail" ? "no finder finished" : "the code review came out", at: new Date().toISOString(), result: resultHash(text),
+  });
+  await h.core.store.pool.query("update core.sandboxes set state = 'exited', ended_at = now(), result = $2, receipt = $3 where id = $1", [r.check_id, JSON.stringify({ exitCode: 0, timedOut: false, verdict: null, result: text, log: "" }), JSON.stringify(receipt)]);
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_check_finished", { events: [{ position: String(position++), kind: "check.finished", body: { sandbox: r.check_id, verdict: receipt.verdict } }] }, 20_000, {});
+  if (!("ok" in res)) throw new Error(res.why);
+  return res.value;
 }

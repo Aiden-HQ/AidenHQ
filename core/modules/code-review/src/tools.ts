@@ -8,7 +8,7 @@ import { answer, dismiss, FINDING_ID, SLUG } from "./findings.ts";
 import { verdict, waitsOn } from "./rubric.ts";
 import { readSetting } from "./settings.ts";
 import { announce, headOf } from "./status.ts";
-import { factsFor, failRun, recordReview, runHead, settlePost } from "./state.ts";
+import { factsFor, runHead, settlePost } from "./state.ts";
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -86,15 +86,6 @@ export const codeReviewFindings = async (a: unknown, ctx: HostApi) => {
 export const codeReviewGate = gate;
 
 /** A finished `code-review` check's result, recorded by the module itself (granted to no agent: the result reaches it as the PR reviewer's work). */
-export const codeReviewRecord = async (a: unknown, ctx: HostApi) => {
-  const run = isMap(a) ? text(a.run) : "";
-  if (!run) throw new Error("give the run id");
-  const failed = isMap(a) && typeof a.failed === "string" ? a.failed : undefined;
-  const out = failed !== undefined ? await ctx.db.tx(async (tx) => (await failRun(tx, run, failed), { failed: run })) : await ctx.db.tx((tx) => recordReview(tx, run, isMap(a) ? a.result : undefined));
-  await changed(ctx, run, failed !== undefined ? "failed" : "done");
-  return out;
-};
-
 /** A run's state changed: its head's status may too. */
 async function changed(ctx: HostApi, run: string, change: string): Promise<void> {
   const at = await ctx.db.tx((tx) => runHead(tx, run));

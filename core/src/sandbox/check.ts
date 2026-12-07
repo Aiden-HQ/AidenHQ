@@ -31,7 +31,7 @@ const isObject = (v: string) => {
     return false;
   }
 };
-export const SPEC_KINDS: Record<CheckSpecKind, (v: string) => boolean> = {
+const SPEC_KINDS: Record<CheckSpecKind, (v: string) => boolean> = {
   sha: (v) => SHA.test(v),
   merge_base: (v) => SHA.test(v),
   slug: (v) => /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(v),
