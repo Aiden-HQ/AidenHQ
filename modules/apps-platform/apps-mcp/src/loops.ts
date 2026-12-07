@@ -102,6 +102,14 @@ async function watchRollback(p: Platform, app: App, last: Deploy, s: Streak, now
     await p.raise(app.name, "unhealthy", `${what}; rollback to ${r.sha.slice(0, 8)} could not be built, so ${last.sha.slice(0, 8)} still runs`);
     return true;
   }
+  // The platform couldn't verify the rollback target: the engine stopped it (fail closed), so nothing verified is running
+  // and this was no rollback. The history and the incident say that, rather than naming a target it restored.
+  if (r.status === "unknown") {
+    p.store.markRolledBack(last.id, `${s.why} on ${s.count} probes; its rollback to ${r.sha.slice(0, 8)} could not be verified (the platform's probe couldn't run)${r.stopped ? `; ${r.stopped}` : " and was stopped"}`);
+    p.store.closeIncident(app.name, ["unhealthy", "exited"]); // the outage incident its first failures opened: this one says more
+    await p.raise(app.name, "unhealthy", `${what}; no rollback was verified: the platform's probe couldn't run for ${r.sha.slice(0, 8)}${r.stopped ? `, and ${r.stopped}` : ", so it was stopped"}; nothing verified is running`);
+    return true;
+  }
   p.store.markRolledBack(last.id, `${s.why} on ${s.count} probes; rolled back by the post-deploy watch to ${r.sha.slice(0, 8)}`);
   p.store.closeIncident(app.name, ["unhealthy", "exited"]); // the outage incident its first failures opened: this one says more
   if (r.status === "build_failed") await p.raise(app.name, "unhealthy", `${what}; rollback to ${r.sha.slice(0, 8)} could not start (${r.stopped})`);

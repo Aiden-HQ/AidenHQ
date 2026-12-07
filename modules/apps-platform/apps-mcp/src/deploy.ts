@@ -372,9 +372,10 @@ export function createEngine(d: Deps) {
         const restored = !!backId && !identityFault(backId) && !hardIdentity(backId).length;
         const r: Result = { sha: next.sha, status: "unknown", images: next.images, checks, ...(restored ? { previous: prev!.sha } : {}) };
         if (!restored) {
-          // A restore that started containers may have done so behind a failed `down` (or replaced only some): tear down
-          // again after it, so an unverified revision is never left running and reachable on the shared network.
-          const left = !down || back?.built ? await halt(app) : down;
+          // A failed `down` may have left the unverified revision serving, and the restore may have started containers
+          // behind it (or replaced only some, even when its `up` failed): tear down again after the restore regardless of
+          // the first teardown's result, so nothing unverified is left running and reachable on the shared network.
+          const left = down || back ? await halt(app) : undefined;
           if (left) r.stopped = left;
         } else {
           // The restored revision just passed a fresh probe: record it healthy for what runs, so `running` names it, the hold
@@ -424,8 +425,10 @@ export function createEngine(d: Deps) {
       // open, stop it rather than leave it reachable on the shared network. Its routes stay withheld meanwhile, since
       // nothing now serving is verified (a confirmed stop clears the running row, so the edge serves nothing either way).
       const faulting = !!faulted && back.ok && !foundOpen;
-      const faultStopped = faulting ? await halt(app) : undefined;
+      // Withdraw the routes *before* waiting on the teardown: a stop takes the app's grace period, and until then the
+      // existing route would still reach the unverified replacement.
       if (faulting && d.store.withhold(app.name, GATE_PENDING)) await d.expose?.(app).catch(() => {});
+      const faultStopped = faulting ? await halt(app) : undefined;
       const stopped = foundOpen ?? faultStopped;
       const accepted = back.ok && !stopped && !unconfirmed && !faulted;
       // A commit whose `up` failed never got running: `build_failed` says the build or host failed, so the loop tries it again.
@@ -506,8 +509,10 @@ export function createEngine(d: Deps) {
       // A faulted target is stopped: `halt` returns undefined when the stop is confirmed (nothing remains reachable) and
       // the teardown-failure text when it isn't (its routes are withheld instead). `down` records the target as down either way.
       const faulting = !!faulted && back.ok && !stopped;
-      const faultLeft = faulting ? await halt(app) : undefined;
+      // Withdraw the routes *before* the teardown, as the auto-rollback does: a graceful stop takes time, and until it
+      // finishes the existing route would still reach the unverified target.
       if (faulting && d.store.withhold(app.name, GATE_PENDING)) await d.expose?.(app).catch(() => {});
+      const faultLeft = faulting ? await halt(app) : undefined;
       // The target could not be verified: it is stopped, and recorded `unknown` — never `failed` for a fault, since healthy
       // history behind it would make the health loop probe an app this code deliberately stopped. The teardown failure, when
       // the stop itself failed, is carried so the reconcile pages it.

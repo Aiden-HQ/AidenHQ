@@ -195,6 +195,31 @@ describe("post-deploy watch", () => {
     expect(raised.map((r) => r.kind)).toEqual(["unhealthy"]); // nothing new for v2's superseded failures
   });
 
+  // The post-deploy watch rolls an unhealthy auto-deploy back, but the target's identity probe faults: the engine stops
+  // it and returns `unknown`. That is no completed rollback. The history and incident must say no rollback was verified,
+  // not that v2 was rolled back to v1 and not that v1 was "also unhealthy".
+  it("reports a faulted watch rollback as incomplete, not as a rollback", async () => {
+    let faulted = false;
+    const { p, st, store, raised, deployed, ticks } = setup({ identity: async () => {
+      if (faulted) throw new PlatformFault("the identity probe couldn't run: docker ps failed: empty stdout");
+      return probeResult("identity", "/", []);
+    } });
+    await deployed();
+    st.good.delete("v2");
+    st.failure = "health answered HTTP 500";
+    faulted = true; // the rollback target's own re-probe cannot run
+    await ticks(4);
+    // The engine stopped the unverified target: nothing runs, and this was not a rollback.
+    expect(st.running).toBe("");
+    expect(store.running("demo")).toBeUndefined();
+    expect(store.recentDeploys("demo").find((d) => d.sha === "v2")?.status).toBe("rolled_back");
+    expect(store.recentDeploys("demo").find((d) => d.sha === "v2")?.detail).toMatch(/could not be verified/);
+    // The plain outage incident first, then the watch's: both `unhealthy`, the second saying no rollback was verified.
+    expect(raised.map((r) => r.kind)).toEqual(["unhealthy", "unhealthy"]);
+    expect(raised.at(-1)!.detail).toMatch(/no rollback was verified/);
+    expect(raised.at(-1)!.detail).not.toMatch(/also unhealthy|rolled back to v1/);
+  });
+
   // A host restarted after a same-commit redeploy rewrote the Compose file but before it recorded healthy: the anonymous
   // value already matches the apps node, so only the route hold says the attempt is unfinished. The hold resumes it.
   it("resumes a same-commit redeploy that a restart interrupted before its healthy record", async () => {

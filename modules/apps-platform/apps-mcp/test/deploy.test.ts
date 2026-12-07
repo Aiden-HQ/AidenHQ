@@ -11,7 +11,7 @@ const app = (o: object = {}) => parseApp({ name: "demo", repo: "example-org/x", 
 
 // Fake docker: `config` returns a minimal compose file, `up` marks the checked-out sha as running. Health is true for "good" shas.
 function setup(good: string[], check?: Deps["check"], identity?: Deps["identity"], o: { secretsDir?: string; log?: Deps["log"] } = {}) {
-  const st = { out: "", running: "", downFails: false, downFailsTimes: 0, broken: new Set<string>(), exposed: 0, deployed: [] as { app: string; id: number; sha: string }[] };
+  const st = { out: "", running: "", downFails: false, downFailsTimes: 0, broken: new Set<string>(), exposed: 0, order: [] as string[], deployed: [] as { app: string; id: number; sha: string }[] };
   const t = { now: 0 };
   const src = mkdtempSync(`${tmpdir()}/src-`);
   writeFileSync(`${src}/compose.yaml`, "services:\n  web:\n    image: x\n");
@@ -24,7 +24,8 @@ function setup(good: string[], check?: Deps["check"], identity?: Deps["identity"
     identityKeysHostFile: "/none/keys.json", tailnetNode: () => true,
     exec: async (args) => {
       if (args.includes("config")) return '{"services":{"web":{"image":"x"}}}';
-      if (args.includes("down") && (st.downFails || st.downFailsTimes > 0)) { if (st.downFailsTimes > 0) st.downFailsTimes--; throw new Error("docker compose down failed"); }
+      if (args.includes("down") && (st.downFails || st.downFailsTimes > 0)) { if (st.downFailsTimes > 0) st.downFailsTimes--; st.order.push("down"); throw new Error("docker compose down failed"); }
+      if (args.includes("down")) st.order.push("down");
       if (args.includes("up") && st.broken.has(st.out)) throw new Error("docker compose up failed");
       if (args.includes("up")) st.running = st.out;
       return "";
@@ -33,7 +34,7 @@ function setup(good: string[], check?: Deps["check"], identity?: Deps["identity"
     probe: async () => ({ ok: good.includes(st.running), ms: 1 }),
     check,
     identity,
-    expose: async () => void st.exposed++,
+    expose: async () => { st.exposed++; st.order.push("expose"); },
     deployed: async (a, e) => void st.deployed.push({ app: a.name, ...e }),
     log: o.log,
     now: () => t.now,
@@ -243,21 +244,53 @@ describe("deploy engine", () => {
   // The first teardown fails, so the previous revision is restored into containers the failed `down` may have left behind.
   // Its own re-probe faults too: the restore is not verified, so the teardown is attempted again after it. A failed first
   // teardown must not stand in for that second attempt, or the unverified container keeps running on the shared network.
-  it("stops the restored revision even when the first teardown failed", async () => {
+  it("stops the restored revision even when the initial teardown failed", async () => {
     let faulted = false;
+    // The previous commit's own deploy passed the gate; from then on every probe faults (so the restore is unverified too).
     const r0 = setup(["v1", "v2"], undefined, async () => {
       if (faulted) throw new PlatformFault("the identity probe couldn't run: docker ps failed: empty stdout");
       return probeResult("identity", "/", []);
     });
     await r0.engine.deploy(app(), { sha: "v1", by: "t" });
     faulted = true;
-    r0.st.downFailsTimes = 1; // the initial teardown fails; the retry after the restore succeeds
+    // The initial teardown fails, so the failed `down` may still be serving; the restore's `up` then fails as well, so
+    // nothing here is known to have started. The teardown must be attempted again after the restore anyway; a failure of
+    // either earlier step must not stand in for it, or an unverified container is left on the shared network.
+    r0.st.downFailsTimes = 1;
+    r0.st.broken.add("v1");
     const r = await r0.engine.deploy(app(), { sha: "v2", by: "t" });
     expect(r).toMatchObject({ sha: "v2", status: "unknown" });
-    expect(r.stopped).toBeUndefined(); // the second teardown confirmed the stop
-    expect(r0.store.running("demo")).toBeUndefined(); // the restored, unverified revision is not left running
+    expect(r.stopped).toBeUndefined(); // the second teardown ran and confirmed the stop
+    expect(r0.store.running("demo")).toBeUndefined(); // not left running behind the failed first teardown
     expect(r0.store.openIncident("demo")).toBeUndefined();
     expect(r0.store.publishable("demo")).toBe(false);
+  });
+
+  // The existing route must be withdrawn before the (possibly slow) teardown, so it never reaches the unverified
+  // replacement while that stops: both the automatic and the manual rollback paths withheld only after `halt()`.
+  it("withholds the routes before awaiting a faulted rollback target's teardown", async () => {
+    // v2 passes health but answers without sign-in (a hard check failure, so it is rolled back to v1); v1's own re-probe
+    // then faults. The route must be withdrawn before the (possibly slow) `down` is awaited, not after it.
+    let armed = false;
+    let probe = 0;
+    const r0 = setup(["v1", "v2"], undefined, async () => {
+      if (!armed) return probeResult("identity", "/", []); // v1's own deploy passed the gate
+      // v2's identity check says open; the rollback target v1's probe cannot run.
+      return ++probe === 1
+        ? probeResult("identity", "/", [{ hard: true, verdict: "open", what: NO_SIGN_IN }])
+        : Promise.reject(new PlatformFault("the identity probe couldn't run: docker ps failed: empty stdout"));
+    });
+    await r0.engine.deploy(app(), { sha: "v1", by: "t" });
+    armed = true;
+    r0.st.order.length = 0; // only this deploy's calls
+    const r = await r0.engine.deploy(app(), { sha: "v2", by: "t" });
+    expect(r.stopped).toBeUndefined(); // the stop confirmed
+    // The edge was read (withheld) before the `down` that stops the unverified restore was awaited.
+    const exposeAt = r0.st.order.lastIndexOf("expose");
+    const downAt = r0.st.order.lastIndexOf("down");
+    expect(exposeAt).toBeGreaterThanOrEqual(0);
+    expect(downAt).toBeGreaterThan(exposeAt);
+    expect(r0.store.running("demo")).toBeUndefined(); // the unverified target was stopped
   });
 
   it("a gate fault does not restore a pre-gate healthy record into service", async () => {

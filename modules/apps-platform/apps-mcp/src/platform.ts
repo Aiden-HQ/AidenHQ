@@ -636,6 +636,8 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
       // the tooling's: the scan's own findings never throw. A check this code raised says something about the app's own
       // containers (no id, a service with no running container) and stays a hard finding. A hosted app's missing pod is
       // its outage, not a fault (as for the health probe).
+      // A PlatformFault is already the platform's (the request file could not be staged): pass it through unchanged.
+      if (err instanceof PlatformFault) throw err;
       if (!(cfg.kube ? !(err instanceof NoPod) : dockerFailure(err))) throw err;
       throw new PlatformFault(`the identity probe couldn't run: ${(err instanceof Error ? err.message : String(err)).trim().slice(0, 200)}`);
     }
@@ -673,7 +675,14 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
       const input = { ports: [...exposed, ...required.filter((d) => d.service === service).map((d) => Number(d.port))], ips, tls: true, probes: probes.map((p) => ({ method: p.method, path: p.path, headers: p.forged ? { [IDENTITY_HEADER]: forged } : {} })) };
       const scans = [];
       for (const uid of processUids(await exec(["top", c.Id, "-eo", "uid,pid"]))) {
-        const file = oneShotInput(cfg.appsData, JSON.stringify(input), "identity");
+        // Staging the request is the platform's own work (a full or read-only filesystem), not a fact about the app: a
+        // failure here is a PlatformFault, exactly like the one-shot's own Docker failure.
+        let file: ReturnType<typeof oneShotInput>;
+        try {
+          file = oneShotInput(cfg.appsData, JSON.stringify(input), "identity");
+        } catch (err) {
+          throw new PlatformFault(`the identity probe couldn't run: staging its request failed: ${(err instanceof Error ? err.message : String(err)).trim().slice(0, 160)}`);
+        }
         try {
           scans.push(JSON.parse(await exec(identityProbeArgs(cfg.healthImage, c.Id, uid, file.path), { timeout: 300_000 })));
         } finally {
