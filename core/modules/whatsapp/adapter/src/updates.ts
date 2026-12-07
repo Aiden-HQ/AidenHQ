@@ -4,7 +4,7 @@ export type Chat = { jid: string; type: "dm" | "group"; name: string | null; mut
 
 /** Every update names its chat, canonical JID. `history`: from the link-time history sync, so the source stores it without waking anyone. */
 export type Update =
-  | { kind: "message"; chat: Chat; message_id: string; at: string; sender: string | null; /** The sender's contact or push name, when known. */ sender_name: string | null; outgoing: boolean; from_owner: boolean; text: string | null; media_kind: string | null; reply_to_message_id: string | null; thread_root_id: string | null; mentions_me: boolean; replies_to_me: boolean; history: boolean }
+  | { kind: "message"; chat: Chat; message_id: string; at: string; sender: string | null; /** The sender's contact or push name, when known. */ sender_name: string | null; outgoing: boolean; from_owner: boolean; text: string | null; media_kind: string | null; reply_to_message_id: string | null; thread_root_id: string | null; mentions_me: boolean; replies_to_me: boolean; history: boolean; /** The agent's own send, stored and never an event. */ agent_sent: boolean }
   | { kind: "edit"; chat: Chat; message_id: string; text: string | null; at: string }
   | { kind: "revoke"; chat: Chat; message_id: string; /** Where the message was first stored, before its chat's LID was paired with a phone number. */ lids: string[] }
   | { kind: "reaction"; chat: Chat; message_id: string; reactor: string; emoji: string }

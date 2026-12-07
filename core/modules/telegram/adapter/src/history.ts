@@ -10,7 +10,7 @@ import type { Update } from "./updates.js";
 const PAGE = 100;
 const PAUSE_MS = 5_000;
 /** A supergroup this big is a community, not a conversation. */
-export const SMALL_GROUP = 200;
+const SMALL_GROUP = 200;
 
 const Walk = z.strictObject({ ids: z.array(z.number()), i: z.number().int(), from: z.number().int(), stalls: z.number().int() });
 export type HistoryArgs = { since: string; until: string; page?: string };

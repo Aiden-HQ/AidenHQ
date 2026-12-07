@@ -35,7 +35,7 @@ export function formatted(content: Td.MessageContent): Td.formattedText | undefi
 }
 
 // Telegram's service account: it sends login codes. A code read by an agent would let a second session sign in as the owner outside every gate.
-export const SERVICE_NOTIFICATIONS = 777000;
+const SERVICE_NOTIFICATIONS = 777000;
 export const fromService = (m: Td.message): boolean => m.sender_id._ === "messageSenderUser" && m.sender_id.user_id === SERVICE_NOTIFICATIONS;
 
 /** The owner's own words: sent by them (TDLib's outgoing flag, or their user id: Saved Messages reports its messages as incoming) and not a forward, whose text is someone else's. */

@@ -138,5 +138,9 @@ export async function feedPage(ctx: HostApi, connection: string, tool: string, t
 // What the owner is to be told about an adapter's session (`<service>_notices`), each under its own stable key, so a repeat tells them once.
 export async function raiseNotices(ctx: HostApi, connection: string, tool: string): Promise<void> {
   const r = z.object({ notices: z.array(z.object({ key: z.string(), kind: z.enum(["alert", "info"]), text: z.string() })) }).parse(toolObject(tool, await readTool(ctx, connection, tool, {})));
-  for (const n of r.notices) await ctx.notify(n.text, { key: n.key, kind: n.kind });
+  for (const n of r.notices) {
+    // A source invocation carries no attempt, which the host asks of a notice: it is offered again on every read under its key, and the
+    // connection's own health read still tells the owner. Reading the feed never waits on it.
+    await ctx.notify(n.text, { key: n.key, kind: n.kind }).catch(() => undefined); // ignore: see above
+  }
 }

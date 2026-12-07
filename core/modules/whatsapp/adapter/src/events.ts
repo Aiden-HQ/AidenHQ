@@ -10,7 +10,7 @@ import type { WaClient, WaEvent } from "./wa.js";
 const DAY = 86_400;
 const secs = (ts: number) => (ts > 1e12 ? Math.floor(ts / 1000) : ts);
 
-export function createEvents(o: { store: Store; feed: { push(update: Update): void }; aliases: Aliases; excluded: Excluded; me: () => Me | undefined; wa: () => WaClient | undefined; backfillDays?: number; now?: () => number; log: { warn(f: object, m: string): void } }) {
+export function createEvents(o: { store: Store; feed: { push(update: Update): void }; aliases: Aliases; excluded: Excluded; agentSends?: Set<string>; me: () => Me | undefined; wa: () => WaClient | undefined; backfillDays?: number; now?: () => number; log: { warn(f: object, m: string): void } }) {
   const { store, aliases, excluded } = o;
   const { canon } = aliases;
   const { feed } = o;
@@ -78,6 +78,7 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
         if (storesChat(jid, excluded, canon)) continue;
         db.prepare(`DELETE FROM message WHERE chat = ?`).run(jid);
         db.prepare(`DELETE FROM chat WHERE jid = ?`).run(jid);
+        db.prepare(`DELETE FROM updates WHERE json_extract(body, '$.chat.jid') = ?`).run(jid);
       }
     });
 
@@ -87,7 +88,8 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     aliases.learn(d.sender, d.sender_alt);
     purgeExcluded();
     const chat = canon(d.chat);
-    if (!storesChat(chat, excluded, canon)) return false;
+    // The owner-only group the notices go to is the channel's, never the source's.
+    if (!storesChat(chat, excluded, canon) || chat === store.getKv("aiden_chat")) return false;
     if (d.reaction) {
       const { target, emoji } = d.reaction;
       if (q.stored.get(chat, target)) store.tx(() => feed.push({ kind: "reaction", chat: facts(chat), message_id: target, reactor: canon(d.sender), emoji }));
@@ -128,7 +130,7 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
       feed.push({
         kind: "message", chat: facts(chat), message_id: d.id, at: new Date(secs(d.ts) * 1000).toISOString(), sender, sender_name: contactName(sender), outgoing: d.from_me, from_owner: d.from_me && !d.forwarded, text, media_kind: d.media_kind || null,
         reply_to_message_id: quoted, thread_root_id: root, mentions_me: (d.mentions ?? []).some((j) => owner.has(canon(j))),
-        replies_to_me: quoted !== null && (q.parent.get(chat, quoted) as { from_me: number } | undefined)?.from_me === 1, history, // as: the columns selected
+        replies_to_me: quoted !== null && (q.parent.get(chat, quoted) as { from_me: number } | undefined)?.from_me === 1, history, agent_sent: o.agentSends?.delete(`${chat}:${d.id}`) ?? false, // as: the columns selected
       });
       return true;
     });

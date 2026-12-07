@@ -6,7 +6,7 @@ const Chat = z.object({ id: z.string(), type: z.enum(["dm", "group", "channel"])
 const Media = z.object({ kind: z.string(), size: z.number().optional(), file_name: z.string().optional() }).nullable();
 const seq = { seq: z.number().int() };
 export const Update = z.discriminatedUnion("kind", [
-  z.object({ ...seq, kind: z.literal("message"), chat: Chat, message_id: z.string(), at: z.iso.datetime({ offset: true }), sender_id: z.string(), outgoing: z.boolean(), from_owner: z.boolean(), bot: z.boolean(), text: z.string().nullable(), media: Media, reply_to_message_id: z.string().nullable(), thread_root_id: z.string().nullable(), topic_id: z.string().nullable(), mentions_me: z.boolean(), replies_to_me: z.boolean(), agent_sent: z.boolean() }),
+  z.object({ seq: z.number().int().optional(), kind: z.literal("message"), chat: Chat, message_id: z.string(), at: z.iso.datetime({ offset: true }), sender_id: z.string(), outgoing: z.boolean(), from_owner: z.boolean(), bot: z.boolean(), text: z.string().nullable(), media: Media, reply_to_message_id: z.string().nullable(), thread_root_id: z.string().nullable(), topic_id: z.string().nullable(), mentions_me: z.boolean(), replies_to_me: z.boolean(), agent_sent: z.boolean() }),
   z.object({ ...seq, kind: z.literal("edit"), chat: Chat, message_id: z.string(), text: z.string().nullable(), media: Media }),
   z.object({ ...seq, kind: z.literal("edited"), chat: Chat, message_id: z.string(), at: z.iso.datetime({ offset: true }) }),
   z.object({ ...seq, kind: z.literal("delete"), chat: Chat, message_ids: z.array(z.string()) }),
@@ -32,7 +32,8 @@ const clip = (s: string, n: number) => ({ text: s.slice(0, n), ...(s.length > n 
 /** What one update becomes. `at` is the time of an update that carries none: the pass's own. */
 export function items(u: Update, o: { muted: Muted; at: string }): Item[] {
   if (u.kind === "user") return [{ at: o.at, table: "users", row: { user_id: u.user_id, handle: u.handle, display_name: u.display_name, email: null, is_bot: u.is_bot } }];
-  if (!stores(u.chat, o.muted)) return [];
+  // A delete applies to a message stored while its chat was unmuted, whatever the policy says now.
+  if (u.kind !== "delete" && !stores(u.chat, o.muted)) return [];
   const chat: Item = { at: o.at, table: "chat", row: chatRow(u.chat) };
   const key = (id: string): Row => ({ chat_id: u.chat.id, message_id: id });
   switch (u.kind) {

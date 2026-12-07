@@ -5,7 +5,7 @@ import { capText, type Item, type Row, z } from "@aidenhq/core-sdk";
 const Chat = z.object({ jid: z.string(), type: z.enum(["dm", "group"]), name: z.string().nullable(), muted: z.boolean(), archived: z.boolean(), member_count: z.number().int().nullable() });
 const seq = { seq: z.number().int() };
 export const Update = z.discriminatedUnion("kind", [
-  z.object({ ...seq, kind: z.literal("message"), chat: Chat, message_id: z.string(), at: z.iso.datetime({ offset: true }), sender: z.string().nullable(), sender_name: z.string().nullable(), outgoing: z.boolean(), from_owner: z.boolean(), text: z.string().nullable(), media_kind: z.string().nullable(), reply_to_message_id: z.string().nullable(), thread_root_id: z.string().nullable(), mentions_me: z.boolean(), replies_to_me: z.boolean(), history: z.boolean() }),
+  z.object({ ...seq, kind: z.literal("message"), chat: Chat, message_id: z.string(), at: z.iso.datetime({ offset: true }), sender: z.string().nullable(), sender_name: z.string().nullable(), outgoing: z.boolean(), from_owner: z.boolean(), text: z.string().nullable(), media_kind: z.string().nullable(), reply_to_message_id: z.string().nullable(), thread_root_id: z.string().nullable(), mentions_me: z.boolean(), replies_to_me: z.boolean(), history: z.boolean(), agent_sent: z.boolean() }),
   z.object({ ...seq, kind: z.literal("edit"), chat: Chat, message_id: z.string(), text: z.string().nullable(), at: z.iso.datetime({ offset: true }) }),
   z.object({ ...seq, kind: z.literal("revoke"), chat: Chat, message_id: z.string(), lids: z.array(z.string()) }),
   z.object({ ...seq, kind: z.literal("reaction"), chat: Chat, message_id: z.string(), reactor: z.string(), emoji: z.string() }),
@@ -31,7 +31,7 @@ export function items(u: Update, o: { at: string }): Item[] {
       const t = capText(u.text);
       const kind = u.media_kind ?? "message";
       // A message with no text or caption is stored, never an event; a history message never wakes anyone (the host also keeps anything older than the connect as baseline).
-      const event = !u.history && u.text !== null && (c.type === "dm" || u.outgoing || !c.muted || u.mentions_me || u.replies_to_me);
+      const event = !u.history && !u.agent_sent && u.text !== null && (c.type === "dm" || u.outgoing || !c.muted || u.mentions_me || u.replies_to_me);
       const labels = [c.type, ...(c.muted ? ["muted"] : []), ...(u.mentions_me ? ["mentions_me"] : []), ...(u.replies_to_me ? ["replies_to_me"] : []), ...(u.outgoing ? ["outgoing"] : [])];
       // The sender is a person in the warehouse too, under the name the account knows them by.
       const person: Item[] = !u.outgoing && u.sender ? items({ seq: u.seq, kind: "user", jid: u.sender, name: u.sender_name, push_name: null }, o) : [];

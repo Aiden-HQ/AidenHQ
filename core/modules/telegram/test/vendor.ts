@@ -29,7 +29,7 @@ export function telegramVendor(pageSize = 2) {
           const from = args.page === undefined ? undefined : Number(args.page);
           if (from === undefined) return { updates: [], next_page: "0" };
           const got = history.slice(from, from + pageSize);
-          return { updates: got.map((u, i) => ({ seq: from + i + 1, ...u })), ...(from + got.length < history.length ? { next_page: String(from + got.length) } : {}) };
+          return { updates: got, ...(from + got.length < history.length ? { next_page: String(from + got.length) } : {}) };
         }
         default:
           throw new Error(`the synthetic adapter has no tool ${tool}`);

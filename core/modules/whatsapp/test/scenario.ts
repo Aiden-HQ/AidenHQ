@@ -10,11 +10,11 @@ const chat = (jid: string, type: "dm" | "group", name: string | null, muted = fa
 export const DM = chat("5551@s.whatsapp.net", "dm", "Sam Example");
 export const GROUP = chat("1203-1@g.us", "group", "Synthetic Crew", true);
 export const LID = chat("lid9@lid", "dm", null);
-export const PAIRED = chat("5559@s.whatsapp.net", "dm", null);
+const PAIRED = chat("5559@s.whatsapp.net", "dm", null);
 
 const message = (c: typeof DM, id: string, when: number, o: Record<string, unknown> = {}) => ({
   kind: "message" as const, chat: c, message_id: id, at: at(when), sender_name: null, sender: c.type === "dm" ? c.jid : "5552@s.whatsapp.net", outgoing: false, from_owner: false, text: `synthetic text ${id}`, media_kind: null,
-  reply_to_message_id: null, thread_root_id: null, mentions_me: false, replies_to_me: false, history: false, ...o,
+  reply_to_message_id: null, thread_root_id: null, mentions_me: false, replies_to_me: false, history: false, agent_sent: false, ...o,
 });
 
 export type Fact = { phase: "pre" | "live"; u: Record<string, unknown> & { kind: string } };

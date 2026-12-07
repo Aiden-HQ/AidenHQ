@@ -119,3 +119,12 @@ test("a redelivery, an excluded chat and a dropped chat queue nothing; edits, re
   expect(updates(s).map((u) => u.kind)).toEqual(["message", "edit", "reaction", "chat", "user", "chat", "revoke"]);
   expect(updates(s).at(3)).toMatchObject({ chat: { muted: true } });
 });
+
+test("an agent's own send, even when its echo comes first, is stored and queued without waking anyone; the Aiden group is not a source", () => {
+  const s = setup();
+  s.agentSends.add("5551@s.whatsapp.net:A1");
+  s.handle(message("5551@s.whatsapp.net", { id: "A1", from_me: true, text: "sent by an agent" }));
+  s.store.setKv("aiden_chat", "1203-9@g.us");
+  s.handle(message("1203-9@g.us", { id: "N1", text: "a notice" }));
+  expect(updates(s)).toMatchObject([{ kind: "message", message_id: "A1", from_owner: true, agent_sent: true }]);
+});

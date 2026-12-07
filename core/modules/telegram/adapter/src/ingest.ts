@@ -15,7 +15,7 @@ const iso = (s: number) => new Date(s * 1000).toISOString();
 const rec = (v: unknown): Record<string, unknown> | undefined => (typeof v === "object" && v !== null ? Object.fromEntries(Object.entries(v)) : undefined);
 
 /** A media message's kind and size, never its bytes. */
-export function mediaOf(content: Td.MessageContent): Media | null {
+function mediaOf(content: Td.MessageContent): Media | null {
   if (content._ === "messageText") return null;
   const c = rec(content) ?? {};
   const inner = rec(c.document ?? c.video ?? c.audio ?? c.voice_note ?? c.animation ?? c.video_note ?? c.sticker);
@@ -49,11 +49,14 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
 
   /** The signed-in account, asked of TDLib when the auth layer has not read it yet; a different account than the last one forgets the last one's messages. */
   async function owner(): Promise<Me> {
-    if (o.me() ?? me) return (o.me() ?? me)!;
-    const u = await td.invoke<Td.user>({ _: "getMe" });
-    me = { user_id: u.id, usernames: u.usernames?.active_usernames ?? [], name: [u.first_name, u.last_name].filter(Boolean).join(" ") };
-    if (store.getKv("account") !== String(u.id)) store.tx(() => (store.db.exec("delete from msg"), store.setKv("account", String(u.id))));
-    return me;
+    if (!(o.me() ?? me)) {
+      const u = await td.invoke<Td.user>({ _: "getMe" });
+      me = { user_id: u.id, usernames: u.usernames?.active_usernames ?? [], name: [u.first_name, u.last_name].filter(Boolean).join(" ") };
+    }
+    const who = (o.me() ?? me)!;
+    // Another account than the last one: nothing of it stays, neither what ingest remembers nor what the source has not read yet.
+    if (store.getKv("account") !== String(who.user_id)) store.tx(() => (store.db.exec("delete from msg; delete from updates"), store.setKv("account", String(who.user_id))));
+    return who;
   }
 
   async function chatOf(id: number): Promise<ChatState> {
