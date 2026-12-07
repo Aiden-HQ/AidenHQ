@@ -27,11 +27,15 @@ export function discover(files: Record<string, string>): Discovered {
       for (const line of text.split("\n")) {
         const [pattern, ...attrs] = line.trim().split(/\s+/);
         if (!pattern || pattern.startsWith("#")) continue;
-        if (!attrs.some((a) => a === "linguist-generated" || a === "linguist-generated=true")) continue;
+        const on = attrs.some((a) => a === "linguist-generated" || a === "linguist-generated=true");
+        // An unset (`-linguist-generated`, `=false`, `!`) exempts a hand-kept file inside a generated folder: it becomes an
+        // exclusion (`!<glob>`), which wins wherever both match.
+        const off = attrs.some((a) => a === "-linguist-generated" || a === "!linguist-generated" || a === "linguist-generated=false");
+        if (!on && !off) continue;
         const p = pattern.replace(/^\//, "");
         // A pattern with no slash matches at any depth under its .gitattributes (git's rule), a nested one's too.
         const rel = pattern.startsWith("/") || p.includes("/") ? p : `**/${p}`;
-        globs.add(at === "." ? rel : `${at}/${rel}`);
+        globs.add(`${off ? "!" : ""}${at === "." ? rel : `${at}/${rel}`}`);
       }
     }
   }

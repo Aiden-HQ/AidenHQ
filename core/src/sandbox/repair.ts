@@ -12,11 +12,18 @@ import { z } from "zod";
 // The lockfiles a package manager rewrites: taken only where git couldn't merge them, even when a glob names them.
 export const REPAIR_LOCKS = ["bun.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "go.sum", "Cargo.lock", "poetry.lock", "uv.lock"];
 
-/** A glob as the repair's plan writes it: `*` within a folder, `**` across folders, `**\/` any folders or none. */
+/** A glob as the repair's plan writes it: `*` within a folder, `**` across folders, `**\/` any folders or none. A leading `!`
+ *  is an exclusion (see `generatedPath`). */
 export const globRe = (glob: string) =>
   new RegExp(`^${glob.split("**/").map((part) => part.split("**").map((p) => p.split("*").map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")).join(".*")).join("(?:.*/)?")}$`);
 
 const SHA = /^[0-9a-f]{40}$/;
+/** Whether the plan's globs name a path generated: one glob matches it and no exclusion (`!<glob>`) does. */
+const generatedPath = (globs: string[]) => {
+  const on = globs.filter((g) => !g.startsWith("!")).map(globRe);
+  const off = globs.filter((g) => g.startsWith("!")).map((g) => globRe(g.slice(1)));
+  return (p: string) => on.some((re) => re.test(p)) && !off.some((re) => re.test(p));
+};
 // A path the check kept, the mode and blob it ends as (null: removed) and its bytes when the base lacks that blob.
 export const KeptEntry = z.strictObject({
   path: z.string().min(1).max(4096),
@@ -57,9 +64,9 @@ export async function repairMerge(git: GitRun, tmp: string, a: RepairAsk): Promi
   if (!tree || !SHA.test(tree)) throw new Error("git merge-tree gave no tree");
   // A head that merges the base cleanly needs no repair: GitHub's conflict state was stale (as right after a push).
   if (merged.code === 0) return { kind: "noop", why: `the head merges ${a.base.slice(0, 12)} with no conflict: nothing to repair` };
-  const globs = a.globs.map(globRe);
+  const generated = generatedPath(a.globs);
   // A generated path (the plan's globs), or a lockfile only where git couldn't merge it (its package manager rewrote it).
-  const allowed = (p: string) => (REPAIR_LOCKS.includes(name(p)) ? conflicted.includes(p) : globs.some((re) => re.test(p)));
+  const allowed = (p: string) => (REPAIR_LOCKS.includes(name(p)) ? conflicted.includes(p) : generated(p));
   const refuse = (why: string): RepairMerge => ({ kind: "refused", why: `the repair ${why}: nothing was changed` });
   const d = mkdtempSync(join(tmp, "r-"));
   try {
@@ -82,6 +89,10 @@ export async function repairMerge(git: GitRun, tmp: string, a: RepairAsk): Promi
       if (!plain(e.path)) return refuse("kept a path that isn't a plain repo path");
       if (e.sha !== null && !["100644", "100755", "120000"].includes(e.mode)) return refuse(`kept \`${e.path}\` as mode ${e.mode} (only files and symlinks)`);
       const { mode, sha } = inMerge.get(e.path) ?? {};
+      const ours = inBase.get(e.path);
+      const baseOwn = e.sha === null ? ours === undefined : ours?.sha === e.sha && ours.mode === e.mode;
+      // A conflict under .github/ resolves only to the base's own entry, whatever git's provisional merge holds there.
+      if (e.path.startsWith(".github/") && conflicted.includes(e.path) && !baseOwn) return refuse(`changed \`${e.path}\` under .github/`);
       // The check's box holds a symlink as a file of its target and a submodule as a file `Subproject commit <sha>`: that
       // file as it was laid is no change, so git's merge stands there. Any other change to a submodule can't be written.
       if (mode === "120000" && e.sha === sha && e.mode === "100644") continue;
@@ -99,8 +110,7 @@ export async function repairMerge(git: GitRun, tmp: string, a: RepairAsk): Promi
       if (!allowed(e.path)) return refuse(`changed \`${e.path}\`, which is neither a generated path nor a conflicted lockfile`);
       // A symlink only where git's merge already has one: a new link could point outside the repo.
       if (e.mode === "120000" && mode !== "120000") return refuse(`kept \`${e.path}\` as a symlink where the merge has none`);
-      const ours = inBase.get(e.path);
-      if (e.path.startsWith(".github/") && !(e.sha === null ? ours === undefined : ours?.sha === e.sha && ours.mode === e.mode)) return refuse(`changed \`${e.path}\` under .github/`);
+      if (e.path.startsWith(".github/") && !baseOwn) return refuse(`changed \`${e.path}\` under .github/`);
       if (e.sha === null) {
         await ok(["update-index", "-z", "--index-info"], { env, input: Buffer.from(`0 ${"0".repeat(40)}\t${e.path}\0`) });
         taken.add(e.path);
@@ -127,7 +137,7 @@ export async function repairMerge(git: GitRun, tmp: string, a: RepairAsk): Promi
     }
     // Removals first: a path that turns from a folder into a file is free before the file lands.
     changes.sort((x, y) => Number(x.sha !== null) - Number(y.sha !== null));
-    const forCi = a.ciRegenerates ? conflicted.filter((p) => taken.has(p) && globs.some((re) => re.test(p))).length : 0;
+    const forCi = a.ciRegenerates ? conflicted.filter((p) => taken.has(p) && generated(p)).length : 0;
     const known = new Set([...inBase.values(), ...(await listing(a.head)).values()].map((x) => x.sha));
     const upload: { sha: string; content: string }[] = [];
     for (const c of changes) {

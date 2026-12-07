@@ -95,3 +95,25 @@ test("a head that merges cleanly is no repair, and a base no longer on its branc
   const got = await r.ask([r.file("gen.txt", "x\n"), r.file("bun.lock", "{}\n")]);
   expect(got).toEqual({ kind: "refused", why: `${r.base.slice(0, 12)} is no longer on \`main\`: nothing was changed` });
 });
+
+test("an exclusion keeps a hand-kept file out of the generated paths, and a conflict under .github/ resolves only to the base's own", async () => {
+  const r = repo();
+  const lock = r.file("bun.lock", "{}\n");
+  const out = await r.ask([r.file("gen.txt", "x\n"), lock], { globs: ["gen.txt", "!gen.txt"] });
+  expect("why" in out ? out.why : "").toMatch(/neither a generated path/);
+  // The workflow conflicts; the box returns the PR's own side, which git's provisional merge may hold too.
+  r.git("checkout", "-q", "feature");
+  const head = (() => { writeFileSync(join(r.origin, "w.txt"), ""); mkdirSync(join(r.origin, ".github/workflows"), { recursive: true }); writeFileSync(join(r.origin, ".github/workflows/ci.yml"), "pr\n"); r.git("add", "-A"); r.git("commit", "-qm", "wf"); return r.git("rev-parse", "HEAD"); })();
+  r.git("checkout", "-q", "main");
+  mkdirSync(join(r.origin, ".github/workflows"), { recursive: true });
+  writeFileSync(join(r.origin, ".github/workflows/ci.yml"), "base\n");
+  r.git("add", "-A");
+  r.git("commit", "-qm", "wf base");
+  const base = r.git("rev-parse", "HEAD");
+  execFileSync("git", ["-C", r.origin, "push", "-q", join(r.origin, "..", "repos", "demo.git"), "main", "feature"], { env });
+  const gen = r.file("gen.txt", "base+head\n");
+  const prSide = await r.ask([gen, lock, r.file(".github/workflows/ci.yml", "pr\n")], { head, base });
+  expect("why" in prSide ? prSide.why : "").toMatch(/under \.github\//);
+  const baseSide = await r.ask([gen, lock, r.file(".github/workflows/ci.yml", "base\n")], { head, base });
+  expect(baseSide.kind).toBe("ok");
+});

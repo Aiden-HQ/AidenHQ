@@ -40,4 +40,8 @@ test("discover: generated paths from .gitattributes and lockfiles only; the gene
   // A `needs:` list is no step: the job's later defaults.run.working-directory is the job's own.
   const needs = discover({ ".github/workflows/gen.yml": ["jobs:", "  codegen:", "    needs:", "      - build", "      - lint", "    defaults:", "      run:", "        working-directory: api", "    steps:", "      - run: make generate"].join("\n") });
   assert.deepEqual(needs.commands, [{ dir: "api", cmd: "make generate" }]);
+  // A hand-kept file inside a generated folder: the unset is an exclusion the repair honours.
+  const kept = discover({ ".gitattributes": "gen/** linguist-generated\ngen/manual.ts -linguist-generated\n" });
+  assert.ok(kept.globs.includes("gen/**"));
+  assert.ok(kept.globs.includes("!gen/manual.ts"));
 });

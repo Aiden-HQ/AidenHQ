@@ -92,7 +92,8 @@ export function repair(ws: string, out: string, spec: Record<string, string>) {
   // How many paths git couldn't merge: none means GitHub's conflict state was stale, so nothing runs and nothing is kept.
   const conflicts = unmerged().length;
   if (!conflicts) return { result: { changed: 0, conflicts: 0 } };
-  const generated = globs.length ? g(["diff", "--name-only", "--diff-filter=U", "-z", "--", ...globs.map((x) => `:(glob)${x}`)]).split("\0").filter(Boolean) : [];
+  // Only exclusions (`!<glob>`) name no generated path: a pathspec of excludes alone would match everything else.
+  const generated = globs.some((x) => !x.startsWith("!")) ? g(["diff", "--name-only", "--diff-filter=U", "-z", "--", ...globs.map((x) => (x.startsWith("!") ? `:(exclude,glob)${x.slice(1)}` : `:(glob)${x}`))]).split("\0").filter(Boolean) : [];
   const relock: { dir: string; cmd: string; path: string }[] = [];
   // Every path the repair decides is named in the result, even when it ends as the head had it: github re-makes the merge and takes only these from the box.
   const decided = new Set<string>();
