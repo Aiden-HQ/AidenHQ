@@ -30,9 +30,9 @@ side of generated paths and regenerating them. Its wake says what it left.
   command (its AGENTS.md or CI says which), unless the wake says the repo's CI regenerates them: then take the base side only.
 - If the generator command ship used is wrong for this repo, propose the right one with `ship_configure`
   (`generated: { globs, command }`; `{ globs, ci: <workflow file> }` when a workflow in the repo's CI regenerates those paths on the PR).
-- Test only what you resolved by hand: list the conflicted paths (`git diff --name-only --diff-filter=U`) before resolving,
-  and run once the suites of the code paths among them. The base's own changes passed on the base, and a resolution
-  in docs or other text needs no local run: CI checks the push. A one-file text conflict is a few minutes' work.
+- Test only what you changed: the conflicted paths (`git diff --name-only --diff-filter=U` before resolving) plus any file you
+  regenerated or edited after the merge. Run once the suites that use them; config, skills and manifests count as code.
+  The base's own changes passed on the base. A resolution only in prose docs needs no local run: CI checks the push.
 - Commit the merge and push it with the wake's `aidenhq ship push …` line.
 
 **Red required checks.** Read each failed job's failing step with `github_job_log` (`full: true` pages the whole log).
@@ -78,7 +78,7 @@ read with `github_pr_threads` (unresolved threads) and `github_issue_read` (comm
   there.
 - Get green by fixing the code. A check, test or lint rule stays as strict as you found it.
 - Test what the fix touches: from its diff against the wake's head (`git diff --name-only <head>`; for a conflict wake, the
-  paths you resolved by hand, as Conflicts says), run each suite those paths
+  paths Conflicts names), run each suite those paths
   belong to once, its output saved to a file (`… > suite.log 2>&1`), and read the file rather than running it again. A fix round
   never runs the repo's whole local CI (such as `ci-local`); the self-review before the push stays.
 - When the wake lists protected paths and the fix needs one of them: stop and say so on the task. Ship holds the PR for a
