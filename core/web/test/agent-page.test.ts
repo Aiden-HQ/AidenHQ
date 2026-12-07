@@ -84,6 +84,22 @@ describe("agent page", () => {
     expect(posts(sent, "/api/settings/undo")[0]!.body).toEqual({ revision: "rev-1" });
   });
 
+  it("Flow's Overview shows a declared journey: how many are in progress or finished, how long they take, and the open ones first", async () => {
+    const lifecycles = [{ module: "github", name: "pull_request", label: "Pull request", open: 1, finished: 2, medianMs: 40 * 60_000, rows: [
+      { id: "github\u0000\u0000acme/api#3", subject: "acme/api#3", title: "Fix the export", url: "https://github.com/acme/api/pull/3", startedAt: new Date(Date.now() - 3 * 3600_000).toISOString(), endedAt: null },
+      { id: "github\u0000\u0000acme/api#1", subject: "acme/api#1", title: null, url: null, startedAt: "2026-12-01T10:00:00Z", endedAt: "2026-12-01T11:00:00Z" },
+    ] }];
+    kernel((p) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles } : undefined));
+    location.hash = "#/agents/flow";
+    const el = await mount(createElement(FlowView, { onSignIn: () => {} }));
+    expect(el.textContent).toContain("1 in progress · 2 finished · typically 40m to finish");
+    const rows = [...el.querySelectorAll(".flow-list li")].map((li) => li.textContent);
+    expect(rows[0]).toContain("acme/api#3: Fix the export");
+    expect(rows[0]).toContain("In progress for 3h");
+    expect(rows[1]).toContain("Finished in 1h");
+    expect(el.querySelector<HTMLAnchorElement>(".flow-list a")?.getAttribute("href")).toBe("https://github.com/acme/api/pull/3");
+  });
+
   it("checks parallel jobs before saving", async () => {
     const sent = kernel(agentRoutes());
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings", onSignIn: () => {} }));
@@ -275,7 +291,7 @@ describe("Costs", () => {
 describe("Flow", () => {
   const journeys = [{ task: { id: "t1", identifier: "WOR-1", title: "Reply to Sam" }, status: "done", agent: { key: "iris", name: "Iris" }, startedAt: "2026-12-06T08:00:00Z", lastAt: "2026-12-06T09:00:00Z", events: [{ at: "2026-12-06T08:00:00Z", kind: "task.created" }], attempts: 2, failed: 1 }];
   it("counts the period's work and lists the slowest", async () => {
-    kernel((p) => (p.startsWith("/api/flow") ? { journeys } : undefined));
+    kernel((p) => (p.startsWith("/api/flow") ? { journeys, lifecycles: [] } : undefined));
     location.hash = "#/agents/flow";
     const el = await mount(createElement(FlowView, { onSignIn: () => {} }));
     expect(el.textContent).toContain("Started");
@@ -289,7 +305,7 @@ describe("Flow", () => {
       { outcome: "poisoned", at: "2026-12-06T08:00:00Z", scope: "github", subscription: "sub-1", position: "42", detail: "bad payload", resolved: false },
       { outcome: "behind", at: "2026-12-06T07:00:00Z", scope: "slack", subscription: "sub-2", position: null, detail: null, resolved: false },
     ];
-    const sent = kernel((p, m) => (p.startsWith("/api/flow") ? { journeys: [] } : p.startsWith("/api/why") ? { hits } : m === "POST" ? { ok: true } : undefined));
+    const sent = kernel((p, m) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles: [] } : p.startsWith("/api/why") ? { hits } : m === "POST" ? { ok: true } : undefined));
     location.hash = "#/agents/flow";
     const el = await mount(createElement(FlowView, { onSignIn: () => {} }));
     await typeInto(el.querySelector("input[type=search]") as HTMLInputElement, "invoice");
