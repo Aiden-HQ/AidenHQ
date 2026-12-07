@@ -214,7 +214,8 @@ export const TaskCreate = z.object({
 });
 export const TaskCreated = z.object({ id: Id, identifier: z.string() });
 /** `wait`: the wait a reply answers (`TaskWait.wait`, a Needs row's `wait`); if the task no longer waits on it, the reply is refused as stale. */
-export const TaskComment = z.object({ body: z.string().trim().min(1).max(20_000), wait: Id.optional() });
+// `request`: made once per send and resent on a retry, so a chat message is posted once (the chat route's own key).
+export const TaskComment = z.object({ body: z.string().trim().min(1).max(20_000), wait: Id.optional(), request: z.uuid().optional() });
 export const TaskAssign = z.object({ to: z.string(), note: z.string().trim().max(20_000).optional() });
 export const TaskClose = z.object({ as: z.enum(["done", "cancelled"]).default("done") });
 export const TaskAttach = z.object({ name: z.string().min(1).max(200), mime: z.string().min(1).max(100), data: z.string() });

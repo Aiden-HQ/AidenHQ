@@ -58,6 +58,13 @@ test("a settled chat leaves the active list and comes back when reopened", async
   expect(await state()).toMatchObject({ settled: true });
   expect((await x.call("GET", "/api/tasks/:id", { params: { id: chat } })).body).toMatchObject({ chat: { agent: { key: "helper" }, settled: true } });
 
+  // A message sent twice with one request id is posted once.
+  const request = crypto.randomUUID();
+  const say = () => x.call("POST", "/api/tasks/:id/comments", { params: { id: chat }, input: { body: "ping", request } });
+  const [first, again] = [await say(), await say()];
+  expect(again.body).toEqual(first.body);
+  expect((await x.q("select count(*)::int as n from core.comments where task_id = $1 and body = 'ping'", [chat]))[0]?.n).toBe(1);
+  await x.call("POST", "/api/chats/:id/settle", { params: { id: chat }, input: { settled: true } });
   // Bringing it back by hand, and by saying something on it.
   expect((await x.call("POST", "/api/chats/:id/settle", { params: { id: chat }, input: { settled: false } })).body).toEqual({ settled: false });
   expect(await state()).toMatchObject({ settled: false });
