@@ -148,6 +148,9 @@ RUN npm i -g @openai/codex@0.166.0 && npm cache clean --force \
 ENV DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 RUN npm i -g --before=2026-11-21 @anthropic-ai/claude-code@2.1.330 && npm cache clean --force \
  && (cd "$(npm root -g)/@anthropic-ai/claude-code" && node install.cjs) && claude --version | grep -q '^2\.1\.330 '
+# The flags that keep an @path's file out of a model call still work on this version (claude-check.ts).
+COPY core/image/claude-check.ts /tmp/claude-check.ts
+RUN bun /tmp/claude-check.ts && rm /tmp/claude-check.ts
 # Login shells (Codex runs `bash -lc`) reset PATH: put the box's own folders back.
 RUN { echo 'case ":$PATH:" in *:/opt/aidenhq/bin:*) ;; *) PATH="/opt/aidenhq/bin:/opt/rust/cargo/bin:/usr/lib/postgresql/18/bin:$PATH" ;; esac'; \
       echo 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$PATH:$HOME/.local/bin:$HOME/.bun/bin:$HOME/go/bin" ;; esac'; } > /etc/profile.d/aidenhq-path.sh

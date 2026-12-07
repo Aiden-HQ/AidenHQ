@@ -179,7 +179,10 @@ cite them) for any change under `core/`.
   host's token narrowed to one repo in the legacy scope (never the instance repo) and to contents and pull requests
   read, one hour at most, only into the real gh process's environment and only while the session is trusted
   (`/sandbox/git-token`); it is never a write token. An untrusted session (its task's code came from outside the repository) gets no read tools and is never pushed.
-  Enforced by: `core/test/flows/sandbox-gateway.test.ts`, `core/test/flows/code-push.test.ts`, `core/test/sandbox/tools.test.ts`. See ADR 0022.
+  The owner's Claude plan login is mounted only in the launcher's tool-less claude box; a Claude-harness session calls the
+  gateway with its sandbox token.
+  Enforced by: `core/test/flows/sandbox-gateway.test.ts`, `core/test/flows/code-push.test.ts`, `core/test/sandbox/tools.test.ts`,
+  `core/test/flows/claude-argv.test.ts`, `core/test/sandbox/launcher.test.ts`. See ADR 0022.
 - **[R:core.repo-declares-computer]** A repo's coding environment and evidence are declared in its own
   `.aidenhq/computer.yaml`, read at launch from the default-branch head; the core assumes no repo, toolchain or host.
   Enforced by: `core/test/flows/sandbox-decide.test.ts`, `core/test/sandbox/code-session.test.ts`.
