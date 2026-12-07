@@ -50,6 +50,12 @@ export interface RoundDeps {
 
 const OPEN = ["review", "owner", "approved", "claimed", "done"];
 
+/** A repair record that hasn't written the branch yet: an approval wait or a job still running. `done` is the one that finished. */
+const UNFINISHED = ["review", "owner", "approved", "claimed"];
+
+/** How long a filed repair may sit with its record unfinished, or a filing may return no record, before the PR is held for a person. A repair normally finishes in seconds; the box's own job limit is the outer bound, not this. */
+const REPAIR_WAIT_MS = 5 * 60_000;
+
 /** `raw` files a write: the refusal is read whole (its `rule`), which `call`'s error drops. */
 export type Kernel = { call(method: string, path: string, body?: unknown): Promise<any>; raw(method: string, path: string, body?: unknown): Promise<{ status: number; json: any }> };
 
@@ -261,6 +267,40 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
     return "acted" as const;
   };
 
+  // A repair record unfinished, or a filing that never returned a record, past REPAIR_WAIT_MS made no progress: hold the PR for
+  // a person, exactly as a failed repair does, and clear its own in-flight state so nothing waits on it again. This runs before
+  // the branch-write guard: an open repair record there reads as "still writing" and would otherwise return "nothing" every pass.
+  const stalled = async (): Promise<"acted" | undefined> => {
+    // Only a repair the PR still needs is timed: a filing left from before the base moved, or a record whose conflict cleared, is
+    // not a repair to give up on, so its stamp is dropped and the round decides afresh.
+    if (!(v.do === "repair" && f.dirty)) {
+      if (a!.repairFile?.head === pr.head) { a = { ...a!, repairFile: undefined }; d.state.put(a); }
+      return undefined;
+    }
+    const minutes = Math.round(REPAIR_WAIT_MS / 60_000);
+    let why: string | undefined;
+    const repair = a!.repair;
+    if (repair?.head === pr.head) {
+      if (!repair.filedAt) { a = { ...a!, repair: { ...repair, filedAt: new Date().toISOString() } }; d.state.put(a); }
+      else if (Date.now() - Date.parse(repair.filedAt) >= REPAIR_WAIT_MS) {
+        // A record that finished is the normal path, whatever its age: only one still counting as being written has stalled.
+        let state = "unknown";
+        try { state = String((await current(d.kernel, repair.record)).r.state); }
+        catch (e) { d.log("repair record unread", { pr: pr.url, err: (e instanceof Error ? e.message : String(e)).slice(0, 200) }); }
+        if (UNFINISHED.includes(state)) why = `its record stayed ${state}`;
+      }
+    }
+    let filedLost = false;
+    if (!why && a!.repairFile && a!.repairFile.head === pr.head && Date.now() - Date.parse(a!.repairFile.at) >= REPAIR_WAIT_MS) { why = "its filing returned no record"; filedLost = true; }
+    if (!why) return undefined;
+    // Under `generated.ci` the record may still land a push after this hold (a slow job, a queued check): keep it in `repairDone`
+    // so a new head it makes is read against the generated-file workflow below, not taken for ordinary code. Elsewhere nothing needs it.
+    a = { ...a!, repair: undefined, repairFile: undefined, ...(!filedLost && repair && s.generated?.ci ? { repairDone: repair } : {}), did: [...(a!.did ?? []), `ship's repair made no progress at \`${pr.head.slice(0, 12)}\``] };
+    return hold(`ship's repair made no progress (${why}) for ${minutes} minutes`, HOLD.repairStalled(minutes));
+  };
+  const stalledFirst = await stalled();
+  if (stalledFirst) return stalledFirst;
+
   // The adoption's own branch writes, read on a head's first round and while a wake at it is out. A push or repair still being written moves the branch more than once, so nothing is decided on its in-between heads. A fix GitHub refused (a repository rule) holds the PR with GitHub's reason, as a refused enqueue does. A failed read decides nothing this pass.
   const writers = [a.task, a.holder].filter((t): t is string => Boolean(t));
   if (writers.length && (c.wakes > 0 || !String(c.lastRound ?? "").startsWith(pr.head))) {
@@ -311,16 +351,24 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
   const mergeish = ["approve", "enqueue", "merge"].includes(v.do);
   if ((mergeish || v.do === "wait") && s.generated?.ci) {
     const workflow = s.generated.ci;
-    if (a.repair && a.repair.checked !== pr.head && a.ciRegen?.head !== pr.head) {
+    // A repair record kept after its hold (`repairDone`) is read the same way: its push may still be the head under this round,
+    // and a head it made of generated files waits for the repo's workflow exactly as a completed repair's would.
+    const kept = a.repair ?? a.repairDone;
+    if (kept && kept.checked !== pr.head && a.ciRegen?.head !== pr.head) {
       const made = await d.kernel.call("GET", `/v1/objects?ref=${encodeURIComponent(`github:${(pr.headRepo ?? pr.repo).toLowerCase()}@${pr.head}`)}`);
       // The repair may have been filed again by the kernel (a stale close): its re-filing is the one that made the head.
-      if (made?.ours) { const { id } = await current(d.kernel, a.repair.record); if (id !== a.repair.record) a = { ...a, repair: { ...a.repair, record: id } }; }
-      const mine = !!made?.ours && String(made.record) === a.repair.record;
-      const rec = mine ? await d.kernel.call("GET", `/v1/writes/${a.repair.record}`) : undefined;
+      const record = made?.ours ? (await current(d.kernel, kept.record)).id : kept.record;
+      const mine = !!made?.ours && String(made.record) === record;
+      const rec = mine ? await d.kernel.call("GET", `/v1/writes/${record}`) : undefined;
       // The Engineer's answer to the conflict wake is its first fleet head after it; later fleet heads are ordinary fixes.
-      const answer = !mine && !!made?.ours && !!a.repair.woke && !a.repair.answered;
+      const answer = !mine && !!made?.ours && !!kept.woke && !kept.answered;
       const took = mine ? rec?.state === "done" && /took the base side of \d+ generated file/.test(String(rec.outcome?.text ?? "")) : answer;
-      a = { ...a, repair: { ...a.repair, checked: pr.head, ...(answer ? { answered: true } : {}) }, ...(took ? { ciRegen: { head: pr.head, at: new Date().toISOString() } } : {}) };
+      const checked = { ...kept, record, checked: pr.head, ...(answer ? { answered: true } : {}) };
+      a = { ...a, ...(a.repair ? { repair: checked } : { repairDone: checked }), ...(took ? { ciRegen: { head: pr.head, at: new Date().toISOString() } } : {}) };
+      d.state.put(a);
+    } else if (a.repairDone) {
+      // Read at this head already (its `checked` is this head): nothing more the record can say about it.
+      a = { ...a, repairDone: undefined };
       d.state.put(a);
     }
     if (a.ciRegen?.head === pr.head) {
@@ -414,7 +462,8 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
         if (a!.repair?.head === pr.head) {
           const { id, r } = await current(d.kernel, a!.repair.record);
           if (id !== a!.repair.record) { a = { ...a!, repair: { ...a!.repair, record: id } }; d.state.put(a); }
-          if (OPEN.includes(String(r.state))) return "nothing";
+          // Past the bound a still-unfinished record was held above; under it the repair is still running, so nothing moves.
+          if (UNFINISHED.includes(String(r.state))) return "nothing";
           const text = String(r.outcome?.text ?? r.reason ?? "");
           if (r.state === "done" || /^ship-head-moved/.test(text)) return "nothing";
           // Stale with no re-filing (the kernel's own was refused): filed again below against the PR as read now.
@@ -452,9 +501,16 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
         const holder = a!.task || a!.holder ? undefined : await recordTask(d.kernel, pr, a!);
         if (holder) a = { ...a!, holder };
         const r = await fileWrite(d.kernel, { kind: "github.repair", task: a!.task ?? a!.holder, args: { repo: pr.repo, number: pr.number, head: pr.head, generation: a!.generation, base: pr.base, plan: repairPlan(s, f.discovered), ...(retry ? { attempt: 2 } : {}) } });
-        if ("wait" in r) { c.rounds--; return "nothing"; } // a wait spends no round
+        // A wait spends no round, but it is still a filing in flight: a lost answer that never becomes a record holds the PR
+        // after the same bound, rather than being retried silently for a day.
+        if ("wait" in r) {
+          c.rounds--;
+          if (a!.repairFile?.head !== pr.head) { a = { ...a!, repairFile: { head: pr.head, at: new Date().toISOString() } }; d.state.put(a); }
+          return "nothing";
+        }
         if ("refused" in r) return hold(`ship's repair couldn't be filed: ${r.refused}`, HOLD.repair);
-        a = { ...a!, repair: { head: pr.head, record: r.id, ...(retry ? { retried: true } : {}) }, did: [...(a!.did ?? []), `ran the repair (merge \`${pr.base}\`, regenerate) at \`${pr.head.slice(0, 12)}\``] };
+        const filedAt = new Date().toISOString();
+        a = { ...a!, repair: { head: pr.head, record: r.id, filedAt, ...(retry ? { retried: true } : {}) }, repairFile: undefined, did: [...(a!.did ?? []), `ran the repair (merge \`${pr.base}\`, regenerate) at \`${pr.head.slice(0, 12)}\``] };
         return "acted";
       }
       case "fix_ci": {

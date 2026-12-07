@@ -141,3 +141,86 @@ test("a member's conflicting PR says Ship is resolving it while the repair runs,
   assert.match(w.sent.at(-1)!.body, /Resolving a conflict with the base branch\./);
   assert.doesNotMatch(ACK, /rebase/i, "Ship merges the base in; it never rebases a PR's branch");
 });
+
+test("a conflict repair record still open past the bound holds the PR loudly, even while a wake at the head is out", async () => {
+  const w = world();
+  const MIN = 60_000;
+  const assigned: string[][] = [];
+  w.deps.assign = async (_r: string, _n: number, logins: string[]) => void assigned.push(logins);
+  const record = { id: "r1", state: "claimed" };
+  // The record the kernel reads by id is also in the task's work list, as a real kernel lists it: that is what branchWrites sees
+  // while a wake is out, and on its own it returned "nothing" every pass.
+  const work = [{ kind: "github.repair", state: "claimed", args: { generation: 1, repo: "a/b", number: 7, head: H1 } }];
+  w.deps.kernel = withRaw({ call: async (_m: string, path: string) => (path === "/v1/writes/r1" ? record : path.startsWith("/v1/work?task=") ? { records: work } : {}) });
+  // Under the bound: the round still waits, as it always did, with no hold.
+  const fresh = new Date(Date.now() - MIN).toISOString();
+  w.state.put({ ...w.state.get("a/b", 7)!, repair: { head: H1, record: "r1", filedAt: fresh }, counters: { head: H1, wakes: 1, rounds: 1, ci: 0, review: 0, red: {} } } as any);
+  assert.equal(await round(w.deps, w.pr(), { do: "repair", why: "it conflicts with `main`" }, { dirty: true }), "nothing");
+  assert.equal(w.state.get("a/b", 7)!.hold, null);
+  assert.equal(w.sent.length, 0, "a repair still running says nothing new");
+  // Past the bound: the same round holds instead of returning "nothing" for hours.
+  w.state.put({ ...w.state.get("a/b", 7)!, repair: { head: H1, record: "r1", filedAt: new Date(Date.now() - 6 * MIN).toISOString() }, counters: { head: H1, wakes: 1, rounds: 1, ci: 0, review: 0, red: {} } } as any);
+  assert.equal(await round(w.deps, w.pr(), { do: "repair", why: "it conflicts with `main`" }, { dirty: true }), "acted");
+  assert.equal(w.state.get("a/b", 7)!.hold?.kind, "stalled");
+  assert.match(String(w.state.get("a/b", 7)!.hold?.reason), /made no progress .* for 5 minutes/);
+  const body = w.sent.at(-1)!.body;
+  assert.match(body, /made no progress for 5 minutes/);
+  assert.match(body, /A person takes it from here\./);
+  assert.doesNotMatch(body, /Resolving a conflict/);
+  assert.doesNotMatch(body, INTERNAL, "nothing internal reaches the report");
+  assert.deepEqual(assigned, [["me"]], "the member's PR assigns its author, as a failed repair does");
+  // The in-flight repair state is cleared, so the next pass at this head does not re-enter the same wait.
+  assert.equal(w.state.get("a/b", 7)!.repair, undefined);
+  assert.equal(w.state.get("a/b", 7)!.repairFile, undefined);
+  // A repo whose CI regenerates generated files keeps the record: its late push must still be read against that workflow.
+  assert.equal(w.state.get("a/b", 7)!.repairDone, undefined, "no generated-file workflow here");
+});
+
+test("a repair filing that never returned a record holds the PR after the bound instead of retrying silently", async () => {
+  const w = world();
+  const MIN = 60_000;
+  // The kernel answers no record and no read, so a filing reports a wait.
+  w.deps.kernel = withRaw({ call: async (_m: string, path: string) => (path === "/v1/writes" ? { no: "id" } : path.startsWith("/v1/work?task=") ? { records: [] } : {}) });
+  w.state.put({ ...w.state.get("a/b", 7)!, repairFile: { head: H1, at: new Date(Date.now() - 6 * MIN).toISOString() } } as any);
+  assert.equal(await round(w.deps, w.pr(), { do: "repair", why: "it conflicts with `main`" }, { dirty: true }), "acted");
+  assert.equal(w.state.get("a/b", 7)!.hold?.kind, "stalled");
+  assert.match(w.sent.at(-1)!.body, /made no progress for 5 minutes/);
+  assert.equal(w.state.get("a/b", 7)!.repairFile, undefined);
+
+  // A retry of a failed repair: the old record still sits at this head while its re-filing never returns one.
+  const r = world();
+  r.deps.kernel = withRaw({ call: async (_m: string, path: string) => (path === "/v1/writes/r1" ? { id: "r1", state: "failed" } : path.startsWith("/v1/work?task=") ? { records: [] } : path === "/v1/writes" ? { no: "id" } : {}) });
+  r.state.put({ ...r.state.get("a/b", 7)!, repair: { head: H1, record: "r1", filedAt: new Date(Date.now() - 6 * MIN).toISOString(), retried: true }, repairFile: { head: H1, at: new Date(Date.now() - 6 * MIN).toISOString() } } as any);
+  assert.equal(await round(r.deps, r.pr(), { do: "repair", why: "it conflicts with `main`" }, { dirty: true }), "acted");
+  assert.equal(r.state.get("a/b", 7)!.hold?.kind, "stalled");
+  assert.match(r.sent.at(-1)!.body, /made no progress for 5 minutes/);
+});
+
+test("a generated-file repair held past the bound keeps its record, so a late push waits for the repo's workflow, not merges as code", async () => {
+  const state = openState(join(mkdtempSync(join(tmpdir(), "ship-report-ci-")), "state.json"));
+  const H2 = "2".repeat(40);
+  state.put({ repo: "a/b", number: 7, generation: 1, trigger: { kind: "label", event: "e1", actor: "admin1", at: "2026-11-24T01:00:00Z", head: H1 }, owner: { kind: "member", login: "admin1" }, task: "task-1", hold: null } as any);
+  const sent: string[] = [];
+  const runs: { status: string; conclusion: string | null }[] = [{ status: "in_progress", conclusion: null }];
+  // The record is unfinished when the bound passes; its push lands afterwards, as a slow job's would.
+  let rec = { id: "r1", state: "claimed" } as { id: string; state: string; outcome?: { text: string } };
+  const kernel = { call: async (_m: string, path: string) => (path === "/v1/writes/r1" ? rec : path.startsWith("/v1/work?task=") ? { records: [] } : path.startsWith("/v1/objects") ? { ours: true, record: "r1" } : {}) };
+  const deps = {
+    state, kernel: withRaw(kernel), log: () => {}, paused: () => false,
+    settings: () => effective({ repos: { "a/b": { preset: "full", generated: { globs: ["gen/**"], ci: "schema-generate.yml" } } } }, "a/b", { fleet: ["a/b"], listed: [] }),
+    updateBranch: async () => {}, assign: async () => {}, unassign: async () => {}, comment: async (_r: string, _n: number, body: string) => (sent.push(body), 9),
+    gh: async (_m: string, path: string) => (path.includes("/actions/workflows/schema-generate.yml/runs") ? { status: 200, body: { workflow_runs: runs } } : { status: 200, body: {} }),
+  };
+  const pr = (head: string, o: Partial<PrView> = {}): PrView => ({ repo: "a/b", number: 7, url: "https://github.com/a/b/pull/7", head, base: "main", defaultBranch: "main", author: "me", authorBot: false, fork: false, canModify: false, draft: false, state: "open", labels: [], assignees: [], events: [], ...o });
+  state.put({ ...state.get("a/b", 7)!, repair: { head: H1, record: "r1", filedAt: new Date(Date.now() - 6 * 60_000).toISOString() } } as any);
+  assert.equal(await round(deps as any, pr(H1), { do: "repair", why: "it conflicts with `main`" }, { dirty: true, risk: RISK }), "acted");
+  assert.equal(state.get("a/b", 7)!.hold?.kind, "stalled");
+  assert.equal(state.get("a/b", 7)!.repairDone?.record, "r1", "kept for the workflow wait");
+  rec = { id: "r1", state: "done", outcome: { text: "Repaired …: It took the base side of 1 generated file(s) for the repo's CI to regenerate." } };
+  // A new head its late push made is not merged as ordinary code: it waits for the repo's regenerate workflow first.
+  assert.equal(await round(deps as any, pr(H2), { do: "merge" }, { risk: RISK }), "nothing");
+  assert.equal(state.get("a/b", 7)!.ciRegen?.head, H2);
+  runs[0] = { status: "completed", conclusion: "success" };
+  await round(deps as any, pr(H2), { do: "merge" }, { risk: RISK });
+  assert.equal(state.get("a/b", 7)!.repairDone, undefined, "settled once the workflow passed");
+});
