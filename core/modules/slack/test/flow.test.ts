@@ -40,6 +40,8 @@ test("a signed button press and slash command become slack.action and slack.comm
     request: async (url: URL, o: { headers: Record<string, string> }) => {
       // The bot's token and the signed-in account's both name the workspace (team T1).
       if (url.pathname === "/api/auth.test") return reply(["Bearer xoxb-bot-token", "Bearer user-token"].includes(o.headers["authorization"] ?? "") ? { ok: true, team_id: TEAM, url: "https://acme.slack.com/", user_id: "UOWNER" } : { ok: false, error: "invalid_auth" });
+      // The MCP server (the tool refresh lists its tools) is out of reach at once, rather than a reply that never streams.
+      if (url.hostname !== "slack.com") throw new Error(`no fake for ${url.hostname}`);
       // The scope list the account's reconcile asks for: no conversations.
       return reply({ ok: true, channels: [], response_metadata: { next_cursor: "" } });
     },
