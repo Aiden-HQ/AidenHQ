@@ -562,9 +562,27 @@ export const Lifecycle = z.object({
   open: z.number(),
   finished: z.number(),
   medianMs: z.number().nullable(),
+  /** The declared steps that took place, each with how many finished and how long they typically took. */
+  steps: z.array(z.object({ name: z.string(), label: z.string(), n: z.number(), medianMs: z.number().nullable() })),
+  /** The declared waits that took place: what items waited on, how many spans ended and how long they typically lasted. */
+  idle: z.array(z.object({ reason: z.string(), label: z.string(), n: z.number(), medianMs: z.number().nullable() })),
   /** In-progress ones first, the oldest start first, then the newest finished; at most 30. */
   /** `id`: stable per source, account and subject (two accounts may ingest one pull request); `subject` is what reads. */
-  rows: z.array(z.object({ id: z.string(), subject: z.string(), title: z.string().nullable(), url: z.string().nullable(), startedAt: At, endedAt: At.nullable() })),
+  rows: z.array(
+    z.object({
+      id: z.string(),
+      subject: z.string(),
+      title: z.string().nullable(),
+      url: z.string().nullable(),
+      startedAt: At,
+      endedAt: At.nullable(),
+      /** Who started it, as the source says: a person, a bot account, or one of our agents (the manifest says how to tell). */
+      author: z.object({ name: z.string(), kind: z.enum(["human", "bot", "agent"]) }).nullable(),
+      /** The item's steps in order (a step ends where the next begins; the last at the end, or still going) and where it waited on something. */
+      steps: z.array(z.object({ name: z.string(), label: z.string(), startedAt: At, endedAt: At.nullable(), rounds: z.number() })),
+      waits: z.array(z.object({ reason: z.string(), label: z.string(), startedAt: At, endedAt: At.nullable() })),
+    }),
+  ),
 });
 export type Lifecycle = z.infer<typeof Lifecycle>;
 export const Flow = z.object({ journeys: z.array(Journey), lifecycles: z.array(Lifecycle) });

@@ -6,6 +6,7 @@ import { z } from "zod";
 import { CheckResult } from "../../launcher/protocol.ts";
 import { SandboxId, type WorkspaceId } from "../kinds/index.ts";
 import { CHECK_SPEC_KINDS, type CheckSpecKind } from "@aidenhq/core-sdk";
+import { append } from "../events/index.ts";
 import { envelopeUsd, reserveEnvelope, type LimitsOf } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { queuedExpiryMs } from "./decide.ts";
@@ -101,6 +102,11 @@ export type CheckRequest = {
   spec?: Record<string, string>;
 };
 
+/** What a check's events say of it, so a module's journey can place them (`check.started`, `check.finished`): who ran what on which commit, and the short plain values of its spec (a pull request's number, never its text). */
+export function checkFacts(spec: z.infer<typeof CheckSpec>) {
+  return { module: spec.module, run: spec.run, repo: spec.repo, sha: spec.sha, spec: Object.fromEntries(Object.entries(spec.spec).filter(([, v]) => v.length <= 64 && !v.startsWith("{") && !v.startsWith("["))) };
+}
+
 // `limits`: a model check's envelope is reserved at the ask, so a check the install's limits refuse never queues.
 export async function runCheck(store: Store, b: CheckRequest, o: { now?: Date; limits?: LimitsOf } = {}): Promise<SandboxId> {
   const now = o.now ?? new Date();
@@ -120,6 +126,7 @@ export async function runCheck(store: Store, b: CheckRequest, o: { now?: Date; l
       if ("kind" in env) throw new Error(`the check can't start: ${env.why}`);
       await tx.query("update core.sandboxes set envelope = $3 where workspace_id = $1 and id = $2", [b.ws, id, env.id]);
     }
+    await append(tx, b.ws, { source: "core", sourceId: `check.started:${id}`, kind: "check.started", actor: { kind: "system" }, body: { sandbox: id, ...checkFacts(spec) } });
     await tx.query("select pg_notify('sandbox', $1)", [id]);
   });
   return id;

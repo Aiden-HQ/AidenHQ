@@ -13,7 +13,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { resumeWait, serialPass } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { BUILDKIT_IMAGE } from "../../launcher/protocol.ts";
-import { CheckSpec } from "./check.ts";
+import { CheckSpec, checkFacts } from "./check.ts";
 import { BUILD_MS, BuildSpec } from "./prebuild.ts";
 import { checkVerdict, desiredRun, queuedExpiryMs, sandboxStep, type Completion, type ItemOwner, type SandboxEffect, type SandboxState, type StopReason } from "./decide.ts";
 import { SHA, type GitCache } from "./git.ts";
@@ -346,7 +346,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
           [r.workspace_id, r.id, tag ? "ready" : "failed", tag, why],
         );
       }
-      const verdict = r.kind === "check" ? { verdict: receipt?.verdict ?? "error" } : {};
+      const checked = r.kind === "check" ? CheckSpec.safeParse(r.spec) : undefined;
+      const verdict = r.kind === "check" ? { verdict: receipt?.verdict ?? "error", ...(checked?.success ? checkFacts(checked.data) : {}) } : {};
       await event(tx, r, r.kind === "check" ? "check.finished" : r.kind === "build" ? "build.finished" : "sandbox.exited", { gen: r.gen, ...verdict });
       // The wait as it stands now: collect may have moved it to its late wait in the meantime.
       const wait = z.string().nullable().parse(u.rows[0]?.wait);

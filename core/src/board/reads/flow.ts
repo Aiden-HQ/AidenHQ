@@ -18,54 +18,168 @@ const Row = z.object({
   failed: Num,
 });
 
-/** A module's declared journey: the event kind that starts it and the one that ends it, among the events the module and its own connections record. */
-export type JourneyDecl = { module: string; name: string; label: string; start: string; end: string; sources: string[] };
-const Decl = z.record(z.string(), z.object({ label: z.string(), start: z.string(), end: z.string() }));
+/**
+ * A module's declared journey (`journeys:` in its manifest): the event kind that starts it and the one that ends it, among the events the module
+ * and its own connections record. `phases` split it into steps (a step runs from the first event of its kinds to the next step's first event; a
+ * further event of the same step is another round), `waits` are spans where the item waits on something (`reason` is what it waits on, from one
+ * event to another); a step or wait with `where` takes only events whose body holds those values at those dotted paths (`run: code-review`), `subjects` names where a kind that does not carry its subject in its id finds it (a template over the event body, such as
+ * `{resource}#{data.number}`; one `[]` fans out over a list), and `author_kind` is the body path that says an author is an agent.
+ */
+export type JourneyDecl = {
+  module: string;
+  name: string;
+  label: string;
+  start: string;
+  end: string;
+  sources: string[];
+  phases: { name: string; label: string; from: string[]; where: Record<string, string> }[];
+  waits: { reason: string; label: string; from: string[]; to: string[]; where: Record<string, string> }[];
+  subjects: Record<string, string>;
+  authorKind: string | null;
+};
+const kinds = z.array(z.string()).min(1);
+const where = z.record(z.string(), z.string()).default({});
+const Decl = z.record(
+  z.string(),
+  z.object({
+    label: z.string(),
+    start: z.string(),
+    end: z.string(),
+    phases: z.array(z.object({ name: z.string(), label: z.string(), from: kinds, where })).default([]),
+    waits: z.array(z.object({ reason: z.string(), label: z.string(), from: kinds, to: z.array(z.string()).default([]), where })).default([]),
+    subjects: z.record(z.string(), z.string()).default({}),
+    author_kind: z.string().optional(),
+  }),
+);
 /** The journeys the loaded modules declare (a malformed or foreign `journeys:` is left out). */
 export function declaredJourneys(modules: Iterable<{ name: string; manifest: { journeys?: unknown; connections?: Record<string, unknown> | undefined } }>): JourneyDecl[] {
   const out = new Map<string, JourneyDecl>();
   for (const { name: module, manifest: m } of modules) {
     const d = Decl.safeParse(m.journeys);
-    if (d.success) for (const [name, j] of Object.entries(d.data)) out.set(`${module}\0${name}`, { module, name, label: j.label, start: j.start, end: j.end, sources: [module, ...Object.keys(m.connections ?? {})] });
+    if (d.success) for (const [name, j] of Object.entries(d.data)) out.set(`${module}\0${name}`, { module, name, label: j.label, start: j.start, end: j.end, sources: [module, ...Object.keys(m.connections ?? {})], phases: j.phases, waits: j.waits, subjects: j.subjects, authorKind: j.author_kind ?? null });
   }
   return [...out.values()];
 }
 
 const Logged = z.object({ source: z.string(), source_id: z.string(), kind: z.string(), at: z.date(), body: z.unknown() });
-const Body = z.object({ account: z.string().catch(""), url: z.string().optional().catch(undefined), text: z.string().optional().catch(undefined) }).catch({ account: "" });
-// An event's id is `[<account>/]<subject>:<what>[:<more>]` (`acme/api#12:opened`, `acme/api#12:merged:<sha>`): its subject is what comes before the first `:`, once the account's prefix is off.
-const subjectOf = (sourceId: string, account: string) => (account && sourceId.startsWith(`${encodeURIComponent(account)}/`) ? sourceId.slice(encodeURIComponent(account).length + 1) : sourceId).split(":")[0] ?? sourceId;
+const Body = z.record(z.string(), z.unknown()).catch({});
+const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+// An event's id is `[<account>/]<subject>[@<version>]:<what>[:<more>]` (`acme/api#12:opened`, `acme/api#12@3f9c:review.started`): its subject is what comes before the first `:` and `@`, once the account's prefix is off.
+const subjectOf = (sourceId: string, account: string) => ((account && sourceId.startsWith(`${encodeURIComponent(account)}/`) ? sourceId.slice(encodeURIComponent(account).length + 1) : sourceId).split(":")[0] ?? sourceId).split("@")[0] ?? sourceId;
 const text = (v: string | undefined, max: number) => (v ?? "").split("\n")[0]!.replace(/[\p{Cc}\p{Cf}]/gu, " ").trim().slice(0, max);
 
-/** Each declared journey over the window: its subjects (one source's events sharing a subject) in progress or finished, and the median time to finish. Times are when the kernel recorded the events, so a pass that finds both an open and its close dates them together. */
+/** The values at a dotted path of a body; a segment ending in `[]` fans out over a list. */
+function pick(v: unknown, path: string[]): unknown[] {
+  const [head, ...rest] = path;
+  if (head === undefined) return [v];
+  const list = head.endsWith("[]");
+  const next = typeof v === "object" && v !== null && !Array.isArray(v) ? Object.entries(v).find(([k]) => k === (list ? head.slice(0, -2) : head))?.[1] : undefined;
+  return list ? (Array.isArray(next) ? next.flatMap((x) => pick(x, rest)) : []) : pick(next, rest);
+}
+/** The subjects a template names for a body: every `{path}` filled, once per value of a list; none when a path is missing. */
+function subjectsOf(body: Record<string, unknown>, template: string): string[] {
+  let out = [template];
+  for (const token of new Set(template.match(/\{[^}]+\}/g) ?? [])) {
+    const values = pick(body, token.slice(1, -1).split(".")).flatMap((x) => (typeof x === "string" || typeof x === "number" ? [String(x)] : []));
+    out = out.flatMap((t) => values.map((x) => t.replaceAll(token, x)));
+  }
+  return out;
+}
+
+type Seen = { at: Date; kind: string; body: Record<string, unknown> };
+type Item = { id: string; subject: string; title: string | null; url: string | null; author: string | null; bot: boolean; agent: boolean; startedAt: Date; endedAt: Date | null; events: Seen[] };
+const median = (xs: number[]) => {
+  const s = [...xs].sort((a, b) => a - b);
+  return s.length ? (s.length % 2 ? s[(s.length - 1) / 2]! : (s[s.length / 2 - 1]! + s[s.length / 2]!) / 2) : null;
+};
+
+/** One item's steps and waits from its events in order: a step ends where the next begins (the last at the item's end), a wait runs from a `from` event to the next `to`. */
+const fits = (x: { where: Record<string, string> }, e: Seen) => Object.entries(x.where).every(([path, v]) => pick(e.body, path.split(".")).includes(v));
+function shape(d: JourneyDecl, it: Item) {
+  const phases: { name: string; label: string; startedAt: Date; endedAt: Date | null; rounds: number }[] = [];
+  const waits: { reason: string; label: string; startedAt: Date; endedAt: Date | null }[] = [];
+  for (const e of it.events) {
+    const p = d.phases.find((x) => x.from.includes(e.kind) && fits(x, e));
+    const last = phases.at(-1);
+    if (p && last?.name === p.name) last.rounds++;
+    else if (p) {
+      if (last) last.endedAt = e.at;
+      phases.push({ name: p.name, label: p.label, startedAt: e.at, endedAt: null, rounds: 1 });
+    }
+    for (const w of d.waits) {
+      const open = waits.findLast((x) => x.reason === w.reason && !x.endedAt);
+      if (open && w.to.includes(e.kind) && fits(w, e)) open.endedAt = e.at;
+      else if (!open && w.from.includes(e.kind) && fits(w, e)) waits.push({ reason: w.reason, label: w.label, startedAt: e.at, endedAt: null });
+    }
+  }
+  if (it.endedAt) for (const x of [...phases, ...waits]) x.endedAt ??= it.endedAt;
+  return { phases, waits };
+}
+
+/** Each declared journey over the window: its subjects (events of a source sharing a subject) in progress or finished, the median time to finish, and where the time went. Times are when the kernel recorded the events, so a pass that finds both an open and its close dates them together. */
 export async function lifecycles(tx: Tx, ws: WorkspaceId, decls: JourneyDecl[], since: Date): Promise<Lifecycle[]> {
   const out: Lifecycle[] = [];
   for (const d of decls) {
     if (!d.sources.length) continue;
-    const { rows } = await tx.query("select source, source_id, kind, at, body from events.log where workspace_id = $1 and at >= $2 and kind in ($3, $4) and source = any($5) order by position", [ws, since, d.start, d.end, d.sources]);
-    const subjects = new Map<string, { id: string; subject: string; title: string | null; url: string | null; startedAt: Date; endedAt: Date | null }>();
+    const ends = [d.start, d.end];
+    const between = [...d.phases.flatMap((p) => p.from), ...d.waits.flatMap((w) => [...w.from, ...w.to])].filter((k) => !ends.includes(k));
+    // The start and the end are the declaring module's own; the steps and waits between may be any module's events about the same subject.
+    const { rows } = await tx.query("select source, source_id, kind, at, body from events.log where workspace_id = $1 and at >= $2 and ((kind = any($3) and source = any($4)) or kind = any($5)) order by position", [ws, since, ends, d.sources, [...new Set(between)]]);
+    const items = new Map<string, Item>();
     for (const r of rows) {
       const e = Logged.parse(r);
-      const b = Body.parse(e.body);
-      const subject = subjectOf(e.source_id, b.account);
-      const key = `${e.source}\0${b.account}\0${subject}`;
-      const have = subjects.get(key);
-      if (e.kind === d.start && !have) subjects.set(key, { id: key, subject, title: text(b.text, 120) || null, url: b.url?.startsWith("https://") ? b.url : null, startedAt: e.at, endedAt: null });
-      else if (e.kind === d.end && have && !have.endedAt) have.endedAt = e.at;
+      const body = Body.parse(e.body);
+      const account = str(body["account"]) ?? "";
+      const template = d.subjects[e.kind];
+      const subjects = template ? subjectsOf(body, template) : [subjectOf(e.source_id, account)];
+      const own = d.sources.includes(e.source);
+      for (const subject of subjects) {
+        const key = subject;
+        let it = items.get(key);
+        if (e.kind === d.start && own && !it) {
+          const kind = d.authorKind ? pick(body, d.authorKind.split(".")).find((x) => typeof x === "string") : undefined;
+          const url = str(body["url"]);
+          it = { id: `${e.source}\0${account}\0${subject}`, subject, title: text(str(body["text"]), 120) || null, url: url?.startsWith("https://") ? url : null, author: text(str(body["author"]), 80) || null, bot: body["bot"] === true, agent: kind === "agent", startedAt: e.at, endedAt: null, events: [] };
+          items.set(key, it);
+        }
+        if (!it || it.endedAt) continue;
+        if (e.kind === d.end && own) it.endedAt = e.at;
+        else it.events.push({ at: e.at, kind: e.kind, body });
+      }
     }
-    const all = [...subjects.values()];
+    const all = [...items.values()];
     const open = all.filter((s) => !s.endedAt).sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime());
     const done = all.filter((s) => s.endedAt).sort((a, b) => b.endedAt!.getTime() - a.endedAt!.getTime());
-    const spans = done.map((s) => s.endedAt!.getTime() - s.startedAt.getTime()).sort((a, b) => a - b);
-    const mid = spans.length ? (spans.length % 2 ? spans[(spans.length - 1) / 2]! : (spans[spans.length / 2 - 1]! + spans[spans.length / 2]!) / 2) : null;
+    const spans = done.map((s) => s.endedAt!.getTime() - s.startedAt.getTime());
+    const shaped = new Map(all.map((s) => [s.id, shape(d, s)]));
+    const durations = (xs: { startedAt: Date; endedAt: Date | null }[]) => xs.flatMap((x) => (x.endedAt ? [x.endedAt.getTime() - x.startedAt.getTime()] : []));
     out.push({
       module: d.module,
       name: d.name,
       label: d.label,
       open: open.length,
       finished: done.length,
-      medianMs: mid,
-      rows: [...open, ...done].slice(0, 30).map((s) => ({ id: s.id, subject: s.subject, title: s.title, url: s.url, startedAt: iso(s.startedAt), endedAt: s.endedAt ? iso(s.endedAt) : null })),
+      medianMs: median(spans),
+      steps: d.phases.map((p) => ({ name: p.name, label: p.label, ...(() => { const xs = durations([...shaped.values()].flatMap((x) => x.phases.filter((b) => b.name === p.name))); return { n: xs.length, medianMs: median(xs) }; })() })).filter((s) => s.n),
+      idle: [...new Set(d.waits.map((w) => w.reason))].map((reason) => {
+        const ws_ = [...shaped.values()].flatMap((x) => x.waits.filter((w) => w.reason === reason));
+        const xs = durations(ws_);
+        return { reason, label: ws_[0]?.label ?? reason, n: xs.length, medianMs: median(xs) };
+      }).filter((s) => s.n),
+      rows: [...open, ...done].slice(0, 30).map((s) => {
+        const sh = shaped.get(s.id)!;
+        return {
+          id: s.id,
+          subject: s.subject,
+          title: s.title,
+          url: s.url,
+          startedAt: iso(s.startedAt),
+          endedAt: s.endedAt ? iso(s.endedAt) : null,
+          author: s.author ? { name: s.author, kind: s.agent ? ("agent" as const) : s.bot ? ("bot" as const) : ("human" as const) } : null,
+          steps: sh.phases.map((p) => ({ name: p.name, label: p.label, startedAt: iso(p.startedAt), endedAt: p.endedAt ? iso(p.endedAt) : null, rounds: p.rounds })),
+          waits: sh.waits.map((w) => ({ reason: w.reason, label: w.label, startedAt: iso(w.startedAt), endedAt: w.endedAt ? iso(w.endedAt) : null })),
+        };
+      }),
     });
   }
   return out;

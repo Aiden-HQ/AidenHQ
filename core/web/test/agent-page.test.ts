@@ -105,9 +105,9 @@ describe("agent page", () => {
   });
 
   it("Flow's Overview shows a declared journey: how many are in progress or finished, how long they take, and the open ones first", async () => {
-    const lifecycles = [{ module: "github", name: "pull_request", label: "Pull request", open: 1, finished: 2, medianMs: 40 * 60_000, rows: [
-      { id: "github\u0000\u0000acme/api#3", subject: "acme/api#3", title: "Fix the export", url: "https://github.com/acme/api/pull/3", startedAt: new Date(Date.now() - 3 * 3600_000).toISOString(), endedAt: null },
-      { id: "github\u0000\u0000acme/api#1", subject: "acme/api#1", title: null, url: null, startedAt: "2026-12-01T10:00:00Z", endedAt: "2026-12-01T11:00:00Z" },
+    const lifecycles = [{ module: "github", name: "pull_request", label: "Pull request", open: 1, finished: 2, medianMs: 40 * 60_000, steps: [], idle: [], rows: [
+      { id: "github\u0000\u0000acme/api#3", subject: "acme/api#3", title: "Fix the export", url: "https://github.com/acme/api/pull/3", startedAt: new Date(Date.now() - 3 * 3600_000).toISOString(), endedAt: null, author: null, steps: [], waits: [] },
+      { id: "github\u0000\u0000acme/api#1", subject: "acme/api#1", title: null, url: null, startedAt: "2026-12-01T10:00:00Z", endedAt: "2026-12-01T11:00:00Z", author: null, steps: [], waits: [] },
     ] }];
     kernel((p) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles } : undefined));
     location.hash = "#/agents/flow";
@@ -118,6 +118,39 @@ describe("agent page", () => {
     expect(rows[0]).toContain("In progress for 3h");
     expect(rows[1]).toContain("Finished in 1h");
     expect(el.querySelector<HTMLAnchorElement>(".flow-list a")?.getAttribute("href")).toBe("https://github.com/acme/api/pull/3");
+  });
+
+  it("Flow shows each pull request's step, author and what it waits on, and the Steps dialog draws its steps and waits", async () => {
+    const t = (hoursAgo: number) => new Date(Date.now() - hoursAgo * 3600_000).toISOString();
+    const lifecycles = [{ module: "github", name: "pull_request", label: "Pull request", open: 2, finished: 0, medianMs: null,
+      steps: [{ name: "open", label: "Open", n: 1, medianMs: 3600_000 }, { name: "ai_review", label: "AI review", n: 1, medianMs: 2 * 3600_000 }],
+      idle: [{ reason: "checks", label: "Waiting on checks", n: 2, medianMs: 3600_000 }],
+      rows: [
+        { id: "a", subject: "acme/api#3", title: "Fix the export", url: null, startedAt: t(5), endedAt: null, author: { name: "aiden-bot", kind: "agent" },
+          steps: [{ name: "open", label: "Open", startedAt: t(5), endedAt: t(4), rounds: 1 }, { name: "ai_review", label: "AI review", startedAt: t(4), endedAt: null, rounds: 2 }],
+          waits: [{ reason: "checks", label: "Waiting on checks", startedAt: t(3), endedAt: null }] },
+        { id: "b", subject: "acme/api#4", title: null, url: null, startedAt: t(1), endedAt: null, author: { name: "dependabot[bot]", kind: "bot" }, steps: [], waits: [] },
+      ] }];
+    kernel((p) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles } : undefined));
+    location.hash = "#/agents/flow";
+    const el = await mount(createElement(FlowView, { onSignIn: () => {} }));
+    expect(el.textContent).toContain("2 in progress (1 waiting)");
+    expect(el.textContent).toContain("Slowest step: AI review, typically 2h.");
+    expect(el.textContent).toContain("Longest wait: waiting on checks, typically 1h.");
+    const rows = [...el.querySelectorAll(".flow-list li")];
+    expect(rows[0]!.textContent).toContain("Agent");
+    expect(rows[0]!.textContent).toContain("AI review · waiting on checks for 3h");
+    expect(rows[1]!.textContent).toContain("Bot");
+    // Only an item with steps or waits has a Steps button.
+    expect(el.querySelectorAll("button[aria-label^='Steps of']")).toHaveLength(1);
+    await act(async () => (el.querySelector("button[aria-label='Steps of acme/api#3']") as HTMLButtonElement).click());
+    const dialog = document.querySelector("dialog")!;
+    expect(dialog.textContent).toContain("Agent: aiden-bot");
+    const lines = [...dialog.querySelectorAll(".flow-wf-row")].map((r) => r.textContent ?? "");
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toMatch(/^Open.*1h$/);
+    expect(lines[1]).toMatch(/^AI review.*4h so far · 2 rounds$/);
+    expect(lines[2]).toMatch(/^Waiting on checks.*3h so far$/);
   });
 
   it("checks parallel jobs before saving", async () => {

@@ -627,7 +627,7 @@ const Provides = z.array(z.enum(["publish_facts", "review_gate", "security_prs",
 // Who may publish where, enforced by the kernel over its own tables: work created or held (itself or an ancestor) by an
 // agent granted `holder_tool` publishes only where the install's security fix PRs may go (product-only).
 const PublishScope = z.strictObject({ holder_tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "connection.tool") });
-// Keys the module ports (phase 3b) carry until their owners (the code host, the service placement, Flow) replace them.
+// Keys the module ports (phase 3b) carry until their owners (the code host, the service placement) replace them. `journeys` is read by the Board's Flow (board/reads/flow.ts, which skips a malformed one).
 const portShape = { journeys: Later, codehost: Later, isolation: Later };
 const LATER_KEYS = Object.keys({ pages: Pages, ...laterShape, ...portShape });
 
