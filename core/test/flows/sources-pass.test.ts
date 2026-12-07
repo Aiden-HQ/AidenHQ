@@ -430,6 +430,25 @@ test("a history refusal's streak survives the live page that commits before it",
     expect(backoffMs).toBeLessThan(31 * MIN);
   }), 60_000);
 
+test("a resync after an authorization wait replaces the cursor, never reads the wait as a reconnect", () =>
+  run({ historyDays: 7 }, async (s, v) => {
+    v.earliest = s.now().getTime() - DAY;
+    v.add("c1", "old", s.now().getTime() - 2 * HOUR);
+    await s.connect();
+    await until("the scope needs a resync", async () => (await s.scope())?.state === "needs_resync");
+    // A refusal lands while the scope waits on its resync: the authorization streak sits on a scope whose cursor is dead.
+    await s.w.q(
+      `update core.source_scopes set auth = '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/settings/connections?connect=test","fails":3,"walk":"live"}', fails = 3 where scope = 'c1'`,
+    );
+    // The owner's Resync replaces the cursor and schedules the walk: it does not merely clear the wait and stay put.
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    await until("the resync walks the gap", async () => (await s.scope())?.state === "live" && (await s.scope()).live_run === null);
+    const after = await s.scope();
+    expect(after.auth).toBeNull();
+    expect(after.live).not.toBeNull();
+    expect((await s.dispositions()).map((d) => d.outcome)).toContain("resynced");
+  }), 60_000);
+
 test("removed scope with retire: purge deletes its rows; keep keeps them", () =>
   run({ scopes: [{ scope: "c1", retire: "purge" }, { scope: "c2", retire: "keep" }], bulk: true }, async (s, v) => {
     await s.connect();

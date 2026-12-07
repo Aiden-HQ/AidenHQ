@@ -541,8 +541,8 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   if (!s) return refuse("unknown_scope", "no such scope");
   // An explicit reset of a scope waiting on the owner to authorize it: it polls again at its normal cadence, nothing else. A
   // scope partway through a history walk still says `history` while backed off, so the authorization wait, not the state,
-  // decides.
-  if (s.state === "needs_authorization" || backedOff(s)) {
+  // decides. `needs_resync` comes first: its cursor must be replaced, never read as a reconnect.
+  if (s.state !== "needs_resync" && (s.state === "needs_authorization" || backedOff(s))) {
     await resumeAuthorized(deps, ws, source, account, scope);
     return;
   }

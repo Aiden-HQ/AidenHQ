@@ -146,7 +146,8 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       Source,
       `select s.source, s.account, s.scope, s.state, s.fails, left(s.last_error, 300) as last_error, s.polled_at, s.auth from core.source_scopes s
        join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
-       where s.workspace_id = $1 and a.disconnected_at is null and (s.state in ('needs_resync', 'needs_authorization') or (s.state <> 'retired' and s.fails >= ${SOURCE_FAILS}))
+       where s.workspace_id = $1 and a.disconnected_at is null
+         and (s.state in ('needs_resync', 'needs_authorization') or s.auth is not null or (s.state <> 'retired' and s.fails >= ${SOURCE_FAILS}))
        order by s.source, s.account, s.scope`,
       [ws],
     ),

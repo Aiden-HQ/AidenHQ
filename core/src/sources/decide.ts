@@ -252,8 +252,10 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     }
     case "expired": {
       if (!mine || !running(s) || !s.live) return { refused: "superseded" };
+      // A cursor that can no longer be listed is its own wait (the owner's resync): the authorization streak that led here
+      // is spent, so the resync replaces the cursor rather than reading the stale wait as a reconnect.
       return {
-        state: { ...s, state: "needs_resync", liveRun: null, nextAt: null, history: null },
+        state: { ...s, state: "needs_resync", liveRun: null, nextAt: null, history: null, auth: null, fails: 0 },
         effects: [
           { kind: "disposition", d: { outcome: "window_expired", why: e.why, detail: { from: e.from, to: e.to } } },
           { kind: "event", event: "source.resync_needed", body: { from: e.from, to: e.to } },

@@ -1,5 +1,5 @@
 import { z, isoZ, DAY_MS, type Cursor, type Item, type Json, type Page } from "@aidenhq/core-sdk";
-import { boardNeed, NeedsAuthorization, sec, type Read, type Tuning } from "./api.ts";
+import { forbiddenNeed, NeedsAuthorization, sec, type Read, type Tuning } from "./api.ts";
 import { dig, isRec, list, str, type Row } from "./json.ts";
 import { isContentRefusal, issuePeople, issueRow, itemRow } from "./rows.ts";
 
@@ -120,12 +120,14 @@ export async function orgFetch(org: string, read: Read, tuning: Tuning = {}): Pr
     const r = await gh.graphql("board_items", { org, number, after: b || null }, { partial: true });
     const conn = dig(r.data, "organization", "projectV2", "items");
     // A board the account can no longer read answers 200 with a null project: that is no empty board, so nothing is removed.
-    // A FORBIDDEN (the App installed on the org without Projects: read, or its access withdrawn) is the owner's to fix, not
-    // another pass's, so it is an authorization need the scheduler backs off. A NOT_FOUND is a board that is gone, an
-    // ordinary failure. Only the per-item content refusals are tolerated.
+    // A FORBIDDEN (the org's SSO, its OAuth-app policy or IP allow-list, or the signed-in account's access withdrawn) is the
+    // owner's to fix, not another pass's, so it is an authorization need the scheduler backs off, keeping GitHub's own
+    // reason and page. A NOT_FOUND is a board that is gone, an ordinary failure. Only the per-item content refusals are
+    // tolerated.
     if (!isRec(conn) || r.errors.some((e) => !isContentRefusal(e))) {
       const detail = JSON.stringify(r.errors).slice(0, 200);
-      if (r.errors.some((e) => dig(e, "type") === "FORBIDDEN") || (!isRec(conn) && !r.errors.length)) throw new NeedsAuthorization(boardNeed(org, `the GitHub App cannot read board ${project}: ${detail}`));
+      const forbidden = r.errors.find((e) => dig(e, "type") === "FORBIDDEN");
+      if (forbidden) throw new NeedsAuthorization(forbiddenNeed(forbidden, `the credential cannot read board ${project}: ${detail}`, org));
       throw new Error(`GitHub answered no items for board ${project}: ${detail}`);
     }
     const refused = new Set(r.errors.filter(isContentRefusal).map((e) => Number(dig(e, "path", list(dig(e, "path")).length - 2))));

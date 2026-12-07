@@ -189,10 +189,18 @@ test("fleet_status names a routine whose schedule stopped, a paused routine, an 
     );
   await scope("a1", "messages", "live", 3);
   await scope("a1", "channels", "needs_resync", 0);
+  // A history walk backed off while its live read still succeeds: `fails` is 1 (a live page resets it) but `auth` carries the wait.
+  await w.q(
+    `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history, history_days, every_ms, fails, last_error, next_at, auth)
+     values ($1, 'slack', 'a1', 'archive', 'history', 'keep', '{}', now(), '{}', 7, 60000, 1, 'Bad credentials', now() + interval '30 minutes',
+             '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/settings/connections?connect=slack","fails":3,"walk":"history"}')`,
+    [w.ws],
+  );
   await scope("a1", "users", "live", 0);
   await scope("a2", "messages", "live", 5);
   const s = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(Date.now() + 30 * 60_000)));
-  expect(s.failing_sources.items.map((f) => `${f.account}/${f.scope} ${f.state} ${f.last_error ?? ""}`.trim())).toEqual(["a1/channels needs_resync", "a1/messages live 401 invalid_auth"]);
+  expect(s.failing_sources.items.map((f) => `${f.account}/${f.scope} ${f.state} ${f.last_error ?? ""}`.trim())).toEqual(["a1/archive history Bad credentials", "a1/channels needs_resync", "a1/messages live 401 invalid_auth"]);
+  expect(s.failing_sources.items[0]?.auth).toMatchObject({ cause: "expired", url: "https://board.example/#/settings/connections?connect=slack" });
   expect(s.missed_routines.items.map((r) => r.routine)).toEqual(["m.late"]);
   expect(s.paused_routines).toEqual({ items: [{ routine: "m.held", agent: "b", schedule: expect.any(String), paused_rev: 0 }], more: false });
   expect(s.failing_agents).toEqual({ items: [{ name: "b", last_why: expect.stringContaining("the vendor refused the key") }], more: false });

@@ -66,9 +66,10 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   on once (file your hold naming "paused before the move" and the check that releases it: its cause fixed, or the chief of
   staff saying it stays paused), so no routine stays paused forgotten.
 - `failing_sources` (a connected source whose last 3 passes failed, that lost its place: `needs_resync`, or that waits on
-  the owner: `needs_authorization`): the runner already repairs a bad cursor, so what is left is a judgement. A
-  `needs_authorization` row carries `auth` (the provider's own words and the connect/authorize link): send the owner that
-  one line, with the link, and say the source retries on a backoff until they reconnect or reset it. Otherwise read
+  the owner: `needs_authorization`): the runner already repairs a bad cursor, so what is left is a judgement. A row with
+  `auth` set (the `needs_authorization` state, or a history walk backed off while its live read still succeeds) carries
+  the provider's own words and the connect/authorize link: send the owner that one line, with the link, and say the
+  source retries on a backoff until they reconnect or reset it. Otherwise read
   `last_error`: a refused or expired credential, or `needs_resync` (the owner's Resync on the Board's Sources page restarts
   it), goes to the chief of staff once, naming the source and account, since reconnecting is the owner's; a vendor outage
   gets a `remind_at` check; anything else is a product bug.

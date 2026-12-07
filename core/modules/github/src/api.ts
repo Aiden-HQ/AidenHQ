@@ -59,7 +59,7 @@ const deniedWhole = (body: unknown): boolean => {
 // The need a GraphQL `FORBIDDEN` means: an org's SSO, its IP allow-list or OAuth-app policy, or a plain refusal. `org` is
 // the organization the query named (its `org` variable), used only when the message does not name one itself: a bare word
 // in a sentence ("organization SAML enforcement") is never read as a login.
-function forbiddenNeed(error: unknown, text: string, org?: unknown): AuthNeed {
+export function forbiddenNeed(error: unknown, text: string, org?: unknown): AuthNeed {
   const message = str(dig(error, "message")) || text;
   const extensions = dig(error, "extensions");
   const ext = isRec(extensions) ? extensions : {};
@@ -69,10 +69,6 @@ function forbiddenNeed(error: unknown, text: string, org?: unknown): AuthNeed {
   if (ext["ip_allow_list_failure"] === true) return { cause: "restricted", message, ...(who ? { url: `https://github.com/orgs/${who}/settings/security` } : {}) };
   return { cause: sso ? "sso" : "restricted", message, ...(who ? { url: sso ? `https://github.com/orgs/${who}/sso` : `https://github.com/orgs/${who}/settings/oauth_application_policy` } : {}) };
 }
-
-// A Projects board the credential may no longer read (the App is not installed on the org, or lacks Projects: read) answers
-// a null project: the owner's fix is the org's App installation, not another pass.
-export const boardNeed = (org: string, message: string): AuthNeed => ({ cause: "app_not_installed", message, url: `https://github.com/organizations/${org}/settings/installations` });
 
 const API = "https://api.github.com";
 const REST_HEADERS = { accept: "application/vnd.github+json", "user-agent": "aidenhq", "x-github-api-version": "2022-11-28" };

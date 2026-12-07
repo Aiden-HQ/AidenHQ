@@ -477,7 +477,7 @@ test("a GraphQL SSO refusal names the org the query asked for, never a word from
     expect((await s.scope("org:o")).auth).toMatchObject({ cause: "sso", url: "https://github.com/orgs/o/sso" });
   }));
 
-test("a board the credential may no longer read is an authorization need, not a failed pass", () =>
+test("a board the credential may no longer read is an authorization need with GitHub's own reason, not a failed pass", () =>
   run({ orgs: ["o"] }, async (s) => {
     serveOrg(s, tape("org.input.json"));
     await s.connect();
@@ -492,7 +492,7 @@ test("a board the credential may no longer read is an authorization need, not a 
     }
     const waiting = await s.scope("org:o");
     expect(waiting.state).toBe("needs_authorization");
-    expect(waiting.auth).toMatchObject({ cause: "app_not_installed", url: "https://github.com/organizations/o/settings/installations" });
+    expect(waiting.auth).toMatchObject({ cause: "restricted", message: expect.stringContaining("Resource not accessible by integration"), url: "https://github.com/orgs/o/settings/oauth_application_policy" });
     // Nothing was marked removed by the unreadable board.
     expect(await s.w.q("select item_id, removed from src_github.project_item order by item_id")).toEqual(before);
   }));
