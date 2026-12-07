@@ -5,7 +5,8 @@
 //            commits start the quiet spell over; a close that never landed sends the reminder again.
 //   sweep    once a day, the merged or closed PRs' head branches of the repos Ship works, each deleted at its tip.
 //   waiting  PRs whose next step waits on time, not an event: a merge asked long enough ago to ask again, a re-run past its
-//            grace, a PR not rounded for a while (checks pending long enough are looked at for wedged jobs).
+//            grace, a repair still under way past its five minutes (it holds), a PR not rounded for a while (checks pending
+//            long enough are looked at for wedged jobs).
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
 import { CLOSE, DELETE_BRANCH, NOTE, readFacts, sweepPage } from "./codehost.ts";
@@ -138,7 +139,8 @@ async function waiting(q: Query, ctx: HostApi, position: string, cfg: Cfg): Prom
     `update adoptions set rounded_at = now() where (repo, number) in (
        select a.repo, a.number from adoptions a where a.state = 'active' and a.repo = any($1)
          and (a.merge_asked_at < now() - interval '${MERGE_WAIT}' or a.rounded_at is null or a.rounded_at < now() - interval '30 minutes'
-              or exists (select 1 from asks k where k.repo = a.repo and k.number = a.number and k.head = a.head and k.kind = 'rerun' and k.at < now() - interval '3 minutes' and (a.rounded_at is null or a.rounded_at < k.at + interval '3 minutes')))
+              or exists (select 1 from asks k where k.repo = a.repo and k.number = a.number and k.head = a.head and k.kind = 'rerun' and k.at < now() - interval '3 minutes' and (a.rounded_at is null or a.rounded_at < k.at + interval '3 minutes'))
+              or exists (select 1 from repairs p where p.repo = a.repo and p.number = a.number and p.head = a.head and p.phase in ('check', 'apply') and p.started_at < now() - interval '5 minutes'))
        order by a.rounded_at nulls first limit ${WAITING_PER_TICK})
      returning repo, number`,
     [repos],

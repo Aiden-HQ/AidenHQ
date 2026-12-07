@@ -334,7 +334,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       connections: { decls: () => (m ? declsOf(m.registry.modules.values(), https) : []) },
       providers: o.providers ?? [],
       ...(o.provider ? { provider: o.provider(store) } : {}),
-      ...(m ? { added: m.added, setup: setupPort(m, settings, p.writes), secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value), share: (_ws, set, unset) => m.shareSecrets(set, unset) } } : {}),
+      ...(m ? { added: m.added, setup: setupPort(m, settings, p.writes), secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value) } } : {}),
     }),
     ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws) }, fetch: o.library.fetch, root: o.library.root }) : []),

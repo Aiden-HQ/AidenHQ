@@ -64,12 +64,13 @@ pages:
     view: ui://ship/page
     tools: [ship_config, ship_configure, ship_status]
     settings: [ship, ship_paused]
-# Ship's own calls outside an attempt. The merge is the code host's gated write (`tools.gated`): its merge rule at the head
-# Ship names is checked at intent and again right before sending, so it goes with no agent and no review.
+# Ship's own calls outside an attempt. The merge, the conflict repair and its upkeep writes are the code host's gated writes
+# (`tools.gated`): each is bound to the head Ship names and checked at intent and again right before sending, so they go with
+# no agent and no review (src/repair.ts for the repair).
 calls:
   as: ship
   paused_by: ship_paused
-  github: [pr_state, repo_permission, workflow_run, pr_merge, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_close, branch_sweep, branch_delete]
+  github: [pr_state, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_close, branch_sweep, branch_delete]
 agents:
   ship:
     name: Sam
@@ -79,7 +80,7 @@ agents:
     skills: []
     connections:
       ship: [ship_config, ship_status, ship_configure]
-      github: [github_issue_read, pr_close, pr_state, repo_permission, workflow_run, pr_merge, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, branch_sweep, branch_delete]
+      github: [github_issue_read, pr_close, pr_state, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, branch_sweep, branch_delete]
       apps?: [app_view, web_view]
     teammate:
       job: Release manager
@@ -94,11 +95,11 @@ ticks:
     schedule: "* * * * *"
 subscribes:
   # The core's own task events: a fix task's id is learned from its marker (the push gate's `filedOn`).
-  # A fix task that ended rounds its PR again (its fix may have pushed nothing).
+  # A fix task that ended rounds its PR again (its fix may have pushed nothing); so does Ship's repair check ending.
   core:
     handler: on_task
     filter:
-      kind: [task.created, task.done, task.cancelled]
+      kind: [task.created, task.done, task.cancelled, check.finished]
   github:
     handler: on_github
     filter:
@@ -128,14 +129,15 @@ subscribes:
     filter:
       kind: [ship.tick, call.outcome]
 # The deterministic repair, no model and no credential: the PR's head merged with its base, generated paths and conflicted
-# lockfiles regenerated. base: the base tip; merge_base: the head's merge base with it; base_ref: its name; plan: { globs,
-# commands }; attempt: 2 is the one retry of a run that didn't finish.
+# lockfiles regenerated (recipe/repair.ts; src/repair.ts starts it and reads what it kept with checks.kept). base: the base
+# tip; merge_base: the head's merge base with it; base_ref: its name; plan: { globs, commands }; attempt: 2 is the one retry
+# of a run that didn't finish.
 checks:
   ship-repair:
     recipe: recipe
     argv: [node, /aidenhq-judge/repair.ts]
     timeout_min: 30
     title: ship's repair
-    spec: { base: sha, merge_base: sha, base_ref: text, plan: json, attempt: int }
+    spec: { base: sha, merge_base: merge_base, base_ref: text, plan: json, attempt: int }
     result: true
     keep: true

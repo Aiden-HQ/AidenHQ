@@ -11,6 +11,7 @@
 //   tick       the daily duties (quiet PRs, the branch sweep) and the PRs waiting on time (duties.ts).
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
+import { repairConflict } from "./repair.ts";
 import { ASSIGN, isMember, MERGE, NOTE, readFacts, RERUN, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
 import { decide, statusLine, wanted, type Ask, type Book, type Decision, type Fix } from "./round.ts";
@@ -82,7 +83,7 @@ const WORDS: Record<Fix, string> = {
   review: "members' review comments or code review's findings are unanswered: address each and reply",
 };
 
-function fixTask(e: Ev, n: number, at: { head: string; generation: number }, fix: Fix, s: Settings): Extract<Effect, { kind: "create_task" }> {
+function fixTask(e: Ev, n: number, at: { head: string; generation: number }, fix: Fix, s: Settings, words?: string): Extract<Effect, { kind: "create_task" }> {
   const { head } = at;
   const guard = s.protected.length ? ` Do not change these paths: ${s.protected.join(", ")}.` : "";
   // The repo's generated paths take the base side in a conflict and are made again, not merged by hand.
@@ -92,7 +93,8 @@ function fixTask(e: Ev, n: number, at: { head: string; generation: number }, fix
     kind: "create_task",
     agent: ENGINEER,
     title: `Ship: fix ${fix} on ${e.repo}#${n}`,
-    body: `Ship works ${url(e.repo, n)} (head ${head.slice(0, 12)}): ${WORDS[fix]}.${gen} Check the branch out and publish to that same branch with code_session; do not open a new PR. Follow your ship skill.${guard}`,
+    // After Ship's own repair, the words say what it left (they name the generated files too).
+    body: `Ship works ${url(e.repo, n)} (head ${head.slice(0, 12)}): ${words ?? `${WORDS[fix]}.${gen}`} Check the branch out and publish to that same branch with code_session; do not open a new PR. Follow your ship skill.${guard}`,
     markers: [markerOf(e.repo, n, at, fix)],
   };
 }
@@ -239,7 +241,14 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     // (An adoption recorded before its head was known has none to compare.)
     // Ship pushes nothing to a fork: any new head of a fork's PR is its author's.
     // A head made by a conflict fix, on a repo whose generated paths a workflow makes again, waits for that workflow's run.
-    const regen = Boolean(s.generated?.ci) && r.head !== "" && (await q("select 1 from fixes where repo = $1 and number = $2 and head = $3 and marker like '%:conflicts'", [repo, n, r.head])).rowCount > 0;
+    // A head made by a conflict fix or by Ship's repair (which took the base side of the files CI makes again).
+    const regen =
+      Boolean(s.generated?.ci) &&
+      r.head !== "" &&
+      (await q(
+        "select 1 from fixes where repo = $1 and number = $2 and head = $3 and marker like '%:conflicts' union all select 1 from repairs where repo = $1 and number = $2 and head = $3 and phase = 'apply' and plan->>'ci_regenerates' = 'true'",
+        [repo, n, r.head],
+      )).rowCount > 0;
     if (r.fork && r.head !== "" && r.state === "active" && f.state === "open") return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "a new commit came from the fork, so it needs a new hand-off" }, out);
     // A new head starts its own counters, and resumes a PR held by a cap or a stalled fix.
     await q("update adoptions set head = $3, head_at = now(), regen = $4, wakes = 0, merge_asked = null, merge_asked_at = null, state = case when state = 'held' and held_kind in ('cap', 'stall') then 'active' else state end, held_kind = case when state = 'held' and held_kind in ('cap', 'stall') then null else held_kind end where repo = $1 and number = $2", [repo, n, f.head, regen]);
@@ -248,7 +257,17 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   // A fork whose author stopped letting maintainers push: Ship can't work it.
   if (r.fork && !f.canModify && f.state === "open" && r.state === "active") return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "its fork no longer lets maintainers push" }, out);
   const at = { head: f.head, generation: r.generation };
-  const wantedFix = f.state === "open" ? wanted(s, f) : undefined;
+  // A conflict gets Ship's own repair first (src/repair.ts): no agent and no review. The Engineer gets what it leaves.
+  let leftover: string | undefined;
+  if (r.state === "active" && f.state === "open" && !cfg.paused && !r.fork && !f.draft && !f.labels.includes(s.stop_label) && s.fix.includes("conflicts")) {
+    const rep = await repairConflict(q, ctx, { repo: e.repo, number: n, head: f.head, generation: r.generation, dirty: f.dirty }, s);
+    if (rep.kind === "apply") return [...out, { position: e.position, kind: "call", ...rep.call }];
+    if (rep.kind === "hold") return hold(q, e, n, r, { kind: "hold", hold: "stall", why: rep.why }, out);
+    if (rep.kind === "engineer") leftover = rep.why;
+    // While the repair runs, a conflicting PR waits for it; once its words went to the Engineer, the round goes on as usual.
+    else if (f.dirty && !(await q("select 1 from fixes where marker = $1", [markerOf(e.repo, n, at, "conflicts")])).rowCount) return [...out, ...(await note(q, e, n, r, { kind: "idle", why: rep.why }))];
+  }
+  const wantedFix = f.state === "open" ? wanted(s, leftover ? { ...f, dirty: true } : f) : undefined;
   const fixRow = wantedFix ? (await q("select ended from fixes where marker = $1", [markerOf(e.repo, n, at, wantedFix)])).rows[0] : undefined;
   const asks = (await q("select kind, tries, (extract(epoch from now() - at) * 1000)::float8 as age from asks where repo = $1 and number = $2 and head = $3", [repo, n, f.head])).rows;
   const ci = (await q("select count(*)::int as n from fixes where repo = $1 and number = $2 and generation = $3 and marker like '%:ci'", [repo, n, r.generation])).rows[0];
@@ -268,7 +287,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     headAgeMs: r.head_age,
     regen: r.regen && s.generated?.ci && f.state === "open" ? { workflow: s.generated.ci, run: await workflowRun(ctx, e.repo, f.head, s.generated.ci), ageMs: r.head_age } : null,
   };
-  const d = decide(s, book, f, cfg.paused);
+  const d = decide(s, book, leftover ? { ...f, dirty: true } : f, cfg.paused);
   if (d.kind === "done") {
     await q("update adoptions set state = 'closed' where repo = $1 and number = $2", [repo, n]);
     return closeFixes(q, e, repo, n, f.state);
@@ -286,7 +305,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   if (d.kind === "ask" && d.ask === "retarget") await q("update adoptions set retargeted = true where repo = $1 and number = $2", [repo, n]);
   if (d.kind === "ask" && d.ask === "update") await q("update adoptions set retargeted = false where repo = $1 and number = $2", [repo, n]);
   if (d.kind === "fix") {
-    const task = fixTask(e, n, at, d.fix, s);
+    const task = fixTask(e, n, at, d.fix, s, d.fix === "conflicts" ? leftover : undefined);
     const first = await q("insert into fixes (marker, repo, number, head, generation) values ($1, $2, $3, $4, $5) on conflict do nothing returning marker", [task.markers[0], repo, n, f.head, r.generation]);
     if (first.rowCount) {
       await q("update adoptions set wakes = wakes + 1, rounds = rounds + 1 where repo = $1 and number = $2", [repo, n]);
@@ -341,7 +360,16 @@ const CoreEv = z.object({ position: z.string(), kind: z.string(), taskId: z.stri
 /** The core's task events: a task carrying one of Ship's markers is that fix's task; one that ended rounds its PR again. */
 async function onTask(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<Effect[]> {
   const e = CoreEv.safeParse(raw);
-  if (!e.success || !e.data.taskId) return [];
+  if (!e.success) return [];
+  // A check Ship started (its conflict repair) ended: its PR is rounded again, which reads the result.
+  if (e.data.kind === "check.finished") {
+    const check = z.string().catch("").parse(e.data.body["sandbox"]);
+    const { rows } = await q("select distinct repo, number from repairs where check_id = $1 and phase = 'check'", [check]);
+    const out: Effect[] = [];
+    for (const x of rows) out.push(...(await again(q, ctx, e.data.position, { repo: String(x.repo), number: Number(x.number) }, cfg)));
+    return out;
+  }
+  if (!e.data.taskId) return [];
   const id = e.data.taskId;
   if (e.data.kind === "task.created") {
     for (const m of e.data.body.markers) if (m.startsWith("ship:fix:") || m.startsWith("ship:dependabot:")) await q("update fixes set task = $2 where marker = $1 and task is null", [m, id]);

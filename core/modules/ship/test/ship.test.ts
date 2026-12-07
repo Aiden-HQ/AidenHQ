@@ -24,6 +24,18 @@ const op = async (x: ShipWorld, name: string, input: unknown) => {
 const feed = async (x: ShipWorld, ...events: unknown[]) => (await op(x, "subscriber:ship.on_github", { events })) as Out[];
 const taskEvent = async (x: ShipWorld, kind: string, taskId: string, markers: string[] = []) => (await op(x, "subscriber:ship.on_task", { events: [{ position: String(pos++), kind, taskId, body: { number: 5, markers } }] })) as Out[];
 const tick = async (x: ShipWorld) => (await op(x, "subscriber:ship.on_ship", { events: [{ position: String(pos++), source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] })) as Out[];
+// Ship's conflict repair, played through the test world's checks: the event starts it, and its check ends with conflicts no
+// generator rewrites, so the Engineer's conflicts fix follows (both passes' effects, together).
+const RUNNING = { state: "running", result: null, receipt: null };
+const LEFTOVERS = { state: "exited", result: { result: JSON.stringify({ leftovers: ["src/a.ts"] }) }, receipt: { check: "x" } };
+const checkFinished = async (x: ShipWorld) => (await op(x, "subscriber:ship.on_task", { events: [{ position: String(pos++), kind: "check.finished", body: { sandbox: `chk_${x.checks.runs.length}` } }] })) as Out[];
+const throughRepair = async (x: ShipWorld, ...events: unknown[]) => {
+  const first = await feed(x, ...events);
+  x.checks.view = LEFTOVERS;
+  const then = await checkFinished(x);
+  x.checks.view = RUNNING;
+  return [...first, ...then];
+};
 const rows = async (x: ShipWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
 const ship = { defaults: "cautious", repos: { [REPO]: "cautious" } };
 const calls = (out: Out[], tool: string) => out.filter((e) => e.kind === "call" && e.tool === tool).map((e) => e.args as Out);
@@ -101,16 +113,66 @@ test("members' comments and code review's findings file one review fix per head,
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("active");
   // A conflict comes first; then members' comments at the next head.
   await h.facts({ head: "h2", dirty: true, member_comments: 1, review: { passed: true, open_findings: 0 } });
-  expect(tasks(await feed(h, event("pull_request.synchronize", { number: 8 })))).toEqual([expect.objectContaining({ title: expect.stringContaining("fix conflicts") })]);
+  expect(tasks(await throughRepair(h, event("pull_request.synchronize", { number: 8 })))).toEqual([expect.objectContaining({ title: expect.stringContaining("fix conflicts") })]);
   await h.facts({ head: "h3", member_comments: 1 });
   expect(tasks(await feed(h, event("pull_request.synchronize", { number: 8 })))).toEqual([expect.objectContaining({ title: expect.stringContaining("fix review") })]);
+});
+
+test("a conflict gets Ship's own repair with no agent, its merge commit through the gated write, and the new head merges", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ dirty: true });
+  const first = await feed(h, event("pull_request.labeled", { number: 60, label: "ship", actor: "maya" }));
+  expect(tasks(first)).toEqual([]);
+  expect(h.checks.runs).toEqual([expect.objectContaining({ check: "ship-repair", repo: REPO, sha: "h1" })]);
+  // Still running: nothing more, and no fix task for the Engineer.
+  expect(tasks(await feed(h, event("status", { head: "h1", prs: [60] })))).toEqual([]);
+  h.checks.view = { state: "exited", result: { result: JSON.stringify({ changed: 2, conflicts: 1 }) }, receipt: { check: "chk_1" } };
+  h.checks.kept = { kept: JSON.stringify({ entries: [{ path: "gen/out.txt", mode: "100644", sha: "c".repeat(40), content: "Zm9v" }] }) };
+  const applied = await checkFinished(h);
+  expect(tasks(applied)).toEqual([]);
+  expect(calls(applied, "pr_apply_repair")).toEqual([expect.objectContaining({ repo: REPO, number: 60, head: "h1", base: "b".repeat(40), entries: [expect.objectContaining({ path: "gen/out.txt" })] })]);
+  // The merge commit is the new head: clean and green, it merges, and no agent ran at any point.
+  await h.facts({ head: "h2" });
+  expect(calls(await feed(h, event("pull_request.synchronize", { number: 60 })), "pr_merge")).toEqual([{ repo: REPO, number: 60, head: "h2", ask: expect.stringMatching(/^ship:/) }]);
+  expect(await rows(h, "select 1 from mod_ship.fixes")).toEqual([]);
+});
+
+test("what the repair leaves goes to the Engineer in its words; a repair stuck for five minutes holds from the tick", async () => {
+  h = await shipWorld();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { generated: { globs: ["gen/**"], ci: "regen.yml" } } } });
+  await h.facts({ dirty: true });
+  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 61, label: "ship", actor: "maya" })));
+  expect(fix).toEqual([expect.objectContaining({ title: expect.stringContaining("fix conflicts"), body: expect.stringMatching(/left 1 conflict[\s\S]*regen\.yml/) })]);
+  // Another PR whose repair never finishes: past five minutes the tick holds it, said on the PR.
+  await feed(h, event("pull_request.labeled", { number: 62, label: "ship", actor: "maya" }));
+  expect(calls(await tick(h), "pr_note")).toEqual([]);
+  await h.db.owner.pool.query("update mod_ship.repairs set started_at = now() - interval '6 minutes' where number = 62");
+  const held = await tick(h);
+  expect(calls(held, "pr_note")).toEqual([expect.objectContaining({ number: 62, body: expect.stringContaining("made no progress") })]);
+  expect((await rows(h, "select state, held_kind from mod_ship.adoptions where number = 62"))[0]).toEqual({ state: "held", held_kind: "stall" });
+});
+
+test("a repair that took the base side of files the repo's CI makes again waits for that workflow before its head merges", async () => {
+  h = await shipWorld();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { generated: { globs: ["gen/**"], ci: "regen.yml" } } } });
+  await h.facts({ dirty: true });
+  await feed(h, event("pull_request.labeled", { number: 63, label: "ship", actor: "maya" }));
+  expect(h.checks.runs[0]?.spec).toMatchObject({ plan: expect.stringContaining("ci_regenerates") });
+  h.checks.view = { state: "exited", result: { result: JSON.stringify({ changed: 1, conflicts: 1 }) }, receipt: { check: "chk_1" } };
+  h.checks.kept = { kept: JSON.stringify({ entries: [{ path: "gen/out.txt", mode: "100644", sha: null }] }) };
+  expect(calls(await checkFinished(h), "pr_apply_repair")).toEqual([expect.objectContaining({ ci_regenerates: true })]);
+  await h.facts({ head: "h2", regenRun: "running" });
+  expect(calls(await feed(h, event("pull_request.synchronize", { number: 63 })), "pr_merge")).toEqual([]);
+  await h.facts({ head: "h2", regenRun: "done" });
+  expect(calls(await feed(h, event("check_run.completed", { head: "h2", prs: [63] })), "pr_merge")).toHaveLength(1);
 });
 
 test("a fix task that ended re-rounds its PR: nothing pushed holds it and assigns its author, a new head resumes it, and a merge tells open fix tasks", async () => {
   h = await shipWorld();
   await h.setting("ship", ship);
   await h.facts({ dirty: true });
-  await feed(h, event("pull_request.labeled", { number: 9, label: "ship", actor: "maya" }, { author: "zed" }));
+  await throughRepair(h, event("pull_request.labeled", { number: 9, label: "ship", actor: "maya" }, { author: "zed" }));
   const marker = String((await rows(h, "select marker from mod_ship.fixes"))[0]?.marker);
   await taskEvent(h, "task.created", "t9", [marker]);
   // The fix ended with the PR still at its head and still conflicting: a stall, told to the author and on the note.
@@ -120,7 +182,7 @@ test("a fix task that ended re-rounds its PR: nothing pushed holds it and assign
   expect((await rows(h, "select state, held_kind from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_kind: "stall" });
   // A new head clears the stall; a fix asked there is told when the PR merges.
   await h.facts({ head: "h2", dirty: true });
-  expect(tasks(await feed(h, event("pull_request.synchronize", { number: 9 })))).toHaveLength(1);
+  expect(tasks(await throughRepair(h, event("pull_request.synchronize", { number: 9 })))).toHaveLength(1);
   await taskEvent(h, "task.created", "t10", [String((await rows(h, "select marker from mod_ship.fixes where head = 'h2'"))[0]?.marker)]);
   const merged = await feed(h, event("codehost.pr_changed", { number: 9, change: "merged" }));
   expect(merged).toEqual([expect.objectContaining({ kind: "comment", task: "t10", body: expect.stringContaining("was merged") })]);
@@ -131,12 +193,12 @@ test("a fleet PR's hold comments on its own task, and a cap hold clears at a new
   h = await shipWorld();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { caps: { wakes_per_head: 0 } } } });
   await h.facts({ task: "t1", dirty: true });
-  const out = await feed(h, event("pull_request.opened", { number: 11, head: "h1" }, { author: "aidenhq" }));
+  const out = await throughRepair(h, event("pull_request.opened", { number: 11, head: "h1" }, { author: "aidenhq" }));
   expect(out).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "comment", task: "t1", body: expect.stringContaining("cap") }), expect.objectContaining({ tool: "pr_note" })]));
   expect(calls(out, "pr_assign")).toEqual([]);
   await h.setting("ship", ship);
   await h.facts({ task: "t1", head: "h2", dirty: true });
-  expect(tasks(await feed(h, event("pull_request.synchronize", { number: 11 })))).toHaveLength(1);
+  expect(tasks(await throughRepair(h, event("pull_request.synchronize", { number: 11 })))).toHaveLength(1);
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("active");
 });
 
@@ -212,7 +274,7 @@ test("a head made by a conflict fix waits for the repo's regenerating workflow, 
   h = await shipWorld();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { generated: { globs: ["gen/**"], ci: "regen.yml" } } } });
   await h.facts({ dirty: true });
-  const fix = tasks(await feed(h, event("pull_request.labeled", { number: 50, label: "ship", actor: "maya" })));
+  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 50, label: "ship", actor: "maya" })));
   expect(String(fix[0]?.body)).toContain("regen.yml");
   // The fix's head is red while the workflow hasn't run: no re-run, no fix, it waits.
   await h.facts({ head: "h2", checks: { state: "red", failing: 1 }, regenRun: "running" });
@@ -222,7 +284,7 @@ test("a head made by a conflict fix waits for the repo's regenerating workflow, 
   expect(calls(await feed(h, event("check_run.completed", { head: "h2", prs: [50] })), "pr_rerun")).toHaveLength(1);
   // Another conflict fix whose workflow never runs within 30 minutes holds the PR.
   await h.facts({ head: "h3", dirty: true, regenRun: "none" });
-  await feed(h, event("pull_request.synchronize", { number: 50 }));
+  await throughRepair(h, event("pull_request.synchronize", { number: 50 }));
   await h.facts({ head: "h4", regenRun: "none" });
   await feed(h, event("pull_request.synchronize", { number: 50 }));
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("active");
@@ -231,7 +293,7 @@ test("a head made by a conflict fix waits for the repo's regenerating workflow, 
   expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("regen.yml") });
   // A regeneration that ran and failed is never read as done.
   await h.facts({ head: "h4", dirty: true, regenRun: "none" });
-  await feed(h, event("issue_comment.created", { number: 50, pr: true }, { author: "maya", text: "/ship" }));
+  await throughRepair(h, event("issue_comment.created", { number: 50, pr: true }, { author: "maya", text: "/ship" }));
   await h.facts({ head: "h5", regenRun: "failed" });
   await feed(h, event("pull_request.synchronize", { number: 50 }));
   expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("failed to regenerate") });
@@ -373,7 +435,7 @@ test("a cap holds a PR for a person, and Dependabot is adopted by the repo's set
   h = await shipWorld();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { caps: { wakes_per_head: 1 }, dependabot: "failing" } } });
   await h.facts({ dirty: true });
-  await feed(h, event("pull_request.opened", { number: 11, head: "h1" }, { author: "dependabot[bot]", bot: true }));
+  await throughRepair(h, event("pull_request.opened", { number: 11, head: "h1" }, { author: "dependabot[bot]", bot: true }));
   expect((await rows(h, "select via, state, wakes from mod_ship.adoptions"))[0]).toMatchObject({ via: "dependabot", wakes: 1 });
   await h.facts({ dirty: false, checks: { state: "red", failing: 1 } });
   await feed(h, event("check_run.completed", { head: "h1", prs: [11] }));
@@ -434,10 +496,10 @@ test("the fix wake lists the repo's protected paths under cautious and none unde
   h = await shipWorld();
   await h.setting("ship", ship);
   await h.facts({ dirty: true });
-  const cautious = tasks(await feed(h, event("pull_request.labeled", { number: 31, label: "ship", actor: "maya" })));
+  const cautious = tasks(await throughRepair(h, event("pull_request.labeled", { number: 31, label: "ship", actor: "maya" })));
   expect(String(cautious[0]?.body)).toContain("**/bun.lock");
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "full" } });
-  const full = tasks(await feed(h, event("pull_request.labeled", { number: 32, label: "ship", actor: "maya" })));
+  const full = tasks(await throughRepair(h, event("pull_request.labeled", { number: 32, label: "ship", actor: "maya" })));
   expect(String(full[0]?.body)).not.toContain("Do not change these paths");
 });
 
@@ -454,7 +516,7 @@ test("the push gate asks codehost:facts: an adopted branch answers as Ship's ado
   h = await shipWorld();
   await h.setting("ship", ship);
   await h.facts({ dirty: true });
-  await feed(h, event("pull_request.labeled", { number: 7, label: "ship", actor: "maya" }));
+  await throughRepair(h, event("pull_request.labeled", { number: 7, label: "ship", actor: "maya" }));
   const ask = (branch: string) => op(h as ShipWorld, "codehost:facts", { repo: REPO, branch, task: "t1" });
   // Until the fix task's own `task.created` is seen, no task is the adoption's: every push is refused by the gate (filedOn is empty).
   expect(await ask("agent/1/x")).toEqual({ ship: { task: "t1", filedOn: [], number: 7, generation: 1, expected: "h1", head: "h1", headRef: "agent/1/x", branch: "agent/1/x", current: 1 } });

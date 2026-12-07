@@ -34,7 +34,7 @@ async function localWorld(instanceRepo?: string) {
   if (!x.host.registry.modules.has("codehost-local")) throw new Error(`codehost-local did not load: ${x.host.registry.refused.get("codehost-local") ?? "absent"}`);
   const repos = join(root, "repos");
   const store = x.core.store, limits = x.core.settings.limits;
-  const checks = { run: (b: Parameters<typeof runCheck>[1]) => runCheck(store, b, { limits }), result: checkResult, verify: (r: unknown, b: Parameters<typeof verifyReceipt>[2]) => verifyReceipt(SIGNER, r, b) };
+  const checks = { run: (b: Parameters<typeof runCheck>[1]) => runCheck(store, b, { limits }), result: checkResult, verify: (r: unknown, b: Parameters<typeof verifyReceipt>[2]) => verifyReceipt(SIGNER, r, b), kept: async () => undefined };
   bindCheckFns(x.host, { store, ws: x.ws, checks, codeHost: localCodeHost(repos), listed: (r) => r.startsWith("local/") });
   const agent = await x.agent("engineer");
   // The platform role publishes outside a task's branch namespace.

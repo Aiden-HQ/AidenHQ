@@ -6,6 +6,7 @@ import { noteAnswer } from "./needs.ts";
 import { rates as shared, type Rates } from "./rate.ts";
 import { linkReads, productReads, productWrites } from "./product.ts";
 import { reads as coreReads } from "./reads.ts";
+import { proveRepair, repairReads, repairWrites } from "./repair.ts";
 import { statusWrites } from "./status.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
 import { sourceOp } from "./source-op.ts";
@@ -21,8 +22,8 @@ const LINK = "github_report_link";
 
 // `rates`: the worker's one record of GitHub's budgets, shared with the source (a test passes its own).
 export function github(api: Api, rates: Rates = shared): ModuleDef {
-  const reads: Record<string, Read> = { ...coreReads, ...productReads, ...maintainerReads, ...codehostReads, ...upkeepReads };
-  const writes: Record<string, Write> = { ...coreWrites, ...productWrites, ...maintainerWrites, ...statusWrites, ...codehostWrites, ...upkeepWrites };
+  const reads: Record<string, Read> = { ...coreReads, ...productReads, ...maintainerReads, ...codehostReads, ...upkeepReads, ...repairReads };
+  const writes: Record<string, Write> = { ...coreWrites, ...productWrites, ...maintainerWrites, ...statusWrites, ...codehostWrites, ...upkeepWrites, ...repairWrites };
   const ctxOf = (ctx: HostApi): Ctx => ({ gh: client(ctx, api, rates), ctx });
   // A refusal is the agent's to read; GitHub's own errors pass through with their status in the words.
   const words = async <T>(f: () => Promise<T>): Promise<T> => {
@@ -60,7 +61,7 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       status: async (input, ctx) => {
         const c = z.object({ connection: z.string(), tool: z.string(), args: z.unknown() }).safeParse(input);
         if (!c.success || c.data.connection !== CONNECTION) return { state: "unknown" };
-        return proveWrite(c.data.tool, c.data.args, ctxOf(ctx));
+        return c.data.tool === "pr_apply_repair" ? proveRepair(c.data.args, ctxOf(ctx)) : proveWrite(c.data.tool, c.data.args, ctxOf(ctx));
       },
       // A write GitHub confirmed: a PR it opened is recorded with its number.
       delivered: async (input, ctx) => {

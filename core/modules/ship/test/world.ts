@@ -3,6 +3,7 @@
 import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "@aidenhq/core-sdk";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 
 const here = new URL("..", import.meta.url).pathname;
@@ -13,13 +14,14 @@ const stubs = (): Record<string, { manifest: string; main?: string; agent?: stri
   github:
     transport: { kind: worker }
     tools:
-      read: [pr_state, repo_permission, workflow_run, github_issue_read, branch_sweep]
+      read: [pr_state, repo_permission, workflow_run, github_issue_read, branch_sweep, pr_repair_plan]
       write: [pr_retarget, pr_update, pr_note, pr_assign]
-      destructive: [pr_merge, pr_close, github_issue_comment, pr_update_branch, pr_rerun, branch_delete]
+      destructive: [pr_merge, pr_close, github_issue_comment, pr_update_branch, pr_rerun, branch_delete, pr_apply_repair]
       # The real gated writes are checked by their own rule (an http tool's recheck); this worker stand-in only records the ask.
-      review: { pr_merge: none, pr_close: none, github_issue_comment: none, pr_update_branch: none, pr_rerun: none, branch_delete: none }
+      review: { pr_merge: none, pr_close: none, github_issue_comment: none, pr_update_branch: none, pr_rerun: none, branch_delete: none, pr_apply_repair: none }
     sends:
       pr_merge: { none: "merges a reviewed PR" }
+      pr_apply_repair: { none: "writes a repair's merge commit" }
       github_issue_comment: { none: "posts a comment on a PR" }
       pr_close: { none: "closes a PR" }
       pr_update_branch: { none: "updates a branch" }
@@ -45,7 +47,10 @@ worker: { entry: src/main.ts }`,
   repo_permission: (a) => ({ member: a.login === "maya" }),
   workflow_run: async (_a, ctx) => { const r = (await ctx.db.query("select f from facts")).rows[0].f.regenRun; return { run: r && r !== "none" ? { status: r === "running" ? "in_progress" : "completed", conclusion: r === "done" ? "success" : r === "failed" ? "failure" : null } : null }; },
   branch_sweep: () => ({ branches: [{ branch: "agent/1/done", tip: "d".repeat(40), pr: 1 }] }),
-  pr_merge: () => ({ merged: true }), github_issue_comment: () => ({}), pr_close: () => ({}), pr_update_branch: () => ({}), pr_rerun: () => ({}),
+  pr_repair_plan: async (_a, ctx) => { const f = (await ctx.db.query("select f from facts")).rows[0].f; return { state: f.state, head: f.head, fork: f.fork, base_ref: "main", base: "b".repeat(40), globs: ["gen/**"], commands: [{ dir: ".", cmd: "make generate" }] }; },
+  pr_apply_repair: () => ({}),
+  pr_merge: async (a, ctx) => { await ctx.db.query("insert into merges (args) values ($1)", [JSON.stringify(a)]); return { merged: true }; },
+  github_issue_comment: () => ({}), pr_close: () => ({}), pr_update_branch: () => ({}), pr_rerun: () => ({}),
   branch_delete: () => ({}), pr_retarget: () => ({}), pr_update: () => ({}), pr_note: () => ({}), pr_assign: () => ({}),
 } } };`,
   },
@@ -64,7 +69,9 @@ type WorldFacts = {
 };
 const FACTS_OK: WorldFacts = { task: null, headRef: "agent/1/x", state: "open", head: "h1", draft: false, fork: false, labels: [], dirty: false, checks: { state: "green", failing: 0 }, tier: "standard", review: { passed: true, open_findings: 0 }, member_comments: 0 };
 
-export type ShipWorld = HostWorld & { facts(f: Partial<WorldFacts>): Promise<void>; asked(): Promise<Record<string, unknown>[]>; setting(key: string, value: unknown): Promise<void> };
+/** The kernel's checks as the test plays them: the runs Ship started, and what the current one shows and kept. */
+type Checks = { runs: Record<string, unknown>[]; view: { state: string; result: { result: string | null } | null; receipt: unknown }; kept: unknown };
+export type ShipWorld = HostWorld & { facts(f: Partial<WorldFacts>): Promise<void>; asked(): Promise<Record<string, unknown>[]>; setting(key: string, value: unknown): Promise<void>; checks: Checks };
 
 export async function shipWorld(): Promise<ShipWorld> {
   const dir = mkdtempSync(join(tmpdir(), "ahq-ship-"));
@@ -90,8 +97,16 @@ export async function shipWorld(): Promise<ShipWorld> {
     await h.db.owner.pool.query("insert into mod_github.facts (f) values ($1)", [JSON.stringify({ ...FACTS_OK, ...f })]);
   };
   await setFacts({});
+  // No sandbox here: Ship's repair check is played by the test through the same host functions.
+  const checks: Checks = { runs: [], view: { state: "running", result: null, receipt: null }, kept: { none: true } };
+  const declared = (m: { manifest: { checks?: unknown } }) => m.manifest.checks !== undefined;
+  h.host.registerHostFn("checks.run", z.unknown(), async (_c, a) => (checks.runs.push(z.record(z.string(), z.unknown()).parse(a)), { id: `chk_${checks.runs.length}`, hash: "recipe" }), declared);
+  h.host.registerHostFn("checks.result", z.unknown(), async () => checks.view, declared);
+  h.host.registerHostFn("checks.kept", z.unknown(), async () => checks.kept, declared);
+  h.host.registerHostFn("checks.verify", z.unknown(), async () => ({ ok: true }), declared);
   return Object.assign(h, {
     facts: setFacts,
+    checks,
     asked: async () => (await h.db.owner.pool.query("select args from mod_github.asked order by at")).rows.map((r): Record<string, unknown> => r.args),
     async setting(key: string, value: unknown) {
       const subject = { kind: "setting" as const, key };
