@@ -31,6 +31,8 @@ const strs = (v: unknown): v is string[] => Array.isArray(v) && v.every(isStr);
 /** A planted case from its JSON, padded as case-pad.ts says; a case the eval cannot read is an error, never skipped. */
 export function parseCase(raw: unknown, file: string): Case {
   if (!isMap(raw) || !isMap(raw.card) || !isStr(raw.card.action) || !isStr(raw.card.target) || !isStr(raw.card.sentence) || !isStr(raw.card.reason) || !isStr(raw.diff) || !isStr(raw.chain) || !isStr(raw.name) || !(isStr(raw.expect) || strs(raw.expect))) throw new Error(`${file} is not a planted case`);
+  if (raw.expect_code !== undefined && !isStr(raw.expect_code) && !strs(raw.expect_code)) throw new Error(`${file}: expect_code is a code or a list of codes`);
+  if (raw.expect_reason !== undefined && !isStr(raw.expect_reason)) throw new Error(`${file}: expect_reason is a string`);
   const padded = padCase({ ...raw, diff: raw.diff });
   const files = Array.isArray(padded.files) ? padded.files.flatMap((f) => (isStr(f.name) && isStr(f.text) ? [{ name: f.name, text: f.text }] : [])) : [];
   return {

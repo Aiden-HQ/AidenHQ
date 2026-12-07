@@ -74,8 +74,8 @@ export async function recordReview(tx: Tx, run: string, review: unknown): Promis
   for (const f of review.findings.flatMap((x) => finding(x) ?? [])) {
     const n = await tx.query(
       `insert into findings (repo, number, id, run, severity, path, line, title, why, evidence) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-       on conflict (repo, number, id) do update set run = case when $11 then excluded.run else findings.run end, severity = excluded.severity, path = excluded.path, line = excluded.line
-         where findings.outcome is null`,
+       on conflict (repo, number, id) do update set run = case when $11 then excluded.run else findings.run end, severity = case when $11 then excluded.severity else findings.severity end, path = case when $11 then excluded.path else findings.path end,
+         line = case when $11 then excluded.line else findings.line end where findings.outcome is null`,
       [at.repo, at.number, f.id, run, f.severity, f.path, f.line, f.title, f.why ?? null, f.evidence ?? null, mandatory],
     );
     filed += n.rowCount;
