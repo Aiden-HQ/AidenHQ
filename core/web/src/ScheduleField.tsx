@@ -1,7 +1,7 @@
 // A schedule is a cron line: Aiden writes it, and the owner can edit it here. The preview says the line in words, with its time zone
 // and next runs; the server's answer stays the truth on save.
 import { useId } from "react";
-import { isRefusal, nextRuns, scheduleSpec } from "@aidenhq/sdk/schedule";
+import { MIN_GAP_MINUTES, minGapOf, nextRuns } from "@aidenhq/sdk/schedule";
 import { cronText } from "./settings-format";
 import { runTime } from "./util";
 
@@ -16,9 +16,10 @@ function runsOf(text: string, zone: string): { cron: string; runs: Date[] } | { 
   } catch {
     return { problem: `"${zone}" isn't a time zone: use a name like Europe/London.` };
   }
-  // The scheduler's own check (grammar and the 15-minute floor) decides; the preview only adds the next runs, which can be none for a line that runs rarely (29 February).
-  const ok = scheduleSpec({ crons: [cron] });
-  if (isRefusal(ok)) return { problem: `${ok.error.replace(/[.\s]+$/, "")}.` };
+  // The scheduler's own cron reading (a line it can't read, the 15-minute floor) decides; the preview only adds the next runs, which can be none for a line that runs rarely (29 February).
+  const gap = minGapOf([cron]);
+  if (gap === null) return { problem: "That isn't a cron line the scheduler reads." };
+  if (gap < MIN_GAP_MINUTES) return { problem: `That would run every ${gap} minutes at times: a schedule runs at most every ${MIN_GAP_MINUTES} minutes (counting past midnight).` };
   return { cron, runs: nextRuns([cron], zone, new Date(), NEXT) };
 }
 
