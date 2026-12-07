@@ -63,9 +63,9 @@ Test run 1 of at most 3 (24 items per arm; image `aidenhq-computer:912ae987836d`
 Passes by size tercile (small, mid, large): Codex 5, 3, 0; Claude Code 4, 3, 0. Item by item: both pass 5, only Codex 3, only
 Claude Code 2, neither 14. Three of 144 grader votes were unusable (the model returned nothing) and count against the item.
 
-Outcome of the rule: the passes are within 2, so the lower median cost decides: **Claude Code**, now the default
-(`openRouterHarness`). Passes did not decide, so both adapters stay. The difference between the arms is within the noise of
-24 items; the cost and time edge is what the rule rewards.
+Outcome: not a valid pick. Box egress was refused, so no session could install dependencies and every item ended
+unverified; the grader alone decided. Codex stays the default (`openRouterHarness`) until a run with working egress applies
+the rule. Both adapters stay.
 
 ## Not measured here
 

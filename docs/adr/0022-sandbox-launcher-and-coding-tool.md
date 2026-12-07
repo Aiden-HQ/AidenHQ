@@ -53,8 +53,9 @@ truth for each unit of work (spec 4.4). Phase 6 builds the launcher, the compute
   effort, and grades each result against the merged change (three Luna votes). The rule was fixed before the test run:
   more passes, and within 2 the lower median cost per job, then wall time.
   - Result on 24 test items: Claude Code 7 passes, Codex 8; median cost per job $0.040 against $0.047; median wall time
-    351 s against 375 s. The passes are within 2, so cost decides, and Claude Code is the default
-    (`openRouterHarness`). Both adapters stay: passes did not decide, and the difference is not significant.
+    351 s against 375 s. That run is not valid for a pick: box egress was refused, so no session could install
+    dependencies and every item ended unverified. Codex, the owner's existing harness, stays the default
+    (`openRouterHarness`) until a run with working egress decides. Both adapters stay.
   - Not measured yet: today's recorded jobs as an arm and the "matches today" cost gate, the frozen-kernel dependency,
     and the restart trials. Phase 6 does not close on this result alone.
 - **Plan providers.** Each session records the provider it runs on, and the model route picks its upstream by it. Only
