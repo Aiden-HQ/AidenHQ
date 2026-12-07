@@ -74,7 +74,10 @@ test("with every such module on, each service is placed on its module's network 
     }
     expect(networks[`mod-${module}`]).toEqual({});
   }
-  expect(JSON.stringify(services.kernel)).toContain("mod-monitoring");
+  // The kernel is on every module network the release defines, whichever modules are on: switching one never recreates it.
+  const kernelNets = (t: string) => (doc(t).services.kernel as unknown as { networks: string[] }).networks;
+  expect(kernelNets(text)).toEqual(["internal", "mod-monitoring", "mod-primer", "mod-server-manager", "mod-voice"]);
+  expect(kernelNets(renderCompose(release, local, { launcher: false }, Paths))).toEqual(kernelNets(text));
   expect(Object.keys(volumes ?? {})).toContain("primer-db");
   // Grafana publishes on loopback only, reads its admin password from the vault, and its root URL is the owner's setting.
   const grafana = services["monitoring-grafana"];

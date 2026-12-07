@@ -3,7 +3,7 @@
 // YAML, so the output has one stable shape and the updater needs no YAML library.
 import { z } from "zod";
 import type { CoreManifest } from "./decide.ts";
-import { isModuleServices, moduleServicesOf, renderModuleServices } from "./module-services.ts";
+import { isModuleServices, moduleNetwork, moduleServicesOf, renderModuleServices } from "./module-services.ts";
 
 export type Paths = { opt: string; data: string; secrets: string; dumps: string; run: string };
 export const Paths: Paths = {
@@ -252,15 +252,17 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
         services[k] = svc;
       }
       for (const v of r.volumes) named[v] = {};
-      // The kernel joins the module's network: its services answer there, and only there, to the address `services.call` derives.
-      networks[r.network] = {};
-      services.kernel = { ...services.kernel, networks: [...((services.kernel?.networks as string[] | undefined) ?? []), r.network] };
       continue;
     }
     const f = foreignService(m, name, paths, o.workspace);
     services[name] = f.service;
     for (const v of f.volumes) named[v] = {};
   }
+  // The kernel is on every module network the release defines, used or not, so switching a module on or off never recreates it:
+  // there a module's services answer, and only there, to the address `services.call` derives.
+  const moduleNets = Object.keys(m.foreign).filter((n) => isModuleServices(m.foreign[n])).sort().map(moduleNetwork);
+  for (const n of moduleNets) networks[n] = {};
+  if (moduleNets.length) services.kernel = { ...services.kernel, networks: ["internal", ...moduleNets] };
   const doc = { name: PROJECT, services, networks, ...(Object.keys(named).length ? { volumes: named } : {}) };
   return `${HEADER}${JSON.stringify(doc, null, 2)}\n`;
 }
