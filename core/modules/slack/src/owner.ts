@@ -92,15 +92,34 @@ async function onOutcome(q: Query, ctx: HostApi, e: Delivered): Promise<void> {
   if (t) await redraw(q, ctx, str(t.trigger), t);
 }
 
+// Whether the DM is the bot's own with this person: the bot can open only its own DMs, so a DM the owner sent someone else
+// (delivered through their account's events) is not one.
+async function botDmWith(ctx: HostApi, channel: string, user: string): Promise<boolean> {
+  const res = await ctx.http.fetch({ url: `https://slack.com/api/conversations.info?${new URLSearchParams({ channel })}`, method: "GET", secret: "slack_live_bot_token" });
+  if (res.status === 429 || res.status >= 500) throw new Error(`slack: conversations.info answered ${res.status}`);
+  const body: unknown = JSON.parse(res.body || "{}");
+  const c = isMap(body) && body.ok === true && isMap(body.channel) ? body.channel : undefined;
+  return c?.is_im === true && c.user === user;
+}
+
 // A pairing code held by the webhook, redeemed once its event committed: the kernel has then accepted the account, so a
-// code is never spent for a sign-in that is gone. The DM it came in becomes the owner's command DM.
+// code is never spent for a sign-in that is gone. The DM it came in, when it is the bot's, becomes the owner's command
+// DM. The held code goes only once the pairing settled, so a failed step is retried by the subscriber.
 async function onPair(q: Query, ctx: HostApi, e: Delivered): Promise<void> {
-  const { rows } = await q("delete from pending_pairs where key = $1 returning code, owner, channel", [str(dataOf(e).key)]);
+  const key = str(dataOf(e).key);
+  const { rows } = await q("select code, owner, channel from pending_pairs where key = $1", [key]);
   const held = rows[0];
   if (!held) return;
-  const r = await ctx.host("pairing.redeem", { connection: "slack", code: str(held.code), identity: str(held.owner) });
-  if (isMap(r) && r.paired === true) await q("insert into owner_dm (owner, channel) values ($1, $2) on conflict (owner) do update set channel = excluded.channel", [str(held.owner), str(held.channel)]);
-  else console.error(`slack: a pairing code from ${str(held.owner)} was refused (${isMap(r) ? str(r.why) : ""})`);
+  const [owner, channel] = [str(held.owner), str(held.channel)];
+  if (!(await botDmWith(ctx, channel, owner))) {
+    console.error(`slack: a pairing code from ${owner} came in a DM that is not the bot's; it was not used`);
+  } else {
+    // The DM first: a retry after the code is spent still finds it, and a refused code leaves only a DM with the bot.
+    await q("insert into owner_dm (owner, channel) values ($1, $2) on conflict (owner) do update set channel = excluded.channel", [owner, channel]);
+    const r = await ctx.host("pairing.redeem", { connection: "slack", code: str(held.code), identity: owner });
+    if (!isMap(r) || r.paired !== true) console.error(`slack: a pairing code from ${owner} was refused (${isMap(r) ? str(r.why) : ""})`);
+  }
+  await q("delete from pending_pairs where key = $1", [key]);
 }
 
 export async function handle(handler: string, input: unknown, ctx: HostApi): Promise<Effect[]> {

@@ -42,6 +42,8 @@ test("a signed button press and slash command become slack.action and slack.comm
       if (url.pathname === "/api/auth.test") return reply(["Bearer xoxb-bot-token", "Bearer user-token"].includes(o.headers["authorization"] ?? "") ? { ok: true, team_id: TEAM, url: "https://acme.slack.com/", user_id: "UOWNER" } : { ok: false, error: "invalid_auth" });
       // The MCP server (the tool refresh lists its tools) is out of reach at once, rather than a reply that never streams.
       if (url.hostname !== "slack.com") throw new Error(`no fake for ${url.hostname}`);
+      // The bot sees only its own DM with the owner.
+      if (url.pathname === "/api/conversations.info") return reply(o.headers["authorization"] === "Bearer xoxb-bot-token" && url.searchParams.get("channel") === "D0" ? { ok: true, channel: { id: "D0", is_im: true, user: "UOWNER" } } : { ok: false, error: "channel_not_found" });
       // The scope list the account's reconcile asks for: no conversations.
       return reply({ ok: true, channels: [], response_metadata: { next_cursor: "" } });
     },
@@ -70,8 +72,12 @@ test("a signed button press and slash command become slack.action and slack.comm
   // The owner pairs: the Board's one-time code, DM'd to the bot from the owner's own account. The DM itself is never logged.
   const minted = await h.host.pairing.mint("slack");
   if (!("expires_at" in minted)) throw new Error(minted.why);
-  const dm = JSON.stringify({ type: "event_callback", team_id: TEAM, event_id: "Ev1", event: { type: "message", channel: "D0", channel_type: "im", user: "UOWNER", text: minted.code, ts: "1701000500.000100" } });
-  expect((await post(url, dm, "application/json")).status).toBe(200);
+  const dm = (channel: string, ts: string) => JSON.stringify({ type: "event_callback", team_id: TEAM, event_id: `Ev${ts}`, event: { type: "message", channel, channel_type: "im", user: "UOWNER", text: minted.code, ts } });
+  // Sent to someone else (seen through the owner's own account's events): the code is not used.
+  expect((await post(url, dm("D9", "1701000400.000100"), "application/json")).status).toBe(200);
+  await until("the stray code is set aside", async () => (await h?.db.owner.pool.query("select 1 from mod_slack.pending_pairs"))?.rowCount === 0 && (await h?.q("select 1 from events.log where kind = 'slack.pair'"))?.length === 1);
+  expect(await h.q("select identity from core.connection_owners where connection = 'slack'")).toEqual([]);
+  expect((await post(url, dm("D0", "1701000500.000100"), "application/json")).status).toBe(200);
   await until("the owner is paired", async () => (await h?.q("select identity from core.connection_owners where connection = 'slack'"))?.[0]?.identity === "UOWNER");
   expect(JSON.stringify(await h.q("select body from events.log where source = 'slack'"))).not.toContain(minted.code);
   expect((await post(url, button)).status).toBe(200);
