@@ -152,15 +152,20 @@ const outcomeText = (final: string | undefined, did: readonly string[], asked?: 
     ...(unread?.length ? [`Could not read (not_recorded): ${[...new Set(unread)].join("; ")}`] : []),
   ].join("\n");
 
-/** The calls in `asked` beyond those of the same tool that took effect (`did`), one for one, in order. */
+/** The calls in `asked` beyond those that took effect (`did`), each matched to the same call (tool and arguments, white space
+ * aside; both are capped, so up to the shorter), one for one, in order. */
 export function beyond(asked: readonly string[], did: readonly string[]): string[] {
-  const left = new Map<string, number>();
-  for (const d of did) left.set(d.split(" ")[0] ?? "", (left.get(d.split(" ")[0] ?? "") ?? 0) + 1);
+  const key = (s: string) => s.replace(/\s+/g, "");
+  const same = (a: string, b: string) => {
+    const n = Math.min(a.length, b.length);
+    return a.slice(0, n) === b.slice(0, n);
+  };
+  const left = did.map(key);
   return asked.filter((a) => {
-    const tool = a.split(" ")[0] ?? "";
-    const n = left.get(tool) ?? 0;
-    if (n > 0) left.set(tool, n - 1);
-    return n === 0;
+    const i = left.findIndex((d) => same(key(a), d));
+    if (i < 0) return true;
+    left.splice(i, 1);
+    return false;
   });
 }
 

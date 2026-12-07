@@ -63,6 +63,15 @@ export async function armDeployed(t: Target, { gh, ctx }: Ctx, task: string): Pr
     if (fresh) await ctx.db.query("delete from task_deploy_waits where task = $1 and repo = $2 and ref = $3", [task, t.key, ref]);
     return { armed: false, now: after };
   }
+  // A pull request that merged or closed between the read and the row: the feed's close found no row, so settle it here.
+  if (fresh && !sha && t.number !== undefined) {
+    const pr = await gh.get<{ state: string; merged?: boolean }>(`/repos/${t.full}/pulls/${t.number}`);
+    if (pr.state === "closed" && pr.merged !== true) {
+      await ctx.db.query("delete from task_deploy_waits where task = $1 and repo = $2 and ref = $3", [task, t.key, ref]);
+      return { armed: false, now: `GitHub: ${t.full}#${t.number} closed without merging, so no deploy will carry it.` };
+    }
+    if (pr.merged === true) await ctx.db.query("update task_deploy_waits set ready = true where task = $1 and repo = $2 and ref = $3", [task, t.key, ref]);
+  }
   const what = sha ? `${t.full}@${sha}` : `${t.full}#${t.number}`;
   return { armed: true, now: `${what} is not in the live deploy (release ${live.release}, product ${short(live.product)}): this task runs again when a deploy settles after it ${sha ? "is on the default branch" : "merges"}, to ask whether that deploy carries it. End your turn.` };
 }

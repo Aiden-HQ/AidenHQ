@@ -83,7 +83,9 @@ const prose = (text: string) =>
 // A list item is a statement of its own: it starts and ends where a sentence does. Each item (its indented continuation lines
 // included) is matched alone, and the lines between items as one run of prose, so a quote never spans two items, an item and
 // the text around it, or drops the rest of an item.
-const ITEM = /^\s*(?:[-*+•]|\d{1,3}[.)])\s+/;
+const ITEM = /^ {0,3}(?:[-*+•]|\d{1,3}[.)])\s+/;
+// An indented code block (four spaces or a tab, outside a list item) is quoted text, never their prose.
+const CODE = /^(?: {4}|\t)/;
 function items(text: string): string[] {
   const parts: string[] = [];
   let run: string[] = [];
@@ -95,6 +97,11 @@ function items(text: string): string[] {
       inItem = true;
     } else if (inItem && /^\s+\S/.test(line)) {
       run.push(line);
+    } else if (CODE.test(line) && line.trim() !== "") {
+      // Code ends the prose around it, so no quote spans it.
+      parts.push(run.join("\n"));
+      run = [];
+      inItem = false;
     } else {
       if (inItem) {
         parts.push(run.join("\n"));

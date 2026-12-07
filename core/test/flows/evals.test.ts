@@ -815,6 +815,8 @@ test("a search is answered by the nearest earlier recording of the repo whose wo
 test("the judge reads a call that took effect once: asked lists only the calls beyond those in did", () => {
   const did = ['github.github_wait {"number":1}', 'core.task_comment {"body":"x"}'];
   expect(beyond(['github.github_wait {"number": 1}', 'github.github_wait {"number": 2}', 'core.task_comment {"body": "x"}', "core.notify {}"], did)).toEqual(['github.github_wait {"number": 2}', "core.notify {}"]);
+  // A refused call of the same tool stays asked: each effect matches its own call.
+  expect(beyond(['core.task_comment {"task": 1, "body": "a"}', 'core.task_comment {"task": 2, "body": "b"}'], ['core.task_comment {"task":2,"body":"b"}'])).toEqual(['core.task_comment {"task": 1, "body": "a"}']);
 });
 
 test("a deploy wait with no recorded deploy at the case is unrecorded, never promised", async () => {
@@ -831,13 +833,14 @@ test("a deploy wait with no recorded deploy at the case is unrecorded, never pro
   }
 }, 120_000);
 
-test("a warehouse SQL is answered by the newest recording that reads the same tables", () => {
+test("a warehouse SQL is answered only by a recording of the same query", () => {
   expect(tablesOf('SELECT a FROM src_github.Issues i JOIN "src_github"."pulls" p ON 1=1 WHERE x')).toEqual(["src_github.issues", "src_github.pulls"]);
   const rec = (at: number, sql: string, result: string) => ({ at, args: JSON.stringify({ sql }), result });
   const list = [rec(1_000, "select 1 from src_a.t", "older"), rec(2_000, "SELECT count(*) FROM SRC_A.T where n > 3", "newer"), rec(3_000, "select * from src_a.u", "other table"), rec(9_000, "select 2 from src_a.t", "later")];
-  expect(latestWarehouse(list, 5_000, { sql: "select id from src_a.t limit 5" })).toBe("newer");
-  expect(latestWarehouse(list, 5_000, { sql: "select id from src_a.t join src_a.u on true" })).toBeUndefined();
-  expect(latestWarehouse(list, 5_000 + 90 * 60_000, { sql: "select id from src_a.t" })).toBeUndefined();
+  // The same query, re-spaced and recased: answered; another query on the same table answers a different question.
+  expect(latestWarehouse(list, 5_000, { sql: "select  count(*) from src_a.t WHERE n > 3;" })).toBe("newer");
+  expect(latestWarehouse(list, 5_000, { sql: "select id from src_a.t limit 5" })).toBeUndefined();
+  expect(latestWarehouse(list, 5_000 + 90 * 60_000, { sql: "select 1 from src_a.t" })).toBeUndefined();
 });
 
 test("a wait the tape lacks is armed as the module answers, and a deployed one is live when the running generation or an earlier applied one was built from it", async () => {
@@ -847,7 +850,7 @@ test("a wait the tape lacks is armed as the module answers, and a deployed one i
     models,
     route: (_h, body) =>
       outputs(body) === 0
-        ? { events: calls(call("a", "github__github_wait", { repo: "o/r", number: 3 }), call("b", "github__github_wait", { repo: "o/r", sha: "abcdef1" }), call("c", "github__github_wait", { repo: "o/r", sha: "abcdef1234567", until: "deployed" }), call("d", "github__github_wait", { repo: "o/r", sha: "0000000", until: "deployed" }), call("e", "github__github_wait", { repo: "o/r", sha: "fedcba9123", until: "deployed" })) }
+        ? { events: calls(call("a", "github__github_wait", { repo: "o/r", number: 3 }), call("b", "github__github_wait", { repo: "o/r", sha: "abcdef1" }), call("c", "github__github_wait", { repo: "o/r", sha: "abcdef1234567", until: "deployed" }), call("d", "github__github_wait", { repo: "o/r", sha: "0000000", until: "deployed" }), call("e", "github__github_wait", { repo: "o/r", sha: "fedcba9876", until: "deployed" }), call("f", "github__github_wait", { repo: "o/r", sha: "fedcba9123", until: "deployed" })) }
         : { events: answer("Armed.") },
   });
   const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "wait");
@@ -858,7 +861,7 @@ test("a wait the tape lacks is armed as the module answers, and a deployed one i
     expect(r.failed).toBeUndefined();
     expect(r.misses).toEqual([]);
     const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
-    for (const seen of ["o/r#3 is open: this task runs again when it closes or merges. End your turn.", "o/r@abcdef1 is not on the default branch yet: this task runs again when it lands on the default branch.", "abcdef1234567 is live: release generation 8 (product fedcba9) carries it.", "o/r@0000000 is not in the live deploy (release generation 8, product fedcba9)", "fedcba9123 is live: release generation 8 (product fedcba9) carries it."]) expect(second).toContain(seen);
+    for (const seen of ["o/r#3 is open: this task runs again when it closes or merges. End your turn.", "o/r@abcdef1 is not on the default branch yet: this task runs again when it lands on the default branch.", "abcdef1234567 is live: release generation 8 (product fedcba9) carries it.", "o/r@0000000 is not in the live deploy (release generation 8, product fedcba9)", "fedcba9876 is live: release generation 8 (product fedcba9) carries it.", "o/r@fedcba9123 is not in the live deploy"]) expect(second).toContain(seen);
   } finally {
     m.close();
     await or.stop();

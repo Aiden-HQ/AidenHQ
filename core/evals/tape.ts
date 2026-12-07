@@ -237,17 +237,19 @@ const TABLES = /\b(?:from|join)\s+("?[\w]+"?\."?[\w]+"?|"?[\w]+"?)/gi;
 /** The tables a SQL reads (what follows FROM or JOIN, lower-cased, unquoted): a regex, not a parser. */
 export const tablesOf = (sql: string): string[] => [...new Set([...sql.matchAll(TABLES)].map((m) => (m[1] ?? "").replaceAll('"', "").toLowerCase()))].sort();
 const sqlOf = (args: unknown) => z.looseObject({ sql: z.string().optional(), query: z.string().optional(), cursor: z.unknown().optional() }).catch({}).parse(args);
-/** A warehouse SQL the tape lacks, answered by the newest recording in the hour before `at` that reads the same tables. */
+/** A warehouse SQL the tape lacks, answered by the newest recording in the hour before `at` of the same query (white space and
+ * letter case aside): another query on the same tables answers a different question. */
 export function latestWarehouse(list: readonly StoreRead[] | undefined, at: number, args: unknown): string | undefined {
   const a = sqlOf(args);
   const want = tablesOf(a.sql ?? a.query ?? "");
   if (!want.length || a.cursor !== undefined) return undefined;
-  const key = want.join(",");
+  const same = (q: string) => q.replace(/\s+/g, " ").trim().replace(/;$/, "").toLowerCase();
+  const key = same(a.sql ?? a.query ?? "");
   return (list ?? [])
     .filter((s) => s.at <= at && s.at >= at - FRESH_MS)
     .filter((s) => {
       const r = sqlOf(JSON.parse(s.args));
-      return r.cursor === undefined && tablesOf(r.sql ?? r.query ?? "").join(",") === key;
+      return r.cursor === undefined && same(r.sql ?? r.query ?? "") === key;
     })
     .reduce<StoreRead | undefined>((best, s) => (!best || s.at > best.at ? s : best), undefined)?.result;
 }
@@ -393,8 +395,10 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     const sha = /^[0-9a-f]{7,40}$/i.test(w.sha ?? "") ? (w.sha ?? "").toLowerCase() : undefined;
     // Live when the running product is the commit, or a generation applied it earlier (an applied product is in the history of
     // every later one): the replay has no ancestry for a commit no generation was built from, so that one stays armed.
-    const applied = (d.reads?.get(LEGACY_DEPLOY) ?? []).filter((r) => r.at <= o.clock.at).flatMap((r) => [...r.result.matchAll(GENERATION)].filter((m) => m[4] === "good").map((m) => (m[3] ?? "").slice(0, 7)));
-    return w.until === "deployed" && sha && live && ((live.product ?? "").slice(0, 7) === sha.slice(0, 7) || applied.includes(sha.slice(0, 7)))
+    // Every character the caller gave must match: a recording shorter than the sha asked about proves nothing.
+    const applied = (d.reads?.get(LEGACY_DEPLOY) ?? []).filter((r) => r.at <= o.clock.at).flatMap((r) => [...r.result.matchAll(GENERATION)].filter((m) => m[4] === "good").map((m) => (m[3] ?? "").toLowerCase()));
+    const carries = (product: string) => sha !== undefined && product.toLowerCase().startsWith(sha);
+    return w.until === "deployed" && sha && live && (carries(live.product ?? "") || applied.some(carries))
       ? JSON.stringify({ armed: false, now: `${sha} is live: release ${live.release} (product ${(live.product ?? "").slice(0, 7)}) carries it.` })
       : armed(args, live);
   };
@@ -409,13 +413,13 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
         const r = await serveRead(w);
         return r.kind === "ok" ? { outcome: "delivered", result: r.result } : { outcome: "failed", error: "error" in r ? r.error : "not_recorded" };
       }
-      current.writes.push({ connection: w.connection, tool: w.tool, args: w.args });
       const hit = served(w.connection, w.tool, w.args, false);
       // A deploy wait with no recorded deploy at the case can't be answered as the module would (it refuses with none known).
       if (!hit && GITHUB_CONNECTIONS.has(w.connection) && w.tool === "github_wait" && WAIT_ARGS.catch({}).parse(w.args).until === "deployed" && !running()) {
         await unanswered(`${w.connection}.${w.tool}`, "not_recorded");
         return { outcome: "failed", error: "not_recorded" };
       }
+      current.writes.push({ connection: w.connection, tool: w.tool, args: w.args });
       // A wait is the agent's own arming: what the tape did not record is answered as the github module answers.
       return { outcome: "delivered", result: hit?.result ?? (GITHUB_CONNECTIONS.has(w.connection) && w.tool === "github_wait" ? waited(w.args) : "recorded") };
     },
