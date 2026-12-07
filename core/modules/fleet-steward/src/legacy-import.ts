@@ -10,11 +10,11 @@ const WHY: Record<string, string> = {
   detector: "open incidents: stuck tasks and failing agents or routines show again in fleet_status; the legacy checks of pull requests and connection health are retired, so those incidents are not carried",
   last_filed: "the detector's filing pace: the check is an hourly routine now",
   owner_told: "which flags told the owner the Steward was unreachable: that notice is retired with dispatch",
-  routine_paused_at: "when the Steward paused a routine: a routine still paused stays paused and shows under fleet_status paused_routines, with no hold task, so the owner or the chief of staff resumes it",
+  routine_paused_at: "when the Steward paused a routine: a routine still paused stays paused, and the Steward's fleet check takes on each pause from before the move (paused_rev 0, no hold task) with a hold of its own",
   lifecycle_since: "computer lifecycle timers: the launcher's state is read live",
   dispatch_healthy_since: "dispatch's health: dispatch is retired",
   dispatch_incident: "dispatch's open incident: dispatch is retired",
-  followup_snoozes: "the owner's snoozes of daily-brief lines: not carried, so a snoozed line shows again until the owner snoozes it anew",
+  followup_snoozes: "the owner's snoozes of daily-brief lines: the core's Board import carries each unexpired one as a Home snooze of that task",
   owner_rechecked: "when each owner task was last rechecked: the recheck pages the backlog by task number",
   alerts: "Alertmanager's firing alerts: the monitoring module announces each still-firing alert again",
 };

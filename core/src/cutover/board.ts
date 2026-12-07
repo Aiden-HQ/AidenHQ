@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { AgentId, TaskId, UserId, type WorkspaceId } from "../kinds/index.ts";
@@ -15,6 +15,9 @@ import type { Counts, StepCtx } from "./step.ts";
 const KERNEL = "data/kernel/kernel.db";
 const INTAKE = "data/modules/intake/intake/intake.db";
 const BOARD = "data/board/board.sqlite";
+/** The legacy Fleet Steward's state: its `followup_snoozes` (task identifier → until) were the owner's snoozes of brief lines. */
+const STEWARD = "data/modules/fleet-steward/steward/state.json";
+const StewardSnoozes = z.object({ followup_snoozes: z.string().optional() }).catch({});
 
 const none = (): Counts => ({ legacy: 0, imported: 0, dropped: {} });
 const drop = (c: Counts, why: string) => (c.dropped[why] = (c.dropped[why] ?? 0) + 1);
@@ -125,6 +128,8 @@ export async function importBoard(ctx: StepCtx): Promise<Counts> {
     const placements = board?.rows(Placement, "select issue_id, bucket, rank from placements order by issue_id") ?? [];
     const seen = board?.rows(Seen, "select issue_id, seen_at from seen order by issue_id") ?? [];
     const snoozes = board?.rows(Snooze, "select account_id, item_id, until from home_snoozes order by account_id, item_id") ?? [];
+    const steward = existsSync(join(ctx.src.root, STEWARD)) ? StewardSnoozes.parse(JSON.parse(readFileSync(join(ctx.src.root, STEWARD), "utf8"))).followup_snoozes : undefined;
+    const briefSnoozes = Object.entries(z.record(z.string(), z.string()).parse(JSON.parse(steward ?? "{}")));
     await ctx.owner.tx(async (tx) => {
       const owner = UserId.optional().parse((await tx.query("select id from core.users where workspace_id = $1 and role = 'owner'", [ctx.ws])).rows[0]?.id);
       for (const p of placements) {
@@ -181,6 +186,22 @@ export async function importBoard(ctx: StepCtx): Promise<Counts> {
         await tx.query(
           "insert into core.snoozes (workspace_id, user_id, ref, until) values ($1, $2, $3, $4) on conflict (workspace_id, user_id, ref) do update set until = excluded.until",
           [ctx.ws, owner, `task:${task}`, s.until],
+        );
+        c.imported++;
+      }
+      // The owner's snoozes of brief lines (by task identifier) are snoozes of that task on Home; the later end wins.
+      for (const [identifier, until] of briefSnoozes) {
+        c.legacy++;
+        const at = new Date(until);
+        const issue = z.string().optional().parse((await tx.query(`select id::text from ${pcTable(ctx, "issues")} where identifier = $1`, [identifier])).rows[0]?.id);
+        const task = Number.isNaN(at.getTime()) || at <= ctx.now() || !issue ? undefined : await taskOf(tx, ctx.ws, issue);
+        if (!task) {
+          drop(c, issue ? "brief snooze expired or task not imported" : "brief snooze of an unknown task");
+          continue;
+        }
+        await tx.query(
+          "insert into core.snoozes (workspace_id, user_id, ref, until) values ($1, $2, $3, $4) on conflict (workspace_id, user_id, ref) do update set until = greatest(core.snoozes.until, excluded.until)",
+          [ctx.ws, owner, `task:${task}`, at],
         );
         c.imported++;
       }
