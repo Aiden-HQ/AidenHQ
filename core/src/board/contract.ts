@@ -402,6 +402,24 @@ export const TeammateRow = z.object({ ref: z.string(), key: z.string(), name: z.
 export type TeammateRow = z.infer<typeof TeammateRow>;
 /** `first`: the teammate Get started recommends. */
 export const Teammates = z.object({ rows: z.array(TeammateRow), first: z.string().nullable() });
+// A teammate's "How to reach" card: `on` in use, `needs` set up but waiting (its app tokens), `off` not set up. `manage`
+// opens the module's page for it (or its settings); `address` says there is an address to cc; `bot` that a connected
+// channel bot already takes messages naming the teammate.
+export const TeammateReach = z.object({
+  rows: z.array(
+    z.object({
+      id: z.string(),
+      label: z.string(),
+      kind: z.enum(["app", "address"]),
+      state: z.enum(["on", "needs", "off"]),
+      detail: z.string(),
+      address: z.array(z.string()).optional(),
+      manage: z.object({ module: z.string(), page: z.string().optional() }),
+    }),
+  ),
+  address: z.boolean(),
+  bot: z.boolean(),
+});
 export type Teammates = z.infer<typeof Teammates>;
 /** Setting a teammate up resumed this many paused routines (its own and its staff's in its module). */
 export const TeammateStarted = z.object({ resumed: z.number() });

@@ -25,6 +25,8 @@ import { defaultServiceUrl, serviceFns } from "./services.ts";
 import { pairing, pairingFns, type Pairing } from "./pairing.ts";
 import { signins, type Signin } from "./signin.ts";
 import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
+import { secretMaps, type SecretMaps } from "./secret-maps.ts";
+export { secretMaps, type SecretMaps };
 import { reportModuleStatus, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, startWorkers, type CallBy, type HostFn, type LiveCall, type Workers } from "./workers.ts";
@@ -112,6 +114,8 @@ export type ModuleHost = {
   // A setting changed: sessions to the old address end and every tool list is asked for again.
   settingsChanged(): Promise<void>;
   credentials: CredentialStore;
+  // The modules' JSON-map secrets: which keys are set (never a value) and the owner's write of one entry.
+  secretMaps: SecretMaps;
   signin: Signin;
   // The owner's own connections (an MCP server or an HTTP API), served as one kernel-owned module.
   added: Added;
@@ -666,6 +670,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       await reconcileBindings();
     },
     credentials: creds,
+    secretMaps: secretMaps(o.vault),
     signin,
     added,
     async saveSecret(module, name, value) {
