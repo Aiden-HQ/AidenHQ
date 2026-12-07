@@ -18,6 +18,8 @@ export type GitCache = {
   // Whether a commit is on one of the repo's own branches: a commit fetched only by its sha (a fork's PR head) is not.
   reachable(repo: string, sha: string): Promise<boolean>;
   readFile(repo: string, sha: string, path: string): Promise<Buffer | undefined>;
+  // A commit's full message (the cache holds it), or undefined.
+  message(repo: string, sha: string): Promise<string | undefined>;
   // Every entry under the folder `dir` at `sha` (fetched first if the cache lacks it), with its path inside `dir`, its
   // git mode, and its size and bytes when it is a regular file; undefined when the commit has no such folder. Past
   // `maxBytes` of files in all, no bytes are read.
@@ -456,6 +458,11 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       if (tip.code !== 0) return { kind: "refused", why: `\`${baseRef}\` is gone: nothing was changed` };
       if ((await git(repo, ["merge-base", "--is-ancestor", a.base, tip.out.toString("utf8").trim()])).code !== 0) return { kind: "refused", why: `${a.base.slice(0, 12)} is no longer on \`${baseRef}\`: nothing was changed` };
       return repairMerge((args, o) => git(repo, args, undefined, o?.env ?? {}, o?.input), tmp, a);
+    },
+    async message(repo, sha) {
+      if (!SHA.test(sha)) return undefined;
+      const r = await git(repo, ["log", "-1", "--format=%B", sha]);
+      return r.code === 0 ? r.out.toString("utf8") : undefined;
     },
     async readFile(repo, sha, path) {
       // `<sha>:<path>` names the blob whatever the path starts with (a leading dash cannot read as an option).

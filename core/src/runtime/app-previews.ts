@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { AppSpec, type AppStatus } from "../../launcher/protocol.ts";
 import { HostRefused, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
-import { Decl, DEFAULT_GRACE_S, healthOf, limitsOf, START_WINDOW_MS, type AppsHost } from "./apps.ts";
+import { confinement, Decl, DEFAULT_GRACE_S, healthOf, limitsOf, START_WINDOW_MS, type AppsHost } from "./apps.ts";
 import { BuildFailed } from "./app-images.ts";
 
 // Pull request previews (ported from legacy apps-mcp previews.ts): an open PR on a shared app's repository runs at its head
@@ -37,7 +37,9 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e)).rep
 
 /** What the preview runs: its parent's declaration with the overrides above (the one place they are made). */
 function previewSpec(decl: Decl, o: { image: string; name: string; url: string; secrets: Record<string, string>; startBy: number }): AppSpec {
-  return AppSpec.parse({ image: o.image, ...healthOf(decl), limits: limitsOf(decl), stateful: false, env: { AIDENHQ_APP: o.name, AIDENHQ_APP_URL: o.url }, secrets: o.secrets, startBy: o.startBy });
+  // Isolated as its parent is (previews are never a third-party module's), without its capabilities: unmerged code gets none.
+  const { untrusted } = confinement(decl, undefined);
+  return AppSpec.parse({ image: o.image, ...healthOf(decl), limits: limitsOf(decl), stateful: false, env: { AIDENHQ_APP: o.name, AIDENHQ_APP_URL: o.url }, secrets: o.secrets, startBy: o.startBy, ...(untrusted ? { untrusted } : {}) });
 }
 
 export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {

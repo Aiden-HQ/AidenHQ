@@ -44,3 +44,7 @@ checks:
 migrations: true
 worker:
   entry: src/worker.ts
+# push: a change merged and the repo's default branch moved (data { ref, before, after }, as the change feed says a GitHub
+# branch move): the apps built from the repo deploy it.
+events:
+  kinds: [push]
