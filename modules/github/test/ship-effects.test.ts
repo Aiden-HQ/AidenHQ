@@ -770,6 +770,13 @@ test("a GraphQL rate limit on the enqueue is a wait, never a refusal", async (t)
   assert.match(out.text, /^ship-tier-pending: /);
 });
 
+test("a transient GraphQL failure on the enqueue is a wait, never a refusal", async (t) => {
+  const { c1, run } = await setup(t, { enqueue: () => ({ status: 200, body: { data: { enqueuePullRequest: null }, errors: [{ type: "INTERNAL", message: "Something went wrong while executing your query" }] } }) });
+  const out = await run("k-00000000000000e6", "github.enqueue", { repo: REPO, number: 7, head: c1, generation: 2, attempt: 1, base: "main" });
+  assert.equal(out.ok, false, out.text);
+  assert.match(out.text, /^ship-tier-pending: .*didn't take the enqueue request/);
+});
+
 test("a head that moved is refused before any request", async (t) => {
   let sent = 0;
   const { c1, run } = await setup(t, { enqueue: () => { sent++; return { status: 200, body: {} }; } });

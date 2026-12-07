@@ -383,6 +383,18 @@ export function createAccess(o: {
   /** The need a refusal means, or undefined when it's just an answer. For another identity (`app`) only rate limits are needs: its 401/403s are its own errors, never the owner's sign-in to fix. */
   function classify(p: Pace, path: string, res: Response, body: any, app: boolean): Need | undefined {
     if (res.status === 401 && !app) return { cause: "expired" };
+    // A GraphQL answer carries its refusal at HTTP 200 inside `errors`: a rate limit there is REST's 429, and its window
+    // (Retry-After, the reset while the quota is out, else a minute) holds this identity's next calls, the reconciliation
+    // read after a refused mutation included.
+    if (path === "/graphql" && res.status < 300 && Array.isArray(body?.errors) && body.errors.some((e: { type?: unknown; message?: unknown }) => e?.type === "RATE_LIMITED" || /rate limit/i.test(String(e?.message ?? "")))) {
+      const retry = Number(res.headers.get("retry-after"));
+      const reset = Number(res.headers.get("x-ratelimit-reset")) * 1000;
+      const until = Number.isFinite(retry) && retry > 0 ? now() + retry * 1000
+        : res.headers.get("x-ratelimit-remaining") === "0" && Number.isFinite(reset) && reset > now() ? reset
+        : now() + SECONDARY_BASE_MS;
+      p.blockedUntil = Math.max(p.blockedUntil, until);
+      return { cause: "rate_limited", until: new Date(until).toISOString() };
+    }
     // One org's SAML SSO can block its search alone, while every other org answers: the org is the one GitHub's message names.
     const saml = !app && res.status === 422 && path.startsWith("/search/issues") ? SAML_SEARCH.exec(refusalText(body)) : null;
     if (saml) {

@@ -137,6 +137,8 @@ const QUEUE_READ = `query($owner: String!, $repo: String!, $number: Int!) { repo
 const IN_QUEUE = `query($id: ID!) { node(id: $id) { ... on PullRequest { isInMergeQueue } } }`;
 /** The merge queue entry is made with the registered ENQUEUE mutation (github-mcp client.ts), bound to the head. GitHub refuses an App the async merge REST API for the queue ("Enqueuer is not authorized to merge"); the mutation accepts the same token. A stacked PR is answered with GitHub's own refusal (only the async REST API queues it), which a person acts on. */
 const RATE_LIMITED = (errors: { type?: string; message?: string }[] | undefined) => (errors ?? []).some((e) => e?.type === "RATE_LIMITED" || /rate limit/i.test(String(e?.message)));
+/** A GraphQL error that is GitHub failing, not answering: the enqueue is asked again next round, never held on it. GitHub's own refusals (a stacked PR, a head that moved) keep their words. */
+const TRANSIENT_GQL = (errors: { type?: string; message?: string }[] | undefined) => (errors ?? []).some((e) => /^(INTERNAL|SERVICE_UNAVAILABLE)$/.test(String(e?.type ?? "")) || /something went wrong|timed? out|timeout|internal server error|service unavailable|try again/i.test(String(e?.message ?? "")));
 
 export function createService(o: Options) {
   const log = o.log ?? (() => {});
@@ -1532,8 +1534,8 @@ export function createService(o: Options) {
     const back = await read().catch(() => undefined);
     const landed = back && settled(back);
     if (landed) return landed;
-    // A lost answer or a rate limit is a wait, asked again next round: a "refused" would hold the PR for good.
-    if (!r || r.status >= 500 || r.status === 429 || RATE_LIMITED(r.body?.errors)) return { ok: false, text: `ship-tier-pending: ${url}: GitHub didn't take the enqueue request for \`${String(a.head).slice(0, 12)}\`: not queued.` };
+    // A lost answer, a rate limit or a transient GraphQL failure is a wait, asked again next round: a "refused" would hold the PR for good.
+    if (!r || r.status >= 500 || r.status === 429 || RATE_LIMITED(r.body?.errors) || TRANSIENT_GQL(r.body?.errors)) return { ok: false, text: `ship-tier-pending: ${url}: GitHub didn't take the enqueue request for \`${String(a.head).slice(0, 12)}\`: not queued.` };
     const why = r.body?.errors?.[0]?.message ?? r.body?.message ?? (r.status >= 300 ? `HTTP ${r.status}` : "no queue entry returned");
     return { ok: false, text: `GitHub refused to queue ${url}: ${String(why).replace(/[\r\n]+/g, " ").slice(0, 300)}` };
   }
