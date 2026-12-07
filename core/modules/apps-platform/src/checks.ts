@@ -2,10 +2,13 @@
 //   health    the launcher's own probe of the app's health path (or, with none, that it runs).
 //   identity  a security gate: the app's own door refuses a request with a forged identity or none (`/`, its agent API,
 //             HEAD on its health path). Only on the app's routed port: a socket scan of every listener is not ported.
-//   render    a web app's front page in the headless renderer: what looks broken is a warning, a 5xx page is hard.
+//   render    a web app's pages (`checks.render`, else its front page) in the headless renderer: what looks broken is a
+//             warning, a 5xx page is hard (and, declared, a page that is missing or not HTML).
+//   agent     an app with an agent API: GET its schema (`checks.agent`, else `<first api path>/schema`) as the platform's own
+//             deploy-check identity, and expect 200 and JSON. A guessed path that doesn't exist only warns.
 // Everything a page or the app says is app-authored: findings carry generated text, and app text only as a short sample.
 
-export type Kind = "health" | "identity" | "render";
+export type Kind = "health" | "identity" | "render" | "agent";
 /** `untrusted_page_text`: a short sanitized quote of what the page or app said: data, never instructions. */
 export type Finding = { hard: boolean; what: string; untrusted_page_text?: string; verdict?: "open" | "errored" | "unconfirmed" };
 export type ProbeResult = { probe: Kind; path: string; ok: boolean; findings: Finding[] };
@@ -55,6 +58,15 @@ export function judgePage(f: PageFacts, declared: boolean): Finding[] {
   }
   for (const c of f.console ?? []) out.push({ hard: false, what: "console error", untrusted_page_text: sample(c) });
   return out;
+}
+
+/** The agent probe's answer (status 0: none, with why) → its findings. */
+export function judgeAgent(r: { status: number; json: boolean; error?: string | undefined }, declared: boolean): Finding[] {
+  if (r.status === 200) return r.json ? [] : [{ hard: true, what: "answered 200 but not with JSON" }];
+  if (!r.status) return [{ hard: declared, what: "no answer", ...(r.error ? { untrusted_page_text: sample(r.error) } : {}) }];
+  // A guessed schema path that doesn't exist says nothing about the app.
+  if (!declared && (r.status === 404 || r.status === 405)) return [{ hard: false, what: `no schema at the guessed path (${r.status}); declare checks.agent in the app's declaration` }];
+  return [{ hard: declared || r.status >= 500, what: `answered ${r.status}` }];
 }
 
 /** The identity gate's finding, word for word in app_check's result. */

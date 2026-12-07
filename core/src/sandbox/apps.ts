@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AppRun, type AppPort, type AppSpec, AppStatus, appRunId } from "../../launcher/protocol.ts";
+import { AppResponse, AppRun, type AppPort, type AppSpec, AppStatus, appRunId } from "../../launcher/protocol.ts";
 
 // The launcher's implementation of the apps platform's deploy port, over its control API.
 export function launcherApps(o: { url: string; key: string }): AppPort {
@@ -29,6 +29,11 @@ export function launcherApps(o: { url: string; key: string }): AppPort {
       const r = await call(`/runs/${appRunId(name)}/exec`, { method: "POST", body: JSON.stringify({ gen, script, timeoutMs }) });
       if (r === undefined) throw new Error(`app ${name} has no run to exec in`);
       return AppRun.parse(r);
+    },
+    async request(name, gen, request) {
+      const r = await call(`/runs/${appRunId(name)}/request`, { method: "POST", body: JSON.stringify({ gen, request }) });
+      if (r === undefined) throw new Error(`app ${name} has no run to send to`);
+      return AppResponse.parse(r);
     },
     async logs(name) {
       const r = await call(`/runs/${appRunId(name)}/logs`);

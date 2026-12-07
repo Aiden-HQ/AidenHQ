@@ -565,6 +565,27 @@ test("an app reaches its gate and Postgres by name and nothing else, and the gat
   await port.stop(other, 1, { remove: true });
 }, 180_000);
 
+test("the kernel's request reaches the running generation at the address the launcher inspects, and no other", async () => {
+  const name = `${RUN}r`, port = apps();
+  await port.start(name, 1, appSpec(appImage(6)));
+  await appLog(name, "app up");
+  const send = port.request;
+  if (!send) throw new Error("the launcher port sends no requests");
+  // Another generation than the running one is refused before anything is sent.
+  expect(send(name, 2, { method: "GET", path: "/echo", headers: {} })).rejects.toThrow("not_running");
+  expect(send(name, 1, { method: "GET", path: "//evil.example/x", headers: {} })).rejects.toThrow("400");
+  // The host reaches an app's address only on Linux (a Docker VM's bridge is not routable from the Mac).
+  if (linux) {
+    const r = await send(name, 1, { method: "POST", path: "/echo?x=1", headers: { "x-aidenhq-identity": "tok", "content-type": "application/json" }, body: '{"a":1}' });
+    expect(r).toMatchObject({ status: 201, headers: { "set-cookie": ["a=1", "b=2"] } });
+    expect(JSON.parse(r.body)).toEqual({ method: "POST", url: "/echo?x=1", identity: "tok", body: '{"a":1}' });
+    const big = await send(name, 1, { method: "GET", path: "/big", headers: {} });
+    expect(big.body.length).toBe(50_000);
+    expect(big.cut).toBe(true);
+  }
+  await port.stop(name, 1, { remove: true });
+}, 180_000);
+
 test("a replacement that does not start leaves the running generation serving", async () => {
   const name = `${RUN}u`, port = apps();
   await port.start(name, 1, appSpec(appImage(4)));

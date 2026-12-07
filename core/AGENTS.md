@@ -44,7 +44,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   app starter and design system are kits copied from `modules/apps-platform/` (`starter/` has its own package, tests and CI area,
   outside core's `bun test`).
 - The apps platform's data tools (`core/modules/apps-platform/src/data.ts`): `app_query` and `app_api` (the kernel checks the caller and
-  paths against the app's `api`, `src/runtime/app-api.ts`, signs the identity token and sends; `AppsHost.transport` is the seam),
+  paths against the app's `api`, `src/runtime/app-api.ts`, signs the identity token and sends it through the deploy port's `request`: the launcher, which reaches every app network from the host, sends it to the routed generation at the address it inspects itself, `POST /runs/<id>/request`), app_check's agent probe (`apps.agent_probe`: the declaration's `checks.agent` or `<first api path>/schema`, GET as the platform's `deploy-check`, only the status and whether it was JSON come back),
   `warehouse_query`, `source_new` and `source_ack` (the kernel's `warehouse.read` runs one statement as the `agents_open` reader login,
   `warehouseReader` in `src/sources/schema.ts`; cursors are the module's own table), in-app requests (the gate's `/.aidenhq/ask` and `/.aidenhq/requests` forward each, with the visitor it verified, to
   `/v1/gate/app-request/{new,one,mine}`, `src/runtime/app-requests.ts`: one child task per viewer under the app's durable task),

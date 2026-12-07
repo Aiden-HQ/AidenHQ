@@ -19,9 +19,18 @@ const RENDER = join(fixtures, "apps-render");
 const IMAGE = "example.test/computer@sha256:" + "c".repeat(64);
 const ADDRESS = "10.232.0.2:8080";
 
+// What the launcher's request route was asked (app_check's agent probe), and what the app answers.
+type Asked = { name: string; gen: number; method: string; path: string; headers: Record<string, string> };
+const asked: Asked[] = [];
+let reply: (r: Asked) => { status: number; body: string } = () => ({ status: 200, body: '{"tools":[]}' });
 function fakePort(): AppPort {
   const now = new Map<string, AppStatus>();
   return {
+    async request(name, gen, r) {
+      const a = { name, gen, method: r.method, path: r.path, headers: r.headers };
+      asked.push(a);
+      return { headers: { "content-type": "application/json" }, ...reply(a) };
+    },
     async start(name, gen, spec) {
       const s: AppStatus = { gen, state: "running", healthy: true, restarts: 0, exitCode: null, oom: false, address: `10.232.0.2:${spec.port}`, startedAt: new Date().toISOString() };
       now.set(name, s);
@@ -60,6 +69,8 @@ afterEach(async () => {
 }, 30_000);
 
 async function world(o: { image?: boolean } = {}) {
+  asked.length = 0;
+  reply = () => ({ status: 200, body: '{"tools":[]}' });
   const official = mkdtempSync(join(tmpdir(), "ahq-apps-render-"));
   cpSync(join(RUN, "official"), official, { recursive: true });
   cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
@@ -203,7 +214,10 @@ test("app_check passes an app that refuses a forged or missing identity, and fai
     quality: { state: "ok", checks: [{ name: "eta_sourced", ok: false, count: 3, sample: "row 7" }, { name: "fresh", ok: true, count: null, sample: null }] },
     screenshot_png_base64: "iVBORw0KGgo=",
   });
-  expect((good as { checks: { probe: string; ok: boolean }[] }).checks.map((c) => [c.probe, c.ok])).toEqual([["health", true], ["identity", true], ["render", true]]);
+  expect((good as { checks: { probe: string; ok: boolean }[] }).checks.map((c) => [c.probe, c.ok])).toEqual([["health", true], ["identity", true], ["render", true], ["agent", true]]);
+  // The agent probe: the guessed schema path, GET, as the platform's own deploy-check identity bound to that one path.
+  expect(asked.map((x) => `${x.name} g${x.gen} ${x.method} ${x.path}`)).toEqual(["site g1 GET /api/agent/schema"]);
+  expect(claims(asked[0]?.headers["x-aidenhq-identity"] ?? "")).toMatchObject({ aud: "site", sub: "agent:deploy-check", role: "admin", methods: ["GET"], path: "/api/agent/schema" });
   // A page text sample is sanitized data.
   expect(JSON.stringify(good)).toContain('"untrusted_page_text":"boom script"');
 
@@ -218,7 +232,34 @@ test("app_check passes an app that refuses a forged or missing identity, and fai
   w.fake.answer((_job, input) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 401 })), quality: null, quality_error: "the health path answered 500", pages: [{ path: "/", status: 200 }] }));
   expect(await w.ok("app_check", { name: "site" })).toMatchObject({ quality: { state: "unknown", why: "the health path answered 500" } });
 
+  // The guessed schema path missing only warns; a 200 that isn't JSON, or a 5xx, fails; no answer warns for a guess.
+  const agentCheck = async () => (await w.ok("app_check", { name: "site" }) as { checks: { probe: string; ok: boolean; findings: { hard: boolean; what: string }[] }[] }).checks.find((c) => c.probe === "agent");
+  reply = () => ({ status: 404, body: "no" });
+  expect(await agentCheck()).toMatchObject({ ok: true, findings: [{ hard: false, what: expect.stringContaining("no schema at the guessed path (404)") }] });
+  reply = () => ({ status: 200, body: "<html>" });
+  expect(await agentCheck()).toMatchObject({ ok: false, findings: [{ hard: true, what: "answered 200 but not with JSON" }] });
+  reply = () => ({ status: 503, body: "" });
+  expect(await agentCheck()).toMatchObject({ ok: false, findings: [{ hard: true, what: "answered 503" }] });
+  reply = () => {
+    throw new Error("connection refused");
+  };
+  expect(await agentCheck()).toMatchObject({ ok: true, findings: [{ hard: false, what: "no answer" }] });
+
   // A probe that never answered proves nothing: unconfirmed, and hard.
   w.fake.answer(() => undefined);
   expect(await w.ok("app_check", { name: "site" })).toMatchObject({ ok: false, quality: { state: "unknown" } });
+}, 60_000);
+
+test("app_check renders the declared pages and reads the declared agent paths, strictly", async () => {
+  const w = await world();
+  h = w;
+  await w.q(`update core.apps set decl = decl || '{"checks":{"render":["/","/audit"],"agent":["/api/agent/meta"]}}'::jsonb where workspace_id = $1 and name = 'site'`, [w.ws]);
+  w.fake.answer((_job, input) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 401 })), quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }, { path: "/audit", status: 404 }] }));
+  reply = () => ({ status: 404, body: "" });
+  const r = (await w.ok("app_check", { name: "site" })) as { ok: boolean; checks: { probe: string; path: string; ok: boolean; findings: { hard: boolean; what: string }[] }[] };
+  expect(JSON.parse(w.fake.runs[0]?.input ?? "{}").pages).toEqual([{ path: "/" }, { path: "/audit" }]);
+  expect(asked.map((x) => x.path)).toEqual(["/api/agent/meta"]);
+  // A declared page that 404s and a declared schema path that 404s are both hard.
+  expect(r.ok).toBe(false);
+  expect(r.checks.filter((c) => !c.ok).map((c) => `${c.probe} ${c.path}`)).toEqual(["render /audit", "agent /api/agent/meta"]);
 }, 60_000);
