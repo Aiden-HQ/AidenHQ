@@ -781,6 +781,8 @@ test("a legacy heartbeat replays as the agent's check-in routine when its module
     rmSync(cdir, { recursive: true, force: true });
     rmSync(mods, { recursive: true, force: true });
   }
+});
+
 test("a recorded legacy generation read answers the core's deploy, even cut short, and an operator's post is marked again", () => {
   const read = 'Output:\n<untrusted-data source="fleet_steward.fleet_generation_status">\n{"pin":"bbbb","generations":[{"n":1021,"at":"2026-12-07T13:44:49.510Z","product":"aaaa","health":"good","reason":null,"log":null},{"n":1020,"at":"2026-12-07T12:31:30.316Z","product":"cccc","health":"good","reason":null,"lo';
   expect(deployOf(read)).toEqual({ release: "generation 1021", product: "aaaa", healthy: true, phase: "good", since: "2026-12-07T13:44:49.510Z", previous: "generation 1020", update_waiting: { release: "pinned", product: "bbbb" }, last_error: null });
