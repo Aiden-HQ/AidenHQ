@@ -54,6 +54,7 @@ const ModuleManifest = z.looseObject({
   name: z.string().optional(),
   agents: z.record(z.string(), AgentDecl).optional(),
   agent_skills: z.record(z.string(), z.array(z.string())).optional(),
+  default_grants: z.array(z.looseObject({ tools: z.array(z.string()), when: z.looseObject({ fields: z.record(z.string(), z.unknown()).optional() }).optional() })).optional(),
   prompts: z.array(z.looseObject({ id: z.string(), file: z.string().optional(), text: z.string().optional(), order: z.string().optional(), when: z.unknown().optional(), unless: z.unknown().optional() })).optional(),
 });
 const manifests = (modulesDir: string) =>
@@ -85,6 +86,20 @@ export function shippedPrompts(modulesDir: string): { module: string; id: string
     (m.manifest.prompts ?? []).flatMap((p) => {
       const text = p.text ?? (p.file && existsSync(join(m.dir, p.file)) ? readFileSync(join(m.dir, p.file), "utf8").trim() : undefined);
       return text ? [{ module: m.name, id: p.id, text, applies: { ...(p.when ? { when: p.when } : {}), ...(p.unless ? { unless: p.unless } : {}) }, first: p.order === "first" }] : [];
+    }),
+  );
+}
+
+/**
+ * The tools (`<connection>.<tool>`) the modules' `default_grants` give an agent with these fields (every loop agent's
+ * `profile` is `crew`): the loader grants them beside the agent's own module's. A grant with any other selector is left out.
+ */
+export function defaultGrants(modulesDir: string, fields: Record<string, unknown>): string[] {
+  return manifests(modulesDir).flatMap((m) =>
+    (m.manifest.default_grants ?? []).flatMap((g) => {
+      const when = g.when ?? {};
+      const other = Object.keys(when).some((k) => k !== "fields");
+      return !other && Object.entries(when.fields ?? {}).every(([k, v]) => fields[k] === v) ? g.tools : [];
     }),
   );
 }

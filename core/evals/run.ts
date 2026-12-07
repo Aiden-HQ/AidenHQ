@@ -11,7 +11,7 @@ import { action, effectful, writes } from "./tool-map.ts";
 import { AGENTS, buildCases, coreUsed, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
 import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
 import { closedOnEvidence, MIN_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
-import { agentGrants, moduleNames, moduleTools, shippedAgent, shippedPrompts, type ModuleTool } from "./schemas.ts";
+import { agentGrants, defaultGrants, moduleNames, moduleTools, shippedAgent, shippedPrompts, type ModuleTool } from "./schemas.ts";
 import { evalDatabases, replayAiden, storeReads, replayIntake, type AidenReplay, type CaseRun, type OpenTask } from "./tape.ts";
 
 // The recorded-task eval: `bun run eval --workload intake|aiden --from YYYY-MM-DD --to YYYY-MM-DD [--model <id|role>,…]
@@ -165,10 +165,11 @@ const workText = (c: EvalCase) =>
  * run called), its listed tools, or for `read`/`write` the tools seen on it of that class; recorded argument shapes give a
  * schema where no module declares one. With no module defining the agent, every tool it was seen to call.
  */
-function offered(grants: ReturnType<typeof agentGrants>, own: ReadonlyMap<string, unknown[]>, seen: ReadonlyMap<string, unknown[]>): Map<string, unknown[]> {
+function offered(grants: ReturnType<typeof agentGrants>, defaults: readonly string[], own: ReadonlyMap<string, unknown[]>, seen: ReadonlyMap<string, unknown[]>): Map<string, unknown[]> {
   if (!grants) return new Map(own);
   const connected = new Set([...seen.keys()].map((n) => n.slice(0, n.indexOf("."))));
   const out = new Map<string, unknown[]>();
+  for (const name of defaults) if (connected.has(name.slice(0, name.indexOf(".")))) out.set(name, seen.get(name) ?? []);
   for (const [conn, g] of grants) {
     if (conn === "core" || !connected.has(conn)) continue;
     if (Array.isArray(g)) for (const t of g) out.set(`${conn}.${t}`, seen.get(`${conn}.${t}`) ?? []);
@@ -234,19 +235,20 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   const skills = o.skills ?? loadSkills(readdirSync(modulesDir).filter((m) => existsSync(join(modulesDir, m, "skills"))).map((m) => ({ module: m, dir: join(modulesDir, m) })));
   const databases = evalDatabases(o.adminUrl);
   const agent = AGENTS[o.workload];
-  const declared = o.declared ?? (await moduleTools(MODULES_DIR));
+  const declared = o.declared ?? (await moduleTools(modulesDir));
   const grants = agentGrants(modulesDir, agent);
   const coreGrant = grants?.get("core");
   const shipped = shippedAgent(modulesDir, agent, o.instanceDir);
+  const defaults = grants ? defaultGrants(modulesDir, { profile: "crew", key: agent, ...(shipped ? { module: shipped.module } : {}) }) : [];
   const deps = {
     databases,
     skills,
     declared,
     // The core tools its module grants; an agent no module defines keeps those its recorded calls map to.
-    core: [...new Set([...(Array.isArray(coreGrant) ? coreGrant : []), ...(grants ? [] : coreUsed(store, agent))])],
+    core: [...new Set([...(Array.isArray(coreGrant) ? coreGrant : []), ...defaults.flatMap((t) => (t.startsWith("core.") ? [t.slice(5)] : [])), ...(grants ? [] : coreUsed(store, agent))])],
     reads: storeReads(store.jobs),
     team: [...store.team].sort(),
-    tools: offered(grants, vocabulary(store, agent), store.seen),
+    tools: offered(grants, defaults.filter((t) => !t.startsWith("core.")), vocabulary(store, agent), store.seen),
     tasks: store.tasks,
     ...(shipped ? { shipped, prompts: shippedPrompts(modulesDir), modules: moduleNames(modulesDir) } : {}),
     log,
@@ -263,21 +265,22 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
         // A case counts once, from every replay of it: a failed or unsettled run, or no verdict, leaves it uncovered. A case
         // whose agent read something the tape never recorded is judged all the same (the read answered `not_recorded`, and the
         // judge counts that as the environment's limit); `covered_strict` leaves those out.
-        const coverageOf = (all: readonly CaseRun[], unscored = 0) => {
+        const coverageOf = (all: readonly CaseRun[], unscored: ReadonlySet<string> = new Set()) => {
           const failed = new Set(all.filter((r) => r.failed).map((r) => r.id));
           const miss = new Set(all.filter((r) => r.misses.length && !failed.has(r.id)).map((r) => r.id));
-          const covered = cases.length - failed.size - unscored;
+          const covered = cases.length - failed.size - unscored.size;
+          const strict = cases.filter((c) => !failed.has(c.id) && !unscored.has(c.id) && !miss.has(c.id)).length;
           return {
             eligible,
             covered,
             rate: eligible ? covered / eligible : 0,
-            covered_strict: covered - miss.size,
-            rate_strict: eligible ? (covered - miss.size) / eligible : 0,
+            covered_strict: strict,
+            rate_strict: eligible ? strict / eligible : 0,
             uncovered: count(uncovered.map((u) => u.why)),
             unmapped: count(uncovered.flatMap((u) => u.unmapped ?? [])),
             tape_miss: miss.size,
             failed: failed.size,
-            unscored,
+            unscored: unscored.size,
           };
         };
         const base = { workload: o.workload, model: pick.model, effort: pick.effort, prompts, baseline: baselineOf(cases) };
@@ -334,7 +337,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
             if (v) verdicts.set(r.id, v);
           },
         );
-        const coverage = { ...coverageOf(runs, runs.filter((r) => !r.failed && !verdicts.has(r.id)).length) };
+        const coverage = { ...coverageOf(runs, new Set(runs.filter((r) => !r.failed && !verdicts.has(r.id)).map((r) => r.id))) };
         o.onDetail?.({
           model: pick.model,
           runs,

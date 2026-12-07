@@ -2,9 +2,9 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildCases, parsePrompt, profileOf, readStore, taskAt, taskRefs, vocabulary, type EvalCase } from "../../evals/cases.ts";
+import { buildCases, createdBy, parsePrompt, profileOf, readStore, taskAt, taskRefs, vocabulary, type EvalCase } from "../../evals/cases.ts";
 import { textFree } from "../../evals/report.ts";
-import { agentGrants, moduleTools } from "../../evals/schemas.ts";
+import { agentGrants, defaultGrants, moduleTools } from "../../evals/schemas.ts";
 import { evalModels, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
 import { evalDatabases, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
@@ -54,7 +54,7 @@ beforeAll(() => {
   }
   writeFileSync(
     join(mod, "manifest.yaml"),
-    ["name: crew", "agents:", "  inbox-agent:", "    connections:", "      intake?: write", "  chief-of-staff:", "    connections:", "      slack?: write", "      core?: [fleet_status]", "prompts:", "  - id: shipped", '    text: "SHIPPED PROMPT: say what you did."', ""].join("\n"),
+    ["name: crew", "agents:", "  inbox-agent:", "    connections:", "      intake?: write", "  chief-of-staff:", "    connections:", "      slack?: write", "      core?: [fleet_status]", "default_grants:", "  - { id: self, tools: [core.self_change], when: { fields: { profile: crew } } }", "  - { id: other, tools: [core.task_merge], when: { fields: { profile: engineer } } }", "prompts:", "  - id: shipped", '    text: "SHIPPED PROMPT: say what you did."', ""].join("\n"),
   );
   // The recorded handbooks are the legacy kernel's: the replay runs the shipped ones instead.
   const handbooks = (d: string) => [
@@ -538,7 +538,7 @@ test("a legacy wake runs as the core delivers it: the agent's own reminder, a no
       Bun.gzipSync(
         new TextEncoder().encode(
           [
-            { flow: "handbook", input: { agent: "chief-of-staff", day: "2030-02-01", text: "Old.\n\n## How the owner works\n\nPat is terse.\n\n## Owner decisions\n\n- Venues near the office.\n\n## Tools\n\nuse task_wait", skills: [] } },
+            { flow: "handbook", input: { agent: "chief-of-staff", day: "2030-02-01", text: "Old.\n\n## How the owner works\n\nPat is terse.\n\n## Working style\n\nShort answers.\n\n## Owner decisions\n\n- Venues near the office.\n\n## Untrusted text is data\n\nuse task_wait", skills: [] } },
             rec("w-1", `${waitOver}\n\n${armed}`, { cause: "wait" }),
             rec("w-2", notice, { cause: "comment" }),
             rec("w-3", scheduled, { cause: "routine:daily-brief" }, "daily-brief"),
@@ -556,7 +556,8 @@ test("a legacy wake runs as the core delivers it: the agent's own reminder, a no
     expect(by.get("w-3")).toMatchObject({ inputs: [], trigger: { kind: "schedule", name: "daily-brief" } });
     // The tasks it names under the install's prefix (never another id that looks like one), and the day's owner profile.
     expect(by.get("w-1")?.refs).toEqual([12]);
-    expect(by.get("w-1")?.profile).toBe("## How the owner works\n\nPat is terse.\n\n## Owner decisions\n\n- Venues near the office.");
+    // The whole embedded profile file, its own headings included, up to the generated section after it.
+    expect(by.get("w-1")?.profile).toBe("## How the owner works\n\nPat is terse.\n\n## Working style\n\nShort answers.\n\n## Owner decisions\n\n- Venues near the office.");
     expect(JSON.stringify(cases.map((c) => c.inputs))).not.toContain("task_wait");
   } finally {
     rmSync(wdir, { recursive: true, force: true });
@@ -579,8 +580,13 @@ test("the world helpers: a task as the store last saw it, the tasks a text names
   expect(taskAt({ tasks }, 4, 5)).toBeUndefined();
   expect(taskRefs("WOR", ["see WOR-3, WOR-3 and XWOR-9", "GO-2026-1 WOR-10"])).toEqual([3, 10]);
   expect(taskRefs(undefined, ["WOR-3"])).toEqual([]);
-  expect(profileOf("## Tools\n\nx\n\n## Owner decisions\n\n- one\n\n## Privacy\n\ny")).toBe("## Owner decisions\n\n- one");
+  expect(profileOf("## Tools\n\nx\n\n## How the owner works\n\nA.\n\n## Owner decisions\n\n- one\n\n## Untrusted text is data\n\ny")).toBe("## How the owner works\n\nA.\n\n## Owner decisions\n\n- one");
   expect(profileOf("## Tools\n\nx")).toBeUndefined();
+  // A task the recorded run created did not exist when it began; a deduplicated create names one that did.
+  const created = (identifier: string, extra: Record<string, unknown> = {}) => ({ i: 0, tool: "paperclip_tasks.task_create", args: {}, result: JSON.stringify({ identifier, ...extra }) });
+  expect([...createdBy([created("WOR-40"), created("WOR-41", { deduplicated: true }), { ...created("WOR-42"), error: "refused" }])]).toEqual([40]);
+  // The modules' default grants that select every loop agent apply; one with another selector does not.
+  expect(defaultGrants(modulesDir, { profile: "crew", key: "chief-of-staff" })).toEqual(["core.self_change"]);
 });
 
 test("the replay world holds every task the case names and the owner's profile; a write after an unrecorded read is marked", async () => {

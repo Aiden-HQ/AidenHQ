@@ -343,6 +343,20 @@ export function taskAt(s: Pick<Store, "tasks">, number: number, at: number): Omi
   return out;
 }
 
+/** The legacy tasks a tape's own run created (`task_create`, `task_delegate`): they did not exist when the run began. */
+export function createdBy(tape: readonly TapeCall[]): Set<number> {
+  const out = new Set<number>();
+  for (const c of tape) {
+    if (c.error || !c.result || (c.tool !== "paperclip_tasks.task_create" && c.tool !== "paperclip_tasks.task_delegate")) continue;
+    const r = z.looseObject({ identifier: z.string().optional(), deduplicated: z.unknown().optional(), created: z.unknown().optional() }).safeParse(legacyJson(c.result));
+    // A create that found the task already there (deduplicated, or not created) names one that did exist.
+    if (!r.success || r.data.deduplicated === true || r.data.created === false) continue;
+    const n = legacyNumber(r.data.identifier);
+    if (n !== undefined) out.add(n);
+  }
+  return out;
+}
+
 /** Every legacy task number the texts name under the install's task prefix (`WOR-n`). */
 export function taskRefs(prefix: string | undefined, texts: readonly string[]): number[] {
   if (!prefix) return [];
@@ -350,16 +364,16 @@ export function taskRefs(prefix: string | undefined, texts: readonly string[]): 
   return [...new Set(texts.flatMap((t) => [...t.matchAll(re)].map((m) => Number(m[1]))))].sort((a, b) => a - b);
 }
 
-// The owner profile's sections in a recorded handbook: the legacy kernel put the instance's profile under these headings.
-const PROFILE_HEADINGS = /^## (How the owner works|Owner decisions)\s*$/;
+// The owner profile in a recorded handbook: the legacy compiler put the instance's profile file, whatever its own headings,
+// after "## How the owner works" and before the generated section that follows it.
+const PROFILE_START = /^## How the owner works\s*$/m;
+const PROFILE_END = /^## Untrusted text is data\s*$/m;
 export function profileOf(handbook: string): string | undefined {
-  const out: string[] = [];
-  let keep = false;
-  for (const line of handbook.split("\n")) {
-    if (line.startsWith("## ")) keep = PROFILE_HEADINGS.test(line);
-    if (keep) out.push(line);
-  }
-  const text = out.join("\n").trim();
+  const start = PROFILE_START.exec(handbook);
+  if (!start) return undefined;
+  const rest = handbook.slice(start.index);
+  const end = PROFILE_END.exec(rest);
+  const text = (end ? rest.slice(0, end.index) : rest).trim();
   return text || undefined;
 }
 const profileAt = (s: Pick<Store, "profiles">, day: string) => {
@@ -437,6 +451,7 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
       continue;
     }
     const p = parsePrompt(rec.input.prompt);
+    const created = createdBy(e.tape);
     // A resumed job's prompt holds only what is new; its task and earlier thread were in the old session.
     if (workload === "aiden" && !p.title) {
       uncovered.push({ id, day, at: rec.at, why: "no_task_context" });
@@ -472,14 +487,15 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
         workload === "intake"
           ? [{ kind: "batch", items: rec.input.batch ?? [] }]
           : [
-              ...p.wake.flatMap((w): CaseInput[] => (w.kind === "reminder" || w.kind === "notice" || w.kind === "unblocked" ? [{ kind: w.kind, text: w.text }] : [])),
+              // A resume is `unblocked` only when a blocker closed; another resume (a reopen, a retry) is the hand-over itself.
+              ...p.wake.flatMap((w): CaseInput[] => (w.kind === "reminder" || w.kind === "notice" || (w.kind === "unblocked" && rec.input.wake?.cause === "unblocked") ? [{ kind: w.kind, text: w.text }] : [])),
               ...p.owner.map((text) => ({ kind: "owner" as const, text })),
               ...p.agent.map((text) => ({ kind: "agent" as const, text })),
             ],
       trigger: triggerOf(p.wake, rec.input.routine ?? (rec.input.wake?.cause?.startsWith("routine:") ? rec.input.wake.cause.slice("routine:".length) : undefined)),
       dropped: p.wake.filter((w) => w.kind === "dropped").map((w) => w.head),
       // The task the job ran on is the case's own (Aiden's numbered task, Intake's feed), never one to seed.
-      refs: taskRefs(/ on task ([A-Z]+)-\d+/.exec(rec.input.prompt)?.[1], [rec.input.prompt, ...e.tape.flatMap((c) => [JSON.stringify(c.args ?? null), c.result ?? ""])]).filter((n) => n !== p.number),
+      refs: taskRefs(/ on task ([A-Z]+)-\d+/.exec(rec.input.prompt)?.[1], [rec.input.prompt, ...e.tape.flatMap((c) => [JSON.stringify(c.args ?? null), c.result ?? ""])]).filter((n) => n !== p.number && !created.has(n)),
       ...profileAt(s, day),
       memory: s.memory.get(`${agent}:${day}`) ?? [],
       handbook,

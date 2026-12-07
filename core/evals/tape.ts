@@ -11,7 +11,7 @@ import { startCore } from "../src/runtime/index.ts";
 import { migrate, openStore } from "../src/store/index.ts";
 import { assign, comment, createAgent, createTask, enqueue, type W } from "../src/work/index.ts";
 import type { Executor, ToolPorts } from "../src/writes/index.ts";
-import { legacyNumber, tapeTasks, taskAt, type EvalCase, type Store, type TapeCall, type TaskSeen } from "./cases.ts";
+import { createdBy, legacyNumber, tapeTasks, taskAt, type EvalCase, type Store, type TapeCall, type TaskSeen } from "./cases.ts";
 import type { ModuleTool, ShippedAgent } from "./schemas.ts";
 import { action, sideEffect, toolMap, writes } from "./tool-map.ts";
 
@@ -221,7 +221,13 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   await owner.close();
   // The case being replayed: its tape serves reads, and its writes are recorded against it.
   // A recorded call serves once, in tape order: a repeated read gets the next recording, then is a miss.
-  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; misses: string[]; unanswered: Unanswered[]; batch: Batch } = { tape: [], uses: new Map(), writes: [], misses: [], unanswered: [], batch: [] };
+  // `turnsBefore`: for each unanswered read, the model turns that existed when it was answered (the turn that asked for it
+  // among them), so a later turn is told from one decided in the same step.
+  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; misses: string[]; unanswered: Unanswered[]; turnsBefore: Set<string>[]; batch: Batch } = { tape: [], uses: new Map(), writes: [], misses: [], unanswered: [], turnsBefore: [], batch: [] };
+  const unanswered = async (tool: string, why: string) => {
+    current.unanswered.push({ at: Date.now(), tool, why });
+    current.turnsBefore.push(new Set((await q("select work_item || '/' || step as k from core.model_outputs")).map((r) => String(r.k))));
+  };
   const served = (connection: string, tool: string, args: unknown, sizes: boolean) => {
     const want = canonicalJson(sized(args));
     const exactly = canonicalJson(args ?? null);
@@ -256,10 +262,10 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
       const name = `${c.connection}.${c.tool}`;
       if (!hit) {
         current.misses.push(name);
-        current.unanswered.push({ at: Date.now(), tool: name, why: "not_recorded" });
+        await unanswered(name, "not_recorded");
         return { kind: "failed", error: "not_recorded" };
       }
-      if (hit.error) current.unanswered.push({ at: Date.now(), tool: name, why: "failed" });
+      if (hit.error) await unanswered(name, "failed");
       return hit.error ? { kind: "failed", error: hit.error } : { kind: "ok", result: hit.result ?? "" };
     },
   };
@@ -341,7 +347,10 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   const legacy = new Set<number>();
   const seed = async (c: Pick<EvalCase, "tape" | "at" | "refs">): Promise<number[]> => {
     const own = new Map<number, Omit<TaskSeen, "at">>();
+    // A task the recorded run created did not exist when it began: the new run starts without it.
+    const created = createdBy(c.tape);
     for (const t of tapeTasks(c.tape)) {
+      if (created.has(t.number)) continue;
       const old = own.get(t.number);
       const done = t.done ?? old?.done;
       const assignee = t.assignee ?? old?.assignee;
@@ -420,6 +429,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     current.writes = [];
     current.misses = [];
     current.unanswered = [];
+    current.turnsBefore = [];
     current.batch = c.inputs[0]?.items ?? [];
     o.clock.at = c.at;
     const stubs = await seed(c);
@@ -434,14 +444,13 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     const reply = (await q("select body from core.comments where task_id = $1 and author->>'attempt' = any($2) and kind = 'comment' order by at desc limit 1", [task, ids]))[0];
     const failed = attempts.find((r) => r.state === "failed");
     // What the model asked for, from its stored turns: the judge compares like with like.
-    const turns = await q("select m.output, m.at from core.model_outputs m join core.attempts a on a.work_item = m.work_item where a.id = any($1) order by m.at", [ids]);
+    const turns = await q("select m.output, m.work_item || '/' || m.step as k from core.model_outputs m join core.attempts a on a.work_item = m.work_item where a.id = any($1) order by m.at", [ids]);
     const marked: Marked[] = [];
     const actions = turns.flatMap((t) => {
       const turn = Turn.safeParse(t.output);
       if (!turn.success || turn.data.kind !== "calls") return [];
       // A turn decided after a read came back unanswered: its side effects may be only because of that read.
-      const at = t.at instanceof Date ? t.at.getTime() : Date.parse(String(t.at));
-      const after = [...new Set(current.unanswered.filter((u) => u.at < at).map((u) => `${u.tool} (${u.why})`))];
+      const after = [...new Set(current.unanswered.filter((_u, i) => !current.turnsBefore[i]?.has(String(t.k))).map((u) => `${u.tool} (${u.why})`))];
       return turn.data.calls.map((k) => {
         const name = k.name.replace("__", ".");
         const a = action(name, k.arguments);
