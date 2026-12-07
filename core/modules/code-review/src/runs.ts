@@ -168,7 +168,8 @@ export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<Cal
     if (prior) {
       // A replay returns what the first delivery did, but never a post whose outcome is already recorded (no second review).
       for (const x of Array.isArray(prior.effects) ? prior.effects.filter(isCall) : []) {
-        const settled = (x.tool === "github_pr_review" || x.tool === "github_pr_line_comment") && typeof x.ref === "string" && (await ctx.db.tx(async (tx) => (await tx.query("select 1 from runs where id = $1 and posted = 'pending'", [x.ref.split(LINE)[0]])).rowCount === 0));
+        const run = x.ref?.split(LINE)[0];
+        const settled = (x.tool === "github_pr_review" || x.tool === "github_pr_line_comment") && run !== undefined && (await ctx.db.tx(async (tx) => (await tx.query("select 1 from runs where id = $1 and posted = 'pending'", [run])).rowCount === 0));
         if (!settled) out.push(x);
       }
       continue;

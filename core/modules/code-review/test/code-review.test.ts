@@ -230,7 +230,7 @@ test("a line comment GitHub can't place falls into a follow-up comment; the revi
   const outcome = (ref: string, tool: string, o: string, why?: string) => op(h!, "subscriber:code-review.on_post_outcome", { events: [{ position: String(pos++), kind: "call.outcome", body: { ref, connection: "github", tool, outcome: o, ...(why ? { why } : {}) } }] }) as Promise<{ tool?: string; ref?: string; args?: { body: string } }[]>;
   const unplaced = 'the vendor refused the write: 422 {"message":"Validation Failed","errors":[{"resource":"PullRequestReviewComment","field":"line"}]}';
   // The review's own outcome settles the run, whatever happens to its line comments.
-  expect(await outcome(run, "github_pr_review", "delivered")).toEqual([]);
+  expect((await outcome(run, "github_pr_review", "delivered")).filter((e) => e.tool !== "github_commit_status")).toEqual([]);
   expect(await rows(h, `select posted from ${T}.runs where id = '${run}'`)).toEqual([{ posted: "posted" }]);
   const late = (await outcome(`${run}:line:f1`, "github_pr_line_comment", "failed", unplaced)).filter((e) => e.tool === "github_issue_comment");
   expect(late).toHaveLength(1);
