@@ -9,7 +9,7 @@ import { resultText, type HostPorts } from "../loop/index.ts";
 import { refuse, WorkspaceId, type Actor, type AttemptRef, type Refusal, type SandboxId } from "../kinds/index.ts";
 import { appSources, mountAppCalls, mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
-import { CORE_CONNECTION, createSettings, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
+import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { importBody } from "../cutover/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
@@ -184,6 +184,7 @@ export async function startCore(
   let loadedHost: ModuleHost | undefined;
   const ports = deps.settings ?? (deps.modules ? registrySettingsPorts(() => loadedHost) : NO_MODULES);
   const settings = createSettings(store, ports, deps.now ?? (() => new Date()));
+  await store.tx((tx) => installCoreTools(tx));
   const view = await startSettingsView(store, settings.catalog);
   const limits: LimitsOf = deps.limits ?? settings.limits;
   const billingDeps = { store, limits, effectKey, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) };

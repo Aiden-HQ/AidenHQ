@@ -64,18 +64,17 @@ export function shard(tests: Test[], max: number) {
 
 /**
  * The `suites` job's matrix: the packages shards and the modules shards (planned separately: the official modules' suites are
- * light and always hosted) and board's own job. `label` is the check name, `heavy` marks the jobs that may run on our own runners
- * (ci.yml's `runner` step; the count is `heavy`), `contract` the one job that checks the contract lock.
+ * light and always hosted) and board's own job. `label` is the check name, `contract` the one job that checks the contract lock.
  */
 export function plan(tests: (Test & { job?: string })[]) {
   const pk = shard(tests.filter((t) => t.job == null), 7), md = shard(tests.filter((t) => t.job === "modules"), 5);
   const board = tests.filter((t) => t.job === "board");
   const shards = [
-    ...pk.map((s) => ({ name: `packages-${s.shard}`, label: `packages (${s.shard})`, kind: "packages", heavy: true, contract: s.shard === 1, entries: s.entries })),
-    ...md.map((s) => ({ name: `modules-${s.shard}`, label: `modules (${s.shard})`, kind: "modules", heavy: false, contract: false, entries: s.entries })),
-    ...(board.length ? [{ name: "board", label: "board", kind: "board", heavy: true, contract: false, entries: board.map(({ name, dir, run, secs }) => ({ name, dir, run, secs })) }] : []),
+    ...pk.map((s) => ({ name: `packages-${s.shard}`, label: `packages (${s.shard})`, kind: "packages", contract: s.shard === 1, entries: s.entries })),
+    ...md.map((s) => ({ name: `modules-${s.shard}`, label: `modules (${s.shard})`, kind: "modules", contract: false, entries: s.entries })),
+    ...(board.length ? [{ name: "board", label: "board", kind: "board", contract: false, entries: board.map(({ name, dir, run, secs }) => ({ name, dir, run, secs })) }] : []),
   ];
-  return { shards, heavy: shards.filter((s) => s.heavy).length };
+  return { shards };
 }
 
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 << 20 }).trim();
