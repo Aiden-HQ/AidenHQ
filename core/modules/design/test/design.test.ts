@@ -30,6 +30,11 @@ async function deliver(x: HostWorld, handler: string, events: unknown[]) {
   return r.value;
 }
 const rows = async (x: HostWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
+// The core delivers each requested pass to on_pass by itself: wait until it has handled `n`, so its slot claims don't race the test's.
+async function delivered(x: HostWorld, n: number) {
+  for (let i = 0; i < 200 && (await rows(x, "select 1 from mod_design.deliveries where handler = 'on_pass'")).length < n; i++) await Bun.sleep(50);
+  expect(await rows(x, "select 1 from mod_design.deliveries where handler = 'on_pass'")).toHaveLength(n);
+}
 
 test("a deployed ui_testing app gets one review", async () => {
   h = await designWorld();
@@ -60,10 +65,12 @@ test("a push to an app's repo reviews it, a requested pass goes through the same
   expect(await tool(h, "design_pass_start", { app: "acme", depth: "scan" })).toEqual({ ok: { requested: "acme" } });
   const asked = await rows(h, "select body from events.log where kind = 'design.pass'");
   expect(asked).toHaveLength(1);
+  await delivered(h, 1);
   // A later manual request is a new event, not a duplicate of the first.
   await rows(h, "update mod_design.runs set slot = null, status = 'done' where app = 'acme'");
   expect(await tool(h, "design_pass_start", { app: "acme" })).toEqual({ ok: { requested: "acme" } });
   expect(await rows(h, "select 1 from events.log where kind = 'design.pass'")).toHaveLength(2);
+  await delivered(h, 2);
   await rows(h, "delete from mod_design.runs");
   expect(await deliver(h, "on_pass", [{ ...event("design.pass", "acme", "design"), body: asked[0]?.body }])).toEqual([expect.objectContaining({ kind: "create_task", body: expect.stringContaining("Depth scan") })]);
 });
