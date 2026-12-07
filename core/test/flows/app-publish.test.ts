@@ -45,6 +45,8 @@ test("an existing repository is not made again, and an existing app's change set
   expect(r.asked.map((a) => a.tool)).toEqual(["code.publish_app"]);
   expect(r.asked[0]?.args).toMatchObject({ base: "5".repeat(40), delete: ["old.ts"] });
   expect(r.asked[0]?.args).not.toHaveProperty("seed");
+  // An existing app with no branch in its entry is judged by nothing new: only a new repository carries the platform's default.
+  expect(r.asked[0]?.args).not.toHaveProperty("deploy");
 });
 
 test("every refusal comes before the first write", async () => {

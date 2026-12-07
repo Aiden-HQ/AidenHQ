@@ -68,7 +68,7 @@ async function rig(o: { starter?: Record<string, string> } = {}) {
   };
   const git = gitCache(join(dir, "cache"), codeHost);
   const scope = { agentsOrgs: () => ["acme-agents"], productRepo: () => "Aiden-HQ/AidenHQ", instanceRepo: () => "acme-alpha/instance" };
-  const code = appCode({ git, folders: () => [starterDir], head: async (r) => ((await codeHost.reach(r)) ? (await git.fetch(r)).head : undefined), destination: (r) => repoRefusal(r, scope), validate: (a) => { const p = PublishArgs.safeParse(a); return p.success ? publishRefusal(p.data, scope) : undefined; } });
+  const code = appCode({ git, folders: () => [starterDir], head: async (r) => ((await codeHost.reach(r)) ? (await git.fetch(r)).head : undefined), destination: (r, existing) => repoRefusal(r, scope, { existing: existing === true }), validate: (a) => { const p = PublishArgs.safeParse(a); return p.success ? publishRefusal(p.data, scope) : undefined; } });
   const tickets = ownerTickets();
   const deps = { git, codeHost, pulls, ...scope, starter: code.starter, tickets };
   const publish = publishApp(deps);
@@ -320,4 +320,14 @@ test("the app deploys the branch the repository publishes to, and a repository o
   await r.create("elsewhere");
   r.deps.codeHost.reach = async () => true;
   expect(await r.code.start("other-org/elsewhere")).toMatchObject({ kind: "refused", code: "app_out_of_scope" });
+});
+
+test("an existing app's repository keeps its name whatever the rule for new ones, and a new app's must follow it", async () => {
+  const r = await rig();
+  await r.create("Legacy_App", { "README.md": "# app\n", "a.ts": "a\n" });
+  const start = await r.code.start("acme-agents/Legacy_App");
+  expect(start).toMatchObject({ files: [{ path: "README.md" }, { path: "a.ts" }] });
+  const a = await r.prepare(await argsFor(r, "acme-agents/Legacy_App", (start as { base: string }).base, { "README.md": "# app\n", "a.ts": "b\n" }));
+  expect(a).toMatchObject({ args: { repo: "acme-agents/Legacy_App" } });
+  expect(await r.prepare({ repo: "acme-agents/Bad_Name", branch: "build/0123456789ab", title: "t", body: "", files: [], seed: "4".repeat(40) })).toMatchObject({ kind: "refused", code: "new_repo_name" });
 });

@@ -66,20 +66,21 @@ type Scope = Pick<PublishDeps, "agentsOrgs" | "productRepo" | "instanceRepo">;
 const same = (a: unknown, b: unknown) => String(a ?? "").toLowerCase() === String(b ?? "").toLowerCase();
 
 /** Where an app's code may go: a repository of the agents org with a new repository's name, never the product or instance repository or one on this server. */
-export function repoRefusal(repo: string, d: Scope): Refusal | undefined {
+export function repoRefusal(repo: string, d: Scope, o: { existing?: boolean } = {}): Refusal | undefined {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return refuse("bad_proposal", `${repo.slice(0, 100)} is not a repository's owner/name`);
   const [owner = "", name = ""] = repo.split("/");
   const orgs = d.agentsOrgs();
   if (!orgs.some((o) => same(o, owner))) return refuse("outside_publish_app", `${repo.slice(0, 100)} is outside the agents org (${orgs.join(", ") || "none set"}): an app's code goes to a repo there`);
   if (same(repo, d.productRepo()) || same(repo, d.instanceRepo())) return refuse("core_repo_publish", `${repo} is the product or instance repo`);
   if (same(owner, "local")) return refuse("local_publish", `${repo} is on this server: an app's repo is on GitHub`);
-  if (name.length > 63 || !NEW_REPO_NAME.test(name)) return refuse("new_repo_name", `\`${name}\` isn't an app repository's name: lowercase letters, digits and single hyphens, starting with a letter, 63 at most`);
+  if (!o.existing && (name.length > 63 || !NEW_REPO_NAME.test(name))) return refuse("new_repo_name", `\`${name}\` isn't an app repository's name: lowercase letters, digits and single hyphens, starting with a letter, 63 at most`);
   return undefined;
 }
 
 /** Legacy's refusals and bounds on an app's code, in its words; undefined when it may be filed. */
 export function publishRefusal(a: PublishArgs, d: Scope): Refusal | undefined {
-  const bad = repoRefusal(a.repo, d);
+  // The name a new repository must have is asked of a new app only; an existing one is judged by its scope.
+  const bad = repoRefusal(a.repo, d, { existing: a.base !== undefined });
   if (bad) return bad;
   if (!a.base === !a.seed) return refuse("bad_proposal", "an app's code names either base (an existing app) or seed (a new one)");
   const path = (p: string) => {

@@ -22,14 +22,15 @@ export async function publishAppCode(
   if (!app) return refuse("bad_proposal", "app/: the module's apps entry names the repository its code goes to (own_repo: <org>/<name>)");
   const repo = app.repo;
   // Where the code may go is settled before anything is made there.
-  const where = d.code.destination(repo);
+  const where = d.code.destination(repo, true);
   if (where) return where;
   const set = await d.code.changes(repo, sent.base, sent.files);
   if ("kind" in set) return set;
   const hash = createHash("sha256").update(JSON.stringify([prop.name, prop.base, prop.plan, byPath(prop.files), sent.base, byPath(sent.files)])).digest("hex");
   const args = {
     repo,
-    deploy: app.branch,
+    // The branch the app deploys: its entry's, or for a new repository (whose default branch is the org's) the platform's `main`.
+    ...(app.branch ? { deploy: app.branch } : set.seed ? { deploy: "main" } : {}),
     branch: `build/${hash.slice(0, 12)}`,
     title: `feat: ${prop.name} app`,
     body: `The app's code, proposed by the owner's own Claude (propose_module) with the module ${prop.name}.\n\n${prop.plan.slice(0, 6000)}`,

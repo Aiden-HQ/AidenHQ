@@ -281,7 +281,7 @@ export async function startCore(
           git,
           folders: () => [join(host.registry.modules.get("apps-platform")?.dir ?? "/nonexistent", "starter"), ...(host.registry.modules.has("ci") ? [join(host.registry.modules.get("ci")?.dir ?? "/nonexistent", "template")] : [])],
           head: async (repo) => ((await sb.codeHost.reach(repo, { fresh: true }).catch(() => false)) ? (await git.fetch(repo)).head : undefined),
-          destination: (repo) => repoRefusal(repo, publishScope),
+          destination: (repo, existing) => repoRefusal(repo, publishScope, { existing: existing === true }),
           validate: (args) => {
             const a = PublishArgs.safeParse(args);
             return a.success ? publishRefusal(a.data, publishScope) : refuse("bad_args", "pass { repo, branch, title, body, files, base | seed }");
