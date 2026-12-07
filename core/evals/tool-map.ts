@@ -201,7 +201,7 @@ function simpleMap(all: string[], inSkills = false, skillVars: ReadonlySet<strin
 // The github module's own reads that answer what a github_official read does: a handbook sends the agent to these first, so
 // the recorded `gh` output answers whichever of them it calls (once per read the legacy run made, per tool).
 export const SAME_ANSWER: Record<string, string[]> = {
-  pull_request_read: ["pr_state", "github_issue_read"],
+  pull_request_read: ["pr_state", "github_issue_read", "github_pr_files"],
   list_pull_requests: ["github_search_issues"],
   issue_read: ["github_issue_read"],
   list_issues: ["github_search_issues"],
@@ -226,7 +226,12 @@ function ghMap(args: string[], text: string): Mapped {
   }
   const unmapped = (why: string): Mapped => ({ kind: "unmapped", why });
   // A view or list's output is what the github module's equivalent read answers; a diff's or checks' is not.
-  const same = (t: string) => (/^(pr|issue) (view|list)$/.test(`${positional[0] ?? ""} ${positional[1] ?? ""}`) ? (SAME_ANSWER[t] ?? []).map((x) => ({ connection: GITHUB, tool: x })) : []);
+  const same = (t: string) => {
+    const v = `${positional[0] ?? ""} ${positional[1] ?? ""}`;
+    // A pull request's diff lists its files too.
+    const tools = /^(pr|issue) (view|list)$/.test(v) ? (SAME_ANSWER[t] ?? []) : v === "pr diff" ? ["github_pr_files"] : [];
+    return tools.map((x) => ({ connection: GITHUB, tool: x }));
+  };
   const found = (c: string, t: string): Mapped => ({ kind: "shell_read", reads: [{ connection: c, tool: t }, ...(c === OFFICIAL ? same(t) : [])] });
   if (positional[0] === "api") {
     const method = (flags.get("-X") ?? flags.get("--method") ?? "").toUpperCase();
@@ -316,6 +321,12 @@ const WRITE_VERB = /(^|_)(wait|decide|send|post|reply|create|update|delete|remov
 // tagged read with a write verb (a wait) still arms something. A write the replay took for a read was answered
 // `not_recorded` (a comment, a filed issue).
 const TAGGED = connectionTools(join(import.meta.dirname, "../modules"));
+/** `app_api` with GET or HEAD asks what `app_query` does (the app, the path and its query): each is served the other's recording, as one read. */
+export function readAlias(tool: string, args: unknown): { tool: string; args: unknown } {
+  if (tool !== "app_api" || !readsOnly(args)) return { tool, args };
+  const a = z.looseObject({ name: z.unknown(), path: z.unknown() }).catch({ name: undefined, path: undefined }).parse(args);
+  return { tool: "app_query", args: { name: a.name, path: a.path } };
+}
 /** A call that only reads through an HTTP-style tool that also writes (`app_api` with GET or HEAD). */
 export const readsOnly = (args: unknown) => /^(GET|HEAD)$/i.test(z.looseObject({ method: z.string().catch("") }).catch({ method: "" }).parse(args).method);
 /** Whether a tool writes; with the call's arguments, a GET through such a tool does not. */

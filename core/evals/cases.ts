@@ -5,7 +5,7 @@ import { z } from "zod";
 import { canonicalJson } from "@aidenhq/core-sdk";
 import type { CheckIn } from "./schemas.ts";
 import { recordedRead, type StoredGithub } from "./github.ts";
-import { action, coverage, effectful, readsOnly, toolMap, writes } from "./tool-map.ts";
+import { action, coverage, effectful, readAlias, readsOnly, toolMap, writes } from "./tool-map.ts";
 
 // The private fixture store's day files → eval cases. Every case is built from one `intake` record, or one `job` record
 // of the chief of staff, with that day's `memory` and `handbook` records. Nothing here leaves the Mac.
@@ -152,9 +152,10 @@ export async function readStore(files: readonly { day: string; path: string }[])
         s.seen.set(n.name, list);
       }
       if (m.kind === "connection" && !writes(m.connection, m.tool, c.args) && !c.error && c.result !== undefined) {
-        const name = `${m.connection}.${m.tool}`;
+        const alias = readAlias(m.tool, c.args);
+        const name = `${m.connection}.${alias.tool}`;
         const list = s.reads.get(name) ?? [];
-        list.push({ at, args: canonicalJson(sized(c.args)), result: c.result });
+        list.push({ at, args: canonicalJson(sized(alias.args)), result: c.result });
         s.reads.set(name, list);
       }
     }
