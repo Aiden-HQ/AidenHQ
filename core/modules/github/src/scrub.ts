@@ -1,3 +1,4 @@
+import { noInstanceDetails, withoutInstanceDetails } from "@aidenhq/core-sdk";
 import { Refused } from "./client.ts";
 
 // The owner-data scrub (ported from the legacy service): a public issue or comment carries nothing naming the owner, their
@@ -12,6 +13,8 @@ export const SECRETS: [string, RegExp][] = [
   ["a Google key", /\bAIza[0-9A-Za-z_-]{35}/g],
   ["a bot token", /\b\d{8,10}:[A-Za-z0-9_-]{35}\b/g],
   ["a JWT", /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g],
+  ["an AidenHQ token", /\bahq[a-z]?_[A-Za-z0-9_.-]{16,}/g],
+  ["an authorization value", /\b(?:Bearer|Basic|token)\s+(?!\[redacted\])[A-Za-z0-9._~+/=-]{16,}/gi],
   // The key is the body under the header, so the whole block goes, to its END or the end.
   ["a private key", /-----BEGIN ([A-Z ]*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----\n?|$)/g],
 ];
@@ -76,11 +79,12 @@ export function ownerTerms(list: readonly string[], upstream: string): string[] 
 }
 
 /** Credentials out of any public post, whatever the repository: each one becomes `[redacted]` before it is signed. */
-export const withoutSecrets = (text: string): string => SECRETS.reduce((t, [, re]) => t.replace(new RegExp(re.source, re.flags), "[redacted]"), text);
+const withoutSecrets = (text: string): string => SECRETS.reduce((t, [, re]) => t.replace(new RegExp(re.source, re.flags), "[redacted]"), text);
 
 /** The backstop after `withoutSecrets`: a credential still there (as written or as GitHub renders it) refuses the post. */
-export function noSecrets(text: string, what: string): void {
-  const seen = `${text}\n${rendered(text)}`;
+function noSecrets(text: string, what: string): void {
+  // As written and as GitHub renders it, with and without Markdown's underscores (an escaped `_` displays literally).
+  const seen = `${text}\n${rendered(text)}\n${rendered(text, true)}`;
   for (const [kind, re] of SECRETS) if (new RegExp(re.source, re.flags).test(seen)) throw new Refused(`a public ${what} can't carry ${kind}: take it out and try again`);
 }
 
@@ -90,4 +94,15 @@ export function publicText(body: string, terms: string[], what: string): string 
   const left = scrubProblems(text, terms);
   if (left.length) throw new Refused(`owner data can't go into a public ${what}; take out ${[...new Set(left.map((p) => p.split(":")[0]))].join(", ")} and try again`);
   return text;
+}
+
+/** A public post's text before it is signed: the instance's details and any credential taken out. */
+export const cleaned = (text: string): string => withoutSecrets(withoutInstanceDetails(text));
+
+/** The plan's backstop for a public post's text: any instance detail or credential still there refuses it. */
+export function outside(text: string, what: string): void {
+  noInstanceDetails(text, what, (why: string): never => {
+    throw new Refused(why);
+  });
+  noSecrets(text, what);
 }

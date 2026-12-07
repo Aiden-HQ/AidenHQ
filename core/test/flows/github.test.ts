@@ -127,6 +127,13 @@ test("posts that go with no AI review have the instance's details and any creden
   expect(json(comment)).toEqual({ body: `token was [redacted]\n\n${SIGNATURE}` });
   expect(json(review)).toMatchObject({ body: `Leaked [redacted] here.\n\n${SIGNATURE}` });
   for (const w of writes(g)) expect(w.body.toString("utf8")).not.toMatch(/ghp_|sk-b|ts\.net|\/home\//);
+  // A pasted authorization header and the core's own token shape are taken out too; a token GitHub would show whole
+  // through a Markdown escape is refused, and nothing is sent.
+  expect(await g.call("github_issue_comment", { url: "other/lib#9", body: `curl -H "Authorization: Bearer ${"Z".repeat(30)}" with ahqs_${"q".repeat(20)}` })).toMatchObject({ kind: "ok" });
+  expect(json(writes(g)[3])).toEqual({ body: `curl -H "Authorization: [redacted]" with [redacted]\n\n${SIGNATURE}` });
+  const sent = writes(g).length;
+  expect(await g.call("github_issue_comment", { url: "other/lib#9", body: `ghp\\_${"A".repeat(36)}` })).toMatchObject({ kind: "refused" });
+  expect(writes(g)).toHaveLength(sent);
 }, 60_000);
 
 test("an issue's body is replaced only on an AidenHQ issue with its marker; labels and state go in the same write", async () => {

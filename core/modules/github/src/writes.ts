@@ -1,9 +1,9 @@
-import { noInstanceDetails, withoutInstanceDetails, z } from "@aidenhq/core-sdk";
+import { z } from "@aidenhq/core-sdk";
 import { HttpError, NAME, parseRef, ref, Refused, request, splitRepo, type GitHub, type Ref } from "./client.ts";
 import { assertTrusted, maintained } from "./maintainer.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { labelNames, threads } from "./reads.ts";
-import { noSecrets, publicText, withoutSecrets } from "./scrub.ts";
+import { cleaned, outside, publicText } from "./scrub.ts";
 import { write, type Write } from "./tool.ts";
 
 // The github connection's writes as plans, ported from the legacy github.ts: each decides at intent time the requests the
@@ -121,17 +121,9 @@ const updateInput = z.object({
 });
 
 // A GitHub thread is outside the instance: the comment text of every post that lands in one has the instance's hosts, home
-// paths and addresses taken out before it is signed (`args`), and a plan refuses any that is left (the backstop the legacy
-// kernel's instance-details check was). The repo and a line comment's path anchor the post and are not read.
-const deny = (why: string): never => {
-  throw new Refused(why);
-};
-const outside = (text: string, what: string) => {
-  noInstanceDetails(text, what, deny);
-  noSecrets(text, what);
-};
-// What the args step makes of a post's text: the instance's details and any credential taken out, before it is signed.
-const cleaned = (text: string) => withoutSecrets(withoutInstanceDetails(text));
+// paths, addresses and any credential taken out before it is signed (`args`, `cleaned`), and a plan refuses any that is
+// left (`outside`, the backstop the legacy kernel's instance-details check was). The repo and a line comment's path anchor
+// the post and are not read.
 
 export const writes: Record<string, Write> = {
   github_issue_comment: write(
