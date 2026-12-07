@@ -71,6 +71,12 @@ function TaskUsage({ task }: { task: Of<typeof C.SpendNow>["task"] }) {
 
 export function SpendPage({ settings: { data, error, reload }, spend, onSignIn }: { settings: SettingsHook; /** What the install has spent against its day and month limits (the board's read). */ spend: Of<typeof C.SpendNow> | null; onSignIn: () => void }) {
   const rows = pick(data?.rows ?? [], ["spend_day_usd", "spend_month_usd", "task_usd"]);
+  // The meters measure against the limit as saved (this page's read), not the board's older copy of it.
+  const capOf = (key: string, board: number) => {
+    const v = rows.find((r) => r.key === `setting:${key}`);
+    const n = v ? Number(v.value ?? v.default) : NaN;
+    return Number.isFinite(n) ? n : board;
+  };
   return (
     <Page title="Spend" sub="A model call that would take the whole install past a limit, or one task past its own, is refused. All amounts are in US dollars.">
       {error && <Banner tone="danger">Couldn't load this page: {error}.</Banner>}
@@ -80,8 +86,8 @@ export function SpendPage({ settings: { data, error, reload }, spend, onSignIn }
           reload={reload}
           onSignIn={onSignIn}
           opts={{
-            spend_day_usd: { sub: "Across every agent, each day (it resets at midnight in your timezone).", prefix: "$", below: spend && <Usage spent={spend.day.spent} cap={spend.day.cap} period="today" /> },
-            spend_month_usd: { sub: "Across every agent, each calendar month.", prefix: "$", below: spend && <Usage spent={spend.month.spent} cap={spend.month.cap} period="this month" /> },
+            spend_day_usd: { sub: "Across every agent, each day (it resets at midnight in your timezone).", prefix: "$", below: spend && <Usage spent={spend.day.spent} cap={capOf("spend_day_usd", spend.day.cap)} period="today" /> },
+            spend_month_usd: { sub: "Across every agent, each calendar month.", prefix: "$", below: spend && <Usage spent={spend.month.spent} cap={capOf("spend_month_usd", spend.month.cap)} period="this month" /> },
             task_usd: { sub: "One task and everything it hands on.", prefix: "$", below: spend && <TaskUsage task={spend.task} /> },
           }}
         />

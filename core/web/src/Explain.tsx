@@ -16,7 +16,8 @@ const WHO: Record<Explanation["decider"]["kind"], { label: string; tone: TagTone
   none: { label: "Nobody yet", tone: "neutral" },
 };
 
-export function Explain({ id, onSignIn }: { id: string; onSignIn?: () => void }) {
+/** `version`: what the row has reached (its state); a new one reads the explanation again, so an open one never keeps a stale path. */
+export function Explain({ id, version, onSignIn }: { id: string; version?: string; onSignIn?: () => void }) {
   const [x, setX] = useState<Explanation | null>(null);
   const [error, setError] = useState("");
   const [full, setFull] = useState(false);
@@ -27,7 +28,7 @@ export function Explain({ id, onSignIn }: { id: string; onSignIn?: () => void })
       (e) => (e instanceof SignInRequired ? onSignIn?.() : live && setError(e instanceof Error ? e.message : String(e))),
     );
     return () => void (live = false);
-  }, [id, full, onSignIn]);
+  }, [id, full, version, onSignIn]);
   if (error) return <div className="xp"><p className="xp-note">Couldn't explain this: {error}</p></div>;
   if (!x) return <div className="xp" aria-busy="true"><SkeletonLines lines={4} /></div>;
   const who = WHO[x.decider.kind];

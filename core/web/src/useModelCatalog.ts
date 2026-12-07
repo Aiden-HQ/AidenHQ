@@ -3,7 +3,7 @@
 // is under way (or the active provider isn't known yet); [] when it can't be read (the picker then offers its recommended models only);
 // a failed refresh keeps the last list. The kernel answers for its active provider only, so a list is offered only to a caller
 // whose active provider it is: after a provider switch the old provider's models are never shown.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { providerApi } from "./kernel-provider";
 import type { CatalogModel } from "./shared/model-catalog";
 
@@ -42,7 +42,10 @@ export function resetModelCatalogForTest() {
 
 export function useModelCatalog(provider: string | null): [CatalogModel[] | null, () => void] {
   const [seen, setSeen] = useState<{ provider: string | null; models: CatalogModel[] | null }>({ provider, models: provider ? kept.get(provider)?.models ?? null : null });
-  const refresh = useCallback(() => void (provider && load(provider).then((models) => setSeen({ provider, models }))), [provider]);
+  // A read that lands after the provider switched is dropped: only the current provider's answer is kept.
+  const current = useRef(provider);
+  current.current = provider;
+  const refresh = useCallback(() => void (provider && load(provider).then((models) => current.current === provider && setSeen({ provider, models }))), [provider]);
   useEffect(() => {
     let live = true;
     if (provider) void load(provider).then((models) => live && setSeen({ provider, models }));

@@ -66,7 +66,8 @@ export function useSettingsRead(scope: string, onSignIn: () => void) {
   }, [scope, onSignIn]);
   useEffect(() => void reload(), [reload]);
   useEvents(["settings"], reload);
-  const applying = data?.rows.some((r) => r.host === "pending") ?? false;
+  // Polled until the host settles: a host apply emits no settings event when it lands.
+  const applying = data?.rows.some((r) => r.host === "pending" || r.host === "waiting_updater") ?? false;
   usePoll(() => applying && void reload(), 4_000);
   return { data, error, reload };
 }

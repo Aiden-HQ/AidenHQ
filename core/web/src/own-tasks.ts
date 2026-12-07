@@ -100,7 +100,10 @@ export function progressOf(c: WorkCard): string {
 
 /** Short names on rows: "You" for the owner, "Codex" for "Engineer · Codex". */
 export const shortName = (a: Pick<Assignee, "kind" | "name"> | undefined) => (!a ? "" : a.kind === "me" ? "You" : a.name.replace(/^Engineer · /, ""));
-export const personOf = (assignees: Assignee[], key: string | null | undefined) => (key ? assignees.find((a) => a.key === key) : undefined);
+/** Who holds a task. The board lists agents that can take work; a paused one still holds its tasks, so the card's own `name` stands in
+ * and the task stays reassignable. */
+export const personOf = (assignees: Assignee[], key: string | null | undefined, name?: string): Assignee | undefined =>
+  key ? assignees.find((a) => a.key === key) ?? (name ? { key, kind: "agent", name } : undefined) : undefined;
 
 /** The agent that filed a task: the board's `filedBy` carries the agent's name, not its id (core/src/board/reads/tasks.ts CARD). */
 export const filerOf = (assignees: Assignee[], filedBy: string | null | undefined) => (filedBy ? assignees.find((a) => a.kind === "agent" && a.name === filedBy) : undefined);

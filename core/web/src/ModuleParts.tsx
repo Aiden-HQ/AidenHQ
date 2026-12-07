@@ -16,6 +16,8 @@ export const pinned = (m: Pick<ModuleRow, "source">) => (m.source ? m.source.sha
 export function moduleState(m: Pick<ModuleRow, "on" | "running" | "why">): { tone: StatusTone; word: string } {
   if (m.why) return { tone: "failed", word: "Needs a fix" };
   if (m.on && !m.running) return { tone: "needs", word: "Starting or stopped" };
+  // Turned off, but its service keeps running until the updater applies the change.
+  if (!m.on && m.running) return { tone: "needs", word: "Turning off" };
   return m.on ? { tone: "working", word: "On" } : { tone: "done", word: "Off" };
 }
 

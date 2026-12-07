@@ -1,7 +1,7 @@
 // Agents › Flow (#/agents/flow[/<tab>]): where work went in a period. Overview counts what started, finished and failed and lists the
 // slowest; Timeline draws each piece of work's events along the period. "Why didn't it arrive?" looks a name up in what the sources
 // dropped or skipped, with Replay on a poisoned event and Resync on a subscription that fell behind.
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SignInRequired } from "./kernel";
 import { agentsApi, type FlowRead, type Journey, type WhyHit } from "./kernel-agents";
 import { Banner, Button, EmptyState, Input, Page, PageHeader, Section, Segmented, StatBlock, StatusDot, Tabs, type StatusTone } from "./ui";
@@ -31,7 +31,9 @@ const tabOf = (): Tab => (TABS.find(([k]) => k === /^#\/?agents\/flow\/([a-z]+)/
 export function FlowView({ onSignIn }: { onSignIn: () => void }) {
   const [tab, setTab] = useState<Tab>(tabOf);
   const [days, setDays] = useState<Period>("7");
-  const [data, setData] = useState<FlowRead | null>(null);
+  // The read with the period it was made for: a late answer for an earlier period never shows under this one.
+  const [got, setGot] = useState<{ days: Period; data: FlowRead } | null>(null);
+  const data = got?.days === days ? got.data : null;
   const [error, setError] = useState("");
   useEffect(() => {
     const on = () => location.hash.startsWith("#/agents/flow") && setTab(tabOf());
@@ -39,9 +41,11 @@ export function FlowView({ onSignIn }: { onSignIn: () => void }) {
     return () => window.removeEventListener("hashchange", on);
   }, []);
   const load = useCallback(
-    () => agentsApi.flow(Number(days)).then((d) => (setData(d), setError("")), (e) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e)))),
+    () => agentsApi.flow(Number(days)).then((d) => void (days === want.current && (setGot({ days, data: d }), setError(""))), (e) => days !== want.current ? undefined : (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e)))),
     [days, onSignIn],
   );
+  const want = useRef(days);
+  want.current = days;
   useEffect(() => void load(), [load]);
   return (
     <Page className="flow" label="Flow">

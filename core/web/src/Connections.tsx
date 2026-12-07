@@ -36,6 +36,9 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
   const all = d ? [...d.tiles, ...d.added] : [];
   const g = groupTiles(all);
   const added = new Set(d?.added.map((t) => t.name));
+  // A healthy connection needs nothing; one that stopped working offers its fix, else a fresh check.
+  const check = (t: ConnectionTile) => <Button size="sm" onClick={(e) => (e.stopPropagation(), void connectionsApi.test(t.name).finally(() => void q.reload()))}>Check again</Button>;
+  const tileAction = (t: ConnectionTile, primary?: boolean) => (t.view.state === "connected" ? undefined : actionOf(t, primary) ?? (t.view.state === "problem" ? check(t) : undefined));
   const tileOf = (t: ConnectionTile, primary?: boolean) => (
     <Tile
       key={t.name}
@@ -45,7 +48,8 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
       tone={t.view.state === "problem" ? "failed" : t.view.state === "needs_reconnect" || t.view.state === "needs_setup" ? "needs" : undefined}
       status={t.view.state === "connected" ? undefined : <StatusDot tone={tonesFor(t.view.state)}>{t.view.label}</StatusDot>}
       foot={added.has(t.name) ? <Tag>Added by you</Tag> : undefined}
-      action={actionOf(t, primary)}
+      action={tileAction(t, primary)}
+      facts={t.view.state === "problem" && t.view.why ? <Disclosure summary="Details">{t.view.why}</Disclosure> : undefined}
     >
       {tileLine(t)}
     </Tile>
@@ -115,6 +119,11 @@ function Detail({ t, added, onClose, reload }: { t: ConnectionTile; added: boole
   const [result, setResult] = useState("");
   const [error, setError] = useState("");
   const [confirm, setConfirm] = useState(false);
+  const [confirmAccount, setConfirmAccount] = useState<string | null>(null);
+  // Disconnecting the connection disconnects every account it holds; one account's row disconnects only that one.
+  const disconnectAll = async () => {
+    for (const a of t.accounts?.length ? t.accounts.map((x) => x.id) : [undefined]) await connectionsApi.disconnect(t.name, a);
+  };
   const act = async (f: () => Promise<unknown>, ok?: () => string) => {
     setBusy(true);
     setError("");
@@ -141,7 +150,7 @@ function Detail({ t, added, onClose, reload }: { t: ConnectionTile; added: boole
           {canSignIn(t) && <Button disabled={busy} onClick={() => void act(() => connectionsApi.test(t.name).then((r) => setResult(r.problem ? `Not working: ${r.problem}` : r.status === "connected" ? "Working." : `Checked: ${r.status ?? r.state}`)))}>Test</Button>}
           {canSignIn(t) && connectedAny && (confirm ? (
             <>
-              <Button variant="danger" disabled={busy} onClick={() => void act(() => connectionsApi.disconnect(t.name), () => "Disconnected.")}>Disconnect {t.title}</Button>
+              <Button variant="danger" disabled={busy} onClick={() => void act(disconnectAll, () => "Disconnected.")}>Disconnect {t.title}</Button>
               <Button variant="quiet" onClick={() => setConfirm(false)}>Keep it</Button>
             </>
           ) : (
@@ -166,6 +175,14 @@ function Detail({ t, added, onClose, reload }: { t: ConnectionTile; added: boole
                   <StatusDot tone={a.state === "ok" ? "ok" : a.state === "expired" ? "needs" : "idle"}>{a.label}</StatusDot>
                   <span>{a.detail ?? ""}{a.primary ? " · main account" : ""}</span>
                   {a.state !== "ok" && canSignIn(t) && <ConnectButton c={{ id: t.name, label: t.title, signin: t.signin, account: a.id }} word="Reconnect" size="sm" />}
+                  {canSignIn(t) && t.accounts!.length > 1 && (confirmAccount === a.id ? (
+                    <>
+                      <Button size="sm" variant="danger" disabled={busy} onClick={() => void act(() => connectionsApi.disconnect(t.name, a.id), () => `Disconnected ${a.label}.`).then(() => setConfirmAccount(null))}>Disconnect {a.label}</Button>
+                      <Button size="sm" variant="quiet" onClick={() => setConfirmAccount(null)}>Keep it</Button>
+                    </>
+                  ) : (
+                    <Button size="sm" variant="quiet" onClick={() => setConfirmAccount(a.id)}>Disconnect</Button>
+                  ))}
                 </li>
               ))}
             </ul>

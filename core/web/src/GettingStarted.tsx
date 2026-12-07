@@ -21,10 +21,10 @@ const titleOf = (id: StepId, gs: GetStarted) =>
 
 /** The teammate's first look, in a line: what its latest run did. */
 const LOOK: Record<NonNullable<GetStarted["teammate"]>["look"], (name: string) => string> = {
-  none: (name) => `${name} can read what you have connected. Open their page to see what they do and start their first look.`,
+  none: (name) => `${name} can read what you have connected. Open their page to see what they do.`,
   running: (name) => `${name} is taking a first look at what you have connected. Open their page to follow it.`,
   done: (name) => `${name} has taken a first look at what you have connected. Open their page to see it.`,
-  failed: (name) => `${name}'s first look didn't finish. Open their page to see why and try again.`,
+  failed: (name) => `${name}'s first look didn't finish. Open their page to see why.`,
 };
 
 function Item({ n, step, title, tag, open, onToggle, children }: { n: number; step: Step; title: string; tag?: string; open: boolean; onToggle: () => void; children: ReactNode }) {

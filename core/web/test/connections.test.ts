@@ -107,13 +107,18 @@ describe("Connections door", () => {
     expect(el.querySelectorAll("button.primary").length).toBe(1);
   });
 
-  it("a problem shows a plain line on the tile and the kernel's detail only behind Details in the dialog; a friendly why stays", async () => {
+  it("a problem shows a plain line, with the kernel's detail folded under Details on the tile and in the dialog; a friendly why stays", async () => {
     const raw = "module channel-push has no worker yet: these tools are not implemented";
     const push = tile("push", { state: "problem", label: "Problem", why: raw, action: { kind: "reconnect", label: "Reconnect" } });
     const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => ({ ...list, tiles: [push, github, notion, linear] }) });
     expect(el.textContent).toContain("Not working right now");
     expect(el.textContent).toContain("The sign-in stopped working.");
-    expect(el.textContent).not.toContain(raw);
+    const onTile = [...el.querySelectorAll<HTMLElement>(".ui-tile")].find((t) => t.textContent?.includes("Push"))!;
+    expect(onTile.querySelector(".ui-tile-desc")!.textContent).toBe("Not working right now");
+    expect(onTile.querySelector(".ui-tile-facts .ui-disc-btn")!.getAttribute("aria-expanded")).toBe("false");
+    // A healthy connected tile asks nothing of the owner.
+    const healthy = [...el.querySelectorAll<HTMLElement>(".ui-tile")].find((t) => t.textContent?.includes("Notion"))!;
+    expect(healthy.querySelector(".ui-tile-action")).toBeNull();
     await act(async () => button(el, "Push").click());
     await settle();
     const dlg = document.querySelector("dialog[aria-label=Push]");
@@ -168,13 +173,17 @@ describe("Reconnect banner", () => {
 
 describe("Setup flow", () => {
   const flows = { module: "slack", flows: [{ id: "bot", label: "Bot", steps: [{ id: "token", kind: "paste", secret: "bot_token" }, { id: "sign_in", kind: "wait" }] }] };
-  it("saves a pasted secret, then waits for this module's connection event", async () => {
+  it("sends the pasted value to the step, then finishes once this module's connection reads connected", async () => {
     let done = false;
+    let slack = tile("slack", { state: "not_connected", label: "Not connected" });
     const { el, calls } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => (done = true), onSignIn: () => {} }), {
-      "GET /api/connections": () => list,
+      "GET /api/connections": () => ({ ...list, tiles: [...list.tiles, slack] }),
       "GET /api/connections/setup/slack": () => flows,
-      "POST /api/secrets": () => ({ ok: true }),
-      "POST /api/connections/setup/slack": () => ({ result: null }),
+      // As the kernel's setupPort.run: a paste step without its value is refused.
+      "POST /api/connections/setup/slack": (b) => {
+        if (!(b as { input: { value?: string } }).input.value) throw new Error("paste the bot_token as value");
+        return { result: { saved: "bot_token" } };
+      },
     });
     const input = el.querySelector<HTMLInputElement>('input[type="password"]')!;
     await act(async () => {
@@ -183,21 +192,23 @@ describe("Setup flow", () => {
     });
     await act(async () => button(el, "Save").click());
     await settle();
-    expect(calls.find((c) => c.path === "/api/secrets")?.body).toEqual({ module: "slack", secret: "bot_token", value: "xoxb-1" });
-    expect(calls.find((c) => c.path === "/api/connections/setup/slack" && c.method === "POST")?.body).toEqual({ flow: "bot", step: "token", input: {} });
-    expect(el.textContent).toContain("Finishing connection…");
-    // Another module's connection landing changes nothing; this one's finishes the step.
-    await act(async () => {
-      FakeEventSource.last!.emit("connections", JSON.stringify({ connection: "github", module: "github" }));
-      await new Promise((r) => setTimeout(r, 300));
-    });
-    expect(el.textContent).toContain("Finishing connection…");
-    await act(async () => {
-      FakeEventSource.last!.emit("connections", JSON.stringify({ connection: "slack", module: "slack" }));
-      await new Promise((r) => setTimeout(r, 300));
-    });
-    await settle();
-    expect(el.textContent).not.toContain("Finishing connection…");
+    expect(calls.some((c) => c.path === "/api/secrets")).toBe(false);
+    expect(calls.find((c) => c.path === "/api/connections/setup/slack" && c.method === "POST")?.body).toEqual({ flow: "bot", step: "token", input: { value: "xoxb-1" } });
+    expect(el.textContent).toContain("Waiting for the sign-in");
+    const event = async () => {
+      await act(async () => {
+        FakeEventSource.last!.emit("connections", JSON.stringify({ connection: "slack", module: "slack" }));
+        await new Promise((r) => setTimeout(r, 300));
+      });
+      await settle();
+    };
+    // An event for this module while its connection has a problem is not a sign-in.
+    slack = tile("slack", { state: "problem", label: "Problem", why: "refused" });
+    await event();
+    expect(el.textContent).toContain("Waiting for the sign-in");
+    slack = tile("slack", { state: "connected", label: "Connected" });
+    await event();
+    expect(el.textContent).not.toContain("Waiting for the sign-in");
     await act(async () => button(el, "Done").click());
     expect(done).toBe(true);
   });

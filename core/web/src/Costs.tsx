@@ -38,7 +38,9 @@ const seriesKey = (order: string[], model: string) => (order.indexOf(model) >= 0
 
 export function CostsView({ onSignIn }: { onSignIn: () => void }) {
   const [range, setRange] = useState<Range>(rangeOf);
-  const [d, setD] = useState<CostLedger | null>(null);
+  // The ledger with the range it was read for: a range whose read failed or is under way never shows another range's figures.
+  const [got, setGot] = useState<{ range: Range; d: CostLedger } | null>(null);
+  const d = got?.range === range ? got.d : null;
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const latest = useRef(0);
@@ -47,7 +49,7 @@ export function CostsView({ onSignIn }: { onSignIn: () => void }) {
     setLoading(true);
     try {
       const r = await agentsApi.costs(Number(range));
-      if (n === latest.current) (setD(r), setError(""));
+      if (n === latest.current) (setGot({ range, d: r }), setError(""));
     } catch (e) {
       if (n !== latest.current) return;
       if (e instanceof SignInRequired) onSignIn();
@@ -81,7 +83,7 @@ export function CostsView({ onSignIn }: { onSignIn: () => void }) {
               <h2 id="cost-time">Spend over time, by model</h2>
               <p className="cost-range-total"><strong>{usd(d.totals.usd)}</strong> in this range · {compact(d.totals.calls)} calls</p>
             </div>
-            <TimeChart d={d} />
+            <TimeChart d={d} days={Number(range)} />
           </section>
           <AgentTable d={d} />
           <TaskTable d={d} />
@@ -141,7 +143,15 @@ function Meter({ label, used, cap }: { label: string; used: number; cap: number 
 }
 
 /** The days the ledger covers, as YYYY-MM-DD keys (the series cuts days in the owner's timezone). */
-const daysOf = (d: CostLedger) => [...new Set(d.series.map((s) => s.t))].sort();
+const daysOf = (d: CostLedger, days: number) => {
+  const seen = [...new Set(d.series.map((s) => s.t))].sort();
+  if (!seen.length) return seen;
+  // Every calendar day of the range, idle days at zero, so the bars keep their spacing. It ends at the ledger's end (or a later
+  // day with spend: the series cuts days in the owner's timezone, which can be ahead of UTC).
+  const last = Math.max(Date.parse(`${seen[seen.length - 1]}T00:00:00Z`), Date.parse(`${d.to.slice(0, 10)}T00:00:00Z`) || 0);
+  const first = Math.min(Date.parse(`${seen[0]}T00:00:00Z`), last - (days - 1) * 86_400_000);
+  return Array.from({ length: Math.round((last - first) / 86_400_000) + 1 }, (_, i) => new Date(first + i * 86_400_000).toISOString().slice(0, 10));
+};
 const fmtDay = (t: string) => new Date(`${t}T12:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
 /** A round axis maximum and its steps: 1, 2 or 5 x a power of ten. */
 function niceMax(v: number): number[] {
@@ -154,19 +164,19 @@ function niceMax(v: number): number[] {
 /** A bar segment with only its top corners rounded (the baseline end stays square). */
 const roundTop = (x: number, y: number, w: number, h: number, r: number) => `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
 
-function TimeChart({ d }: { d: CostLedger }) {
-  const wrap = useRef<HTMLDivElement>(null);
+function TimeChart({ d, days }: { d: CostLedger; days: number }) {
+  // A callback ref: the chart appears only once a range has calls, and the observer attaches when it does.
+  const [el, wrap] = useState<HTMLDivElement | null>(null);
   const [w, setW] = useState(800);
   const [hover, setHover] = useState<number | null>(null);
   useEffect(() => {
-    const el = wrap.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(([e]) => setW(Math.max(280, Math.round(e!.contentRect.width))));
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [el]);
   const order = d.models.map((m) => m.model);
-  const xs = daysOf(d);
+  const xs = daysOf(d, days);
   const colour = colourOf(order);
   const present = new Set(d.series.map((s) => seriesKey(order, s.model)));
   const keys = [...order.slice(0, SLOTS), "Other"].filter((k) => present.has(k));

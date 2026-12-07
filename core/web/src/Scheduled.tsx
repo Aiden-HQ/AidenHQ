@@ -3,6 +3,7 @@
 // Pause. Rows are the board read's `schedules`; saves are live revisions of the schedule's fields.
 import { useCallback, useEffect, useState } from "react";
 import { HttpStatusError, SignInRequired } from "./kernel";
+import { uuid } from "./kernel-chat";
 import { opsApi, type ScheduledRow } from "./kernel-ops";
 import { useEvents } from "./events";
 import { SkeletonLines } from "./Skeleton";
@@ -86,7 +87,7 @@ function ScheduleRow({ r, reload, onSignIn }: { r: ScheduledRow; reload: () => P
   };
   const run = () =>
     act(async () => {
-      const id = request ?? crypto.randomUUID();
+      const id = request ?? uuid();
       setRequest(id);
       await opsApi.runNow(r.id, id);
       setRequest(null);

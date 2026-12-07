@@ -76,7 +76,8 @@ export function SignIn({ invited }: { invited?: { email: string; password: strin
   useEffect(() => {
     accountApi.options().then(setOptions, (e: Error) => setError(e.message));
   }, []);
-  const next = nextOf(location.hash);
+  // A Board page shown signed out (an expired session on a task link) is where a company sign-in comes back to.
+  const next = nextOf(location.hash) ?? (location.hash.startsWith("#/") && !location.hash.startsWith("#/sign-in") ? `/${location.hash}` : null);
 
   const enrol = async (em = email, pw = password) => {
     if (busy) return;

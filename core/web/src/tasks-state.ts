@@ -50,17 +50,18 @@ export function useTasks(toast: Toast, onSignIn: () => void) {
     }
   }, [reload]);
   const undo = (what: string, run: () => Promise<unknown>) => ({ label: "Undo", run: () => void run().then(() => reload(), fail("undo")) });
-  const bucketOf = (id: string) => BUCKETS.find((k) => boardRef.current?.buckets[k].some((c) => c.id === id));
   const today = () => todayIn(boardRef.current?.timezone);
+  /** Undo puts back only what a move changes (its bucket, day, place and start): a priority or labels edited since stay. */
+  const placeOf = ({ bucket, planOn, rank, since }: Planned["undo"]): TaskPlan => ({ bucket, planOn, rank, since });
   const planned = (c: Card, p: TaskPlan, moved: Bucket | undefined, text: string) =>
-    write<Planned>(moved ? { moved: new Map([[c.id, moved]]) } : {}, () => tasksApi.plan(c.id, p), "move").then((r) => r && toast(text, undo("move", () => tasksApi.plan(c.id, r.undo))));
+    write<Planned>(moved ? { moved: new Map([[c.id, moved]]) } : {}, () => tasksApi.plan(c.id, p), "move").then((r) => r && toast(text, undo("move", () => tasksApi.plan(c.id, placeOf(r.undo)))));
 
   const actions = {
     done: (c: Card) => write({ gone: new Set([c.id]) }, () => tasksApi.close(c.id, "done"), "update").then((r) => r && toast(`${c.title} · done`, undo("update", () => tasksApi.reopen(c.id)))),
     dismiss: (c: Card) => write({ gone: new Set([c.id]) }, () => tasksApi.close(c.id, "cancelled"), "dismiss").then((r) => r && toast(`${c.title} · dismissed`, undo("dismiss", () => tasksApi.reopen(c.id)))),
     reopen: (c: Card) => write({}, () => tasksApi.reopen(c.id), "reopen").then((r) => r && toast(`${c.title} · reopened`)),
-    /** Into a bucket by hand: any planned day is cleared, so it stays where it was put. */
-    move: (c: Card, to: Bucket) => planned(c, { bucket: to, planOn: null }, to, `Moved to ${BUCKET_NAMES[to]}`),
+    /** Into a bucket by hand: any planned day is cleared, so it stays where it was put. Tomorrow is dated, so it returns to Today on the day. */
+    move: (c: Card, to: Bucket) => planned(c, { bucket: to, planOn: to === "tomorrow" ? addDays(today(), 1) : null }, to, `Moved to ${BUCKET_NAMES[to]}`),
     /** Later until `date`: parked by how far off it is, back in Today on the day. */
     later: (c: Card, date: string) => {
       const at = parkOf(today(), date);
@@ -70,13 +71,17 @@ export function useTasks(toast: Toast, onSignIn: () => void) {
     /** Hands a task over (the previous holder's run stops); Undo hands it back, and to the owner into the bucket it left. */
     assign: (c: Card, to: string, note?: string) => {
       const from = c.assignee;
-      const was = bucketOf(c.id);
+      // Handing a task over clears its bucket, place and start: read them first (a plan with nothing to change answers with them).
+      let plan: Planned["undo"] | undefined;
       const name = to === "me" ? "you" : boardRef.current?.assignees.find((a) => a.key === to)?.name ?? "the agent";
-      return write({ gone: new Set(from === "me" && to !== "me" ? [c.id] : []) }, () => tasksApi.assign(c.id, to, note), "assign").then((r) => {
+      return write({ gone: new Set(from === "me" && to !== "me" ? [c.id] : []) }, async () => {
+        if (from === "me" && to !== "me") plan = (await tasksApi.plan(c.id, {})).undo;
+        return tasksApi.assign(c.id, to, note);
+      }, "assign").then((r) => {
         if (r === undefined) return;
         const back = async () => {
           await tasksApi.assign(c.id, from ?? "me");
-          if (from === "me" && was) await tasksApi.plan(c.id, { bucket: was, planOn: c.scheduled?.date ?? null });
+          if (from === "me" && plan?.bucket) await tasksApi.plan(c.id, placeOf(plan));
         };
         toast(to === "me" ? `${c.title} · back on your list` : `${c.title} · handed to ${name}`, from ? undo("assign", back) : undefined);
       });
@@ -91,7 +96,7 @@ export function useTasks(toast: Toast, onSignIn: () => void) {
     /** Whether the task was added: a failed add hands the typed title back to the quick-add. */
     add: async (title: string, bucket: Bucket): Promise<boolean> => {
       try {
-        await tasksApi.create({ title, assignee: "me", bucket });
+        await tasksApi.create({ title, assignee: "me", bucket, ...(bucket === "tomorrow" ? { planOn: addDays(today(), 1) } : {}) });
       } catch (e) {
         fail("add")(e);
         return false;

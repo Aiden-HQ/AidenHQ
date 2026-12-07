@@ -88,6 +88,8 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(480);
   const [proposal, setProposal] = useState<Proposal | null>(null);
+  const proposalRef = useRef(proposal);
+  proposalRef.current = proposal;
   // The view's tool calls still on their way, and the newest proposal one of them brought: Save waits for the first and sends the second,
   // so a Save pressed right after the last keystroke carries it.
   const inflight = useRef(new Set<Promise<unknown>>());
@@ -98,6 +100,8 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
   // newest accepted proposal, Save must not file that earlier one (the page's latest edit was refused), so flush is no proof the
   // draft is whole.
   const refused = useRef(new Map<string, number>());
+  // The tools that have proposed a settings change: only their refusals stop a Save (a failed read elsewhere on the page doesn't).
+  const proposers = useRef(new Set<string>());
   // The view's question round-trips (ui/flush): numbered apart from the calls, answered by the frame's own message listener.
   // `flushable`: this frame said at ui/initialize that its kit answers ui/flush. An older page kit says nothing, and keeps Save's
   // old path (no request, no wait); a page that said yes but doesn't answer leaves the draft unsaved rather than saving a stale one.
@@ -114,7 +118,9 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
   const bar = useRef<HTMLDivElement>(null);
   const [saving, setSaving] = useState(false);
   const [said, setSaid] = useState("");
-  const saver = useLiveSave(() => undefined, onSignIn);
+  // After an Undo the page starts over from the live settings (and their revisions); a proposal still on the bar (a save that
+  // failed or is finishing) keeps the page as it is, and a successful save restarts it below.
+  const saver = useLiveSave(() => void (newest.current === undefined && !proposalRef.current && setAttempt((a) => a + 1)), onSignIn);
   // The bar names each setting by its title.
   const [titles, setTitles] = useState<Record<string, string>>({});
   const module = page?.module;
@@ -245,6 +251,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
         // promise Save awaits, so Save can't check the old sequence before the refusal lands.
         const failed = !!res.error || !!(res.result as { isError?: unknown } | undefined)?.isError;
         if (failed && (refused.current.get(name) ?? 0) < seq) refused.current.set(name, seq);
+        if (Array.isArray(changes)) proposers.current.add(name);
         if (live && Array.isArray(changes) && seq > proposedSeq.current) {
           proposedSeq.current = seq;
           // An explicit empty proposal (every edit put back) clears the bar.
@@ -292,7 +299,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
     try {
       if (flushable.current && !(await flushView())) return setSaid("Not saved: the page didn't finish preparing its draft. Try Save again.");
       await Promise.allSettled(inflight.current);
-      if ([...refused.current.values()].some((seq) => seq > proposedSeq.current)) return setSaid("Not saved: the page's latest change was refused. Fix it and press Save again.");
+      if ([...refused.current].some(([tool, seq]) => proposers.current.has(tool) && seq > proposedSeq.current)) return setSaid("Not saved: the page's latest change was refused. Fix it and press Save again.");
       const latestProposal = newest.current === undefined ? proposal : newest.current;
       if (!latestProposal) return;
       // Each key on the revision the page showed it at (read when it started); only the proposal's own keys are sent (the kernel limits them to this page's).
@@ -339,7 +346,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
           <Button onClick={() => (setBroken(""), setAttempt((a) => a + 1))}>Try again</Button>
         </div>
       ) : (
-        <iframe ref={frame} className="mv-frame" key={`${page.id}-${attempt}`} title={page.title} src={`/api/pages/${page.id}/frame`} sandbox="allow-scripts allow-forms" style={{ height }} onLoad={loaded} />
+        <iframe ref={frame} className="mv-frame" key={`${page.id}-${attempt}`} title={page.title} inert={saving} src={`/api/pages/${page.id}/frame`} sandbox="allow-scripts allow-forms" style={{ height }} onLoad={loaded} />
       )}
       {/* The page's sign-in keys (board.pages secret_maps), the board's own panel: values go to the vault from here, never through the frame. */}
       <SecretMaps page={page.id} reload={attempt} onSignIn={onSignIn} />

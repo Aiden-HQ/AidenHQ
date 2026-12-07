@@ -41,8 +41,7 @@ export function Hire({ setup, onSignIn }: { setup?: string; onSignIn: () => void
       </Page>
     );
   const add = async (m: ModuleRow) => {
-    await sw.live.save([{ subject: { kind: "module", module: m.name }, value: { on: true, ...(m.source ? { source: m.source } : {}) }, base: m.rev }]);
-    setAdded(m.title);
+    if (await sw.live.save([{ subject: { kind: "module", module: m.name }, value: { on: true, ...(m.source ? { source: m.source } : {}) }, base: m.rev }])) setAdded(m.title);
   };
   const addable = (m: ModuleRow) => <Button size="sm" onClick={() => void add(m)}>Add</Button>;
   const fromMarket = (l: Listing) => <LinkButton size="sm" href={`#/agents/library?entry=${encodeURIComponent(`${l.name}@${l.marketplace}`)}`}>Add</LinkButton>;

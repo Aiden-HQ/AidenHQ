@@ -2,7 +2,7 @@
 // and All (the five planning buckets as columns, with drag and quick add), each as a list or a board; Scheduled is the fourth
 // tab (Scheduled.tsx). One key map for all three (task-keys.ts). A click or Enter opens the slide-over drawer; the drawer's
 // "Open task" is the whole task page (Drawer.tsx). Every write goes through tasks-state.ts, with its toast and Undo.
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AssignPicker } from "./AssignPicker";
 import { AssignTrigger } from "./AssignTrigger";
 import { DateForm, Popover } from "./components";
@@ -317,7 +317,7 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
     const wait = w ? undefined : waitingOf(c);
     const src = sourceOf(c);
     const filer = filerOf(board.assignees, c.filedBy);
-    const holder = personOf(board.assignees, c.assignee);
+    const holder = personOf(board.assignees, c.assignee, c.assigneeName);
     const project = board.projects.find((x) => x.id === c.projectId)?.name;
     return {
       id: c.id,
@@ -525,7 +525,7 @@ function TaskDrawer({ card, board, t, section, mergeTargets, onClose, onAssign, 
   useLayoutEffect(() => void load(), [card.id, card.activityAt]);
   const w = "lane" in card ? (card as WorkCard) : undefined;
   const mine = card.assignee === "me";
-  const owner = personOf(board.assignees, card.assignee);
+  const owner = personOf(board.assignees, card.assignee, card.assigneeName);
   const filer = filerOf(board.assignees, card.filedBy);
   const project = board.projects.find((x) => x.id === card.projectId)?.name;
   const prefix = prefixOf(board);
@@ -607,11 +607,17 @@ export function TaskBody({ issue, prefix, toast, onChanged }: { issue: IssueView
 
 /** The thread, oldest first, and the box that writes on it. Words that did not come from the owner are fenced as data. */
 // Unsent comments by task: opening a sub-task or a run unmounts the box, coming back finds the words again.
+// A store, not state: the slide-over and the task page can be open at once on the same task, and each shows the other's words.
 const commentDrafts = new Map<string, string>();
+const draftWatchers = new Set<() => void>();
+const watchDrafts = (f: () => void) => (draftWatchers.add(f), () => void draftWatchers.delete(f));
+const useCommentDraft = (id: string) => {
+  const text = useSyncExternalStore(watchDrafts, () => commentDrafts.get(id) ?? "");
+  return [text, (v: string) => (v ? commentDrafts.set(id, v) : commentDrafts.delete(id), draftWatchers.forEach((f) => f()))] as const;
+};
 
 function Activity({ issue, prefix, toast, onChanged }: { issue: IssueView; prefix: string; toast: Toast; onChanged: () => void }) {
-  const [text, setTextNow] = useState(commentDrafts.get(issue.id) ?? "");
-  const setText = (v: string) => (v ? commentDrafts.set(issue.id, v) : commentDrafts.delete(issue.id), setTextNow(v));
+  const [text, setText] = useCommentDraft(issue.id);
   const [sending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
   const typed = useRef(0);
@@ -630,8 +636,10 @@ function Activity({ issue, prefix, toast, onChanged }: { issue: IssueView; prefi
     if (!text.trim() || sending) return;
     setSending(true);
     try {
-      await tasksApi.comment(issue.id, text);
-      setText("");
+      const sent = text;
+      await tasksApi.comment(issue.id, sent);
+      // Only the words sent: the other view of this task may have written a follow-up in the shared draft meanwhile.
+      if ((commentDrafts.get(issue.id) ?? "") === sent) setText("");
       onChanged();
     } catch (e) {
       toast(`Couldn't send: ${(e as Error).message}`);

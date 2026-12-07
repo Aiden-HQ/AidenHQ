@@ -109,6 +109,8 @@ export const MOVED: { from: RegExp; to: (m: RegExpExecArray) => string; dropQuer
   { from: /^setup\/([a-z0-9-]{1,63})$/, to: (m) => `connections/setup/${m[1]}` },
   { from: /^tasks\/sessions(?:\/[A-Za-z0-9-]{1,40})?$/, to: () => "agents", dropQuery: true },
   { from: /^apps(?:\/.*)?$/, to: () => "agents", dropQuery: true },
+  // A chat link an agent already sent (#/c/<task>) opens that task.
+  { from: /^c\/([A-Za-z0-9-]{1,40})$/, to: (m) => `t/${m[1]}` },
 ];
 
 /** Where a moved address (the hash after `#/`) lives now, or null when it hasn't moved. */
@@ -244,16 +246,19 @@ interface Toast {
   action?: { label: string; run: () => void };
 }
 
-/** `f`, run once a burst of calls has been quiet for `ms`. */
-function useSettled(f: () => unknown, ms = 2_000) {
+/** `f`, run once a burst of calls has been quiet for `ms`, and at least every `most` while a burst goes on. */
+function useSettled(f: () => unknown, ms = 2_000, most = 6_000) {
   const ref = useRef(f);
   ref.current = f;
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const first = useRef(0);
   useEffect(() => () => clearTimeout(timer.current), []);
   return useCallback(() => {
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => void ref.current(), ms);
-  }, [ms]);
+    first.current ||= Date.now();
+    const run = () => ((first.current = 0), void ref.current());
+    timer.current = setTimeout(run, Math.max(0, Math.min(ms, first.current + most - Date.now())));
+  }, [ms, most]);
 }
 
 type SessionView = Of<typeof C.SessionView>;
@@ -425,9 +430,14 @@ export function App() {
 
   // A member's session is real but the Board is the owner's: the kernel answers its reads 403 not_owner, so say so (never a connectivity splash).
   if (session?.role === "member") return <NotOwner name={session.name} />;
-  if (!board)
-    return tasks.error ? (
-      <div className="splash">Can't reach the board: {tasks.error}</div>
+  // Nothing of the board shows before the session is confirmed: a cached copy may be another account's or a revoked one's.
+  const unreachable = tasks.error ?? (session ? null : sessionQ.error);
+  if (!board || !session)
+    return unreachable ? (
+      <div className="splash">
+        Can't reach the board: {unreachable}
+        <Button onClick={() => (void reloadSession(), void reloadBoard())}>Try again</Button>
+      </div>
     ) : (
       <div className={`app boot${mobile ? " mobile" : ""}`} aria-busy="true" aria-label="Loading">
         {!mobile && <div className="topnav" />}

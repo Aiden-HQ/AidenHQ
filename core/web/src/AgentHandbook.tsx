@@ -10,11 +10,6 @@ import { Button, Disclosure, Section } from "./ui";
 import { ago } from "./util";
 import "./modules.css";
 
-// Types the legacy api.ts still names until it is pruned.
-export interface HandbookData { kind: "module" | "local"; main: { text: string; source: "module" | "fork" | "local"; module?: string; revision?: string }; rules: string | null; compiled: string | null; fork: { base: string; moduleMovedOn: boolean; moduleText?: string } | null }
-export interface HandbookHistory { rows: { sha: string; at: string; subject: string; files: string[]; source: "instance" | "module"; kind?: "rules" | "handbook"; after?: string | null; before?: string | null }[]; note?: string }
-export interface MemoryData { facts: { date: string; src: string; fact: string }[]; updated: string | null }
-
 export function AgentHandbook({ page, live, onSignIn }: { page: AgentPage; live: ReturnType<typeof useLiveSave>; onSignIn: () => void }) {
   const key = page.profile.key;
   const name = page.profile.name;
@@ -57,7 +52,7 @@ function TextField({ title, hint, field, value, base, agentId, resetNote, live, 
   };
   return (
     <Section title={title} hint={hint}>
-      <textarea className="ui-input agp-text" aria-label={title} rows={rows} spellCheck value={draft} onChange={(e) => setDraft(e.target.value)} />
+      <textarea className="ui-input agp-text" aria-label={title} rows={rows} spellCheck readOnly={live.busy} value={draft} onChange={(e) => setDraft(e.target.value)} />
       <div className="agp-hb-actions">
         <Button variant="quiet" title={resetNote} disabled={live.busy} onClick={() => void send(null)}>Reset</Button>
         <Button variant="quiet" disabled={!dirty} onClick={() => setDraft(value)}>Discard</Button>

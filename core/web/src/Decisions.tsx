@@ -30,7 +30,7 @@ function outcome(r: DecisionRow): { tone: StatusTone; text: string } {
   if (r.state === "failed") return { tone: "failed", text: "Failed" };
   if (r.state === "cancelled" || r.decision?.state === "expired" || r.decision?.state === "cancelled") return { tone: "idle", text: "Didn't run" };
   if (r.state === "sending") return { tone: "working", text: "Sending" };
-  return { tone: "done", text: r.decision ? "Approved" : "Ran at once" };
+  return { tone: "done", text: r.decision ? "Approved" : r.decidedBy === "reviewer" ? "Passed AI review" : "Ran at once" };
 }
 
 export function DecisionsView({ onSignIn }: { onSignIn: () => void }) {
@@ -109,7 +109,7 @@ function Row({ r, onSignIn }: { r: DecisionRow; onSignIn: () => void }) {
       {open && (
         <div className="history-cards">
           {r.task && <p className="small"><a href={`#/t/${r.task.id}`}>Open the task</a></p>}
-          <Explain id={r.id} onSignIn={onSignIn} />
+          <Explain id={r.id} version={`${r.state}:${r.decision?.state ?? ""}:${r.decidedBy ?? ""}`} onSignIn={onSignIn} />
         </div>
       )}
     </li>

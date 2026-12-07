@@ -14,6 +14,19 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
 const shown = (v: unknown) => (v === null || v === undefined || v === "" ? "nothing" : typeof v === "string" ? v : JSON.stringify(v));
 const firstSentence = (doc?: string) => (doc ?? "").replace(/\s+/g, " ").trim().split(/(?<=[.;:])\s/)[0] ?? "";
 
+type Decl = NonNullable<SettingRow["decl"]>;
+/** The declared type, or the one the default (or a number range) implies: the kernel's settings/decide.ts typeOf, so the control
+ * sends what the kernel checks. */
+function typeOf(d: Decl, fallback: unknown): NonNullable<Decl["type"]> {
+  const def = (d as { default?: unknown }).default ?? fallback;
+  if (d.type) return d.type;
+  if (Array.isArray(def)) return "array";
+  if (typeof def === "boolean") return "boolean";
+  if (typeof def === "number" || d.min !== undefined || d.max !== undefined || d.whole || d.exclusiveMin) return "number";
+  if (def !== null && typeof def === "object") return "object";
+  return "string";
+}
+
 /** What is wrong with a draft value against its declaration, or null: checked before Save, so a refusal is the rare case. */
 function settingProblem(r: SettingRow, v: unknown): string | null {
   const d = r.decl;
@@ -65,6 +78,16 @@ function EntryList({ label, entry, items, set }: { label: string; entry: string;
 function Json({ label, value, set }: { label: string; value: unknown; set: (v: unknown) => void }) {
   const [text, setText] = useState(() => JSON.stringify(value ?? null, null, 2));
   const [bad, setBad] = useState(false);
+  // Discard, Undo or a refresh replaces the value: the text follows unless it already says the same.
+  useEffect(() => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = Symbol();
+    }
+    if (!same(parsed, value)) (setText(JSON.stringify(value ?? null, null, 2)), setBad(false));
+  }, [value]);
   return (
     <>
       <textarea className="ui-input mset-json" aria-label={label} aria-invalid={bad} rows={Math.min(14, text.split("\n").length + 1)} spellCheck={false} value={text}
@@ -92,7 +115,7 @@ export function ModuleSettings({ scope, onSignIn }: { scope: string; onSignIn: (
   );
   const live = useLiveSave(load, onSignIn);
   useEffect(() => void load(), [load]);
-  const rows = useMemo(() => (data?.rows ?? []).filter((r) => r.decl && r.active && !r.decl.install), [data]);
+  const rows = useMemo(() => (data?.rows ?? []).filter((r) => r.decl && r.active && !r.decl.install).map((r) => ({ ...r, decl: { ...r.decl!, type: typeOf(r.decl!, r.default) } })), [data]);
   if (error && !data) return <EmptyState><strong>Couldn't load the settings.</strong> {error}</EmptyState>;
   if (!data) return <SkeletonLines lines={3} />;
   if (!rows.length) return <EmptyState><strong>Nothing to set.</strong> It works as it is; it has no settings of its own.</EmptyState>;
@@ -110,10 +133,9 @@ export function ModuleSettings({ scope, onSignIn }: { scope: string; onSignIn: (
     const lost = live.conflict;
     live.clear();
     if (!lost) return;
-    const fresh = await settingsApi.read(scope);
-    setData(fresh);
-    const revs = new Map(fresh.rows.map((r) => [r.key, r.rev]));
-    if (await live.save(touched.map((r) => ({ subject: r.subject, value: draft[r.key], base: revs.get(r.key) ?? r.rev })))) setDraft({});
+    // Only the setting the owner saw lose moves, and only to the revision shown in the conflict: a newer change, or another
+    // setting that also changed elsewhere, is refused and shown again.
+    if (await live.save(touched.map((r) => ({ subject: r.subject, value: draft[r.key], base: r.key === lost.subject ? lost.rev ?? r.rev : r.rev })))) setDraft({});
   };
   return (
     <div className="mset" role="group" aria-label="Settings">
@@ -122,7 +144,8 @@ export function ModuleSettings({ scope, onSignIn }: { scope: string; onSignIn: (
         const problem = problems.get(r.key) ?? null;
         const wide = d.type === "object" || d.type === "array";
         return (
-          <div key={r.key} className={`mset-row${wide ? " wide" : ""}`}>
+          // Locked while a save is under way: the save sends the draft it started with and then clears it.
+          <div key={r.key} className={`mset-row${wide ? " wide" : ""}`} inert={live.busy}>
             <div className="mset-words">
               <b>{d.title}</b>
               <span title={d.doc}>{firstSentence(d.doc)}</span>
@@ -142,6 +165,7 @@ export function ModuleSettings({ scope, onSignIn }: { scope: string; onSignIn: (
       ) : touched.length ? (
         <div className="mset-bar">
           <span>{touched.length === 1 ? "1 change" : `${touched.length} changes`}</span>
+          {live.error && <span className="mset-bad" role="alert">{live.error}</span>}
           <Button variant="quiet" onClick={() => setDraft({})} disabled={live.busy}>Discard</Button>
           <Button variant="primary" onClick={() => void save()} disabled={live.busy || blocked}>{live.busy ? "Saving…" : "Save"}</Button>
         </div>

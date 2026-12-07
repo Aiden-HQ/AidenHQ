@@ -130,7 +130,7 @@ describe("Tasks › Mine", () => {
     expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "today", planOn: null } });
     await act(async () => actions.at(-1)!.run());
     await settle();
-    expect(posts(sent).at(-1)).toEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "triage", planOn: null, rank: null, labels: [], priority: "none", since: null } });
+    expect(posts(sent).at(-1)).toEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "triage", planOn: null, rank: null, since: null } });
   });
 });
 
@@ -172,12 +172,14 @@ describe("assigning a task", () => {
     });
     await click([...document.querySelectorAll<HTMLElement>(".ap-btns button")].find((b) => b.textContent === "Assign"));
     expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(2)}/assign`, body: { to: "iris", note: "Start with the outline" } });
+    // Its place is read first (handing over clears it), so Undo can put it all back.
+    expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(2)}/plan`, body: {} });
     expect(toasts.at(-1)).toBe("Write the plan · handed to Iris");
     await act(async () => actions.at(-1)!.run());
     await settle();
     expect(posts(sent).slice(-2)).toEqual([
       { path: `/api/tasks/${uuid(2)}/assign`, body: { to: "me" } },
-      { path: `/api/tasks/${uuid(2)}/plan`, body: { bucket: "today", planOn: null } },
+      { path: `/api/tasks/${uuid(2)}/plan`, body: { bucket: "triage", planOn: null, rank: null, since: null } },
     ]);
   });
 
@@ -318,7 +320,7 @@ describe("the one key map", () => {
     const all = await mount("all");
     await key("j");
     await key("3");
-    expect(posts(all.sent).at(-1)).toEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "tomorrow", planOn: null } });
+    expect(posts(all.sent).at(-1)).toEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "tomorrow", planOn: "2026-12-08" } });
     // Delegated's columns are the kernel's lanes: nothing to move to.
     act(() => root?.unmount());
     clearCache();

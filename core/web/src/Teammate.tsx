@@ -67,7 +67,7 @@ function Mate({ a, roster, chat, text, go, onSignIn, toast, mobile }: { a: Roste
         <SavedReceipt live={live} />
       </Card>
       <div className="mate-grid">
-        <ChatCard a={a} chat={chat} text={text} go={go} onSignIn={onSignIn} toast={toast} mobile={mobile} />
+        <ChatCard key={text ?? ""} a={a} chat={chat} text={text} go={go} onSignIn={onSignIn} toast={toast} mobile={mobile} />
         <aside className="mate-side" aria-label={`About ${a.name}`}>
           {card?.sample && (
             <SectionCard title={`What ${a.name} does`}>
@@ -98,9 +98,12 @@ function ChatCard({ a, chat, text, go, onSignIn, toast, mobile }: { a: RosterAge
   const agent = { key: a.key, name: a.name };
   const mates = useMates(onSignIn);
   const props = { agent, mobile, mates, go, onSignIn, toast };
+  // A `?text=` prefill fills the box once: consumed when it lands, so the composer the first send mounts doesn't add it again.
+  const [prefill, setPrefill] = useState(text ?? "");
+  const seeded = () => (setPrefill(""), history.replaceState(null, "", location.hash.split("?")[0]));
   return (
     <SectionCard title="Chat" meta={chat ? "An earlier chat, read only." : undefined} action={chat ? <a href={`#/agents/t/${a.key}`}>Back to the chat</a> : undefined} flush>
-      <div className="mate-chat">{chat ? <EarlierChat key={chat} task={chat} {...props} /> : <AgentChat {...props} seed={text ? { text, n: 1 } : undefined} />}</div>
+      <div className="mate-chat">{chat ? <EarlierChat key={chat} task={chat} {...props} /> : <AgentChat {...props} seed={text ? { text: prefill, n: 1 } : undefined} onSeeded={seeded} />}</div>
     </SectionCard>
   );
 }

@@ -339,7 +339,7 @@ export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead
               </>
             ) : (
               <>
-                <Button variant="quiet" onClick={() => (drop(edits.map(({ r }) => r.key)), setError(""))} disabled={busy}>Discard</Button>
+                <Button variant="quiet" onClick={() => (drop(Object.keys(draft)), setError(""))} /* every draft, also one edited back to its value: its old base must not mask a later change */ disabled={busy}>Discard</Button>
                 <Button variant="primary" onClick={() => void save()} disabled={busy || problems.size > 0}>{busy ? "Saving…" : "Save"}</Button>
               </>
             )}
@@ -390,7 +390,8 @@ export function History({ rows, revisions, reload, onSignIn }: { rows: SettingRo
         {mine.map((rev) => (
           <li key={rev.id}>
             <span className="st-history-when">{new Date(rev.at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · {rev.by.name}{rev.undoes ? " · undo" : ""}</span>
-            <span className="st-history-what">{rev.changes.filter((c) => keys.has(c.subject)).map((c) => `${titleOf(c.subject)}: ${valueText(c.before)} → ${valueText(c.after)}`).join("; ")}</span>
+            {/* Every subject of the revision: Undo reverts all of them, also one saved from another page. */}
+            <span className="st-history-what">{rev.changes.map((c) => `${titleOf(c.subject)}: ${valueText(c.before)} → ${valueText(c.after)}`).join("; ")}</span>
             {rev === newest && <Button variant="quiet" size="sm" onClick={() => void undo(rev.id)}>Undo</Button>}
           </li>
         ))}

@@ -6,6 +6,7 @@ import { AnswerForm } from "./AnswerForm";
 import { ExplainPanel, Decide, FencedText, asks } from "./ApprovalCard";
 import { SignInRequired } from "./kernel";
 import { homeApi, type IssueView, type NeedRow, type Waiting } from "./kernel-home";
+import { opsApi, type DecisionRow } from "./kernel-ops";
 import { LaterMenu } from "./LaterMenu";
 import { Markdown } from "./markdown";
 import { Bone } from "./Skeleton";
@@ -106,7 +107,7 @@ export function RowDetail({ row, timezone, onClose, onSignIn, receipt, acts }: {
     </p>
   ) : row.kind === "answer" ? (
     <div className="home-detail-answer">
-      <AnswerForm key={`${row.id}:${row.since}`} questions={row.questions} askedAbove onAnswer={(t) => (setBusy(true), acts.answer(row, t).finally(() => setBusy(false)))} />
+      <AnswerForm key={`${row.id}:${row.wait}:${row.since}`} questions={row.questions} askedAbove onAnswer={(t) => (setBusy(true), acts.answer(row, t).finally(() => setBusy(false)))} />
       {later}
     </div>
   ) : row.kind === "approval" ? (
@@ -176,11 +177,26 @@ export function WaitingDetail({ w, timezone, onClose, onSignIn, close, later }: 
   );
 }
 
-/** A card that is not in Needs you (#/approvals/<id>): read alone, whatever its age, with its outcome. */
+/** A card that is not in Needs you's newest rows (#/approvals/<id>): read alone, whatever its age, with its outcome, and decided here
+ * when it still waits on the owner (its own read, not Home's ten). */
 export function CardAlone({ write, onClose, onSignIn }: { write: string; onClose: () => void; onSignIn: () => void }) {
+  const [shown, setShown] = useState<string | null>(null);
+  const [row, setRow] = useState<DecisionRow | null>(null);
+  useEffect(() => {
+    let live = true;
+    opsApi.decisions(200, true).then(
+      (r) => live && setRow(r.rows.find((x) => x.id === write) ?? null),
+      // ignore: without the pending list the card is read-only; the explanation says why on its own
+      () => {},
+    );
+    return () => void (live = false);
+  }, [write]);
   return (
     <RowDrawer rowId={`card:${write}`} onClose={onClose} head={<span className="home-drawer-who"><b>Approval</b></span>} foot={<a className="home-drawer-open" href="#/agents/decisions">All decisions <span aria-hidden>→</span></a>}>
-      <div className="home-detail"><ExplainPanel write={write} onSignIn={onSignIn} /></div>
+      <div className="home-detail">
+        {row && <div className="home-detail-actions"><Decide d={row} shown={shown} onDecided={onClose} onSignIn={onSignIn} /></div>}
+        <ExplainPanel write={write} onSignIn={onSignIn} onShown={setShown} />
+      </div>
     </RowDrawer>
   );
 }

@@ -42,7 +42,7 @@ const Project = ({ board, c }: { board: Board; c: Card }) => {
 
 /** An agent's task: its lane's words (a failed one offers Try again), who holds it, and how long. */
 export function BoardCard({ c, board, active, onOpen, onAssign, assigning, onRetry }: { c: WorkCard; board: Board; active: boolean; onOpen: () => void; onAssign: AssignOpen; assigning?: string; onRetry: () => void }) {
-  const who = personOf(board.assignees, c.assignee);
+  const who = personOf(board.assignees, c.assignee, c.assigneeName);
   const done = c.lane === "done_today";
   const tone = done ? "done" : c.failed || c.lane === "blocked" ? "bad" : c.lane === "working" ? "working" : c.lane === "needs_you" ? "wait" : "idle";
   return (

@@ -31,6 +31,7 @@ const CASES: [string, string, Route["kind"]][] = [
   ["tasks/sessions", "agents", "teammates"],
   ["apps/roadmap-keeper", "agents", "teammates"],
   ["apps", "agents", "teammates"],
+  ["c/WOR-7", "t/WOR-7", "task"],
 ];
 
 describe("routes", () => {

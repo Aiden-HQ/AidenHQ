@@ -71,12 +71,11 @@ function ProviderChoice({ value, set, tiles, owner, refresh, onSignIn }: { value
   // With nothing connected the banner holds the page's one primary Connect (the first provider's); the rows' are secondary.
   const none = !tiles.some((t) => t.view.state === "connected");
   const first = tiles[0];
-  const why = !first ? "No model provider is available on this server." : !owner ? "Ask the owner to connect one." : "";
   return (
     <>
     {none && (
-      <Banner tone="warn" action={<Button size="sm" variant="primary" disabled={!!why || busy || !!flow} onClick={() => first && void start(first)}>{first?.view.action?.label ?? "Connect"}</Button>}>
-        No model is connected yet. Connect one, then choose it.{why && ` ${why}`}
+      <Banner tone="warn" action={first && owner ? <Button size="sm" variant="primary" disabled={busy || !!flow} onClick={() => void start(first)}>{first.view.action?.label ?? "Connect"}</Button> : undefined}>
+        {!first ? <>No model provider is available on this server yet. <a href="#/connections">Add a provider key in Connections</a>.</> : !owner ? "No model is connected yet. Ask the owner to connect one." : "No model is connected yet. Connect one, then choose it."}
       </Banner>
     )}
     <ul className="mp-providers" aria-label="Model provider">
@@ -189,7 +188,8 @@ export function ModelProviderPage({ owner, models, settings: { data, error, relo
           />
         ) : <p className="muted">Loading…</p>}
       </Group>
-      <Group title={`Models on ${providerName(active, tiles)}`}>
+      {/* Picks are for a provider that can run: none listed, none to pick for. */}
+      {(!conns || tiles.length > 0) && <Group title={`Models on ${providerName(active, tiles)}`}>
         {data ? (
           <SettingsCard
             rows={picks}
@@ -198,7 +198,7 @@ export function ModelProviderPage({ owner, models, settings: { data, error, relo
             opts={{ model_picks: { wide: true, sub: "Each provider keeps its own picks.", control: (v, set) => <PicksControl value={v} set={set} provider={active} suggestions={models} /> } }}
           />
         ) : <p className="muted">Loading…</p>}
-      </Group>
+      </Group>}
       {data && <History rows={[...provider, ...picks]} revisions={data.revisions} reload={reload} onSignIn={onSignIn} />}
     </Page>
   );

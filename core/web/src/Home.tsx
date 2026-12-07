@@ -174,6 +174,8 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
   const sinceReady = !hasSince || (sinceInView && !sheetOpen);
   useLayoutEffect(() => {
     if (!front || !data || !fresh || !sinceReady || marked.current === data.asOf) return;
+    // The read lists the newest entries only: with older ones out of sight, "seen" is the owner's to say ("Mark all as seen" on the card).
+    if (data.since.total !== null && data.since.total > data.since.items.length) return;
     const last = marked.current;
     if (last && !data.since.items.some((i) => i.at > last)) return;
     const asOf = data.asOf;
@@ -293,7 +295,7 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
 
   if (!data) return <HomeSkeleton error={q.error} retry={reload} />;
   const gs = data.getStarted;
-  const sinceCard = hasSince && <SinceCard visit={since} reopen={reopen} />;
+  const sinceCard = hasSince && <SinceCard visit={since} reopen={reopen} markSeen={() => homeApi.seen(data.since.position).then(() => reload())} />;
   const todayCard = data.today && data.today.events.length > 0 ? <TodayCard today={data.today} /> : null;
   // The rows still open here: an answered row leaves the count at once, before the kernel catches up.
   const handledListed = [...receipts.values()].filter((r) => data.needs.rows.some((n) => needKey(n) === needKey(r.row))).length;
@@ -504,8 +506,9 @@ const groupsOf = (items: SinceItem[]) => {
 const sinceFace = (a: FaceRef | null, size: number) => (a ? face(a, size) : <Monogram name="Tasks" size={size} />);
 
 /** The top of what changed, grouped by teammate; "All N" opens every item in place, under the card. */
-function SinceCard({ visit, reopen }: { visit: Visit; reopen: (task: string) => Promise<unknown> }) {
+function SinceCard({ visit, reopen, markSeen }: { visit: Visit; reopen: (task: string) => Promise<unknown>; markSeen: () => Promise<unknown> }) {
   const [all, setAll] = useState(false);
+  const [marked, setMarked] = useState(false);
   // Items reopened here: Reopen gives way to a note, since the item keeps its place for the visit.
   const [reopened, setReopened] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState<string | null>(null);
@@ -529,7 +532,12 @@ function SinceCard({ visit, reopen }: { visit: Visit; reopen: (task: string) => 
     >
       {all ? (
         <div className="home-since-all">
-          {total > visit.items.length && <p className="home-sub">Showing the newest {visit.items.length} of {total}</p>}
+          {total > visit.items.length && (
+            <p className="home-sub">
+              Showing the newest {visit.items.length} of {total}.{" "}
+              <button type="button" className="link-btn" disabled={marked} onClick={() => void markSeen().then(() => setMarked(true), () => {})}>{marked ? "Marked as seen" : "Mark all as seen"}</button>
+            </p>
+          )}
           {groups.map((g) => (
             <section key={g[0]!.agent?.key ?? "none"}>
               {g[0]!.agent && <b className="home-since-who">{g[0]!.agent.name}</b>}

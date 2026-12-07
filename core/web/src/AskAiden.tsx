@@ -79,7 +79,7 @@ function AskPanel({ mobile, go, onSignIn, toast }: Props) {
 
   /** "@Max …": the rest of the message goes to Max's chat, and the panel shows that chat. */
   const intercept = async (text: string, files: File[]) => {
-    const m = /^@(\S+)\s*([\s\S]*)$/.exec(text.trim());
+    const m = /^@([^\s,:;.!?]+)[,:;.!?]?\s*([\s\S]*)$/.exec(text.trim());
     const to = m && mates.find((x) => x.name.replace(/\s+/g, "").toLowerCase() === m[1]!.toLowerCase());
     if (!m || !to) return false;
     // A handoff carries words only: refuse before anything is uploaded to Aiden's chat.

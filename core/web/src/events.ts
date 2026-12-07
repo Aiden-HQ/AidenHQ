@@ -1,7 +1,7 @@
 // Live updates: one shared EventSource on /api/events (the kernel's board/sse.ts). Views subscribe by event name and refetch
 // through their usual routes; an event carries at most the task it is about. `reset` (the kernel's log moved past what this
 // stream can replay) refetches every mounted view. While the stream is not live (nothing heard for a minute: refused,
-// signed out, or buffered by a proxy) one shared 60 s backstop refetches the mounted views of a visible page.
+// signed out, or buffered by a proxy) one shared 60 s backstop refetches the mounted views of a visible page; every five minutes it does so for a live stream too.
 import { useEffect, useRef } from "react";
 import { reloadMounted } from "./cache";
 
@@ -12,6 +12,9 @@ type Handler = (task?: string, info?: EventInfo) => void;
 
 const NAMES: EventName[] = ["approvals", "tasks", "chat", "fleet", "connections", "setup", "home", "settings"];
 const LIVE_MS = 60_000;
+/** A live stream still misses what changes without an event (a chat's acknowledgement notice): a slow reconcile catches it. */
+const RECONCILE_MS = 300_000;
+let reconciled = Date.now();
 const handlers = new Map<EventName, Set<Handler>>();
 /** Every mounted view's refetch (useEvents), for `reset` and the backstop. */
 const mounted = new Set<() => void>();
@@ -27,7 +30,9 @@ function refetchMounted() {
 
 function open() {
   backstop ??= setInterval(() => {
-    if (live() || typeof document === "undefined" || document.visibilityState !== "visible") return;
+    if (typeof document === "undefined" || document.visibilityState !== "visible") return;
+    if (live() && Date.now() - reconciled < RECONCILE_MS) return;
+    reconciled = Date.now();
     if (!source && mounted.size) open();
     refetchMounted();
   }, LIVE_MS);
@@ -60,13 +65,14 @@ function open() {
 export const live = () => Date.now() - heard < LIVE_MS;
 
 /**
- * Calls `h` on each of these events (after a short pause, so a burst refetches once); with `only`, an event naming another
- * task is ignored. Returns the unsubscribe.
+ * Calls `h` on each of these events (after a short pause, so a burst refetches once); with `only`, an event naming a task
+ * outside it is ignored. Returns the unsubscribe.
  */
-export function subscribe(names: EventName[], h: Handler, only?: string): () => void {
+export function subscribe(names: EventName[], h: Handler, only?: string | string[]): () => void {
+  const these = typeof only === "string" ? [only] : only;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const debounced: Handler = (task, info) => {
-    if (only && task && task !== only) return;
+    if (these && task && !these.includes(task)) return;
     clearTimeout(timer);
     timer = setTimeout(() => h(task, info), 250);
   };
@@ -85,16 +91,17 @@ export function subscribe(names: EventName[], h: Handler, only?: string): () => 
 }
 
 /** Refetch on these events (for `task`, when given), on `reset`, and on the backstop while the stream is down. */
-export function useEvents(names: EventName[], load: () => unknown, task?: string) {
+export function useEvents(names: EventName[], load: () => unknown, task?: string | string[]) {
   const ref = useRef(load);
   ref.current = load;
   const key = names.join();
+  const only = typeof task === "string" || task === undefined ? task : task.join();
   useEffect(() => {
     const run = () => void ref.current();
     mounted.add(run);
-    const off = subscribe(key.split(",") as EventName[], run, task);
+    const off = subscribe(key.split(",") as EventName[], run, only === undefined ? undefined : only.split(","));
     return () => (mounted.delete(run), off());
-  }, [key, task]);
+  }, [key, only]);
 }
 
 /** Load now, then as useEvents does. */

@@ -76,7 +76,15 @@ export function Conversation({ agent, task, live, mobile, mates, go, onSignIn, t
       // ignore: a frame that isn't JSON carries no text
       } catch {}
     });
-    es.addEventListener("done", () => void Promise.resolve(load()).finally(() => setStream(null)));
+    // An attempt's end clears only its own preview: a follow-up's attempt may already be streaming.
+    es.addEventListener("done", (e) => {
+      let attempt: string | undefined;
+      try {
+        attempt = (JSON.parse((e as MessageEvent).data) as { attempt?: string }).attempt;
+      // ignore: a done with no JSON names no attempt, and ends whatever streams
+      } catch {}
+      void Promise.resolve(load()).finally(() => setStream((s) => (attempt && s && s.attempt !== attempt ? s : null)));
+    });
     return () => es.close();
   }, [live, task, load]);
   useEffect(() => void (stream && replies > startedAt.current && setStream(null)), [replies, stream]);
@@ -598,7 +606,8 @@ export function Composer({ initialText, onSeeded, placeholder, draftKey, mobile,
     try {
       await onSend(t, f);
       try {
-        localStorage.removeItem(draftKey);
+        // Only the draft this send carried: a composer mounted since (the chat switched away and back) may have saved newer words.
+        if (localStorage.getItem(draftKey) === t) localStorage.removeItem(draftKey);
       // ignore: no storage: there is no draft to drop
       } catch {}
       setText("");

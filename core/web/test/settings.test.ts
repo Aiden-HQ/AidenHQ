@@ -272,11 +272,13 @@ describe("Model and provider", () => {
     expect(k.sent.some((x) => x.path.startsWith("/api/connections/chatgpt/connect"))).toBe(true);
   });
 
-  it("with no provider listed, the banner's Connect is disabled and says why", async () => {
+  it("with no provider listed, the banner says so in one line and offers no Connect", async () => {
     const el = await mount(kernel(MODEL, { providers: [] }), "model");
     const banner = el.querySelector(".ui-banner")!;
-    expect(banner.querySelector<HTMLButtonElement>("button")!.disabled).toBe(true);
-    expect(banner.textContent).toContain("No model provider is available on this server.");
+    expect(banner.querySelector("button")).toBeNull();
+    expect(banner.textContent).toBe("No model provider is available on this server yet. Add a provider key in Connections.");
+    expect(banner.querySelector("a")!.getAttribute("href")).toBe("#/connections");
+    expect(el.textContent).not.toContain("Models on");
   });
 
   /** Opens a role's model picker, searches and picks a model from the catalog. */

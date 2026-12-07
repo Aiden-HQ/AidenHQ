@@ -97,8 +97,8 @@ function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: 
       setBusy(true);
       setError("");
       try {
-        if (step.kind === "paste" && step.secret) await connectionsApi.saveSecret(module, step.secret, String(input.value ?? ""));
-        await connectionsApi.step(module, flow, step.id, step.kind === "paste" ? {} : input);
+        // A paste step's value goes to the step itself: the kernel checks and stores it as the step's secret.
+        await connectionsApi.step(module, flow, step.id, input);
         setValue("");
         onDone();
       } catch (e) {
@@ -110,10 +110,13 @@ function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: 
     },
     [module, flow, step, onDone, onSignIn],
   );
-  // The sign-in for this module landed: the wait is over (the kernel's `connections` event names the module).
+  // The wait is over once one of this module's connections reads connected after a `connections` event (any event: a burst
+  // keeps only its last one, and a problem or another module's change must not count as a sign-in).
   useEffect(() => {
     if (step.kind !== "wait" || state !== "open") return;
-    return subscribe(["connections"], (_task, info) => info?.module === module && onDone());
+    return subscribe(["connections"], () =>
+      void connectionsApi.list().then((c) => c.tiles.some((t) => t.module === module && t.view.state === "connected") && onDone(), () => {}),
+    );
   }, [step.kind, state, module, onDone]);
   return (
     <Step n={n} title={words(step.id)} state={state}>
@@ -133,7 +136,7 @@ function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: 
         </div>
       )}
       {state === "open" && step.kind === "action" && <Button variant="primary" disabled={busy} onClick={() => void run()}>{words(step.id)}</Button>}
-      {state === "open" && step.kind === "wait" && <p className="devsign-wait" role="status"><span className="devsign-pulse" aria-hidden /> Finishing connection…</p>}
+      {state === "open" && step.kind === "wait" && <p className="devsign-wait" role="status"><span className="devsign-pulse" aria-hidden /> Waiting for the sign-in. <a href="#/connections">Connect it in Connections</a> if it hasn't started.</p>}
       {state === "open" && step.kind !== "paste" && error && <Banner tone="danger">{error}</Banner>}
     </Step>
   );

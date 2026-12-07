@@ -66,7 +66,7 @@ const fromRow = (e: MouseEvent, f: () => void) => {
 
 export function CrewView({ onSignIn }: { onSignIn: () => void }) {
   const q = useQuery(QUERIES.roster, onSignIn);
-  useLive(["fleet", "tasks"], q.reload);
+  useLive(["fleet", "tasks", "settings"], q.reload);
   const live = useLiveSave(q.reload, onSignIn);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [ask, setAsk] = useState(false);

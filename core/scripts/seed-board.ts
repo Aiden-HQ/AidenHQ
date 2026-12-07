@@ -25,7 +25,8 @@ export async function seedBoard(w: World, state: State, post: Post, stop: AbortS
   const intake = await agent("inbox-agent");
   const engineer = await agent("engineer");
   const chaser = await agent("open-loops");
-  if (state === "empty") return;
+  // Setup is finished in the empty state too: Home shows a quiet day, not Get started (that is `fresh`).
+  if (state === "empty") return void (await w.q("update core.workspaces set onboarded_at = now() where id = $1", [w.ws]));
 
   // Mine: the owner's own tasks in every bucket, in two projects, some labelled (coloured below) for Home's cards.
   await w.q("insert into core.projects (workspace_id, name) values ($1, 'Launch'), ($1, 'Hiring') on conflict do nothing", [w.ws]);
@@ -72,16 +73,7 @@ export async function seedBoard(w: World, state: State, post: Post, stop: AbortS
   // An ask that waits on the owner.
   await w.task(researcher, { title: "Shortlist a vendor for the launch" });
 
-  // A destructive write the reviewer escalates: a pending card on Home.
-  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'gmail', 'delete_thread', 'destructive') on conflict do nothing", [w.ws]);
-  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'gmail', 'delete_thread') on conflict do nothing", [w.ws, aiden]);
-  w.bodies.set(aiden, async (a: AttemptCtx) => {
-    const [t] = await w.q("select title from core.tasks where id = $1", [a.task]);
-    if (/newsletter/i.test(String(t?.title))) await a.tool("delete_thread", { connection: "gmail", tool: "delete_thread", args: { thread: "Weekly newsletter from Example News" } });
-    return { reply: "On it." };
-  });
-  await w.task(aiden, { title: "Clean up the newsletter threads" });
-
+  // No approval card: a reviewed write is planned with the vendor credential, which the dev loop never holds.
   // Schedules.
   const brief = await w.task(aiden, { title: "Morning brief" });
   await w.tx((x) => recur(x, brief, { cron: "0 8 * * 1-5", tz: "Europe/London", by: w.owner }));

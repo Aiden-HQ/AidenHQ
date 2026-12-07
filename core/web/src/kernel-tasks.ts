@@ -34,15 +34,21 @@ export async function answerTask(task: string, body: string, wait: string): Prom
 export const BUCKETS: readonly Bucket[] = ["triage", "today", "tomorrow", "later", "backlog"];
 export const BUCKET_NAMES: Record<Bucket, string> = { triage: "New", today: "Today", tomorrow: "Tomorrow", later: "This week", backlog: "Backlog" };
 
+/** The number in a task reference (12 in WOR-12), or undefined. */
+export const numberOf = (ref: string) => /^[A-Za-z][A-Za-z0-9]*-(\d+)$/.exec(ref)?.[1];
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const tasksApi = {
   board: () => kernel.get<Board>("/api/board"),
   task: (id: string) => kernel.get<IssueView>(path`/api/tasks/${id}`),
-  /** A task by its uuid or its identifier: an identifier is looked up in the search index, matched exactly. */
-  async find(ref: string): Promise<IssueView> {
+  /** A task by its uuid or its identifier. The number is the task's own (an imported task keeps it under the board's prefix), so an
+   * old link's `PEN-12` reads as this board's `T-12`; the search index may trail a new task, so the caller tries the board first. */
+  async find(ref: string, prefix = ""): Promise<IssueView> {
     if (UUID.test(ref)) return tasksApi.task(ref);
-    const hit = (await tasksApi.search(ref, 10)).rows.find((r) => r.identifier.toLowerCase() === ref.toLowerCase());
+    const n = numberOf(ref);
+    const want = (n && prefix ? `${prefix}-${n}` : ref).toLowerCase();
+    const hit = (await tasksApi.search(want, 10)).rows.find((r) => r.identifier.toLowerCase() === want);
     if (!hit) throw new Error(`no task ${ref}`);
     return tasksApi.task(hit.id);
   },

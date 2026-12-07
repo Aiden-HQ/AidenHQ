@@ -3,6 +3,7 @@
 // and a save that lost to another change shows the current value.
 import { useCallback, useEffect, useState } from "react";
 import { AgentGrants } from "./AgentGrants";
+import { useLive } from "./events";
 import { SignInRequired } from "./kernel";
 import type { AgentPage } from "./kernel-agents";
 import { opsApi, type ScheduledRow } from "./kernel-ops";
@@ -31,7 +32,8 @@ export function AgentSettings({ page, live, reload, onSignIn }: { page: AgentPag
 /** The provider in use: the model pick is per provider, so switching provider keeps each one's pick. */
 function Model({ page, live, onSignIn }: { page: AgentPage; live: ReturnType<typeof useLiveSave>; onSignIn: () => void }) {
   const [provider, setProvider] = useState<string | null>(null);
-  useEffect(() => void settingsApi.read("core").then((r) => setProvider(String(r.rows.find((x) => x.key === "setting:model_provider")?.value ?? "openrouter")), (e) => e instanceof SignInRequired && onSignIn()), [onSignIn]);
+  // Read again on every settings change: a provider switched in another tab must move the pick this Save edits.
+  useLive(["settings"], () => settingsApi.read("core").then((r) => setProvider(String(r.rows.find((x) => x.key === "setting:model_provider")?.value ?? "openrouter")), (e) => e instanceof SignInRequired && onSignIn()));
   const row = field(page, "models");
   const [catalog, refreshCatalog] = useModelCatalog(provider);
   const picks = (row?.value ?? {}) as Models;

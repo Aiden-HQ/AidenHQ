@@ -6,7 +6,7 @@ import { AssignPicker } from "./AssignPicker";
 import { AssignTrigger } from "./AssignTrigger";
 import { CloseIcon } from "./components";
 import { useEvents } from "./events";
-import { BUCKETS, prefixOf, tasksApi, type Board, type IssueView, type TaskPlan } from "./kernel-tasks";
+import { BUCKETS, numberOf, prefixOf, tasksApi, type Board, type IssueView, type TaskPlan } from "./kernel-tasks";
 import { assignable, personOf, shortName } from "./own-tasks";
 import { ScheduleField, specFromWords } from "./ScheduleField";
 import { cronText } from "./settings-format";
@@ -24,11 +24,15 @@ export function TaskPage({ refId, t, onClose, toast, mobile }: { refId: string; 
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [assign, setAssign] = useState<HTMLElement | null>(null);
-  // A task the board holds is read by its id at once; any other reference (an old link) is looked up first.
-  const known = t.board ? [...BUCKETS.flatMap((b) => t.board!.buckets[b]), ...t.board.work, ...t.board.done].find((c) => c.id === refId || c.identifier === refId)?.id : undefined;
-  const load = useCallback(() => (known ? tasksApi.task(known) : tasksApi.find(refId)).then((v) => (setIssue(v), setError("")), (e: Error) => setError(e.message)), [refId, known]);
+  // A task the board holds is read by its id at once (an old link's prefix matches by number: an imported task keeps its number);
+  // any other reference is looked up first, under this board's prefix.
+  const prefix = prefixOf(t.board);
+  const n = numberOf(refId);
+  const known = t.board ? [...BUCKETS.flatMap((b) => t.board!.buckets[b]), ...t.board.work, ...t.board.done].find((c) => c.id === refId || c.identifier === refId || (n !== undefined && numberOf(c.identifier) === n))?.id : undefined;
+  const load = useCallback(() => (known ? tasksApi.task(known) : tasksApi.find(refId, prefix)).then((v) => (setIssue(v), setError("")), (e: Error) => setError(e.message)), [refId, known, prefix]);
   useEffect(() => void load(), [load]);
-  useEvents(["tasks", "approvals"], load, issue?.id);
+  // The task's own events, and its sub-tasks': a child's change names the child, and the list here is the parent's.
+  useEvents(["tasks", "approvals"], load, issue ? [issue.id, ...issue.children.map((c) => c.id)] : undefined);
   // Opening a task reads it: its unread mark goes.
   const id = issue?.id;
   useEffect(() => void (id && tasksApi.read(id).catch(() => {})), [id]);
@@ -64,7 +68,7 @@ export function TaskPage({ refId, t, onClose, toast, mobile }: { refId: string; 
     }
   };
   const open = !!issue && assignable(issue);
-  const owner = issue && board ? personOf(board.assignees, issue.assignee) : undefined;
+  const owner = issue && board ? personOf(board.assignees, issue.assignee, issue.assigneeName) : undefined;
   const failed = !!issue && !!board?.work.find((c) => c.id === issue.id)?.failed;
   const mine = issue?.assignee === "me";
   return (
@@ -135,13 +139,13 @@ const PRIORITIES = [["none", "No priority"], ["low", "Low"], ["medium", "Normal"
 
 /** Priority and labels: the task's own fields, saved through plan. Labels are discrete chips (a name may hold a comma); the
  * text being typed is its own state, so a refresh of the task never replaces it. */
-function Fields({ issue, busy, plan }: { issue: IssueView; busy: boolean; plan: (p: TaskPlan) => Promise<unknown> }) {
+function Fields({ issue, busy, plan }: { issue: IssueView; busy: boolean; plan: (p: TaskPlan) => Promise<boolean> }) {
   const [typed, setTyped] = useState("");
   const names = issue.labels.map((l) => l.name);
   const add = () => {
     const name = typed.trim();
     if (!name) return;
-    if (!names.includes(name)) void plan({ labels: [...names, name] }).then(() => setTyped(""));
+    if (!names.includes(name)) void plan({ labels: [...names, name] }).then((ok) => ok && setTyped(""));
     else setTyped("");
   };
   return (
@@ -182,7 +186,7 @@ function SubTask({ issue, board, busy, add }: { issue: IssueView; board: Board; 
 }
 
 /** An agent's task can repeat: set once here; its time, pause and Run now are the schedule's, on Tasks › Scheduled. */
-function Repeats({ issue, zone, busy, save }: { issue: IssueView; zone: string; busy: boolean; save: (cron: string, tz: string) => Promise<unknown> }) {
+function Repeats({ issue, zone, busy, save }: { issue: IssueView; zone: string; busy: boolean; save: (cron: string, tz: string) => Promise<boolean> }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState("");
   const [problem, setProblem] = useState("");
@@ -200,7 +204,7 @@ function Repeats({ issue, zone, busy, save }: { issue: IssueView; zone: string; 
     const typed = specFromWords(text, zone, DEFAULT_TIME);
     const crons = typed?.crons ?? [];
     if (crons.length !== 1) return setProblem("Try one rule, like \"every weekday at 9am\".");
-    void save(crons[0]!, zone).then(() => setEditing(false));
+    void save(crons[0]!, zone).then((ok) => ok && setEditing(false));
   };
   return (
     <section className="tk-area">

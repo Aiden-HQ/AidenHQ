@@ -17,11 +17,21 @@ const base64 = async (file: File) => {
   return btoa(out);
 };
 
+/** A random (v4) UUID. `crypto.randomUUID` exists only on secure origins; a Board opened at its plain-http LAN address has
+ * `getRandomValues` alone. */
+export function uuid(): string {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6]! & 0x0f) | 0x40;
+  b[8] = (b[8]! & 0x3f) | 0x80;
+  const h = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
 /** One request id per send, kept until it lands: a retry of the same words resends it, so the kernel posts them once. */
 export function sendRequests() {
   let held: { text: string; id: string } | null = null;
   return {
-    idFor: (text: string) => (held?.text === text ? held.id : (held = { text, id: crypto.randomUUID() }).id),
+    idFor: (text: string) => (held?.text === text ? held.id : (held = { text, id: uuid() }).id),
     landed: () => void (held = null),
   };
 }
