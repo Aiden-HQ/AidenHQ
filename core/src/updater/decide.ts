@@ -103,6 +103,22 @@ export const settled = (s: UpdaterState): boolean => (s.phase === "good" ? s.set
 export const runningOf = (s: UpdaterState): CoreManifest | null =>
   s.phase === "good" || s.phase === "failed_forward" || s.phase === "reopening" ? s.to : s.from;
 
+/** How many nights a release refused only at the image pull is tried again before it waits for Update now. */
+export const NIGHT_RETRIES = 3;
+/** A retry waits this long after the failure it follows: past the same night's 05:00 close, so it lands in a later night. */
+export const RETRY_BACKOFF_MS = 18 * 3_600_000;
+
+/** The run failed at the image pull, before `stop`: nothing was stopped, dumped, migrated or switched, so trying it again is safe. */
+export const pullOnlyFailure = (s: UpdaterState): boolean => s.phase === "failed" && s.last === "pulled";
+
+/** The durable retry record, `retries.json`: per release, the failed pull-only tries and when the next one is due. */
+export const Retries = z.record(z.string(), z.object({ attempts: z.number().int().min(1).max(NIGHT_RETRIES), at: z.string(), after: z.string() }));
+export type Retries = z.infer<typeof Retries>;
+export type Retry = Retries[string];
+
+/** Whether `r`'s backoff has passed: the night may try it again from `after` on. */
+export const retryDue = (r: Pick<Retry, "after">, now: Date): boolean => now.getTime() >= Date.parse(r.after);
+
 const FORWARD = { verified: "preflight", preflight: "pulled", pulled: "stopped", dumped: "migrated", migrated: "started", started: "prepared", prepared: "reopening", reopening: "good", rollback: "restored", restored: "failed", reverting: "failed" } as const;
 const ON_FAIL = { verified: "failed", preflight: "failed", pulled: "failed", stopped: "reverting", dumped: "reverting", migrated: "reverting", started: "rollback", prepared: "rollback", reopening: "failed_forward", rollback: "failed_hard", restored: "failed_hard", reverting: "failed_hard" } as const;
 

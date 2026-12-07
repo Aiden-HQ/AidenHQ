@@ -2,7 +2,7 @@
 // finds updates, has the installed reviewer read each one and asks the updater to run only an approved one. The updater never calls
 // the kernel; the kernel never runs a host command.
 import { z } from "zod";
-import { compareCore, inNightWindow } from "../updater/index.ts";
+import { NIGHT_RETRIES, compareCore, inNightWindow, retryDue } from "../updater/index.ts";
 import { HostResult, type HostConfig, type UpdaterClient } from "../settings/index.ts";
 import type { DeployPort } from "../loop/index.ts";
 import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
@@ -21,6 +21,9 @@ const UpdaterStatus = z.object({
   available: Available.nullable(),
   config: HostResult.nullable(),
   phase: z.string(),
+  // The release whose last run failed here, and the pull-only retry the night re-files it by: absent from an older updater's answer.
+  failed: z.string().nullable().default(null),
+  retry: z.object({ release: z.string(), attempts: z.number(), after: z.string() }).nullable().default(null),
   last_run: z.object({ phases: z.record(z.string(), z.number()), error: z.string().optional() }),
   disk: z.object({ free: z.number(), reserve: z.number() }),
   alerts: z.array(Alert),
@@ -143,6 +146,14 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     // (or Update now) re-runs that refusal through the review with the owner's own attribution (never a bypass), and only that one.
     if (!asked && (refused.has(digest) || (await d.refusals.has(digest)))) return `${a.release} was refused by the review`;
     if (!now && !asked && !(d.autoUpdate() && inNightWindow(d.now(), d.timezone()))) return "waiting for the night window";
+    // The night re-files on its own only a release that failed at the image pull with nothing switched, once its backoff has
+    // passed and while it is under the cap: any other failure, and one past the cap, waits for Update now. Update now is the
+    // owner's own request and never consults this.
+    if (!now && !asked && s.failed === a.release) {
+      if (s.retry?.release !== a.release) return `${a.release} waits for Update now: its last attempt here failed`;
+      if (s.retry.attempts >= NIGHT_RETRIES) return `${a.release} failed at the image pull ${s.retry.attempts} times: waiting for Update now`;
+      if (!retryDue(s.retry, d.now())) return "waiting for the retry backoff";
+    }
     const verdict = await reviewUpdate(d.review, d.owner, { release: a.release, manifestSha256: digest, compareUrl: link(s.running_kernel, kernel), running: { release: s.running ?? "none", kernel: s.running_kernel ?? "none" }, kernel, ...(a.manifest ? { manifest: a.manifest } : {}), ...(asked ? { ownerRequested: true } : {}) }, d.refusals);
     if (verdict !== "approved") {
       refused.add(digest);

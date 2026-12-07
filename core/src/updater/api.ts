@@ -4,7 +4,7 @@
 import { chmodSync, chownSync } from "node:fs";
 import { z } from "zod";
 import type { CoreManifest, UpdaterState } from "./decide.ts";
-import { runningOf, settled } from "./decide.ts";
+import { compareCore, runningOf, settled } from "./decide.ts";
 import { Refused } from "./manifest.ts";
 import { Busy, type Alert, type StateStore } from "./state.ts";
 import { errText } from "../kinds/index.ts";
@@ -68,6 +68,15 @@ export function createApi(d: ApiDeps) {
   // The last push of the owner's host settings and what became of it, so a kernel that lost the reply can read it.
   let lastConfig: ConfigResult | null = null;
 
+  async function retry(s: UpdaterState | null) {
+    const all = await d.store.retries();
+    const newest = Object.entries(all).sort(([a], [b]) => compareCore(b, a))[0];
+    if (!newest) return null;
+    const [release, r] = newest;
+    if (s && compareCore(release, runningOf(s)?.release ?? "core-0") <= 0) return null;
+    return { release, attempts: r.attempts, after: r.after };
+  }
+
   async function status() {
     const s = await d.store.read();
     const now = s ? runningOf(s) : null;
@@ -84,6 +93,9 @@ export function createApi(d: ApiDeps) {
       config: lastConfig,
       phase: s ? (settled(s) ? s.phase : `${s.phase}`) : "none",
       settled: s ? settled(s) : false,
+      // The release whose last run failed here, and the pull-only record (its count and due time) the night re-files it by.
+      failed: s && s.phase.startsWith("failed") ? s.to.release : null,
+      retry: await retry(s),
       last_run: lastRun,
       disk: await d.disk(),
       alerts,

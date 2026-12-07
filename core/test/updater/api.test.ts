@@ -253,6 +253,28 @@ test("a revision that fails at the exposure leaves the old settings and the old 
   expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign ", "foreign voice"]);
 });
 
+test("status reports the release the last run failed and the pull-only retry the night re-files it by, null once cleared or superseded", async () => {
+  const w = setup();
+  await w.store.retryFailed(TARGET.release, new Date("2026-12-06T00:00:00Z"));
+  const failed = (await w.call("GET", "/status")).body;
+  expect(failed.retry).toMatchObject({ release: TARGET.release, attempts: 1, after: "2026-12-06T18:00:00.000Z" });
+  await w.store.retryFailed(TARGET.release, new Date("2026-12-07T00:00:00Z"));
+  expect((await w.call("GET", "/status")).body.retry).toMatchObject({ release: TARGET.release, attempts: 2 });
+  // Past the cap nothing is offered: the cause must be fixed, then Update now.
+  await w.store.retryFailed(TARGET.release, new Date("2026-12-08T00:00:00Z"));
+  await w.store.retryFailed(TARGET.release, new Date("2026-12-09T00:00:00Z"));
+  expect((await w.store.retries())[TARGET.release]).toMatchObject({ attempts: 3 });
+  expect((await w.call("GET", "/status")).body.retry).toMatchObject({ release: TARGET.release, attempts: 3 });
+  // A success clears it; a release the running one already superseded is not offered.
+  await w.store.retryClear(TARGET.release);
+  expect((await w.call("GET", "/status")).body.retry).toBeNull();
+  expect((await w.call("GET", "/status")).body.failed).toBeNull();
+  const newer = setup();
+  newer.fs.files.set(`${DIR}/state.json`, JSON.stringify(state("good", { to: { ...PREVIOUS, release: "core-2026.12.21" }, from: null, settled: true })));
+  await newer.store.retryFailed("core-2026.12.20", new Date("2026-12-06T00:00:00Z"));
+  expect((await newer.call("GET", "/status")).body.retry).toBeNull();
+});
+
 test("an acknowledgement never overwrites an alert written meanwhile", async () => {
   const fs = memFs([]);
   const store = fileStore(DIR, fs);

@@ -246,6 +246,54 @@ describe("runUpgrade", () => {
   });
 });
 
+describe("the night's retry record", () => {
+  // A clock one hour on per read, so each settled state carries a distinct `at`.
+  const clock = () => {
+    let t = 0;
+    return () => new Date(Date.UTC(2026, 11, 6, 0, 0, t++ * 3600));
+  };
+
+  test("a pull-only failure records a retry due 18 h out, and its alert says the night tries again", async () => {
+    const w = setup();
+    w.host.fail.pull = "manifest unknown: the connection reset";
+    const s = await runUpgrade(w.host, w.store, TARGET, { ...opts, now: clock() });
+    expect(s).toMatchObject({ phase: "failed", last: "pulled" });
+    expect(w.hostCalls()).not.toContain("stop");
+    expect((await w.store.retries())[TARGET.release]).toEqual({ attempts: 1, at: s.at, after: new Date(Date.parse(s.at) + 18 * 3_600_000).toISOString() });
+    expect((await w.store.alerts())[0]?.text).toMatch(/failed at the image pull .*nothing was switched/);
+  });
+
+  test("past three attempts it keeps the third record and records nothing new", async () => {
+    const w = setup();
+    w.host.fail.pull = "connection reset";
+    const now = clock();
+    for (let i = 0; i < 4; i++) await runUpgrade(w.host, w.store, TARGET, { ...opts, now });
+    expect((await w.store.retries())[TARGET.release]).toMatchObject({ attempts: 3 });
+    // The last try's alert no longer promises another night: it says the cap was reached and Update now is next.
+    expect((await w.store.alerts()).at(-1)?.text).toMatch(/failed at the pull 3 times; after that Update now does/);
+  });
+
+  test("a good state clears the record", async () => {
+    const w = setup();
+    await w.store.retryFailed(TARGET.release, new Date("2026-12-06T00:00:00Z"));
+    expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good" });
+    expect(await w.store.retries()).toEqual({});
+  });
+
+  test("a failure after the pull is never retried and keeps today's text", async () => {
+    const w = setup();
+    w.host.fail.prepared = "not prepared";
+    await runUpgrade(w.host, w.store, TARGET, { ...opts, now: clock() });
+    expect(await w.store.retries()).toEqual({});
+    expect((await w.store.alerts())[0]?.text).toMatch(/will not be retried automatically/);
+    // Nor a pull failure of a force run, which is the owner's own request, not the night's.
+    const f = setup();
+    f.host.fail.pull = "connection reset";
+    await runUpgrade(f.host, f.store, PREVIOUS, { ...opts, origin: "cli", force: true });
+    expect(await f.store.retries()).toEqual({});
+  });
+});
+
 describe("resume", () => {
   // Each recorded phase, resumed with a Host where everything succeeds: where it ends and exactly what it calls.
   const fromPhase: [UpdaterState, UpdaterState["phase"], string[]][] = [
