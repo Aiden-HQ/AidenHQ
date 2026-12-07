@@ -346,13 +346,20 @@ test("launcher restarted mid-session loses nothing", async () => {
   expect(await collects(task)).toBe(1);
 }, 180_000);
 
+// A checkpoint taken after the session reached its latch holds everything it did before it: the commit and its saved state.
+const checkpointedAfter = (id: string, since: number) =>
+  until("a checkpoint taken after the latch", async () => {
+    const c = (await launcher().result(id))?.checkpoint;
+    return c && Date.parse(c.at) > since ? c : undefined;
+  }, 60_000);
+
 test("container killed mid-session relaunches from its checkpoint; a stale generation is refused by the launcher", async () => {
   const s = await sandboxGate();
   await s.start();
   const steps = [{ do: "commit", file: "VERSION", content: "v2\n" }, { do: "state", content: "kept" }, { do: "holdResume", name: "g2" }, { do: "wait", name: "after-commit-1" }];
   const task = await s.task("c", [{ name: "s1", args: { repo: "local/demo", branch: "agent/{n}/topic", prompt: script(steps) } }]);
   const id = await atLatch(task, "after-commit-1");
-  await until("a checkpoint past the commit", async () => ((await launcher().result(id))?.checkpoint?.n ?? 0) > 0 || undefined, 30_000);
+  await checkpointedAfter(id, Date.now());
   const gen1 = proxy.seen.find((x) => x.method === "PUT" && x.path.startsWith(`/runs/${id}`) && x.body.includes('"gen":1'));
   sh("docker", ["kill", `aidenhq-sbx-${id}-g1`]);
   await atLatch(task, "g2", 2);
@@ -378,7 +385,8 @@ test("docker restart relaunches every session", async () => {
   const steps = [{ do: "commit", file: "VERSION", content: "v2\n" }, { do: "wait", name: "d1" }];
   const tasks = await Promise.all(["d1", "d2", "d3"].map((n) => s.task(n, [{ name: "s1", args: { repo: "local/demo", branch: "agent/{n}/topic", prompt: script(steps) } }])));
   const ids = await Promise.all(tasks.map((t) => atLatch(t, "d1", 1, 120_000)));
-  for (const id of ids) await until("a checkpoint", async () => ((await launcher().result(id))?.checkpoint?.n ?? 0) > 0 || undefined, 30_000);
+  const latched = Date.now();
+  for (const id of ids) await checkpointedAfter(id, latched);
   // Docker's restart, as the boxes see it: every container killed at once (the daemon itself is shared, never restarted).
   sh("docker", ["kill", ...ids.map((id) => `aidenhq-sbx-${id}-g1`)]);
   for (const t of tasks) await finished(t, 120_000);
@@ -518,7 +526,10 @@ test.skipIf(!linux)("box cannot reach host services or push", async () => {
   const s = await sandboxGate();
   await s.start();
   const pgPort = new URL(g!.db.url).port || "5432";
-  const targets = [`${NET.gateway}:8200`, `${NET.gateway}:${pgPort}`, `${NET.gateway}:${kernelPort}`, `${NET.gateway}:22`, "10.0.0.1:80", "192.168.1.1:80"];
+  // A host listener that is certainly up: only the firewall keeps the box off it.
+  const decoy = createServer((x) => x.end()).listen(0, "0.0.0.0");
+  await until("the decoy to listen", async () => decoy.listening || undefined);
+  const targets = [`${NET.gateway}:8200`, `${NET.gateway}:${pgPort}`, `${NET.gateway}:${kernelPort}`, `${NET.gateway}:${boundPort(decoy.address())}`, "10.0.0.1:80", "192.168.1.1:80"];
   const steps = [{ do: "connect", targets }, { do: "commit", file: "VERSION", content: "v2\n" }, { do: "push" }, { do: "model", model: "openai/gpt-4o", once: true }];
   const task = await s.task("b", [{ name: "s1", args: { repo: "local/demo", branch: "agent/{n}/topic", prompt: script([...steps, { do: "wait", name: "b1" }]) } }]);
   const id = await atLatch(task, "b1");
@@ -529,6 +540,7 @@ test.skipIf(!linux)("box cannot reach host services or push", async () => {
   const calls = readFileSync(out(id, 1, "model.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   expect(calls).toEqual([expect.objectContaining({ status: expect.any(Number) })]);
   expect(calls[0].status).toBeGreaterThanOrEqual(400);
+  decoy.close();
   release(id, "b1");
   await finished(task);
 }, 180_000);
