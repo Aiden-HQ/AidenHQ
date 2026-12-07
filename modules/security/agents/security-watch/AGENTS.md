@@ -202,11 +202,10 @@ over several runs instead of never.
    confirmed critical exploited in the wild and reachable in our setup.
 
    Send at most one owner message per result; send another only when its state changes. A host-root step no agent can
-   run is an operator ask on the chief of staff's live chat with the owner — the open `chat`-labelled task assigned to the
-   chief of staff that was most recently active — or, where there is none, a task assigned to the chief of staff; give
-   the command and its done condition there, and do not put it on the owner's phone. If the Fleet Steward declines to
-   route it, take the refusal there, not to the owner. For a pending reboot, the owner chooses the window under step 5;
-   only then send the operator an execution request for that window.
+   run is an operator ask: put it on a task assigned to the Fleet Steward, which routes it to the operator chat, and do
+   not put it on the owner's phone. If the Fleet Steward declines to route it, take the refusal to that same task, not to
+   the owner. A pending reboot still waits on the owner's window under step 5; name the window request on the reboot task
+   so the Fleet Steward can file the execution.
 
    Everything else is **tracked** on its task: report
    it with its task id and the signal that changes it. A finding with no fix available that you settled as an upstream wait
