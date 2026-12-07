@@ -7,11 +7,12 @@ import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import { resultText, type HostPorts } from "../loop/index.ts";
 import { refuse, WorkspaceId, type Actor, type AttemptRef, type Refusal, type SandboxId } from "../kinds/index.ts";
-import { appSources, appUrl, createGate, identityKeys, mountAppCalls, mountSetup, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { appSources, appUrl, asText, createGate, identityKeys, mountAppCalls, mountSetup, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
-import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, reviewWrapper, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
+import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
+import { validZone } from "../schedule/index.ts";
 import { importBody } from "../cutover/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
 import { checkResult, CODE, codePush, codeSession, gitCache, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type SessionHarness } from "../sandbox/index.ts";
@@ -177,7 +178,7 @@ export async function startCore(
   const identity = createIdentity(store, deps.secret);
   // Absent an explicit port, settings read the module host started below (none: the core alone).
   let loadedHost: ModuleHost | undefined;
-  const ports = deps.settings ?? (deps.modules ? registrySettingsPorts(() => loadedHost) : NO_MODULES);
+  const ports = deps.settings ?? (deps.modules ? registrySettingsPorts(deps.modules.ws, () => loadedHost) : NO_MODULES);
   const settings = createSettings(store, ports, deps.now ?? (() => new Date()));
   await store.tx((tx) => installCoreTools(tx));
   const view = await startSettingsView(store, settings.catalog);
@@ -190,19 +191,47 @@ export async function startCore(
   };
   const providersWs = deps.modules?.ws ?? deps.board?.ws;
   if (providersWs) await seedProviders(store, providersWs);
-  const host = deps.modules
+  const mods = deps.modules;
+  const host = mods
     ? await startModuleHost(store, {
         ...(boardHttps ? { board: boardHttps } : {}),
-        ...deps.modules,
+        // Settings as saved now (a test may hand its own view); the host serves a module only its own keys.
+        settings: {
+          get: (module, key) => {
+            // A key the catalog gives another module (a duplicate declaration) reads as this module's own default.
+            const owner = settings.catalog(mods.ws).decl(key)?.module;
+            if (owner !== undefined && owner !== module) return undefined;
+            return asText(view.get(mods.ws, key));
+          },
+        },
+        ...mods,
         databaseUrl: cfg.databaseUrl,
         admin: () => openStore(cfg, { role: "owner" }),
         limits,
         mint: identity.mintCapToken,
         verify: identity.verifyCapToken,
+        // The loader writes manifest values through settings (a saved value is kept) and takes the install's timezone
+        // from its saved row.
+        seed: seedDefault,
+        // A stored zone that no longer reads as one (saved before validation) runs as UTC rather than refusing modules.
+        timezone: async () => {
+          const v = (await store.pool.query("select value from core.settings where workspace_id = $1 and key = 'timezone'", [mods.ws])).rows[0]?.value;
+          return typeof v === "string" && validZone(v) ? v : "UTC";
+        },
       })
     : undefined;
   loadedHost = host;
-  if (host) bindSettingsHostFns(host, settings, host.registry.ws);
+  if (host) {
+    const ws = host.registry.ws;
+    bindSettingsHostFns(host, settings, ws);
+    // A loaded module's own setting, saved: its connections read it again. The install's timezone: its routines move.
+    const failed = (err: unknown) => console.error("runtime: applying a settings change to the modules failed", err);
+    view.onChange((w, keys) => {
+      if (w !== ws) return;
+      if (keys.includes("timezone")) void host.timezoneChanged().catch(failed);
+      if (keys.some((k) => host.registry.modules.has(settings.catalog(ws).decl(k)?.module ?? ""))) void host.settingsChanged().catch(failed);
+    });
+  }
   const sb = deps.sandbox;
   // The holder tools every loaded module's `publish_scope` names, read live so an enabled or removed module counts at once.
   const holderTools = sb?.publish?.holderTools ?? (() => [...(host?.registry.modules.values() ?? [])].flatMap((m) => (m.manifest.publish_scope ? [m.manifest.publish_scope.holder_tool] : [])));

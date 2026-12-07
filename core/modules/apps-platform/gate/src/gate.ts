@@ -18,7 +18,7 @@ import { cookieName, cookies, forwardable, proxyHttp, proxyUpgrade, refuseSocket
 
 const APP_SESSION_HOST = /^([a-z0-9][a-z0-9-]{0,39})\.app-session\.internal$/;
 const APP_SESSION_HEADER = "x-aidenhq-app-session";
-const APP_SESSION_TOKEN = /^ahqs_[A-Za-z0-9_-]{43}$/;
+const APP_SESSION_SHAPE = /^ahqs_[A-Za-z0-9_-]{43}$/;
 // The gate's own session cookie on an app host: host-only (__Host- forbids Domain), its own name so no Board cookie is touched.
 export const SESSION_COOKIE = "__Host-aidenhq-gate.session";
 // The handoff's browser binding (login CSRF): a random nonce set here and sent as `state`; the kernel binds the code to it.
@@ -31,7 +31,7 @@ const AUTH_COOKIE = /^(__secure-|__host-)?(better-auth\.|aidenhq-)/i;
 const ENCODED = /%2e|%2f|%5c|\\/i;
 const LIVE = "/.aidenhq/live";
 const DOOR_ASK = "/.aidenhq/door-ask";
-const TOKEN = /^[A-Za-z0-9._~+/=-]{16,1024}$/;
+const OPAQUE_SHAPE = /^[A-Za-z0-9._~+/=-]{16,1024}$/;
 
 export type Pool = { a: number; b: number };
 /** LAUNCHER_APP_POOL's `a.b.0.0/16`: the launcher gives every app network a /28 from it. */
@@ -215,7 +215,7 @@ export function createGate(d: GateDeps): Server {
       return no(302, "sign in", { location, cookies: [`${STATE_COOKIE}=${state}; Path=/; Max-Age=300; Secure; HttpOnly; SameSite=Lax`, ...(clear ? [SESSION_CLEAR] : [])] });
     };
     const session = sessions ? cookieValue(req, SESSION_COOKIE) : "";
-    if (sessions && !TOKEN.test(session)) return toSignIn(false);
+    if (sessions && !OPAQUE_SHAPE.test(session)) return toSignIn(false);
     if (!sessions && !fe) return no(503, "unavailable: misconfigured"); // access and header-jwt hosts always verify a token above
     const idp = sessions ? "password" : (fe?.idp ?? "access");
     const who = await d.kernel.who({ host, idp, ...(sessions ? { session } : { email: fe?.email ?? "" }) });
@@ -241,9 +241,9 @@ export function createGate(d: GateDeps): Server {
 
   // <app>.app-session.internal: the owner's own Claude, relayed by the kernel; the session token names the person and role.
   async function appSession(req: IncomingMessage, t: Table, app: string, r: { norm: URL; raw: string; read: boolean; upgrade: boolean }): Promise<Decision> {
-    const token = req.headers[APP_SESSION_HEADER];
-    if (typeof token !== "string" || !APP_SESSION_TOKEN.test(token)) return no(401, "unauthorized: no app session");
-    const s = await d.kernel.appSession({ token, app });
+    const presented = req.headers[APP_SESSION_HEADER];
+    if (typeof presented !== "string" || !APP_SESSION_SHAPE.test(presented)) return no(401, "unauthorized: no app session");
+    const s = await d.kernel.appSession({ token: presented, app });
     if (!s) return no(401, "unauthorized: this app session has ended: call app_session again");
     if (under(r.norm, r.raw, "auth") || under(r.norm, r.raw, "aidenhq")) return no(404, "not found");
     if ((r.upgrade || !r.read) && req.headers.origin !== undefined && req.headers.origin !== s.origin) return no(403, "forbidden: cross-origin");
@@ -267,7 +267,7 @@ export function createGate(d: GateDeps): Server {
       return plain(res, 403, mine.length ? "forbidden: this sign-in didn't start in this browser; open the app again" : "forbidden: this browser kept no sign-in cookie for this app (Safari keeps none on http://localhost: use Chrome or Firefox)");
     }
     const token = await d.kernel.redeem({ code, host: hostOf(req), state });
-    if (!token || !TOKEN.test(token)) return plain(res, 403, "forbidden: this sign-in link is used or expired; open the app again", clear);
+    if (!token || !OPAQUE_SHAPE.test(token)) return plain(res, 403, "forbidden: this sign-in link is used or expired; open the app again", clear);
     plain(res, 302, "signed in", { location: localPath(q.get("next")), "set-cookie": [`${SESSION_COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax`, STATE_CLEAR], "referrer-policy": "no-referrer" });
   }
 
