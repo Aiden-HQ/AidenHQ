@@ -10,7 +10,7 @@ import { adapterClient, detectSandbox, fileVault, isolatedRunner, ownServiceUrl,
 import { keyCheck, markSignedOut, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, createClaude, createModels, createOpenRouter, launcherClaudeBox } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
-import { computersOpts, installApps, repoSettings, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
+import { computersOpts, installApps, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
 import { adapterAt } from "./adapters.ts";
@@ -192,6 +192,7 @@ export async function runKernel(env: Env): Promise<void> {
   startedCore = core;
   started = { registry: core.modules?.registry };
   view = core.view;
+  await provisionInstanceRepo(join(dataDir, "codehost-local"), repos.instanceRepo()).catch((err: unknown) => console.error("kernel: the local instance repository could not be created", err));
   await models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable yet", err));
   bound();
   // A new provider's price list loads now, not at the next hourly refresh.

@@ -1,7 +1,7 @@
 // The agent computers in the release kernel: the launcher's control address and key, the code host the install has (GitHub through the
 // App's vault files, plus the local bare repos), and the model price and key the box gateway uses. Absent a computer image in the
 // release, none of it is wired and `code_session` refuses `not_wired`.
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { codeHostFor, githubCodeHost, localCodeHost, type CodeHost, type GatewayDeps, type PublishFacts, type PushScope, type SessionHarness } from "../sandbox/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
@@ -54,7 +54,8 @@ export const installApps = (vault: ReturnType<typeof fileVault>, o: { api?: stri
  */
 export function repoSettings(get: (key: string) => unknown): { agentsOrgs(): string[]; instanceRepo(): string | undefined; productRepo(): string | undefined } {
   const text = (key: string) => String(get(key) ?? "").trim() || undefined;
-  return { agentsOrgs: () => [text("github_fleet_org")].filter((o): o is string => Boolean(o)), instanceRepo: () => text("instance_repo"), productRepo: () => text("github_product_repo") };
+  // The fleet org, then `local`: the local code host's repositories are an agents org of every install (legacy's `@agents` with codehost-local on).
+  return { agentsOrgs: () => [text("github_fleet_org"), "local"].filter((o): o is string => Boolean(o)), instanceRepo: () => text("instance_repo"), productRepo: () => text("github_product_repo") };
 }
 
 export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>; models: Models; dataDir: string } & ReturnType<typeof repoSettings>): SandboxOpts | undefined {
@@ -81,4 +82,27 @@ export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>
     openrouterKey: () => o.vault.get("openrouter_key"),
     image: () => image,
   };
+}
+
+/**
+ * The install's own local instance repository (`local/<name>`, the `instance_repo` default) exists from the first start: a bare repo
+ * under the local code host's folder with one empty commit on `main`. One that exists, or an instance repo on GitHub, is left alone.
+ */
+export async function provisionInstanceRepo(localDir: string, repo: string | undefined): Promise<void> {
+  const [owner, name] = (repo ?? "").split("/");
+  if (owner !== "local" || !name) return;
+  const dir = join(localDir, `${name}.git`);
+  if (existsSync(join(dir, "HEAD"))) return;
+  mkdirSync(localDir, { recursive: true });
+  const env = { PATH: process.env.PATH ?? "", GIT_CONFIG_NOSYSTEM: "1", HOME: localDir, GIT_AUTHOR_NAME: "AidenHQ", GIT_AUTHOR_EMAIL: "aidenhq@localhost", GIT_COMMITTER_NAME: "AidenHQ", GIT_COMMITTER_EMAIL: "aidenhq@localhost" };
+  const git = async (args: string[], stdin?: string) => {
+    const p = Bun.spawn(["git", ...args], { stdin: stdin === undefined ? "ignore" : new Blob([stdin]), stdout: "pipe", stderr: "pipe", env });
+    const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    if (code !== 0) throw new Error(`git ${args[0]} failed provisioning ${repo}: ${err.trim()}`);
+    return out.trim();
+  };
+  await git(["init", "--bare", "-q", "-b", "main", dir]);
+  const tree = await git(["--git-dir", dir, "mktree"], "");
+  const commit = await git(["--git-dir", dir, "commit-tree", tree, "-m", "instance repository"]);
+  await git(["--git-dir", dir, "update-ref", "refs/heads/main", commit]);
 }

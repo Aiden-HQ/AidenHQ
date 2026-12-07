@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { computersOpts } from "../src/runtime/index.ts";
+import { computersOpts, provisionInstanceRepo } from "../src/runtime/index.ts";
 import { fileVault } from "../src/modhost/index.ts";
 import type { Models } from "../src/models/index.ts";
 
@@ -40,7 +40,21 @@ test("an agent's prompt facts carry the fleet org the settings hold, live", asyn
   const { repoSettings } = await import("../src/runtime/index.ts");
   const held: Record<string, string> = {};
   const facts = kernelFacts({}, repoSettings((k) => held[k]));
-  expect(facts().agentsOrgs).toEqual([]);
+  expect(facts().agentsOrgs).toEqual(["local"]);
   held.github_fleet_org = "acme-agents";
-  expect(facts().agentsOrgs).toEqual(["acme-agents"]);
+  expect(facts().agentsOrgs).toEqual(["acme-agents", "local"]);
+});
+
+test("a fresh install's local instance repository is created once, with a commit on main the code host can read", async () => {
+  const { localCodeHost } = await import("../src/sandbox/index.ts");
+  const local = join(mkdtempSync(join(tmpdir(), "ahq-inst-")), "codehost-local");
+  await provisionInstanceRepo(local, "acme/instance");
+  expect(await localCodeHost(local).reach("local/aidenhq-instance")).toBe(false);
+  await provisionInstanceRepo(local, "local/aidenhq-instance");
+  const host = localCodeHost(local);
+  expect(await host.reach("local/aidenhq-instance")).toBe(true);
+  expect(await host.defaultBranch("local/aidenhq-instance")).toBe("main");
+  const head = Bun.spawnSync(["git", "--git-dir", join(local, "aidenhq-instance.git"), "rev-parse", "main"]).stdout.toString();
+  await provisionInstanceRepo(local, "local/aidenhq-instance");
+  expect(Bun.spawnSync(["git", "--git-dir", join(local, "aidenhq-instance.git"), "rev-parse", "main"]).stdout.toString()).toBe(head);
 });

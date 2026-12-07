@@ -351,7 +351,7 @@ test("the instance repo, the product repo and the agents org carry from legacy's
   const sb = computersOpts({ AIDENHQ_COMPUTER_IMAGE: "img", AIDENHQ_LAUNCHER_URL: "http://127.0.0.1:1", AIDENHQ_LAUNCHER_BOX_URL: "http://10.231.10.1:8200", AIDENHQ_LAUNCHER_KEY_FILE: join(dir, "key") }, { vault: fileVault(join(dir, "vault")), models: { catalog: () => "cold" } as never, dataDir: dir, ...repoSettings(get) });
   expect(sb?.publish?.instanceRepo()).toBe("acme-agents/instance");
   expect(sb?.publish?.productRepo()).toBe("acme/product");
-  expect(sb?.scope.agentsOrgs()).toEqual(["acme-agents"]);
+  expect(sb?.scope.agentsOrgs()).toEqual(["acme-agents", "local"]);
   expect([sb?.scope.listed("acme-agents/instance"), sb?.scope.listed("acme-agents/app")]).toEqual([false, true]);
   expect(report.listed.filter((l) => ["instance_repo", "github_product_repo", "github_fleet_org"].includes(l.ref))).toEqual([]);
 });
