@@ -206,6 +206,8 @@ export const productWrites: Record<string, Write> = {
       // The raw fingerprint too: normalising `product-bug:192.168.1.10-unreachable` would hide the address from the IP check.
       const hits = scrubProblems([a.fingerprint, fingerprint, title, body].join("\n"), terms);
       if (hits.length) throw new Refused(`owner data can't go into a public issue; redact these and file again: ${hits.join("; ")}`);
+      // The composed report, evidence included, as written and as GitHub shows it.
+      noSecrets(`${title}\n${body}`, "issue");
       if (a.comments_on !== undefined) commentsOnTarget(repo[0], repo[1], a.comments_on);
       // The product repo's threads are public: the instance's hosts and home paths in a log are taken out too (the same
       // rewrite the connector makes), so a report naming one files with it redacted rather than being refused. The scrubbed
