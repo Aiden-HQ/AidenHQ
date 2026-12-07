@@ -11,7 +11,7 @@ import { parseManifest, toolsOf, type Manifest } from "@aidenhq/core-sdk";
 const product = join(import.meta.dir, "../../..");
 const PORTED = ["channel-push", "channel-telegram", "clickhouse", "github", "glean", "google", "hubspot", "jira", "lightdash", "linear", "microsoft", "notion", "primer", "slack", "telegram", "whatsapp"];
 // Legacy tags that moved to another connection of the same module.
-const MOVED: Record<string, string> = { "slack_live.slack_post": "slack_bot.slack_post" };
+const MOVED: Record<string, string> = { "slack_live.slack_post": "slack_bot.slack_post", "github.github_issue_link": "github_report_link.github_issue_link" };
 
 const Fixture = z.object({ connection: z.string(), unverified: z.string().optional(), tools: z.array(z.object({ name: z.string(), inputSchema: z.object({ properties: z.record(z.string(), z.unknown()).optional() }).loose() })) });
 

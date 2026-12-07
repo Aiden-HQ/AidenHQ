@@ -3,7 +3,8 @@ import { Actor, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 
 export { Actor };
-type NewEvent = { source: string; sourceId: string; kind: string; actor: Actor; taskId?: TaskId; body: unknown };
+// `at`: a time the event happened before it was logged (the legacy importer keeps each event's own time).
+type NewEvent = { source: string; sourceId: string; kind: string; actor: Actor; taskId?: TaskId; body: unknown; at?: Date };
 
 const LoggedRow = z.object({
   position: z.coerce.bigint(),
@@ -47,8 +48,8 @@ export async function append(tx: Tx, ws: WorkspaceId, e: NewEvent): Promise<{ po
   if (dup.rowCount) return { duplicate: true };
   const position = head.position + 1n;
   await tx.query(
-    "insert into events.log (workspace_id, position, source, source_id, kind, actor, task_id, body) values ($1, $2, $3, $4, $5, $6, $7, $8)",
-    [ws, position.toString(), e.source, e.sourceId, e.kind, JSON.stringify(e.actor), e.taskId ?? null, JSON.stringify(e.body ?? null)],
+    "insert into events.log (workspace_id, position, source, source_id, kind, actor, task_id, body, at) values ($1, $2, $3, $4, $5, $6, $7, $8, coalesce($9, now()))",
+    [ws, position.toString(), e.source, e.sourceId, e.kind, JSON.stringify(e.actor), e.taskId ?? null, JSON.stringify(e.body ?? null), e.at ?? null],
   );
   await tx.query("update events.heads set position = $2 where workspace_id = $1", [ws, position.toString()]);
   await tx.query("select pg_notify('events', $1)", [ws]);

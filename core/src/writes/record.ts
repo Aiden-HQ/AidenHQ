@@ -316,6 +316,7 @@ export function createWrites(d: WriteDeps) {
       if (refused) return refused;
       const out = await d.executor
         .execute({
+          ws,
           writeId: w.id,
           connection: w.connection,
           tool: w.tool,

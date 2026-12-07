@@ -15,7 +15,9 @@ export type ImportReport = { stage: Stage; counts: Record<string, Counts>; liste
 
 /**
  * What every import step gets: the app store (product entries), the owner store (bulk copies), the frozen sources.
- * `ownerEmail` is `--owner`: it only confirms the legacy account marked owner.
+ * `ownerEmail` is `--owner`: it only confirms the legacy account marked owner. `work` (the engine, for the settle runs the
+ * routing stage spawns) and `connections` (each event connection's source and account, which legacy events do not carry)
+ * are what the cutover verb passes for the event stages; a stage that needs one stops by name without it.
  */
-export type StepCtx = { store: Store; owner: Store; ws: WorkspaceId; src: LegacySources; stage: Stage; now(): Date; dumpSchema: DumpSchema; settings: Settings; ownerEmail?: string; work?: WorkDeps; writes?: Writes };
+export type StepCtx = { store: Store; owner: Store; ws: WorkspaceId; src: LegacySources; stage: Stage; now(): Date; dumpSchema: DumpSchema; settings: Settings; ownerEmail?: string; work?: WorkDeps; writes?: Writes; connections?: Record<string, { source: string; account: string }> };
 export type ImportStep = { name: string; stage: Stage; run(ctx: StepCtx): Promise<Counts> };

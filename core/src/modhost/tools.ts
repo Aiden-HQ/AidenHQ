@@ -24,7 +24,9 @@ const REFRESH_MS = 10 * 60_000;
 // The problem text a drift writes, so the catalog clears its own problem and never another (hanging, a refused module).
 const DRIFT = "upstream changed: ";
 
-type ToolCall = { connection: string; tool: string; args: unknown };
+// `account`: the account the kernel fixed for this call (a source reads the account its invocation is bound to); never taken from a worker.
+// `uncapped`: a source's own read, which gets the whole answer (or a machine-readable size failure), never the agent-facing cap notice.
+type ToolCall = { connection: string; tool: string; args: unknown; account?: string; uncapped?: true };
 type Prepared = { args: unknown; account?: string };
 type ToolHost = {
   ports: ToolPorts;
@@ -162,15 +164,18 @@ export function createToolHost(d: Deps): ToolHost {
     let account: string | undefined;
     const selects = o.c.transport.kind !== "mcp" || isSelector(row.input_schema);
     if (o.c.accounts === "many" && selects && isMap(args) && args.account !== undefined && typeof args.account !== "string") return refuse("bad_args", "account: name the connected account as text");
-    if (o.c.accounts === "many" && selects && isMap(args) && typeof args.account === "string") {
-      account = args.account;
+    if (o.c.accounts === "many" && (c.account !== undefined || (selects && isMap(args) && typeof args.account === "string"))) {
+      const named = c.account ?? String(isMap(args) ? args.account : "");
+      account = named;
       const credentialed = o.c.transport.kind === "mcp" || o.c.transport.kind === "http";
-      // A named account must be one the kernel holds a credential for; it is never sent through another.
-      if (credentialed && !(await d.credentials.headers({ connection: c.connection, account }).catch(() => undefined))) return refuse("unknown_account", `${c.connection} has no account ${account}`);
+      // A named account must be one the kernel holds a credential for; it is never sent through another. One the kernel
+      // bound is looked up by its exact name: the name "default" is never the current default.
+      if (credentialed && c.account !== undefined && !(await d.creds.accounts(c.connection).catch(() => [])).some((a) => a.account === named)) return refuse("unknown_account", `${c.connection} has no account ${named}`);
+      if (credentialed && !(await d.credentials.headers({ connection: c.connection, account: named }).catch(() => undefined))) return refuse("unknown_account", `${c.connection} has no account ${account}`);
     }
     // The account the write will use is fixed now, so reconnecting as another account while it waits for review cannot
     // redirect it: with none named, it is the connection's default as of this call.
-    if ((account === undefined || account === "default") && (o.c.transport.kind === "mcp" || o.c.transport.kind === "http")) {
+    if (c.account === undefined && (account === undefined || account === "default") && (o.c.transport.kind === "mcp" || o.c.transport.kind === "http")) {
       const mine = (await d.creds.accounts(c.connection).catch(() => [])).find((a) => a.isDefault);
       if (mine) account = mine.account;
     }
@@ -205,7 +210,7 @@ export function createToolHost(d: Deps): ToolHost {
   // labelled error. A tool refused for every account (not offered, not connected) is that refusal.
   const readIn = async (ref: AttemptRef | undefined, c: ToolCall, b?: Bounds): Promise<ToolResult> => {
     const o = owner(c.connection);
-    const named = isMap(c.args) && c.args.account !== undefined;
+    const named = c.account !== undefined || (isMap(c.args) && c.args.account !== undefined);
     if (!o || named || o.c.accounts !== "many" || !o.c.tools.sweep?.includes(c.tool)) return readOne(ref, c, b);
     // A vendor tool whose own `account` is not the kernel's selector could not be pointed at each account.
     if (o.c.transport.kind === "mcp") {
@@ -258,7 +263,7 @@ export function createToolHost(d: Deps): ToolHost {
       case "mcp": {
         const r = await d.mcp.request(c.connection, bound.account, "tools/call", { name: c.tool, arguments: p.args }, { write: false, timeoutMs: left(b, c.connection), ...signal });
         if (r.kind === "ok") out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: mcpText(r.result) } : { kind: "ok", result: isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result) };
-        else if (r.kind === "too_big") return { kind: "ok", result: oversized(c.connection, c.tool, r.bytes) };
+        else if (r.kind === "too_big") return c.uncapped ? { kind: "failed", error: `oversized: ${c.connection}.${c.tool} answered ${r.bytes} bytes, too many for one read` } : { kind: "ok", result: oversized(c.connection, c.tool, r.bytes) };
         else if (r.kind === "rpc_error") out = { kind: "failed", error: `${c.connection} refused the call (${r.code}): ${r.message}` };
         else if (r.kind === "http") out = { kind: "failed", error: `${c.connection} answered ${r.status}: ${r.body}` };
         else if (r.kind === "session_ended") out = { kind: "failed", error: `${c.connection} ended the session` };
@@ -281,7 +286,7 @@ export function createToolHost(d: Deps): ToolHost {
       if ("ok" in r && isMap(r.value) && "result" in r.value) result = r.value.result;
       else if (!("ok" in r) && r.error !== "no_handler") return { kind: "failed", error: `${c.connection}'s hook:result: ${r.why}` };
     }
-    return { kind: "ok", result: capped(result, c) };
+    return { kind: "ok", result: c.uncapped ? result : capped(result, c) };
   };
 
   // An http connection's write, after phase 1 has signed it: the worker's `plan:` turns the signed logical args into
