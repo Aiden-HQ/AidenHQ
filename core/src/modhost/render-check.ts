@@ -10,7 +10,8 @@ import { hostMatches } from "./host-api.ts";
 // `verify.format`. Hashing the worker's output alone would also preserve a wrongly rendered request. The `webpush`
 // renderer lives here too: its endpoint and keys come from the kernel's subscription rows, never from the worker.
 
-const Pointer = z.object({ arg: z.string(), at: z.string() });
+const Pointer = z.object({ arg: z.string(), at: z.string(), route: z.string().optional() });
+const onRoute = (route: string, req: PlanRequest, url: URL) => new RegExp(`^(?:${route})$`).test(`${req.method} ${url.pathname}`);
 /** A tool's declared `verify`, as stored in `core.tools.sends`. `recipient` may list several pointers (To, Cc, Bcc);
  *  `raw` names the JSON body field that carries a `mime` message as base64url (Gmail's `{ raw, threadId }`). */
 export const Verify = z.object({
@@ -266,7 +267,7 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
   if ("mime" in d) return checkMime(v, d.mime, args);
   const bodiless = req.body === undefined && req.body_base64 === undefined;
   for (const [name, pt] of [...recipients(v).map((p) => ["recipient", p] as const), ["content", v.content] as const]) {
-    if (!pt) continue;
+    if (!pt || (pt.route !== undefined && !onRoute(pt.route, req, url))) continue;
     // Content the agent left out is sent nowhere: the request holds none at its place either.
     if (name === "content" && fieldAt(args, pt.arg) === undefined) {
       if (!bodiless && pointerGet(d.doc, pt.at) !== undefined) return `the content (${pt.at}) is in the request, and the agent gave no ${pt.arg}`;
@@ -376,6 +377,7 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
     return undefined;
   }
   if (verify.format === "webpush") return "the tool declares verify.format webpush, and its plan is requests";
+  const scoped = new Set([...recipients(verify), ...(verify.content ? [verify.content] : [])].filter((pt) => pt.route !== undefined && fieldAt(args, pt.arg) !== undefined));
   for (const [i, req] of plan.requests.entries()) {
     for (const ref of refsOf(req)) {
       const at = refIndex(ref);
@@ -394,7 +396,10 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
     if (verify.routes && !verify.routes.some((r) => open(r) && new RegExp(`^(?:${typeof r === "string" ? r : r.route})$`).test(route))) return `request ${i}: ${route} is not one of the tool's routes for these arguments`;
     const bad = await checkRequest(verify, req, args, target);
     if (bad) return `request ${i}: ${bad}`;
+    for (const pt of scoped) if (pt.route !== undefined && onRoute(pt.route, req, target)) scoped.delete(pt);
   }
+  // A route-scoped pointer the agent gave holds somewhere: the signed words, or the named people, are in the plan.
+  for (const pt of scoped) return `${pt.arg} is given, and no request is on ${pt.route ?? ""}`;
   return undefined;
 }
 

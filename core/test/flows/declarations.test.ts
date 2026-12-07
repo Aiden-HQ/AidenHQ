@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { writeHome, type LoadedModule, type ModuleDirs, type Seed } from "../../src/modhost/index.ts";
 import { append } from "../../src/events/index.ts";
+import { installCodeTools } from "../../src/sandbox/index.ts";
 import { runAfterSetup } from "../../src/work/index.ts";
 import { fixtures, hostWorld, linux, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
@@ -260,6 +261,9 @@ test("a failed reload leaves the previous revision whole", async () => {
   const peerConn = mod(h, "peer").manifest.connections?.peer ?? fail("no peer connection");
   const clash = await h.host.publish({ ...m, manifest: { ...m.manifest, connections: { ...m.manifest.connections, peer: { ...peerConn, tools: { ...peerConn.tools, read: ["peer_read", "kit_extra"] } } } } });
   expect(clash).toEqual({ refused: "connection peer belongs to module peer" });
+  // The core's own coding connection is never a module's.
+  const code = await h.host.publish({ ...m, manifest: { ...m.manifest, connections: { ...m.manifest.connections, code: { ...peerConn, tools: { read: [], write: ["push_reviewed"], destructive: [] } } } } });
+  expect(code).toEqual({ refused: "connection code is the core's own" });
   // A late failure (an agent key the install owns) rolls back every row the revision had written.
   await h.q("insert into core.agents (workspace_id, key, name, model) values ($1, 'hand-made', 'Hand', 'role:default')", [h.ws]);
   const kitBot = m.manifest.agents?.["kit-bot"] ?? fail("no agent");
@@ -277,15 +281,18 @@ test("a failed reload leaves the previous revision whole", async () => {
 }, 60_000);
 
 test("the untrusted ceiling holds after expansion", async () => {
-  h = await world({ local: root({ kit, peer: join(decl, "peer"), codehost: join(decl, "codehost") }) });
+  h = await world({ local: root({ kit, peer: join(decl, "peer") }) });
+  // The core's own coding tools, as a kernel with computers installs them.
+  const ws = h.ws;
+  await h.db.owner.tx((t) => installCodeTools(t, ws));
   const m = mod(h, "kit");
   const kitBot = m.manifest.agents?.["kit-bot"] ?? fail("no agent");
-  const wide = { ...m, manifest: { ...m.manifest, agents: { "kit-bot": { ...kitBot, connections: { kit: "write" as const, peer: "write" as const, code: ["status", "session", "push"] } } } } };
+  const wide = { ...m, manifest: { ...m.manifest, agents: { "kit-bot": { ...kitBot, connections: { kit: "write" as const, peer: "write" as const, code: ["code_session", "push"] } } } } };
   expect(await h.host.publish(wide)).toEqual({ ok: true });
-  expect(await grantsOf(h, "kit-bot")).toEqual(["code.push", "code.session", "code.status", "kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read", "peer.peer_write"]);
-  // As a third-party module: writes only on its own connection, reads elsewhere, never the code-host powers.
+  expect(await grantsOf(h, "kit-bot")).toEqual(["code.code_session", "code.push", "kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read", "peer.peer_write"]);
+  // As a third-party module: writes only on its own connection, reads elsewhere, never the coding tools.
   expect(await h.host.publish({ ...wide, tier: "third-party" })).toEqual({ ok: true });
-  expect(await grantsOf(h, "kit-bot")).toEqual(["code.status", "kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read"]);
+  expect(await grantsOf(h, "kit-bot")).toEqual(["kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read"]);
   // A grant the owner saved, on a tool the peer later makes a write, still stays under the ceiling.
   const owner = ownerSaves();
   await h.close();

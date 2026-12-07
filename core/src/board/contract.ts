@@ -516,6 +516,8 @@ export const MarketplaceRow = z.object({ name: z.string(), url: z.string(), sha:
 export const Marketplaces = z.object({ marketplaces: z.array(MarketplaceRow) });
 
 export const Ok = z.object({ ok: z.literal(true) });
+/** A disconnect: `revoked` is whether the vendor took the revoke (absent when it has no revocation endpoint); the disconnect stands either way. */
+export const Disconnected = Ok.extend({ revoked: z.boolean().optional() });
 
 // --- Modules and the Library (Task 7) ---
 
