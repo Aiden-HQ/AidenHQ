@@ -5,7 +5,8 @@ import type { LauncherClient } from "./client.ts";
 // One-shot jobs on the launcher (its `job` kind): started, waited on and purged in one call, with no row of their own. A
 // caller that dies mid-run leaves the container to the launcher's sweep.
 
-export type JobRun = Omit<JobSpec, "kind"> & { resultMax: number };
+// `stageBy` (ms since epoch): the caller has no use for the answer after it, so the runner stops waiting for the launcher to stage the image then.
+export type JobRun = Omit<JobSpec, "kind"> & { resultMax: number; stageBy?: number };
 /** `output`: the file the job wrote, or null when it wrote none (or one larger than `resultMax`). */
 export type JobOutcome = { exitCode: number | null; timedOut: boolean; output: string | null; log: string };
 export type JobPort = { run(job: JobRun): Promise<JobOutcome> };
@@ -21,9 +22,9 @@ const timedOut = (e: unknown) => e instanceof Error && (e.name === "TimeoutError
 export function launcherJobs(launcher: LauncherClient, o: { pollMs?: number } = {}): JobPort {
   const poll = o.pollMs ?? POLL_MS;
   return {
-    async run({ resultMax, ...spec }) {
+    async run({ resultMax, stageBy, ...spec }) {
       const id = `job-${randomBytes(8).toString("hex")}`;
-      const staging = Date.now() + STAGE_MS;
+      const staging = Math.min(Date.now() + STAGE_MS, stageBy ?? Number.POSITIVE_INFINITY);
       let deadline = 0;
       try {
         // Busy is the launcher staging or pulling for now, and so is a request that outlasted the client's own limit while the
@@ -35,7 +36,7 @@ export function launcherJobs(launcher: LauncherClient, o: { pollMs?: number } = 
           });
           if ("refused" in r) throw new Error(`the launcher refused the job: ${r.refused}`);
           if (!("busy" in r)) break;
-          if (Date.now() > staging) throw new Error("the launcher stayed busy: try again in a minute");
+          if (Date.now() > staging) throw new Error(stageBy !== undefined && Date.now() > stageBy ? "the launcher had not staged the image before the caller's deadline" : "the launcher stayed busy: try again in a minute");
           await Bun.sleep(poll);
         }
         deadline = Date.now() + spec.timeoutMs + SLACK_MS;

@@ -78,16 +78,17 @@ const REFUSED = new Set([401, 403]);
 const UNCONFIRMED = "couldn't confirm the app refuses requests without the platform's sign-in";
 
 /** One request of the identity gate: a forged identity (well formed, signed by no platform key) or none. */
-export type IdentityProbe = { method: "GET" | "HEAD"; path: string; forged: boolean };
+// `label`: what findings call the request when its path must not be quoted (a health url's path can carry a token).
+export type IdentityProbe = { method: "GET" | "HEAD"; path: string; forged: boolean; label?: string };
 
 /**
  * The gate's requests: `/`, every declared agent API prefix and HEAD on its health path (the one path every HTTP app serves without an
  * identity on GET), each with a forged identity and with none.
  */
 export function identityProbes(o: { api_paths: string[]; health_path: string | null }): IdentityProbe[] {
-  const reqs: { method: "GET" | "HEAD"; path: string }[] = [{ method: "GET", path: "/" }];
+  const reqs: { method: "GET" | "HEAD"; path: string; label?: string }[] = [{ method: "GET", path: "/" }];
   for (const api of o.api_paths) reqs.push({ method: "GET", path: api });
-  if (o.health_path) reqs.push({ method: "HEAD", path: o.health_path.split("?")[0] ?? o.health_path });
+  if (o.health_path) reqs.push({ method: "HEAD", path: o.health_path.split("?")[0] ?? o.health_path, label: "the health path" });
   const unique = reqs.filter((r, i) => !(r.method === "GET" && r.path === o.health_path) && reqs.findIndex((x) => x.method === r.method && x.path === r.path) === i);
   return unique.flatMap((r) => [{ ...r, forged: true }, { ...r, forged: false }]);
 }
@@ -98,12 +99,13 @@ export function identityProbes(o: { api_paths: string[]; health_path: string | n
  * shows the app checks identity at all.
  */
 export function judgeIdentity(answers: { probe: IdentityProbe; status: number }[]): ProbeResult {
-  const where = [...new Set(answers.map((a) => a.probe.path))].join(" ");
-  const say = (a: { probe: IdentityProbe; status: number }) => `${a.probe.method} ${a.probe.path} with ${a.probe.forged ? "a forged identity" : "no identity"} answered ${a.status}`;
+  const shown = (p: IdentityProbe) => p.label ?? p.path;
+  const where = [...new Set(answers.map((a) => shown(a.probe)))].join(" ");
+  const say = (a: { probe: IdentityProbe; status: number }) => `${a.probe.method} ${shown(a.probe)} with ${a.probe.forged ? "a forged identity" : "no identity"} answered ${a.status}`;
   const served = answers.filter((a) => a.status > 0 && a.status < 400);
   if (served.length) return probeResult("identity", where, [{ hard: true, verdict: "open", what: `${NO_SIGN_IN} (${served.slice(0, 2).map(say).join("; ")})` }]);
   const silent = answers.find((a) => !a.status);
-  if (silent) return probeResult("identity", where, [{ hard: true, verdict: "unconfirmed", what: `${UNCONFIRMED}: ${silent.probe.method} ${silent.probe.path} got no answer` }]);
+  if (silent) return probeResult("identity", where, [{ hard: true, verdict: "unconfirmed", what: `${UNCONFIRMED}: ${silent.probe.method} ${shown(silent.probe)} got no answer` }]);
   if (!answers.some((a) => REFUSED.has(a.status)))
     return probeResult("identity", where, [{ hard: true, verdict: "errored", what: answers.length ? `${UNCONFIRMED}: every request without a valid identity errored (${answers.slice(0, 2).map(say).join("; ")})` : `${UNCONFIRMED}: no request was sent` }]);
   return probeResult("identity", where, []);

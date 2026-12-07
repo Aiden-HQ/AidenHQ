@@ -31,3 +31,12 @@ test("an error that is not a timeout still fails the job", async () => {
   const launcher = { async put() { throw new Error("boom"); }, async stop() {} } as unknown as LauncherClient;
   await expect(launcherJobs(launcher, { pollMs: 1 }).run(spec)).rejects.toThrow("boom");
 });
+
+test("a caller's deadline ends the wait for the launcher to stage the image, and the job is never started late", async () => {
+  let puts = 0;
+  const launcher = { async put() { puts++; return { busy: true as const }; }, async stop() {} } as unknown as LauncherClient;
+  const started = Date.now();
+  await expect(launcherJobs(launcher, { pollMs: 1 }).run({ ...spec, stageBy: started + 50 })).rejects.toThrow("before the caller's deadline");
+  expect(Date.now() - started).toBeLessThan(5_000);
+  expect(puts).toBeGreaterThan(1);
+});

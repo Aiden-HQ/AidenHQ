@@ -143,6 +143,37 @@ RUN npm i -g --allow-scripts=pnpm pnpm@12.25.0 typescript@7.1.0-beta \
 RUN npm i -g @openai/codex@0.166.0 && npm cache clean --force \
  && ln -s "$(find "$(npm root -g)/@openai/codex" -path '*/vendor/*/bin/codex' -type f | head -n1)" /usr/local/bin/apply_patch \
  && cd /tmp && printf 'a\n' > p.txt && printf '*** Begin Patch\n*** Update File: p.txt\n@@\n-a\n+b\n*** End Patch\n' | apply_patch >/dev/null && grep -qx b p.txt && rm p.txt
+# deepsec 2.3.16 (2026-11-19, the `latest` tag; the code review module's deepsec engine, core/modules/code-review/recipe/deepsec.ts): npm's tarball, install scripts off. It pins pi-coding-agent 1.5.0, which pins
+# cross-spawn 7.0.6 (critical GHSA-ghv9-86vm-4v8m, highs GHSA-m6qr-m48x-3xhh/GHSA-w3gc-668g-rf8f) and minimatch 11.0.3 (high
+# GHSA-cf2h-pxjq-68xw), so checked-in lockfiles replace those copies: deepsec-deps/ (cross-spawn 7.1.1, minimatch 11.0.9
+# with its locked brace-expansion 5.1.0 and dependencies), copied over the installed ones and asserted. It also brings two nested zod copies below the fix for GHSA-mrhx-c7xc-m3w5:
+# @vercel/sandbox 1.10.2 pins zod 3.24.4 and @vercel/cli-config 0.3.1 pins 4.1.11, and deepsec accepts no @vercel/sandbox that
+# pins a fixed zod. zod 4.6.7 replaces both copies from a checked-in lockfile (deepsec-zod/); each copy is replaced and asserted.
+# deepsec's own node_modules/tar stays 7.5.24: no deepsec release postdates tar 8.0.2 and its cli.mjs inlines tar (no installed
+# JS requires the package), so the installed copy is unreferenced but still recorded.
+COPY core/image/deepsec-zod /opt/deepsec-zod
+COPY core/image/deepsec-deps /opt/deepsec-deps
+RUN npm i -g --ignore-scripts deepsec@2.3.16 && npm cache clean --force \
+    && (cd /opt/deepsec-zod && bun install --frozen-lockfile --ignore-scripts) \
+    && for p in @vercel/sandbox @vercel/cli-config; do \
+         d="$(npm root -g)/deepsec/node_modules/$p/node_modules" && rm -rf "$d/zod" && cp -a /opt/deepsec-zod/node_modules/zod "$d/zod" \
+           && node -p "JSON.parse(require('fs').readFileSync('$d/zod/package.json','utf8')).version" | grep -qx 4.6.7 \
+           || { echo "zod: $p is not 4.6.7" >&2; exit 1; }; \
+       done \
+    && (cd /opt/deepsec-deps && bun install --frozen-lockfile --ignore-scripts) \
+    && R="$(npm root -g)/deepsec/node_modules" && M="$R/@earendil-works/pi-coding-agent/node_modules/minimatch" \
+    && rm -rf "$R/cross-spawn" && cp -a /opt/deepsec-deps/node_modules/cross-spawn "$R/cross-spawn" \
+    && rm -rf "$M" && cp -a /opt/deepsec-deps/node_modules/minimatch "$M" \
+    && for d in brace-expansion balanced-match @isaacs/nonrecursive-glob-match; do \
+         mkdir -p "$M/node_modules/$(dirname "$d")" && cp -a "/opt/deepsec-deps/node_modules/$d" "$M/node_modules/$d"; \
+       done \
+    && jq -r .version "$R/cross-spawn/package.json" | grep -qx 7.1.1 \
+    && jq -r .version "$M/package.json" | grep -qx 11.0.9 \
+    && jq -r .version "$M/node_modules/brace-expansion/package.json" | grep -qx 5.1.0 \
+    && jq -r .version "$M/node_modules/balanced-match/package.json" | grep -qx 4.0.4 \
+    && jq -r .version "$M/node_modules/@isaacs/nonrecursive-glob-match/package.json" | grep -qx 1.1.0 \
+    && jq -r .version "$R/tar/package.json" | grep -qx 7.5.24 \
+    && rm -rf /opt/deepsec-zod/node_modules /opt/deepsec-deps/node_modules && deepsec --version
 # Claude Code 2.1.330 (published 2026-11-20, dependencies as of 2026-11-21): the Claude harness and the claude box, where it runs
 # signed in with the owner's plan. The claude box needs no entry of its own: the launcher runs `claude` from this image.
 ENV DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
@@ -191,7 +222,7 @@ COPY core/image/home/pnpm-config.yaml /etc/aidenhq/home/.config/pnpm/config.yaml
 COPY core/image/home/pnpm-rc /etc/aidenhq/home/.config/pnpm/rc
 RUN chmod -R a+rX /etc/aidenhq /etc/uv /etc/pip.conf /opt/aidenhq
 # The checks, writing nothing: the tools exist and Chrome launches.
-RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in git jq yq rg fdfind psql sqlite3 curl ffmpeg convert shellcheck xxd node bun pnpm python3 uv go cargo make tmux ttyd gitleaks syft grype aidenhq-sbom codex claude gh agent-browser chromium ui-review initdb aidenhq-session; do \
+RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in git jq yq rg fdfind psql sqlite3 curl ffmpeg convert shellcheck xxd node bun pnpm python3 uv go cargo make tmux ttyd gitleaks syft grype aidenhq-sbom codex claude deepsec gh agent-browser chromium ui-review initdb aidenhq-session; do \
       command -v "$c" >/dev/null || { echo "$c isn't installed" >&2; exit 1; }; \
     done \
  && node -e 'require("/opt/aidenhq/ui-review/node_modules/playwright-core").chromium.launch({ executablePath: process.env.AGENT_BROWSER_EXECUTABLE_PATH }).then((b) => b.close())' \
