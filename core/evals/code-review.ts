@@ -46,7 +46,9 @@ async function read(days: string[], repos: Set<string>, from: string, to: string
   // repo#number → head → files, as the warehouse recorded each head's files.
   const files = new Map<string, Map<string, File[]>>();
   const legacy: Legacy[] = [];
-  await storeLines(STORE_DIR, days, ['"flow":"source_event"', '"table":"src_github.pr_file"', '"flow":"review"'], (day, r) => {
+  // repo#number@head → how many files GitHub said the PR changed at that head (the warehouse's `pr_stat`).
+  const counts = new Map<string, number>();
+  await storeLines(STORE_DIR, days, ['"flow":"source_event"', '"table":"src_github.pr_file"', '"table":"src_github.pr_stat"', '"flow":"review"'], (day, r) => {
     if (!isMap(r.input)) return;
     const i = r.input;
     if (r.flow === "source_event" && day >= from && day <= to && typeof i.kind === "string" && KINDS.has(i.kind) && isMap(i.body) && repos.has(String(i.resource).toLowerCase())) {
@@ -60,11 +62,16 @@ async function read(days: string[], repos: Set<string>, from: string, to: string
       if (!list.some((f) => f.filename === row.path)) list.push({ filename: String(row.path), additions: Number(row.additions) || 0, deletions: Number(row.deletions) || 0 });
       byHead.set(String(row.head_sha), list);
       files.set(key, byHead);
+    } else if (r.flow === "source_row" && i.table === "src_github.pr_stat" && isMap(r.expected) && isMap(r.expected.row)) {
+      const row = r.expected.row;
+      counts.set(`${String(row.repo).toLowerCase()}#${Number(row.pr_number)}@${String(row.head_sha)}`, Number(row.changed_files));
     } else if (r.flow === "review" && day >= from && day <= to && i.kind === "auto" && i.option === null && repos.has(String(i.repo).toLowerCase()) && isMap(r.expected) && r.expected.status !== "skipped") {
       legacy.push({ repo: String(i.repo).toLowerCase(), number: Number(i.number), head: String(i.head), engine: String(i.engine), model: String(i.model), effort: String(i.effort), tier: String(i.tier ?? ""), at: Number(r.at) });
     }
   });
   events.sort((a, b) => a.at - b.at || Number(a.position) - Number(b.position));
+  // A head's recorded list short of what GitHub counted for it is incomplete: dropped, so the head counts as approximate.
+  for (const [pr, byHead] of files) for (const [head, list] of byHead) if ((counts.get(`${pr}@${head}`) ?? list.length) !== list.length) byHead.delete(head);
   return { events, files, legacy };
 }
 

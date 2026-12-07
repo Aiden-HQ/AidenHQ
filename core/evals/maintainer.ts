@@ -55,7 +55,8 @@ export default {
 async function maintainerEval(o: { from: string; to: string; repos?: string[]; log?: (m: string) => void }) {
   const repos = new Set((o.repos ?? REPOS).map((r) => r.toLowerCase()));
   const events: Ev[] = [];
-  const legacy = new Map<string, number>();
+  // Each legacy task by its id: its kind and issue, and its first run. Two tasks with one title (two decisions) count twice.
+  const legacy = new Map<string, { key: string; at: number }>();
   await storeLines(STORE_DIR, windowDays(o.from, o.to), ['"flow":"source_event"', '"agent":"maintainer"'], (day, r) => {
     // Jobs are read from the day before too, so a task first run before the window is known as such.
     if (day > o.to || !isMap(r.input)) return;
@@ -67,7 +68,8 @@ async function maintainerEval(o: { from: string; to: string; repos?: string[]; l
       events.push({ at: Number(r.at), position: String(i.seq), kind: i.kind, body: i.body, member: d.author_kind === "owner", ref: `${String(i.resource).toLowerCase()}#${d.number}`, ...(typeof d.label === "string" ? { label: d.label } : {}), labels, comment: Number(/^comment:(\d+)$/.exec(String(i.body.id ?? ""))?.[1] ?? 0) });
     } else if (r.flow === "job" && i.agent === "maintainer" && typeof i.prompt === "string") {
       const k = kindOf(/^Title: (.*)$/m.exec(i.prompt)?.[1] ?? "");
-      if (k) legacy.set(k, Math.min(legacy.get(k) ?? Infinity, Number(r.at)));
+      const id = String(i.task ?? "");
+      if (k && id) legacy.set(id, { key: k, at: Math.min(legacy.get(id)?.at ?? Infinity, Number(r.at)) });
     }
   });
   events.sort((a, b) => a.at - b.at || Number(a.position) - Number(b.position));
@@ -80,7 +82,8 @@ async function maintainerEval(o: { from: string; to: string; repos?: string[]; l
   const labels: Record<string, string[]> = {};
   const h = await maintainerWorld(github([...repos], stateFile));
   o.log?.(`delivering ${events.length} issue events on ${refs.size} issues`);
-  const filed = new Set<string>();
+  // Each filed task by its marker (a decision's names its comment), with its kind and issue.
+  const filed = new Map<string, string>();
   try {
     for (const batch of batches(events)) {
       // The issue's labels as of the batch: what it opened with and every label change up to it.
@@ -96,24 +99,31 @@ async function maintainerEval(o: { from: string; to: string; repos?: string[]; l
       if (!("ok" in r)) throw new Error(`delivery ${batch[0]?.position}: ${r.why}`);
       for (const x of Array.isArray(r.value) ? r.value : []) {
         const k = isMap(x) && typeof x.title === "string" ? kindOf(x.title) : undefined;
-        if (k) filed.add(k);
+        const marker = isMap(x) && Array.isArray(x.markers) ? String(x.markers[0] ?? "") : "";
+        if (k) filed.set(marker || k, k);
       }
     }
   } finally {
     await h.close();
   }
   // Only legacy tasks on an issue with an event in the window are comparable (an older task's trigger is not replayed).
-  const was = new Set([...legacy.entries()].filter(([k, at]) => at >= (firstEvent.get(k.split(" ")[1] ?? "") ?? Infinity)).map(([k]) => k));
-  const both = [...filed].filter((k) => was.has(k));
-  const coreOnly = [...filed].filter((k) => !was.has(k));
-  const legacyOnly = [...was].filter((k) => !filed.has(k));
+  // Per kind and issue, how many tasks each side filed; the smaller count agrees, the rest is one side's alone.
+  const tally = (keys: string[]) => keys.reduce((m, k) => m.set(k, (m.get(k) ?? 0) + 1), new Map<string, number>());
+  const was = tally([...legacy.values()].filter((l) => l.at >= (firstEvent.get(l.key.split(" ")[1] ?? "") ?? Infinity)).map((l) => l.key));
+  const now = tally([...filed.values()]);
+  const keys = [...new Set([...was.keys(), ...now.keys()])];
+  const rep = (k: string, n: number) => Array.from({ length: Math.max(0, n) }, () => k);
+  const both = keys.flatMap((k) => rep(k, Math.min(was.get(k) ?? 0, now.get(k) ?? 0)));
+  const coreOnly = keys.flatMap((k) => rep(k, (now.get(k) ?? 0) - (was.get(k) ?? 0)));
+  const legacyOnly = keys.flatMap((k) => rep(k, (was.get(k) ?? 0) - (now.get(k) ?? 0)));
+  const total = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
   const byKind = (list: string[]) => Object.fromEntries(["fix", "build", "triage", "decision"].map((k) => [k, list.filter((x) => x.startsWith(`${k} `)).length]));
   const report = {
     workload: "maintainer-decisions",
     window: { from: o.from, to: o.to },
     events: events.length,
     issues: refs.size,
-    tasks: { legacy: was.size, core: filed.size, agree: both.length, core_only: coreOnly.length, legacy_only: legacyOnly.length, agreement: share(2 * both.length, was.size + filed.size) },
+    tasks: { legacy: total(was), core: total(now), agree: both.length, core_only: coreOnly.length, legacy_only: legacyOnly.length, agreement: share(2 * both.length, total(was) + total(now)) },
     by_kind: { agree: byKind(both), core_only: byKind(coreOnly), legacy_only: byKind(legacyOnly) },
   };
   return { report, detail: { coreOnly, legacyOnly } };

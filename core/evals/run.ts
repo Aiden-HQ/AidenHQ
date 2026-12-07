@@ -343,7 +343,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
             const now = outcomeText(
               r.final,
               [...r.writes.map((w) => action(`${w.connection}.${w.tool}`, w.args)), ...r.effects],
-              r.actions.filter((a) => effectful(a.split(" ")[0] ?? "", {})),
+              r.actions.filter((a) => effectful(a.split(" ")[0] ?? "", {}) || store.wrote.has(a.split(" ")[0] ?? "")),
               r.misses,
             );
             const today = outcomeText(c.reference.final, c.reference.actions, c.reference.asked);
