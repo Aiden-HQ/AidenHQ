@@ -823,3 +823,32 @@ export const SigninRoutes = z.object({
   routes: z.array(z.object({ id: z.string(), connection: z.string(), label: z.string(), callback_path: z.string(), route: z.object({ via: z.enum(["callback", "loopback", "none"]), origin: z.string().optional(), why: z.string() }) })),
 });
 
+
+// --- App sharing (the apps platform's page; the gate reads these rows, core/migrations/0078_app_gate.sql) ---
+
+const APP_NAME = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);
+// A role an app names (`blocked` is the gate's refusal); `admin` only for one person, never as the default everyone gets.
+const APP_ROLE = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
+const APP_HOST = z.string().regex(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/).max(253);
+export const AppAccess = z.object({
+  app: APP_NAME,
+  // Where the app is shared (its own host); null: opened by its door, by the owner alone.
+  host: z.string().nullable(),
+  // The front door's or Access's audience tag for that host.
+  aud: z.string().nullable(),
+  // What anyone with an account gets without a row of their own.
+  default_role: z.string(),
+  roles: z.array(z.object({ email: z.string(), role: z.string() })),
+});
+export const AppAccessList = z.object({ apps: z.array(AppAccess) });
+export const AppAccessSet = z.object({
+  host: APP_HOST.nullable().optional(),
+  aud: z.string().trim().min(1).max(200).nullable().optional(),
+  default_role: APP_ROLE.refine((r) => r !== "admin", "everyone cannot be admin").optional(),
+});
+export const AppRoleSet = z.object({
+  email: z.string().trim().toLowerCase().max(200).refine((e) => /^[^@\s]+@[^@\s]+$/.test(e), "an email address"),
+  // null removes the person's row.
+  role: APP_ROLE.nullable(),
+});
+export const AppNameParam = APP_NAME;

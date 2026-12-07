@@ -32,12 +32,12 @@ import { secretMaps, type SecretMaps } from "./secret-maps.ts";
 export { secretMaps, type SecretMaps };
 import { reportModuleStatus, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
-import { HostRefused, opNamespaces, startWorkers, type CallBy, type HostFn, type LiveCall, type Workers } from "./workers.ts";
+import { HostRefused, opNamespaces, OWNER_CALL, startWorkers, type CallBy, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 
 export { adapterClient, adapterKeys, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts, type AdapterPairing } from "./adapter-client.ts";
 export { ADDED_CALLBACK, ADDED_MODULE, ADDED_NAME, propose, type Added, type AddedAuth, type AddedDef, type AddedRow, type AddedSecrets, type AddedTool, type DraftTest } from "./added.ts";
 export { appSchema, appSources, appTokenSecret, mountAppCalls, type AppCaller, type AppCalls, type Apps } from "./apps.ts";
-export { appUrl, createGate, gateSecret, gateTable, identityKeys, whoIs, GATE_HEADER, type Gate, type GateDeps, type GateTable } from "./gate.ts";
+export { appUrl, appUrls, createGate, gateSecret, gateTable, identityKeys, whoIs, GATE_HEADER, type Gate, type GateDeps, type GateTable } from "./gate.ts";
 export { connectionDir, type Credential, type CredentialStore } from "./credentials.ts";
 export type { AppMint } from "./app-account.ts";
 export { canRefresh, StoredToken } from "./oauth.ts";
@@ -773,7 +773,11 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
     apps,
     readAs: (by, c, authority) => readAs(by, c, authority),
-    readOwner: (c) => toolHost.readFor(undefined, c),
+    // The owner's own page read: the module it asks acts for the owner (`OWNER_CALL`), never for an agent.
+    readOwner(c) {
+      const m = registry.ownerOf(c.connection);
+      return toolHost.readFor(undefined, c, undefined, m ? { module: m.name, agent: OWNER_CALL } : undefined);
+    },
     registerOpNamespace(prefix, rest) {
       if (ops.has(prefix)) throw new Error(`op namespace ${prefix} is already registered`);
       ops.set(prefix, rest);

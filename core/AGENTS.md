@@ -30,6 +30,13 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   the kernel (`/apps/v1/*`, with the gate secret). It holds no state: the route table, who a visitor is, handoffs and app
   sessions are the kernel's (`src/modhost/gate.ts`, every route behind the vault's `gate/secret`).
 - Check runs (`src/runtime/checks.ts`): a module that declares `checks:` (a strict schema in `sdk/src/manifest.ts`) gets the host functions `checks.run` (only a recipe's name: its command, folder and hash come from the caller's installed manifest and files, the repo must be in the install's scope), `checks.result` (its own checks only) and `checks.verify` (the hash must be its recipe's as installed now). A recipe's typed `spec:` lands at `$AIDENHQ_SPEC` with each named commit's tree once, under `/aidenhq-out/<field>/` of the first field naming it (a `merge_base` field is resolved against the head; a link or submodule is a file holding its target or commit; `repo` and `head` are the run's own), its folder at `/aidenhq-judge`, and `model: true` gives the box a token that opens only the model routes, billed to the check's own envelope. `check.finished` (id and verdict only) reaches a module subscriber on `core`. `local_repos: true` (product-only) adds `codehost.local_{create,open,read,merge}` over the bare repos of org `local` (`src/sandbox/local-changes.ts`): a merge lands only the head whose named check's receipt the kernel verifies, under the repo's lock (`core/modules/codehost-local/`).
+- The apps platform's Board pages are React, in `core/web/src/modules/apps-platform/` (`pages: apps`, drawn by the Board itself in
+  place of a frame: `NATIVE_PAGES`). They read and run apps through the module's page tools (`app_list`, `app_status`, `app_logs`,
+  `app_deploy`, `app_restart`, `app_rollback`; a Board-owner call acts as `OWNER_CALL`, never as an agent) and write who may open an
+  app through the Board's own `/api/apps/:app/access` and `/roles` routes (`src/board/app-access.ts`: the gate's rows, owner session
+  only). `apps` and `build_guide` are owner tools (`src/board/apps-tools.ts`); the guide is assembled from the product's files. The
+  app starter and design system are kits copied from `modules/apps-platform/` (`starter/` has its own package, tests and CI area,
+  outside core's `bun test`).
 - The apps platform's data tools (`core/modules/apps-platform/src/data.ts`): `app_query` and `app_api` (the kernel checks the caller and
   paths against the app's `api`, `src/runtime/app-api.ts`, signs the identity token and sends; `AppsHost.transport` is the seam),
   `warehouse_query`, `source_new` and `source_ack` (the kernel's `warehouse.read` runs one statement as the `agents_open` reader login,

@@ -13,7 +13,7 @@ const CODE = /\.(ts|tsx|mts|mjs|js)$/;
 const READ = /\.(ts|tsx|mts|cts|mjs|cjs|js|jsx|json|ya?ml|html|sh)$|(^|\/)[^./]+$/;
 const SKIP = /(^|\/)(vendor|dist|node_modules)\//;
 // Kits that apps copy and import from: their exports are the surface, whatever this repo imports.
-const KIT = /^modules\/apps-platform\/(starter|design-system)\/|\/fixtures\//;
+const KIT = /^(core\/)?modules\/apps-platform\/(starter|design-system)\/|\/fixtures\//;
 // Imported by aidenhq-distro's upgrade test (.github/release/pin-as-installed.ts, review-as-installed.ts), which runs the new release's
 // scripts inside an old release's checkout: dropping one breaks every release cut.
 const DISTRO = new Set([

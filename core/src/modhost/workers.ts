@@ -14,6 +14,9 @@ type InvokeError = "timeout" | "worker_restarted" | "refused" | "cancelled" | "f
 export type InvokeResult = { ok: true; value: unknown } | { error: InvokeError; why: string };
 /** The agent a call outside any attempt acts as (a module's own write, or a read as an agent's grants). */
 export type CallBy = { module: string; agent: string; app?: string };
+/** The `agent` of a call the Board's owner made through a module's page: no agent key can be this (keys have no `@`), so the owner's
+ *  reach is never taken for an agent's, and an agent's never for the owner's. */
+export const OWNER_CALL = "@owner";
 // `read`: the op is a tool call authorized as a read.
 type InvokeOpts = { ref?: AttemptRef; by?: CallBy; bound?: Bound; execute?: { effectKey: string }; renew?: { everyMs: number; extendMs: number; holds(): boolean }; signal?: AbortSignal; read?: boolean };
 const readIn = (m: LoadedModule, op: string) => {
