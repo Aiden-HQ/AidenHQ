@@ -15,6 +15,8 @@ export async function audit(input: unknown, ctx: HostApi) {
   const commit = isMap(input) && typeof input.commit === "string" ? input.commit : "";
   if (!SLUG.test(repo) || !/^[0-9a-f]{40}$/.test(commit)) throw new Error("give repo (owner/name) and commit (the full 40-character sha)");
   const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : undefined);
+  // An explicit `options` list is taken as asked: an empty or malformed one is refused, never read as "all the lenses".
+  if (isMap(input) && input.options !== undefined && (!Array.isArray(input.options) || !input.options.length || !input.options.every((x) => typeof x === "string"))) throw new Error("options is a list of option ids (code_review_catalog lists them); leave it out for the lenses");
   const ids = isMap(input) ? strings(input.options) : undefined;
   const paths = isMap(input) ? strings(input.paths) : undefined;
   // Each target is a run: a catalog option (its own reviewer, checked against the repo's paths when given) or a lens (the default reviewer).

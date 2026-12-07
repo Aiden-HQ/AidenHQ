@@ -17,8 +17,8 @@ const REPO = "acme/app";
 const WATCHED = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] };
 
 const AGENT = randomUUID();
-async function tool(x: HostWorld, name: string, args: unknown, as: "agent" | "owner" = "agent") {
-  const ref = as === "agent" ? { ws: x.ws, agent: AGENT, task: randomUUID(), attempt: "a1", fence: 1, authority: "owner" } : undefined;
+async function tool(x: HostWorld, name: string, args: unknown, as: "agent" | "owner" | "external" = "agent") {
+  const ref = as !== "owner" ? { ws: x.ws, agent: AGENT, task: randomUUID(), attempt: "a1", fence: 1, authority: as === "external" ? "external" : "owner" } : undefined;
   const r = await x.host.workers.invoke("code-review", `tool:code_review.${name}`, args, 20_000, { bound: { connection: "code_review", account: "default" }, ...(ref ? { ref: ref as never } : {}) });
   return "ok" in r ? { ok: r.value } : { error: r.why };
 }
@@ -193,12 +193,12 @@ test("aiden review from someone with write access runs the head's mandatory revi
   expect(await deliver(h, comment("aiden review", { author_kind: "outside" }))).toEqual([]);
   expect(await deliver(h, comment("please look again"))).toEqual([]);
   expect(await deliver(h, comment("aiden review", { pr: false }))).toEqual([]);
-  // The maintainer's command queues the opening review again and the push review, once for this comment.
+  // The maintainer's command queues the review that failed again, once for this comment.
   const asked = comment("Aiden review please");
   // Prose, an indented example and a longer command ask for nothing.
   for (const text of ["could you aiden review this?", "    aiden review", "aiden review stop", "aiden reviewer"]) expect(await deliver(h, comment(text))).toEqual([]);
   const again = await deliver(h, asked);
-  expect(again).toHaveLength(2);
+  expect(again).toHaveLength(1);
   expect(await deliver(h, asked)).toEqual(again);
   // The new run replaces the failed one in the gate.
   const run = again.find((e) => e.markers[0] !== first!.markers[0])!.markers[0]!.replace("review:", "");
@@ -318,4 +318,27 @@ test("two pushes in one batch are never fingerprinted by the diff the first was 
   const out = await deliver(h, event("pull_request.synchronize", B), event("pull_request.synchronize", C));
   expect(out).toHaveLength(1);
   expect(await rows(h, `select head, kind from ${T}.runs where kind = 'carried'`)).toEqual([]);
+});
+
+test("aiden review retries the review the gate waits on, a failed push review included", async () => {
+  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [open] = await deliver(h, event("pull_request.opened", A));
+  await finish(h, open!.markers[0]!.replace("review:", ""), []);
+  const [push] = await deliver(h, event("pull_request.synchronize", B));
+  await tool(h, "code_review_record", { run: push!.markers[0]!.replace("review:", ""), failed: "no finder finished" });
+  expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["failed"]);
+  // The one comment queues the failed push review (not an opening review), and finishing it clears the head.
+  const again = await deliver(h, comment("aiden review"));
+  expect(again).toHaveLength(1);
+  expect(await rows(h, `select moment from ${T}.runs where kind = 'command'`)).toEqual([{ moment: "push" }]);
+  await finish(h, again[0]!.markers[0]!.replace("review:", ""), []);
+  expect((await gate(h, B)).ok.verdict).toBe("pass");
+});
+
+test("only the owner's request watches or unwatches a repo, and an empty option list is not all the lenses", async () => {
+  h = await reviewWorld({ code_review: WATCHED });
+  expect(await tool(h, "code_review_configure", { unwatch: [REPO] }, "external")).toMatchObject({ error: expect.stringContaining("only the owner's request") });
+  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: [] })).toMatchObject({ error: expect.stringContaining("options is a list") });
+  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: [7] })).toMatchObject({ error: expect.stringContaining("options is a list") });
+  expect(await rows(h, `select count(*)::int as n from ${T}.runs`)).toEqual([{ n: 0 }]);
 });

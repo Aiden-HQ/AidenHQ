@@ -39,6 +39,8 @@ export async function configure(input: unknown, ctx: HostApi) {
   const names = [...watch.flatMap((w) => (isMap(w) ? [`watch ${String(w.repo)}`] : [])), ...unwatch.map((r) => `unwatch ${String(r)}`)];
   // An agent's call runs in its attempt; the owner's page has none.
   if (ctx.call.ref) {
+    // Watching or unwatching a repo changes what gates its merges: only a request from the owner may, whatever the agent is told.
+    if (ctx.call.ref.authority !== "owner") throw new Error("only the owner's request changes which repos code review watches");
     const saved = await ctx.host("settings.save", { changes: [{ key: "code_review", value: next, base: rev }] });
     return { saved, changes: names };
   }

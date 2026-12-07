@@ -187,10 +187,13 @@ async function onComment(tx: Tx, entry: Entry | undefined, e: Delivered): Promis
   const found = pr && pr.open === true ? tierOf(entry, text(pr.tier)) : undefined;
   if (!found || typeof pr?.head !== "string") return [];
   const at = { repo, number: d.number, head: pr.head };
+  // What the gate waits on that failed or was refused at this head is tried again first; else the tier's opening reviews, and the push
+  // reviews once the head has had its opening one.
+  const failed = (await tx.query("select distinct moment, engine, model, effort from runs where repo = $1 and number = $2 and head = $3 and mandatory and kind <> 'oneoff' and (status = 'failed' or posted = 'refused')", [repo, d.number, pr.head])).rows;
   const have = (await tx.query("select 1 from runs where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and moment = 'open' limit 1", [repo, d.number, pr.head])).rowCount > 0;
-  // The opening review the PR never had, else the head's push reviews, else the opening ones again: always the tier's mandatory combos.
   const mandatory = (list: Combo[], moment: Moment) => list.filter((c) => c.mandatory).map((combo) => ({ combo, moment }));
-  const wanted = [...mandatory(found.cfg.on_open, "open"), ...(have ? mandatory(found.cfg.on_push, "push") : [])];
+  const again = failed.flatMap((r) => [...mandatory(found.cfg.on_open, "open"), ...mandatory(found.cfg.on_push, "push")].filter((o) => o.moment === r.moment && o.combo.engine === r.engine && o.combo.model === r.model && o.combo.effort === r.effort));
+  const wanted = again.length ? again : [...mandatory(found.cfg.on_open, "open"), ...(have ? mandatory(found.cfg.on_push, "push") : [])];
   return [...(await queueRuns(tx, at, wanted, `command:${e.position}`, e.position)), ...(await statusCall(tx, entry, at, e.position))];
 }
 
