@@ -99,3 +99,17 @@ test("microsoft: a resync reads its window as a plain listing, page by page", ()
     expect(second.done).toBe(true);
     expect(second.items.map((i) => i.events?.[0]?.id)).toEqual([`msg:${hash(MAIL, "H2")}`]);
   }), 30_000);
+
+test("microsoft: an account with no `mail` is named by its sign-in address", async () => {
+  const answer = (body: unknown) => ({ status: 200, headers: {}, body: JSON.stringify(body) });
+  const s = await sourceWorld({
+    module: "microsoft", connection: "microsoft_365", attests: "microsoft_365", impl: (now) => microsoftSource({ now }), at: AT, pin: true,
+    http: async (req) => (req.url.includes("/me?") ? answer({ mail: null, userPrincipalName: "Owner@Example.onmicrosoft.com" }) : answer({ value: [], "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/drive/root/delta?token=n1" })),
+  });
+  try {
+    const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { token: "https://graph.microsoft.com/v1.0/me/drive/root/delta?token=n0" }, "live", {}, s.ctx);
+    expect(page.state?.set).toEqual({ email: "owner@example.onmicrosoft.com" });
+  } finally {
+    await s.close();
+  }
+}, 30_000);

@@ -18,6 +18,8 @@ const Frame = z.looseObject({ type: z.string().optional(), namespace: z.string()
 // What the host hands over for an event-stream frame: its data, and the `event:` name and `id:` the stream gave it; or the end of the stream.
 const Closed = z.object({ closed: z.string() });
 const Sse = z.object({ data: z.string(), event: z.string().optional(), id: z.string().optional() });
+// The resume point a frame carries: the stream's own `id:`, else a row's `id` in its data (the same for the push and the listen).
+const positionOf = (streamId: string | undefined, frame: z.infer<typeof Frame>) => id(streamId ?? (frame.id === undefined ? undefined : String(frame.id)));
 // What `listen` pushes: the account, the frame's data and the stream's own `event` and `id`.
 const Delivery = z.object({ account: z.string().min(1), frame: Frame, event: z.string().optional(), id: z.string().optional() });
 
@@ -67,7 +69,7 @@ export function primerSource({ now }: Deps) {
       const event = eventOf(type, data);
       const items: Item[] = event ? [{ at: now().toISOString(), events: [event] }] : [];
       // The stream's own `id:` is the resume point; a row that carries one in its data does the same.
-      const position = id(p.data.id ?? (p.data.frame.id === undefined ? undefined : String(p.data.frame.id)));
+      const position = positionOf(p.data.id, p.data.frame);
       return { account: p.data.account, scope: "events", items, ...(position ? { position } : {}) };
     },
     async listen({ account, position }: { account: string; position: string | null }, ctx: ListenCtx) {
@@ -101,7 +103,8 @@ export function primerSource({ now }: Deps) {
             } catch {
               return;
             }
-            if (!Frame.safeParse(frame).success) return;
+            const parsed = Frame.safeParse(frame);
+            if (!parsed.success) return;
             const envelope: Envelope = { type: "primer.event", payload: { account, frame, ...(sse.data.event ? { event: sse.data.event } : {}), ...(sse.data.id ? { id: sse.data.id } : {}) } };
             // A frame that did not commit stops the listen: the next holder resumes from the last committed position, never past it.
             const pushed = z.object({ committed: z.literal(true) }).safeParse(await ctx.host("sources.push", envelope));
@@ -110,7 +113,7 @@ export function primerSource({ now }: Deps) {
               ended("a frame did not commit");
               return;
             }
-            if (sse.data.id) pos = sse.data.id;
+            pos = positionOf(sse.data.id, parsed.data) ?? pos;
             wait = BACKOFF_MIN_MS;
           });
         };

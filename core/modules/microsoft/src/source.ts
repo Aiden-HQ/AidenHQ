@@ -57,7 +57,7 @@ const Message = z.looseObject({
 const Links = { "@odata.nextLink": str, "@odata.deltaLink": str };
 const MailDelta = z.looseObject({ value: z.array(z.looseObject({ id: z.string() })), ...Links });
 const DriveDelta = z.looseObject({ value: z.array(DriveItem), ...Links });
-const Me = z.looseObject({ mail: str, userPrincipalName: str });
+const Me = z.looseObject({ mail: z.string().nullish(), userPrincipalName: z.string().nullish() });
 const Latest = z.looseObject({ "@odata.deltaLink": z.string() });
 
 const hash = (...parts: string[]) => createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 40);
