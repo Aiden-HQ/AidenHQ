@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
 import { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { assign, close, createTask } from "../../src/work/index.ts";
+import { assign, chatTask, close, createTask } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 
@@ -96,6 +96,10 @@ test("work given to the team goes to the repo's owner, else the member with cont
   await x.tx((t) => close(t, parent, "done", system));
   const plain = await x.task(engineer, { title: "Tidy the docs" });
   expect(await assignee(x, plain)).toBe(amara);
+
+  // The address's own chat stays its own.
+  const chat = await x.tx((t) => chatTask(t, engineer, system));
+  expect(chat && (await assignee(x, chat))).toBe(engineer);
 
   // Reassigning to the team routes the same way.
   const owners = await x.task(AgentId.parse(tomas), { title: "owner's ask" });

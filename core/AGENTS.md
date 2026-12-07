@@ -36,6 +36,11 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   task) goes to it (`src/work/requester.ts`), a subscriber's `create_task` with `prefer: fleet_ops` files for it (monitoring's
   alerts; the named agent while none is on), and only it is offered `core.fleet_status` (`src/work/fleet.ts`) and may
   `task_assign` any open task. Every agent reads the owner's decisions with `core.owner_profile`.
+- Agent teams (the core setting `teams`): each member is an agent copied from its team's template (`core.agents.template`,
+  written by `syncTeams` in `src/modhost/declarations.ts` when the template's module publishes and when the setting saves).
+  A task created for or assigned to the template goes to one member (`routeTo` in `src/work/teams.ts`: repo, then
+  continuity on the parent or the repo, then load), with the decision as a notice on it; its own chat and standing routine
+  tasks stay its own. The cutover saves instance.yaml `teams` before the agents, so members keep their open tasks.
 - A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` and
   local and third-party ones as `module_services` (`ModuleServiceSpec` and `placement` in `src/kinds`, derived by
   `moduleServices` in `src/modhost/services.ts`); a worker reaches only its own module's service through `services.call`.
