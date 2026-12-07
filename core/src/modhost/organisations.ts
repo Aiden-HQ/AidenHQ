@@ -28,14 +28,15 @@ function clientSecrets(m: Pick<LoadedModule, "manifest">): string[] {
 
 /**
  * The catalogue file as the loaded modules resolve it. An entry that is malformed is left out (one bad entry never hides the
- * others); a client whose module isn't loaded is left out, as legacy left out a disabled module's, and an organisation left
+ * others); a client whose official module isn't loaded is left out, as legacy left out a disabled module's, and an organisation left
  * with no client is not offered.
  */
-export function readOrganisations(file: string, modules: Iterable<Pick<LoadedModule, "name" | "manifest">>): OrgEntry[] {
+export function readOrganisations(file: string, modules: Iterable<Pick<LoadedModule, "name" | "manifest" | "tier">>): OrgEntry[] {
   if (!existsSync(file)) return [];
   const list = z.object({ organisations: z.array(z.unknown()).default([]) }).parse(JSON.parse(readFileSync(file, "utf8"))).organisations;
   const owner = new Map<string, string>();
-  for (const m of modules) for (const s of clientSecrets(m)) owner.set(s, m.name);
+  // Official modules only: a secret name is module-local, so a local or third-party module declaring the same name must not claim it.
+  for (const m of modules) if (m.tier === "official") for (const s of clientSecrets(m)) owner.set(s, m.name);
   return list.flatMap((raw) => {
     const o = Entry.safeParse(raw);
     if (!o.success) return [];
