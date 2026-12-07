@@ -16,7 +16,7 @@ import { fakeVendor } from "../fixtures/fake-source.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
 import { until } from "../until.ts";
 
-// The kernel-side wiring of the Board (#3119): each route answers through the real composition, over HTTP, as a signed-in owner.
+// The kernel-side wiring of the Board: each route answers through the real composition, over HTTP, as a signed-in owner.
 setDefaultTimeout(60_000);
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {

@@ -269,17 +269,6 @@ test("a pinned module installs from its sha", async () => {
   expect(reg.modules.get("gadget")?.tier).toBe("third-party");
   expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { modules: [{ name: "gadget", on: true, running: true, tier: "third-party" }], library: [] } });
 
-  // The marketplace moves on: the module row says so, Update takes it there on or off as it was, and again is refused.
-  expect((await w.call("POST", "/api/modules/:name/update", {}, { name: "gadget" })).body).toMatchObject({ code: "up_to_date" });
-  const moved = mkt.commit({ "gadget/manifest.yaml": manifest("gadget", "description: moved\n") });
-  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: moved }]);
-  expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { modules: [{ name: "gadget", update: moved }] } });
-  expect((await w.call("POST", "/api/modules/:name/update", {}, { name: "gadget" })).status).toBe(200);
-  expect(await w.row("gadget")).toMatchObject({ enabled: true, source: { marketplace: "acme", sha: expect.not.stringMatching(sha) } });
-  expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { modules: [{ name: "gadget", update: null }] } });
-  expect((await w.call("POST", "/api/modules/:name/update", {}, { name: "gadget" })).body).toMatchObject({ code: "up_to_date" });
-  expect((await w.call("POST", "/api/modules/:name/update", {}, { name: "nothing" })).body).toMatchObject({ code: "unknown_module" });
-
   // Turning it off and on keeps its pinned source.
   expect((await w.call("POST", "/api/modules/:name", { on: false }, { name: "gadget" })).status).toBe(200);
   expect(await w.row("gadget")).toMatchObject({ enabled: false, source: { marketplace: "acme", sha } });
@@ -339,6 +328,31 @@ test("a saved marketplace at its sha lists its modules", async () => {
   expect(got.problems.length).toBeGreaterThan(0);
 }, 30_000);
 
+test("an installed module moves to where its marketplace lists it now, and one already there is refused", async () => {
+  const w = await modulesWorld();
+  const mkt = fakeMarketplace();
+  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: mkt.sha }]);
+  expect((await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget" })).status).toBe(200);
+  const before = String((await w.row("gadget"))?.source?.sha);
+  const update = (name: string) => w.call("POST", "/api/modules/:name/update", {}, { name });
+  expect((await update("gadget")).body).toMatchObject({ code: "up_to_date" });
+  expect((await update("nothing")).body).toMatchObject({ code: "unknown_module" });
+  // The marketplace moves on: Update takes the module there, on as it was, and the revision is one Undo can take back.
+  const moved = mkt.commit({ "gadget/manifest.yaml": manifest("gadget", "settings: {}\n") });
+  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: moved }]);
+  expect(await update("gadget")).toMatchObject({ status: 200, body: { revision: expect.any(String) } });
+  const after = await w.row("gadget");
+  expect(after).toMatchObject({ enabled: true, source: { marketplace: "acme", path: "gadget" } });
+  expect(String(after?.source?.sha)).not.toBe(before);
+  expect((await update("gadget")).body).toMatchObject({ code: "up_to_date" });
+  // Off stays off.
+  expect((await w.call("POST", "/api/modules/:name", { on: false }, { name: "gadget" })).status).toBe(200);
+  const evenLater = mkt.commit({ "gadget/manifest.yaml": manifest("gadget", "settings: {}\n# again\n") });
+  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: evenLater }]);
+  expect((await update("gadget")).status).toBe(200);
+  expect(await w.row("gadget")).toMatchObject({ enabled: false });
+}, 60_000);
+
 test("a branch or commit of a marketplace resolves to the commit it names and its date", async () => {
   const w = await modulesWorld();
   const repo = fakeRepo();
@@ -374,8 +388,12 @@ test("a branch or commit of a marketplace resolves to the commit it names and it
   expect(isRefusal(await save(null, 1))).toBe(false);
   expect(await resolve({ url, name: "acme" })).toMatchObject({ status: 200, body: { rev: 2 } });
   expect(await resolve({ url })).toMatchObject({ status: 200, body: { rev: 0 } });
-  expect(await save({ url, sha: first }, 0)).toMatchObject({ code: "stale_base" });
+  // A name in use is refused, so adding never silently replaces a saved source.
   expect(isRefusal(await save({ url, sha: first }, 2))).toBe(false);
+  expect(await resolve({ url, name: "acme" })).toMatchObject({ status: 422, body: { code: "name_taken" } });
+  expect(isRefusal(await save(null, 3))).toBe(false);
+  expect(await save({ url, sha: first }, 0)).toMatchObject({ code: "stale_base" });
+  expect(isRefusal(await save({ url, sha: first }, 4))).toBe(false);
 }, 30_000);
 
 test("the credential helper and local paths reach only a repository the owner named", async () => {

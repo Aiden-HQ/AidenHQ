@@ -53,12 +53,8 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         const mods = rows.map((r) => Row.parse(r));
         const revs = new Map((await d.settings.read(ctx.ws, mods.map((m) => subject(m.name)))).map((r) => [r.key, r.rev]));
         const reg = d.modules.registry(ctx.ws);
-        const mkts = await marketplaces(ctx.ws);
-        const pins = new Map(typeof mkts === "string" ? [] : mkts.map((x) => [x.name, x.at.sha]));
         const modules = mods.map((m) => {
           const loaded = reg?.modules.get(m.name);
-          const from = MarketSource.safeParse(m.source);
-          const now = from.success ? pins.get(from.data.marketplace) : undefined;
           return ModuleRow.parse({
             name: m.name,
             title: loaded?.manifest.title ?? m.name,
@@ -69,9 +65,9 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
             why: m.state === "refused" ? m.why : null,
             source: m.source ?? null,
             rev: revs.get(`module:${m.name}`) ?? 0,
-            update: from.success && now !== undefined && now !== from.data.sha ? now : null,
           });
         });
+        const mkts = await marketplaces(ctx.ws);
         if (typeof mkts === "string") return { modules, library: [], problems: [`marketplaces: ${mkts}`] };
         const { listings, problems } = await browse(d.fetch, mkts, new Set(mods.map((m) => m.name)));
         return { modules, library: listings, problems };
@@ -108,8 +104,10 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         if (bad || !PIN_URL.test(ctx.input.url)) return refuse("invalid", `url: ${bad ?? "an address starting https://"}`);
         const got = await resolveRef(d.fetch, ctx.input.url, ctx.input.ref);
         if ("refused" in got) return refuse("fetch_refused", got.refused);
-        const rev = ctx.input.name ? ((await d.settings.read(ctx.ws, [{ kind: "marketplace" as const, name: ctx.input.name }]))[0]?.rev ?? 0) : 0;
-        return { ...got, rev };
+        const named = ctx.input.name ? (await d.settings.read(ctx.ws, [{ kind: "marketplace" as const, name: ctx.input.name }]))[0] : undefined;
+        // A name in use is moved, never added over: its owner reads a refusal, not the revision that would replace it.
+        if (named && named.value !== null) return refuse("name_taken", `a marketplace named ${ctx.input.name} is already saved`);
+        return { ...got, rev: named?.rev ?? 0 };
       },
     }),
     route({
@@ -118,7 +116,8 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       auth: "session",
       input: NoInput,
       output: SettingsSaved,
-      // Moves an installed module to the commit its marketplace pins now, keeping it on or off: one `module` save, so Undo works.
+      // Moves an installed module to where its marketplace lists it now, keeping it on or off: one `module` save, so Undo works.
+      // A module already there answers `up_to_date`.
       async handle(ctx): Promise<unknown> {
         if (!ctx.user) return noOwner;
         const name = ctx.params.name ?? "";

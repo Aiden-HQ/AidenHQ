@@ -133,7 +133,7 @@ test("aria_suggest keeps her proposal for the page, and aria_config shows it wit
   // The page is served as its MCP Apps resource.
   const p = await x.host.workers.invoke("aria", "page:aria", {}, 10_000);
   expect(p).toMatchObject({ ok: true, value: { contents: [{ uri: "ui://aria/page", mimeType: "text/html;profile=mcp-app" }] } });
-  const html = "ok" in p ? String((p.value as { text: string }).text) : "";
+  const html = "ok" in p ? String((p.value as { contents: { text: string }[] }).contents[0]?.text) : "";
   for (const s of ["Status", "Your week", "Calendars", "In your words", "Nightly tidy-up"]) expect(html).toContain(`"${s}"`);
 }, 90_000);
 

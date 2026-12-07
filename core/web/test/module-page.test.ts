@@ -201,7 +201,7 @@ describe("module page", () => {
 
 // ------------------------------------------------------------------ Modules
 
-const mod = (name: string, over: Record<string, unknown> = {}) => ({ name, title: name.toUpperCase(), description: `${name} module`, tier: "official", on: true, running: true, why: null, source: null, rev: 3, update: null, ...over });
+const mod = (name: string, over: Record<string, unknown> = {}) => ({ name, title: name.toUpperCase(), description: `${name} module`, tier: "official", on: true, running: true, why: null, source: null, rev: 3, ...over });
 const listing = { name: "extra", marketplace: "acme-market", title: "Extra", description: "An extra module", sha: "0123456789abcdef0123456789abcdef01234567" };
 
 describe("Agents › Modules", () => {
@@ -347,19 +347,22 @@ describe("module page Contents", () => {
 });
 
 describe("module page update", () => {
-  it("offers the marketplace's new pin and moves the module there", async () => {
+  it("updates a marketplace module to its marketplace's latest, and says plainly when it is already there", async () => {
     const from = { marketplace: "acme", url: "https://github.com/acme/mods", path: "gadget", sha: "a".repeat(40) };
+    let calls = 0;
     const sent = kernel((p, m) => {
-      if (p === "/api/modules") return { modules: [mod("gadget", { tier: "third-party", source: from, update: "b".repeat(40) })], library: [], problems: [] };
+      if (p === "/api/modules") return { modules: [mod("gadget", { tier: "third-party", source: from })], library: [], problems: [] };
       if (p === "/api/pages") return { pages: [] };
-      if (p === "/api/modules/gadget/update" && m === "POST") return { revision: "rev-u", rev: {} };
+      if (p === "/api/modules/gadget/update" && m === "POST") return calls++ === 0 ? { revision: "rev-u", rev: {} } : answer({ code: "up_to_date", why: "gadget is already at its marketplace's pin" }, 422);
       return undefined;
     });
     const el = await mount(createElement(ModulePage, { name: "gadget", tab: "overview", onSignIn: () => {} }));
-    expect(el.textContent).toContain("bbbbbbbbbb");
-    await act(async () => button(el, "Update").click());
+    await act(async () => button(el, "Update to its marketplace's latest").click());
     await settle();
     expect(sent.filter((s) => s.method === "POST").map((s) => s.path)).toEqual(["/api/modules/gadget/update"]);
+    await act(async () => button(el, "Update to its marketplace's latest").click());
+    await settle();
+    expect(el.textContent).toContain("already at its marketplace's pin");
   });
 });
 

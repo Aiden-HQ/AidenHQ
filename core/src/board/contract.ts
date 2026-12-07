@@ -639,8 +639,6 @@ export const ModuleRow = z.object({
   why: z.string().nullable(),
   source: ModuleSource.nullable(),
   rev: z.number(),
-  /** The commit its marketplace pins now, when that is not the one the module is pinned at: Update moves the module there. */
-  update: z.string().nullable(),
 });
 export type ModuleRow = z.infer<typeof ModuleRow>;
 /** A module a marketplace lists at its pin that isn't installed (the Library). */

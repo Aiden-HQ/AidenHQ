@@ -50,6 +50,7 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
   const s = moduleState(m);
   const mine = pages.filter((p) => p.module === m.name);
   const pin = pinned(m);
+  // Moves the module to where its marketplace lists it now; one already there is answered plainly.
   const update = async () => {
     setUpdating(true);
     setProblem("");
@@ -75,12 +76,6 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
       />
       {sw.dialog}
       {m.why && <Banner tone="danger">{m.why}</Banner>}
-      {problem && <Banner tone="danger">{problem}</Banner>}
-      {m.update && (
-        <Banner action={<Button size="sm" variant="primary" disabled={updating} onClick={() => void update()}>{updating ? "Updating…" : "Update"}</Button>}>
-          Its marketplace now pins <code>{m.update.slice(0, 10)}</code>; this module is at <code>{pin}</code>.
-        </Banner>
-      )}
       <div className="mod-saved"><SavedReceipt live={sw.live} /></div>
       <div>
         <Tabs<ModuleTab> label="Section" value={tab} tabs={TABS} href={(k) => `#/agents/modules/${m.name}${k === "overview" ? "" : `/${k}`}`} />
@@ -115,6 +110,12 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
                   {m.source && "repo" in m.source && <><dt>Source</dt><dd className="mod-source">{m.source.repo}<br />{m.source.path}</dd></>}
                 </dl>
               </Disclosure>
+              {m.source && "marketplace" in m.source && (
+                <div className="mod-update">
+                  <Button size="sm" disabled={updating} onClick={() => void update()}>{updating ? "Checking…" : "Update to its marketplace's latest"}</Button>
+                  {problem && <p role="status">{problem}</p>}
+                </div>
+              )}
             </Card>
           </div>
         </div>
