@@ -1,14 +1,15 @@
 // Legacy tool → what it is in the new core, for a recorded tape. Pure.
 //
 // - `core`: a core tool the new loop runs for real on the replay's database (no recorded result is needed);
-// - `connection`: a connection tool under the same name, served its recorded result when it is a read;
+// - `connection`: a connection tool under the same name, served its recorded result when it is a read; `loose` marks a
+//   read the legacy run made as shell (`gh`): the new agent's call to that tool, whatever its arguments, gets the output;
 // - `input`: covered by the work item's inputs (Intake's routine pages), never called;
 // - `none`: needs no call in the new core (a CLI's own help);
-// - `unmapped`: nothing serves it yet (`gh` and other shell work, tools later phases bring), so its case is incomplete.
+// - `unmapped`: nothing serves it yet (shell work other than `gh` reads, tools later phases bring), so its case is incomplete.
 
 export type Mapped =
   | { kind: "core"; tool: string }
-  | { kind: "connection"; connection: string; tool: string }
+  | { kind: "connection"; connection: string; tool: string; loose?: true }
   | { kind: "input" }
   | { kind: "none" }
   | { kind: "unmapped"; why: string };
@@ -24,6 +25,8 @@ const CORE: Record<string, string> = {
   task_team: "team",
   task_wait: "remind_at",
   task_finish: "task_close",
+  task_cancel: "task_close",
+  fleet_catalog: "team",
   memory_note: "memory_note",
   memory_forget: "memory_forget",
   advisor_ask: "advisor_ask",
@@ -34,25 +37,162 @@ const TASKS = "paperclip_tasks";
 const READ_UTILS = new Set(["cat", "sed", "head", "tail", "ls", "echo", "printf", "cd", "for", "do", "done", "true", "wc"]);
 
 // Report buckets are fixed names, never recorded text: a command or tool outside these lists counts as `other`.
-const SHELL_BUCKETS = new Set(["gh", "git", "curl", "cd", "for", "ls", "cat", "sed", "rg", "grep", "find", "date", "head", "jq", "aidenhq", "python3", "node", "bun", "docker", "ssh"]);
+const SHELL_BUCKETS = new Set(["gh", "git", "curl", "ls", "cat", "sed", "rg", "grep", "find", "head", "jq", "aidenhq", "python3", "node", "bun", "docker", "ssh"]);
 const NAME = /^[a-z][a-z0-9_]{0,40}$/;
 // `aidenhq` subcommands the core's task tools replace (they need no recorded result); others have no replay yet.
 const CLI_TASKS = new Set(["task", "tasks", "routine_events"]);
+// Shell plumbing: moves around, prints or loops, and reads nothing a tool serves. A command made only of it needs no call.
+const PLUMBING = new Set(["cd", "date", "echo", "printf", "export", "env", "true", "mkdir", "sleep", "set", "test", "for", "while", "until", "done", "fi", "if", "[", "[[", "read", "seq"]);
+const KEYWORDS = new Set(["do", "then", "else", "elif", "!", "time", "in"]);
 
-/** A shell command a core tool now covers: reading skill files (`skill_read`) or the legacy CLI's help and task commands. */
+const OFFICIAL = "github_official";
+const GITHUB = "github";
+// `gh <group> <verb>` reads → the github module's tool that answers the same question. Any verb not listed (a write, a
+// view with no tool) stays unmapped.
+const GH_VERBS: Record<string, [string, string]> = {
+  "pr view": [OFFICIAL, "pull_request_read"],
+  "pr diff": [OFFICIAL, "pull_request_read"],
+  "pr checks": [OFFICIAL, "pull_request_read"],
+  "pr status": [OFFICIAL, "pull_request_read"],
+  "pr list": [OFFICIAL, "list_pull_requests"],
+  "issue view": [OFFICIAL, "issue_read"],
+  "issue list": [OFFICIAL, "list_issues"],
+  "run view": [GITHUB, "github_job_log"],
+  "run list": [GITHUB, "github_job_log"],
+  "release list": [OFFICIAL, "list_releases"],
+  "release view": [OFFICIAL, "get_release_by_tag"],
+  "search prs": [OFFICIAL, "search_pull_requests"],
+  "search issues": [OFFICIAL, "search_issues"],
+  "search code": [OFFICIAL, "search_code"],
+  "search commits": [OFFICIAL, "search_commits"],
+  "search repos": [OFFICIAL, "search_repositories"],
+  "repo list": [OFFICIAL, "search_repositories"],
+};
+// `gh api <path>` reads by REST path, first match wins.
+const GH_API: [RegExp, string, string][] = [
+  [/\/pulls\/\d+/, OFFICIAL, "pull_request_read"],
+  [/\/pulls(\?|$)/, OFFICIAL, "list_pull_requests"],
+  [/\/issues\/\d+/, OFFICIAL, "issue_read"],
+  [/\/issues(\?|$)/, OFFICIAL, "list_issues"],
+  [/\/(check-runs|status)(\?|$)/, OFFICIAL, "pull_request_read"],
+  [/\/commits\/[^/?]+(\?|$)/, OFFICIAL, "get_commit"],
+  [/\/(commits|compare)(\/|\?|$)/, OFFICIAL, "list_commits"],
+  [/\/(contents|git\/(trees|blobs))(\/|\?|$)/, OFFICIAL, "get_file_contents"],
+  [/\/branches(\/|\?|$)/, OFFICIAL, "list_branches"],
+  [/\/releases(\/|\?|$)/, OFFICIAL, "list_releases"],
+  [/\/tags(\/|\?|$)/, OFFICIAL, "list_tags"],
+  [/\/actions\//, GITHUB, "github_job_log"],
+  [/^repos\/[^/]+\/[^/]+\/?(\?.*)?$/, OFFICIAL, "search_repositories"],
+  [/^search\/issues/, OFFICIAL, "search_issues"],
+  [/^search\/code/, OFFICIAL, "search_code"],
+];
+// Flags of `gh` that take a value (so the value is not read as the path or the verb).
+const GH_VALUE_FLAGS = new Set(["-R", "--repo", "-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "-q", "--jq", "-t", "--template", "--input", "--hostname", "--cache", "--state", "--limit", "--json", "-L", "-s", "--search", "-A", "--author", "-l", "--label", "-B", "--base", "--head", "-b", "--branch", "-w", "--workflow"]);
+
+/** One shell line as its simple commands' words, quotes removed: pipes keep only their first stage, redirects and `$(` are dropped. */
+function commands(line: string): string[][] {
+  const out: string[][] = [];
+  let words: string[] = [];
+  let word: string | undefined;
+  let quote = "";
+  let filter = false;
+  let skipNext = false;
+  const endWord = () => {
+    if (word === undefined) return;
+    const w = word;
+    word = undefined;
+    if (skipNext) skipNext = false;
+    else if (/^\d?>>?$/.test(w)) skipNext = true;
+    else if (!/^\d?>/.test(w) && !filter && w !== "$") words.push(w);
+  };
+  const endCommand = () => {
+    endWord();
+    if (words.length) out.push(words);
+    words = [];
+    skipNext = false;
+  };
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i] ?? "";
+    if (quote) {
+      if (c === quote) quote = "";
+      else if (c === "\\" && quote === '"' && i + 1 < line.length) word += line[++i] ?? "";
+      else word += c;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+      word ??= "";
+    } else if (c === "\\" && i + 1 < line.length) word = (word ?? "") + (line[++i] ?? "");
+    else if (c === "&" && (word ?? "").endsWith(">")) word += c;
+    else if (c === "|" && line[i + 1] !== "|") {
+      endCommand();
+      filter = true;
+    } else if (c === "|" || c === "&" || c === ";" || c === "\n" || c === "(" || c === ")" || c === "`" || c === "{" || c === "}") {
+      if ((c === "|" || c === "&") && line[i + 1] === c) i++;
+      endCommand();
+      filter = false;
+    } else if (/\s/.test(c)) endWord();
+    else word = (word ?? "") + c;
+  }
+  endCommand();
+  return out;
+}
+
+/** What one simple command is: nothing to serve (plumbing), a `gh` read a github tool answers, or unmapped. */
+function simpleMap(all: string[]): Mapped | undefined {
+  let words = all;
+  for (;;) {
+    const w = words[0] ?? "";
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || KEYWORDS.has(w)) words = words.slice(1);
+    else if (w === "timeout" && /^\d/.test(words[1] ?? "")) words = words.slice(2);
+    else break;
+  }
+  const first = words[0];
+  if (!first || PLUMBING.has(first)) return undefined;
+  if (first === "gh") return ghMap(words.slice(1), all.join(" "));
+  if (first === "aidenhq") {
+    const sub = words[1] ?? "";
+    return !sub || sub.startsWith("-") || sub.startsWith("2>") || CLI_TASKS.has(sub) ? undefined : { kind: "unmapped", why: "shell:aidenhq" };
+  }
+  return { kind: "unmapped", why: SHELL_BUCKETS.has(first) ? `shell:${first}` : "shell:other" };
+}
+
+function ghMap(args: string[], text: string): Mapped {
+  const flags = new Map<string, string>();
+  const positional: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? "";
+    if (a.startsWith("-")) {
+      const [name = "", inline] = a.split(/=(.*)/s);
+      if (inline !== undefined) flags.set(name, inline);
+      else if (GH_VALUE_FLAGS.has(name)) flags.set(name, args[++i] ?? "");
+      else flags.set(name, "");
+    } else positional.push(a);
+  }
+  const unmapped = (why: string): Mapped => ({ kind: "unmapped", why });
+  const found = (c: string, t: string): Mapped => ({ kind: "connection", connection: c, tool: t, loose: true });
+  if (positional[0] === "api") {
+    const method = (flags.get("-X") ?? flags.get("--method") ?? "").toUpperCase();
+    const path = (positional[1] ?? "").replace(/^\//, "");
+    const graphql = path === "graphql";
+    // A body (`-f`, `-F`, `--input`) makes a REST call a POST; a GraphQL query is a read unless it is a mutation.
+    const body = ["-f", "-F", "--field", "--raw-field", "--input"].some((f) => flags.has(f));
+    if ((method && method !== "GET") || (body && !graphql && method !== "GET") || /\bmutation\b/.test(text)) return unmapped("shell:gh_write");
+    const hit = GH_API.find(([re]) => re.test(path));
+    return hit ? found(hit[1], hit[2]) : unmapped("shell:gh");
+  }
+  const hit = GH_VERBS[`${positional[0] ?? ""} ${positional[1] ?? ""}`];
+  return hit ? found(hit[0], hit[1]) : unmapped("shell:gh");
+}
+
+/** A shell command a core tool now covers: reading skill files (`skill_read`), the legacy CLI's help and task commands, and `gh` reads; plumbing around them is ignored. */
 function shellMap(cmd: string): Mapped {
   const words = cmd.split(/[\s;&|()]+/).filter(Boolean);
-  if (words[0] === "aidenhq") {
-    const sub = words[1] ?? "";
-    if (!sub || sub.startsWith("-") || sub.startsWith("2>") || CLI_TASKS.has(sub)) return { kind: "none" };
-    return { kind: "unmapped", why: "shell:aidenhq" };
-  }
   const paths = words.filter((w) => w.includes("/"));
-  const commands = cmd.split(/[;&|]+|\bdo\b|\bthen\b/).map((s) => s.trim().split(/\s+/)[0] ?? "").filter((c) => c && !c.includes("=") && !/^\d?>/.test(c));
-  if (paths.length > 0 && paths.every((p) => p.includes("/skills/")) && commands.every((c) => READ_UTILS.has(c))) return { kind: "core", tool: "skill_read" };
-  const first = words[0] ?? "";
-  if (first.includes("=")) return { kind: "unmapped", why: "shell:env" };
-  return { kind: "unmapped", why: SHELL_BUCKETS.has(first) ? `shell:${first}` : "shell:other" };
+  const heads = cmd.split(/[;&|]+|\bdo\b|\bthen\b/).map((s) => s.trim().split(/\s+/)[0] ?? "").filter((c) => c && !c.includes("=") && !/^\d?>/.test(c));
+  if (paths.length > 0 && paths.every((p) => p.includes("/skills/")) && heads.every((c) => READ_UTILS.has(c))) return { kind: "core", tool: "skill_read" };
+  const maps = commands(cmd).flatMap((c) => simpleMap(c) ?? []);
+  return maps.find((m) => m.kind === "unmapped") ?? maps[0] ?? { kind: "none" };
 }
 
 export function toolMap(name: string, args: unknown): Mapped {

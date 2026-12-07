@@ -158,6 +158,19 @@ function openAtStart(s: Store, from: string): OpenTask[] {
   return [...open.values()];
 }
 
+/** How many eligible jobs of a window have a tape the new core can serve, and why the rest are not: no model call, no database. */
+async function coverageOnly(o: Pick<EvalOptions, "workload" | "from" | "to" | "files">) {
+  const store = await readStore(o.files ?? defaultFiles(STORE_DIR, o.from, o.to));
+  const built = buildCases(store, o.workload, o.from, o.to);
+  return {
+    workload: o.workload,
+    eligible: built.cases.length + built.uncovered.length,
+    covered: built.cases.length,
+    uncovered: count(built.uncovered.map((u) => u.why)),
+    unmapped: count(built.uncovered.flatMap((u) => u.unmapped ?? [])),
+  };
+}
+
 export async function runEval(o: EvalOptions): Promise<Report[]> {
   const log = o.log ?? (() => undefined);
   const files = o.files ?? defaultFiles(STORE_DIR, o.from, o.to);
@@ -258,11 +271,15 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
 
 if (import.meta.main) {
   const { values } = parseArgs({
-    options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" } },
+    options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" }, coverage: { type: "boolean" } },
   });
   const workload = values.workload;
   if (workload !== "intake" && workload !== "aiden") throw new Error("--workload intake|aiden");
   if (!values.from || !values.to) throw new Error("--from YYYY-MM-DD --to YYYY-MM-DD");
+  if (process.argv.includes("--coverage")) {
+    console.log(JSON.stringify(await coverageOnly({ workload, from: values.from, to: values.to })));
+    process.exit(0);
+  }
   const key = evalKey(process.env["OPENROUTER_EVAL_KEY_FILE"]);
   const reports = await runEval({
     workload,

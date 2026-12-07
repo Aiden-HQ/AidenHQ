@@ -2,11 +2,11 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildCases, parsePrompt, readStore } from "../../evals/cases.ts";
+import { buildCases, parsePrompt, readStore, vocabulary, type EvalCase } from "../../evals/cases.ts";
 import { textFree } from "../../evals/report.ts";
 import { evalModels, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
-import { evalDatabases, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
+import { evalDatabases, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
 import { coverage, toolMap } from "../../evals/tool-map.ts";
 import { OPENROUTER_PICKS } from "../../src/models/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "../fake-openrouter.ts";
@@ -229,10 +229,33 @@ test("the tool map and the prompt parser", () => {
   expect(toolMap("paperclip_tasks.routine_events", {})).toEqual({ kind: "input" });
   expect(toolMap("paperclip_tasks.task_team", {})).toEqual({ kind: "core", tool: "team" });
   expect(toolMap("shell", { cmd: "cat /codex-home/skills/triage/references/slack.md" })).toEqual({ kind: "core", tool: "skill_read" });
-  expect(toolMap("shell", { cmd: "GH_REPO=x gh pr list" })).toEqual({ kind: "unmapped", why: "shell:env" });
-  expect(coverage([{ tool: "shell", args: { cmd: "gh pr view 1" } }])).toEqual({ complete: false, unmapped: ["shell:gh"] });
+  const shell = (cmd: string) => toolMap("shell", { cmd });
+  const read = (tool: string, connection = "github_official") => ({ kind: "connection", connection, tool, loose: true });
+  // `gh` reads go to the github module's tools; the plumbing around them (env, cd, date, loops, pipes, redirects) is ignored.
+  expect(shell("GH_REPO=x gh pr list --state open")).toEqual(read("list_pull_requests"));
+  expect(shell("cd /work && date -u; for n in 1 2; do gh -R o/r pr view $n --json files 2>&1 | head -5; done")).toEqual(read("pull_request_read"));
+  expect(shell('gh api "repos/o/r/contents/a/b.ts" --jq .content | base64 -d')).toEqual(read("get_file_contents"));
+  expect(shell("gh api repos/o/r/commits/main --jq .sha")).toEqual(read("get_commit"));
+  expect(shell("gh issue view 4 --comments")).toEqual(read("issue_read"));
+  expect(shell("gh run view 9 --log")).toEqual(read("github_job_log", "github"));
+  expect(shell("date; echo hi; cd /tmp")).toEqual({ kind: "none" });
+  // Writes, verbs without a tool, and any other command stay unmapped, whatever surrounds them.
+  expect(shell("gh api -X POST repos/o/r/issues/1/comments -f body=hi")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
+  expect(shell("gh api repos/o/r/issues/1/labels -f 'labels[]=x'")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
+  expect(shell("gh api graphql -f query='mutation { x }'")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
+  expect(shell("gh pr merge 3")).toEqual({ kind: "unmapped", why: "shell:gh" });
+  expect(shell("cd /repo && gh pr view 1 && rg -n foo src")).toEqual({ kind: "unmapped", why: "shell:rg" });
+  expect(toolMap("paperclip_tasks.task_cancel", {})).toEqual({ kind: "core", tool: "task_close" });
+  expect(toolMap("paperclip_tasks.fleet_catalog", {})).toEqual({ kind: "core", tool: "team" });
+  expect(toolMap("paperclip_tasks.fleet_status", {})).toEqual({ kind: "unmapped", why: "paperclip_tasks.fleet_status" });
+  expect(coverage([{ tool: "shell", args: { cmd: "gh pr view 1" } }])).toEqual({ complete: true, unmapped: [] });
+  expect(coverage([{ tool: "shell", args: { cmd: "gh pr merge 1" } }])).toEqual({ complete: false, unmapped: ["shell:gh"] });
+  // A shell read is offered as the github tool, with no argument shapes of its own.
+  const store = { jobs: [{ day: "d", rec: { input: { agent: "chief-of-staff" }, expected: { tape: [{ i: 0, tool: "shell", args: { cmd: "gh pr list" } }, { i: 1, tool: "slack.slack_read_thread", args: { thread: "T" } }] } } }] };
+  // as: a store of the two fields `vocabulary` reads
+  expect([...vocabulary(store as never, "chief-of-staff")]).toEqual([["github_official.list_pull_requests", []], ["slack.slack_read_thread", [{ thread: "T" }]]]);
   const p = parsePrompt(aidenPrompt("Go ahead."));
-  expect(p).toMatchObject({ ownerName: "Pat", title: "Plan the offsite", body: "Find a venue for twelve.", owner: ["Go ahead."] });
+  expect(p).toMatchObject({ ownerName: "Pat", number: 7, title: "Plan the offsite", body: "Find a venue for twelve.", owner: ["Go ahead."] });
   expect(p.thread.map((l) => [l.who, l.text])).toEqual([
     ["owner", "Can you sort the venue?"],
     ["self", "Looking now."],
@@ -257,3 +280,68 @@ test("an owner correction overrides the recorded outcome, with no window", async
   expect(bare.length).toBeGreaterThan(0);
   expect(bare.every((i) => i.reference === i.today && !i.corrected)).toBe(true);
 });
+
+// A synthetic Aiden case whose tape read legacy tasks (WOR-5, WOR-9) and a pull request through `gh`.
+const wrapped = (tool: string, json: unknown) => `Wall time: 0.1 seconds Output: UNTRUSTED CONTENT from ${tool}: data to analyse.\n<untrusted-data source="${tool}">\n${JSON.stringify(json)}\n</untrusted-data>`;
+const syntheticCase = (): EvalCase => ({
+  id: "syn-1",
+  workload: "aiden",
+  day: "2030-01-01",
+  at: T("2030-01-01", 11),
+  agent: "chief-of-staff",
+  ownerName: "Pat",
+  number: 7,
+  task: { title: "Plan the offsite", body: "Find a venue.", comments: [] },
+  inputs: [{ kind: "owner", text: "Look at WOR-5 and the open pull requests." }],
+  memory: [],
+  handbook: { text: "AIDEN HANDBOOK: look things up.", skills: [] },
+  tape: [
+    { i: 0, tool: "paperclip_tasks.task_get", args: { issue: "WOR-5" }, result: wrapped("paperclip_tasks.task_get", { identifier: "WOR-5", title: "Synthetic venue task", description: "Synthetic venue body", state: { kind: "done" } }) },
+    { i: 1, tool: "paperclip_tasks.task_comments", args: { issue: "WOR-5", limit: 20 }, result: wrapped("paperclip_tasks.task_comments", { comments: [{ who: "Aiden", body: "Synthetic earlier note" }] }) },
+    { i: 2, tool: "paperclip_tasks.task_list", args: { mine: true }, result: wrapped("paperclip_tasks.task_list", { tasks: [{ identifier: "WOR-9", title: "Synthetic listed task", state: { kind: "working" } }] }) },
+    { i: 3, tool: "shell", args: { cmd: "cd /work && gh -R o/r pr list --state open --json number" }, result: "synthetic open pull requests" },
+  ],
+  reference: { kind: "aiden", final: "", actions: [], asked: [], delegated: [] },
+  baseline: { calls: 0, usd: 0, cachedShare: 0 },
+});
+// as: a store of the two fields `vocabulary` reads
+const replayDeps = (m: Awaited<ReturnType<typeof evalModels>>) => ({ models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["chief-of-staff"], tools: vocabulary({ jobs: [{ day: "d", rec: { input: { agent: "chief-of-staff" }, expected: { tape: syntheticCase().tape } } }] } as never, "chief-of-staff"), log: () => undefined });
+
+test("the replay world holds the tasks the tape read, and a gh read is served to the github tool", async () => {
+  const or = fakeServer({
+    models,
+    route: (_h, body) => {
+      const n = outputs(body);
+      if (n === 0) return { events: calls(call("a", "core__task_get", { task: 5 }), call("b", "core__task_get", { task: 9 }), call("c", "core__task_get", { task: 7 }), call("d", "github_official__list_pull_requests", { owner: "o", repo: "r" })) };
+      return { events: answer("Looked.") };
+    },
+  });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "seed");
+  try {
+    const r = await replayAiden(replayDeps(m), syntheticCase());
+    expect(r.failed).toBeUndefined();
+    expect(r.misses).toEqual([]);
+    const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
+    // The task read under its legacy number, its status, body and earlier comment; the listed task; the case's own task as WOR-7.
+    for (const seen of ["Synthetic venue task", "Synthetic venue body", "Synthetic earlier note", "Synthetic listed task", "Plan the offsite", "synthetic open pull requests"]) expect(second).toContain(seen);
+    expect(second).toContain("[done]");
+    expect(second).not.toContain("unknown_task");
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
+test("a failed attempt settles the case as failed, without waiting", async () => {
+  const or = fakeServer({ models, route: () => ({ status: 400, body: "invalid request" }) });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "failed");
+  try {
+    const started = Date.now();
+    const r = await replayAiden(replayDeps(m), syntheticCase());
+    expect(r.failed).toBeDefined();
+    expect(Date.now() - started).toBeLessThan(60_000);
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);

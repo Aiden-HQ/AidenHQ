@@ -54,6 +54,8 @@ export type EvalCase = {
   at: number;
   agent: (typeof AGENTS)[Workload];
   ownerName: string;
+  // The task's legacy number (`WOR-17826` → 17826): the replay files its task under it.
+  number?: number;
   task: { title: string; body: string; comments: Line[] };
   // The work item's new input: the owner's newest words, an agent's request, or Intake's batch.
   inputs: { kind: "owner" | "agent" | "batch"; text?: string; items?: z.infer<typeof BatchItem>[] }[];
@@ -155,7 +157,7 @@ const unfence = (s: string) => {
 const afterPreface = (s: string) => s.replace(/^[^\n]*\n\n/, "").trim();
 
 // `parent`: the task this one is part of; `wake`: why a run without new words started (a due wait, a notice, a resume).
-export type Parsed = { ownerName: string; title: string; body: string; parent?: string; thread: Line[]; owner: string[]; agent: string[]; wake: string[] };
+export type Parsed = { ownerName: string; number?: number; title: string; body: string; parent?: string; thread: Line[]; owner: string[]; agent: string[]; wake: string[] };
 
 // The spans of legacy data blocks (`<<<NAME … NAME>>>`): a heading inside one is data, never structure.
 const fenced = (text: string) => [...text.matchAll(/<<<([A-Z_]+)\n[\s\S]*?\n\1>>>/g)].map((m) => [m.index ?? 0, (m.index ?? 0) + m[0].length] as const);
@@ -163,6 +165,7 @@ const outside = (spans: readonly (readonly [number, number])[], at: number) => !
 
 export function parsePrompt(prompt: string): Parsed {
   const ownerName = /working for (.+?) on task /.exec(prompt)?.[1] ?? /^(.+?) has more to say on this task/.exec(prompt)?.[1] ?? "the owner";
+  const number = /working for .+? on task [A-Z]+-(\d+)\b/.exec(prompt)?.[1];
   const sections: { head: string; text: string }[] = [];
   const spans = fenced(prompt);
   const marks = [...prompt.matchAll(/^## (.+)$/gm)].filter((m) => outside(spans, m.index ?? 0) && HEADINGS.some((h) => h.test(m[1] ?? "")));
@@ -190,6 +193,7 @@ export function parsePrompt(prompt: string): Parsed {
   const wake = sections.filter((x) => WAKES.some((h) => h.test(x.head))).map((x) => `${x.head}\n\n${x.text}`);
   return {
     ownerName,
+    ...(number ? { number: Number(number) } : {}),
     title,
     body,
     ...(parent ? { parent: unfence(afterPreface(parent)) } : {}),
@@ -280,6 +284,7 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
       at: rec.at,
       agent,
       ownerName: p.ownerName,
+      ...(workload === "aiden" && p.number !== undefined ? { number: p.number } : {}),
       task: { title: p.title, body: p.parent ? `${p.body}\n\nThis task is part of:\n${p.parent}` : p.body, comments: p.thread },
       inputs:
         workload === "intake"
@@ -296,16 +301,18 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
   return { cases, uncovered };
 }
 
-/** Each tool the agent called anywhere in the store, with the argument shapes seen: the tools a replay offers it. */
+/** Each connection tool (`<connection>.<tool>`) the agent called anywhere in the store, with the argument shapes seen: the tools a replay offers it. A read recorded as shell has no shapes. */
 export function vocabulary(s: Store, agent: string): Map<string, unknown[]> {
   const seen = new Map<string, unknown[]>();
   for (const { rec } of s.jobs) {
     if (rec.input.agent !== agent) continue;
     for (const c of rec.expected.tape ?? []) {
-      if (toolMap(c.tool, c.args).kind !== "connection") continue;
-      const list = seen.get(c.tool) ?? [];
-      if (list.length < 50) list.push(c.args);
-      seen.set(c.tool, list);
+      const m = toolMap(c.tool, c.args);
+      if (m.kind !== "connection") continue;
+      const name = `${m.connection}.${m.tool}`;
+      const list = seen.get(name) ?? [];
+      if (!m.loose && list.length < 50) list.push(c.args);
+      seen.set(name, list);
     }
   }
   return seen;
