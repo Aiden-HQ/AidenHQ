@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 
 // The one contract shared by the kernel, the launcher and the in-box runner. Every body that crosses a process boundary
@@ -31,6 +32,10 @@ export const ComputerYaml = z
   })
   .strict();
 export type ComputerYaml = z.infer<typeof ComputerYaml>;
+
+// The setup marker's declaration hash (`<commit> <hash>` in /workspace/.aidenhq-setup): a prebuilt repo image writes it and
+// the runner reads it, so setup reruns only when the setup command or its cache-key list changed.
+export const setupDecl = (c: ComputerYaml) => createHash("sha1").update(JSON.stringify([c.setup, c.cache_key ?? null])).digest("hex");
 
 // Every evidence name the declaration has. The caller never narrows it.
 export const declaredEvidence = (c: ComputerYaml): EvidenceName[] => {
@@ -93,6 +98,9 @@ export const AppSpec = z
     env: z.record(EnvName, z.string()),
     // The app's own secrets, AIDENHQ_APP_TOKEN included, read by the caller from the vault: each is the file /run/secrets/<NAME>.
     secrets: z.record(EnvName, z.string()),
+    // The latest time (epoch ms) this generation may replace the running one. An image pull that ends later is refused
+    // (`too_late`): the image is kept, the running generation untouched, and the next start is quick.
+    startBy: z.number().int().positive().optional(),
   })
   .strict();
 export type AppSpec = z.infer<typeof AppSpec>;
@@ -145,9 +153,15 @@ export const LaunchSpec = z.discriminatedUnion("kind", [
       judge: z.string().min(1).optional(),
       timeoutMs: z.number().int().positive(),
       readOnly: z.boolean(),
+      // What the workspace is a snapshot of, for the recipe (AIDENHQ_REPO, AIDENHQ_HEAD).
+      repo: z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/).optional(),
+      head: sha.optional(),
+      // An SBOM of every image a running container uses, and of this check's own, read-only at /aidenhq-images.
+      images: z.literal(true).optional(),
     })
     .strict(),
-  z.object({ kind: z.literal("build"), builder: z.string().min(1), tag: z.string().min(1), timeoutMs: z.number().int().positive() }).strict(),
+  // `base`: an image of the launcher's Docker the Dockerfile builds `FROM base` (laid as an OCI layout: a build box reaches no registry).
+  z.object({ kind: z.literal("build"), builder: z.string().min(1), tag: z.string().min(1), timeoutMs: z.number().int().positive(), base: z.string().min(1).optional() }).strict(),
   z.object({ kind: z.literal("claude"), image: z.string().min(1), limits: Limits }).strict(),
   AppSpec.extend({ kind: z.literal("app") }).strict(),
 ]);
@@ -202,8 +216,10 @@ export const SessionResult = z
   .strict();
 export type SessionResult = z.infer<typeof SessionResult>;
 
+// `verdict` and `result` are the exact text of the check's `verdict.json` and `result.json` (null: not there), so the kernel
+// judges and hashes what the box wrote; a file there but unreadable (a link, too large) is "", which never parses.
 export const CheckResult = z
-  .object({ exitCode: z.number().int().nullable(), timedOut: z.boolean(), verdict: z.unknown().nullable(), result: z.unknown().nullable(), log: z.string() })
+  .object({ exitCode: z.number().int().nullable(), timedOut: z.boolean(), verdict: z.string().nullable(), result: z.string().nullable(), log: z.string() })
   .strict();
 export type CheckResult = z.infer<typeof CheckResult>;
 
@@ -226,6 +242,15 @@ export type RunResult = z.infer<typeof RunResult>;
 // What the launcher POSTs to the kernel's `/sandbox/hint` when a container dies: a hint to look now, never the record.
 export const Hint = z.object({ id: RunId, gen: z.number().int().positive(), exitCode: z.number().int().nullable() }).strict();
 export type Hint = z.infer<typeof Hint>;
+
+// Every prebuilt repo image's tag starts here: such an image is local only, never pulled.
+export const REPO_IMAGE = "aidenhq-repo/";
+
+// Rootless BuildKit, the build kind's builder (legacy services/computer/builder.ts's pin).
+export const BUILDKIT_IMAGE = "docker.io/moby/buildkit:v0.35.1-rootless@sha256:7d02292556e66feea6d2d89b7ec143503b57e4f59a4efc6b7ece8547e4d3e5be";
+
+// The pinned syft the launcher inventories a check's images with (legacy's SBOM pin): the box sees SBOMs, never layers.
+export const SYFT_IMAGE = "anchore/syft:v1.57.1@sha256:03215d0e98b661d0ecbc8575dbc14d65be1743b5de5df6410aecb7e80f95b060";
 
 // The largest request a box may send through the launcher to the kernel (a model call's whole conversation).
 export const BOX_BODY_MAX = 32 * 1024 * 1024;

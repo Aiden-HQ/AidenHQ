@@ -2,7 +2,7 @@ import { Cursor, Item, SourceEvent, type Json, type Page, type ParsedSourceDecl,
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 import { z } from "zod";
-import { append, lockHead } from "../events/index.ts";
+import { append, lockHead, NOTICE_EVENT } from "../events/index.ts";
 import { refuse, type Refusal, type SourceKey, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { classify, deriveEvent, scopeStep, type Disposition, type ScopeEffect, type ScopeEvent, type ScopeState, type Up, type Walk } from "./decide.ts";
@@ -28,6 +28,10 @@ export type CommitInput = Pick<Page, "next" | "done" | "state" | "lost" | "measu
 // What the page transaction needs beyond the rows: the source's declaration (from its load), whether its connection
 // attests, which tables bulk-off keeps writing, and the injected clock.
 export type CommitCtx = { decl: ParsedSourceDecl; attests: boolean; writes(table: string): boolean; now: Date; startedAt?: Date; fetchedAt?: Date };
+
+/** A source event's identity in the log: two accounts of one connection may reuse an id, so the account is part of it. */
+export const eventSourceId = (account: string, e: { id: string; revision?: string | undefined }) =>
+  `${account ? `${encodeURIComponent(account)}/` : ""}${e.revision === undefined ? e.id : `${e.id}:${e.revision}`}`;
 
 export const subjectOf = (k: Pick<SourceKey, "source" | "account" | "scope">) => `${k.source}/${k.account}/${k.scope}`;
 
@@ -102,7 +106,7 @@ export async function saveScope(tx: Tx, ws: WorkspaceId, k: Pick<SourceKey, "sou
 export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effects: ScopeEffect[], ctx: Pick<CommitCtx, "decl" | "now" | "startedAt"> & { rows?: number; measured?: Page["measured"] }) {
   const subject = subjectOf(k);
   for (const e of effects) {
-    if (e.kind === "disposition") await disposition(tx, ws, subject, e.d);
+    if (e.kind === "disposition") await disposition(tx, ws, subject, e.d, { key: k });
     else if (e.kind === "event") {
       const id = `${e.event}:${subject}:${String(e.body.from ?? "")}:${String(e.body.to ?? "")}`;
       await append(tx, ws, { source: "core", sourceId: id, kind: e.event, actor: { kind: "system" }, body: { source: k.source, account: k.account, scope: k.scope, ...e.body } });
@@ -119,22 +123,22 @@ export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effect
       const schema = schemaOf(k.source);
       for (const t of ctx.decl.tables) if (t.scope) await tx.query(`delete from ${ident(schema)}.${ident(t.name)} where workspace_id = $1 and ${ident(t.scope)} = $2`, [ws, k.scope]);
       await tx.query(`delete from ${ident(schema)}.change where workspace_id = $1 and scope = $2`, [ws, k.scope]);
-      await tx.query(`delete from ${ident(schema)}.scope where workspace_id = $1 and scope = $2`, [ws, k.scope]);
       // Done once: a purged scope owes nothing more (a later declaration sets its retire rule again).
       await tx.query("update core.source_scopes set retire = 'keep' where workspace_id = $1 and source = $2 and account = $3 and scope = $4", [ws, k.source, k.account, k.scope]);
     } else if (e.kind === "resolve_window") {
       await tx.query(
-        `update core.dispositions set resolved_at = $5 where workspace_id = $1 and subject = $2 and outcome = 'window_expired' and resolved_at is null
-           and (detail->>'from')::timestamptz >= $3::timestamptz and (detail->>'to')::timestamptz <= $4::timestamptz`,
-        [ws, subject, e.from, e.to, ctx.now],
+        `update core.dispositions set resolved_at = $7 where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and outcome = 'window_expired' and resolved_at is null
+           and (detail->>'from')::timestamptz >= $5::timestamptz and (detail->>'to')::timestamptz <= $6::timestamptz`,
+        [ws, k.source, k.account, k.scope, e.from, e.to, ctx.now],
       );
     }
   }
 }
 
-export async function disposition(tx: Tx, ws: WorkspaceId, subject: string, d: Disposition | { outcome: "too_large" | "invalid_item" | "refused"; why: string; detail: Record<string, Json> }, o: { sourceId?: string; kind?: "source" | "event" } = {}) {
-  await tx.query("insert into core.dispositions (workspace_id, subject_kind, subject, source_id, outcome, why, detail) values ($1, $2, $3, $4, $5, $6, $7)", [
-    ws, o.kind ?? "source", subject, o.sourceId ?? null, d.outcome, d.why, JSON.stringify(d.detail),
+// `key`, when the disposition is about one scope: recovery and Board find it by that key, never by its subject text.
+export async function disposition(tx: Tx, ws: WorkspaceId, subject: string, d: Disposition | { outcome: "too_large" | "invalid_item" | "refused"; why: string; detail: Record<string, Json> }, o: { sourceId?: string; kind?: "source" | "event"; key?: Pick<SourceKey, "source" | "account" | "scope"> } = {}) {
+  await tx.query("insert into core.dispositions (workspace_id, subject_kind, subject, source_id, outcome, why, detail, source, account, scope) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", [
+    ws, o.kind ?? "source", subject, o.sourceId ?? null, d.outcome, d.why, JSON.stringify(d.detail), o.key?.source ?? null, o.key?.account ?? null, o.key?.scope ?? null,
   ]);
 }
 
@@ -191,7 +195,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
   let rows = 0;
   let events = 0;
   let high: Date | null = null;
-  const bad = (why: string, detail: Record<string, Json>) => disposition(tx, ws, subject, { outcome: "invalid_item", why, detail }, { kind: "source" });
+  const bad = (why: string, detail: Record<string, Json>) => disposition(tx, ws, subject, { outcome: "invalid_item", why, detail }, { kind: "source", key });
   for (const raw of page.items) {
     const parsed = Item.safeParse(raw);
     if (!parsed.success) {
@@ -207,7 +211,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
       continue;
     }
     if (item.replace && !validReplace(tables, item.replace)) {
-      await bad("a replace may name only a declared table and its key columns", { table: item.replace.table });
+      await bad("a replace may name only a declared table, its declared columns in `where` and its key columns in `keys`", { table: item.replace.table });
       continue;
     }
     const problem = table && item.row ? rowProblem(table, item.row) : undefined;
@@ -222,7 +226,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
       let appended = 0;
       if (table && item.row && ctx.writes(table.name)) {
         const { baseline } = classify(item, "new", liveSince, silent);
-        ({ up, row: stored } = await upsertIn(tx, ws, schemaOf(key.source), table, item.row, { baseline, history, tombstone: item.tombstone === true }));
+        ({ up, row: stored } = await upsertIn(tx, ws, schemaOf(key.source), table, item.row, { baseline, snapshot: guard.kind === "pass", tombstone: item.tombstone === true }));
       }
       // A history walk reads an older snapshot: it never removes rows the live feed may have added since.
       const r = item.replace;
@@ -236,15 +240,18 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
         const parsed = SourceEvent.parse(ev);
         const { text: _text, data: _data, ...scrubbed } = parsed;
         const e = item.tombstone && item.events ? scrubbed : parsed;
-        if (e.connection !== undefined && e.connection !== key.connection) {
-          await disposition(tx, ws, subject, { outcome: "invalid_item", why: "connection mismatch", detail: { claimed: e.connection, connection: key.connection } }, { sourceId: e.id, kind: "event" });
+        // Only the kernel's notice recorder tells the owner something.
+        if (e.kind === NOTICE_EVENT) {
+          await disposition(tx, ws, subject, { outcome: "invalid_item", why: "reserved event kind", detail: { kind: e.kind } }, { sourceId: e.id, kind: "event" });
           continue;
         }
-        const bare = e.revision === undefined ? e.id : `${e.id}:${e.revision}`;
+        if (e.connection !== undefined && e.connection !== key.connection) {
+          await disposition(tx, ws, subject, { outcome: "invalid_item", why: "connection mismatch", detail: { claimed: e.connection, connection: key.connection } }, { sourceId: e.id, kind: "event", key });
+          continue;
+        }
         const res = await append(tx, ws, {
           source: key.connection,
-          // Two accounts of one connection may reuse an id: the account is part of the event's identity.
-          sourceId: `${key.account ? `${encodeURIComponent(key.account)}/` : ""}${bare}`,
+          sourceId: eventSourceId(key.account, e),
           kind: e.kind,
           actor: { kind: "connector", connection: key.connection, externalId: e.author ?? "", attestedOwner: e.from_owner === true && ctx.attests },
           // The account is host-bound like the connection: the summons it opens is settled as that account.
@@ -266,11 +273,6 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
     const r = await transition(tx, ws, key, scope, { kind: "committed", run: guard.run, walk: guard.walk, next: page.next, done: page.done, high: guard.walk === "live" ? high : null, fetchedAt: ctx.fetchedAt ?? ctx.now, repairing: guard.readCursor?.kind === "token" && guard.readCursor.repair !== undefined, ...(page.lost ? { lost: page.lost } : {}) }, { ...ctx, ...(moduleState ? { moduleState } : {}) });
     // The guard held under the row lock, so a refusal here is a bug: throw, so the rows roll back with it.
     if ("kind" in r) throw new Error(`the page committed but its scope refused the move: ${r.why}`);
-    await tx.query(
-      `insert into ${ident(schemaOf(key.source))}.scope (workspace_id, scope, cursor, baselined_at, updated_at) values ($1, $2, $3, case when $4 then $5::timestamptz end, $5)
-       on conflict (workspace_id, scope) do update set cursor = excluded.cursor, baselined_at = coalesce(${ident(schemaOf(key.source))}.scope.baselined_at, excluded.baselined_at), updated_at = excluded.updated_at`,
-      [ws, key.scope, j(r.live), r.state === "live", ctx.now],
-    );
   } else if (page.position !== undefined) {
     await tx.query("update core.source_accounts set position = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, key.source, key.account, page.position]);
   }
@@ -302,11 +304,13 @@ function rowProblem(t: Table, row: Row): string | undefined {
   return undefined;
 }
 
+// `where` scopes the replace by equality on declared columns (a table keyed by its own id, like a comment, is scoped by the
+// pull request it belongs to); `keys` are the full keys just read.
 function validReplace(tables: Map<string, Table>, r: NonNullable<Item["replace"]>): boolean {
   const t = tables.get(r.table);
   if (!t) return false;
   const keyed = (o: Row) => Object.keys(o).every((c) => t.key.includes(c));
-  return keyed(r.where) && r.keys.every((k) => keyed(k) && t.key.every((c) => k[c] != null));
+  return Object.keys(r.where).every((c) => Object.hasOwn(t.cols, c)) && r.keys.every((k) => keyed(k) && t.key.every((c) => k[c] != null));
 }
 
 const toParam = (t: Table, c: string, v: Json | undefined) => (t.cols[c] === "jsonb" && v != null ? JSON.stringify(v) : (v ?? null));
@@ -314,9 +318,9 @@ const asText = (v: unknown): string | null => (v == null ? null : typeof v === "
 
 // Insert or update one row by key (the legacy store's rule): a new row carries `baseline`; an existing row is rewritten
 // only when a written column differs, bumping `seq`; tracked differences are logged unless the write is a baseline. A
-// history write never revives a deleted row nor overwrites a newer edit. A tombstone logs no text and blanks the row's
-// earlier text revisions, so deleted text stays readable nowhere.
-async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given: Row, o: { baseline: boolean; history: boolean; tombstone: boolean }): Promise<{ up: Upserted; row: Row }> {
+// deleted row comes back only with a newer edit, and a polled write never overwrites a newer edit. A tombstone logs no text
+// and blanks the row's earlier text revisions, so deleted text stays readable nowhere.
+async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given: Row, o: { baseline: boolean; snapshot: boolean; tombstone: boolean }): Promise<{ up: Upserted; row: Row }> {
   const s = ident(schema);
   const textual = (k: string) => t.cols[k] === "text";
   // A tombstone blanks every tracked or searched text column, whether or not the module sent it.
@@ -342,15 +346,13 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
     await tx.query(`INSERT INTO ${s}.${name} (${names}) VALUES ($1, ${cols.map((k, i) => `$${i + 2}::${t.cols[k]}`).join(", ")}, $${cols.length + 2})`, [ws, ...vals, o.baseline]);
     return { up: "new", row };
   }
-  if (o.history) {
-    if (t.deleted && cur[`x_${t.deleted}`] === true && row[t.deleted] !== true) return { up: "same", row };
-    // A delete always lands: only a non-tombstone history write yields to a newer edit.
-    if (t.edited && !o.tombstone) {
-      const had = cur[`x_${t.edited}`];
-      const got = row[t.edited];
-      if (had instanceof Date && (typeof got !== "string" || had > new Date(got))) return { up: "same", row };
-    }
-  }
+  const deleting = o.tombstone || (t.deleted !== undefined && row[t.deleted] === true);
+  const [had, got] = t.edited ? [cur[`x_${t.edited}`], row[t.edited]] : [undefined, undefined];
+  // A deleted row comes back only with an edit at least as new as the one it was deleted at (a restored file). A message
+  // tombstone has no such edit, so a late delivery or an older read never revives deleted text, from any path.
+  if (t.deleted && cur[`x_${t.deleted}`] === true && !deleting && !(had instanceof Date && typeof got === "string" && new Date(got) >= had)) return { up: "same", row };
+  // A polled page is a snapshot read before it commits: it never overwrites a newer edit. A delete always lands.
+  if (o.snapshot && !deleting && had instanceof Date && (typeof got !== "string" || had > new Date(got))) return { up: "same", row };
   const changed = nonKey.filter((k) => cur[`d_${k}`]);
   if (!changed.length) {
     await scrub();
@@ -380,7 +382,8 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
 async function replaceIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, r: NonNullable<Item["replace"]>) {
   const where = Object.keys(r.where);
   const vals = where.map((c) => toParam(t, c, r.where[c]));
-  const eq = where.map((c, i) => `${ident(c)} = $${i + 2}::${t.cols[c]}`);
+  // Null-safe: a `where` of null scopes to the rows whose column is null.
+  const eq = where.map((c, i) => `${ident(c)} IS NOT DISTINCT FROM $${i + 2}::${t.cols[c]}`);
   const rec = t.key.map((c) => `${ident(c)} ${t.cols[c]}`).join(", ");
   const match = t.key.map((c) => `x.${ident(c)} = d.${ident(c)}`).join(" AND ");
   await tx.query(

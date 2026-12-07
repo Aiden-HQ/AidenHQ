@@ -12,14 +12,45 @@ export type GitCache = {
   // their own refs; without the objects `have` already holds. The caller removes the file once sent.
   bundle(repo: string, refs: string[], o?: { have?: string; extra?: string[] }): Promise<{ file: string; done(): void }>;
   has(repo: string, ref: string): Promise<boolean>;
+  // The commit a ref names, or undefined.
+  resolve(repo: string, ref: string): Promise<string | undefined>;
+  // Whether a commit is on one of the repo's own branches: a commit fetched only by its sha (a fork's PR head) is not.
+  reachable(repo: string, sha: string): Promise<boolean>;
   readFile(repo: string, sha: string, path: string): Promise<Buffer | undefined>;
   // Every entry under the folder `dir` at `sha` (fetched first if the cache lacks it), with its path inside `dir`, its
   // git mode, and its size and bytes when it is a regular file; undefined when the commit has no such folder. Past
   // `maxBytes` of files in all, no bytes are read.
   tree(repo: string, sha: string, dir: string, maxBytes: number): Promise<TreeEntry[] | undefined>;
+  // A tar of the tree at `sha` under `prefix` (no `.git`), fetched by its sha if missing. Symbolic links are left out: a box
+  // context carries regular files only, and a link is never followed. The caller removes the file once used.
+  archive(repo: string, sha: string, prefix: string): Promise<{ file: string; done(): void }>;
+  // A session's final state bundle, fetched into `refs/aidenhq/push/<id>` (outside refs/heads, so a fetch never prunes it):
+  // the commit it holds, or undefined when the bundle does not apply. `dropRef` releases it once the push is decided.
+  importBundle(repo: string, file: string, id: string): Promise<string | undefined>;
+  dropRef(repo: string, id: string): Promise<void>;
+  // Whether `head` descends from `base` (both full shas).
+  descends(repo: string, base: string, head: string): Promise<boolean>;
+  // The merge base of `head` and the cached branch `onto`, or null when the branch does not exist or shares nothing.
+  mergeBase(repo: string, head: string, onto: string): Promise<string | null>;
+  // What `head` changes against each of `from` (commits; null: the empty tree): the paths, and the unified diff with
+  // every file's content (a binary one as a base85 patch), cut past `max` characters and never buffered past that. A failed diff throws.
+  publishes(repo: string, head: string, from: (string | null)[], max: number): Promise<{ files: string[]; diff: string; cut: boolean }>;
+  // The remote's tip of exactly this branch, null when it has none.
+  remoteTip(repo: string, branch: string): Promise<string | null>;
+  // Pushes `sha` onto the branch only while the remote still holds `expected` there (null: the branch must not exist).
+  // The caller has checked `sha` descends from `expected`, so the update is a fast-forward of exactly the tip it checked.
+  // `rejected`: the remote refused it and took nothing; `lost`: no definite answer.
+  // One commit on `base` whose tree is base's with the folder `dir` replaced by exactly `files` (path inside `dir` to
+  // text, mode 100644): the same inputs always give the same commit (author and committer `who`, dated one second after
+  // `base`).
+  commitFolder(repo: string, base: string, dir: string, files: Record<string, string>, message: string, who: { name: string; email: string }): Promise<string>;
+  // `notAfter`: a push still queued then is not started (rejected, nothing sent). `gate`: run inside the repo's queue just
+  // before git; a reason refuses the push with nothing sent.
+  push(repo: string, sha: string, branch: string, token: string, expected: string | null, notAfter: number, gate?: () => Promise<string | undefined>): Promise<"pushed" | { refused: string } | { rejected: string } | { lost: string }>;
 };
 
 export const SHA = /^[0-9a-f]{40}$/;
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const GIT_MS = 10 * 60_000;
 const ASKPASS = `#!/bin/sh\ncase "$1" in Username*) echo x-access-token ;; *) printf '%s\\n' "$AIDENHQ_GIT_TOKEN" ;; esac\n`;
 
@@ -51,13 +82,13 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
     GIT_ASKPASS: askpass,
     AIDENHQ_GIT_TOKEN: token,
   });
-  const git = async (repo: string, args: string[], token?: string): Promise<{ code: number; out: Buffer; err: string }> => {
+  const git = async (repo: string, args: string[], token?: string, extra: Record<string, string> = {}): Promise<{ code: number; out: Buffer; err: string }> => {
     // A transfer with no progress for two minutes aborts itself, and git is killed at the deadline; a helper still holding a pipe
     // after that is not waited for, so one stall never holds the repo's queue.
     const p = Bun.spawn(["git", "--git-dir", pathOf(repo), "-c", "credential.helper=", "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=120", ...args], {
       stdout: "pipe",
       stderr: "pipe",
-      env: env(token),
+      env: { ...env(token), ...extra },
       timeout: GIT_MS,
       killSignal: "SIGKILL",
     });
@@ -79,11 +110,33 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
     }
     return { code, out: drained[0] ?? Buffer.alloc(0), err: (drained[1] ?? Buffer.alloc(0)).toString("utf8") };
   };
-  const ok = async (repo: string, args: string[], token?: string): Promise<string> => {
-    const r = await git(repo, args, token);
+  const ok = async (repo: string, args: string[], token?: string, extra?: Record<string, string>): Promise<string> => {
+    const r = await git(repo, args, token, extra);
     // git's own words, with any token it might echo removed.
     if (r.code !== 0) throw new Error(`git ${args[0]} on ${repo} failed: ${(token ? r.err.replaceAll(token, "***") : r.err).trim().slice(0, 300)}`);
     return r.out.toString("utf8").trim();
+  };
+  // A command's stdout up to `max` characters: past that git is killed, so nothing larger is ever held. A failure throws.
+  const capped = async (repo: string, args: string[], max: number): Promise<{ text: string; cut: boolean }> => {
+    const p = Bun.spawn(["git", "--git-dir", pathOf(repo), "-c", "credential.helper=", ...args], { stdout: "pipe", stderr: "ignore", env: env(), timeout: GIT_MS, killSignal: "SIGKILL" });
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    let over = false;
+    // A UTF-8 character is at most four bytes: this many bytes always hold `max` characters.
+    const limit = max * 4 + 4;
+    for await (const c of p.stdout) {
+      parts.push(c);
+      size += c.byteLength;
+      if (size > limit) {
+        over = true;
+        p.kill("SIGKILL");
+        break;
+      }
+    }
+    const code = await p.exited;
+    if (!over && code !== 0) throw new Error(`git ${args[0]} on ${repo} failed (exit ${code})`);
+    const text = Buffer.concat(parts).toString("utf8");
+    return text.length > max || over ? { text: text.slice(0, max), cut: true } : { text, cut: false };
   };
   const has = async (repo: string, rev: string) => (await git(repo, ["rev-parse", "--verify", "-q", `${rev}^{commit}`])).code === 0;
 
@@ -103,6 +156,16 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
   return {
     fetch: fetchRepo,
     has: (repo, ref) => has(repo, ref),
+    async resolve(repo, ref) {
+      const r = await git(repo, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]);
+      const sha = r.out.toString("utf8").trim();
+      return r.code === 0 && SHA.test(sha) ? sha : undefined;
+    },
+    async reachable(repo, sha) {
+      if (!SHA.test(sha)) return false;
+      const r = await git(repo, ["for-each-ref", "--count=1", "--contains", sha, "--format=%(refname)", "refs/heads/"]);
+      return r.code === 0 && r.out.toString("utf8").trim() !== "";
+    },
     bundle: (repo, refs, o = {}) =>
       serial(repo, async () => {
         const extra = (o.extra ?? []).filter((s) => SHA.test(s));
@@ -159,6 +222,123 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       }
       return out;
     },
+    archive: async (repo, sha, prefix) => {
+      if (!SHA.test(sha)) throw new Error(`${sha} is not a full commit sha`);
+      if (!(await has(repo, sha))) await fetchRepo(repo, sha);
+      // The commit's own bytes: the repo's `.gitattributes` may not drop a file from the archive or rewrite one (info/attributes
+      // outranks every in-tree attribute).
+      mkdirSync(join(pathOf(repo), "info"), { recursive: true });
+      writeFileSync(join(pathOf(repo), "info", "attributes"), "* -export-ignore -export-subst -ident -text -eol -filter -working-tree-encoding\n");
+      const tree = await git(repo, ["ls-tree", "-r", "-z", "--full-tree", sha]);
+      if (tree.code !== 0) throw new Error(`git ls-tree on ${repo} failed: ${tree.err.trim().slice(0, 300)}`);
+      const links = tree.out
+        .toString("utf8")
+        .split("\0")
+        .flatMap((e) => (e.startsWith("120000 ") ? [e.slice(e.indexOf("\t") + 1)] : []));
+      const d = mkdtempSync(join(tmp, "a-"));
+      const file = join(d, "tree.tar");
+      try {
+        await ok(repo, ["archive", "--format=tar", `--prefix=${prefix}`, "-o", file, sha, "--", ".", ...links.map((l) => `:(top,literal,exclude)${l}`)]);
+      } catch (e) {
+        rmSync(d, { recursive: true, force: true });
+        throw e;
+      }
+      return { file, done: () => rmSync(d, { recursive: true, force: true }) };
+    },
+    importBundle: (repo, file, id) =>
+      serial(repo, async () => {
+        if (!/^[a-z0-9_-]{1,64}$/.test(id)) return undefined;
+        const ref = `refs/aidenhq/push/${id}`;
+        const r = await git(repo, ["fetch", "-q", "--no-tags", file, `+HEAD:${ref}`]);
+        if (r.code !== 0) return undefined;
+        const sha = (await git(repo, ["rev-parse", "--verify", "-q", `${ref}^{commit}`])).out.toString("utf8").trim();
+        return SHA.test(sha) ? sha : undefined;
+      }),
+    dropRef: (repo, id) =>
+      serial(repo, async () => {
+        if (/^[a-z0-9_-]{1,64}$/.test(id)) await git(repo, ["update-ref", "-d", `refs/aidenhq/push/${id}`]);
+      }),
+    async descends(repo, base, head) {
+      return SHA.test(base) && SHA.test(head) && (await git(repo, ["merge-base", "--is-ancestor", base, head])).code === 0;
+    },
+    async mergeBase(repo, head, onto) {
+      if (!SHA.test(head) || !(await has(repo, `refs/heads/${onto}`))) return null;
+      const mb = (await git(repo, ["merge-base", head, `refs/heads/${onto}`])).out.toString("utf8").trim();
+      return SHA.test(mb) ? mb : null;
+    },
+    async publishes(repo, head, from, max) {
+      if (!SHA.test(head) || from.some((f) => f !== null && !SHA.test(f))) throw new Error("not a commit");
+      const files = new Set<string>();
+      let diff = "";
+      let cut = false;
+      for (const f of from) {
+        // No renames: a file moved counts at both paths.
+        for (const p of (await ok(repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", f ?? EMPTY_TREE, head])).split("\0")) if (p) files.add(p);
+        if (cut) continue;
+        const room = max - diff.length;
+        // `--binary`: a binary file travels whole as a base85 patch, so the diff stays lossless and NUL-free (it is stored
+        // in the write's jsonb args).
+        const d = await capped(repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--binary", f ?? EMPTY_TREE, head], room);
+        diff += d.text;
+        cut = d.cut;
+      }
+      return { files: [...files], diff, cut };
+    },
+    async remoteTip(repo, branch) {
+      const { token } = await codeHost.token(repo, "read");
+      const want = `refs/heads/${branch}`;
+      const out = await ok(repo, ["ls-remote", "--", codeHost.remote(repo), want], token);
+      // ls-remote matches by suffix: only the exact ref counts.
+      for (const line of out.split("\n")) {
+        const [sha, name] = line.split("\t");
+        if (name === want && sha && SHA.test(sha)) return sha;
+      }
+      return null;
+    },
+    commitFolder: (repo, base, dir, files, message, who) =>
+      serial(repo, async () => {
+        if (!SHA.test(base) || !/^[\w.-]+(\/[\w.-]+)*$/.test(dir)) throw new Error("not a commit or folder");
+        const d = mkdtempSync(join(tmp, "c-"));
+        try {
+          const index = { GIT_INDEX_FILE: join(d, "index") };
+          await ok(repo, ["read-tree", base], undefined, index);
+          await ok(repo, ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", dir], undefined, index);
+          for (const [rel, text] of Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1))) {
+            const f = join(d, "blob");
+            writeFileSync(f, text);
+            const oid = await ok(repo, ["hash-object", "-w", "--no-filters", f]);
+            await ok(repo, ["update-index", "--add", "--cacheinfo", `100644,${oid},${dir}/${rel}`], undefined, index);
+          }
+          const tree = await ok(repo, ["write-tree"], undefined, index);
+          const at = `${Number(await ok(repo, ["log", "-1", "--format=%ct", base])) + 1} +0000`;
+          const id = { GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email, GIT_AUTHOR_DATE: at, GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email, GIT_COMMITTER_DATE: at };
+          const msg = join(d, "msg");
+          writeFileSync(msg, message);
+          return await ok(repo, ["commit-tree", tree, "-p", base, "-F", msg], undefined, id);
+        } finally {
+          rmSync(d, { recursive: true, force: true });
+        }
+      }),
+    push: (repo, sha, branch, token, expected, notAfter, gate) =>
+      serial(repo, async () => {
+        if (!SHA.test(sha) || (expected !== null && !SHA.test(expected))) return { rejected: "not a commit" };
+        if (Date.now() > notAfter) return { rejected: "waited too long to start" };
+        // A gate that fails or answers late sends nothing: git starts only within the window.
+        const stop = gate ? await gate().catch((e: unknown) => `the last check before sending failed, so nothing was pushed: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`) : undefined;
+        if (stop) return { refused: stop };
+        if (Date.now() > notAfter) return { rejected: "waited too long to start" };
+        const ref = `refs/heads/${branch}`;
+        const r = await git(repo, ["push", "--porcelain", `--force-with-lease=${ref}:${expected ?? ""}`, "--", codeHost.remote(repo), `${sha}:${ref}`], token);
+        const said = (r.out.toString("utf8") + r.err).replaceAll(token || "\u0000", "***");
+        if (r.code === 0) return "pushed";
+        // Only the ref's porcelain line with an explicit refusal is definite; `[remote failure]` and the rest are not.
+        const refused = said.split("\n").some((l) => {
+          const [flag, refs, summary] = l.split("\t");
+          return flag === "!" && refs?.endsWith(`:${ref}`) && /^\[(rejected|remote rejected)\]/.test(summary ?? "");
+        });
+        if (refused) return { rejected: said.trim().slice(0, 300) };
+        return { lost: said.trim().slice(0, 300) || `git push exited ${r.code}` };
+      }),
     async readFile(repo, sha, path) {
       if (!SHA.test(sha) || path.startsWith("-")) return undefined;
       const r = await git(repo, ["cat-file", "blob", `${sha}:${path}`]);

@@ -21,6 +21,9 @@ connections:
         - telegram_get_message
         - telegram_chat_info
         - telegram_owner
+        - telegram_notices
+        - telegram_updates
+        - telegram_history
       write:
         - telegram_save_draft
       destructive:
@@ -32,9 +35,14 @@ connections:
         - telegram_delete_own
         - telegram_delete_incoming
         - telegram_block_user
+      # The source's own reads: unfenced text, and a read of the feed trims it. A plain `read` grant never reaches a named tool.
+      named:
+        - telegram_notices
+        - telegram_updates
+        - telegram_history
     sends:
       telegram_save_draft:
-        signs: text
+        none: a draft is saved unsent in the owner's own input box and carries no agent signature
       telegram_send:
         signs: text
       telegram_reply:
@@ -52,6 +60,8 @@ connections:
       telegram_block_user:
         none: blocks a sender; it sends no message
     attests: true
+signins:
+  - { id: telegram, label: Telegram, connection: telegram_account, route: {}, missing: "The agents can't read or send your Telegram until it is linked.", stopped: "The agents can't reach your Telegram.", disconnect: true }
 settings:
   telegram_muted:
     title: Muted chats
@@ -75,3 +85,15 @@ setup_flows:
         secret: telegram_api_hash
       - id: pair
         kind: wait
+# The warehouse source: its code reads the connection's feed and history walk, and an agent holding one of `reads` may read its events.
+legacy_import:
+  files: [data/modules/telegram/telegram-live/telegram-live.sqlite]
+worker: { entry: src/worker.ts }
+sources:
+  telegram: { connection: telegram_account, reads: [telegram_read_chat, telegram_get_message] }
+contributes:
+  intake.sources?:
+    - connection: telegram_account
+      prefix: telegram
+      label: Telegram
+      id: telegram

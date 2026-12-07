@@ -1,0 +1,84 @@
+// Loads the real Meetings module beside the real tasks module and stand-ins for the others it names (google and the chief of staff), whose own
+// ports land in their phases. Google's stand-in serves synthetic Meet documents: `doc-1` in two pages, and `doc-rev`,
+// whose text changes after its first read.
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+
+const here = new URL("..", import.meta.url).pathname;
+
+export const TRANSCRIPT = [
+  "Launch review transcript.",
+  "Dana Example: The launch checklist is ready for review.",
+  "Sam Owner: I will send the budget to finance by Friday.",
+  "Dana Example: I will book the venue for the offsite.",
+  "Sam Owner: Agreed, we ship the beta on Monday.",
+].join("\n");
+const DOC_TITLE = "Launch review (2026-12-07 10:00 GMT+04:00) - Transcript";
+
+const GOOGLE_MAIN = `const T = ${JSON.stringify(TRANSCRIPT)};
+const half = Math.floor(T.length / 2);
+let revReads = 0;
+const file = (id, name) => ({ id, name, modifiedTime: "2026-12-07T06:50:00Z", webViewLink: "https://docs.example.test/" + id });
+const read = () => ({ events: [] });
+export default { tools: { google_workspace: {
+  calendar_list_events: read,
+  calendar_get_event: read,
+  drive_list_meeting_documents: () => ({ files: [] }),
+  drive_read_file: (a) => {
+    if (a.id === "doc-1") return a.offset === 0
+      ? { file: file("doc-1", ${JSON.stringify(DOC_TITLE)}), revision: "r1", text: T.slice(0, half), truncated: true, next_offset: half }
+      : { file: file("doc-1", ${JSON.stringify(DOC_TITLE)}), revision: "r1", text: T.slice(half), truncated: false };
+    if (a.id === "doc-rev") {
+      revReads++;
+      const text = revReads === 1 ? T : T + "\\nSam Owner: I will also draft the press note.";
+      return { file: file("doc-rev", ${JSON.stringify(DOC_TITLE)}), revision: "r" + revReads, text, truncated: false };
+    }
+    if (a.id === "doc-notes") return { file: file("doc-notes", "Launch review (2026-12-07 10:00 GMT+04:00) - Notes by Gemini"), revision: "r1", text: "Notes: the beta ships on Monday. Sam Owner sends the budget to finance by Friday.", truncated: false };
+    if (a.id === "doc-empty-notes") return { file: file("doc-empty-notes", "Launch review (2026-12-07 10:00 GMT+04:00) - Notes by Gemini"), revision: "r1", text: "", truncated: false };
+    // A running notes document whose title still names last week's occurrence, edited this week.
+    if (a.id === "doc-weekly") return { file: { ...file("doc-weekly", "Launch review (2026-11-30 10:00 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-07T06:50:00Z" }, revision: "r1", text: "This week: the beta ships on Monday.", truncated: false };
+    if (a.id === "doc-empty") return { file: file("doc-empty", "Untitled - Notes by Gemini"), revision: "r1", text: "", truncated: false };
+    throw new Error("no such file");
+  },
+} } };`;
+
+const STUBS: Record<string, { manifest: string; main?: string; agent?: string; skills?: string[] }> = {
+  google: {
+    manifest: `connections:
+  google_workspace:
+    transport: { kind: worker }
+    tools: { read: [calendar_list_events, calendar_get_event, drive_list_meeting_documents, drive_read_file] }
+worker: { entry: src/main.ts }`,
+    main: GOOGLE_MAIN,
+  },
+  "chief-of-staff": { manifest: `agents:\n  chief-of-staff: { name: Aiden }`, agent: "chief-of-staff" },
+};
+
+function root(): string {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-meetings-"));
+  cpSync(here, join(dir, "meetings"), { recursive: true, filter: (p) => !p.includes("/test") });
+  cpSync(join(here, "../tasks"), join(dir, "tasks"), { recursive: true });
+  for (const [name, s] of Object.entries(STUBS)) {
+    mkdirSync(join(dir, name, "src"), { recursive: true });
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
+    if (s.main) writeFileSync(join(dir, name, "src", "main.ts"), s.main);
+    if (s.agent) {
+      mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });
+      writeFileSync(join(dir, name, "agents", s.agent, "AGENTS.md"), "A stand-in agent.\n");
+    }
+    for (const skill of s.skills ?? []) {
+      mkdirSync(join(dir, name, "skills", skill), { recursive: true });
+      writeFileSync(join(dir, name, "skills", skill, "SKILL.md"), `---\nname: ${skill}\ndescription: A stand-in skill.\n---\nStand-in.\n`);
+    }
+  }
+  return dir;
+}
+
+export async function meetingsWorld(): Promise<HostWorld> {
+  const h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000, review: async () => ({ decision: "approve", reason: "test" }) });
+  const refused = h.host.registry.refused;
+  if (refused.size || !h.host.registry.modules.has("meetings")) throw new Error(`meetings did not load: ${JSON.stringify([...refused])}`);
+  return h;
+}

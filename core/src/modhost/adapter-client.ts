@@ -2,14 +2,14 @@
 // `SendAuth` for exactly that write, signed with the vault's `send_auth_key`; adapters hold only the public key. Every
 // call carries the adapter's own bearer (`adapter_<service>_key`). The client is an `Executor` for `transport.kind:
 // "adapter"` connections: `execute` sends a recorded write once, and `status` asks the adapter's ledger.
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
+import { createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { argsDigest, AUTH_META, canonicalJson, SEND_AUTH_TTL_MS, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer } from "@aidenhq/core-sdk/adapter";
+import { ACCOUNT_TOOL, AccountAnswer, argsDigest, AUTH_META, PAIR_CANCEL_TOOL, PAIR_START_TOOL, PAIR_STATUS_TOOL, PAIR_SUBMIT_TOOL, PairStarted, PairStatus, SEND_AUTH_TTL_MS, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer, UNPAIR_TOOL, writeDigest } from "@aidenhq/core-sdk/adapter";
 import { z } from "zod";
-import type { WorkspaceId } from "../kinds/index.ts";
+import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
-import { agentSignature, SYSTEM_SIGNER, type Executor } from "../writes/index.ts";
+import type { Executor } from "../writes/index.ts";
 import type { Vault } from "./moddb.ts";
 
 /** Where a connection's adapter listens; the updater places adapters in phase 7, tests and the dev host pass their own. */
@@ -26,14 +26,30 @@ export type AdapterClientOpts = {
   ws: WorkspaceId;
   vault: Vault;
   locate(connection: string): AdapterAt | undefined;
-  // The signature template, per workspace (the live `agent_signature` setting).
-  signature(ws: WorkspaceId): string;
   call?: AdapterCall;
   timeoutMs?: number;
   now?: () => number;
 };
+/**
+ * How the owner links their own account (the SDK's `aidenhq_pair_*` tools): the adapter holds the vendor's session and
+ * every code or password goes to it alone. A refusal carries the adapter's own words for the owner, or says it could not be reached.
+ */
+export type AdapterPairing = {
+  start(connection: string, args?: { phone?: string }): Promise<PairStarted | Refusal>;
+  status(connection: string): Promise<PairStatus | Refusal>;
+  /** The two-step password (or any value the step asked for). */
+  submit(connection: string, value: string): Promise<{ ok: true } | Refusal>;
+  cancel(connection: string): Promise<{ ok: true } | Refusal>;
+  /** Signs the account out at the vendor and forgets the session. */
+  unpair(connection: string): Promise<{ ok: true } | Refusal>;
+};
 export type AdapterClient = Executor & {
+  pair: AdapterPairing;
+  /** The account the adapter is signed in as now, or undefined when it is signed out or cannot be reached. */
+  account(connection: string): Promise<string | undefined>;
   status: NonNullable<Executor["status"]>;
+  /** One read tool of an adapter connection, over MCP with the adapter's own bearer; an adapter that cannot be reached is a failure, never a retry. */
+  read(connection: string, tool: string, args: unknown, timeoutMs?: number): Promise<{ ok: true; result: unknown } | { ok: false; error: string }>;
   /** The files an adapter for `service` is given (phase 7 mounts them read-only); created at first use. */
   keys(service: string): { publicKey: string; bearer: string };
 };
@@ -43,6 +59,10 @@ const SEND_AUTH_PUB = "send_auth_key.pub";
 const SERVICE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 // Longer than an adapter's own vendor wait (Telegram's send waits up to 60 s for its confirmation).
 const CALL_MS = 120_000;
+const READ_MS = 30_000;
+// A pairing read answers at once; starting waits for the vendor's first step, and signing out for the vendor's logout.
+const PAIR_READ_MS = 15_000;
+const PAIR_START_MS = 60_000;
 const SETTLE_POLL_MS = 1_000;
 
 const WriteRow = z.object({
@@ -54,8 +74,9 @@ const WriteRow = z.object({
   digest: z.string(),
   effect_key: z.string(),
   state: z.string(),
-  origin: z.object({ kind: z.string(), module: z.string().optional() }).nullable(),
-  agent: z.string().nullable(),
+  origin: z.object({ kind: z.string() }).loose().nullable(),
+  // The signature recorded at intent, which the executor checked: a rename since never changes what the adapter checks.
+  signed: z.object({ field: z.string(), signature: z.string() }).nullable(),
 });
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -97,29 +118,39 @@ function answerText(result: unknown): unknown {
   }
 }
 
-export function adapterClient(o: AdapterClientOpts): AdapterClient {
-  const call = o.call ?? mcpCall;
-  const now = o.now ?? Date.now;
-  const timeoutMs = o.timeoutMs ?? CALL_MS;
-  // Generated at first use and read from the vault on every use, never cached, so every kernel process signs with the
-  // key the vault holds now; the public half is re-derived each time, so it always matches.
+/** The kernel's send key and each adapter's bearer in the vault, generated at first use and read on every use, never cached, so every
+ * kernel process signs with the key the vault holds now; the public half is re-derived each time, so it always matches. The updater
+ * runs `keys` (through `aidenhq provision`) before it mounts these files into an adapter's container. */
+export function adapterKeys(vault: Vault) {
   function privateKey(): KeyObject {
-    if (o.vault.get(SEND_AUTH_KEY) === undefined) {
+    if (vault.get(SEND_AUTH_KEY) === undefined) {
       const { privateKey: k } = generateKeyPairSync("ed25519");
-      o.vault.put(SEND_AUTH_KEY, k.export({ type: "pkcs8", format: "pem" }).toString());
+      vault.put(SEND_AUTH_KEY, k.export({ type: "pkcs8", format: "pem" }).toString());
     }
-    const k = createPrivateKey(z.string().parse(o.vault.get(SEND_AUTH_KEY)));
+    const k = createPrivateKey(z.string().parse(vault.get(SEND_AUTH_KEY)));
     if (k.asymmetricKeyType !== "ed25519") throw new Error(`${SEND_AUTH_KEY} is not an Ed25519 private key: delete it and restart to generate one`);
     const pub = createPublicKey(k).export({ type: "spki", format: "pem" }).toString();
-    if (o.vault.get(SEND_AUTH_PUB) !== pub.trim()) o.vault.put(SEND_AUTH_PUB, pub);
+    if (vault.get(SEND_AUTH_PUB) !== pub.trim()) vault.put(SEND_AUTH_PUB, pub);
     return k;
   }
   function bearer(service: string): string {
     if (!SERVICE.test(service)) throw new Error(`bad adapter service name ${service}`);
     const name = `adapter_${service}_key`;
-    if (o.vault.get(name) === undefined) o.vault.put(name, randomBytes(32).toString("base64url"));
-    return z.string().min(32).parse(o.vault.get(name));
+    if (vault.get(name) === undefined) vault.put(name, randomBytes(32).toString("base64url"));
+    return z.string().min(32).parse(vault.get(name));
   }
+  const keys = (service: string) => {
+    privateKey();
+    return { publicKey: z.string().parse(vault.get(SEND_AUTH_PUB)), bearer: bearer(service) };
+  };
+  return { privateKey, bearer, keys };
+}
+
+export function adapterClient(o: AdapterClientOpts): AdapterClient {
+  const call = o.call ?? mcpCall;
+  const now = o.now ?? Date.now;
+  const timeoutMs = o.timeoutMs ?? CALL_MS;
+  const { privateKey, bearer, keys } = adapterKeys(o.vault);
 
   // Everything before the call: any failure here sent nothing, so it is `failed`, never `unknown`.
   async function prepare(w: Parameters<Executor["execute"]>[0]): Promise<{ at: AdapterAt; row: z.infer<typeof WriteRow>; token: string; bearer: string } | { error: string }> {
@@ -130,18 +161,12 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
     if (!row || row.state !== "sending" || row.connection !== w.connection || row.tool !== w.tool || row.effect_key !== w.effectKey) {
       return { error: "the write is not the one being sent: nothing was sent" };
     }
-    // An adapter holds one session; a write naming an account has no session to choose.
-    if (row.account !== null) return { error: `${w.connection} serves one account: a write naming account ${row.account} is not sent` };
     // The adapter runs the logical args itself; a write approved as a rendered request would run something else.
     if (row.rendered !== null) return { error: `${w.connection} sends the signed args, not a rendered request: nothing was sent` };
-    const digest = createHash("sha256")
-      .update(canonicalJson({ connection: row.connection, tool: row.tool, account: undefined, args: row.args, rendered: undefined }))
-      .digest("hex");
-    if (digest !== row.digest) return { error: "the write changed after it was recorded: nothing was sent" };
-    // The signer the write was signed as (writes' `request`), so the adapter checks the signed field independently; an
-    // owner's own action carries the owner's words unsigned (writes' `unattended`), and its token says so.
-    const owner = row.agent === null && row.origin?.kind === "owner";
-    const name = row.agent ?? (row.origin?.kind === "module" && row.origin.module ? row.origin.module : SYSTEM_SIGNER);
+    if (writeDigest(row) !== row.digest) return { error: "the write changed after it was recorded: nothing was sent" };
+    // The signature the write was signed with (writes' `request`), so the adapter checks the signed field independently;
+    // an owner's own action carries the owner's words unsigned (writes' `unattended`), and its token says so.
+    const owner = row.origin?.kind === "owner";
     const token = signSendAuth(privateKey(), {
       workspace: o.ws,
       writeId: w.writeId,
@@ -150,7 +175,9 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
       tool: row.tool,
       digest: argsDigest(row.args),
       exp: now() + SEND_AUTH_TTL_MS,
-      signature: agentSignature(o.signature(o.ws), name),
+      // The account the write was approved for (fixed at intent): the adapter refuses it once it is signed in as another.
+      ...(row.account !== null ? { account: row.account } : {}),
+      signature: row.signed?.signature ?? "",
       ...(owner ? { owner: true } : {}),
     });
     return { at, row, token, bearer: bearer(at.service) };
@@ -182,18 +209,48 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
 
   async function loadWrite(writeId: string) {
     const { rows } = await o.store.pool.query(
-      `select w.connection, w.tool, w.account, w.args, w.rendered, w.digest, w.effect_key, w.state, w.origin, g.name as agent
-       from core.writes w left join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id
-       where w.workspace_id = $1 and w.id = $2`,
+      "select connection, tool, account, args, rendered, digest, effect_key, state, origin, signed from core.writes where workspace_id = $1 and id = $2",
       [o.ws, writeId],
     );
     return rows[0] === undefined ? undefined : WriteRow.parse(rows[0]);
   }
 
+  // One pairing call. The adapter's tool error is words made for the owner; a call that could not be made says so.
+  async function pairCall<T>(connection: string, tool: string, args: Record<string, unknown>, answer: z.ZodType<T>, timeoutMs: number): Promise<T | Refusal> {
+    const at = o.locate(connection);
+    if (!at) return refuse("no_adapter", `no adapter serves ${connection}: it is not placed on this install`);
+    const r = await call({ url: at.url, bearer: bearer(at.service), tool, args, timeoutMs });
+    if ("error" in r) return refuse("adapter_unreachable", `${connection}'s adapter could not be reached: ${r.error.slice(0, 200)}`);
+    const failed = z.object({ isError: z.literal(true), content: z.array(z.object({ text: z.string().optional() })) }).safeParse(r.result);
+    if (failed.success) return refuse("adapter_refused", (failed.data.content[0]?.text ?? "the adapter refused").slice(0, 300));
+    const a = answer.safeParse(answerText(r.result));
+    return a.success ? a.data : refuse("adapter_unreadable", `${connection}'s adapter answered with something this kernel can't read`);
+  }
+  const done = z.object({ ok: z.literal(true) });
+
   return {
-    keys: (service) => {
-      privateKey();
-      return { publicKey: z.string().parse(o.vault.get(SEND_AUTH_PUB)), bearer: bearer(service) };
+    pair: {
+      start: (c, args = {}) => pairCall(c, PAIR_START_TOOL, args, PairStarted, PAIR_START_MS),
+      status: (c) => pairCall(c, PAIR_STATUS_TOOL, {}, PairStatus, PAIR_READ_MS),
+      submit: (c, value) => pairCall(c, PAIR_SUBMIT_TOOL, { value }, done, PAIR_READ_MS),
+      cancel: (c) => pairCall(c, PAIR_CANCEL_TOOL, {}, done, PAIR_READ_MS),
+      unpair: (c) => pairCall(c, UNPAIR_TOOL, {}, done, PAIR_START_MS),
+    },
+    async account(connection) {
+      const at = o.locate(connection);
+      if (!at) return undefined;
+      const r = await call({ url: at.url, bearer: bearer(at.service), tool: ACCOUNT_TOOL, args: {}, timeoutMs: 10_000 });
+      if (!("result" in r)) return undefined;
+      const a = AccountAnswer.safeParse(answerText(r.result));
+      return a.success ? (a.data.account ?? undefined) : undefined;
+    },
+    keys,
+
+    async read(connection, tool, args, timeout) {
+      const at = o.locate(connection);
+      if (!at) return { ok: false, error: `no adapter serves ${connection}: it is not placed on this install` };
+      const r = await call({ url: at.url, bearer: bearer(at.service), tool, args, timeoutMs: timeout ?? READ_MS });
+      return "result" in r ? { ok: true, result: r.result } : { ok: false, error: r.error };
     },
 
     async execute(w) {

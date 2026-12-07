@@ -31,7 +31,9 @@ export type TaskEffect =
   | { kind: "signal"; wait: string; payload: unknown }
   | { kind: "supersede"; run: string }
   | { kind: "retire_pending"; agent: AgentId }
-  | { kind: "event"; event: string };
+  | { kind: "event"; event: string }
+  // The owner hears of it (recorded through the one notice recorder).
+  | { kind: "notice"; key: string; notice: { kind: "info"; text: string } };
 
 const agentOf = (a: Assignee): AgentId | undefined => ("agent" in a ? a.agent : undefined);
 const closed = (s: Status) => s === "done" || s === "cancelled";
@@ -78,7 +80,7 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
     }
     case "wait_expired": {
       if (t.waiting?.wait !== e.wait) return { state: t, effects: [] };
-      return { state: { ...t, status: "open", waiting: null }, effects: [{ kind: "event", event: "notice.owner" }] };
+      return { state: { ...t, status: "open", waiting: null }, effects: [{ kind: "notice", key: `wait.expired:${e.wait}`, notice: { kind: "info", text: "A question waiting for an answer ran out of time, so the agent carried on without one." } }] };
     }
     case "close": {
       const effects: TaskEffect[] = t.run ? [{ kind: "supersede", run: t.run }] : [];
@@ -126,7 +128,9 @@ export type PendingEvent =
   | { kind: "finished"; run: string; now: Date }
   | { kind: "failed"; run: string; now: Date }
   | { kind: "retry"; now: Date }
-  | { kind: "retire" };
+  | { kind: "retire" }
+  // The owner stopped `run`: its snapshot is abandoned and acked; input that arrived since stays owed.
+  | { kind: "stopped"; run: string; now: Date };
 type PendingEffect =
   | { kind: "spawn"; key: string; item: string; origKey: string }
   | { kind: "open_item"; item: Item }
@@ -192,6 +196,12 @@ export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingS
       const backoffMs = Math.min(60_000 * 2 ** Math.max(0, p.fails - 1), 3_600_000);
       effects.push({ kind: "event", event: "attempt.retry" });
       return { state: { ...p, failedRev: null, dueAt: new Date(e.now.getTime() + backoffMs) }, effects };
+    }
+    case "stopped": {
+      if (e.run !== p.liveRun) return { state: p, effects };
+      if (p.item) effects.push({ kind: "end_item", item: p.item.id, as: "abandoned" });
+      const next = { ...p, acked: p.item?.toRev ?? p.acked, item: null, liveRun: null, failedRev: null };
+      return spawnIfDue(next, e.now, effects);
     }
     case "retire": {
       if (p.item) effects.push({ kind: "end_item", item: p.item.id, as: "abandoned" });

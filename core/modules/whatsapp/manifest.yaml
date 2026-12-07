@@ -21,6 +21,8 @@ connections:
         - whatsapp_get_message
         - whatsapp_chat_info
         - whatsapp_owner
+        - whatsapp_notices
+        - whatsapp_updates
       write:
         - send_notice
       destructive:
@@ -30,6 +32,10 @@ connections:
         - whatsapp_forward
         - whatsapp_edit_own
         - whatsapp_delete_own
+      # The source's own reads: unfenced text, and a read of the feed trims it. A plain `read` grant never reaches a named tool.
+      named:
+        - whatsapp_notices
+        - whatsapp_updates
     sends:
       send_notice:
         none: notices to the owner's own account
@@ -49,6 +55,8 @@ connections:
       send: send_notice
       silent: true
     attests: true
+signins:
+  - { id: whatsapp, label: WhatsApp, connection: whatsapp_account, route: {}, missing: "The agents can't read or send your WhatsApp until it is linked.", stopped: "The agents can't reach your WhatsApp.", disconnect: true, phone: true }
 settings:
   whatsapp_exclude_chats:
     title: Excluded WhatsApp chats
@@ -69,3 +77,15 @@ setup_flows:
     steps:
       - id: pair
         kind: wait
+# The warehouse source: its code reads the connection's feed, and an agent holding one of `reads` may read its events.
+legacy_import:
+  files: [data/modules/whatsapp/whatsapp-live/whatsapp-live.sqlite]
+worker: { entry: src/worker.ts }
+sources:
+  whatsapp: { connection: whatsapp_account, reads: [whatsapp_read_chat, whatsapp_get_message] }
+contributes:
+  intake.sources?:
+    - connection: whatsapp_account
+      prefix: whatsapp
+      label: WhatsApp
+      id: whatsapp

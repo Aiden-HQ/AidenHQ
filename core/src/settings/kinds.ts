@@ -142,13 +142,8 @@ const validCron = (c: string) => {
     return false;
   }
 };
-// A routine runs at most every 15 minutes, as a declared one does (schedule.ts).
-const MIN_GAP_MS = 15 * 60_000;
-const oftenEnough = (c: string) => {
-  // Thousands of upcoming runs cover month ends and midnights, where an irregular pattern bunches up.
-  const runs = new Cron(c, { paused: true }).nextRuns(3000);
-  return runs.every((r, i) => i === 0 || r.getTime() - (runs[i - 1]?.getTime() ?? 0) >= MIN_GAP_MS);
-};
+// Five fields (or an alias like @daily): the minute is the finest grain, where croner would also take a seconds field.
+const fiveFields = (c: string) => c.trim().startsWith("@") || c.trim().split(/\s+/).length === 5;
 const validTz = (tz: string) => {
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: tz });
@@ -158,7 +153,7 @@ const validTz = (tz: string) => {
   }
 };
 const SCHEDULE_SCHEMA = {
-  cron: z.string().max(200).refine(validCron, "not a cron expression").refine((c) => !validCron(c) || oftenEnough(c), "runs more often than every 15 minutes"),
+  cron: z.string().max(200).refine((c) => fiveFields(c) && validCron(c), "not a cron expression"),
   tz: z.string().max(64).refine(validTz, "not a time zone"),
   paused: z.boolean(),
 };

@@ -23,6 +23,8 @@ const AppRow = z.object({ name: z.string(), module: z.string(), owner: z.string(
 export const appSchema = (app: string) => `app_${app.replaceAll("-", "_")}`;
 /** Where the app's caller credential is written for the launcher, in place. */
 export const appTokenSecret = (app: string) => `apps/${app}/AIDENHQ_APP_TOKEN`;
+// How long a starting generation's credential answers before its generation is routed.
+const STAGED_MINUTES = 15;
 const callsOf = (decl: Record<string, unknown>) => z.record(z.string(), z.array(z.string())).catch({}).parse(decl.calls ?? {});
 const sourcesOf = (decl: Record<string, unknown>) => z.array(z.string()).catch([]).parse(decl.sources ?? []);
 
@@ -125,9 +127,44 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     return token;
   }
 
+  // The credential for the generation about to start: staged beside the serving one (both answer) for at most
+  // STAGED_MINUTES, reused when that generation's start is retried (the launcher keeps a generation's first spec).
+  // `activate` makes it the only one once the generation is routed; `discard` withdraws it when it is abandoned.
+  async function stage(app: string, gen: number): Promise<string> {
+    const { rows } = await o.store.pool.query("select next, next_gen from core.app_tokens where workspace_id = $1 and app = $2", [o.ws, app]);
+    const held = o.vault.get(appTokenSecret(app));
+    if (rows[0]?.next_gen === gen && held && sha256(held) === rows[0].next) {
+      await o.store.pool.query(`update core.app_tokens set next_until = now() + interval '${STAGED_MINUTES} minutes' where workspace_id = $1 and app = $2`, [o.ws, app]);
+      return held;
+    }
+    const token = `${PREFIX}${randomBytes(32).toString("base64url")}`;
+    o.vault.put(appTokenSecret(app), token);
+    const r = await o.store.pool.query(
+      `insert into core.app_tokens (workspace_id, app, hash, next, next_gen, next_until)
+       select $1, $2, null, $3, $4, now() + interval '${STAGED_MINUTES} minutes' from core.apps where workspace_id = $1 and name = $2 and enabled
+       on conflict (workspace_id, app) do update set next = excluded.next, next_gen = excluded.next_gen, next_until = excluded.next_until`,
+      [o.ws, app, sha256(token), gen],
+    );
+    if (!r.rowCount) throw new Error(`app ${app} is not enabled`);
+    return token;
+  }
+
   return {
     login: loginOf,
     password,
+    stage,
+    /** The generation was abandoned (stopped without proving itself): its staged credential is withdrawn. */
+    async discard(app: string, gen: number): Promise<void> {
+      await o.store.pool.query("update core.app_tokens set next = null, next_gen = null, next_until = null where workspace_id = $1 and app = $2 and next_gen = $3", [o.ws, app, gen]);
+    },
+    /** The launcher replaced the routed generation with `gen`: an older generation's credential stops working with it. */
+    async replaced(app: string, gen: number): Promise<void> {
+      await o.store.pool.query("update core.app_tokens set hash = null, hash_gen = null where workspace_id = $1 and app = $2 and (hash_gen is null or hash_gen < $3)", [o.ws, app, gen]);
+    },
+    /** The generation is routed: its staged credential becomes the app's only one. */
+    async activate(app: string, gen: number): Promise<void> {
+      await o.store.pool.query("update core.app_tokens set hash = next, hash_gen = next_gen, next = null, next_gen = null, next_until = null where workspace_id = $1 and app = $2 and next_gen = $3", [o.ws, app, gen]);
+    },
     /** After a module's publish: each enabled app's login and schema, and a credential for each app that calls connections. */
     async provision(module: string): Promise<void> {
       for (const a of await rows("and module = $2 and enabled", [module])) {
@@ -181,12 +218,17 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
       if (!token.startsWith(PREFIX)) return undefined;
       const q = tx ?? o.store.pool;
       const hash = sha256(token);
+      // Share-locked in the order a publish takes them (the declaring module's row, then the app's row), never the token
+      // row, so a claim and a revocation are ordered without a deadlock.
+      const mod = await q.query("select a.module from core.app_tokens t join core.apps a on a.workspace_id = t.workspace_id and a.name = t.app where t.workspace_id = $1 and (t.hash = $2 or (t.next = $2 and t.next_until > now()))", [o.ws, hash]);
+      if (!mod.rows[0]) return undefined;
+      await q.query("select 1 from core.modules where workspace_id = $1 and name = $2 for share", [o.ws, String(mod.rows[0].module)]);
       const { rows: found } = await q.query(
         `select a.name, a.module, a.owner, a.decl, g.module as owner_module from core.app_tokens t
            join core.apps a on a.workspace_id = t.workspace_id and a.name = t.app and a.enabled
            join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
            left join core.agents g on g.workspace_id = a.workspace_id and g.key = a.owner
-         where t.workspace_id = $1 and t.hash = $2 for share of a`,
+         where t.workspace_id = $1 and (t.hash = $2 or (t.next = $2 and t.next_until > now())) for share of a`,
         [o.ws, hash],
       );
       const r = found[0];
@@ -210,7 +252,7 @@ export type AppCalls = {
   // Whether the connection lets apps call the tool: its `tools.app` list when it declares one, else every tool.
   open(connection: string, tool: string): boolean;
   // A read as the owner agent (its grants), outside any attempt.
-  read(by: { module: string; agent: string }, call: ToolCall): Promise<ToolResult>;
+  read(by: { module: string; agent: string; app: string }, call: ToolCall): Promise<ToolResult>;
   // The core's module write (`writes.moduleWrite`), as the owner agent with `external` authority.
   write(w: ToolCall & { module: string; agent: string; authority: "external"; key: string; app: { name: string; live(tx: Tx): Promise<Refusal | undefined> } }): Promise<ToolResult>;
   effectKey(app: string, request: string): string;
@@ -262,7 +304,7 @@ export function mountAppCalls(http: Http, d: AppCalls): void {
     let out: ToolResult;
     const headers: Record<string, string> = {};
     if (access === "read") {
-      out = await d.read(by, call);
+      out = await d.read({ ...by, app: who.app }, call);
       const after = await live();
       if (after) return rpcError(id, after.why);
     } else {

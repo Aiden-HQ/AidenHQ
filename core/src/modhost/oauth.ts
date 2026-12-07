@@ -42,9 +42,11 @@ export const StoredToken = z.object({
   auth: z.string().optional(),
 });
 export type StoredToken = z.infer<typeof StoredToken>;
+/** Whether a refresh can be asked for at all: the token holds what `refresh` sends. */
+export const canRefresh = (t: StoredToken): t is StoredToken & { refresh_token: string; token_endpoint: string; client_id: string } => Boolean(t.refresh_token && t.token_endpoint && t.client_id);
 export type Pair = Pick<StoredToken, "access_token" | "refresh_token" | "expires_at" | "scope">;
 
-export type Endpoints = { authorize: string; token: string; registration?: string; device?: string; issuer: string; supported: string[]; offline: boolean; metadata: AuthorizationServerMetadata };
+export type Endpoints = { authorize: string; token: string; registration?: string; device?: string; revoke?: string; issuer: string; supported: string[]; offline: boolean; metadata: AuthorizationServerMetadata };
 export type Client = { id: string; secret?: string };
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -96,11 +98,11 @@ function tracked(net: NetPolicy): { fetchFn: FetchLike; status(): number } {
 }
 
 // The vendor's endpoints and scopes: the MCP server's 401 names its resource metadata, else the well-known paths.
-export async function discover(d: OAuthNet, o: { mcpUrl?: string; headers?: Record<string, string>; resource: boolean; endpoints?: { authorize: string; token: string; device?: string | undefined } }): Promise<Endpoints> {
+export async function discover(d: OAuthNet, o: { mcpUrl?: string; headers?: Record<string, string>; resource: boolean; endpoints?: { authorize: string; token: string; device?: string | undefined; revoke?: string | undefined } }): Promise<Endpoints> {
   if (o.endpoints) {
     const issuer = new URL(o.endpoints.authorize).origin;
     const metadata: AuthorizationServerMetadata = { issuer, authorization_endpoint: o.endpoints.authorize, token_endpoint: o.endpoints.token, response_types_supported: ["code"] };
-    return { authorize: o.endpoints.authorize, token: o.endpoints.token, ...(o.endpoints.device ? { device: o.endpoints.device } : {}), issuer, supported: [], offline: false, metadata };
+    return { authorize: o.endpoints.authorize, token: o.endpoints.token, ...(o.endpoints.device ? { device: o.endpoints.device } : {}), ...(o.endpoints.revoke ? { revoke: o.endpoints.revoke } : {}), issuer, supported: [], offline: false, metadata };
   }
   if (!o.mcpUrl) throw new SignInError("this connection has neither an MCP address nor fixed sign-in endpoints");
   const fetchFn = policyFetch(d.net);
@@ -142,7 +144,7 @@ export async function discover(d: OAuthNet, o: { mcpUrl?: string; headers?: Reco
   const candidates = [...buildDiscoveryUrls(issuer), ...(is.pathname.replace(/\/$/, "") ? [{ url: root, type: "oauth" as const }] : [])];
   // RFC 8414 and OpenID documents carry more than this reads (response_types_supported, jwks_uri, subject_types_supported,
   // ...). Only the fields a sign-in needs are read, so a vendor document missing a field it never uses still connects.
-  type Server = { authorize: string; token: string; registration?: string; device?: string };
+  type Server = { authorize: string; token: string; registration?: string; device?: string; revoke?: string };
   let server: Server | undefined;
   let scopes: string[] | undefined;
   for (const c of candidates) {
@@ -157,7 +159,8 @@ export async function discover(d: OAuthNet, o: { mcpUrl?: string; headers?: Reco
     if (!sameIssuer(said, issuer)) throw new SignInError(`the sign-in server doesn't name its issuer ${issuer.slice(0, 100)}`);
     const registration = str(raw.registration_endpoint);
     const deviceEndpoint = str(raw.device_authorization_endpoint);
-    server = { authorize, token, ...(registration ? { registration } : {}), ...(deviceEndpoint ? { device: deviceEndpoint } : {}) };
+    const revoke = str(raw.revocation_endpoint);
+    server = { authorize, token, ...(registration ? { registration } : {}), ...(deviceEndpoint ? { device: deviceEndpoint } : {}), ...(revoke ? { revoke } : {}) };
     scopes = strings(raw.scopes_supported);
     break;
   }
@@ -179,6 +182,7 @@ export async function discover(d: OAuthNet, o: { mcpUrl?: string; headers?: Reco
     token: server.token,
     ...(server.registration ? { registration: server.registration } : {}),
     ...(server.device ? { device: server.device } : {}),
+    ...(server.revoke && secureUrl(d.net, server.revoke) ? { revoke: server.revoke } : {}),
     issuer,
     supported: (resourceScopes?.length ? resourceScopes : offered).filter((s) => s !== "offline_access"),
     // Without offline_access there may be no refresh token, and the sign-in would end with the first access token.
@@ -272,7 +276,7 @@ export async function exchange(d: OAuthNet, tokenEndpoint: string, o: { code: st
 // A refresh: the new pair, `refused` when the vendor said the grant is dead (the owner must connect again), or a throw
 // for a failure that may pass (a 5xx, a rate limit, a timeout, an answer that fails to parse).
 export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_user"): Promise<Pair | { refused: string }> {
-  if (!t.refresh_token || !t.token_endpoint || !t.client_id) return { refused: "the sign-in has no refresh token" };
+  if (!canRefresh(t)) return { refused: "the sign-in has no refresh token" };
   // A refresh token goes only to an https token endpoint (one saved before this check included).
   if (!secureUrl(d.net, t.token_endpoint)) return { refused: "the saved token endpoint isn't https" };
   const form = new URLSearchParams({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: t.client_id });
@@ -291,6 +295,28 @@ export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_use
   // Otherwise a 2xx answer is read as the pre-SDK code read it: a bad body throws so the sign-in is kept and retried.
   const p = parsePair(r.body, tokenIn);
   return { ...p, refresh_token: p.refresh_token ?? t.refresh_token, scope: p.scope ?? t.scope };
+}
+
+// Revokes the sign-in's grant at the vendor (RFC 7009: the refresh token, which ends the grant, and the access token),
+// at the revocation endpoint its metadata or manifest names. Best effort: true when the vendor took the grant's token,
+// false on any refusal, failure or timeout, never a throw. A vendor with its own dialect (Slack's `auth.revoke`
+// answers 200 with `{ok: false}` on a refusal) is read the same way, since both take the token as a form field.
+export async function revoke(d: OAuthNet, t: StoredToken, endpoint: string, timeoutMs = 8000): Promise<boolean> {
+  if (!secureUrl(d.net, endpoint)) return false;
+  const one = async (token: string, hint: string) => {
+    const form = new URLSearchParams({ token, token_type_hint: hint });
+    if (t.client_id) form.set("client_id", t.client_id);
+    if (t.client_secret) form.set("client_secret", t.client_secret);
+    const r = await tokenRequest(d, endpoint, form);
+    return r.status >= 200 && r.status < 300 && r.body?.ok !== false && typeof r.body?.error !== "string";
+  };
+  // The grant is revoked when its refresh token is (the RFC's way to end it); a grant with none, when its access token is.
+  const attempt = (token: string, hint: string) => one(token, hint).catch(() => false);
+  const timeout = new Promise<false>((resolve) => void setTimeout(() => resolve(false), timeoutMs));
+  const access = attempt(t.access_token, "access_token");
+  const grant = t.refresh_token ? attempt(t.refresh_token, "refresh_token") : access;
+  const [ended] = await Promise.all([Promise.race([grant, timeout]), Promise.race([access, timeout])]);
+  return ended;
 }
 
 // A form POST through the same policy, for the device flow: the status and the JSON object answered.

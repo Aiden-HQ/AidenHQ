@@ -3,8 +3,16 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { toolUnavailable } from "../../src/kinds/index.ts";
 import { loadPrompts, PROMPT_IDS, PROMPTS_DIR } from "../../src/loop/index.ts";
 import { withDb } from "../harness.ts";
+
+test("a catalog tool a model can't call says why", () => {
+  expect(toolUnavailable("mail", "send", { type: "object", properties: { to: { type: "string" } } })).toBeUndefined();
+  expect(toolUnavailable("mail", "send", undefined)).toBeUndefined();
+  expect(toolUnavailable("m".repeat(40), "t".repeat(30), undefined)).toContain("is not 1-64 of a-z");
+  expect(toolUnavailable("mail", "send", { type: "frobnicate" })).toContain("its input schema cannot be read");
+});
 
 test("prompt rev changes with content", () => {
   const shipped = loadPrompts(PROMPTS_DIR);
@@ -38,20 +46,6 @@ async function loopDb() {
   const agent = (await db.store.pool.query("insert into core.agents (workspace_id, key, name, model) values ($1, 'a', 'A', 'm') returning id", [ws])).rows[0].id;
   return { db, ws, agent };
 }
-
-test("loop columns default safely", async () => {
-  const { db, ws, agent } = await loopDb();
-  try {
-    const [a] = (await db.store.pool.query("select handbook, skills, effort, models, max_parallel, chat_task from core.agents where id = $1", [agent])).rows;
-    expect(a).toEqual({ handbook: "", skills: [], effort: null, models: {}, max_parallel: 1, chat_task: null });
-    await db.store.pool.query("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'write')", [ws]);
-    const [t] = (await db.store.pool.query("select description, input_schema, fenced from core.tools where workspace_id = $1", [ws])).rows;
-    expect(t).toEqual({ description: "", input_schema: { type: "object" }, fenced: true });
-    await expect(db.store.pool.query("update core.agents set max_parallel = 11 where id = $1", [agent])).rejects.toThrow();
-  } finally {
-    await db.drop();
-  }
-});
 
 test("memory fact over 500 chars is rejected by the database", async () => {
   const { db, ws, agent } = await loopDb();

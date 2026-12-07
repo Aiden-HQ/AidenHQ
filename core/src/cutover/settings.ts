@@ -34,13 +34,19 @@ async function saveIfDiffers(ctx: StepCtx, subject: Subject, value: unknown): Pr
 
 const ModulesJson = z.array(z.object({ name: z.string(), enabled: z.boolean() }));
 const Instance = z.object({ settings: z.record(z.string(), z.unknown()).optional(), apps: z.record(z.string(), z.unknown()).optional() });
-const GrantsJson = z.object({
+export const GrantsJson = z.object({
   agents: z.record(z.string(), z.object({ key: z.string(), tools: z.record(z.string(), z.array(z.string())).default({}) })).default({}),
   routine_keys: z.record(z.string(), z.string()).default({}),
 });
+/** The connections legacy had: the compiled config's `mcp_servers` and every connection a legacy agent held tools on. */
+export function legacyConnections(root: string, legacy: z.infer<typeof GrantsJson>): Set<string> {
+  const file = join(root, "config/paperclip.yaml");
+  const installed = z.object({ mcp_servers: z.record(z.string(), z.unknown()).optional() }).parse(existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : {});
+  return new Set([...Object.keys(installed.mcp_servers ?? {}), ...Object.values(legacy.agents).flatMap((g) => Object.keys(g.tools))]);
+}
 const AppsYaml = z.object({ apps: z.array(z.object({ name: z.string() })).optional() });
 
-const readJson = <T>(path: string, schema: z.ZodType<T>): T | undefined => (existsSync(path) ? schema.parse(JSON.parse(readFileSync(path, "utf8"))) : undefined);
+export const readJson = <T>(path: string, schema: z.ZodType<T>): T | undefined => (existsSync(path) ? schema.parse(JSON.parse(readFileSync(path, "utf8"))) : undefined);
 
 /** The instance checkout the legacy compile read: `AIDENHQ_INSTANCE_DIR` from the legacy root's `.env`. */
 function instanceDir(root: string): string | undefined {
@@ -111,7 +117,7 @@ const key = (connection: string, tool: string) => `${connection}.${tool}`;
  * A legacy tool as the new core names it: the rename table first, else the same name when the connection has it. A tool
  * neither finds is dropped (and listed by the caller).
  */
-function renamed(connection: string, tool: string, known: Map<string, Set<string>>): { connection: string; tool: string } | undefined {
+export function renamed(connection: string, tool: string, known: Map<string, Set<string>>): { connection: string; tool: string } | undefined {
   const to = TOOL_RENAMES[key(connection, tool)];
   if (to) {
     const at = to.indexOf(".");
@@ -148,8 +154,7 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
   // nothing. A connection legacy never had stays as the new manifests give it.
   // Legacy's installed connections (compiled `mcp_servers`): the compiler drops an agent's empty tool list, so the grants
   // alone cannot tell a connection with no grants from one legacy never had.
-  const installed = z.object({ mcp_servers: z.record(z.string(), z.unknown()).optional() }).parse(existsSync(join(ctx.src.root, "config/paperclip.yaml")) ? Bun.YAML.parse(readFileSync(join(ctx.src.root, "config/paperclip.yaml"), "utf8")) : {});
-  const legacyConnections = new Set([...Object.keys(installed.mcp_servers ?? {}), ...Object.values(legacy.agents).flatMap((g) => Object.keys(g.tools))]);
+  const legacyConns = legacyConnections(ctx.src.root, legacy);
   for (const g of Object.values(legacy.agents)) {
     const agent = agents.get(g.key);
     if (!agent) {
@@ -173,7 +178,7 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
     }
     for (const [k] of held) {
       const [a, connection = ""] = k.split("\0");
-      if (a === agent && legacyConnections.has(connection) && !mine.has(connection)) mine.set(connection, new Set());
+      if (a === agent && legacyConns.has(connection) && !mine.has(connection)) mine.set(connection, new Set());
     }
     for (const [connection, tools] of mine) {
       const has = held.get(`${agent}\0${connection}`) ?? new Set<string>();

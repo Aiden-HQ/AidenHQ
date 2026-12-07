@@ -38,6 +38,7 @@ export const CoreManifest = z
     images: z.record(z.string(), z.string().regex(REF, "an image is not a name@sha256:<digest> reference")),
     foreign: z.record(z.string(), z.unknown()),
     updater: UpdaterDigests,
+    /** How many migrations the release packages (applied out of number order, so a count rather than the highest id). */
     schema: z.number().int().nonnegative(),
     min_from: z.string().regex(CORE_NAME).nullable(),
     upgrade: z.enum(["auto", "manual"]),
@@ -162,9 +163,11 @@ export const dumpDue = (target: CoreManifest, installed: number): boolean => tar
 
 export type Sizes = { free: number; total: number; missingImages: number; dbBytes: number; dumpDue: boolean };
 const RESERVE_MIN = 15_000_000_000;
+/** The disk every host step leaves free: max(15 GB, 10 % of the disk). */
+export const reserveBytes = (total: number): number => Math.max(RESERVE_MIN, Math.ceil(total / 10));
 
 export function preflight(z: Sizes): { ok: true } | { ok: false; why: string } {
-  const reserve = Math.max(RESERVE_MIN, Math.ceil(z.total / 10));
+  const reserve = reserveBytes(z.total);
   const dump = z.dumpDue ? Math.ceil((z.dbBytes * 13) / 10) : 0;
   const need = z.missingImages + dump + reserve;
   if (z.free >= need) return { ok: true };

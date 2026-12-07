@@ -26,9 +26,11 @@
     "scripts",
     "evals",
     "modules/*/src",
-    "modules/*/test"
+    "modules/*/test",
+    "modules/*/recipe"
   ],
   "exclude": [
-    "test/fixtures/modules/broken"
+    "test/fixtures/modules/broken",
+    "modules/code-review/test/recipe"
   ]
 }

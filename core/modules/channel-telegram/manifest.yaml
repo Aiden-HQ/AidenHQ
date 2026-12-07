@@ -5,13 +5,27 @@ title: Chat with Aiden on Telegram
 description: "Chat with Aiden in Telegram through a bot you make with BotFather: type, send photos and files, and decide approvals with one tap. Telegram itself is optional."
 requires:
   - board
+worker:
+  entry: src/worker.ts
+legacy_import:
+  files: [data/modules/channel-telegram/telegram/telegram.sqlite]
 connections:
   telegram_bot:
+    title: Telegram bot
+    why: Lets you chat with Aiden in Telegram; paste the token BotFather gave you to turn it on.
     transport:
       kind: http
       base: https://api.telegram.org
       auth:
         path_token: telegram_notify_bot_token
+        # What the module's own code reads with the bot token; every other Bot API call is a planned write.
+        reads: [getUpdates]
+    # The Bot API's documented refusals that change nothing; a 401 or 403 (a revoked token, the bot blocked) is failed
+    # already, so the notice queue tries the next channel.
+    no_effect:
+      - status: [400]
+        error: "chat not found|chat_id is empty|message is too long|bot was kicked|PEER_ID_INVALID"
+        doc: https://core.telegram.org/bots/api#making-requests
     tools:
       read: []
       write:
@@ -20,8 +34,24 @@ connections:
     sends:
       send_notice:
         none: notices to the owner's own paired chat
+        verify:
+          format: json
+          routes:
+            - POST /bot%3Ctoken%3E/sendMessage
+          only:
+            body: [chat_id, text, disable_web_page_preview]
     channel:
       send: send_notice
+    # The owner's paired private chat is the owner: pairing (`/start <code>`) records which chat that is.
+    attests: true
+# The bot's updates: `listen` long-polls getUpdates and pushes each one; the owner's messages reach the subscriber, which
+# hands them to an agent's chat (src/chat.ts). Pairing codes are redeemed in the same mapping.
+sources:
+  telegram_bot: { connection: telegram_bot }
+subscribes:
+  telegram_bot:
+    handler: owner_chat
+    filter: { kind: [message] }
 setup_flows:
   - id: phone
     label: Aiden on your phone

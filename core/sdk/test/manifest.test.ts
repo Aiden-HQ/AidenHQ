@@ -68,6 +68,9 @@ describe("manifest", () => {
     expect(errorsOf(base({ sources: { demo: { connection: "other" } } })).join("\n")).toContain("names connection other, which this module does not declare");
     expect(errorsOf(base({ sources: { demo: { connection: "demo", reads: ["post"] } } })).join("\n")).toContain("post is not a read tool");
     expect(errorsOf(base({ sources: { "bad-name": { connection: "demo" } } })).join("\n")).toContain("src_<name> schema");
+    // A summon with no reaction is allowed, but two sources on one connection may not both declare summon.
+    expect(errorsOf(base({ sources: { demo: { connection: "demo", summon: {} } } }))).toEqual([]);
+    expect(errorsOf(base({ sources: { one: { connection: "demo", summon: {} }, two: { connection: "demo", summon: { react: "post" } } } })).join("\n")).toContain("both declare summon on connection demo");
   });
 
   test("an unfinished port step is refused naming the key and the fix", () => {
@@ -128,7 +131,8 @@ describe("manifest", () => {
       ["returns: trusted", { connections: { demo: conn({ returns: "trusted" }) } }],
       ["channel", { connections: { demo: conn({ channel: { send: "post" } }) } }],
       ["attests: true", { connections: { demo: conn({ attests: true }) } }],
-      ["provides", { provides: { gate: {} } }],
+      ["provides", { provides: ["publish_facts"] }],
+      ["publish_scope", { publish_scope: { holder_tool: "demo.list" } }],
       ["prompts", { prompts: [{ id: "p", text: "Be brief.", when: { fields: { module: "other" } } }] }],
       ["default_grants", { default_grants: [{ id: "g", tools: ["demo.list"] }] }],
     ];
@@ -176,6 +180,12 @@ describe("manifest", () => {
     const marked = base({ agents: { agent: { name: "Agent" } }, routines: { daily: { ...routine, webhook: "TODO(port): bind it" } } });
     expect(errorsOf(marked).join("\n")).toContain("routines.daily.webhook: unfinished port step");
     expect(errorsOf(base({ agents: { agent: { name: "Agent" } }, routines: { daily: { title: "Daily", agent: "agent", description: "x", concurrency: 3 } } })).join("\n")).toContain("routines.daily.concurrency");
+    expect(errorsOf(base({ agents: { agent: { name: "Agent" } }, routines: { daily: { title: "Daily", agent: "agent", description: "x", concurrency: "queue" } } })).join("\n")).toContain("routines.daily.concurrency");
+  });
+
+  test("an agent key can't be one of the board's page names", () => {
+    for (const key of ["agents", "all", "library", "costs", "flow", "decisions", "hire", "modules", "m"]) expect(errorsOf(base({ agents: { [key]: { name: "Agent" } } })).join("\n")).toContain("page names");
+    expect(errorsOf(base({ agents: { "mailer": { name: "Agent" } } }))).toEqual([]);
   });
 
   test("an agent's models are the per-provider picks, not a legacy allow-list", () => {

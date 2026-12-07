@@ -4,15 +4,45 @@
 import { createHash, createPublicKey, sign, timingSafeEqual, verify, type KeyObject } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { canonicalJson } from "./json.ts";
+import { argsDigest } from "./json.ts";
 import { endsSigned, fieldAt } from "./signature.ts";
 
-export { canonicalJson } from "./json.ts";
+export { argsDigest, canonicalJson, writeDigest } from "./json.ts";
 
 /** The MCP `params._meta` key the kernel's authorization travels in. */
 export const AUTH_META = "aidenhq/auth";
 /** The reserved read tool every adapter answers from its ledger. */
 export const STATUS_TOOL = "aidenhq_status";
+/** The reserved read tool that names the account the adapter is signed in as now: `{ account: string | null }`. */
+export const ACCOUNT_TOOL = "aidenhq_account";
+export const AccountAnswer = z.strictObject({ account: z.string().nullable() });
+// Pairing: how the owner links their own account to an adapter (a QR scanned in the vendor's app, a code typed there, a
+// two-step password). The adapter owns the vendor's session; the kernel only relays these calls, so a login code or
+// password goes to the adapter and nowhere else. They are reserved tool names, never in a manifest's tool lists, so no agent reaches them.
+export const PAIR_START_TOOL = "aidenhq_pair_start";
+export const PAIR_STATUS_TOOL = "aidenhq_pair_status";
+export const PAIR_SUBMIT_TOOL = "aidenhq_pair_submit";
+export const PAIR_CANCEL_TOOL = "aidenhq_pair_cancel";
+/** The adapter signs the account out at the vendor and forgets the session. */
+export const UNPAIR_TOOL = "aidenhq_unpair";
+/** What the owner is to do next: scan `value` as a QR code, type `value` in the vendor's app, or give the password. */
+export const PairStep = z.strictObject({ kind: z.enum(["qr", "code", "password_needed"]), value: z.string().max(4096).optional(), label: z.string().max(200).optional(), hint: z.string().max(200).optional() });
+export type PairStep = z.infer<typeof PairStep>;
+/** `phone`: link by a code typed in the vendor's app for this number, instead of a QR code. */
+export const PairStartArgs = z.strictObject({ phone: z.string().min(1).max(20).optional() });
+/** `expires_in` seconds the step stays good, `interval` seconds between status reads. */
+export const PairStarted = PairStep.extend({ expires_in: z.number().int().positive().optional(), interval: z.number().int().positive().optional() });
+export type PairStarted = z.infer<typeof PairStarted>;
+export const PairStatus = z.strictObject({
+  state: z.enum(["waiting", "linked", "failed"]),
+  /** While waiting: the current step (a QR code refreshes; after a wrong password the step asks again and `why` says so). */
+  step: PairStep.optional(),
+  /** Once linked: the same account `aidenhq_account` answers. */
+  account: z.string().optional(),
+  why: z.string().max(500).optional(),
+});
+export type PairStatus = z.infer<typeof PairStatus>;
+export const PairSubmitArgs = z.strictObject({ value: z.string().min(1).max(256) });
 /** How long an authorization stays valid, in milliseconds. */
 export const SEND_AUTH_TTL_MS = 300_000;
 // Room for every field at its limit, the signature in 4-byte characters, after base64url.
@@ -23,6 +53,7 @@ const text = z.string().min(1).max(512);
  * What the kernel authorizes. `exp` is epoch milliseconds. `signature` is the exact text the tool's signed field must
  * end with (the template rendered for the write's signer): the template is a live setting the adapter cannot know.
  * `owner` marks the owner's own action (a setup button), whose signed field carries the owner's words unsigned.
+ * `account` is the adapter session the write was approved for: the adapter refuses it once it is signed in as another account.
  */
 export const SendAuth = z.strictObject({
   workspace: text,
@@ -34,10 +65,9 @@ export const SendAuth = z.strictObject({
   exp: z.number().int().positive(),
   signature: z.string().max(1_024),
   owner: z.literal(true).optional(),
+  account: text.optional(),
 });
 export type SendAuth = z.infer<typeof SendAuth>;
-
-export const argsDigest = (args: unknown) => createHash("sha256").update(canonicalJson(args)).digest("hex");
 
 /** The kernel's side: `<payload>.<signature>`, both base64url, signed over the payload's exact bytes. */
 export function signSendAuth(privateKey: KeyObject | string, auth: SendAuth): string {
@@ -52,7 +82,7 @@ export function sendAuthKey(pem: KeyObject | string): KeyObject {
   return key;
 }
 
-export type VerifyRefusal = "unsigned" | "bad_signature" | "altered" | "expired" | "no_agent_signature";
+export type VerifyRefusal = "unsigned" | "bad_signature" | "altered" | "expired" | "no_agent_signature" | "wrong_account";
 export type Verified = { ok: true; workspace: string; effectKey: string; writeId: string } | { ok: false; why: VerifyRefusal };
 
 const tokenOf = (meta: unknown): unknown => (meta !== null && typeof meta === "object" ? Object.getOwnPropertyDescriptor(meta, AUTH_META)?.value : undefined);
@@ -74,7 +104,7 @@ function payloadOf(pub: KeyObject, token: string): unknown {
  * `now` is epoch milliseconds. The arguments are hashed as received: a write tool's schema must not add defaults or
  * transform values, or every send reads as `altered`.
  */
-export function verifySend(pub: KeyObject, call: { tool: string; args: unknown; meta: unknown }, o: { workspace: string; connection: string; signs?: string; now: number }): Verified {
+export function verifySend(pub: KeyObject, call: { tool: string; args: unknown; meta: unknown }, o: { workspace: string; connection: string; signs?: string; account?: string | undefined; now: number }): Verified {
   const token = tokenOf(call.meta);
   if (typeof token !== "string" || !token) return { ok: false, why: "unsigned" };
   if (token.length > MAX_TOKEN) return { ok: false, why: "bad_signature" };
@@ -83,6 +113,8 @@ export function verifySend(pub: KeyObject, call: { tool: string; args: unknown; 
   const a = auth.data;
   if (a.workspace !== o.workspace || a.connection !== o.connection || a.tool !== call.tool) return { ok: false, why: "altered" };
   if (o.now >= a.exp) return { ok: false, why: "expired" };
+  // A write approved for one account never goes out from another (the owner relinked while it waited for review).
+  if (a.account !== undefined && a.account !== o.account) return { ok: false, why: "wrong_account" };
   // Arguments with no canonical form (a lone surrogate) can't match any digest the kernel signed.
   const digest = (() => {
     try {
@@ -183,7 +215,7 @@ export const SendAnswer = z.discriminatedUnion("outcome", [
   z.object({ outcome: z.literal("failed"), error: z.string() }),
   z.object({ outcome: z.literal("unknown"), why: z.string() }),
   z.object({ outcome: z.literal("in_flight") }),
-  z.object({ outcome: z.literal("refused"), why: z.enum(["unsigned", "bad_signature", "altered", "expired", "no_agent_signature", "refused"]), reason: z.string().optional() }),
+  z.object({ outcome: z.literal("refused"), why: z.enum(["unsigned", "bad_signature", "altered", "expired", "no_agent_signature", "wrong_account", "refused"]), reason: z.string().optional() }),
 ]);
 export type SendAnswer = z.infer<typeof SendAnswer>;
 export const StatusArgs = z.strictObject({ workspace: text, effectKey: text });
@@ -199,13 +231,13 @@ export const toolResult = (answer: SendAnswer | z.infer<typeof StatusAnswer>) =>
  * The one wrapper around an adapter's write and destructive handlers: refuse, verify, claim, dispatch, record. `dispatch`
  * makes the vendor call and returns `failed` only for a documented no-effect rejection; a throw after it started is `unknown`.
  */
-export function adapterGuard(o: { workspace: string; connection: string; publicKey: KeyObject | string; ledger: EffectLedger; now?: () => number }) {
+export function adapterGuard(o: { workspace: string; connection: string; publicKey: KeyObject | string; ledger: EffectLedger; /** The account the adapter is signed in as now, when it knows. */ account?: () => string | undefined; now?: () => number }) {
   const pub = sendAuthKey(o.publicKey);
   const now = o.now ?? Date.now;
   return {
     async send(tool: string, decl: SendDecl, call: { args: unknown; meta: unknown }, dispatch: (v: { effectKey: string; writeId: string }) => Promise<Outcome>): Promise<SendAnswer> {
       if ("refuse" in decl) return { outcome: "refused", why: "refused", reason: decl.refuse };
-      const v = verifySend(pub, { tool, args: call.args, meta: call.meta }, { workspace: o.workspace, connection: o.connection, ...("signs" in decl ? { signs: decl.signs } : {}), now: now() });
+      const v = verifySend(pub, { tool, args: call.args, meta: call.meta }, { workspace: o.workspace, connection: o.connection, ...("signs" in decl ? { signs: decl.signs } : {}), account: o.account?.(), now: now() });
       if (!v.ok) return { outcome: "refused", why: v.why };
       // Effect keys are unique per workspace, so the ledger keys on both.
       const key = ledgerKey(v.workspace, v.effectKey);
@@ -221,10 +253,46 @@ export function adapterGuard(o: { workspace: string; connection: string; publicK
       o.ledger.finish(key, out);
       return out;
     },
+    /** The account the adapter is signed in as now (the same the guard checks a write against). */
+    account: (): string | undefined => o.account?.(),
     status(args: unknown): z.infer<typeof StatusAnswer> {
       const a = StatusArgs.parse(args);
       return o.ledger.status(ledgerKey(a.workspace, a.effectKey));
     },
+  };
+}
+
+/**
+ * The adapter's pacing of its writes as the owner's own account (a chat service limits an account that sends too fast): at most
+ * `capPerHour` actions an hour in all and one per chat every `gapMs`, kept in a SQLite file so a restart does not forget them.
+ * `take` is synchronous: call it right before the vendor call. It answers the refusal's words, or undefined and the action is counted.
+ */
+export function sendPacer(path: string, o: { capPerHour: number; gapMs: number; now?: () => number }) {
+  const db = new DatabaseSync(path);
+  db.exec("pragma journal_mode = wal; create table if not exists sends (at integer not null, chat text not null, account text not null default '')");
+  // A file written before pacing was kept per account: its rows have no account and count against every account until the hour is out.
+  if (!z.array(z.object({ name: z.string() })).parse(db.prepare("pragma table_info(sends)").all()).some((c) => c.name === "account")) db.exec("alter table sends add column account text not null default ''");
+  const now = o.now ?? Date.now;
+  const q = {
+    prune: db.prepare("delete from sends where at <= ?"),
+    recent: db.prepare("select at from sends where account in (?, '') order by at"),
+    last: db.prepare("select max(at) as at from sends where account in (?, '') and chat = ?"),
+    add: db.prepare("insert into sends (at, chat, account) values (?, ?, ?)"),
+  };
+  const when = (t: number) => new Date(t).toISOString();
+  return {
+    /** `account`: the account being paced, so a newly linked account does not inherit the previous one's hour. */
+    take(chat: string, account = ""): string | undefined {
+      const t = now();
+      q.prune.run(t - 3_600_000);
+      const recent = z.array(z.object({ at: z.number() })).parse(q.recent.all(account));
+      if (recent.length >= o.capPerHour) return `Send cap reached (${o.capPerHour} an hour): try again after ${when(recent[0]!.at + 3_600_000)}.`;
+      const last = z.object({ at: z.number().nullable() }).parse(q.last.get(account, chat)).at;
+      if (last !== null && t - last < o.gapMs) return `Send cap reached (one action per chat every ${o.gapMs / 1000} s): try again after ${when(last + o.gapMs)}.`;
+      q.add.run(t, chat, account);
+      return undefined;
+    },
+    close: () => db.close(),
   };
 }
 
@@ -233,4 +301,34 @@ export function bearerOk(header: string | null | undefined, key: string): boolea
   if (!key || !header?.startsWith("Bearer ")) return false;
   const h = (s: string) => createHash("sha256").update(s).digest();
   return timingSafeEqual(h(header.slice(7)), h(key));
+}
+
+/** The queue's table, for the adapter's store to create (`db.exec(UPDATES_TABLE)`): one definition for every adapter. */
+export const UPDATES_TABLE = "create table if not exists updates (seq integer primary key autoincrement, body text not null)";
+
+/**
+ * The adapter's update queue for the module's source, in the adapter's own SQLite file: ingest `push`es normalized updates, the
+ * `<service>_updates` tool answers `page(after, limit)`. The cursor is the last seq a page ended at. A source passes it back only after
+ * the kernel committed it, so a read with `after` is also the acknowledgement and rows up to it go; a repeat read answers the same page.
+ * Seqs are never reused (AUTOINCREMENT), so a cursor never points at other rows; one ahead of anything the queue held (its file was
+ * replaced) answers `reset` and the source starts over.
+ */
+export function updateFeed(db: DatabaseSync) {
+  const q = {
+    add: db.prepare("insert into updates (body) values (?)"),
+    trim: db.prepare("delete from updates where seq <= ?"),
+    page: db.prepare("select seq, body from updates where seq > ? order by seq limit ?"),
+    head: db.prepare("select coalesce((select seq from sqlite_sequence where name = 'updates'), 0) as head"),
+  };
+  const Row = z.object({ seq: z.number(), body: z.string() });
+  return {
+    push: (update: unknown): void => void q.add.run(JSON.stringify(update)),
+    page(after: number, limit: number): { updates: unknown[]; next: string; reset?: true } {
+      const head = z.object({ head: z.number() }).parse(q.head.get()).head;
+      if (after > head) return { updates: [], next: String(head), reset: true };
+      q.trim.run(after);
+      const rows = z.array(Row).parse(q.page.all(after, limit));
+      return { updates: rows.map((r) => ({ seq: r.seq, ...z.record(z.string(), z.unknown()).parse(JSON.parse(r.body)) })), next: String(rows.at(-1)?.seq ?? after) };
+    },
+  };
 }

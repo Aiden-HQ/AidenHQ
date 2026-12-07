@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
-import { SessionResult, SessionSpec } from "../../launcher/protocol.ts";
+import { SessionResult, SessionSpec, setupDecl } from "../../launcher/protocol.ts";
 import { checkpointer, restore } from "./checkpoint.ts";
 import { gatherEvidence } from "./evidence.ts";
 import { CONTINUE, installSkills, isHarness, loadSession, runHarness, type Harness, type HarnessResult } from "./harness.ts";
@@ -69,9 +69,8 @@ async function syncRepo(spec: SessionSpec) {
   const file = join(OUT, "repo.bundle");
   await download(spec, spec.repo, file, have);
   await git(REPO, ["fetch", "-q", file, "+refs/heads/*:refs/remotes/kernel/*"]);
-  const remote = `refs/remotes/kernel/${spec.branch}`;
-  const exists = (await run(["git", "rev-parse", "--verify", "-q", remote], { cwd: REPO })).code === 0;
-  await git(REPO, ["checkout", "-q", "-f", "-B", spec.branch, exists ? remote : spec.base]);
+  // The commit recorded at launch, never a branch tip that moved since: the session's work is counted from it.
+  await git(REPO, ["checkout", "-q", "-f", "-B", spec.branch, spec.base]);
   for (const other of spec.also) await syncAlso(spec, other);
 }
 
@@ -98,7 +97,7 @@ async function setup(spec: SessionSpec) {
   if (!cmd) return;
   const head = await git(REPO, ["rev-parse", "HEAD"]);
   const keys = spec.computer.cache_key;
-  const decl = createHash("sha1").update(JSON.stringify([cmd, keys ?? null])).digest("hex");
+  const decl = setupDecl(spec.computer);
   const [marked = "", markedDecl = ""] = existsSync(MARKER) ? readFileSync(MARKER, "utf8").trim().split(" ") : [];
   let needed = marked === "" || markedDecl !== decl;
   if (!needed) {
@@ -205,7 +204,9 @@ async function main() {
     const preamble = readFileSync(join(import.meta.dirname, "..", "preamble.md"), "utf8");
     const resume = spec.resumeFrom ? loadSession(STATE) : null;
     const task = [preamble, spec.preamble, spec.prompt].filter((s) => s.trim() !== "").join("\n\n");
-    const prompt = resume ? CONTINUE : spec.resumeFrom ? `${task}\n\n${CONTINUE}` : task;
+    // A relaunch resumes its own interrupted work; a `continue` of an earlier session brings the agent's new instruction.
+    const relaunch = spec.resumeFrom?.sandbox === spec.sandbox;
+    const prompt = relaunch ? (resume ? CONTINUE : `${task}\n\n${CONTINUE}`) : resume ? spec.prompt : task;
     timer = setInterval(() => {
       ticking = ticking.then(() => cp.tick({ final: false })).catch((e) => progress(`checkpoint failed: ${e instanceof Error ? e.message : e}`));
     }, Math.min(CKPT_MIN_MS, 5_000));

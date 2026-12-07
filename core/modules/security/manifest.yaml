@@ -1,0 +1,245 @@
+# Ported from modules/security/module.yaml (phase 3b Task 8). The scanner service is gone: `recipe/scan.ts` runs under the
+# `scan` check, the module's `security_record_scan` settles each pass into mod_security.findings, and the `security`
+# source mirrors it into src_security for agents. Findings the scan files as fix tasks come from the subscriber below.
+protocol: 2
+name: security
+title: Security
+description: Security Watch scans everything you run for known vulnerabilities and files fix tasks; the Red Teamer attacks your own apps and agents and reports what it finds, but never patches.
+requires:
+  - github
+connections:
+  security:
+    transport:
+      kind: worker
+    returns: trusted
+    tools:
+      # scan_status: the last recorded pass and the open findings by severity.
+      read:
+        - scan_status
+      write:
+        # The scan recipe's one way in. No agent is granted it: a check's result reaches it as the module's own work.
+        - security_record_scan
+        # Security Watch's verdict on a finding; the Red Teamer's report of what it broke (a finding and its proof, never a patch).
+        - finding_verdict
+        - security_report
+        # One App Auditor step over the apps the caller lists (off while app_auditor_url is empty).
+        - security_app_audit
+        # The job id an agent's start_vibe_audit returned, so the next step collects its findings.
+        - security_audit_started
+      destructive: []
+    sends:
+      security_record_scan:
+        none: records a scan pass in Security's own store; nothing leaves the workspace
+      finding_verdict:
+        none: records a verdict in Security's own store; nothing leaves the workspace
+      security_report:
+        none: records a report in Security's own store; nothing leaves the workspace
+      security_app_audit:
+        none: collects finished audits of the fleet's own app repos and records their findings; no message leaves the workspace
+      security_audit_started:
+        none: records a job id in Security's own store; nothing leaves the workspace
+  # AppSec's App Auditor through its MCP server behind Cloudflare Access: the address and the service token's client id are
+  # settings, and the client secret is this connection's own credential (nothing in this module's code holds it).
+  app_auditor:
+    title: App Auditor
+    why: Lets Security Watch start and read App Auditor audits of your repos; paste the Cloudflare Access client secret to turn it on.
+    transport:
+      kind: mcp
+      url: ${settings.app_auditor_url}
+      headers:
+        cf-access-client-id: ${settings.app_auditor_cf_client_id}
+      auth:
+        header: cf-access-client-secret
+        secret: app_auditor_cf_client_secret
+    tools:
+      read:
+        - get_job_status
+        - get_findings
+      write:
+        - start_vibe_audit
+      destructive: []
+    sends:
+      start_vibe_audit:
+        none: starts an audit of one of the fleet's own repos in AppSec's tool; no message is sent to anyone
+settings:
+  app_auditor_url:
+    title: App Auditor address
+    default: ""
+    type: url
+  # The Cloudflare Access service token's client id (an identifier, not the secret): the secret is the app_auditor connection's credential.
+  app_auditor_cf_client_id:
+    title: App Auditor client id
+    default: ""
+events:
+  kinds:
+    - security.scan_done
+migrations: true
+setup_flows:
+  - id: app-auditor
+    label: App Auditor
+    steps:
+      - id: app_auditor_cf_client_secret
+        kind: paste
+        secret: app_auditor_cf_client_secret
+worker:
+  entry: src/worker.ts
+# The scan's result is recorded as Security Watch's granted work (its own tool, listed here and nowhere in an agent's grants).
+calls:
+  as: security-watch
+  security: [security_record_scan]
+  app_auditor: [get_job_status, get_findings]
+# Security work (a task Security Watch created or holds, itself or an ancestor) publishes branches and PRs only where
+# security fix PRs may go (a maintained repo that turns them on, or, unlisted, the agents orgs): the kernel enforces it
+# before any push or PR leaves (legacy security-prs.ts).
+publish_scope:
+  holder_tool: security.finding_verdict
+# The mirror of mod_security.findings and zerowire: tables and views are in src/source.ts.
+sources:
+  security:
+    connection: security
+    reads: [scan_status]
+# A new or changed finding files its fix task in code (one per finding, marker finding:<id>).
+subscribes:
+  security:
+    handler: on_finding
+    filter:
+      kind:
+        - security.finding
+# Phase 6's runCheck runs this recipe over the SBOM batch and hands its result file to security_record_scan.
+checks:
+  scan:
+    recipe: recipe
+    argv:
+      - bun
+      - /aidenhq-out/recipe/scan.ts
+    timeout_min: 180
+    title: scan what runs for known vulnerabilities
+    result: true
+agents:
+  security-watch:
+    name: Vik
+    title: Verifies vulnerability scan hits and security news for our stack; files fix tasks.
+    description: Verifies vulnerability scanner hits and security news for the stack, files one fix task per remediation, logs the day's posture for the Fleet Ops digest and tells the owner only what needs their decision.
+    reports_to: chief-of-staff
+    skills:
+      - tasks.delegate-work
+      - tasks.owner-triage
+    connections:
+      apps?:
+        - app_list
+        - app_status
+        - app_view
+        - web_view
+        - warehouse_query
+        - source_new
+        - source_ack
+      security:
+        - scan_status
+        - finding_verdict
+        - security_app_audit
+        - security_audit_started
+      app_auditor:
+        - start_vibe_audit
+        - get_job_status
+        - get_findings
+      maintainer?:
+        - maintainer_config
+    teammate:
+      job: Security
+      sample: 1 high CVE in an image you run. Fix PR ready.
+      staff:
+        - red-teamer?
+      face:
+        hair: short
+        accessory: headband
+        body: shield
+        skin: 8
+        hair_color: 0
+        palette: 8
+    effort: high
+  red-teamer:
+    name: Red Teamer
+    title: Attacks our own apps and agents, reports each finding with a proof of concept; never patches.
+    description: Attacks the fleet's own apps and agents and reports each finding with a reproducible proof of concept and a fix task.
+    model: ~z-ai/glm-flash-latest
+    reports_to: chief-of-staff
+    skills:
+      - tasks.delegate-work
+    connections:
+      apps?:
+        - app_list
+        - app_status
+        - app_view
+        - app_page_canary
+        - app_api
+        - web_view
+        - warehouse_query
+      security:
+        - security_report
+    effort: high
+routines:
+  security-scan:
+    title: Security scan triage
+    agent: security-watch
+    description: |
+      Today is {{date}}. The scanner finished a pass (or this is the daily check). Follow "Each run" in your handbook:
+      triage the new src_security rows since your cursor, verify each new high or critical finding, file fix tasks
+      (deduplicated by finding), tell the owner only what is theirs — a clean triage sends nothing and logs its posture for the Fleet Ops digest — then close this task with counts.
+    concurrency: skip_if_active
+    needs:
+      - apps
+    wake: live
+    event:
+      connection: security
+      resource: "*"
+      kind: security.scan_done
+    schedules:
+      - schedule: 0 10 * * *
+        timezone: ${settings.timezone}
+        label: daily
+  security-weekly:
+    title: Security weekly summary
+    agent: security-watch
+    description: |
+      Today is {{date}}. Follow "Weekly summary" in your handbook: news and advisories for our stack, the week's
+      medium and low findings, open fix tasks; one summary task for the owner, then close this task.
+    concurrency: skip_if_active
+    needs:
+      - apps
+    schedules:
+      - schedule: 0 9 * * 1
+        timezone: ${settings.timezone}
+        label: Monday morning
+  red-team-new:
+    title: Red team new apps and agents
+    agent: red-teamer
+    description: |
+      Today is {{date}}. Follow "Daily pass" in your handbook: diff each app and agent against its last Red team log line
+      and test at the depth the change calls for, under the rules of engagement. Post one log comment with the exact tested
+      shas, then close this task with one line (or "nothing new").
+    concurrency: skip_if_active
+    needs:
+      - apps
+    schedules:
+      - schedule: 0 11 * * *
+        timezone: ${settings.timezone}
+        label: daily
+  red-team-weekly:
+    title: Red team weekly pass
+    agent: red-teamer
+    description: |
+      Today is {{date}}. Follow "Weekly rolling pass" in your handbook: the next targets in rotation, under the rules
+      of engagement; findings with a proof of concept, each filed as a finding task (task_create), with a fix task, and the owner
+      alerted only for an owner-only decision as "Reporting a finding" in the handbook says. Then close this task with counts.
+    concurrency: skip_if_active
+    needs:
+      - apps
+    schedules:
+      - schedule: 0 14 * * 3
+        timezone: ${settings.timezone}
+        label: Wednesday
+labels:
+  - name: security
+    color: "#b91c1c"
+  - name: red-team
+    color: "#7f1d1d"

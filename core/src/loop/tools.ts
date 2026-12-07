@@ -1,13 +1,14 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { append } from "../events/index.ts";
+import { OwnerNotice, recordNotice } from "../events/index.ts";
 import { AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { forget, note } from "../memory/index.ts";
+import { NOTICE_CURSOR, recentNotices } from "../notify/index.ts";
 import { ModelError, modelCall, Turn, type Models, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, PolicyRefused, releaseUnstarted, stampGeneration, TASK_USD, type BilledOpts } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import type { AttemptCtx } from "../work/index.ts";
+import { PRIORITIES, type AttemptCtx } from "../work/index.ts";
 import { toolView } from "./context.ts";
 import { cap, fence, stripHidden } from "./fence.ts";
 import type { Prompts } from "./prompts.ts";
@@ -17,13 +18,16 @@ import type { SkillIndex } from "./skills.ts";
 // The core tools (connection `core`): tasks, reports, memory, skills, reminders, the advisor and fan-out. Each is a
 // local action keyed by its step name, so a replay acts once; reads are steps too, so a replay sees the same answer.
 
-export const ADVICE_MAX = 5;
+// `notify_recent` pages: at most this many notices, whole, in a reply of at most this many characters.
+const RECENT_PAGE = 50;
+const RECENT_PAGE_CHARS = 12_000;
+const RECENT_ENTRY_CHARS = 6_000;
+// Items per fan-out: bounds the combined reply (this many results of FANOUT_RESULT_MAX), which re-enters the run's context whole.
 export const FANOUT_ITEMS = 25;
-const FANOUT_ITEM_CHARS = 8_000;
+// Fan-out calls at once: the host's model concurrency.
 export const FANOUT_AT_ONCE = 8;
 export const CHECK_AFTER_MS = 30 * 60_000;
-const QUESTION_MAX = 2_000;
-const ADVICE_CONTEXT_MAX = 24_000;
+// What re-enters the run's context: an answer, a fan-out result and a task list are each trimmed so one tool result can't fill the window.
 const ADVICE_MAX_CHARS = 6_000;
 const FANOUT_RESULT_MAX = 2_000;
 const LIST_MAX = 50;
@@ -45,7 +49,7 @@ export type ToolEnv = {
   scope: string[] | null;
   taskSince?: Date;
   // Rebuilt in the same order on every replay, so they count what the journal holds.
-  counters: { advice: number; created: number };
+  counters: { created: number };
 };
 // `error` marks the core's own typed error, which is never fenced; anything else a fenced tool returns is.
 type CoreResult = { text: string; error?: true; close?: Status; note?: string };
@@ -58,13 +62,20 @@ const Schemas = {
     assignee: z.union([z.literal("owner"), z.object({ agent: z.string().min(1) })]),
     project: z.string().optional(),
     markers: z.array(z.string().min(1).max(300)).max(10).optional(),
+    priority: z.enum(PRIORITIES).optional(),
   }),
   task_comment: z.object({ task: Num.optional(), body: z.string().min(1).max(20_000) }),
   report: z.object({ body: z.string().min(1).max(20_000) }),
   team: z.object({}),
-  notify: z.object({ kind: z.enum(["alert", "info"]), text: z.string().min(1).max(4_000) }),
+  notify: z.object(OwnerNotice.shape),
+  // `before`: the `more_before` of the previous page.
+  notify_recent: z.object({ before: z.string().regex(NOTICE_CURSOR, "before is the more_before of an earlier page").optional() }),
   task_assign: z.object({ task: Num, to: z.string().min(1) }),
-  ask: z.object({ question: z.string().min(1).max(4_000) }),
+  // `questions`: choices the owner can answer with one tap (recommended option first); they may always answer in their own words.
+  ask: z.object({
+    question: z.string().min(1).max(4_000),
+    questions: z.array(z.object({ question: z.string().min(1).max(300), options: z.array(z.string().min(1).max(100)).min(1).max(5), multi: z.boolean().optional() })).min(1).max(4).optional(),
+  }),
   task_list: z.object({ mine: z.boolean().optional(), due: z.boolean().optional() }),
   task_get: z.object({ task: Num }),
   task_search: z.object({ marker: z.string().min(1).max(300) }),
@@ -74,20 +85,25 @@ const Schemas = {
   memory_note: z.object({ fact: z.string().min(1), src: z.string().min(1) }),
   memory_forget: z.object({ fact: z.string().min(1) }),
   skill_read: z.object({ id: z.string().min(1), ref: z.string().optional() }),
-  advisor_ask: z.object({ question: z.string().min(1).max(QUESTION_MAX), context: z.string().max(ADVICE_CONTEXT_MAX).optional() }),
-  fanout_map: z.object({ instruction: z.string().min(1).max(4_000), items: z.array(z.string().max(FANOUT_ITEM_CHARS)).min(1).max(FANOUT_ITEMS) }),
+  advisor_ask: z.object({ question: z.string().min(1), context: z.string().optional() }),
+  fanout_map: z.object({ instruction: z.string().min(1), items: z.array(z.string()).min(1).max(FANOUT_ITEMS) }),
 } as const;
 type Name = keyof typeof Schemas;
 const isName = (n: string): n is Name => Object.hasOwn(Schemas, n);
 
 const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fenced: boolean }> = {
-  task_create: { access: "write", fenced: false, text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. `markers` (such as source:<conversation>) let a later run find it with task_search." },
+  task_create: { access: "write", fenced: false, text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. `markers` (such as source:<conversation>) let a later run find it with task_search. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none." },
   task_comment: { access: "write", fenced: false, text: "Comment on a task (by number; this task when omitted). The task's agent reads it as new input." },
   report: { access: "write", fenced: false, text: "Report on the task this one is part of (its parent), without waking anyone: how a reminder, check or follow-up delivers its note." },
   team: { access: "read", fenced: true, text: "The enabled agents, by key and name, each with what it does (as its module describes it)." },
-  notify: { access: "write", fenced: false, text: "Tell the owner directly: `alert` for something that needs them now, `info` otherwise." },
+  notify: {
+    access: "write",
+    fenced: false,
+    text: "Tell the owner directly, on the first of their channels that delivers it. `kind`: `decision` needs their call, `alert` something wrong now, `report` one they scheduled (these go at once); `done` a finished result and `info` news wait for their 9:00 digest. The same words about the same task within 10 minutes go once (`dedupe_key` names that sameness yourself, on the same task). `questions`: up to 5 options for a decision, the recommended one first.",
+  },
+  notify_recent: { access: "read", fenced: true, text: "What the owner was told in the last 14 days, from any agent or task, and what waits in their next digest: each notice's time, kind, text, task and state, newest first. A long history comes in pages: pass `more_before` back as `before`." },
   task_assign: { access: "write", fenced: false, text: "Reassign this task, or a task under it, to another agent by key." },
-  ask: { access: "write", fenced: false, text: "Ask whoever decides this task a question, and wait for the answer." },
+  ask: { access: "write", fenced: false, text: "Ask whoever decides this task a question, and wait for the answer. Offer `questions` with options (recommended first) when the answer is a choice: the owner taps one." },
   task_list: { access: "read", fenced: true, text: "Open tasks: `mine` for those assigned to you, `due` for your own reminders and checks still to come." },
   task_get: { access: "read", fenced: true, text: "A task by number: its title, status, body and latest comments." },
   task_search: { access: "read", fenced: true, text: "Open tasks carrying a marker (such as source:<conversation>), whoever filed them." },
@@ -96,7 +112,7 @@ const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fence
   memory_note: { access: "write", fenced: false, text: "Remember one fact or lesson as a plain statement (at most 500 characters), with its source (a task id or an https link)." },
   memory_forget: { access: "write", fenced: false, text: "Forget every remembered fact containing this text, for good." },
   skill_read: { access: "read", fenced: false, text: "Load one of your skills by id (or one of its references) and follow it." },
-  advisor_ask: { access: "read", fenced: false, text: "Ask a stronger model for advice on a hard call (at most 5 per run): the question, and the context it needs." },
+  advisor_ask: { access: "read", fenced: false, text: "Ask a stronger model for advice on a hard call: the question, and the context it needs." },
   fanout_map: { access: "read", fenced: false, text: "Run one instruction over up to 25 items in parallel on a fast model with no tools; each item's answer comes back in order." },
 };
 
@@ -202,7 +218,7 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
         if (!id) return error("unknown_agent", `no enabled agent with key ${p.assignee.agent.slice(0, 60)}; core__team lists them`);
         assignee = { agent: id };
       }
-      const id = await a.createTask(name, { title: p.title, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}) });
+      const id = await a.createTask(name, { title: p.title, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}) });
       e.counters.created++;
       const n = await numberOf(store, ws, id);
       // Work filed from the chat gets a check of its own half an hour later; owner messages never run it early.
@@ -232,11 +248,28 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       await a.step(name, () =>
         store.tx(async (tx) => {
           if (!(await holds(tx, refOf(a)))) throw stale();
-          await append(tx, ws, { source: "core", sourceId: a.effectKey(name), kind: "notice.owner", actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, taskId: a.task, body: { kind: p.kind, text: p.text } });
+          await recordNotice(tx, ws, { source: "core", key: a.effectKey(name), actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, task: a.task, notice: p });
           return true;
         }),
       );
-      return ok("the owner was told");
+      return ok(p.kind === "done" || p.kind === "info" ? "queued for the owner's next digest" : "queued for the owner's channels");
+    }
+    case "notify_recent": {
+      const p = Schemas.notify_recent.parse(raw);
+      const all = await read((tx) => recentNotices(tx, ws, e.now(), RECENT_PAGE, p.before));
+      // Whole notices up to a reply that stays readable (one notice's text is cut to fit on its own); the rest is the next page.
+      const page: { cursor: string; notice: (typeof all)[number]["notice"] }[] = [];
+      let size = 200;
+      for (const r of all) {
+        let n = r.notice;
+        while (JSON.stringify(n).length > RECENT_ENTRY_CHARS) n = { ...n, text: `${n.text.slice(0, Math.floor(n.text.length / 2))}…` };
+        size += JSON.stringify(n).length + 1;
+        if (page.length && size > RECENT_PAGE_CHARS) break;
+        page.push({ cursor: r.cursor, notice: n });
+      }
+      const last = page.at(-1);
+      const more = last && (page.length < all.length || all.length === RECENT_PAGE);
+      return ok(JSON.stringify({ notices: page.map((x) => x.notice), ...(more ? { more_before: last.cursor } : {}) }));
     }
     case "task_assign": {
       const p = Schemas.task_assign.parse(raw);
@@ -251,7 +284,9 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
     }
     case "ask": {
       const p = Schemas.ask.parse(raw);
-      const r = await a.ask(name, p.question);
+      // The choices ride on the question as the Board's form marker, kept to one line and unable to close the comment early.
+      const form = p.questions ? `\n<!-- aidenhq-questions:${JSON.stringify(p.questions).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->` : "";
+      const r = await a.ask(name, `${p.question}${form}`);
       return ok(r === "expired" ? "No answer came before the question expired." : `The answer:\n${fence(r.reply, "answer")}`);
     }
     case "task_list": {
@@ -348,8 +383,6 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
     }
     case "advisor_ask": {
       const p = Schemas.advisor_ask.parse(raw);
-      if (e.counters.advice >= ADVICE_MAX) return error("advisor_limit", `at most ${ADVICE_MAX} advisor questions per run`);
-      e.counters.advice++;
       const r = await sideCall(e, `${name}:advice`, "advisor", e.prompts.advisor.text, `${p.question}${p.context ? `\n\n${fence(p.context, "context")}` : ""}`);
       return "failed" in r ? error("advisor_failed", r.failed) : ok(cap(r.text, ADVICE_MAX_CHARS));
     }

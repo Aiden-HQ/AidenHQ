@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { append } from "../events/index.ts";
+import { recordNotice } from "../events/index.ts";
 import { WriteId } from "../kinds/index.ts";
 import { AgentModels, ModelError, modelCall, Turn, type Models, type TurnRequest } from "../models/index.ts";
 import { scopeOf, TASK_USD } from "../policy/index.ts";
@@ -12,6 +12,7 @@ import { MAX_MODEL_CALLS, next, type LoopState } from "./decide.ts";
 import { cap, fence } from "./fence.ts";
 import { parse, type ParseTurn } from "./parse.ts";
 import type { Item, ToolView } from "./render.ts";
+import type { CodeSession } from "../sandbox/index.ts";
 import type { StreamBus } from "./stream.ts";
 import { billingPorts, refOf, runCore, sideCall, type BilledCall, type Status, type ToolEnv } from "./tools.ts";
 
@@ -32,6 +33,8 @@ type BodyDeps = ContextDeps & {
   ackAfterMs: number;
   pauseMs?: number;
   maxModelCalls?: number;
+  // The coding tool, when the core runs a launcher: a granted tool whose call spans journal steps and a wait.
+  code?: CodeSession;
 };
 
 const AgentRow = z.object({ chat_task: z.string().nullable(), models: z.unknown(), skills: z.array(z.string()), standing: z.boolean() });
@@ -150,7 +153,7 @@ export function createBody(d: BodyDeps): AttemptBody {
         standing,
         scope,
         ...(taskSince ? { taskSince } : {}),
-        counters: { advice: 0, created: 0 },
+        counters: { created: 0 },
       };
 
       // One model call: a step around policy's paid call. A plan or key limit is journaled as the step's answer, so a
@@ -184,13 +187,12 @@ export function createBody(d: BodyDeps): AttemptBody {
           // A plan or key limit: the owner hears once an hour per kind, and this same call runs again in 5 minutes.
           const hour = d.now().toISOString().slice(0, 13);
           await store.tx((tx) =>
-            append(tx, a.ws, {
+            recordNotice(tx, a.ws, {
               source: "core",
-              sourceId: `quota:${out.paused}:${hour}`,
-              kind: "notice.owner",
+              key: `quota:${out.paused}:${hour}`,
               actor: { kind: "agent", agent: a.agent, attempt: a.attempt },
-              taskId: a.task,
-              body: { kind: "model_paused", reason: out.paused, text: `Model calls are paused (${out.message}). Runs pick up again by themselves every 5 minutes.` },
+              task: a.task,
+              notice: { kind: "alert", text: `Model calls are paused (${out.message}). Runs pick up again by themselves every 5 minutes.` },
             }),
           );
           await a.sleepUntil(`pause:${label}:${n}`, new Date(d.now().getTime() + (d.pauseMs ?? PAUSE_MS)));
@@ -223,6 +225,13 @@ export function createBody(d: BodyDeps): AttemptBody {
                   closeNote = r.note;
                 }
                 output = c.tool.fenced && !r.error ? fence(cap(r.text, TOOL_RESULT_MAX), `core.${c.tool.tool}`) : r.text;
+              } else if (c.tool.connection === "code" && c.tool.tool === "code_session" && d.code) {
+                const code = d.code;
+                // A session waits up to hours on its box; the chat never waits [R:core.no-chat-suspension].
+                const r = chat
+                  ? { kind: "refused" as const, code: "not_in_chat", why: "a coding session runs on a task: file one (task_create) and run code_session there" }
+                  : await beating(a, d.heartbeatMs, d.log, () => code.run(a, name, c.args));
+                output = resultText("kind" in r ? r : { kind: "ok", result: r }, c.tool);
               } else {
                 const r = await beating(a, d.heartbeatMs, d.log, () => a.tool(name, { connection: c.tool.connection, tool: c.tool.tool, args: c.args, ...(chat ? { detachDelivery: true } : {}) }));
                 output = resultText(r, c.tool);

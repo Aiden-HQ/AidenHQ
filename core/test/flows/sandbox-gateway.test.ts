@@ -348,7 +348,7 @@ test("bundles serve only the session's repos", async () => {
   const shas = await makeRepo(join(dir, "acme", "app.git"), 3);
   await makeRepo(join(dir, "acme", "lib.git"), 1);
   await makeRepo(join(dir, "acme", "secret.git"), 1);
-  const fake: CodeHost = { reach: async () => true, defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`) };
+  const fake: CodeHost = { reach: async () => true, defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
   const w = await world({ spec: { base: shas[0] ?? "", also: ["acme/lib"] }, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }) });
   const get = (path: string) => fetch(`${w.http.url}/sandbox/git/${path}`, { headers: w.headers() });
   expect((await get("acme/secret/bundle")).status).toBe(403);
@@ -402,7 +402,7 @@ test("scope and provenance hold at use", async () => {
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const shas = await makeRepo(join(dir, "acme", "app.git"), 1);
   await makeRepo(join(dir, "other", "lib.git"), 1);
-  const fake: CodeHost = { reach: async () => true, defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => join(dir, `${r}.git`) };
+  const fake: CodeHost = { reach: async () => true, defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
   const codeHost = codeHostFor({ local: localCodeHost(dir), github: fake });
   const listed = (repo: string) => repo.startsWith("acme/");
   // The App covers it, but it is outside the legacy scope.
@@ -497,6 +497,12 @@ test("the App's token is narrowed to one repo and cached", async () => {
     if (url.pathname === "/repos/acme/app/installation") return Response.json({ id: 7 });
     if (url.pathname === "/repos/acme/none/installation") return Response.json({}, { status: 404 });
     if (url.pathname === "/app/installations/7/access_tokens") return Response.json({ token: `ghs_${calls.length}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
+    if (url.pathname === "/graphql") {
+      const ref = (JSON.parse(String(init?.body)) as { variables: { ref: string } }).variables.ref;
+      if (ref === "refs/heads/broken") return Response.json({ data: null, errors: [{ message: "x" }] });
+      if (ref === "refs/heads/hidden") return Response.json({ data: { repository: null } });
+      return Response.json({ data: { repository: { ref: ref === "refs/heads/topic" ? { associatedPullRequests: { nodes: [{ number: 12, baseRepository: { nameWithOwner: "upstream/app" } }] } } : null } } });
+    }
     return Response.json({}, { status: 500 });
   };
   const gh = githubCodeHost((n) => (n === "github-app/app_id" ? "123" : n === "github-app/key.pem" ? pem : undefined), { fetchImpl: Object.assign(fetchImpl, { preconnect: () => {} }), api: "https://api.test" });
@@ -513,4 +519,9 @@ test("the App's token is narrowed to one repo and cached", async () => {
   expect(JSON.parse(Buffer.from(p ?? "", "base64url").toString())).toMatchObject({ iss: "123" });
   expect(createVerify("RSA-SHA256").update(`${h}.${p}`).verify(publicKey, s ?? "", "base64url")).toBe(true);
   await expect(gh.token("../x", "read")).rejects.toThrow("not a repository");
+  // A branch's open PRs come from its head-ref association, into any repo of the network; an unreadable answer throws.
+  expect(await gh.openPulls("acme/app", "topic")).toEqual([{ number: 12, repo: "upstream/app" }]);
+  expect(await gh.openPulls("acme/app", "fresh")).toEqual([]);
+  await expect(gh.openPulls("acme/app", "broken")).rejects.toThrow("could not list");
+  await expect(gh.openPulls("acme/app", "hidden")).rejects.toThrow("could not be checked");
 });

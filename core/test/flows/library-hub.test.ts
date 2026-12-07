@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { AgentId } from "../../src/kinds/index.ts";
-import { treeDigest, type MarketplaceHeads, type RepoTrees } from "../../src/modhost/index.ts";
+import { fetchLocal, type MarketplaceHeads, type RepoTrees } from "../../src/modhost/index.ts";
 import { gitCache, localCodeHost } from "../../src/sandbox/index.ts";
 import { classify } from "../../src/settings/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
@@ -87,8 +87,9 @@ function localRoot(files: Record<string, string> = {}): string {
 }
 // Pins `notes` at an instance commit with that folder's digest, as phase 5's local fetch saves it.
 async function pin(w: HostWorld, inst: Instance, sha: string, path = "modules/notes") {
-  const entries = (await inst.repos.tree("local/instance", sha, path, 1 << 24)) ?? fail(`${path} is not at ${sha}`);
-  const digest = `sha256:${treeDigest(entries.flatMap((e) => (e.bytes ? [{ path: e.path, bytes: e.bytes }] : [])))}`;
+  const scratch = mkdtempSync(join(tmpdir(), "ahq-pin-"));
+  const fetched = await fetchLocal({ cacheDir: join(scratch, "cache"), credentialHelper: "!false" }, join(scratch, "root"), { url: join(inst.root, "bare", "instance.git") }, path.split("/")[1] ?? "", sha).finally(() => rmSync(scratch, { recursive: true, force: true }));
+  const digest = "refused" in fetched ? fail(fetched.refused) : fetched.digest;
   await w.q("update core.modules set source = $2 where workspace_id = $1 and name = 'notes'", [w.ws, JSON.stringify({ repo: "local/instance", path, sha, digest })]);
 }
 
@@ -275,8 +276,8 @@ test("an affected module shows one advisory and nothing changes", async () => {
   const notices = await w.events("notice.owner");
   expect(notices).toHaveLength(1);
   expect(notices[0]?.body).toEqual({
+    kind: "alert",
     text: "Advisory acme-market:ADV-1 (high) affects the installed acme: Leaks notes to logs https://example.test/adv-1. The fix is an ordinary update to a newer pin; nothing changed on its own.",
-    urgency: "high",
   });
   // A second check tells nobody again, and the module itself is never touched.
   expect(await check()).toEqual({ kind: "ok", result: { open: ["acme-market:ADV-1"], unread: [] } });

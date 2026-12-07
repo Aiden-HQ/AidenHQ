@@ -1,16 +1,16 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, createReadStream, createWriteStream, fstatSync, mkdirSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import type { Config } from "./config.ts";
 import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { ensureAppNetwork, memberHosts, removeAppNetwork } from "./appnet.ts";
-import { appNetwork, appVolume, type Ctx, inDir, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
-import { type AppSpec, type AppStatus, BuildResult, CheckpointManifest, CheckResult, containerName, PutRun, type RunResult, RunId, type RunView } from "./protocol.ts";
+import { appNetwork, appVolume, baseDir, type Ctx, imagesDir, inDir, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
+import { type AppSpec, type AppStatus, BuildResult, CheckpointManifest, CheckResult, containerName, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 
 class Problem extends Error {
@@ -64,6 +64,44 @@ const AppLabels = z.array(
   }),
 );
 
+// A finished build's image goes into Docker once, tagged: the record names a loaded image, never a tar. The marker that it
+// was imported lives in the launcher's own run folder, since the build's out folder is the builder's to write; the tar is
+// read through one confined descriptor, so a link the builder leaves there never points Docker at another file. An image
+// that cannot be imported is a failed build (its reason first in the log), never a result that retries forever.
+export async function loadBuild(state: string, b: Box): Promise<{ tag: string | null; why?: string }> {
+  const out = outDir(state, b.id, b.gen), marker = loadedMarker(state, b.id, b.gen);
+  if (b.exitCode !== 0 || !b.tag) return { tag: null };
+  const done = () => {
+    rmSync(join(out, "image.tar"), { force: true });
+    rmSync(baseDir(state, b.id), { recursive: true, force: true });
+    return { tag: b.tag };
+  };
+  const imported = () => {
+    mkdirSync(dirname(marker), { recursive: true });
+    writeFileSync(marker, "");
+    return done();
+  };
+  if (existsSync(marker)) return done();
+  let fd: number;
+  try {
+    fd = openConfined(out, "image.tar");
+  } catch (e) {
+    if (e instanceof Missing) return { tag: null, why: "the build left no image" };
+    throw e;
+  }
+  let l;
+  try {
+    l = await docker(["load", "-q"], { timeoutMs: 20 * 60_000, stdin: fd });
+  } finally {
+    closeSync(fd);
+  }
+  const loaded = /Loaded image(?: ID)?: (\S+)/.exec(l.stdout)?.[1];
+  if (l.exitCode !== 0 || !loaded) return { tag: null, why: `the image could not be imported: ${l.stderr.trim() || "docker load named no image"}` };
+  if (loaded !== b.tag && (await docker(["tag", loaded, b.tag])).exitCode !== 0) return { tag: null, why: `the image could not be tagged ${b.tag}` };
+  // The marker first: a restart between the two loads the tar again (idempotent), never reports a loaded image as lost.
+  return imported();
+}
+
 export function controlServer(cfg: Config, runtime: string) {
   const ctx = (): Ctx => ({ state: cfg.state, runtime, network: cfg.network.name, boxUrl: cfg.boxUrl, user: `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`, now: Date.now() });
   const latest = (list: Box[]) => list.sort((a, b) => b.gen - a.gen)[0];
@@ -85,35 +123,135 @@ export function controlServer(cfg: Config, runtime: string) {
   const freshOut = (id: string, gen: number, kind: string) => {
     const out = outDir(cfg.state, id, gen);
     rmSync(out, { recursive: true, force: true });
+    rmSync(loadedMarker(cfg.state, id, gen), { force: true });
     mkdirSync(out, { recursive: true });
     // The builder runs as its own uid, so its out folder must let it write.
     if (kind === "build") chmodSync(out, 0o777);
-    mkdirSync(kind === "check" ? join(inDir(cfg.state, id), "ws") : inDir(cfg.state, id), { recursive: true });
+    mkdirSync(inDir(cfg.state, id), { recursive: true });
     if (kind === "claude") mkdirSync(loginDir(cfg.state), { recursive: true, mode: 0o700 });
     return out;
   };
 
-  // A relaunch that resumes this run's own checkpoint gets it as /aidenhq-in/checkpoint, copied from the latest earlier generation.
-  async function stageCheckpoint(id: string, gen: number, n: number) {
-    const root = outRoot(cfg.state, id);
+  // A resumed session gets the checkpoint as /aidenhq-in/checkpoint: a relaunch from its own latest earlier generation, a
+  // `continue` from the session it continues (any generation; the kernel authorized it before asking).
+  async function stageCheckpoint(id: string, gen: number, from: string, n: number) {
+    const root = outRoot(cfg.state, from);
     const prev = listConfined(root, "")
-      .flatMap((x) => (/^g\d+$/.test(x) && Number(x.slice(1)) < gen ? [Number(x.slice(1))] : []))
+      .flatMap((x) => (/^g\d+$/.test(x) && (from !== id || Number(x.slice(1)) < gen) ? [Number(x.slice(1))] : []))
       .sort((a, b) => b - a)
       .find((g) => listConfined(root, `g${g}/checkpoint/${n}`).length > 0);
-    if (prev === undefined) throw new Problem(409, "resume_missing", `run ${id} has no checkpoint ${n} to resume`);
+    if (prev === undefined) throw new Problem(409, "resume_missing", `run ${from} has no checkpoint ${n} to resume`);
     const stage = join(runDir(cfg.state, id), `ckpt-${randomBytes(6).toString("hex")}`);
-    mkdirSync(stage);
+    mkdirSync(stage, { recursive: true });
     try {
       for (const name of listConfined(root, `g${prev}/checkpoint/${n}`).filter((x) => CKPT_FILES.includes(x))) {
         const fd = openConfined(root, `g${prev}/checkpoint/${n}/${name}`);
         await pipeline(createReadStream("", { fd }), createWriteStream(join(stage, name)));
       }
+      mkdirSync(inDir(cfg.state, id), { recursive: true });
       rmSync(join(inDir(cfg.state, id), "checkpoint"), { recursive: true, force: true });
       renameSync(stage, join(inDir(cfg.state, id), "checkpoint"));
     } finally {
       rmSync(stage, { recursive: true, force: true });
     }
   }
+
+  // A check that inventories images gets an SBOM of each image a running container uses, and of its own, made here by the
+  // pinned syft with no network (one image saved at a time, its tar removed after), so the box sees SBOMs, never layers.
+  // `index.tsv` (file, ref, error) is written last, so its presence means staged; until then the launch answers busy and
+  // the kernel asks again. `complete` marks an enumeration Docker answered in full.
+  // A run's staging job in flight; removing the run cancels it, so it never publishes into a removed run.
+  const staging = new Map<string, { cancelled: boolean }>();
+  const startStaging = (id: string, job: (token: { cancelled: boolean }) => Promise<void>, what: string) => {
+    const token = { cancelled: false };
+    staging.set(id, token);
+    void job(token)
+      .catch((e: unknown) => console.error(`launcher: staging ${what} for ${id}:`, e))
+      .finally(() => {
+        if (staging.get(id) === token) staging.delete(id);
+      });
+  };
+  const oneLine = (s: string, or: string) => (s.trim() || or).replace(/\s+/g, " ").slice(-300);
+  async function stageImages(id: string, own: string, job: { cancelled: boolean }) {
+    const dir = imagesDir(cfg.state, id), next = `${dir}.next`, work = join(next, "work");
+    const ps = await docker(["ps", "-q", "--no-trunc"]);
+    const running = ps.stdout.split("\n").filter(Boolean);
+    const pairs = running.length ? await docker(["inspect", "-f", "{{.Image}}\t{{.Config.Image}}", ...running]) : { exitCode: 0, stdout: "", stderr: "" };
+    const mine = await docker(["image", "inspect", "-f", "{{.Id}}", own]);
+    // Each (image, name) pair is inventoried: an alias is a target of its own, and two images under one tag (a rolling
+    // update) are two SBOMs of one target, which the scan reconciles as one inventory.
+    const seen = new Map<string, [string, string]>();
+    for (const l of [...pairs.stdout.split("\n"), mine.exitCode === 0 ? `${mine.stdout.trim()}\t${own}` : ""]) {
+      const [img, ref] = l.split("\t");
+      if (img && ref) seen.set(`${img}\t${ref}`, [ref, img]);
+    }
+    rmSync(next, { recursive: true, force: true });
+    mkdirSync(work, { recursive: true });
+    // Whatever stays in the temp folder (a failure, a removal) is deleted; a published one has been renamed away.
+    try {
+      const lines: string[] = [];
+      if (mine.exitCode !== 0) lines.push(`-\t${own}\t${oneLine(mine.stderr, "docker image inspect failed")}`);
+      let n = 0;
+      for (const [ref, img] of seen.values()) {
+        if (job.cancelled) break;
+        const file = `${String(++n).padStart(3, "0")}.json`, name = `aidenhq-sbom-${id}-${n}`;
+        const save = await docker(["save", "-o", join(work, "image.tar"), img], { timeoutMs: 30 * 60_000 });
+        if (job.cancelled) break;
+        const scan = save.exitCode === 0
+          ? await docker([
+              "run", "--rm", "--name", name, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "--memory", "6144m", "--cpus", "2", "--pids-limit", "1024",
+              "-e", "SYFT_CHECK_FOR_APP_UPDATE=false", "-e", "TMPDIR=/work", "-e", "XDG_CACHE_HOME=/work", "-v", `${work}:/work`, SYFT_IMAGE,
+              "scan", "docker-archive:/work/image.tar", "--source-name", `image:${ref}`, "-q", "-o", "syft-json=/work/sbom.json",
+            ], { timeoutMs: 30 * 60_000 })
+          : save;
+        // A scan cut off at its limit leaves its container behind otherwise.
+        if (scan.timedOut) await docker(["rm", "-f", name]);
+        const sbom = scan.exitCode === 0 ? stripConfig(join(work, "sbom.json"), join(next, file)) : false;
+        lines.push(sbom ? `${file}\t${ref}\t` : `-\t${ref}\t${oneLine(scan.stderr, "the image could not be inventoried")}`);
+        rmSync(work, { recursive: true, force: true });
+        mkdirSync(work);
+      }
+      rmSync(work, { recursive: true, force: true });
+      if (job.cancelled) return;
+      if (ps.exitCode === 0 && pairs.exitCode === 0 && mine.exitCode === 0) writeFileSync(join(next, "complete"), "");
+      writeFileSync(join(next, "index.tsv"), lines.map((l) => `${l}\n`).join(""));
+      rmSync(dir, { recursive: true, force: true });
+      renameSync(next, dir);
+    } finally {
+      rmSync(next, { recursive: true, force: true });
+    }
+  }
+
+  // A build's base, saved from Docker and unpacked as the OCI layout BuildKit reads (`index.json` last means staged).
+  async function stageBase(id: string, image: string, job: { cancelled: boolean }) {
+    const dir = baseDir(cfg.state, id), next = `${dir}.next`;
+    rmSync(next, { recursive: true, force: true });
+    mkdirSync(next, { recursive: true });
+    try {
+      await saveBase(image, next, job);
+      // Published only if the run was not removed meanwhile.
+      if (job.cancelled) return;
+      rmSync(dir, { recursive: true, force: true });
+      renameSync(next, dir);
+    } finally {
+      rmSync(next, { recursive: true, force: true });
+    }
+  }
+  async function saveBase(image: string, next: string, job: { cancelled: boolean }) {
+    // A base no session has pulled yet (a fresh install, a new computer image) is fetched here, the way a launch would.
+    if ((await docker(["image", "inspect", image])).exitCode !== 0) {
+      const p = await docker(["pull", image], { timeoutMs: RUN_MS });
+      if (p.exitCode !== 0) throw new Error(`docker pull ${image}: ${p.stderr.trim()}`);
+    }
+    if (job.cancelled) return;
+    const save = await docker(["save", "-o", join(next, "base.tar"), image], { timeoutMs: 30 * 60_000 });
+    if (save.exitCode !== 0) throw new Error(`docker save ${image}: ${save.stderr.trim()}`);
+    if (job.cancelled) return;
+    const x = await exec("tar", ["-xf", join(next, "base.tar"), "-C", next, "--no-same-owner"], { timeoutMs: 10 * 60_000 });
+    rmSync(join(next, "base.tar"), { force: true });
+    if (x.exitCode !== 0) throw new Error(`unpacking ${image}: ${x.stderr.trim()}`);
+  }
+  const baseDigest = (id: string) => z.object({ manifests: z.array(z.object({ digest: z.string() })).min(1) }).parse(JSON.parse(readFileSync(join(baseDir(cfg.state, id), "index.json"), "utf8"))).manifests[0]?.digest ?? "";
 
   async function put(id: string, raw: unknown) {
     const { gen, spec } = PutRun.parse(raw);
@@ -123,8 +261,26 @@ export function controlServer(cfg: Config, runtime: string) {
       const same = have.find((b) => b.gen === gen);
       // A container that never started (the launch was cut off) is removed and run again.
       if (same && same.state !== "created") return view(same);
+      // A repo image is local only: one Docker lost is refused (the kernel falls back to the computer image), never pulled
+      // from a registry. Any other missing image is pulled, and a failed pull is retried.
+      if ((spec.kind === "session" || spec.kind === "check") && (await docker(["image", "inspect", spec.image])).exitCode !== 0) {
+        if (spec.image.startsWith(REPO_IMAGE)) throw new Problem(400, "no_image", `${spec.image} is not in Docker`);
+        const p = await docker(["pull", spec.image], { timeoutMs: RUN_MS });
+        if (p.exitCode !== 0) throw new Problem(503, "busy", `pulling ${spec.image}: ${p.stderr.trim().slice(0, 300)}`);
+      }
+      // A check runs only on the snapshot the kernel sent; without it the run is refused, never started on an empty tree.
+      if (spec.kind === "check" && !existsSync(join(inDir(cfg.state, id), "ws"))) throw new Problem(409, "no_context", `run ${id} has no workspace snapshot`);
+      if (spec.kind === "build" && spec.base && !existsSync(join(baseDir(cfg.state, id), "index.json"))) {
+        if (!staging.has(id)) startStaging(id, (t) => stageBase(id, spec.base ?? "", t), "the base");
+        throw new Problem(503, "busy", "staging the base image");
+      }
+      if (spec.kind === "check" && spec.images && !existsSync(join(imagesDir(cfg.state, id), "index.tsv"))) {
+        if (!staging.has(id)) startStaging(id, (t) => stageImages(id, spec.image, t), "images");
+        throw new Problem(503, "busy", "staging the images to scan");
+      }
       // A running app keeps serving until its replacement's image, network, volume and secrets are ready.
       const app = spec.kind === "app" ? await prepareApp(id, gen, spec) : undefined;
+      if (spec.kind === "app" && spec.startBy !== undefined && Date.now() > spec.startBy) throw new Problem(409, "too_late", `the image for run ${id} is ready, but its start window passed: start it again`);
       // A generation that will not stop never runs beside the next (an app's would share its volume). A stopped app is kept
       // until its replacement starts, and started again if it does not; anything else goes now.
       const kept = have.filter((b) => b.kind === "app" && b.state !== "created");
@@ -133,7 +289,7 @@ export function controlServer(cfg: Config, runtime: string) {
       const out = freshOut(id, gen, spec.kind);
       if (spec.kind === "session") {
         const resume = spec.sessionJson.resumeFrom;
-        if (resume?.sandbox === id) await stageCheckpoint(id, gen, resume.checkpoint);
+        if (resume) await stageCheckpoint(id, gen, resume.sandbox, resume.checkpoint);
         writeFileSync(join(out, "session.json"), JSON.stringify(spec.sessionJson));
       }
       const envFile = spec.kind === "session" ? join(cfg.state, "env", `${id}-g${gen}.env`) : undefined;
@@ -142,7 +298,7 @@ export function controlServer(cfg: Config, runtime: string) {
         writeFileSync(envFile, Object.entries(sessionSecrets(spec.token)).map(([k, v]) => `${k}=${v}\n`).join(""), { mode: 0o600 });
       }
       try {
-        const r = await docker(runArgs(id, gen, spec, { ...ctx(), ...(envFile ? { envFile } : {}), ...(app ? { hosts: app.hosts } : {}) }), { timeoutMs: RUN_MS });
+        const r = await docker(runArgs(id, gen, spec, { ...ctx(), ...(envFile ? { envFile } : {}), ...(app ? { hosts: app.hosts } : {}), ...(spec.kind === "build" && spec.base ? { baseDigest: baseDigest(id) } : {}) }), { timeoutMs: RUN_MS });
         if (r.exitCode !== 0) {
           await removeBox(containerName(id, gen));
           throw new Problem(500, "docker_run_failed", r.stderr.trim());
@@ -246,7 +402,8 @@ export function controlServer(cfg: Config, runtime: string) {
 
   const logs = async (name: string) => {
     const r = await docker(["logs", "--tail", "400", name], { max: 64 * 1024 });
-    return (r.stdout + r.stderr).slice(-64 * 1024);
+    // Postgres keeps no NUL in text or JSON.
+    return Array.from((r.stdout + r.stderr).replaceAll("\0", "")).slice(-64 * 1024).join("");
   };
 
   async function resultOf(b: Box): Promise<RunResult> {
@@ -255,9 +412,10 @@ export function controlServer(cfg: Config, runtime: string) {
     if (b.kind === "session") record = readConfinedJson(out, "result.json");
     else if (b.state === "exited" && b.kind === "check") {
       const timedOut = b.deadline !== null && b.finishedAt !== null && Date.parse(b.finishedAt) > b.deadline;
-      record = CheckResult.parse({ exitCode: timedOut ? null : b.exitCode, timedOut, verdict: readConfinedJson(out, "verdict.json"), result: readConfinedJson(out, "result.json"), log: await logs(b.name) });
+      record = CheckResult.parse({ exitCode: timedOut ? null : b.exitCode, timedOut, verdict: ownText(out, "verdict.json", 64 * 1024), result: ownText(out, "result.json", RESULT_MAX), log: await logs(b.name) });
     } else if (b.state === "exited" && b.kind === "build") {
-      record = BuildResult.parse({ exitCode: b.exitCode, tag: b.exitCode === 0 ? b.tag : null, log: await logs(b.name) });
+      const built = await serial(b.id, () => loadBuild(cfg.state, b));
+      record = BuildResult.parse({ exitCode: b.exitCode, tag: built.tag, log: `${built.why ? `${built.why}\n` : ""}${await logs(b.name)}` });
     }
     return { result: record, checkpoint: checkpoint(out) };
   }
@@ -309,6 +467,15 @@ export function controlServer(cfg: Config, runtime: string) {
       return json(res, 200, [...by.values()].flatMap((l) => (latest(l) ? [view(latest(l)!)] : [])).sort((a, b) => a.id.localeCompare(b.id)));
     }
     if (TERM_ROUTE.test(p)) return term.http(req, res);
+    // An image a container still uses (a running or kept run) is refused by Docker itself: 409, kept for another pass.
+    const img = /^\/images\/(.+)$/.exec(p);
+    if (m === "DELETE" && img) {
+      const ref = decodeURIComponent(img[1] ?? "");
+      if (!/^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9_.-]+$/.test(ref)) throw new Problem(400, "bad_ref", "an image tag");
+      const r = await docker(["rmi", ref]);
+      if (r.exitCode === 0 || /No such image/i.test(r.stderr)) return json(res, 200, { removed: ref });
+      throw new Problem(409, "in_use", r.stderr.trim().slice(0, 300));
+    }
     const r = /^\/runs\/([^/]+)(?:\/(context|result|progress|app|logs|files\/.+))?$/.exec(p);
     if (!r) throw new Problem(404, "not_found");
     const id = RunId.parse(r[1]), sub = r[2];
@@ -316,27 +483,41 @@ export function controlServer(cfg: Config, runtime: string) {
     if (m === "PUT" && sub === "context") return await putContext(id, req), json(res, 200, { ok: true });
     if (m === "DELETE" && !sub) {
       const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
-      return json(res, 200, await serial(id, () => stop(id, gen, url.searchParams.get("purge") === "1")));
+      const mode = url.searchParams.get("purge") === "1" ? "purge" : url.searchParams.get("remove") === "1" ? "remove" : "stop";
+      return json(res, 200, await serial(id, () => stop(id, gen, mode)));
     }
     if (m !== "GET" || !sub) throw new Problem(404, "not_found");
     const b = latest(await boxes(id));
-    if (!b) throw new Problem(404, "not_found");
-    if (sub === "result") return json(res, 200, await resultOf(b));
-    if (sub === "logs") return json(res, 200, { log: await logs(b.name) });
-    if (sub === "app") {
-      if (b.kind !== "app") throw new Problem(404, "not_found");
-      return json(res, 200, await appStatus(b));
+    // A removed run's files stay readable from its newest folder until it is purged (a collected session's checkpoint).
+    const folder = b ? dir(b) : newestOut(id);
+    if (!folder) throw new Problem(404, "not_found");
+    // With no container left, a run's latest checkpoint still answers, so a relaunch resumes from it.
+    // A session's own result stays in its generation's folder: `gen` reads it when Docker has removed the container.
+    if (sub === "result") {
+      const gen = z.coerce.number().int().positive().optional().catch(undefined).parse(url.searchParams.get("gen") ?? undefined);
+      if (b && (gen === undefined || b.gen === gen)) return json(res, 200, await resultOf(b));
+      const out = gen === undefined ? undefined : outDir(cfg.state, id, gen);
+      return json(res, 200, { result: out && existsSync(out) ? readConfinedJson(out, "result.json") : null, checkpoint: checkpoint(folder) });
     }
-    if (sub === "progress") return json(res, 200, progress(b, z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("after") ?? "0")));
+    if (sub === "logs" || sub === "app" || sub === "progress") {
+      if (!b) throw new Problem(404, "not_found");
+      if (sub === "logs") return json(res, 200, { log: await logs(b.name) });
+      if (sub === "app") {
+        if (b.kind !== "app") throw new Problem(404, "not_found");
+        return json(res, 200, await appStatus(b));
+      }
+      return json(res, 200, progress(b, z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("after") ?? "0")));
+    }
     const rel = sub.slice(6);
     let fd: number;
     try {
-      fd = openConfined(dir(b), rel.split("/").map(decodeURIComponent).join("/"));
+      fd = openConfined(folder, rel.split("/").map(decodeURIComponent).join("/"));
     } catch (e) {
       throw e instanceof Missing || e instanceof URIError ? new Problem(404, "not_found") : e;
     }
     res.writeHead(200, { "content-type": "application/octet-stream" });
-    createReadStream("", { fd }).on("error", () => res.destroy()).pipe(res);
+    // Torn down with the response: a client that stops reading never leaves the file open.
+    void pipeline(createReadStream("", { fd }), res).catch(() => res.destroy());
   }
 
   // A stop or removal that Docker refuses fails the call; a container already gone counts as done.
@@ -346,14 +527,26 @@ export function controlServer(cfg: Config, runtime: string) {
   const stopBox = async (name: string) => done(await docker(["stop", "-t", "10", name], { timeoutMs: 30_000 }), "docker_stop_failed");
   const rmBox = async (name: string) => done(await removeBox(name), "docker_rm_failed");
 
-  // Stop keeps the exited containers and the folder, so the result is still there to collect; purge removes them.
-  async function stop(id: string, gen: number, purge: boolean) {
+  // Stop keeps the exited containers and the folder, so the result is still there to collect; remove takes the containers
+  // and keeps the folder (a collected session's checkpoint and files); purge takes both.
+  async function stop(id: string, gen: number, mode: "stop" | "remove" | "purge") {
     const some = (await boxes(id)).filter((b) => b.gen <= gen);
     for (const b of some) await stopBox(b.name);
-    if (!purge) return { stopped: some.map((b) => b.name) };
+    if (mode === "stop") return { stopped: some.map((b) => b.name) };
     for (const b of some) await rmBox(b.name);
+    // Staged images and a build's base are large and read only by the run: they go with its containers. A job still
+    // staging them stops publishing and removes its own temp folder; with none in flight a leftover one is removed here.
+    const job = staging.get(id);
+    if (job) job.cancelled = true;
+    for (const d of [imagesDir(cfg.state, id), baseDir(cfg.state, id)]) {
+      rmSync(d, { recursive: true, force: true });
+      if (!job) rmSync(`${d}.next`, { recursive: true, force: true });
+    }
+    // Acknowledged only once they are gone: the kernel records the removal and stops asking.
+    const left = (await boxes(id)).filter((b) => b.gen <= gen);
+    if (left.length) throw new Problem(500, "remove_failed", `${left.map((b) => b.name).join(", ")} could not be removed`);
     // The folder, and an app's network and data, go only when no container of the run remains.
-    if ((await boxes(id)).length === 0) {
+    if (mode === "purge" && (await boxes(id)).length === 0) {
       await removeAppNetwork(appNetwork(id));
       if ((await volumeOwner(id)) === id) {
         const v = await docker(["volume", "rm", appVolume(id)]);
@@ -363,6 +556,11 @@ export function controlServer(cfg: Config, runtime: string) {
     }
     return { removed: some.map((b) => b.name) };
   }
+
+  const newestOut = (id: string) => {
+    const g = Math.max(...listConfined(outRoot(cfg.state, id), "").flatMap((x) => (/^g\d+$/.test(x) ? [Number(x.slice(1))] : [])));
+    return Number.isFinite(g) ? outDir(cfg.state, id, g) : undefined;
+  };
 
   const server = http.createServer((req, res) => {
     route(req, res).catch((e: unknown) => {
@@ -382,6 +580,43 @@ export function controlServer(cfg: Config, runtime: string) {
     });
   });
   return server;
+}
+
+const RESULT_MAX = 256 * 1024;
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+// A check's own file as its exact text, a BOM kept (the receipt hashes the bytes written): null only when nothing is
+// there; "" when something is there but is not a regular file of valid UTF-8 within `max` bytes with no NUL (a link, a
+// folder, too large, binary), so the kernel fails it.
+function ownText(out: string, name: string, max: number): string | null {
+  try {
+    lstatSync(join(out, name));
+  } catch (e) {
+    if (e instanceof Error && "code" in e && e.code === "ENOENT") return null;
+    return "";
+  }
+  const buf = readConfined(out, name, max);
+  try {
+    const text = buf ? utf8.decode(buf) : "";
+    return text.includes("\0") ? "" : text;
+  } catch {
+    // ignore: bytes that are not UTF-8 are unreadable output, which the kernel fails
+    return "";
+  }
+}
+
+// An image's SBOM without the raw image config and manifest (its environment and build history): the box gets what a
+// vulnerability match reads, never an image's baked-in settings.
+function stripConfig(from: string, to: string): boolean {
+  try {
+    const doc = z.object({ source: z.object({ metadata: z.record(z.string(), z.unknown()).optional() }).loose() }).loose().parse(JSON.parse(readFileSync(from, "utf8")));
+    delete doc.source.metadata?.["config"];
+    delete doc.source.metadata?.["manifest"];
+    writeFileSync(to, JSON.stringify(doc));
+    return true;
+  } catch {
+    // ignore: an SBOM that is not syft's JSON is a failed inventory, said on its index line
+    return false;
+  }
 }
 
 function has(root: string, rel: string) {

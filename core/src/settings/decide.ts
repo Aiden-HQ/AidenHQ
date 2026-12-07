@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { numberProblem, SettingDecl } from "../../sdk/src/manifest.ts";
-import { AgentId, refuse, type Refusal } from "../kinds/index.ts";
+import { AgentId, MarketplacePin, PIN_URL, refuse, type Refusal } from "../kinds/index.ts";
 
 // The pure half of settings: value rules, subjects, the authority table, the autonomy gate and undo planning. Setting
 // declarations are the SDK's `SettingDecl`, so a third-party manifest validates with no core import.
@@ -24,7 +24,7 @@ const hostMatches = (host: string, pattern: string) => {
 };
 
 /** Why `value` can't be this URL setting, or null (ported from kernel/sdk/src/url-setting.ts). Empty means not set. */
-function urlProblem(value: unknown, host?: string): string | null {
+export function urlProblem(value: unknown, host?: string): string | null {
   if (value === "" || value == null) return null;
   if (typeof value !== "string") return "a URL is text";
   if (value.length > 500) return "at most 500 characters";
@@ -202,7 +202,6 @@ export function subjectKey(s: Subject): string {
   }
 }
 
-const Marketplace = z.strictObject({ marketplace: z.string().min(1).max(200), sha: z.string().regex(/^[0-9a-f]{40}$/) });
 const LocalPin = z.strictObject({
   repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
   path: z.string().regex(/^modules\/[a-z0-9][a-z0-9_-]{0,62}$/),
@@ -212,7 +211,7 @@ const LocalPin = z.strictObject({
 /** A marketplace the owner saved: its repository and the commit its listings are read at; null removes it. */
 export const MarketplaceValue = z
   .strictObject({
-    url: z.string().max(300).regex(/^https:\/\/\S/, "an address starting https://").superRefine((u, c) => {
+    url: z.string().max(300).regex(/^https:\/\/\S/, "an address starting https://").regex(PIN_URL, "an address the Library can read: letters, digits and . _ - / ~ in its path").superRefine((u, c) => {
       const bad = urlProblem(u);
       if (bad) c.addIssue({ code: "custom", message: bad });
     }),
@@ -220,7 +219,7 @@ export const MarketplaceValue = z
   })
   .nullable();
 /** A module's on/off and, for a third-party or local module, the pinned source it runs. */
-export const ModuleValue = z.strictObject({ on: z.boolean(), source: z.union([Marketplace, LocalPin]).optional() });
+export const ModuleValue = z.strictObject({ on: z.boolean(), source: z.union([MarketplacePin, LocalPin]).optional() });
 export type ModuleValue = z.infer<typeof ModuleValue>;
 export type Tier = "official" | "local" | "third-party";
 
@@ -255,7 +254,7 @@ export function classify(c: ClassifyInput, actor: { owner: boolean }): Rating | 
       const writers = c.decl?.writers ?? [];
       const tools = writers.filter((w) => w !== "owner");
       if (tools.length) return refuse("writer_tool", `${s.key} changes only through ${tools.join(" or ")}`);
-      return writers.includes("owner") ? "owner_only" : "plain";
+      return writers.includes("owner") ? "owner_only" : c.decl?.authority ? "authority" : "plain";
     }
     case "agent":
       if (s.field === "enabled") return c.before === false && c.after === true ? "authority" : "plain";
@@ -274,8 +273,8 @@ export function classify(c: ClassifyInput, actor: { owner: boolean }): Rating | 
       if (!b.on && a.on) r = higher(r, c.tier === "third-party" ? "owner_only" : "authority");
       if (b.on && !a.on && c.dropsSafeguard) r = higher(r, "owner_only");
       if (!sameJson(b.source, a.source)) {
-        const thirdPartyNewSha = c.tier === "third-party" && b.source?.sha !== a.source?.sha;
-        r = higher(r, thirdPartyNewSha ? "owner_only" : "authority");
+        // Third-party code at any other repository, folder or commit is new code: the owner's.
+        r = higher(r, c.tier === "third-party" ? "owner_only" : "authority");
       }
       return r;
     }

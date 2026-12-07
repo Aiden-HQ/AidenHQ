@@ -1,3 +1,4 @@
+import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import pg from "pg";
@@ -11,7 +12,8 @@ import { migrate, openStore } from "../src/store/index.ts";
 import { assign, comment, createAgent, createTask, enqueue, type W } from "../src/work/index.ts";
 import type { Executor, ToolPorts } from "../src/writes/index.ts";
 import type { EvalCase, TapeCall } from "./cases.ts";
-import { action, canonicalJSON, toolMap, writes } from "./tool-map.ts";
+import type { ModuleTool } from "./schemas.ts";
+import { action, toolMap, writes } from "./tool-map.ts";
 
 // Tape replay: the real loop on a disposable Postgres through `startCore`, with connection reads served from the
 // recorded tape and connection writes recorded as outcomes, never sent. Core tools run for real on the replay's tasks.
@@ -75,7 +77,8 @@ function inferSchema(examples: readonly unknown[]): Record<string, unknown> {
       props[k] = { type: Array.isArray(v) ? "array" : v === null ? "string" : typeof v === "object" ? "object" : typeof v === "number" ? "number" : typeof v === "boolean" ? "boolean" : "string" };
     }
   }
-  return { type: "object", properties: props };
+  // A read the legacy run made as shell has no recorded arguments to infer from: any are accepted.
+  return { type: "object", properties: props, additionalProperties: true };
 }
 
 export type Recorded = { connection: string; tool: string; args: unknown };
@@ -85,6 +88,9 @@ export type CaseRun = {
   writes: Recorded[];
   misses: string[];
   attempts: string[];
+  // Each attempt's end, and every model output it made (a failed attempt's too): what a `malformed_output` is diagnosed from.
+  ended: { state: string; why: string | null }[];
+  outputs: unknown[];
   actions: string[];
   calls: number;
   usd: number;
@@ -102,12 +108,70 @@ type ReplayDeps = {
   team: readonly string[];
   // The tools offered to the replayed agent: legacy name → argument examples.
   tools: ReadonlyMap<string, readonly unknown[]>;
+  // The modules' real tool declarations by `<connection>.<tool>`: a tool the tape names that is declared here is offered with them; any other with a schema inferred from the tape.
+  declared?: ReadonlyMap<string, ModuleTool>;
   // `{ openrouter: { model, effort } }`: the model under test, or the default role pick when unset.
   model?: { model: string; effort: string };
   log(msg: string, fields?: Record<string, unknown>): void;
 };
 
 const SpendRow = z.object({ step: z.string(), cost: z.number().nullable(), tokens: z.looseObject({ input: z.number().optional(), cached: z.number().optional() }) });
+
+const Legacy = z.looseObject({
+  identifier: z.string().optional(),
+  title: z.string().optional(),
+  assignee: z.string().optional(),
+  description: z.string().optional(),
+  state: z.union([z.string(), z.looseObject({ kind: z.string().optional() })]).optional(),
+  comments: z.array(z.looseObject({ body: z.string().optional() })).optional(),
+  tasks: z.array(z.looseObject({ identifier: z.string().optional(), title: z.string().optional(), assignee: z.string().optional(), state: z.unknown().optional() })).optional(),
+});
+const legacyNumber = (id: unknown) => {
+  const n = typeof id === "string" ? /^[A-Z]+-(\d+)$/.exec(id.trim())?.[1] : undefined;
+  return n ? Number(n) : undefined;
+};
+/** A legacy tool result's JSON, inside its untrusted-data fence when it has one. */
+const legacyJson = (result: string): unknown => {
+  try {
+    return JSON.parse(/<untrusted-data[^>]*>\s*([\s\S]*?)\s*<\/untrusted-data>/.exec(result)?.[1] ?? result);
+  } catch {
+    return undefined;
+  }
+};
+const doneState = (s: unknown) => (typeof s === "string" ? s : z.looseObject({ kind: z.string().optional() }).safeParse(s).data?.kind) === "done";
+
+/** The legacy tasks a tape read, from its own recorded results: number, title, body, assignee (an agent key), whether done, comment texts. */
+function* tapeTasks(tape: readonly TapeCall[]): Generator<{ number: number; fields: { title: string; body: string; done: boolean; assignee?: string; markers?: string[]; lines?: string[] } }> {
+  for (const c of tape) {
+    if (c.error || !c.result || !c.tool.startsWith("paperclip_tasks.task_")) continue;
+    const r = Legacy.safeParse(legacyJson(c.result));
+    if (!r.success) continue;
+    const arg = z.looseObject({ issue: z.unknown().optional(), task: z.unknown().optional() }).safeParse(c.args).data;
+    const tool = c.tool.slice("paperclip_tasks.".length);
+    if (tool === "task_get") {
+      const n = legacyNumber(r.data.identifier ?? arg?.issue ?? arg?.task);
+      if (n !== undefined) yield { number: n, fields: { title: r.data.title ?? "", body: r.data.description ?? "", done: doneState(r.data.state), ...(r.data.assignee ? { assignee: r.data.assignee } : {}) } };
+    } else if (tool === "task_comments") {
+      const n = legacyNumber(arg?.issue);
+      if (n !== undefined) yield { number: n, fields: { title: "", body: "", done: false, lines: (r.data.comments ?? []).flatMap((m) => (m.body ? [m.body] : [])) } };
+    } else if (tool === "task_list" || tool === "task_search") {
+      // A search by a source marker found these tasks under it.
+      const marker = z.looseObject({ query: z.string().optional(), marker: z.string().optional() }).safeParse(c.args).data;
+      const sought = [marker?.marker, marker?.query].find((m) => m?.startsWith("source:"));
+      for (const t of r.data.tasks ?? []) {
+        const n = legacyNumber(t.identifier);
+        if (n !== undefined) yield { number: n, fields: { ...(sought ? { markers: [sought] } : {}), title: t.title ?? "", body: "", done: doneState(t.state), ...(t.assignee ? { assignee: t.assignee } : {}) } };
+      }
+    }
+  }
+}
+
+// Reads the legacy agent made by a batch id the new core never hands out: served from the case's inline batch, never a tape miss.
+type Batch = NonNullable<EvalCase["inputs"][number]["items"]>;
+// The tool's own answer shape: the item and its conversation, then the source's fields.
+const INLINE_READS: Record<string, (batch: Batch) => string> = {
+  "intake.intake_items": (batch) => JSON.stringify({ items: batch.map((b) => ({ item: b.item, conversation: b.conv, ...z.record(z.string(), z.unknown()).catch({}).parse(b.refs) })), done: true }),
+};
 
 /** A running replay world: one database, one core, one replayed agent, its standing or case tasks. */
 async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; clock: { at: number } }) {
@@ -119,22 +183,30 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   await owner.close();
   // The case being replayed: its tape serves reads, and its writes are recorded against it.
   // A recorded call serves once, in tape order: a repeated read gets the next recording, then is a miss.
-  const current: { tape: TapeCall[]; used: Set<number>; writes: Recorded[]; misses: string[] } = { tape: [], used: new Set(), writes: [], misses: [] };
+  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; misses: string[]; batch: Batch } = { tape: [], uses: new Map(), writes: [], misses: [], batch: [] };
   const served = (connection: string, tool: string, args: unknown) => {
-    const want = canonicalJSON(args);
-    const at = current.tape.findIndex((c, i) => {
-      if (current.used.has(i)) return false;
-      const m = toolMap(c.tool, c.args);
-      return m.kind === "connection" && m.connection === connection && m.tool === tool && canonicalJSON(c.args) === want;
-    });
+    const want = canonicalJson(args ?? null);
+    const unused = (loose: boolean) =>
+      current.tape.findIndex((c, i) => {
+        const m = toolMap(c.tool, c.args);
+        if (loose) return m.kind === "shell_read" && m.reads.filter((r) => r.connection === connection && r.tool === tool).length > (current.uses.get(`${i}:${connection}.${tool}`) ?? 0);
+        return m.kind === "connection" && m.connection === connection && m.tool === tool && !current.uses.has(`${i}`) && canonicalJson(c.args ?? null) === want;
+      });
+    // The same call first; else a shell read of that tool (`gh`), whose output answers it whatever the arguments (once per read it made).
+    const exact = unused(false);
+    const at = exact >= 0 ? exact : unused(true);
     if (at < 0) return undefined;
-    current.used.add(at);
+    const key = exact >= 0 ? `${at}` : `${at}:${connection}.${tool}`;
+    current.uses.set(key, (current.uses.get(key) ?? 0) + 1);
     return current.tape[at];
   };
   const ports: ToolPorts = {
     prepare: async (_ref, c) => ({ args: c.args }),
     async read(_ref, c) {
       const hit = served(c.connection, c.tool, c.args);
+      // The legacy agent read its batch by id; the new core delivers it inline, and these reads return that delivery.
+      const inline = INLINE_READS[`${c.connection}.${c.tool}`]?.(current.batch);
+      if (inline !== undefined) return { kind: "ok", result: inline };
       if (!hit) {
         current.misses.push(`${c.connection}.${c.tool}`);
         return { kind: "failed", error: "not_recorded" };
@@ -184,25 +256,62 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   const agent = agents.get(agentKey);
   if (!agent) throw new Error(`replay: no agent ${agentKey}`);
   replayed.id = agent;
+  // The tools' names are `<connection>.<tool>`, as `vocabulary` makes them.
   for (const [name, examples] of d.tools) {
-    const m = toolMap(name, examples[0]);
-    if (m.kind !== "connection") continue;
+    const dot = name.indexOf(".");
+    const connection = name.slice(0, dot);
+    const tool = name.slice(dot + 1);
+    const real = d.declared?.get(name);
     await q(
       "insert into core.tools (workspace_id, connection, tool, access, description, input_schema, fenced) values ($1, $2, $3, $4, $5, $6, true) on conflict do nothing",
-      [ws, m.connection, m.tool, writes(m.tool) ? "write" : "read", `${m.connection} ${m.tool}`, inferSchema(examples)],
+      [ws, connection, tool, writes(tool) ? "write" : "read", real?.description || `${connection} ${tool}`, real?.schema ?? inferSchema(examples)],
     );
-    await q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4) on conflict do nothing", [ws, agent, m.connection, m.tool]);
+    await q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4) on conflict do nothing", [ws, agent, connection, tool]);
   }
-  const quiet = (task: TaskId) =>
-    (async () => {
-      const deadline = Date.now() + QUIET_MS;
-      for (;;) {
-        const rows = await q("select 1 from core.pending where task_id = $1 and (live_run is not null or acked < revision)", [task]);
-        if (!rows.length) return;
-        if (Date.now() > deadline) throw new Error("replay: the agent did not settle in time");
-        await Bun.sleep(100);
+  // `settled`: nothing owed or running. `failed`: the last attempt failed and core parked its input (owed, never retried by
+  // itself: the board shows it failed). `unsettled`: still running after QUIET_MS.
+  const quiet = async (task: TaskId): Promise<"settled" | "failed" | "unsettled"> => {
+    const deadline = Date.now() + QUIET_MS;
+    for (;;) {
+      const rows = z
+        .array(z.object({ live: z.boolean(), owed: z.boolean(), parked: z.boolean() }))
+        .parse(await q("select live_run is not null as live, acked < revision as owed, coalesce(failed_rev >= revision, false) as parked from core.pending where task_id = $1", [task]));
+      if (!rows.some((r) => r.live || (r.owed && !r.parked))) return rows.some((r) => r.owed) ? "failed" : "settled";
+      if (Date.now() > deadline) return "unsettled";
+      await Bun.sleep(100);
+    }
+  };
+  // The tasks a tape read (`WOR-n` in `task_get`, `task_comments`, `task_list`, `task_search`), made from its own recorded
+  // answers under their legacy numbers, so the new run sees the world the legacy run saw. Assigned to the owner: seeding wakes no one.
+  // Legacy numbers already given to a task the tape read (or to the case's own task).
+  const legacy = new Set<number>();
+  const seed = async (tape: readonly TapeCall[]) => {
+    const found = new Map<number, { title: string; body: string; done: boolean; assignee?: string; markers: string[]; lines: string[] }>();
+    for (const t of tapeTasks(tape)) {
+      const old = found.get(t.number);
+      const assignee = t.fields.assignee ?? old?.assignee;
+      found.set(t.number, { title: t.fields.title || old?.title || "", body: t.fields.body || old?.body || "", done: t.fields.done || old?.done === true, ...(assignee ? { assignee } : {}), markers: [...new Set([...(old?.markers ?? []), ...(t.fields.markers ?? [])])], lines: [...(old?.lines ?? []), ...(t.fields.lines ?? [])] });
+    }
+    const by: Actor = { kind: "user", user };
+    const history: Actor = { kind: "connector", connection: "history", externalId: "history", attestedOwner: false };
+    for (const [number, f] of found) {
+      if (legacy.has(number)) {
+        // Seeded by an earlier case: only what it lacked is filled in, never what the replay changed since.
+        await q("update core.tasks set title = $3 where workspace_id = $1 and number = $2 and title = 'Task ' || $2 and $3 <> ''", [ws, number, f.title]);
+        await q("update core.tasks set body = $3 where workspace_id = $1 and number = $2 and body = '' and $3 <> ''", [ws, number, f.body]);
+        continue;
       }
-    })();
+      legacy.add(number);
+      // A replay-made task holding the number steps aside: the number means the legacy task.
+      await q("update core.tasks set number = (select max(number) + 1 from core.tasks where workspace_id = $1) where workspace_id = $1 and number = $2", [ws, number]);
+      const id = await tx((x) => createTask(x, { title: f.title || `Task ${number}`, body: f.body, assignee: { user }, by, authority: "owner", ...(f.markers.length ? { markers: f.markers } : {}) }));
+      await q("update core.tasks set number = $2, status = $3 where id = $1", [id, number, f.done ? "done" : "open"]);
+      // The history goes in while the owner holds the task, so it wakes no one; then it is handed to its legacy assignee, again with no event.
+      for (const line of f.lines) await tx((x) => comment(x, id, { body: line, by: history }));
+      const to = f.assignee ? (await q("select id from core.agents where key = $1", [f.assignee]))[0]?.id : undefined;
+      if (to) await q("update core.tasks set assignee_agent_id = $2, assignee_user_id = null where id = $1", [id, to]);
+    }
+  };
   return {
     ws,
     user,
@@ -211,18 +320,22 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     tx,
     q,
     quiet,
+    seed,
+    legacy,
     current,
     // Settles one case: its tape in force while `fn` delivers its input, then what its attempts spent and said.
     async run(c: EvalCase, task: TaskId, fn: () => Promise<void>): Promise<CaseRun> {
       current.tape = c.tape;
-      current.used = new Set();
+      current.uses = new Map();
       current.writes = [];
       current.misses = [];
+      current.batch = c.inputs[0]?.items ?? [];
       o.clock.at = c.at;
+      await seed(c.tape);
       replayed.armed = true;
       const before = new Set((await q("select id from core.attempts where task_id = $1", [task])).map((r) => String(r.id)));
       await fn();
-      await quiet(task);
+      const settled = await quiet(task);
       const attempts = (await q("select id, state, why from core.attempts where task_id = $1 order by started_at", [task])).filter((r) => !before.has(String(r.id)));
       const ids = attempts.map((r) => String(r.id));
       const spend = z.array(SpendRow).parse(await q("select step, cost_usd::float8 as cost, tokens from core.spend where attempt_id = any($1)", [ids]));
@@ -240,13 +353,15 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
         writes: current.writes,
         misses: current.misses,
         attempts: ids,
+        ended: attempts.map((r) => ({ state: String(r.state), why: r.why ? String(r.why) : null })),
+        outputs: turns.map((t) => t.output),
         actions,
         calls: spend.length,
         usd: spend.reduce((n, s) => n + (s.cost ?? 0), 0),
         input: spend.reduce((n, s) => n + (s.tokens.input ?? 0), 0),
         cached: spend.reduce((n, s) => n + (s.tokens.cached ?? 0), 0),
         fixed: spend.some((s) => s.step.startsWith("fix")),
-        ...(failed ? { failed: String(failed.why ?? "failed").slice(0, 60) } : {}),
+        ...(failed ? { failed: String(failed.why ?? "failed").slice(0, 60) } : settled !== "settled" ? { failed: "unsettled" } : {}),
       };
     },
     async close() {
@@ -311,7 +426,16 @@ export async function replayIntake(d: ReplayDeps, cases: readonly EvalCase[], se
     // The state before the first batch: what the first run's effects are measured against.
     const start = await snapshot();
     const alerts: { run: string; n: number }[] = [];
+    let stopped = false;
     for (const c of cases) {
+      // A batch still running after the quiet limit would read the next batch's tape: the rest of the window is not run.
+      stopped ||= runs.at(-1)?.failed === "unsettled";
+      if (stopped) {
+        runs.push({ id: c.id, writes: [], misses: [], attempts: [], ended: [], outputs: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false, failed: "not_run" });
+        after[c.id] = [];
+        alerts.push({ run: c.id, n: 0 });
+        continue;
+      }
       // Each batch runs on its own day's handbook, skills and memory.
       await seedAgent(w, c, d.skills, d.model);
       const alerted = async () => Number((await w.q("select count(*)::int as n from events.log where kind = 'notice.owner' and body->>'kind' = 'alert'"))[0]?.n ?? 0);
@@ -350,6 +474,11 @@ export async function replayAiden(d: ReplayDeps, c: EvalCase): Promise<AidenRepl
     const ownerActor: Actor = { kind: "user", user: w.user };
     // Seeded on the owner, so the history wakes no one; the agent's earlier replies are its own (a finished attempt).
     const task = await w.tx((x) => createTask(x, { title: c.task.title || "Task", body: c.task.body, assignee: { user: w.user }, by: ownerActor, authority: "owner" }));
+    // Under the number the legacy run knew it by, so the tape's own references to it resolve.
+    if (c.number !== undefined) {
+      await w.q("update core.tasks set number = $2 where id = $1", [task, c.number]);
+      w.legacy.add(c.number);
+    }
     const history = AttemptId.parse(`history:${randomUUID()}`);
     await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, -1, 0, $2, 'done')", [w.ws, history, w.agent, task]);
     await w.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state) values ($1, $2, $3, $4, $2, $2, 'owner', 'done')", [w.ws, history, w.agent, task]);

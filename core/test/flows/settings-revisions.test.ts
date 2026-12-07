@@ -161,9 +161,9 @@ test("schedule change recomputes next_at in the same transaction", async () => {
   expect(after.next_at.getUTCMinutes()).toBe(0);
   expect(after.next_at.getTime() - Date.now()).toBeLessThanOrEqual(3_600_000);
   expect(await x.s.ownerSave(x.ws, x.ownerId, [{ subject: cron, value: "not cron", base: 1 }], "board")).toMatchObject({ code: "invalid" });
-  const fast = await x.s.ownerSave(x.ws, x.ownerId, [{ subject: cron, value: "* * * * *", base: 1 }], "board");
+  const fast = await x.s.ownerSave(x.ws, x.ownerId, [{ subject: cron, value: "* * * * * *", base: 1 }], "board");
   expect(fast).toMatchObject({ code: "invalid" });
-  expect("why" in fast ? fast.why : "").toContain("15 minutes");
+  expect("why" in fast ? fast.why : "").toContain("cron");
 });
 
 test("a routine with no cron line resumes", async () => {
@@ -209,7 +209,7 @@ test("a local source pin saves through the module kind", async () => {
   expect(await x.q("select enabled, source from core.modules where name = 'roadmap'")).toEqual([{ enabled: true, source: pin }]);
   expect((await x.events("module.changed"))[0].body).toEqual({ module: "roadmap", on: true, source: pin });
   // A marketplace pin is a third-party module's form, not a local one's.
-  const wrong = { on: true, source: { marketplace: "aidenhq", sha: "c".repeat(40) } };
+  const wrong = { on: true, source: { marketplace: "aidenhq", url: "https://github.com/acme/m.git", path: "roadmap", sha: "c".repeat(40) } };
   expect(await x.s.ownerSave(x.ws, x.ownerId, [{ subject, value: wrong, base: 1 }], "board")).toMatchObject({ code: "invalid" });
 });
 

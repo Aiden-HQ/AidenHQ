@@ -3,6 +3,7 @@ import type { TreeEntry, WorkspaceId } from "../kinds/index.ts";
 import { SECRET_SHAPES } from "../memory/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Vault } from "./moddb.ts";
+import { AGENT_KEY } from "./fetch.ts";
 import { treeDigest, type LoadedModule } from "./registry.ts";
 import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
 
@@ -36,10 +37,11 @@ export type Sensitive = {
 };
 export type Exported = { findings: Finding[] } | { files: { path: string; text: string }[]; digest: string };
 
-/** The bounds of a shared or proposed module: the code hosts' own for one change. */
-export const MODULE_LIMITS = { files: 200, total: 800_000 };
-// The most a share reads from git: past it nothing is loaded, and the folder is too big.
-const READ_MAX = MODULE_LIMITS.total * 4;
+// A share travels in tool replies: the files' text in one (1 MiB over the worker channel) and their paths in one the agent loop
+// cuts at 16,000 characters, so both are bounded. READ_MAX is the most read from git into memory to find that out, past which
+// nothing is loaded and the folder is too big.
+const SHARE_MAX = { files: 200, total: 800_000 };
+const READ_MAX = SHARE_MAX.total * 4;
 const NAMES = "(file names)";
 // The key a saved marketplace's values are scanned under (no setting key has a space).
 const MARKETPLACE = "saved marketplace";
@@ -111,7 +113,8 @@ export function exportTree(module: string, entries: TreeEntry[], s: Sensitive): 
   const otherPaths = s.others.map((o) => `modules/${o.name}/`);
   const repo = s.repo.toLowerCase();
 
-  const kept = entries.filter((e) => !e.path.split("/").includes("node_modules"));
+  // A proposal's PLAN.md (sandbox/propose.ts) is the instance's record of why, not part of the package.
+  const kept = entries.filter((e) => !e.path.split("/").includes("node_modules") && e.path !== "PLAN.md");
   const scan = (file: string, text: string): Finding[] => {
     const out: Finding[] = [];
     if (secrets.some((n) => found(text, n))) out.push({ file, rule: "secret-value", detail: "a vault secret's value" });
@@ -135,7 +138,7 @@ export function exportTree(module: string, entries: TreeEntry[], s: Sensitive): 
     else if (!(PACKAGE_DIRS.includes(top) && e.path.includes("/")) && !PACKAGE_FILES.includes(e.path)) findings.push({ file: e.path, rule: "not-portable", detail: `outside a protocol 2 package (${[...PACKAGE_FILES, ...PACKAGE_DIRS.map((d) => `${d}/`)].join(", ")})` });
     else if (e.mode === "120000") findings.push({ file: e.path, rule: "symlink", detail: "a link: share the file itself" });
     else if (!PORTABLE.test(e.path)) findings.push({ file: NAMES, rule: "not-portable", detail: "a file name a share can't carry: letters, digits, . _ - and / only" });
-    else if (e.size !== undefined && !e.bytes) findings.push({ file: "", rule: "too-big", detail: `the folder holds over ${READ_MAX} bytes: a shared module is at most ${MODULE_LIMITS.files} files and ${MODULE_LIMITS.total} characters` });
+    else if (e.size !== undefined && !e.bytes) findings.push({ file: "", rule: "too-big", detail: `the folder holds over ${READ_MAX} bytes: a shared module is at most ${SHARE_MAX.files} files and ${SHARE_MAX.total} characters` });
     else if (!e.bytes) findings.push({ file: e.path, rule: "not-portable", detail: "not a regular file (a submodule)" });
     else if (e.mode === "100755") findings.push({ file: e.path, rule: "not-portable", detail: "an executable file: a share carries no file modes" });
     else {
@@ -148,8 +151,8 @@ export function exportTree(module: string, entries: TreeEntry[], s: Sensitive): 
   const manifest = files.find((f) => f.path === "manifest.yaml");
   if (!manifest) findings.push({ file: "manifest.yaml", rule: "not-portable", detail: "a shared module is a protocol 2 module: add its manifest.yaml" });
   const total = files.reduce((n, f) => n + f.text.length, 0);
-  if (files.length > MODULE_LIMITS.files || total > MODULE_LIMITS.total) {
-    findings.push({ file: "", rule: "too-big", detail: `${files.length} files, ${total} characters: a shared module is at most ${MODULE_LIMITS.files} files and ${MODULE_LIMITS.total} characters` });
+  if (files.length > SHARE_MAX.files || total > SHARE_MAX.total) {
+    findings.push({ file: "", rule: "too-big", detail: `${files.length} files, ${total} characters: a shared module is at most ${SHARE_MAX.files} files and ${SHARE_MAX.total} characters` });
   }
   // What only this instance holds: a skill, a manager or a routine's agent from another of its local modules.
   if (manifest) {
@@ -209,6 +212,31 @@ async function sensitive(d: ShareDeps, module: string, repo: string): Promise<Se
   };
 }
 
+/** The digest its pin recorded for a local module's folder (fetch.ts `fetchLocal`): the folder's every file under `module/`
+ *  and each declared agent's `agents/<key>.md` rules under `rules/`; undefined when a file's bytes weren't read. */
+async function pinDigest(repos: RepoTrees, repo: string, sha: string, entries: TreeEntry[]): Promise<string | undefined> {
+  const files: { path: string; bytes: Buffer }[] = [];
+  for (const e of entries) {
+    if (!e.bytes) return undefined;
+    files.push({ path: `module/${e.path}`, bytes: e.bytes });
+  }
+  let raw: unknown;
+  try {
+    raw = Bun.YAML.parse(entries.find((e) => e.path === "manifest.yaml")?.bytes?.toString("utf8") ?? "");
+  } catch {
+    raw = undefined;
+  }
+  const keys = Object.keys(ManifestRefs.safeParse(raw).data?.agents ?? {}).filter((k) => AGENT_KEY.test(k));
+  const rules = keys.length ? ((await repos.tree(repo, sha, "agents", READ_MAX)) ?? []) : [];
+  for (const key of keys) {
+    const rule = rules.find((e) => e.path === `${key}.md`);
+    if (!rule) continue;
+    if (!rule.bytes) return undefined;
+    files.push({ path: `rules/${key}.md`, bytes: rule.bytes });
+  }
+  return `sha256:${treeDigest(files)}`;
+}
+
 /** The library's host functions, declared only by a module with `hub: true` (product-only). */
 export function shareFns(d: ShareDeps): Map<string, HostFn> {
   const fns = new Map<string, HostFn>();
@@ -226,8 +254,8 @@ export function shareFns(d: ShareDeps): Map<string, HostFn> {
     const repos = d.repos ?? refuse("the instance repository is not readable on this install");
     const entries = (await repos.tree(pin.data.repo, pin.data.sha, pin.data.path, READ_MAX)) ?? refuse(`${pin.data.path} is not in the instance repository at ${pin.data.sha.slice(0, 12)}`);
     const r = exportTree(a.module, entries, await sensitive(d, a.module, pin.data.repo));
-    // The files are exactly the folder the install runs: their digest is the pin's.
-    if ("digest" in r && r.digest !== pin.data.digest) refuse(`${a.module}'s files at ${pin.data.sha.slice(0, 12)} are not the ones its pin was reviewed with`);
+    // The folder read is exactly the one the install runs: its digest is the pin's.
+    if ("digest" in r && (await pinDigest(repos, pin.data.repo, pin.data.sha, entries)) !== pin.data.digest) refuse(`${a.module}'s files at ${pin.data.sha.slice(0, 12)} are not the ones its pin was reviewed with`);
     return { module: a.module, sha: pin.data.sha, ...r };
   });
 

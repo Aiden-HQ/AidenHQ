@@ -1,16 +1,18 @@
 import { toolsOf, type Connection } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { refuse, TOOL_RESULT_MAX, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { inputValidator, refuse, TOOL_RESULT_MAX, toolUnavailable, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
 import type { CredentialStore } from "./credentials.ts";
 import type { Credentials } from "./host-api.ts";
 import type { Mcp } from "./mcp.ts";
 import type { NetPolicy } from "./netpolicy.ts";
+import { ADDED_MODULE, RAW_TOOLS, rawGet, rawPlan } from "./raw-http.ts";
 import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./render-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
+import { ownerOnly } from "./setup.ts";
 import { normaliseToolSchema } from "./tool-schema.ts";
-import type { InvokeResult, LiveCall, Workers } from "./workers.ts";
+import type { CallBy, InvokeResult, LiveCall, Workers } from "./workers.ts";
 
 // The module host's side of a tool call: `prepare` (refusal, schema, account, the module's `hook:args`), `read` (the
 // transport, `hook:result`, the size cap), and the catalog that keeps each tool's description and schema current and
@@ -24,19 +26,23 @@ const REFRESH_MS = 10 * 60_000;
 // The problem text a drift writes, so the catalog clears its own problem and never another (hanging, a refused module).
 const DRIFT = "upstream changed: ";
 
-type ToolCall = { connection: string; tool: string; args: unknown };
+// `account`: the account the kernel fixed for this call (a source reads the account its invocation is bound to); never taken from a worker.
+// `uncapped`: a source's own read, which gets the whole answer (or a machine-readable size failure), never the agent-facing cap notice.
+type ToolCall = { connection: string; tool: string; args: unknown; account?: string; uncapped?: true };
 type Prepared = { args: unknown; account?: string };
 type ToolHost = {
   ports: ToolPorts;
   // A read module code makes as its caller: prepared and capped like an agent's, within the caller's own call.
   // `parent` absent: a read on its own (a sign-in's probe), bounded by the connection's timeout only.
-  readFor(ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall): Promise<ToolResult>;
+  readFor(ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall, by?: CallBy): Promise<ToolResult>;
   // Every connection's tool list into the catalog, with the drift rule. `live: false` reads the lists stored last time
   // instead of asking vendors, so a start applies a known drift before it serves anything.
-  refresh(o?: { live: boolean }): Promise<void>;
+  // `module`: only that module's code connections, whose tools its revision's worker declares (it just went live).
+  // `connection`: that one connection's list.
+  refresh(o?: { live: boolean; module?: string; connection?: string }): Promise<void>;
   stop(): Promise<void>;
 };
-type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; timeoutOf(connection: string): number };
+type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; timeoutOf(connection: string): number; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }> };
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const sizeOf = (v: unknown) => Buffer.byteLength(typeof v === "string" ? v : JSON.stringify(v ?? null));
@@ -50,9 +56,9 @@ const Listed = z.object({
   name: z.string(),
   description: z.string().optional(),
   inputSchema: z.unknown().optional(),
-  annotations: z.object({ readOnlyHint: z.boolean().optional() }).loose().optional(),
+  annotations: z.object({ readOnlyHint: z.boolean().optional(), destructiveHint: z.boolean().optional() }).loose().optional(),
 });
-type Listed = z.infer<typeof Listed>;
+export type Listed = z.infer<typeof Listed>;
 const ListPage = z.object({ tools: z.array(z.unknown()), nextCursor: z.string().optional() });
 const Declared = z.record(z.string(), z.record(z.string(), z.object({ description: z.string().optional(), input_schema: z.unknown().optional() })));
 
@@ -64,20 +70,11 @@ export function mcpText(result: unknown): string {
   return content.map((c) => (isMap(c) && c.type === "text" && typeof c.text === "string" ? c.text : JSON.stringify(c))).join("\n");
 }
 
-// One schema check per distinct schema: a schema zod cannot read is left to the vendor, which validates anyway.
-const schemas = new Map<string, z.ZodType | null>();
+// The loop's own check of a tool's arguments; a tool with no schema yet is left to the vendor, which validates anyway.
 function argsError(schema: unknown, args: unknown): string | undefined {
-  const key = JSON.stringify(schema);
-  let s = schemas.get(key);
-  if (s === undefined) {
-    try {
-      s = isMap(schema) ? z.fromJSONSchema(schema) : null;
-    } catch {
-      s = null;
-    }
-    schemas.set(key, s);
-  }
-  if (!s) return undefined;
+  if (!isMap(schema)) return undefined;
+  const s = inputValidator(schema);
+  if ("unreadable" in s) return s.unreadable;
   const r = s.safeParse(args);
   return r.success ? undefined : r.error.issues.map((i) => `${i.path.join(".") || "args"}: ${i.message}`).join("; ");
 }
@@ -142,6 +139,27 @@ const isSelector = (schema: unknown) => isMap(schema) && isMap(schema.properties
 // that call ends the read at whatever stage it is in.
 type Bounds = { deadline: number; signal: AbortSignal };
 
+/** An MCP server's complete tools/list, page by page (at most 50); undefined when it can't be had whole, so a partial
+ *  list never counts as the vendor's. */
+export async function listAll(mcp: Pick<Mcp, "request">, connection: string): Promise<Listed[] | undefined> {
+  const tools: Listed[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; ; page++) {
+    if (page >= 50) return undefined;
+    const r = await mcp.request(connection, "default", "tools/list", cursor ? { cursor } : {}, { write: false });
+    const p = r.kind === "ok" ? ListPage.safeParse(r.result) : undefined;
+    if (!p?.success) return undefined;
+    // One unreadable entry makes the whole list unusable, never a shorter one.
+    for (const t of p.data.tools) {
+      const l = Listed.safeParse(t);
+      if (!l.success) return undefined;
+      tools.push(l.data);
+    }
+    cursor = p.data.nextCursor;
+    if (!cursor) return tools;
+  }
+}
+
 export function createToolHost(d: Deps): ToolHost {
   const owner = (connection: string): { m: LoadedModule; c: Connection } | undefined => {
     const m = d.registry.ownerOf(connection);
@@ -164,23 +182,34 @@ export function createToolHost(d: Deps): ToolHost {
     if (!rows[0]) return refuse("unknown_tool", `${c.connection}.${c.tool} is not offered`);
     const row = ToolRow.parse(rows[0]);
     if (row.sends?.refuse !== undefined) return refuse("tool_refuses", row.sends.refuse);
+    // An agent never presses the owner's setup action; the executor holds the same line for every other origin.
+    if (ref && ownerOnly(o.m, c.connection, c.tool)) return refuse("owner_only", `${c.connection}.${c.tool} is the owner's own setup action`);
     if (typeof rows[0].drift === "string") return refuse("tool_disabled", rows[0].drift);
     if (rows[0].status === "needs_connect") return refuse("not_connected", `${c.connection} is not connected: connect it in Settings → Connections`);
     let args = c.args;
     let account: string | undefined;
     const selects = o.c.transport.kind !== "mcp" || isSelector(row.input_schema);
     if (o.c.accounts === "many" && selects && isMap(args) && args.account !== undefined && typeof args.account !== "string") return refuse("bad_args", "account: name the connected account as text");
-    if (o.c.accounts === "many" && selects && isMap(args) && typeof args.account === "string") {
-      account = args.account;
+    if (o.c.accounts === "many" && (c.account !== undefined || (selects && isMap(args) && typeof args.account === "string"))) {
+      const named = c.account ?? String(isMap(args) ? args.account : "");
+      account = named;
       const credentialed = o.c.transport.kind === "mcp" || o.c.transport.kind === "http";
-      // A named account must be one the kernel holds a credential for; it is never sent through another.
-      if (credentialed && !(await d.credentials.headers({ connection: c.connection, account }).catch(() => undefined))) return refuse("unknown_account", `${c.connection} has no account ${account}`);
+      // A named account must be one the kernel holds a credential for; it is never sent through another. One the kernel
+      // bound is looked up by its exact name: the name "default" is never the current default.
+      if (credentialed && c.account !== undefined && !(await d.creds.accounts(c.connection).catch(() => [])).some((a) => a.account === named)) return refuse("unknown_account", `${c.connection} has no account ${named}`);
+      if (credentialed && !(await d.credentials.headers({ connection: c.connection, account: named }).catch(() => undefined))) return refuse("unknown_account", `${c.connection} has no account ${account}`);
     }
     // The account the write will use is fixed now, so reconnecting as another account while it waits for review cannot
     // redirect it: with none named, it is the connection's default as of this call.
-    if ((account === undefined || account === "default") && (o.c.transport.kind === "mcp" || o.c.transport.kind === "http")) {
+    if (c.account === undefined && (account === undefined || account === "default") && (o.c.transport.kind === "mcp" || o.c.transport.kind === "http")) {
       const mine = (await d.creds.accounts(c.connection).catch(() => [])).find((a) => a.isDefault);
       if (mine) account = mine.account;
+    }
+    // An adapter holds one session: the write is tied now to the account it is signed in as, so a relink while the write waits for
+    // review cannot send it from another (the adapter refuses a write whose account is not its own). A session that cannot be named sends nothing.
+    if (account === undefined && o.c.transport.kind === "adapter" && d.adapterAccount) {
+      account = await d.adapterAccount(c.connection).catch(() => undefined);
+      if (account === undefined) return refuse("not_connected", `${c.connection} is signed out or its adapter is down: a write could not be tied to the account it is approved for`);
     }
     // A vendor MCP server knows nothing of the kernel's accounts: the selector the catalog added is taken off.
     if (o.c.accounts === "many" && o.c.transport.kind === "mcp" && isMap(args) && isSelector(row.input_schema)) args = Object.fromEntries(Object.entries(args).filter(([k]) => k !== "account"));
@@ -205,21 +234,21 @@ export function createToolHost(d: Deps): ToolHost {
   // A `sweep` read with no account named runs once per connected account, each invocation bound to that account's
   // credential by the kernel, under one shared deadline; every account answers in the merged result, a failure as its
   // labelled error. A tool refused for every account (not offered, not connected) is that refusal.
-  const readIn = async (ref: AttemptRef | undefined, c: ToolCall, b?: Bounds): Promise<ToolResult> => {
+  const readIn = async (ref: AttemptRef | undefined, c: ToolCall, b?: Bounds, by?: CallBy): Promise<ToolResult> => {
     const o = owner(c.connection);
-    const named = isMap(c.args) && c.args.account !== undefined;
-    if (!o || named || o.c.accounts !== "many" || !o.c.tools.sweep?.includes(c.tool)) return readOne(ref, c, b);
+    const named = c.account !== undefined || (isMap(c.args) && c.args.account !== undefined);
+    if (!o || named || o.c.accounts !== "many" || !o.c.tools.sweep?.includes(c.tool)) return readOne(ref, c, b, by);
     // A vendor tool whose own `account` is not the kernel's selector could not be pointed at each account.
     if (o.c.transport.kind === "mcp") {
       const { rows } = await d.store.pool.query("select input_schema from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, c.connection, c.tool]);
-      if (!isSelector(rows[0]?.input_schema)) return readOne(ref, c, b);
+      if (!isSelector(rows[0]?.input_schema)) return readOne(ref, c, b, by);
     }
     const accounts = await d.creds.accounts(c.connection).catch(() => []);
-    if (accounts.length < 2) return readOne(ref, c, b);
+    if (accounts.length < 2) return readOne(ref, c, b, by);
     const end = new AbortController();
     const shared: Bounds = b ?? { deadline: Date.now() + d.timeoutOf(c.connection), signal: end.signal };
     const args = isMap(c.args) ? c.args : {};
-    const each = await Promise.all(accounts.map(async ({ account }) => ({ account, r: await readOne(ref, { ...c, args: { ...args, account } }, shared) })));
+    const each = await Promise.all(accounts.map(async ({ account }) => ({ account, r: await readOne(ref, { ...c, args: { ...args, account } }, shared, by) })));
     const first = each[0]?.r;
     if (first?.kind === "refused" && each.every((e) => e.r.kind === "refused" && e.r.code === first.code)) return first;
     // No account answering is a failure, so a check reading the sweep never takes all-failed as healthy.
@@ -240,7 +269,7 @@ export function createToolHost(d: Deps): ToolHost {
   };
 
   // The transport call, then the module's `hook:result`, then the cap.
-  const readOne = async (ref: AttemptRef | undefined, c: ToolCall, b?: Bounds): Promise<ToolResult> => {
+  const readOne = async (ref: AttemptRef | undefined, c: ToolCall, b?: Bounds, by?: CallBy): Promise<ToolResult> => {
     if (ref && ref.ws !== d.ws) return refuse("other_workspace", "this module host serves another workspace");
     const p = await prepareIn(ref, { ...c, ws: d.ws }, b);
     if ("kind" in p) return p;
@@ -251,24 +280,40 @@ export function createToolHost(d: Deps): ToolHost {
     const signal = b ? { signal: b.signal } : {};
     let out: ToolResult;
     switch (o.c.transport.kind) {
-      case "worker":
-      case "http": {
-        const r = await d.workers.invoke(o.m.name, `tool:${c.connection}.${c.tool}`, p.args, left(b, c.connection), { ...(ref ? { ref } : {}), bound, ...signal });
+      case "http":
+        if (o.m.name === ADDED_MODULE) {
+          // An owner-added API: the built-in `get`, with the connection's credential.
+          if (c.tool !== "get") return refuse("unknown_tool", `${c.connection}.${c.tool} is not a read`);
+          const auth = o.c.transport.auth;
+          const headers = auth === "none" ? {} : await d.credentials.headers(bound).catch(() => undefined);
+          if (!headers) return refuse("not_connected", `${c.connection} has no credential for ${bound.account}: connect it in Settings → Connections`);
+          out = await rawGet(o.c, p.args, { net: d.net, headers, timeoutMs: left(b, c.connection), ...signal });
+          break;
+        }
+      // falls through: a module's http connection reads through its worker
+      case "worker": {
+        const r = await d.workers.invoke(o.m.name, `tool:${c.connection}.${c.tool}`, p.args, left(b, c.connection), { ...(ref ? { ref } : {}), ...(by ? { by } : {}), bound, ...signal, read: true });
         out = "ok" in r ? { kind: "ok", result: r.value } : invokeFailure(r);
         break;
       }
       case "mcp": {
         const r = await d.mcp.request(c.connection, bound.account, "tools/call", { name: c.tool, arguments: p.args }, { write: false, timeoutMs: left(b, c.connection), ...signal });
+        // The client has already redacted the vendor's answer of the credential it sent.
         if (r.kind === "ok") out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: mcpText(r.result) } : { kind: "ok", result: isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result) };
-        else if (r.kind === "too_big") return { kind: "ok", result: oversized(c.connection, c.tool, r.bytes) };
+        else if (r.kind === "too_big") return c.uncapped ? { kind: "failed", error: `oversized: ${c.connection}.${c.tool} answered ${r.bytes} bytes, too many for one read` } : { kind: "ok", result: oversized(c.connection, c.tool, r.bytes) };
         else if (r.kind === "rpc_error") out = { kind: "failed", error: `${c.connection} refused the call (${r.code}): ${r.message}` };
-        else if (r.kind === "http") out = { kind: "failed", error: `${c.connection} answered ${r.status}: ${r.body}` };
+        else if (r.kind === "http") out = { kind: "failed", error: `${c.connection} answered ${r.status}: ${r.body.slice(0, 2000)}` };
         else if (r.kind === "session_ended") out = { kind: "failed", error: `${c.connection} ended the session` };
         else out = { kind: "failed", error: `${c.connection}: ${r.why}` };
         break;
       }
-      case "adapter":
-        return refuse("not_wired", `${c.connection} is an adapter connection: its reads go through the adapter client`);
+      case "adapter": {
+        if (!d.adapterRead) return refuse("not_wired", `${c.connection} is an adapter connection: its reads go through the adapter client`);
+        const r = await d.adapterRead(c.connection, c.tool, p.args, left(b, c.connection));
+        if (!r.ok) out = { kind: "failed", error: `${c.connection}: ${r.error}` };
+        else out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: mcpText(r.result) } : { kind: "ok", result: isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result) };
+        break;
+      }
       default: {
         const never: never = o.c.transport;
         return never;
@@ -283,7 +328,7 @@ export function createToolHost(d: Deps): ToolHost {
       if ("ok" in r && isMap(r.value) && "result" in r.value) result = r.value.result;
       else if (!("ok" in r) && r.error !== "no_handler") return { kind: "failed", error: `${c.connection}'s hook:result: ${r.why}` };
     }
-    return { kind: "ok", result: capped(result, c) };
+    return { kind: "ok", result: c.uncapped ? result : capped(result, c) };
   };
 
   // An http connection's write, after phase 1 has signed it: the worker's `plan:` turns the signed logical args into
@@ -295,30 +340,44 @@ export function createToolHost(d: Deps): ToolHost {
     const { rows } = await d.store.pool.query("select signs, sends from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, c.connection, c.tool]);
     const tool = RenderRow.safeParse(rows[0]);
     if (!tool.success) return refuse("unknown_tool", `${c.connection}.${c.tool} is not offered`);
-    const r = await d.workers.invoke(o.m.name, `plan:${c.connection}.${c.tool}`, c.args, d.timeoutOf(c.connection), { ...(ref ? { ref } : {}), bound: { connection: c.connection, account: c.account ?? "default" } });
-    if (!("ok" in r)) return refuse(r.error === "no_handler" ? "no_plan" : "plan_failed", `${c.connection}.${c.tool} has no plan that renders its request: ${r.why}`);
-    const plan = Plan.safeParse(r.value);
+    let planned: unknown;
+    if (o.m.name === ADDED_MODULE) {
+      // An owner-added API: the built-in `request` renders the agent's own args.
+      const raw = rawPlan(o.c, c.tool, c.args, d.net.allowHttp);
+      if (typeof raw === "string") return refuse("plan_failed", raw);
+      planned = raw;
+    } else {
+      const r = await d.workers.invoke(o.m.name, `plan:${c.connection}.${c.tool}`, c.args, d.timeoutOf(c.connection), { ...(ref ? { ref } : {}), bound: { connection: c.connection, account: c.account ?? "default" } });
+      if (!("ok" in r)) return refuse(r.error === "no_handler" ? "no_plan" : "plan_failed", `${c.connection}.${c.tool} has no plan that renders its request: ${r.why}`);
+      planned = r.value;
+    }
+    const plan = Plan.safeParse(planned);
     if (!plan.success) return refuse("plan_invalid", `${c.connection}.${c.tool}'s plan is not a request list or a webpush: ${plan.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ").slice(0, 500)}`);
     const { signs, sends } = tool.data;
     const bad = await checkPlan(o.c, { tool: { ...(signs ? { signs } : {}), ...(sends?.verify ? { verify: sends.verify } : {}) }, plan: plan.data, args: c.args, allowHttp: d.net.allowHttp });
     if (bad) return refuse("render_mismatch", `${c.connection}.${c.tool} rendered something other than what was signed: ${bad}`);
     if ("requests" in plan.data) return { rendered: { requests: plan.data.requests.map((q) => bindRequest(o.c, q)) } };
-    // The push is encrypted when it is sent; here it only has to name a subscription the kernel holds.
-    const { rows: subs } = await d.store.pool.query("select 1 from core.push_subscriptions where workspace_id = $1 and id = $2", [d.ws, plan.data.webpush.subscription]);
-    if (!subs[0]) return refuse("unknown_subscription", `no push subscription ${plan.data.webpush.subscription}`);
-    return { rendered: { requests: [{ webpush: plan.data.webpush }] } };
+    // The push is encrypted when it is sent; here it only has to name a subscription the kernel holds. `all` is the
+    // owner's every device, fixed now so the stored write names exactly the devices it reaches.
+    const push = plan.data.webpush;
+    const { rows: subs } = push.subscription === "all"
+      ? await d.store.pool.query("select id from core.push_subscriptions where workspace_id = $1 order by id", [d.ws])
+      : await d.store.pool.query("select id from core.push_subscriptions where workspace_id = $1 and id = $2", [d.ws, push.subscription]);
+    const ids = subs.flatMap((s) => (isMap(s) && typeof s.id === "string" ? [s.id] : []));
+    if (!ids.length) return refuse("unknown_subscription", push.subscription === "all" ? "no device has push turned on" : `no push subscription ${push.subscription}`);
+    return { rendered: { requests: ids.map((id) => ({ webpush: { ...push, subscription: id } })) } };
   };
 
   // A read module code makes lives within its caller's call: never started after it, ended the moment it ends.
   // With no caller (a sign-in's probe), the read runs on its own with the connection's timeout.
-  const readFor = async (ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall): Promise<ToolResult> => {
-    if (!parent) return readIn(ref, c);
+  const readFor = async (ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall, by?: CallBy): Promise<ToolResult> => {
+    if (!parent) return readIn(ref, c, undefined, by);
     if (parent.ended || Date.now() >= parent.deadline) return cancelled();
     const stop = new AbortController();
     const hook = () => stop.abort();
     parent.cleanup.push(hook);
     try {
-      return await readIn(ref, c, { deadline: parent.deadline, signal: stop.signal });
+      return await readIn(ref, c, { deadline: parent.deadline, signal: stop.signal }, by);
     } finally {
       const i = parent.cleanup.indexOf(hook);
       if (i >= 0) parent.cleanup.splice(i, 1);
@@ -329,25 +388,12 @@ export function createToolHost(d: Deps): ToolHost {
   // connections. Undefined when it can't be had whole, so a partial list never counts as the vendor's.
   async function listOf(name: string, m: LoadedModule, c: Connection): Promise<Listed[] | undefined> {
     if (c.transport.kind === "mcp") {
-      const tools: Listed[] = [];
-      let cursor: string | undefined;
-      for (let page = 0; ; page++) {
-        if (page >= 50) return undefined;
-        const r = await d.mcp.request(name, "default", "tools/list", cursor ? { cursor } : {}, { write: false });
-        const p = r.kind === "ok" ? ListPage.safeParse(r.result) : undefined;
-        if (!p?.success) return undefined;
-        // One unreadable entry makes the whole list unusable, never a shorter one.
-        for (const t of p.data.tools) {
-          const l = Listed.safeParse(t);
-          if (!l.success) return undefined;
-          tools.push(l.data);
-        }
-        cursor = p.data.nextCursor;
-        if (!cursor) break;
-      }
+      const tools = await listAll(d.mcp, name);
+      if (!tools) return undefined;
       const deny = c.deny ? new RegExp(c.deny) : undefined;
       return tools.filter((t) => !deny?.test(t.name));
     }
+    if (c.transport.kind === "http" && m.name === ADDED_MODULE) return RAW_TOOLS;
     if (!m.bundle || c.transport.kind === "adapter") return undefined;
     const r = await d.workers.invoke(m.name, "hook:tools", {}, d.timeoutOf(name), {});
     const declared = "ok" in r ? Declared.safeParse(r.value) : undefined;
@@ -374,9 +420,10 @@ export function createToolHost(d: Deps): ToolHost {
       const before = z.array(Listed).catch([]).parse(prev.rows[0]?.tools_seen);
       // At start the vendor's last complete list is checked against today's manifest before anything is served.
       const listed = listedLive ?? (!live && vendor && prev.rows[0]?.checked_at ? before : undefined);
+      const heldRows = await tx.query("select tool, drift, input_schema from core.tools where workspace_id = $1 and connection = $2", [d.ws, name]);
+      const held = new Map(heldRows.rows.map((r) => [String(r.tool), typeof r.drift === "string" ? r.drift : null]));
+      const stored = new Map(heldRows.rows.map((r): [string, unknown] => [String(r.tool), r.input_schema]));
       if (listed) {
-        const heldRows = await tx.query("select tool, drift from core.tools where workspace_id = $1 and connection = $2", [d.ws, name]);
-        const held = new Map(heldRows.rows.map((r) => [String(r.tool), typeof r.drift === "string" ? r.drift : null]));
         if (vendor && listedLive) await tx.query("update core.connections set tools_seen = $3, checked_at = now() where workspace_id = $1 and name = $2", [d.ws, name, JSON.stringify(listed)]);
         for (const t of toolsOf(c)) {
           const up = listed.find((l) => l.name === t.tool);
@@ -393,10 +440,23 @@ export function createToolHost(d: Deps): ToolHost {
             const own = isMap(props.account) ? Object.fromEntries(Object.entries(props.account).filter(([k]) => k !== "x-aidenhq")) : props.account;
             schema = { ...schema, properties: { ...props, account: vendorOwn ? own : SELECTOR } };
           }
+          // A vendor's last schema stands while it lists none; a worker's complete list is the whole truth, and a tool it
+          // lists with no schema takes the catalog's default.
+          const current = vendor ? (schema ?? stored.get(t.tool)) : (schema ?? { type: "object" });
+          // A tool a model can't call (its name, or a schema that can't be read) is unavailable, with the reason.
+          const off = why ?? toolUnavailable(name, t.tool, current);
           await tx.query(
-            "update core.tools set drift = $4, description = $5, input_schema = coalesce($6, input_schema) where workspace_id = $1 and connection = $2 and tool = $3",
-            [d.ws, name, t.tool, why ?? null, [lead, up?.description].filter(Boolean).join("\n\n"), schema === undefined ? null : JSON.stringify(schema)],
+            "update core.tools set drift = $4, description = $5, input_schema = $6 where workspace_id = $1 and connection = $2 and tool = $3",
+            [d.ws, name, t.tool, off ?? null, [lead, up?.description].filter(Boolean).join("\n\n"), JSON.stringify(current ?? { type: "object" })],
           );
+        }
+      } else {
+        // With no list to read: a worker connection whose module has no worker can't be called, and a tool's name or
+        // stored schema can still make it uncallable. A vendor's own drift stands until its next list.
+        const noWorker = c.transport.kind === "worker" && !m.manifest.worker ? `module ${m.name} has no worker yet: its tools are not implemented` : undefined;
+        for (const t of toolsOf(c)) {
+          const off = noWorker ?? toolUnavailable(name, t.tool, stored.get(t.tool));
+          if (off || !vendor) await tx.query("update core.tools set drift = $4 where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, name, t.tool, off ?? null]);
         }
       }
       await showDrift(tx, name);
@@ -406,15 +466,30 @@ export function createToolHost(d: Deps): ToolHost {
   // One pass at a time; `stop` waits for the one running.
   let running: Promise<void> = Promise.resolve();
   let stopped = false;
-  const refresh = (o = { live: true }): Promise<void> => {
-    running = running.then(() => (stopped ? undefined : pass(o.live))).catch((err: unknown) => console.error("modhost: a tool refresh failed", err));
+  // One refresh at a time per connection, so a slow list never lands over a newer one; a single connection's refresh
+  // waits only for that connection, never behind a whole pass.
+  const lanes = new Map<string, Promise<void>>();
+  const lane = (name: string, f: () => Promise<void>): Promise<void> => {
+    const run = (lanes.get(name) ?? Promise.resolve()).then(f);
+    const settled = run.catch(() => undefined);
+    lanes.set(name, settled);
+    void settled.then(() => lanes.get(name) === settled && lanes.delete(name));
+    return run;
+  };
+  const refresh = (o: { live: boolean; module?: string; connection?: string } = { live: true }): Promise<void> => {
+    if (o.connection !== undefined) return stopped ? Promise.resolve() : pass(o.live, { connection: o.connection }).catch((err: unknown) => console.error("modhost: a tool refresh failed", err));
+    running = running.then(() => (stopped ? undefined : pass(o.live, o.module === undefined ? {} : { module: o.module }))).catch((err: unknown) => console.error("modhost: a tool refresh failed", err));
     return running;
   };
-  async function pass(live: boolean): Promise<void> {
+  async function pass(live: boolean, only: { module?: string; connection?: string } = {}): Promise<void> {
     for (const m of d.registry.modules.values()) {
+      if (only.module !== undefined && m.name !== only.module) continue;
       for (const [name, c] of Object.entries(m.manifest.connections ?? {})) {
+        if (only.connection !== undefined && name !== only.connection) continue;
+        // Only the connections whose tools the revision's worker lists; vendors' lists stay on the background refresh.
+        if (only.module !== undefined && (c.transport.kind === "mcp" || c.transport.kind === "adapter")) continue;
         try {
-          await refreshOne(name, m, c, live);
+          await lane(name, () => refreshOne(name, m, c, live));
         } catch (err) {
           // One vendor's failure never stops the others; the next pass tries again.
           console.error(`modhost: refreshing ${name}'s tools failed`, err);

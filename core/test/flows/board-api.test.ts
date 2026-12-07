@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { indexTask, InputError, laneOf, type SourcesPort, type WhyHit } from "../../src/board/index.ts";
-import { append, prune } from "../../src/events/index.ts";
+import { prune, recordNotice } from "../../src/events/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WriteId } from "../../src/kinds/index.ts";
 import { close, comment, createTask, type AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
@@ -99,7 +99,7 @@ test("Home asks the open question, an FYI says its notice, and module labels rea
   await until("the ask", async () => (await x.q("select status from core.tasks where id = $1", [task]))[0]?.status === "waiting_owner");
   // Another agent speaks on the task after the ask: the question is still the ask's.
   await x.tx((t) => comment(t, task, { body: "unrelated note", by: { kind: "agent", agent: other, attempt: AttemptId.parse(randomUUID()) } }));
-  await x.tx((t) => append(t.tx, t.ws, { source: "core", sourceId: "n1", kind: "notice.owner", actor: { kind: "agent", agent: other, attempt: AttemptId.parse(randomUUID()) }, taskId: task, body: { text: "Disk is nearly full" } }));
+  await x.tx((t) => recordNotice(t.tx, t.ws, { source: "core", key: "n1", actor: { kind: "agent", agent: other, attempt: AttemptId.parse(randomUUID()) }, task, notice: { kind: "info", text: "Disk is nearly full" } }));
   const home = z.object({ needs: z.object({ rows: z.array(z.object({ kind: z.string(), question: z.object({ text: z.string() }).optional() })) }), since: z.object({ items: z.array(z.object({ kind: z.string(), text: z.object({ text: z.string(), untrusted: z.boolean() }) })) }) }).parse((await x.call("GET", "/api/home")).body);
   expect(home.needs.rows.find((r) => r.kind === "answer")?.question?.text).toBe("Which vendor?");
   expect(home.since.items.find((r) => r.kind === "fyi")?.text).toEqual({ text: "Disk is nearly full", untrusted: true });
@@ -256,8 +256,8 @@ test("Run now is idempotent per click", async () => {
   expect((await run(randomUUID())).status).toBe(200);
   expect((await x.call("POST", "/api/schedules/:id/run", { params: { id: randomUUID() }, input: { request: randomUUID() } })).status).toBe(404);
 
-  // The schedule's own rules hold on create and on change: no more often than every 15 minutes, and a real zone.
-  expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "* * * * *", tz: "UTC" } })).body).toMatchObject({ code: "invalid" });
+  // The schedule's own rules hold on create and on change: five cron fields (no seconds), and a real zone.
+  expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "* * * * * *", tz: "UTC" } })).body).toMatchObject({ code: "invalid" });
   expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "0 9 * * *", tz: "Nowhere/Land" } })).body).toMatchObject({ code: "invalid" });
   // A second call changes the existing schedule through its settings subjects, as any save does.
   expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "30 7 * * 1", tz: "Asia/Dubai" } })).body).toMatchObject({ schedule });
@@ -486,11 +486,17 @@ test("task mutations: create, comment, close, reopen, attach, retry, chat; only 
   await until("failed work", async () => (await x.pending(broken, failed))?.failed_rev !== null && (await x.pending(broken, failed))?.live_run === null);
   expect((await x.call("POST", "/api/tasks/:id/retry", { params: { id: failed } })).status).toBe(200);
 
-  // Chat: the owner's comment on the agent's chat task; none yet means a clear refusal.
-  expect((await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "hi" } })).body).toMatchObject({ code: "no_chat" });
-  await x.q("update core.agents set chat_task = $2 where id = $1", [agent, id.id]);
-  expect((await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "hi" } })).status).toBe(200);
-  expect((await x.call("GET", "/api/agents/:key/chats", { params: { key: "helper" } })).body).toMatchObject({ current: id.id, earlier: [] });
+  // Chat: the owner's comment on the agent's chat task, made by the first message and the same one after.
+  const first = await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "hi" } });
+  expect(first.status).toBe(200);
+  const chat = z.object({ task: z.string() }).parse(first.body).task;
+  expect((await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "again" } })).body).toMatchObject({ task: chat });
+  expect((await x.call("GET", "/api/agents/:key/chats", { params: { key: "helper" } })).body).toMatchObject({ current: chat, earlier: [] });
+  // A turned-off teammate gets no chat.
+  const off = await x.agent("napping");
+  await x.q("update core.agents set enabled = false where id = $1", [off]);
+  expect((await x.call("POST", "/api/agents/:key/chat", { params: { key: "napping" }, input: { body: "hi" } })).body).toMatchObject({ code: "agent_off" });
+  expect(await x.q("select chat_task from core.agents where id = $1", [off])).toEqual([{ chat_task: null }]);
 
   // Every mutation is the owner's.
   const member = (await x.q("insert into core.users (workspace_id, email, name, role) values ($1, 'm@x.test', 'M', 'member') returning id", [x.ws]))[0].id;
@@ -510,6 +516,7 @@ test("every route's output parses with its contract", async () => {
   const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
   await x.q("insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256) values ($1, $2, 'f', 'text/plain', 'x', 'h')", [x.ws, task]);
 
+  await x.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'probe', 'official', 'd', 'loaded')", [x.ws]);
   // Every GET route, with its seed; the guard below fails when a GET route has no row here.
   const table: [string, { input?: unknown; params?: Record<string, string> }][] = [
     ["/api/home", {}],
@@ -518,6 +525,10 @@ test("every route's output parses with its contract", async () => {
     ["/api/agents", {}],
     ["/api/agents/:key", { params: { key: "mailer" } }],
     ["/api/agents/:key/chats", { params: { key: "mailer" } }],
+    ["/api/agents/:key/memory", { params: { key: "mailer" } }],
+    ["/api/agents/:key/scorecard", { params: { key: "mailer" } }],
+    ["/api/teammates", {}],
+    ["/api/modules/:name/contents", { params: { name: "probe" } }],
     ["/api/writes", {}],
     ["/api/writes/:id", { params: { id: write } }],
     ["/api/costs", {}],
@@ -527,13 +538,16 @@ test("every route's output parses with its contract", async () => {
     ["/api/settings", { input: { scope: "core" } }],
     ["/api/settings/revisions", {}],
     ["/api/search", { input: { q: "note" } }],
+    ["/api/home/needs", { input: {} }],
+    ["/api/models", {}],
+    ["/api/marketplaces", {}],
   ];
   const gets = x.json.filter((r) => r.method === "GET").map((r) => r.path);
   expect(new Set(table.map(([p]) => p))).toEqual(new Set(gets));
   for (const [path, c] of table) {
     const r = await x.call("GET", path, c);
-    // `/api/why` is not wired in this world: it answers its refusal, which is still the route's shape.
-    expect([path, r.status]).toEqual([path, path === "/api/why" ? 422 : 200]);
+    // `/api/why` and `/api/models` are not wired in this world: each answers its refusal, which is still the route's shape.
+    expect([path, r.status]).toEqual([path, path === "/api/why" || path === "/api/models" ? 422 : 200]);
   }
   const costs = await x.call("GET", "/api/costs");
   expect(costs.body).toMatchObject({ totals: { usd: 0.25, calls: 1, input: 10, cached: 2, output: 5 }, models: [{ model: "m/one" }], agents: [{ name: "mailer" }] });

@@ -3,9 +3,10 @@ import { createHmac } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 import { netPolicy } from "../../src/modhost/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
-import { fixtures, hostWorld, probe, type HostWorld } from "../modhost-world.ts";
+import { fixtures, hostWorld, linux, probe, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 
 // A fake vendor on loopback, reachable as vendor.test only on its own port.
@@ -112,6 +113,42 @@ test("vendor write credential never leaves through module http", async () => {
   expect(seen).toEqual([{ method: "POST", path: "/search", auth: "Bearer vendor-token-a", body: '{"q":"x"}' }]);
 }, 30_000);
 
+test("a path-token read gets its token in the path's slot, never in the worker's sight", async () => {
+  const local = mkdtempSync(join(tmpdir(), "ahq-tok-"));
+  mkdirSync(join(local, "tok", "src"), { recursive: true });
+  writeFileSync(join(local, "tok", "manifest.yaml"), `protocol: 2
+name: tok
+title: tok
+description: A path-token connection.
+worker: { entry: src/main.ts }
+connections:
+  tokened:
+    transport: { kind: http, base: "https://vendor.test", auth: { path_token: tok_token, reads: [getMe] } }
+    tools: { read: [get] }
+`);
+  writeFileSync(join(local, "tok", "src", "main.ts"), `export default { tools: { tokened: { get: async (a, ctx) => { try { return { ok: await ctx.http.fetch({ url: a.url, credential: true }) }; } catch (e) { return { error: String(e?.message ?? e) }; } } } } };`);
+  h = await hostWorld({ dirs: { local }, net: net(), pathTokens: { "tokened/default": "123:secret-token" } });
+  const get = async (url: string) => {
+    const r = await (h as HostWorld).host.workers.invoke("tok", "tool:tokened.get", { url }, 10_000, { bound: { connection: "tokened", account: "default" } });
+    if (!("ok" in r)) throw new Error(`the tool did not answer: ${JSON.stringify(r)}`);
+    return r.value;
+  };
+  // The vendor sees the token in the path; the answer echoing that path comes back redacted.
+  expect(await get(at("/bot<token>/getMe"))).toMatchObject({ ok: { status: 200, body: expect.stringContaining("/bot<redacted>/getMe") } });
+  expect(seen.map((x) => x.path)).toEqual(["/bot123:secret-token/getMe"]);
+  // A request naming no slot, or a method not declared a read (a token API may act on a GET), carries no token.
+  expect(await get(at("/getMe"))).toEqual({ error: expect.stringContaining("names its token once") });
+  expect(await get(at("/bot<token>/sendMessage?text=hi"))).toEqual({ error: expect.stringContaining("declares no read /sendMessage") });
+  expect(seen.length).toBe(1);
+  // A third-party module's declared read isn't trusted with the token (its code runs only in the Linux sandbox).
+  if (linux) {
+    await h.close();
+    h = await hostWorld({ dirs: { thirdParty: [join(local, "tok")] }, net: net(), pathTokens: { "tokened/default": "123:secret-token" } });
+    expect(await get(at("/bot<token>/getMe"))).toEqual({ error: expect.stringContaining("third-party module's token calls are planned") });
+    expect(seen.length).toBe(1);
+  }
+}, 30_000);
+
 test("credentials follow the invocation", async () => {
   h = await hostWorld({ net: net(), credentials: { "probe-vendor/a": { authorization: "Bearer a" }, "probe-vendor/b": { authorization: "Bearer b" } } });
   const r = await results(probe(h, [
@@ -124,6 +161,9 @@ test("credentials follow the invocation", async () => {
   expect(r[1]).toEqual({ error: expect.stringContaining("bad arguments") });
   expect(r[2]).toEqual({ error: expect.stringContaining("is not an https origin of connection probe-vendor") });
   expect(r[3]).toEqual({ error: expect.stringContaining("is the kernel's to set") });
+  // A response preference and a stream resume point ride on a credentialed read (Graph's Prefer, an SSE Last-Event-ID).
+  const prefer = await results(probe(h, [{ fn: "http.fetch", args: { url: at("/api/items"), credential: true, headers: { Prefer: 'IdType="ImmutableId"', "Last-Event-ID": "e1" } } }], asVendor("a")));
+  expect(prefer[0]).toMatchObject({ ok: { status: 200 } });
   // A method-override header never rides on a credential.
   const override = await results(probe(h, [{ fn: "http.fetch", args: { url: at("/search"), method: "POST", body: "{}", credential: true, headers: { "X-HTTP-Method-Override": "DELETE" } } }], asVendor("a")));
   expect(override).toEqual([{ error: "header X-HTTP-Method-Override may not ride on a credentialed request" }]);
@@ -131,7 +171,7 @@ test("credentials follow the invocation", async () => {
   expect(await probe(h, [], { ref: { bound: { connection: "hang", account: "a" } } })).toEqual({ error: "refused", why: "connection hang is not module probe's" });
   const unbound = await h.host.workers.invoke("probe", "tool:probe.run", { steps: [{ fn: "http.fetch", args: { url: at("/api/items"), credential: true } }] }, 5_000);
   expect(unbound).toEqual({ ok: true, value: [{ error: "this call is bound to no connection, so it carries no credential" }] });
-  expect(seen.map((s) => s.auth)).toEqual(["Bearer a"]);
+  expect(seen.map((s) => s.auth)).toEqual(["Bearer a", "Bearer a"]);
 }, 30_000);
 
 test("events name only the bound connection, and a non-attesting one carries no owner", async () => {
@@ -157,17 +197,24 @@ test("graphql reads take only named query documents", async () => {
   expect(r[1]).toEqual({ error: expect.stringContaining("is a write: plan it") });
   expect(r[2]).toEqual({ error: expect.stringContaining("graphql document other is not declared") });
   expect(seen.map((s) => [s.path, JSON.parse(s.body).query])).toEqual([["/graphql", "query Viewer { viewer { login } }\n"]]);
-  // A declared document holding a mutation refuses the module at load.
-  const local = mkdtempSync(join(tmpdir(), "ahq-gql-"));
-  cpSync(join(fixtures, "official", "probe"), join(local, "probe2"), { recursive: true });
-  writeFileSync(join(local, "probe2", "graphql", "viewer.graphql"), "mutation Drop { drop }\n");
-  const m = join(local, "probe2", "manifest.yaml");
-  writeFileSync(m, (await Bun.file(m).text()).replace("name: probe\n", "name: probe2\n").replace(/^connections:[\s\S]*$/m, ""));
-  await h.close();
-  h = await hostWorld({ dirs: { local }, net: net() });
-  const row = (await h.q("select state, why from core.modules where name = 'probe2'"))[0];
-  expect(row).toMatchObject({ state: "refused", why: expect.stringContaining("holds a mutation") });
-}, 40_000);
+  // A declared document holding a mutation, a type definition or text that does not parse refuses the module at load.
+  const docs: [string, string][] = [
+    ["mutation Drop { drop }\n", "holds a mutation"],
+    ['query Q { a(note: """ mutation """) }\ntype T { x: Int }\n', "holds a mutation"],
+    ["query Q { a\n", "does not parse"],
+  ];
+  for (const [doc, why] of docs) {
+    const local = mkdtempSync(join(tmpdir(), "ahq-gql-"));
+    cpSync(join(fixtures, "official", "probe"), join(local, "probe2"), { recursive: true });
+    writeFileSync(join(local, "probe2", "graphql", "viewer.graphql"), doc);
+    const m = join(local, "probe2", "manifest.yaml");
+    writeFileSync(m, (await Bun.file(m).text()).replace("name: probe\n", "name: probe2\n").replace(/^connections:[\s\S]*$/m, ""));
+    await h.close();
+    h = await hostWorld({ dirs: { local }, net: net() });
+    const row = (await h.q("select state, why from core.modules where name = 'probe2'"))[0];
+    expect(row).toMatchObject({ state: "refused", why: expect.stringContaining(why) });
+  }
+}, 60_000);
 
 test("streamed text arrives whole across packets", async () => {
   let text = "";
@@ -232,6 +279,16 @@ test("module calls use an independently granted identity", async () => {
   expect(hook).toEqual({ ok: true, value: [{ error: "a hook that runs before review may not call tools" }] });
 }, 30_000);
 
+test("a source reads its own connection's read tools as the module, nothing else", async () => {
+  h = await hostWorld({ net: net() });
+  const call = (connection: string, tool: string) => ({ fn: "tools.call", args: { connection, tool, args: { n: 1 } } });
+  // `hidden` is a read tool the module never lists in `calls`, and no agent holds a grant: a source still reads it.
+  const r = await results(h.host.workers.invoke("probe", "source:probe.fetch", { steps: [call("probe", "peek"), call("probe", "hidden"), call("probe", "note"), call("thief", "steal"), call("other", "look"), call("probe-vendor", "items")] }, 5_000, { bound: { connection: "probe", account: "default" } }));
+  expect(r[0]).toEqual({ ok: { kind: "ok", result: { peeked: { n: 1 } } } });
+  expect(r[1]).toEqual({ ok: { kind: "ok", result: "hidden" } });
+  for (const i of [2, 3, 4, 5]) expect(r[i]).toEqual({ error: expect.stringContaining("a source reads only the connection its invocation is bound to, and only its read tools") });
+}, 30_000);
+
 test("a connection's grants never pass to its next owner", async () => {
   h = await hostWorld({ net: net() });
   const bot = await h.agent("probe-bot");
@@ -270,4 +327,27 @@ test("a credential goes only over https to the declared origin", async () => {
   ], asVendor("a")));
   expect(r).toEqual([{ error: expect.stringContaining("is not an https origin") }, { error: expect.stringContaining("is not an https origin") }]);
   expect(seen).toEqual([]);
+}, 30_000);
+
+test("a module's notice is recorded once under its key and becomes one owner notice", async () => {
+  h = await hostWorld();
+  const w = h;
+  const agent = await w.agent("notifier");
+  await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe', 'run')", [w.ws, agent]);
+  // The same notice twice, as a retry would make it (its text changed), then another one: delivery gets what was recorded.
+  const notify = (key: string, text: string) => ({ fn: "notify", args: { key, text } });
+  let done = false;
+  w.bodies.set(agent, async (a) => {
+    await a.tool("probe", { connection: "probe", tool: "run", args: { steps: [notify("k1", "Disk is full."), notify("k1", "Disk is nearly full."), notify("k2", "Fixed.")] } });
+    done = true;
+    return {};
+  });
+  const task = await w.task(agent);
+  await until("the probe's notices", async () => done, 15_000);
+  const notices = await w.q("select source_id, body from events.log where kind = 'notice.owner' and task_id = $1 order by position", [task]);
+  expect(notices.map((n) => n.body)).toEqual([{ kind: "info", text: "Disk is full." }, { kind: "info", text: "Fixed." }]);
+  // The notice intake takes each recorded notice once, under the id the recorder gave it.
+  await w.core.notices?.pass();
+  const owner = await w.q("select source, text from core.notices where workspace_id = $1 and task_id = $2 order by created_at", [w.ws, task]);
+  expect(owner).toEqual([{ source: `probe:notice:${task}:k1`, text: "Disk is full." }, { source: `probe:notice:${task}:k2`, text: "Fixed." }]);
 }, 30_000);

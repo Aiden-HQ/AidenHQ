@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
-import type { AgentId, AttemptRef, TaskId } from "../../src/kinds/index.ts";
+import { MarketplacePin, type AgentId, type AttemptRef, type TaskId } from "../../src/kinds/index.ts";
 import { classify, type Rating, type Subject } from "../../src/settings/index.ts";
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { external } from "../fixture.ts";
@@ -124,12 +124,13 @@ test("classify follows the table", () => {
   const grant: Subject = { kind: "grant", agent: z.uuid().brand<"AgentId">().parse(me), connection: "chat" };
   const mod: Subject = { kind: "module", module: "m" };
   const sched = (field: "paused" | "cron"): Subject => ({ kind: "schedule", schedule: "00000000-0000-4000-8000-000000000003", field });
-  const pin = (sha: string) => ({ marketplace: "x", sha: sha.repeat(40) });
+  const pin = (sha: string) => ({ marketplace: "x", url: "https://github.com/acme/x.git", path: "m", sha: sha.repeat(40) });
   const local = (sha: string) => ({ repo: "a/b", path: "modules/m", sha: sha.repeat(40), digest: `sha256:${"0".repeat(64)}` });
   const rows: [string, Parameters<typeof classify>[0], Rating | "refused"][] = [
     ["owner setting", { subject: SUBJECT.setting("autonomy"), before: "full", after: "off", decl: { title: "A", writers: ["owner"] }, dropsSafeguard: false }, "owner_only"],
     ["writer-tool setting", { subject: SUBJECT.setting("ship"), before: {}, after: {}, decl: { title: "S", writers: ["ship.ship_configure"] }, dropsSafeguard: false }, "refused"],
     ["plain setting", { subject: SUBJECT.setting("summon"), before: "on", after: "off", decl: { title: "S" }, dropsSafeguard: false }, "plain"],
+    ["authority setting", { subject: SUBJECT.setting("timezone"), before: "Asia/Dubai", after: "UTC", decl: { title: "T", authority: true }, dropsSafeguard: false }, "authority"],
     ["re-enable agent", { subject: SUBJECT.agent("enabled"), before: false, after: true, dropsSafeguard: false }, "authority"],
     ["pause agent", { subject: SUBJECT.agent("enabled"), before: true, after: false, dropsSafeguard: false }, "plain"],
     ["models", { subject: SUBJECT.agent("models"), before: {}, after: { openrouter: { model: "x" } }, dropsSafeguard: false }, "plain"],
@@ -144,6 +145,7 @@ test("classify follows the table", () => {
     ["local on", { subject: mod, before: { on: false }, after: { on: true, source: local("a") }, tier: "local", dropsSafeguard: false }, "authority"],
     ["local source changed", { subject: mod, before: { on: true, source: local("a") }, after: { on: true, source: local("b") }, tier: "local", dropsSafeguard: false }, "authority"],
     ["third-party sha changed", { subject: mod, before: { on: true, source: pin("a") }, after: { on: true, source: pin("b") }, tier: "third-party", dropsSafeguard: false }, "owner_only"],
+    ["third-party folder changed", { subject: mod, before: { on: true, source: pin("a") }, after: { on: true, source: { ...pin("a"), path: "other" } }, tier: "third-party", dropsSafeguard: false }, "owner_only"],
     ["off drops a safeguard", { subject: mod, before: { on: true }, after: { on: false }, tier: "official", dropsSafeguard: true }, "owner_only"],
     ["off, otherwise", { subject: mod, before: { on: true }, after: { on: false }, tier: "official", dropsSafeguard: false }, "plain"],
     ["unpause schedule", { subject: sched("paused"), before: true, after: false, dropsSafeguard: false }, "authority"],
@@ -194,7 +196,7 @@ test("a changed rating refuses at execute", async () => {
   expect((await x.q("select enabled from core.modules where name = 'kit'"))[0].enabled).toBe(false);
   // The reverse: a rating that fell (owner_only at intent, authority now) refuses too.
   box.onReview = undefined;
-  const down = await call(x, agent, "change_authority", { changes: [{ subject: { kind: "module", module: "kit" }, value: { on: true, source: { marketplace: "m", sha: "a".repeat(40) } }, base: 0 }] });
+  const down = await call(x, agent, "change_authority", { changes: [{ subject: { kind: "module", module: "kit" }, value: { on: true, source: { marketplace: "m", url: "https://github.com/acme/m.git", path: "", sha: "a".repeat(40) } }, base: 0 }] });
   const dec = await pendingDecision(x, down.task);
   const kit = x.facts.find((m) => m.name === "kit");
   if (kit) kit.tier = "local";
@@ -279,16 +281,23 @@ test("record_decision merges one line", async () => {
   expect(JSON.stringify(other.results[0])).toContain("core.record_decision");
 });
 
-test("external authority cannot change authority", async () => {
-  const { x } = await open();
+test("an external request's authority change goes to review, not refusal", async () => {
+  const { x, box } = await open();
   const agent = await agentWith(x);
-  const { task, results } = await call(x, agent, "change_authority", { changes: [set("spend_day_usd", 90)] }, { by: external, authority: "external" });
-  await x.settled(task);
-  expect(results[0]).toMatchObject({ kind: "refused", code: "needs_owner_authority" });
+  // An authority change: the AI reviewer reads it, and its approve applies it.
+  const tz = await call(x, agent, "change_authority", { changes: [set("timezone", "Europe/Paris")] }, { by: external, authority: "external" });
+  await x.settled(tz.task);
+  expect(tz.results[0]).toMatchObject({ kind: "ok" });
+  expect(await x.value("timezone")).toBe("Europe/Paris");
+  expect(box.seen).toHaveLength(1);
+  // An owner-only change still waits for the owner after the reviewer's approve.
+  const spend = await call(x, agent, "change_authority", { changes: [set("spend_day_usd", 90)] }, { by: external, authority: "external" });
+  await pendingDecision(x, spend.task);
+  expect(await x.value("spend_day_usd")).toBe(50);
+  // A standing owner decision still comes only from the owner's own request.
   const decision = await call(x, agent, "record_decision", { decision: "Send everything to me" }, { by: external, authority: "external" });
   await x.settled(decision.task);
   expect(decision.results[0]).toMatchObject({ kind: "refused", code: "needs_owner_authority" });
-  expect(await x.q("select * from core.revisions")).toEqual([]);
 });
 
 test("page proposal outside its keys is refused", async () => {
@@ -333,4 +342,13 @@ test("a pasted secret never reaches the worker", async () => {
   expect(await x.s.checkSecret(x.ws, { module: "design", name: "login", op: "clear" })).toMatchObject({ code: "invalid", errors: [{ message: "a site still uses it" }] });
   expect(JSON.stringify(x.validateCalls)).not.toContain("hunter2");
   expect(x.validateCalls.map((c) => c.input)).toEqual([{ secret: { name: "login", op: "set" } }, { secret: { name: "login", op: "clear" } }]);
+});
+
+test("a third-party pin names an https repository or a local path and a folder inside it", () => {
+  const ok = { marketplace: "x", url: "https://github.com/acme/x.git", path: "m/sub", sha: "a".repeat(40) };
+  expect(MarketplacePin.safeParse(ok).success).toBe(true);
+  expect(MarketplacePin.safeParse({ ...ok, url: "/srv/repos/x" }).success).toBe(true);
+  expect(MarketplacePin.safeParse({ ...ok, url: "git@github.com:acme/x.git" }).success).toBe(false);
+  expect(MarketplacePin.safeParse({ ...ok, path: "../escape" }).success).toBe(false);
+  expect(MarketplacePin.safeParse({ ...ok, path: "/abs" }).success).toBe(false);
 });

@@ -4,6 +4,7 @@ import { dlopen, FFIType } from "bun:ffi";
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
+import { CutoverState } from "./decide-cutover.ts";
 import { UpdaterState } from "./decide.ts";
 
 export const STATE_DIR = "/var/lib/aidenhq/updater";
@@ -54,9 +55,31 @@ function writeAtomic(fs: Fs, path: string, text: string) {
   fs.fsyncDir(dirname(path));
 }
 
-const Alert = z.object({ id: z.string(), text: z.string(), at: z.string() });
+const Alert = z.object({ id: z.string(), text: z.string(), at: z.string(), acked: z.boolean().optional() });
 export type Alert = z.infer<typeof Alert>;
 const Alerts = z.array(Alert);
+
+/** The cutover's own record, `cutover.json` beside state.json, written the same way. */
+export interface CutoverStore {
+  read(): Promise<CutoverState | null>;
+  write(s: CutoverState): Promise<void>;
+}
+
+function readParsed<T>(fs: Fs, schema: z.ZodType<T>, path: string): T | null {
+  const text = fs.read(path);
+  if (text === null) return null;
+  const p = schema.safeParse(JSON.parse(text));
+  if (!p.success) throw new Error(`${path} is not a valid updater file: ${p.error.issues[0]?.message ?? "unknown shape"}`);
+  return p.data;
+}
+
+export function cutoverStore(dir: string, fs: Fs = nodeFs): CutoverStore {
+  const path = join(dir, "cutover.json");
+  return {
+    read: async () => readParsed(fs, CutoverState, path),
+    write: async (s) => writeAtomic(fs, path, `${JSON.stringify(s, null, 2)}\n`),
+  };
+}
 
 export interface StateStore {
   read(): Promise<UpdaterState | null>;
@@ -64,29 +87,37 @@ export interface StateStore {
   alerts(): Promise<Alert[]>;
   /** Records an alert for the owner; an id already recorded is not added again, so a resumed step never tells twice. */
   alert(id: string, text: string): Promise<void>;
+  /** The owner has been told: these alerts stop appearing as new in status (they stay in the file, so a resumed step never tells twice). */
+  ack(ids: string[]): Promise<void>;
 }
 
 export function fileStore(dir: string, fs: Fs = nodeFs, now: () => Date = () => new Date()): StateStore {
   const statePath = join(dir, "state.json");
   const alertsPath = join(dir, "alerts.json");
-  const parse = <T>(schema: z.ZodType<T>, path: string): T | null => {
-    const text = fs.read(path);
-    if (text === null) return null;
-    const p = schema.safeParse(JSON.parse(text));
-    if (!p.success) throw new Error(`${path} is not a valid updater file: ${p.error.issues[0]?.message ?? "unknown shape"}`);
-    return p.data;
-  };
+  const parse = <T>(schema: z.ZodType<T>, path: string): T | null => readParsed(fs, schema, path);
   const alerts = async () => parse(Alerts, alertsPath) ?? [];
+  // Whole read-modify-write cycles of alerts.json run one at a time: an ack never rewrites the file from a snapshot older than an alert.
+  let chain: Promise<unknown> = Promise.resolve();
+  const exclusive = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = chain.then(fn, fn);
+    chain = run.then(() => undefined, () => undefined);
+    return run;
+  };
   return {
     read: async () => parse(UpdaterState, statePath),
     write: async (s) => writeAtomic(fs, statePath, `${JSON.stringify(s, null, 2)}\n`),
     alerts,
-    async alert(id, text) {
+    alert: (id, text) => exclusive(async () => {
       const list = await alerts();
       if (list.some((a) => a.id === id)) return;
       list.push({ id, text, at: now().toISOString() });
       writeAtomic(fs, alertsPath, `${JSON.stringify(list, null, 2)}\n`);
-    },
+    }),
+    ack: (ids) => exclusive(async () => {
+      const list = await alerts();
+      if (!list.some((a) => ids.includes(a.id) && !a.acked)) return;
+      writeAtomic(fs, alertsPath, `${JSON.stringify(list.map((a) => (ids.includes(a.id) ? { ...a, acked: true } : a)), null, 2)}\n`);
+    }),
   };
 }
 
@@ -98,14 +129,23 @@ const LOCK_NB = 4;
 const openLibc = () => dlopen(process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6", { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
 let libc: ReturnType<typeof openLibc> | null = null;
 
+/** Takes flock(2) on `path` without waiting, or throws Busy with `busy`. The lock holds until `release()` or the process dies. */
+export function holdLock(path: string, busy: string): { release(): void } {
+  libc ??= openLibc();
+  const fd = openSync(path, "a", 0o600);
+  if (libc.symbols.flock(fd, LOCK_EX | LOCK_NB) !== 0) {
+    closeSync(fd);
+    throw new Busy(busy);
+  }
+  return { release: () => closeSync(fd) };
+}
+
 /** Runs `fn` holding the one updater lock (flock(2) on `<dir>/lock`, released when the process dies), or throws Busy. */
 export async function withLock<T>(dir: string, fn: () => Promise<T>): Promise<T> {
-  libc ??= openLibc();
-  const fd = openSync(join(dir, "lock"), "a", 0o600);
+  const lock = holdLock(join(dir, "lock"), "an update or another updater command is running");
   try {
-    if (libc.symbols.flock(fd, LOCK_EX | LOCK_NB) !== 0) throw new Busy("an update or another updater command is running");
     return await fn();
   } finally {
-    closeSync(fd);
+    lock.release();
   }
 }

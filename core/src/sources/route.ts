@@ -14,10 +14,15 @@ import type { LoadedSource, SourceCalls } from "./pass.ts";
 
 export type RouterDeps = WorkDeps & {
   store: Store;
-  // The loaded source on a connection whose manifest declares a summon reaction.
-  summonOf(connection: string): { src: LoadedSource; react: string } | undefined;
+  // The loaded source on a connection whose manifest declares `summon` (with its reaction, if it has one: mail has none).
+  summonOf(connection: string): { src: LoadedSource; react: string | undefined } | undefined;
+  // The owner's `summon` setting (default on), read in the router's transaction so a save is honoured at once.
+  summonsOn(tx: Tx, ws: WorkspaceId): Promise<boolean>;
   // The workspace's agent signature template (an echo ends with it).
   signature(ws: WorkspaceId): string;
+  // A sign-in saved or removed on a connection (`connection.account`), or its link recorded (`connection.status`): its sources' accounts follow. Absent when no
+  // source runs.
+  accountsChanged?(tx: Tx, ws: WorkspaceId, connection: string, position: bigint): Promise<void>;
 };
 export type SettleDeps = RouterDeps & {
   calls: Pick<SourceCalls, "summonCheck">;
@@ -42,6 +47,7 @@ const Fields = z.looseObject({
   author: z.string().optional(),
   author_name: z.string().optional(),
   account: z.string().optional(),
+  data: z.looseObject({ agent_address: z.array(z.string()).optional() }).optional(),
 });
 type Fields = z.infer<typeof Fields>;
 
@@ -81,6 +87,12 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     if (rel.rowCount) await setRoute(tx, ws, e.position, "released");
     return;
   }
+  // An adapter link is a status change (the Board records it as the pairing finishes or ends), a saved sign-in an account event.
+  if ((e.kind === "connection.account" || e.kind === "connection.status") && e.source === "connections" && e.actor.kind === "system") {
+    const c = z.object({ connection: z.string() }).safeParse(e.body);
+    if (c.success) await d.accountsChanged?.(tx, ws, c.data.connection, e.position);
+    return;
+  }
   if (e.actor.kind !== "connector" || e.source === "core") return;
   // The connection the host bound when it logged the event, never a body field.
   const connection = e.actor.connection;
@@ -90,8 +102,8 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   const owner = attests && e.actor.attestedOwner;
   const account = f.account ?? "";
   const message = e.kind === "message" && f.bot !== true;
-  const summonable = message && d.summonOf(connection) !== undefined && f.id !== undefined;
   const roster = await rosterOf(tx, ws);
+  const summonable = message && d.summonOf(connection) !== undefined && f.id !== undefined;
   const echo = message && (await echoed(d, tx, ws, connection, f, owner, roster));
   let claims: (OpenClaim & { conversation: string; task: string | null })[] = [];
   let conversation = "";
@@ -107,7 +119,9 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     conversation = rows.some((c) => c.conversation === flat && roots.includes(c.message)) ? flat : threaded;
     claims = rows.filter((c) => c.conversation === conversation);
   }
-  const r: Route = route({ released: false, attests, owner, summonable, echo, fields: { from_owner: f.from_owner, to_agent: f.to_agent, entry: f.entry, ...(f.text === undefined ? {} : { text: f.text }) }, claims, roster });
+  // Agents a mail's address already gave the ask to (its mailbox copy names them) are not summoned a second time by name.
+  const reached = attests ? (f.data?.agent_address ?? []) : [];
+  const r: Route = route({ released: false, attests, owner, summonable, on: await d.summonsOn(tx, ws), echo, fields: { from_owner: f.from_owner, to_agent: f.to_agent, entry: f.entry, ...(f.text === undefined ? {} : { text: f.text }) }, claims, roster: roster.filter((t) => !reached.includes(t.key)) });
   if (r.route === "released") return;
   if (r.strip) await eventDisposition(tx, ws, e, "refused", "unattested: owner fields from a connection that does not attest were dropped", { connection });
   if (r.route === "echo") {
@@ -115,7 +129,16 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     await eventDisposition(tx, ws, e, "echo", "the agent's own message came back");
     return;
   }
+  // The address event took the ask: a mailbox copy that summons nobody else is held, never handed to triage a second time.
+  if (r.route === "deliver" && reached.length) {
+    await setRoute(tx, ws, e.position, "held");
+    await eventDisposition(tx, ws, e, "held", "held: the agent's address already took this mail", { agents: reached });
+    return;
+  }
   for (const id of r.close) await tx.query("update core.summon_claims set state = 'closed' where workspace_id = $1 and id = $2", [ws, id]);
+  // Summons are off and this message would have opened a claim: it opens none, and says so (what happens to the line itself
+  // follows from the claims already open: a held or pending line stays with them, any other goes to triage).
+  if ("declined" in r && r.declined) await eventDisposition(tx, ws, e, "refused", "summons are off (the setting `summon`): this message opened no summons", { connection });
   if (r.route === "deliver") return;
   // Each filed teammate's task gets the line as a comment: the owner's words as the owner's, anyone else's fenced.
   const tasks: TaskId[] = [];
@@ -224,10 +247,20 @@ export function settleSummon(d: SettleDeps) {
     input: SettleInput,
     async run(input, ctx) {
       const { ws, claim: id } = input;
-      const c = await d.store.tx((tx) => loadClaim(tx, ws, id, false));
-      if (!c || c.state !== "pending") return { settled: c?.state ?? "missing" };
+      const loaded = await d.store.tx((tx) => loadClaim(tx, ws, id, false));
+      if (!loaded || loaded.state !== "pending") return { settled: loaded?.state ?? "missing" };
+      // A claim the cutover imported waits for its source from the later of its opening and the core's reopening, so the
+      // hours it sat held do not time it out. Every other claim counts from its own opening.
+      const imported = await d.store.pool.query("select 1 from cutover.idmap where workspace_id = $1 and kind = 'summons' and new_id = $2", [ws, id]);
+      const reopened = imported.rowCount ? await d.store.pool.query("select max(at) as at from core_meta.reopened") : undefined;
+      const floor = reopened?.rows[0]?.at instanceof Date ? reopened.rows[0].at.getTime() : 0;
+      const c = { ...loaded, opened_at: new Date(Math.max(loaded.opened_at.getTime(), floor)) };
       const sum = d.summonOf(c.connection);
-      if (!sum) return settle(d, ctx, ws, id, { release: "no summon reaction is declared for this connection" });
+      if (!sum) return settle(d, ctx, ws, id, { release: "no summon is declared for this connection" });
+      // A source with no reaction to give (mail) has nothing to ask or to send: the claim is filed at once, under the same
+      // identity and attestation the router already applied, once per claim (a replayed event never reaches the router twice).
+      const react = sum.react;
+      if (react === undefined) return settle(d, ctx, ws, id, { file: true, reacted: false });
       let answer: "ok" | "excluded" | "timeout" | undefined;
       for (let k = 0; !answer; k++) {
         const out = Check.parse(await ctx.step(`check:${k}`, () => check(d, ctx, sum.src, c, k)));
@@ -241,7 +274,7 @@ export function settleSummon(d: SettleDeps) {
       let reacted: { ok: boolean; result: string | null; inFlight?: boolean } = { ok: false, result: null, inFlight: true };
       for (let k = 0; reacted.inFlight; k++) {
         reacted = await ctx.step(`react:${k}`, async () => {
-          const r = await d.systemWrite(ws, { connection: c.connection, tool: sum.react, args: { account: c.account, conversation: c.conversation, message: c.message, emoji: "eyes" }, run: "summon", name: `summon-react:${c.connection}:${c.account}:${c.message}` });
+          const r = await d.systemWrite(ws, { connection: c.connection, tool: react, args: { account: c.account, conversation: c.conversation, message: c.message, emoji: "eyes" }, run: "summon", name: `summon-react:${c.connection}:${c.account}:${c.message}` });
           if (r.kind === "refused" && r.code === "in_flight" && c.opened_at.getTime() + REACT_WAIT_MS > d.now().getTime()) return { ok: false, result: null, inFlight: true };
           return { ok: r.kind === "ok", result: r.kind === "ok" ? null : r.kind === "refused" ? `${r.code}: ${r.why}` : r.kind === "failed" ? r.error : "unknown" };
         });
@@ -269,7 +302,7 @@ async function check(d: SettleDeps, ctx: StepCtx, src: LoadedSource, c: Claim, k
   return { retryAt: new Date(Date.now() + delay).toISOString() };
 }
 
-function settle(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, id: string, how: { file: true } | { release: string }) {
+function settle(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, id: string, how: { file: true; reacted?: boolean } | { release: string }) {
   return ctx.step("settle", () =>
     d.store.tx(async (tx) => {
       const peek = await loadClaim(tx, ws, id, false);
@@ -279,7 +312,7 @@ function settle(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, id: string, how: {
       const c = await loadClaim(tx, ws, id, true);
       if (!c || c.state !== "pending") return { settled: c?.state ?? "missing" };
       const w: W = { ...d, tx, ws };
-      if ("file" in how) return file(d, w, id, c);
+      if ("file" in how) return file(d, w, id, c, how.reacted !== false);
       return release(w, id, c, how.release);
     }),
   );
@@ -297,7 +330,7 @@ async function eventsAt(tx: Tx, ws: WorkspaceId, positions: bigint[]): Promise<L
 
 // Filed: the entry task (created, or the conversation's open one reused) holds every attached line as a comment, the
 // owner's words as the owner's; the assignee runs once on all of them.
-async function file(d: RouterDeps, w: W, id: string, c: Claim) {
+async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean) {
   const { tx, ws } = w;
   const agent = await tx.query("select key from core.agents where workspace_id = $1 and id = $2", [ws, c.agent_id]);
   const marker = `summon:${c.connection}:${c.conversation}:${z.string().parse(agent.rows[0]?.key)}`;
@@ -339,7 +372,7 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim) {
     await comment(w, task, { body: lineOf({ ...(f.success ? f.data : {}), text }, owner), by: head.actor, effect: { key: `summon:${id}:${head.position}`, item: `summon:${id}` }, due });
     for (const e of g) await setRoute(tx, ws, e.position, "held", task);
   }
-  await tx.query("update core.summon_claims set state = 'filed', task_id = $3, reacted_at = $4, react_result = '\"delivered\"' where workspace_id = $1 and id = $2", [ws, id, task, d.now()]);
+  await tx.query("update core.summon_claims set state = 'filed', task_id = $3, reacted_at = coalesce($4, reacted_at), react_result = coalesce($5::jsonb, react_result) where workspace_id = $1 and id = $2", [ws, id, task, reacted ? d.now() : null, reacted ? '"delivered"' : null]);
   return { settled: "filed", task };
 }
 

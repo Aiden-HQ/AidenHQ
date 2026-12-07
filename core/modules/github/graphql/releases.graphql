@@ -1,0 +1,9 @@
+query Releases($owner: String!, $name: String!, $first: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    releases(first: $first, orderBy: { field: CREATED_AT, direction: DESC }, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { id tagName name isDraft isPrerelease createdAt publishedAt url tagCommit { oid } }
+    }
+  }
+  rateLimit { cost remaining }
+}

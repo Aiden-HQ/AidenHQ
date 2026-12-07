@@ -98,7 +98,7 @@ export function startHttp(o: HttpOptions): Http {
     if (NOT_STATIC.test(path) || path === "/mcp") return undefined;
     let file: string;
     try {
-      file = resolve(root, `.${normalize(decodeURIComponent(path === "/" ? "/index.html" : path))}`);
+      file = resolve(root, `.${normalize(decodeURIComponent(path === "/" || path === "/setup" ? "/index.html" : path))}`);
     } catch {
       return undefined;
     }
