@@ -8,7 +8,7 @@ import { CloseIcon } from "./components";
 import { useEvents } from "./events";
 import { BUCKETS, numberOf, prefixOf, tasksApi, type Board, type IssueView, type TaskPlan } from "./kernel-tasks";
 import { assignable, personOf, shortName } from "./own-tasks";
-import { ScheduleField, cronProblem } from "./ScheduleField";
+import { ScheduleField } from "./ScheduleField";
 import { SideChat } from "./SideChat";
 import { cronText } from "./settings-format";
 import { LaterButton, MergeButton, TaskBody } from "./Tasks";
@@ -192,7 +192,6 @@ function SubTask({ issue, board, busy, add }: { issue: IssueView; board: Board; 
 function Repeats({ issue, zone, busy, save }: { issue: IssueView; zone: string; busy: boolean; save: (cron: string, tz: string) => Promise<boolean> }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState("");
-  const [problem, setProblem] = useState("");
   const r = issue.recurring;
   if (r)
     return (
@@ -203,16 +202,11 @@ function Repeats({ issue, zone, busy, save }: { issue: IssueView; zone: string; 
       </section>
     );
   if (!editing) return <Button disabled={busy || !assignable(issue)} onClick={() => setEditing(true)}>Make it repeat…</Button>;
-  const submit = () => {
-    const bad = cronProblem(text, zone);
-    if (bad) return setProblem(bad);
-    void save(text.trim(), zone).then((ok) => ok && setEditing(false));
-  };
+  const submit = () => void save(text.trim(), zone).then((ok) => ok && setEditing(false));
   return (
     <section className="tk-area">
       <h3>Repeats</h3>
-      <ScheduleField value={text} onChange={(v) => (setText(v), setProblem(""))} zone={zone} />
-      {problem && <p className="alert">{problem}</p>}
+      <ScheduleField value={text} onChange={setText} zone={zone} />
       <div className="tk-acts">
         <Button variant="primary" disabled={busy || !text.trim()} onClick={submit}>Save</Button>
         <Button onClick={() => setEditing(false)}>Cancel</Button>

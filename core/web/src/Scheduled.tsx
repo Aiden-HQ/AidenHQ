@@ -12,7 +12,7 @@ import { SkeletonLines } from "./Skeleton";
 import { cronText } from "./settings-format";
 import { agoLabel, clockOpts } from "./util";
 import { EmptyState, PageHeader, Tag } from "./ui";
-import { ScheduleField, cronProblem } from "./ScheduleField";
+import { ScheduleField } from "./ScheduleField";
 import { cap } from "./format";
 import "./settings.css";
 import "./modules.css";
@@ -82,8 +82,6 @@ function ScheduleRow({ r, stale, reload, onSignIn }: { r: ScheduledRow; stale: b
   const change = () =>
     act(async () => {
       const cron = text.trim();
-      const bad = cronProblem(cron, r.tz);
-      if (bad) throw new Error(bad);
       // The save rides the revision captured when editing began, so a change made elsewhere since is a conflict, not overwritten.
       await opsApi.saveSchedule(r.id, "cron", cron, base);
       setEditing(false);

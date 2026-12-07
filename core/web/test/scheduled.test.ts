@@ -111,34 +111,21 @@ describe("Scheduled", () => {
     expect(posts).toEqual([{ path: "/api/settings", body: { changes: [{ subject: { kind: "schedule", schedule: row.id, field: "cron" }, value: "0 9 * * *", base: 7 }] } }]);
   });
 
-  it("says what a typed line is missing, in words, and saves nothing", async () => {
+  it("previews what the SDK can read, says so when it can't, and leaves the decision to the server", async () => {
     const { el, posts } = await mount(() => reply(200, { revision: "r3", rev: {} }));
     await act(async () => button(el, "Change time").click());
     const box = el.querySelector<HTMLInputElement>(".sched-change input")!;
     expect(box.value).toBe(row.cron);
-    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, "every day at 9am");
-    await act(async () => box.dispatchEvent(new Event("input", { bubbles: true })));
-    expect(el.textContent).toContain("five fields");
-    await act(async () => button(el, "Save").click());
-    await settle();
-    expect(posts).toEqual([]);
-  });
-
-  it("reads a typed cron line the way the scheduler does: the 15-minute floor, extra spaces, a rare date", async () => {
-    const { el, posts } = await mount(() => reply(200, { revision: "r3", rev: {} }));
-    await act(async () => button(el, "Change time").click());
-    const box = el.querySelector<HTMLInputElement>(".sched-change input")!;
     const type = async (v: string) => {
       Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, v);
       await act(async () => box.dispatchEvent(new Event("input", { bubbles: true })));
     };
-    await type("* * * * *");
-    expect(el.querySelector(".sched-bad")?.textContent).toContain("at most every 15 minutes");
+    await type("every day at 9am");
+    expect(el.querySelector(".sched-preview")?.textContent).toContain("No preview for this line");
     await type("0  8 * * 1-5");
-    expect(el.querySelector(".sched-bad")).toBeNull();
-    await type("0 0 29 2 *");
-    expect(el.querySelector(".sched-bad")).toBeNull();
     expect(el.querySelector(".sched-preview")?.textContent).toContain("next:");
+    await type("0 0 29 2 *");
+    expect(el.querySelector(".sched-preview")?.textContent).not.toContain("No preview");
     await act(async () => button(el, "Save").click());
     await settle();
     expect(posts.length).toBe(1);
