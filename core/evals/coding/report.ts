@@ -66,8 +66,11 @@ if (import.meta.main) {
   const key = (await Bun.stdin.text()).split("\n")[0]?.trim() ?? "";
   if (!key) throw new Error("the OpenRouter eval key comes on stdin");
   const items = SetFile.parse(JSON.parse(readFileSync(values.set, "utf8"))).items.filter((i) => i.split === values.split);
-  const Run = z.array(z.looseObject({ id: z.string(), arm: z.enum(["codex", "claude"]), status: z.string(), commits: z.number(), diffstat: z.object({ files: z.number(), added: z.number(), removed: z.number() }), costUsd: z.number(), wallMs: z.number(), relaunches: z.number(), why: z.string().nullable(), diff: z.string() }));
-  const runs = (values.arms ?? "").split(",").flatMap((a) => Run.parse(JSON.parse(readFileSync(join(values.out ?? "", `${a}.json`), "utf8"))));
+  const Run = z.object({ run: z.string(), records: z.array(z.looseObject({ id: z.string(), arm: z.enum(["codex", "claude"]), status: z.string(), commits: z.number(), diffstat: z.object({ files: z.number(), added: z.number(), removed: z.number() }), costUsd: z.number(), wallMs: z.number(), relaunches: z.number(), why: z.string().nullable(), diff: z.string() })) });
+  const files = (values.arms ?? "").split(",").map((a) => Run.parse(JSON.parse(readFileSync(join(values.out ?? "", `${a}.json`), "utf8"))));
+  // Every arm file must come from one run.ts invocation: a stale file from another run would compare different configurations.
+  if (new Set(files.map((f) => f.run)).size !== 1) throw new Error("the arm files come from different runs: run every arm in one invocation");
+  const runs = files.flatMap((f) => f.records);
   const voters = await Promise.all([0, 1, 2].map((n) => evalModels({ key, cacheDir: join(values.out ?? "", "cache") }, `coding-judge-${n}`)));
   const graded = await grade(voters, { items, runs, mirror: values.mirror });
   for (const m of voters) m.close();

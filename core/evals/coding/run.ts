@@ -4,6 +4,7 @@
 // Output: `<out>/<arm>.json`, one record per item (status, cost, wall time, the candidate diff). The OpenRouter key is read
 // from stdin and held in memory only.
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -52,7 +53,7 @@ function cut(mirror: string, dir: string, item: Item): string {
   return `local/${name}`;
 }
 
-async function runArm(o: { arm: Arm; items: Item[]; mirror: string; image: string; key: string; concurrency: number; timeoutMin: number; out: string }): Promise<ItemRun[]> {
+async function runArm(o: { run: string; arm: Arm; items: Item[]; mirror: string; image: string; key: string; concurrency: number; timeoutMin: number; out: string }): Promise<ItemRun[]> {
   const work = mkdtempSync(join(tmpdir(), "coding-eval-"));
   const state = join(work, "launcher");
   const repos = join(work, "repos", "local");
@@ -134,7 +135,7 @@ async function runArm(o: { arm: Arm; items: Item[]; mirror: string; image: strin
       out.push({ id: item.id, arm: o.arm, status: r.status, commits: r.commits, diffstat: r.diffstat, costUsd: r.costUsd, wallMs, relaunches: r.relaunches, why: z.object({ why: z.string() }).safeParse(row?.result).data?.why ?? null, diff: await candidateDiff(client, z.string().parse(row?.id), item.base, join(repos, `${item.id.toLowerCase()}.git`)) });
     }
     mkdirSync(o.out, { recursive: true });
-    writeFileSync(join(o.out, `${o.arm}.json`), JSON.stringify(out), { mode: 0o600 });
+    writeFileSync(join(o.out, `${o.arm}.json`), JSON.stringify({ run: o.run, records: out }), { mode: 0o600 });
     return out;
   } finally {
     await x.close();
@@ -182,9 +183,11 @@ if (import.meta.main) {
   const set = SetFile.parse(JSON.parse(readFileSync(values.set, "utf8")));
   const items = set.items.filter((i) => i.split === values.split && (!only || only.includes(i.id)));
   // The arms alternate item by item inside one run's window only through the shared clock; each arm is one pass.
+  // One id for every arm file of this invocation: the report refuses files from different runs.
+  const run = randomUUID();
   for (const arm of (values.arms ?? "").split(",")) {
     if (arm !== "codex" && arm !== "claude") throw new Error(`unknown arm ${arm}`);
-    const recs = await runArm({ arm, items, mirror: values.mirror, image: values.image, key, concurrency: Number(values.concurrency), timeoutMin: Number(values["timeout-min"]), out: values.out });
+    const recs = await runArm({ run, arm, items, mirror: values.mirror, image: values.image, key, concurrency: Number(values.concurrency), timeoutMin: Number(values["timeout-min"]), out: values.out });
     console.log(`${arm}: ${recs.length} items, statuses ${JSON.stringify(Object.fromEntries([...new Set(recs.map((r) => r.status))].map((s) => [s, recs.filter((r) => r.status === s).length])))}`);
   }
   process.exit(0);
