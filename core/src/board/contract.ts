@@ -672,6 +672,8 @@ export const PairState = z.object({ state: z.enum(["waiting", "linked", "failed"
 export const PairSubmit = z.object({ value: z.string().min(1).max(256) });
 /** `code`: what the vendor showed after sign-in (Claude's paste-back). */
 export const ConnectionTestInput = z.object({ code: z.string().max(4096).optional() });
+// A one-time pairing code: the owner sends it from their own account (Telegram's `/start <code>`) within 15 minutes.
+export const PairCode = z.object({ code: z.string(), expires_at: z.string() });
 export const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "checked"]), status: z.string().optional(), account: z.string().optional(), problem: z.string().nullable().optional() });
 export const ConnectionSetupFlows = z.object({
   module: z.string(),
