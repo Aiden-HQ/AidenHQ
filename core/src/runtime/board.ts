@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   allowedKeysOf,
+  type AnyRoute,
   boardRoutes,
   buildIdOf,
   connectionRoutes,
@@ -55,6 +56,8 @@ export type BoardOpts = {
   // The models' catalog (`models.catalog`) for the role picker; absent, its route refuses `not_wired`.
   models?: ModelsPort;
   pingMs?: number;
+  // More routes on the Board's gate (first run, today), beside sign-in's and the live streams.
+  routes?: (p: Parts & { ws: WorkspaceId }) => AnyRoute[];
 };
 
 type Parts = {
@@ -84,11 +87,12 @@ function declsOf(registry: Registry, board: URL | undefined): ConnectionDecl[] {
       const s = (m.manifest.signins ?? []).find((x) => x.connection === name);
       if (!s) return { name, module: m.name, title: m.manifest.title, kind: "connection" };
       const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
+      const adapter = c.transport.kind === "adapter";
       const oauth = typeof auth === "object" && "oauth" in auth ? auth.oauth : undefined;
       const redirect = s.route.https_only ? "https" : s.route.loopback_only ? "loopback" : oauth?.register === "dynamic" ? "register" : "preregistered";
       const route = resolveRoute({ redirect, ...(s.route.named_host ? { namedHost: true } : {}), ...(board ? { board } : {}), host: board?.host ?? "", signedBefore: false, ...(s.route.also_loopback ? { alsoLoopback: true } : {}) });
-      const mode = typeof auth === "object" && "pairing" in auth ? "qr" : oauth?.device ? "device" : oauth ? "redirect" : "none";
-      return { name, module: m.name, title: m.manifest.title, kind: "connection", why: s.missing, signin: { id: s.id, label: s.label, callbackPath: s.callback_path ?? `/${s.id}/callback`, mode, route } };
+      const mode = adapter ? "qr" : oauth?.device ? "device" : oauth ? "redirect" : "none";
+      return { name, module: m.name, title: m.manifest.title, kind: "connection", why: s.missing, signin: { id: s.id, label: s.label, callbackPath: s.callback_path ?? `/${s.id}/callback`, mode, ...(s.phone ? { phone: true } : {}), route } };
     }),
   );
 }
@@ -177,11 +181,12 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     ...connectionRoutes({
       store,
       settings,
-      ...(m ? { signin: m.signin } : {}),
+      ...(m ? { signin: m.signin, pairing: m.pairing } : {}),
       connections: { decls: () => (m ? declsOf(m.registry, https) : []) },
       providers: o.providers ?? [],
       ...(o.provider ? { provider: o.provider } : {}),
     }),
+    ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws) }, fetch: o.library.fetch, root: o.library.root }) : []),
   ];
   const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: mcpPorts(store, m, o.library) });
