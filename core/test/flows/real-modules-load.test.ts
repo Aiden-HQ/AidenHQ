@@ -273,7 +273,7 @@ describe("on the real modules' boot", () => {
       "jira.addOrEditJiraIssueComment": "commentBody", "jira.createConfluenceComment": "body.value", "jira.updateConfluenceComment": "body.value",
       "primer.primer_create_document": "content", "primer.primer_add_version": "content", "primer.primer_reply_to_thread": "body", "primer.primer_create_thread": "body",
       "microsoft_365.outlook_send": "body", "microsoft_365.calendar_create_event": "description", "microsoft_365.calendar_update_event": "description", "microsoft_365.calendar_respond": "comment",
-      "github.github_issue_comment": "body", "github.github_issue_create": "body", "github.github_issue_update": "body", "github.github_issue_state": "note", "github.github_pr_review": "body", "github.github_pr_line_comment": "body", "github.github_pr_thread_reply": "body", "github.github_product_issue": "body", "github.pr_note": "body", "github.pr_note_put": "body", "github.pr_open": "body", "github.pr_update": "body",
+      "github.github_issue_comment": "body", "github.github_issue_create": "body", "github.github_issue_update": "body", "github.github_issue_state": "note", "github.github_pr_review": "body", "github.github_pr_line_comment": "body", "github.github_pr_thread_reply": "body", "github.github_product_issue": "body", "github.pr_note": "body", "github.pr_note_put": "body", "github.pr_open": "body", "github.pr_setup": "body", "github.pr_update": "body",
       "telegram_account.telegram_send": "text", "telegram_account.telegram_reply": "text", "telegram_account.telegram_edit_own": "text",
       "whatsapp_account.whatsapp_send": "text", "whatsapp_account.whatsapp_reply": "text", "whatsapp_account.whatsapp_edit_own": "text",
     });

@@ -33,7 +33,7 @@ type World = { has?: string[]; moves?: boolean; earlier?: boolean; head?: string
 async function setUp(o: World & { files?: Record<string, string>; listed?: boolean; local?: boolean }) {
   const args = { repo: "o/r", files: o.files ?? FILES, title: "Set up deepsec", body: "deepsec's setup files." };
   const stub = { setuper: setuper(o.listed ?? true, args) };
-  g = await githubWorld(o.local ? { localStubs: stub } : { stubs: stub });
+  g = await githubWorld({ publish: {}, ...(o.local ? { localStubs: stub } : { stubs: stub }) });
   const w = g;
   let reads = 0, branchReads = 0;
   w.vendor.state.answer = (req) => {

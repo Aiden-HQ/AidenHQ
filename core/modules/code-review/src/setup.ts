@@ -2,7 +2,7 @@
 // leaves the files deepsec means to be committed in its result's `setup`; they are asked for once as ONE setup PR through the
 // github module's `pr_setup` (the code host adds only the allowlisted `.deepsec/` files the default branch lacks, on a new
 // aidenhq/setup-<sha> branch, and closes an earlier setup PR; it never merges). A setup PR still open blocks a second request
-// (unreadable counts as open); a refused or lost one is asked again after a day. Until the PR merges, a deepsec run scans with the
+// (unreadable counts as open); a refused one is asked again after a day, a lost one after an hour. Until the PR merges, a deepsec run scans with the
 // branch's files (`pendingFiles`) instead of setting the repo up again.
 import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
 import type { CallEffect } from "./status.ts";
@@ -12,8 +12,9 @@ const SETUP_PATH = /^\.deepsec\/(\.gitignore|deepsec\.config\.ts|generated-match
 /** The small files a check's spec carries (a json spec field holds 16 KB): its package.json and lockfile stay in the setup PR. */
 const BOX_SETUP = /^\.deepsec\/(deepsec\.config\.ts|generated-matchers\.ts|data\/[A-Za-z0-9_.-]+\/INFO\.md)$/;
 const SETUP_FILES_MAX = 16_000;
-/** A setup PR refused or never answered is asked for again after this. */
+/** A setup PR refused is asked for again after this; one asked for and never answered (a worker that stopped), after the shorter lost wait. */
 const SETUP_RETRY = "24 hours";
+const SETUP_LOST = "1 hour";
 
 const strings = (v: unknown): Record<string, string> => (isMap(v) ? Object.fromEntries(Object.entries(v).filter((e): e is [string, string] => typeof e[1] === "string")) : {});
 
@@ -45,7 +46,7 @@ export async function setupCall(ctx: HostApi, repo: string, raw: unknown, positi
   const taken = await ctx.db.tx(async (tx) => {
     const r = await tx.query(
       `insert into setups (repo, answer) values ($1, 'asking')
-       on conflict (repo) do update set asked_at = now(), answer = 'asking' where setups.answer = 'delivered' or setups.asked_at < now() - interval '${SETUP_RETRY}'`,
+       on conflict (repo) do update set asked_at = now(), answer = 'asking' where setups.answer = 'delivered' or setups.asked_at < now() - interval '${SETUP_RETRY}' or (setups.answer = 'asking' and setups.asked_at < now() - interval '${SETUP_LOST}')`,
       [repo],
     );
     return r.rowCount > 0;

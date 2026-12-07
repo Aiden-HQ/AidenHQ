@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { z } from "@aidenhq/core-sdk";
-import { checkText } from "./codehost.ts";
-import { Refused, request, splitRepo } from "./client.ts";
+import { checkText, publishable } from "./codehost.ts";
+import { Refused, request, splitRepo, type GitHub } from "./client.ts";
 import { read, write, type Read, type Write } from "./tool.ts";
 
 // A module's setup PR on the code host (legacy `github.setup`, `modules/github/service/src/setup.ts`): code review's deepsec sets a
@@ -44,6 +44,16 @@ const Repo = z.looseObject({ default_branch: z.string().min(1) });
 const Branch = z.looseObject({ commit: z.looseObject({ sha, commit: z.looseObject({ tree: z.looseObject({ sha }) }) }) });
 const Tree = z.looseObject({ truncated: z.boolean().optional(), tree: z.array(z.looseObject({ path: z.string(), type: z.string() })) });
 const Pulls = z.array(z.looseObject({ number: z.number().int(), head: z.looseObject({ ref: z.string(), sha, repo: z.looseObject({ full_name: z.string() }).nullable() }), base: z.looseObject({ ref: z.string() }) }));
+/** The repository's open PRs, every page up to a bound (a setup PR past the first hundred is still found). */
+async function openPulls(gh: GitHub, owner: string, name: string): Promise<z.infer<typeof Pulls>> {
+  const all: z.infer<typeof Pulls> = [];
+  for (let page = 1; page <= 10; page++) {
+    const got = Pulls.parse(await gh.get(`/repos/${owner}/${name}/pulls`, { state: "open", per_page: 100, page }));
+    all.push(...got);
+    if (got.length < 100) break;
+  }
+  return all;
+}
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const encode = (b: string) => b.split("/").map(encodeURIComponent).join("/");
 
@@ -77,6 +87,8 @@ export const setupWrites: Record<string, Write> = {
       if (!paths.length || paths.length > MAX_FILES) throw new Refused(`files is 1 to ${MAX_FILES} paths`);
       for (const p of paths) if (p.length > 500 || p.split("/").some((x) => /^\.+$/.test(x)) || !ALLOWED.some((re) => re.test(p))) throw new Refused(`${p.slice(0, 200)} isn't an allowed setup path`);
       if (Buffer.byteLength(JSON.stringify(a.files)) > SETUP_BYTES) throw new Refused(`the setup files are at most ${SETUP_BYTES} bytes in all`);
+      // The install's publish scope: a repository it doesn't let the fleet change (the instance repo, an unlisted one) gets no setup PR.
+      await publishable(ctx, repo);
       await checkText(ctx, repo, { title: a.title, body: a.body });
       const def = Repo.parse(await gh.get(`/repos/${owner}/${name}`)).default_branch;
       const head = Branch.parse(await gh.get(`/repos/${owner}/${name}/branches/${encode(def)}`)).commit;
@@ -94,14 +106,14 @@ export const setupWrites: Record<string, Write> = {
       const missing = paths.filter((p) => !have.has(p)).sort();
       if (!missing.length) throw new Refused(`nothing to add: ${def} already has every setup file`);
       const files = Object.fromEntries(missing.map((p) => [p, a.files[p] ?? ""]));
-      const open = Pulls.parse(await gh.get(`/repos/${owner}/${name}/pulls`, { state: "open", per_page: 100 }));
+      const open = await openPulls(gh, owner, name);
       const earlier = open
         .filter((p) => p.base.ref === def && SETUP_BRANCH.test(p.head.ref) && p.head.repo !== null && same(p.head.repo.full_name, repo))
         .map((p) => ({ number: p.number, ref: p.head.ref, head: p.head.sha }));
       // Only the PRs the first check saw, still open at the head it saw: anything else changed since and stays.
       const saw = recheck ? earlier.filter((p) => a.supersede?.some((s) => s.number === p.number && s.head === p.head)) : earlier;
-      const digest = createHash("sha256").update(JSON.stringify([repo.toLowerCase(), head.sha, files])).digest("hex");
-      const branch = `${SETUP_PREFIX}${digest.slice(0, 12)}`;
+      // A new name for each request, kept by its recheck: a branch an earlier failed request left never blocks this one.
+      const branch = recheck && a.branch && SETUP_BRANCH.test(a.branch) ? a.branch : `${SETUP_PREFIX}${randomBytes(6).toString("hex")}`;
       return { ...a, files, base: def, base_head: head.sha, base_tree: head.commit.tree.sha, branch, ref: `refs/heads/${branch}`, message: `Add the setup files (${missing.join(", ")})`, supersede: saw.slice(0, MAX_SUPERSEDE) };
     },
   ),
@@ -119,7 +131,7 @@ export const setupReads: Record<string, Read> = {
     async (a, { gh }) => {
       const { owner, name } = splitRepo(a.repo);
       const repo = `${owner}/${name}`;
-      const open = Pulls.parse(await gh.get(`/repos/${owner}/${name}/pulls`, { state: "open", per_page: 100 }));
+      const open = await openPulls(gh, owner, name);
       const found = open.find((p) => SETUP_BRANCH.test(p.head.ref) && p.head.repo !== null && same(p.head.repo.full_name, repo));
       if (!found) return { pr: null };
       const tip = found.head.sha;
