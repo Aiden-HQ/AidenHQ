@@ -19,3 +19,5 @@ create trigger push_device_rekeyed after update of device_id on core.push_subscr
 -- Retention deletes old decisions; their notices stay, announcing nothing.
 alter table core.notices add column decision_id uuid;
 alter table core.notices add foreign key (workspace_id, decision_id) references core.decisions (workspace_id, id) on delete set null (decision_id);
+-- A tap reads its decision's notices.
+create index notices_decision on core.notices (workspace_id, decision_id) where decision_id is not null;

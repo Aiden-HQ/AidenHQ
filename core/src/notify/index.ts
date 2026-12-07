@@ -68,14 +68,24 @@ const Viewed = z.object({ write_id: z.string(), digest: z.string(), open: z.bool
 
 // Approve and Reject go only beside the whole request: its text must fit one phone notification (as a JSON string).
 const WHOLE_BYTES = 2_400;
+// Where the vendor request goes and what it does (method and address per request): its content is the arguments, which
+// the kernel's render check holds it to. A request of another shape is shown whole.
+const Sent = z.object({ requests: z.array(z.unknown()) });
+const Hop = z.object({ method: z.string(), path: z.string() });
+function sends(rendered: unknown): string {
+  const r = Sent.safeParse(rendered);
+  if (!r.success) return JSON.stringify(rendered) ?? "null";
+  return r.data.requests.map((q) => { const h = Hop.safeParse(q); return h.success ? `${h.data.method} ${h.data.path}` : (JSON.stringify(q) ?? "null"); }).join("; ");
+}
+
 /**
- * A decision notice's text on a channel: the kernel's summary and the request whole (the arguments, the account, and the
- * exact request the vendor gets when it differs: all of what the digest covers), or a pointer to the Board when it won't
+ * A decision notice's text on a channel: the kernel's summary and the request whole (the arguments, the account, and where
+ * each vendor request goes), or a pointer to the Board when it won't
  * fit one notification (`whole: false`, so no buttons). A phone's tap is checked against this same text.
  */
 export function decisionText(summary: string, w: { args: unknown; rendered: unknown; account: string | null }): { text: string; whole: boolean } {
   const on = w.account && w.account !== "default" ? ` (account ${w.account})` : "";
-  const sent = w.rendered === null || w.rendered === undefined ? "" : `\nSent as: ${JSON.stringify(w.rendered)}`;
+  const sent = w.rendered === null || w.rendered === undefined ? "" : `\nSends: ${sends(w.rendered)}`;
   const whole = `${summary}\nRequest${on}: ${JSON.stringify(w.args) ?? "null"}${sent}`;
   return Buffer.byteLength(JSON.stringify(whole)) <= WHOLE_BYTES ? { text: whole, whole: true } : { text: `${summary}\nThe request is too long for a notification: open it on the Board to read it and decide.`, whole: false };
 }

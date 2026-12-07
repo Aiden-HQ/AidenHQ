@@ -56,9 +56,9 @@ const enroll = (sub: PushSubscription, label: string): Promise<string> =>
   oneAtATime(async () => {
     const { id, key } = await pushApi.add(sub.toJSON(), label);
     rememberHere(id);
-    // ignore: the device is enrolled and gets notifications; without its stored key they come without the buttons, and
-    // the next Board start gives it one (keepDeviceKey)
-    await keyStore(key).catch(() => {});
+    // ignore: the device is enrolled and gets notifications. Without its new key stored, the old one (now revoked) is
+    // cleared so they come without the buttons, and the next Board start gives it a key (keepDeviceKey)
+    await keyStore(key).catch(() => keyStore(null).catch(() => {}));
     return id;
   });
 

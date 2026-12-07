@@ -193,6 +193,7 @@ test("a phone removed from the Board, or forgotten after its push service says i
   const back = await b.send("POST", "/api/push", { subscription: { endpoint: "https://push.example/old", keys: { p256dh: "BPk", auth: "au" } }, label: "old", rekey: removed.id });
   expect(back.status).toBe(404);
   expect((await b.h.q("select 1 from core.push_subscriptions where id = $1", [removed.id])).length).toBe(0);
+  expect((await b.h.q("select 1 from core.devices where workspace_id = $1 and revoked_at is null", [b.h.ws])).length).toBe(2);
   // The push service answers 410 for one phone: the kernel forgets it, and its key with it.
   b.vendor.state.answer = (r) => (r.path === "/push/lost" ? { status: 410, body: {} } : { status: 201, body: {} });
   const dec = await b.ask();

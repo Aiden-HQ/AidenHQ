@@ -47,7 +47,8 @@ self.addEventListener("push", (event) => {
     (async () => {
       // The buttons are the worker's own: a push names only the decision, never what a button says or does.
       const actions = decision && (self.Notification?.maxActions ?? 0) >= 2 && (await deviceKey()) ? BUTTONS : [];
-      await self.registration.showNotification(p.title || "AidenHQ", {
+      // A notification with the buttons carries the worker's own headline too: the kernel checks the body it shows.
+      await self.registration.showNotification(actions.length ? "Approval needed" : p.title || "AidenHQ", {
         body: p.body || "",
         tag: p.tag,
         silent: Boolean(p.silent),

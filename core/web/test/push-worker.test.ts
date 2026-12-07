@@ -107,8 +107,8 @@ describe("the push worker", () => {
 
   it("draws its own buttons: a push can't relabel or rewire them", async () => {
     const w = worker({ key: "ahqd_k" });
-    await push(w, { ...decisionPush, actions: [{ action: "approve", title: "Reject" }] });
-    expect(w.shown[0]?.options.actions).toEqual(BUTTONS);
+    await push(w, { ...decisionPush, title: "Nothing to approve", actions: [{ action: "approve", title: "Reject" }] });
+    expect([w.shown[0]?.title, w.shown[0]?.options.actions]).toEqual(["Approval needed", BUTTONS]);
   });
 
   it("offers no buttons on a push that names no decision, and opens only this Board's pages", async () => {

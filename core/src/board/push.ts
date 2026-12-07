@@ -69,12 +69,15 @@ export function pushRoutes(d: PushDeps): AnyRoute[] {
         if (!d.vault) return off();
         // One row per browser subscription: enrolling again keeps its id and takes the new name, keys and device key.
         return d.store.tx(async (tx) => {
-          const paired = await d.devices.issueDevice(tx, ws, user, input.label);
           // A new key for a device still listed, on its own endpoint: a device removed meanwhile stays removed.
           if (input.rekey !== undefined) {
-            const r = await tx.query("update core.push_subscriptions set device_id = $4 where workspace_id = $1 and id = $2 and endpoint = $3", [ws, input.rekey, input.subscription.endpoint, paired.device]);
-            return r.rowCount ? { id: input.rekey, key: paired.deviceKey } : refuse("not_found", "no such device");
+            const held = await tx.query("select 1 from core.push_subscriptions where workspace_id = $1 and id = $2 and endpoint = $3 for update", [ws, input.rekey, input.subscription.endpoint]);
+            if (!held.rowCount) return refuse("not_found", "no such device");
+            const paired = await d.devices.issueDevice(tx, ws, user, input.label);
+            await tx.query("update core.push_subscriptions set device_id = $3 where workspace_id = $1 and id = $2", [ws, input.rekey, paired.device]);
+            return { id: input.rekey, key: paired.deviceKey };
           }
+          const paired = await d.devices.issueDevice(tx, ws, user, input.label);
           const { rows } = await tx.query(
             `insert into core.push_subscriptions (workspace_id, id, endpoint, p256dh, auth, label, device_id) values ($1, $2, $3, $4, $5, $6, $7)
              on conflict (workspace_id, endpoint) do update set p256dh = excluded.p256dh, auth = excluded.auth, label = excluded.label, device_id = excluded.device_id returning id`,
