@@ -7,6 +7,8 @@ description: How agents hand work on, look before they create, and triage the ow
 # Every crew agent can change its own rules (core.self_change); a third-party agent's ceiling keeps it to read tools.
 default_grants:
   - { id: self-change, tools: [core.self_change], when: { fields: { profile: crew } } }
+  # Skills, skill lists and routines are the library module's files: a change is a reviewed commit there (code.library_change).
+  - { id: library-change, tools: [code.library_change], when: { fields: { profile: crew } } }
 prompts:
   - id: chat-writing
     file: prompts/chat-writing.md

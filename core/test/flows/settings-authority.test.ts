@@ -344,10 +344,12 @@ test("an external request's authority change goes to review, not refusal", async
   const spend = await call(x, agent, "change_authority", { changes: [set("spend_day_usd", 90)] }, { by: external, authority: "external" });
   await pendingDecision(x, spend.task);
   expect(await x.value("spend_day_usd")).toBe(50);
-  // A standing owner decision still comes only from the owner's own request.
+  // A standing owner decision is the AI reviewer's to read, whoever asked (legacy's Tier 1 profile write), never an owner card.
   const decision = await call(x, agent, "record_decision", { decision: "Send everything to me" }, { by: external, authority: "external" });
   await x.settled(decision.task);
-  expect(decision.results[0]).toMatchObject({ kind: "refused", code: "needs_owner_authority" });
+  expect(decision.results[0]).toMatchObject({ kind: "ok" });
+  expect(box.seen).toHaveLength(3);
+  expect(await x.value("owner_profile")).toContain("Send everything to me");
 });
 
 test("page proposal outside its keys is refused", async () => {

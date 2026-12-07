@@ -149,6 +149,34 @@ const PROPOSE_SCHEMA = {
   },
   additionalProperties: false,
 };
+const LIBRARY_SCHEMA = {
+  type: "object",
+  required: ["changes", "why"],
+  properties: {
+    changes: {
+      type: "array",
+      minItems: 1,
+      maxItems: 10,
+      items: {
+        type: "object",
+        required: ["kind"],
+        properties: {
+          kind: { type: "string", enum: ["skill", "skills", "routine_def"], description: "skill: a shared skill library.<name> (any agent may improve one); skills: the library skills you use; routine_def: your own routine" },
+          name: { type: "string", description: "skill: its name (a-z, 0-9, -), id library.<name>" },
+          text: { type: "string", description: "skill: the whole SKILL.md (frontmatter with a one-line description), at most 20,000 characters" },
+          agent: { type: "string", description: "skills: your own key" },
+          add: { type: "array", items: { type: "string" }, description: "skills: skill ids (<module>.<name>) to give yourself" },
+          remove: { type: "array", items: { type: "string" }, description: "skills: skill ids to take off your list" },
+          key: { type: "string", description: "routine_def: the routine's key; it is saved as <your key>-<key>" },
+          routine: { type: "object", description: "routine_def: the routine's manifest entry (title, description, schedules, …); its agent is you" },
+          delete: { type: "boolean", description: "routine_def: true removes your routine" },
+        },
+      },
+    },
+    why: { type: "string", description: "One line on what it fixes and its evidence (task ids)" },
+  },
+  additionalProperties: false,
+};
 const PUSH_SCHEMA = { type: "object", required: ["session"], properties: { session: { type: "string", description: "The finished session to push (CodeResult.session)" } }, additionalProperties: false };
 // The coding tool is granted, never a write; `push` is the one write; `push_reviewed` is the same push when it holds a
 // part the AI reviewer reads (a default-branch push in the agents org, a `.github/` change).
@@ -161,6 +189,14 @@ const CODE_TOOLS = [
     fenced: true,
     description: "Commit a module proposal (name, base, files under the module's folder, plan) onto the instance repository: one commit at base, only under modules/<name>/.",
     schema: PROPOSE_SCHEMA,
+  },
+  {
+    tool: "library_change",
+    access: "destructive",
+    fenced: true,
+    description:
+      "Change your own skills and routines: `changes` is a list of skill / skills / routine_def changes, `why` the evidence. It becomes a commit on the instance's local `library` module that the AI reviewer reads first, and the module is pinned at it once it lands (a change that did not take effect says so).",
+    schema: LIBRARY_SCHEMA,
   },
   { tool: "push_reviewed", access: "destructive", fenced: true, description: "Push a finished session whose push needs the AI reviewer (a default-branch push in the agents org, a change under .github/).", schema: PUSH_SCHEMA },
 ] as const;

@@ -8,7 +8,7 @@ import type { Settings } from "../settings/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
 import { importBoard, importMarkers, importMemoryFiles, importProjects } from "./board.ts";
-import { grantsFinal, pausesFinal, schedulesFinal, settingsFinal, teamsFinal } from "./settings.ts";
+import { grantsFinal, pausesFinal, schedulesFinal, organisationTail, settingsFinal, teamsFinal } from "./settings.ts";
 import { spendFinal } from "./spend.ts";
 import { pgDumpSchema, warehousePre, warehouseTail } from "./warehouse.ts";
 import { TASK_STEPS } from "./tasks.ts";
@@ -55,6 +55,8 @@ const STEPS: ImportStep[] = [
   { name: "modules", stage: "tail", run: importModuleStores },
   { name: "runs", stage: "tail", run: importRuns },
   { name: "vault", stage: "tail", run: importVault },
+  // The chosen organisation first: its shared clients go into the vault, then the credentials carry the owner's own over them.
+  { name: "organisation", stage: "tail", run: organisationTail },
   { name: "credentials", stage: "tail", run: importCredentials },
   // After `modules`: the apps platform's import has put each app's own Access-list default in first.
   { name: "apps", stage: "tail", run: importApps },
