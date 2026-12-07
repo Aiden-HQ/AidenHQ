@@ -87,8 +87,9 @@ test("a socket holds only on a renewable call and only one at a time", async () 
   h = await hostWorld({ net: net() });
   const plain = await h.host.workers.invoke("probe", "tool:probe.run", { steps: [open("/live")] }, 5_000);
   expect(plain).toEqual({ ok: true, value: [{ error: "only a renewable call may open a stream" }] });
-  const twice = out(await listen(h, [open("/live"), open("/live")]));
-  expect(twice[0]).toEqual({ error: "this call already holds a stream" });
+  // The refused second open leaves the first socket's handler in place: its frames still arrive.
+  const twice = out(await listen(h, [open("/live"), { frames: 1 }, open("/live"), { send: "a" }, { frames: 1 }]));
+  expect(twice.map((x) => x.error ?? x.frames)).toEqual([['{"hello":"/live"}'], "this call already holds a stream", ['{"echo":"a"}']]);
 }, 30_000);
 
 test("a credentialed socket only receives, and a failed construction frees the call to retry", async () => {
