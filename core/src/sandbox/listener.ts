@@ -185,7 +185,8 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       { method, pattern: "/sandbox/app-session/:app", stream: true, handler: appRelay },
       { method, pattern: "/sandbox/app-session/:app/*", stream: true, handler: appRelay },
     ]),
-    { method: "POST", pattern: "/sandbox/v1/jobtools/module/:module/:op", maxBody: BOX_OP_MAX, handler: boxOp },
+    // A sign-in answers only once its browser job ends (minutes): the connection's idle cut is off for it.
+    { method: "POST", pattern: "/sandbox/v1/jobtools/module/:module/:op", maxBody: BOX_OP_MAX, stream: true, handler: boxOp },
     {
       method: "GET",
       pattern: "/sandbox/api/v1/models",

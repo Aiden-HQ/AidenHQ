@@ -115,7 +115,10 @@ async function world(o: { spec?: Partial<SessionSpec>; codeHost?: CodeHost; list
   const reads: { ref: AttemptRef; c: ToolCall }[] = [];
   const asked: { ref: AttemptRef; module: string; op: string; body: unknown; session: unknown }[] = [];
   const keys = new Map<string, string>();
-  const sessions = boxAppSessions({ store: db.store, vault: { get: (k) => keys.get(k), put: (k, v) => void keys.set(k, v) } });
+  // The gate (the only one that reaches an app's network) as the relay sees it: set by a test, else unreachable.
+  const gate = { url: "http://127.0.0.1:9" };
+  const clock = { skew: 0 };
+  const sessions = boxAppSessions({ now: () => Date.now() + clock.skew, store: db.store, vault: { get: (k) => keys.get(k), put: (k, v) => void keys.set(k, v) }, limits: async () => limits, origin: (app) => `http://${app}.app-session.localhost:8200`, get gateUrl() { return gate.url; } });
   const http: Http = startHttp({ port: 0 });
   cleanup.push(() => http.stop());
   for (const r of sandboxRoutes(db.store, {
@@ -149,7 +152,7 @@ async function world(o: { spec?: Partial<SessionSpec>; codeHost?: CodeHost; list
     cleanup.push(() => client.close());
     return client;
   };
-  return { db, ws, dir, sbx, id, ref, env: env.id, spec, or, http, token, headers, post, children, mcp, reads, asked, sessions, keys, local, woken: () => woken, ...ids };
+  return { db, ws, dir, sbx, id, ref, env: env.id, spec, or, http, token, headers, post, children, mcp, reads, asked, sessions, gate, clock, keys, local, woken: () => woken, ...ids };
 }
 
 const sse = (...events: Record<string, unknown>[]): Reply => ({ events });
@@ -562,66 +565,91 @@ test("a box op asks as the attempt that holds the session, never for an untruste
   expect(await marked.text()).toBe("forbidden");
 });
 
-test("a box's app session browses its app read-only through the kernel, as the attempt's agent, while the same attempt holds the box", async () => {
+test("a box's app session browses its app read-only through the gate, as the attempt's agent, while every check holds", async () => {
   const w = await world();
-  const seen: { method: string; url: string; identity: string | null; cookie: string | null; other: string | null }[] = [];
-  const app = Bun.serve({
+  // A stand-in gate: it asks the kernel about the session's token on every request, as the real one does (/v1/gate/app-session).
+  const seen: { method: string; url: string; host: string | null; token: string | null; cookie: string | null; identity?: string }[] = [];
+  const gate = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
-    fetch: (req) => {
-      seen.push({ method: req.method, url: new URL(req.url).pathname + new URL(req.url).search, identity: req.headers.get("x-aidenhq-identity"), cookie: req.headers.get("cookie"), other: req.headers.get("x-aidenhq-app-session") });
-      const h = new Headers({ "content-type": "text/html" });
+    fetch: async (req) => {
+      const token = req.headers.get("x-aidenhq-app-session");
+      const host = req.headers.get("host");
+      const s = token && host ? await w.sessions.check(token, host.replace(/\.app-session\.internal$/, "")) : undefined;
+      seen.push({ method: req.method, url: new URL(req.url).pathname + new URL(req.url).search, host, token, cookie: req.headers.get("cookie"), ...(s ? { identity: s.identity } : {}) });
+      if (!s) return new Response("unauthorized", { status: 401 });
+      const h = new Headers({ "content-type": "text/html", "x-aidenhq-identity": s.identity });
       h.append("set-cookie", "theme=dark; Path=/");
       h.append("set-cookie", "aidenhq-app-session=forged; Path=/");
       return new Response("<h1>roadmap</h1>", { headers: h });
     },
   });
+  w.gate.url = `http://127.0.0.1:${gate.port}`;
   try {
+    let recheck = true;
+    let rechecks = 0;
+    const allowed = async () => (rechecks++, recheck);
     await w.db.owner.tx(async (tx) => {
       await tx.query("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, 'apps-platform', 'official', 'd', 'loaded', true)", [w.ws]);
-      await tx.query("insert into core.apps (workspace_id, name, module, owner, decl, address) values ($1, 'roadmap', 'apps-platform', 'a', '{}', $2)", [w.ws, `127.0.0.1:${app.port}`]);
+      await tx.query("insert into core.apps (workspace_id, name, module, owner, decl, address) values ($1, 'roadmap', 'apps-platform', 'a', '{}', '10.232.0.2:8080')", [w.ws]);
+      await tx.query("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'code', 'code_session', 'write'), ($1, 'apps', 'app_view', 'read')", [w.ws]);
+      await tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', 'code_session'), ($1, $2, 'apps', 'app_view')", [w.ws, w.agent]);
     });
-    const m = await w.sessions.mint(w.ref, { sandbox: w.sbx, gen: 1 }, "roadmap");
+    const q = w.db.store.pool.query.bind(w.db.store.pool);
+    const m = await w.sessions.mint(q, w.ref, { sandbox: w.sbx, gen: 1 }, "roadmap", allowed);
     if (!("cookie" in m)) throw new Error(m.refused);
     expect(m.cookie.name).toBe("aidenhq-app-session");
-    expect(await w.sessions.mint(w.ref, { sandbox: w.sbx, gen: 1 }, "nope")).toEqual({ refused: "no enabled app nope" });
+    expect(await w.sessions.mint(q, w.ref, { sandbox: w.sbx, gen: 1 }, "nope", allowed)).toEqual({ refused: "no enabled app nope" });
     const get = (path: string, h: Record<string, string> = {}, method = "GET") =>
-      fetch(`${w.http.url}/sandbox/app-session/${path}`, { method, headers: { [LAUNCHER_HEADER]: LAUNCHER_KEY, cookie: `theme=light; aidenhq-app-session=${m.cookie.value}; better-auth.session_token=board`, "x-aidenhq-app-session": "x", ...h } });
+      fetch(`${w.http.url}/sandbox/app-session/${path}`, { method, headers: { [LAUNCHER_HEADER]: LAUNCHER_KEY, cookie: `theme=light; aidenhq-app-session=${m.cookie.value}; better-auth.session_token=board`, "x-aidenhq-app-session": "forged", ...h } });
 
     const r = await get("roadmap/plans?week=2");
     expect(r.status).toBe(200);
     expect(await r.text()).toBe("<h1>roadmap</h1>");
-    // The app's own cookie comes back; one named like an AidenHQ credential never does.
+    // The app's own cookie comes back; neither a cookie named like an AidenHQ credential nor the identity header ever does.
     expect(r.headers.getSetCookie()).toEqual(["theme=dark; Path=/"]);
-    const first = seen[0];
-    expect(first).toMatchObject({ method: "GET", url: "/plans?week=2", cookie: "theme=light", other: null });
+    expect(r.headers.get("x-aidenhq-identity")).toBeNull();
+    expect(seen[0]).toMatchObject({ method: "GET", url: "/plans?week=2", host: "roadmap.app-session.internal", token: m.cookie.value, cookie: "theme=light" });
     // The kernel's own read-only member identity, as the attempt's agent: the box never holds it.
-    const claims = JSON.parse(Buffer.from((first?.identity ?? "").split(".")[1] ?? "", "base64url").toString());
+    const claims = JSON.parse(Buffer.from((seen[0]?.identity ?? "").split(".")[1] ?? "", "base64url").toString());
     expect(claims).toMatchObject({ iss: "aidenhq-apps", aud: "roadmap", sub: "agent:a", role: "member", methods: ["GET", "HEAD"] });
+    expect(await w.sessions.check(m.cookie.value, "roadmap")).toMatchObject({ origin: "http://roadmap.app-session.localhost:8200" });
     expect((await get("roadmap", {}, "HEAD")).status).toBe(200);
 
-    // Only the launcher sends it; a write, another app's host, or no session is refused before the app sees anything.
+    // Only the launcher sends it; a write, another app's host, or no session is refused before the gate sees anything.
     const n = seen.length;
     expect((await fetch(`${w.http.url}/sandbox/app-session/roadmap/`, { headers: { cookie: `aidenhq-app-session=${m.cookie.value}` } })).status).toBe(403);
-    expect((await fetch(`${w.http.url}/sandbox/app-session/roadmap/x`, { method: "POST", headers: { [LAUNCHER_HEADER]: LAUNCHER_KEY, cookie: `aidenhq-app-session=${m.cookie.value}` } })).status).toBe(404);
     expect(await w.sessions.relay(new Request("http://k/x", { method: "POST", headers: { cookie: `aidenhq-app-session=${m.cookie.value}` } }), "roadmap", "x")).toHaveProperty("status", 405);
     const other = await get("notes/");
     expect([other.status, await other.text()]).toEqual([401, "sign in first\n"]);
-    const none = await get("roadmap/", { cookie: "aidenhq-app-session=" + "A".repeat(43) });
+    const none = await get("roadmap/", { cookie: `aidenhq-app-session=ahqb_${"A".repeat(43)}` });
     expect([none.status, await none.text()]).toEqual([401, "sign in first\n"]);
     expect(seen).toHaveLength(n);
 
-    // A session marked untrusted, or a box whose work item another attempt holds now, is signed out for good.
-    await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
-    expect((await get("roadmap/")).status).toBe(401);
-    await w.db.owner.tx((tx) => tx.query("delete from core.code_untrusted"));
-    expect((await get("roadmap/")).status).toBe(401);
-    const again = await w.sessions.mint(w.ref, { sandbox: w.sbx, gen: 1 }, "roadmap");
-    if (!("cookie" in again)) throw new Error(again.refused);
+    // Each way a session ends signs it out for good: the attempt's app_view grant revoked, the module's word withdrawn, the
+    // session marked untrusted, the box's work item held by another attempt.
+    const ends: [string, () => Promise<unknown>, () => Promise<unknown>][] = [
+      ["grant", () => w.db.owner.tx((tx) => tx.query("delete from core.grants where tool = 'app_view'")), () => w.db.owner.tx((tx) => tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'apps', 'app_view')", [w.ws, w.agent]))],
+      ["module", async () => ((recheck = false), w.db.owner.tx((tx) => tx.query("select 1"))), async () => (recheck = true)],
+      ["untrusted", () => w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task])), () => w.db.owner.tx((tx) => tx.query("delete from core.code_untrusted"))],
+    ];
+    for (const [why, end, undo] of ends) {
+      // The module is asked again only after half a minute: a session minted just now is asked again at once when it ends.
+      const s = await w.sessions.mint(q, w.ref, { sandbox: w.sbx, gen: 1 }, "roadmap", why === "module" ? async () => false : allowed);
+      if (!("cookie" in s)) throw new Error(s.refused);
+      expect([why, (await get("roadmap/", { cookie: `aidenhq-app-session=${s.cookie.value}` })).status]).toEqual([why, 200]);
+      await end();
+      if (why === "module") {
+        expect(await w.sessions.check(s.cookie.value, "roadmap")).toBeDefined(); // within its half minute
+        w.clock.skew += 31_000;
+      }
+      expect([why, (await get("roadmap/", { cookie: `aidenhq-app-session=${s.cookie.value}` })).status]).toEqual([why, 401]);
+      await undo();
+      expect([why, (await get("roadmap/", { cookie: `aidenhq-app-session=${s.cookie.value}` })).status]).toEqual([why, 401]);
+    }
     await w.db.owner.tx((tx) => tx.query("update core.sandboxes set state = 'exited'"));
-    expect((await get("roadmap/", { cookie: `aidenhq-app-session=${again.cookie.value}` })).status).toBe(401);
-    expect(seen).toHaveLength(n);
+    expect((await get("roadmap/")).status).toBe(401);
   } finally {
-    await app.stop(true);
+    await gate.stop(true);
   }
 });

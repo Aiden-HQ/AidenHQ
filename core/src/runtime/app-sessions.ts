@@ -1,41 +1,49 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { AttemptRef, SandboxId, WorkspaceId } from "../kinds/index.ts";
+import type { AttemptRef, SandboxId } from "../kinds/index.ts";
 import type { Vault } from "../modhost/index.ts";
+import { authorize, type LimitsOf } from "../policy/index.ts";
 import { sandboxCaller } from "../sandbox/index.ts";
-import type { Store } from "../store/index.ts";
-import { agentSigner, IDENTITY_HEADER, READ_ONLY_MEMBER } from "./app-identity.ts";
+import type { Store, Tx } from "../store/index.ts";
+import { agentSigner, READ_ONLY_MEMBER } from "./app-identity.ts";
 
 // A box's session at one of the apps (legacy's test-user session at the gate's canary listener): a UI review pass of an
 // AidenHQ app browses it signed in, as a member that may only read, the way app_view sees it. A module's box op asks for one
 // (box-ops.ts `app_session`); the box gets only an opaque cookie for <app>.app-session.localhost, which the launcher's box
-// listener sends here. Every request is checked against the kernel's records again: the cookie's box must still be a trusted
-// session whose work item the same attempt holds, and the app must still run. The relay passes GET and HEAD only, adds the
-// read-only identity itself (the box never holds it) and strips every AidenHQ credential both ways. Kept in memory: a
+// listener sends here, and the kernel relays it to the apps gate as <app>.app-session.internal (only the gate reaches an
+// app's network). The gate asks the kernel about the token on every request (`check`), as it does an owner's app session,
+// and gets the read-only identity the kernel signs: the box never holds it. A check needs the cookie's box to still be a
+// trusted session whose work item the same attempt holds, the attempt's code_session and app_view grants, the module's own
+// word again every half minute, and the app still running. GET and HEAD only, here and at the gate. Kept in memory: a
 // kernel restart ends every one, and the toolkit signs in again.
 
 export const APP_SESSION_COOKIE = "aidenhq-app-session";
 const TTL_MS = 60 * 60_000;
+const RECHECK_MS = 30_000;
 const SIGNED_OUT = "sign in first";
 const HOP = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host", "authorization", "content-length"]);
 // Board, gate and AidenHQ cookies, and the session's own: never to an app, and an app may set none.
 const AUTH_COOKIE = /^(__secure-|__host-)?(better-auth\.|aidenhq-)/i;
-const TOKEN = /^[A-Za-z0-9_-]{43}$/;
+const TOKEN = /^ahqb_[A-Za-z0-9_-]{43}$/;
+const GRANTS = [
+  { connection: "code", tool: "code_session" },
+  { connection: "apps", tool: "app_view" },
+];
 
-type Bound = { ws: WorkspaceId; sandbox: SandboxId; gen: number; attempt: string; agentKey: string; app: string; until: number };
+/** The module's own word that this attempt's box may still have the session (box-ops.ts asks its box op again). */
+export type Recheck = () => Promise<boolean>;
+type Bound = { ref: AttemptRef; sandbox: SandboxId; gen: number; agentKey: string; app: string; until: number; recheck: Recheck; checked: number };
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const signedOut = () => new Response(`${SIGNED_OUT}\n`, { status: 401, headers: { "content-type": "text/plain", "cache-control": "no-store" } });
 
 export type BoxAppSessions = ReturnType<typeof boxAppSessions>;
 
-export function boxAppSessions(d: { store: Store; vault: Pick<Vault, "get" | "put">; now?: () => number }) {
+/** `origin(app)`: where the box's Chrome opens the app (the box listener's port); `gateUrl`: the gate's visitor door. */
+export function boxAppSessions(d: { store: Store; vault: Pick<Vault, "get" | "put">; limits: LimitsOf; origin: (app: string) => string; gateUrl: string; now?: () => number }) {
   const now = d.now ?? Date.now;
   const live = new Map<string, Bound>();
   const sign = agentSigner(d.vault, now);
-  const sweep = () => {
-    for (const [k, b] of live) if (b.until <= now()) live.delete(k);
-  };
-  const appOf = async (ws: WorkspaceId, app: string) => {
-    const { rows } = await d.store.pool.query(
+  const running = async (q: Tx["query"], ws: string, app: string) => {
+    const { rows } = await q(
       `select a.address from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
        where a.workspace_id = $1 and a.name = $2 and a.enabled`,
       [ws, app],
@@ -43,20 +51,48 @@ export function boxAppSessions(d: { store: Store; vault: Pick<Vault, "get" | "pu
     return rows[0] ? { address: typeof rows[0].address === "string" ? rows[0].address : null } : undefined;
   };
 
+  /** The binding behind `token` for `app` while every check holds; a failed check ends it. */
+  async function bound(token: string, app: string): Promise<Bound | undefined> {
+    const key = sha256(token);
+    const b = TOKEN.test(token) ? live.get(key) : undefined;
+    if (!b || b.app !== app) return undefined;
+    const ok =
+      b.until > now() &&
+      (await d.store.tx(async (tx) => {
+        const c = await sandboxCaller(tx, { id: b.sandbox, gen: b.gen });
+        if (!c || c.ws !== b.ref.ws || c.kind !== "session" || c.untrusted || c.ref?.attempt !== b.ref.attempt) return false;
+        const limits = await d.limits(tx, b.ref.ws);
+        for (const g of GRANTS) if ((await authorize(tx, b.ref, g, limits)).kind === "refused") return false;
+        return true;
+      })) &&
+      (now() - b.checked < RECHECK_MS || ((await b.recheck().catch(() => false)) && ((b.checked = now()), true)));
+    if (!ok) live.delete(key);
+    return ok ? b : undefined;
+  }
+
   return {
     /** A session for the box `sandbox` (generation `gen`) of the attempt `ref`, at `app`: its cookie, or why not. */
-    async mint(ref: AttemptRef, box: { sandbox: SandboxId; gen: number }, app: string): Promise<{ cookie: { name: string; value: string; expires: string } } | { refused: string }> {
-      const a = await appOf(ref.ws, app);
+    async mint(q: Tx["query"], ref: AttemptRef, box: { sandbox: SandboxId; gen: number }, app: string, recheck: Recheck): Promise<{ cookie: { name: string; value: string; expires: string } } | { refused: string }> {
+      const a = await running(q, ref.ws, app);
       if (!a) return { refused: `no enabled app ${app}` };
       if (!a.address) return { refused: `${app} isn't running: deploy or restart it first` };
-      const { rows } = await d.store.pool.query("select key from core.agents where workspace_id = $1 and id = $2", [ref.ws, ref.agent]);
+      const { rows } = await q("select key from core.agents where workspace_id = $1 and id = $2", [ref.ws, ref.agent]);
       const agentKey = rows[0] ? String(rows[0].key) : "";
       if (!agentKey) return { refused: "this session acts for no agent" };
-      sweep();
-      const token = randomBytes(32).toString("base64url");
+      for (const [k, b] of live) if (b.until <= now()) live.delete(k);
+      const token = `ahqb_${randomBytes(32).toString("base64url")}`;
       const until = now() + TTL_MS;
-      live.set(sha256(token), { ws: ref.ws, sandbox: box.sandbox, gen: box.gen, attempt: ref.attempt, agentKey, app, until });
+      live.set(sha256(token), { ref, sandbox: box.sandbox, gen: box.gen, agentKey, app, until, recheck, checked: now() });
       return { cookie: { name: APP_SESSION_COOKIE, value: token, expires: new Date(until).toISOString() } };
+    },
+
+    /** The gate's question about a token (`/v1/gate/app-session`): the identity to send the app, or undefined. */
+    async check(token: string, app: string): Promise<{ identity: string; origin: string; until: number } | undefined> {
+      const b = await bound(token, app);
+      if (!b) return undefined;
+      const a = await running(d.store.pool.query.bind(d.store.pool), b.ref.ws, app);
+      if (!a?.address) return undefined;
+      return { identity: sign(app, b.agentKey, READ_ONLY_MEMBER), origin: d.origin(app), until: b.until };
     },
 
     /** One request of a box's browser at `app` (the launcher's box listener sends it here): `path` is the app's own path. */
@@ -65,34 +101,38 @@ export function boxAppSessions(d: { store: Store; vault: Pick<Vault, "get" | "pu
       const cookies = (req.headers.get("cookie") ?? "").split(";").map((c) => c.trim()).filter(Boolean);
       const mine = cookies.filter((c) => c.startsWith(`${APP_SESSION_COOKIE}=`)).map((c) => c.slice(APP_SESSION_COOKIE.length + 1));
       const token = mine.length === 1 ? (mine[0] ?? "") : "";
-      const b = TOKEN.test(token) ? live.get(sha256(token)) : undefined;
-      if (!b || b.app !== app || b.until <= now()) return signedOut();
-      const c = await d.store.tx((tx) => sandboxCaller(tx, { id: b.sandbox, gen: b.gen }));
-      if (!c || c.ws !== b.ws || c.kind !== "session" || c.untrusted || c.ref?.attempt !== b.attempt) {
-        live.delete(sha256(token));
-        return signedOut();
-      }
-      const a = await appOf(b.ws, app);
-      if (!a?.address) return new Response("not found: the app isn't running\n", { status: 404, headers: { "content-type": "text/plain" } });
-      const base = `http://${a.address}`;
+      if (!(await bound(token, app))) return signedOut();
+      const gate = new URL(d.gateUrl).origin;
       const u = new URL(req.url);
-      const to = new URL(`${base}/${path.replace(/^\/+/, "")}${u.search}`);
-      if (to.origin !== base) return new Response("not found\n", { status: 404 });
+      const to = new URL(`${gate}/${path.replace(/^\/+/, "")}${u.search}`);
+      if (to.origin !== gate) return new Response("not found\n", { status: 404 });
       const headers = new Headers();
       for (const [k, v] of req.headers) if (!HOP.has(k) && !k.startsWith("x-aidenhq-") && k !== "cookie") headers.set(k, v);
       const kept = cookies.filter((x) => !AUTH_COOKIE.test(x.split("=")[0] ?? ""));
       if (kept.length) headers.set("cookie", kept.join("; "));
-      headers.set(IDENTITY_HEADER, sign(app, b.agentKey, READ_ONLY_MEMBER));
+      headers.set("host", `${app}.app-session.internal`);
+      headers.set("x-aidenhq-app-session", token);
+      // A long answer (an event stream) ends when the session does: checked again every half minute, cut at its hour.
+      const stop = new AbortController();
+      const watch = setInterval(() => (stop.signal.aborted ? done() : void bound(token, app).then((b) => b || stop.abort(), () => stop.abort())), RECHECK_MS);
+      const done = () => clearInterval(watch);
+      req.signal.addEventListener("abort", () => (stop.abort(), done()), { once: true });
       let r: Response;
       try {
-        r = await fetch(to, { method: req.method, headers, redirect: "manual" });
+        r = await fetch(to, { method: req.method, headers, redirect: "manual", signal: stop.signal });
       } catch {
+        done();
         return new Response("the app isn't reachable\n", { status: 502, headers: { "content-type": "text/plain" } });
       }
       const out = new Headers();
-      for (const [k, v] of r.headers) if (!HOP.has(k) && k !== "set-cookie" && k !== "content-encoding") out.set(k, v);
+      for (const [k, v] of r.headers) if (!HOP.has(k) && !k.startsWith("x-aidenhq-") && k !== "set-cookie" && k !== "content-encoding") out.set(k, v);
       for (const sc of r.headers.getSetCookie()) if (!AUTH_COOKIE.test(sc.split("=")[0]?.trim() ?? "")) out.append("set-cookie", sc);
-      return new Response(req.method === "HEAD" ? null : r.body, { status: r.status, headers: out });
+      if (req.method === "HEAD" || !r.body) {
+        done();
+        return new Response(null, { status: r.status, headers: out });
+      }
+      const body = r.body.pipeThrough(new TransformStream({ flush: done }));
+      return new Response(body, { status: r.status, headers: out });
     },
   };
 }

@@ -31,6 +31,8 @@ async function gateWorld(signedIn?: "owner") {
     appOrigin: "https://{app}.apps.example.com",
     setting: (k) => settings[k],
     session: async (cookie) => (cookie === "board=ok" && signedIn ? { id: await boardSession(w), user: UserId.parse(await ownerId(w)), workspace: WorkspaceId.parse(w.ws), role: signedIn } : undefined),
+    // A box's session (runtime/app-sessions.ts): one live token, for alpha.
+    boxSession: async (token, app) => (token === `ahqb_${"b".repeat(43)}` && app === "alpha" ? { identity: "signed.by.kernel", origin: "http://alpha.app-session.localhost:8200", until: 1 } : undefined),
   };
   const gate = createGate(deps);
   extra = startHttp({ port: 0 });
@@ -164,6 +166,10 @@ test("an app session reaches one running app as one role, while its owner stays 
   expect((await g.post("/v1/gate/app-session", { token: s.token, app: "alpha" }, "wrong")).status).toBe(404);
   await g.q("update core.users set disabled_at = now() where workspace_id = $1 and role = 'owner'", [g.ws]);
   expect((await check(s.token, "alpha")).status).toBe(401);
+  // A box's read-only session is answered by its own checks, never as an owner's.
+  expect((await check(`ahqb_${"b".repeat(43)}`, "alpha")).body).toEqual({ identity: "signed.by.kernel", origin: "http://alpha.app-session.localhost:8200", until: 1, read_only: true });
+  expect((await check(`ahqb_${"b".repeat(43)}`, "beta")).status).toBe(401);
+  expect((await check(`ahqb_${s.token.slice(5)}`, "alpha")).status).toBe(401);
 });
 
 test("the app-session relay needs its header, reaches only the gate, and keeps app pages off the Board's origin", async () => {

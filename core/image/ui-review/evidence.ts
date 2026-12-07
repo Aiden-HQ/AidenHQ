@@ -5,13 +5,15 @@ import { parseArgs } from "node:util";
 import { boxOp } from "./box.ts";
 
 export const PUT_MAX = 8 * 1024 * 1024;
+/** The most files design_evidence_put takes in one call. */
+const PUT_FILES = 50;
 export const NAME = /^[\w-][\w.-]{0,119}\.(png|jpg|webp|json|md|diff|webm)$/;
 const ENVELOPE = 4096;
 
 type File = { name: string; data: string };
 export const putBytes = (run: string, files: File[]) => Buffer.byteLength(JSON.stringify({ run, files })) + ENVELOPE;
 
-/** The calls a put makes: arguments grouped so each request stays within 8 MB, a .webm alone. A file that can't fit one call is refused before anything is sent. */
+/** The calls a put makes: arguments grouped so each request stays within 8 MB and 50 files, a .webm alone. A file that can't fit one call is refused before anything is sent. */
 export function batches(run: string, args: string[]): File[][] {
   const out: File[][] = [];
   let cur: File[] = [];
@@ -22,7 +24,7 @@ export function batches(run: string, args: string[]): File[][] {
     const f = { name, data: readFileSync(path).toString("base64") };
     if (putBytes(run, [f]) > PUT_MAX) throw new Error(`${path}: its call would be over 8 MB`);
     if (name.endsWith(".webm")) { out.push([f]); continue; }
-    if (cur.length && putBytes(run, [...cur, f]) > PUT_MAX) { out.push(cur); cur = []; }
+    if (cur.length && (cur.length >= PUT_FILES || putBytes(run, [...cur, f]) > PUT_MAX)) { out.push(cur); cur = []; }
     cur.push(f);
   }
   if (cur.length) out.push(cur);

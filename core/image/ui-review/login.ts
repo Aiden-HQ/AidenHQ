@@ -65,6 +65,16 @@ async function signIn(page: PwPage, url: string, user: string, password: string,
     await h.fill(value);
     return h;
   };
+  // The password goes only to the login's own origin, in a request body: a form posting it elsewhere, or putting it in an
+  // address (a GET form, a redirect), is stopped before it leaves.
+  const spelled = [password, encodeURIComponent(password), new URLSearchParams({ p: password }).toString().slice(2)].filter((v) => v.length >= 4);
+  let leaked = "";
+  await page.route("**/*", (route) => {
+    const r = route.request(), at = r.url(), body = r.postData() ?? "";
+    const inUrl = spelled.some((v) => at.includes(v)), inBody = spelled.some((v) => body.includes(v));
+    if (inUrl || (inBody && new URL(at).origin !== own)) { leaked ||= inUrl ? "in an address" : `to ${new URL(at).origin}`; return route.abort(); }
+    return route.continue();
+  });
   await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 });
   await ready(page);
   onOwn();
@@ -91,6 +101,7 @@ async function signIn(page: PwPage, url: string, user: string, password: string,
     // Still on the code step's address with its field showing: refused.
     if (page.url() === codeAt && (await visible(page, CODE))) fail("the one-time code was refused (the code step is still showing)");
   }
+  if (leaked) fail(`the sign-in page would send the password ${leaked}: it is sent only to its own address, in a form's body`);
   if (status >= 400) fail(`the sign-in was refused (the app answered ${status})`);
   if (await signedOut(page, { rung: "form", ...login })) fail("the sign-in didn't go through (still on the sign-in page)");
   return login;
@@ -166,11 +177,13 @@ async function aidenhqLogin(o: { app: string; out: string }) {
   const origin = appSessionOrigin(o.app);
   const initial: StorageState = { cookies: [{ name: c.name, value: c.value, domain: new URL(origin).hostname, path: "/", expires: Math.floor(Date.parse(c.expires) / 1000), httpOnly: true, secure: false, sameSite: "Lax" }], origins: [] };
   return withPage(o.out, async (page) => {
-    await page.goto(`${origin}/`, { waitUntil: "domcontentloaded", timeout: 20_000 });
+    const res = await page.goto(`${origin}/`, { waitUntil: "domcontentloaded", timeout: 20_000 });
     await ready(page);
     const text = (await page.locator("body").innerText().catch(() => "")).trim();
     if (new URL(page.url()).origin !== origin || text === LISTENER_SIGNED_OUT) fail("the app refused the session");
-    return { loginPath: "/", loginTitle: "", origin };
+    if (!res || res.status() >= 400) fail(`the app answered ${res?.status() ?? "nothing"}${res?.status() === 502 ? " (it isn't reachable)" : res?.status() === 404 ? " (it isn't running)" : ""}`);
+    // No login page: every page, the root included, is checked for an ended session.
+    return { loginPath: "", loginTitle: "", origin };
   }, "aidenhq", { rung: "aidenhq", app: o.app }, "read", initial);
 }
 

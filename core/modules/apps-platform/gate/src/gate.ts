@@ -6,8 +6,8 @@
 //   network pool is refused here, and /apps/v1/* never passes, so no app reaches another app or the kernel through it.
 // - the app door (:3131, reached only from an app network): /apps/v1/* to the kernel with the app's own Authorization and the
 //   gate secret, and nothing else. The kernel's app caller route checks the app's token (core/src/modhost/apps.ts).
-// App sessions (<app>.app-session.internal, relayed by the kernel for the owner's own Claude) carry X-AidenHQ-App-Session,
-// which the kernel checks for that app. Every inbound identity header and auth cookie is stripped before an app sees anything.
+// App sessions (<app>.app-session.internal, relayed by the kernel for the owner's own Claude, or for a box's read-only session)
+// carry X-AidenHQ-App-Session, which the kernel checks for that app; a box's session reads only, as the identity the kernel signed. Every inbound identity header and auth cookie is stripped before an app sees anything.
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
 import { isIPv4 } from "node:net";
@@ -18,7 +18,7 @@ import { cookieName, cookies, forwardable, proxyHttp, proxyUpgrade, refuseSocket
 
 const APP_SESSION_HOST = /^([a-z0-9][a-z0-9-]{0,39})\.app-session\.internal$/;
 const APP_SESSION_HEADER = "x-aidenhq-app-session";
-const APP_SESSION_SHAPE = /^ahqs_[A-Za-z0-9_-]{43}$/;
+const APP_SESSION_SHAPE = /^ahq[sb]_[A-Za-z0-9_-]{43}$/;
 // The gate's own session cookie on an app host: host-only (__Host- forbids Domain), its own name so no Board cookie is touched.
 export const SESSION_COOKIE = "__Host-aidenhq-gate.session";
 // The handoff's browser binding (login CSRF): a random nonce set here and sent as `state`; the kernel binds the code to it.
@@ -246,10 +246,13 @@ export function createGate(d: GateDeps): Server {
     const s = await d.kernel.appSession({ token: presented, app });
     if (!s) return no(401, "unauthorized: this app session has ended: call app_session again");
     if (under(r.norm, r.raw, "auth") || under(r.norm, r.raw, "aidenhq")) return no(404, "not found");
+    if ("read_only" in s && (r.upgrade || !r.read)) return no(405, "read-only: this session may only GET and HEAD");
     if ((r.upgrade || !r.read) && req.headers.origin !== undefined && req.headers.origin !== s.origin) return no(403, "forbidden: cross-origin");
     const at = Object.hasOwn(t.apps, app) ? target(t.apps[app]?.address ?? null, d.pool) : undefined;
     if (!at) return no(404, "not found: the app isn't running");
-    return { pass: { app, at, token: await signFor(app, s, "app-session"), host: new URL(s.origin).host, proto: "https", ...(t.identity ? { strip: t.identity.header } : {}) } };
+    const origin = new URL(s.origin);
+    const token = "read_only" in s ? s.identity : await signFor(app, s, "app-session");
+    return { pass: { app, at, token, host: origin.host, proto: origin.protocol.replace(":", ""), ...(t.identity ? { strip: t.identity.header } : {}) } };
   }
 
   const plain = (res: ServerResponse, status: number, msg: string, headers: OutgoingHttpHeaders = {}) =>

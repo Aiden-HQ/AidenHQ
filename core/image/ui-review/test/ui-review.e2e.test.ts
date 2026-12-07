@@ -13,7 +13,7 @@ import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { Capture, Report } from "../types.ts";
-import { totp as totpCode } from "../totp.ts";
+import { batches } from "../evidence.ts";
 import { type Fixture, ROUTES, SIGN_IN, startFixture } from "./fixtures/ui-app/server.ts";
 
 const main = fileURLToPath(new URL("../main.ts", import.meta.url));
@@ -170,6 +170,13 @@ describe("signed in and guarded", chrome, () => {
     assert.equal((await login("job", { in: input, result })).code, 0);
     const bad = JSON.parse(readFileSync(result, "utf8")) as { error?: string };
     assert.match(bad.error ?? "", /refused|didn't go through/); assert.ok(!JSON.stringify(bad).includes("not-the-password"));
+    // A form that would post the password to another origin, or put it in an address, is stopped before it sends.
+    for (const [page, why] of [["/login-elsewhere", /to http:\/\/api\.localhost/], ["/login-get", /in an address/]] as const) {
+      writeFileSync(input, JSON.stringify({ login_url: fx(page), username: SIGN_IN.user, password: SIGN_IN.password }));
+      assert.equal((await login("job", { in: input, result })).code, 0);
+      const r = JSON.parse(readFileSync(result, "utf8")) as { error?: string };
+      assert.match(r.error ?? "", why, page);
+    }
   });
 
   test("an AidenHQ app signs in through the kernel's relay, read-only, and signs in again when its session dies", async () => {
@@ -582,6 +589,9 @@ test("ui-review put and get move a run's files through the job tools, a big one 
     assert.ok(readFileSync(join(back, "queue.json")).equals(queue));
     assert.ok(queue.length > 600_000 && t.calls.filter((c) => c.op === "evidence-get").length === Math.ceil(queue.length / 600_000));
     assert.equal(await run(["get", "--run", "r-1", "--out", back, "missing.json"]), 1);
+    // design_evidence_put takes at most 50 files a call, however small.
+    const many = Array.from({ length: 51 }, (_, i) => { const f = join(dir, `s${i}.png`); writeFileSync(f, "x"); return f; });
+    assert.deepEqual(batches("r-1", many).map((b) => b.length), [50, 1]);
   } finally { t.close(); }
 });
 

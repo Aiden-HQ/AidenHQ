@@ -58,6 +58,7 @@ beforeAll(async () => {
       if (u.pathname === "/v1/gate/who") return Response.json(whoAnswer.body, { status: whoAnswer.status });
       if (u.pathname === "/v1/gate/handoff") return body.code === "good" ? Response.json({ token: "t".repeat(43) }) : Response.json({ why: "used" }, { status: 403 });
       if (u.pathname === "/v1/gate/sign-out") return Response.json({ ok: true });
+      if (u.pathname === "/v1/gate/app-session" && body.token === `ahqb_${"a".repeat(43)}` && body.app === "alpha") return Response.json({ identity: "kernel.signed.identity", origin: "http://alpha.app-session.localhost:8200", until: Date.now() + 60_000, read_only: true });
       if (u.pathname === "/v1/gate/app-session") return body.token === `ahqs_${"a".repeat(43)}` && body.app === "alpha" ? Response.json({ email: "o@x.test", name: "Owner", role: "member", origin: "https://alpha.app-session.invalid", until: Date.now() + 60_000 }) : Response.json({ why: "ended" }, { status: 401 });
       if (u.pathname.startsWith("/v1/gate/app-request/")) return Response.json({ op: u.pathname.split("/").pop(), got: body }, { status: body.text === "refuse me" ? 400 : 200 });
       if (u.pathname.startsWith("/apps/v1/")) return Response.json({ called: u.pathname, auth: req.headers.get("authorization"), cookie: req.headers.get("cookie") });
@@ -268,6 +269,20 @@ test("an app session reaches one app as one role", async () => {
   expect(seen[0]?.headers.host).toBe("alpha.app-session.invalid");
   expect(seen[0]?.headers["x-aidenhq-app-session"]).toBeUndefined();
   expect(await verifyIdentity(String(seen[0]?.headers["x-aidenhq-identity"]), "alpha")).toMatchObject({ role: "member", idp: "app-session" });
+});
+
+test("a box's app session reads one app as the identity the kernel signed, and never writes", async () => {
+  const host = "alpha.app-session.internal";
+  const box = { "x-aidenhq-app-session": `ahqb_${"a".repeat(43)}` };
+  const ok = await hit({ host, path: "/x", headers: box });
+  expect(ok.status).toBe(200);
+  expect(seen[0]?.headers.host).toBe("alpha.app-session.localhost:8200");
+  expect(seen[0]?.headers["x-forwarded-proto"]).toBe("http");
+  expect(seen[0]?.headers["x-aidenhq-identity"]).toBe("kernel.signed.identity");
+  expect(seen[0]?.headers["x-aidenhq-app-session"]).toBeUndefined();
+  expect((await hit({ host, path: "/x", method: "POST", headers: { ...box, origin: "http://alpha.app-session.localhost:8200" } })).status).toBe(405);
+  expect((await hit({ host: "beta.app-session.internal", headers: box })).status).toBe(401);
+  expect(seen).toHaveLength(1);
 });
 
 test("a WebSocket upgrade passes with a session and the app's origin, its auth cookies dropped", async () => {

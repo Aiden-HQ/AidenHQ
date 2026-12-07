@@ -29,7 +29,11 @@ const Who = z.object({ email: z.string(), name: z.string(), role: z.string(), ap
 export type Who = z.infer<typeof Who>;
 const Refused = z.object({ why: z.string() }).catch({ why: "forbidden" });
 type WhoAnswer = Who | { status: 401 | 403; why: string };
-const AppSession = z.object({ email: z.string(), name: z.string(), role: z.string(), origin: z.string(), until: z.number() });
+// The owner's own Claude (a person and role, signed here), or a box's read-only session (`read_only`: the identity the kernel signed).
+const AppSession = z.union([
+  z.object({ email: z.string(), name: z.string(), role: z.string(), origin: z.string(), until: z.number() }),
+  z.object({ identity: z.string().min(1).max(4000), origin: z.string(), until: z.number(), read_only: z.literal(true) }),
+]);
 export type AppSession = z.infer<typeof AppSession>;
 
 export class KernelUnavailable extends Error {}

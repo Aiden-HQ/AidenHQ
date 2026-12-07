@@ -1,11 +1,11 @@
 // Design's box ops, asked from a UI review's coding session through the kernel, as the attempt that holds it:
 //   login          (`ui-review login supplied`) a signed-in session with the app's supplied login (secret ui_logins), for its
-//                  own running pass only: the kernel signs in with `ui-review login job` in a one-shot job and hands the box
-//                  only the browser's storage state. This module never holds the login, and the box never sees it.
+//                  own running pass only: the kernel signs in with it in a one-shot job and hands the box only the browser's
+//                  storage state. This module never holds the login, and the box never sees it.
 //   app-session    (`ui-review login aidenhq`) an AidenHQ app's read-only member session, for its own running pass only: the
 //                  kernel hands the box a cookie its relay checks on every request.
-//   evidence-put   design_evidence_put from the box: files onto a running run of the same agent and task.
-//   evidence-get   design_image from the box, as bytes: any run's file, as the agent's own design_image reads it.
+//   evidence-put   design_evidence_put from the box, under that grant: files onto a running run of the same agent and task.
+//   evidence-get   design_image from the box, under that grant, as bytes: any run's file, as the agent's own design_image reads it.
 // A pass is matched on the kernel's record of the asking attempt: the task this module's subscriber filed for the pass (its
 // marker) whose agent started the pass's run, while it holds the app's slot, at a depth that signs in, from a session on the
 // app's repo that started at its default branch's head.
@@ -15,16 +15,14 @@ import { image, PASS_MS, putEvidence } from "./store.ts";
 import { appsOf } from "./subscriber.ts";
 import { Inputs } from "./tools.ts";
 
-// The job that signs in: the engine's own login code, reading the entry from the job's input file.
-const SIGNIN = { command: ["node", "/opt/aidenhq/ui-review/main.ts", "login", "job"], timeout_s: 180 };
 const Body = z.object({ app: z.string().min(1).max(40) });
 const Get = z.object({ run: z.string().min(1).max(1000), name: z.string().min(1).max(200), offset: z.number().int().min(0), length: z.number().int().min(1).max(1_000_000) });
 type Answer =
   | { refused: string }
-  | { answer: Record<string, unknown> }
-  | { signin: { secret: "ui_logins"; key: string; command: string[]; timeout_s: number } }
+  | { answer: Record<string, unknown>; grant: { connection: "design"; tool: string } }
+  | { signin: { secret: "ui_logins"; key: string } }
   | { app_session: { app: string } };
-const Input = z.object({ body: z.unknown(), task: z.object({ markers: z.array(z.string()) }), session: z.object({ repo: z.string(), default_base: z.boolean() }) });
+const Input = z.object({ body: z.unknown(), task: z.object({ markers: z.array(z.string()) }), session: z.object({ repo: z.string(), default_base: z.boolean() }), granted: z.array(z.string()) });
 type Given = z.infer<typeof Input>;
 
 /** The app this session's pass reviews, or why the session gets no sign-in for it. */
@@ -50,22 +48,25 @@ export async function boxOp(op: string, input: unknown, ctx: HostApi): Promise<A
   const ref = ctx.call.ref;
   if (!ref) return { refused: `${op.slice(0, 40)} is for a session's box` };
   const given = Input.parse(input);
+  const holds = (tool: string) => given.granted.includes(`design.${tool}`);
   if (op === "evidence-put") {
+    if (!holds("design_evidence_put")) return { refused: "this agent may not put evidence (design_evidence_put)" };
     const a = Inputs.design_evidence_put.safeParse(given.body);
     if (!a.success) return { refused: "send { run, files: [{ name, data (base64) }] }" };
     const mine = await ctx.db.query("select 1 from runs where id = $1 and task = $2", [a.data.run, ref.task]);
     if (!mine.rowCount) return { refused: `run ${a.data.run.slice(0, 60)} isn't this task's` };
     try {
-      return { answer: await putEvidence(ctx.db.query, a.data.run, ref.agent, a.data.files) };
+      return { answer: await putEvidence(ctx.db.query, a.data.run, ref.agent, a.data.files), grant: { connection: "design", tool: "design_evidence_put" } };
     } catch (e) {
       return { refused: e instanceof Error ? e.message.slice(0, 300) : "refused" };
     }
   }
   if (op === "evidence-get") {
+    if (!holds("design_image")) return { refused: "this agent may not read evidence (design_image)" };
     const a = Get.safeParse(given.body);
     if (!a.success) return { refused: "send { run, name, offset, length }" };
     try {
-      return { answer: await image(ctx.db.query, a.data.run, a.data.name, { offset: a.data.offset, length: a.data.length }, "bytes") };
+      return { answer: await image(ctx.db.query, a.data.run, a.data.name, { offset: a.data.offset, length: a.data.length }, "bytes"), grant: { connection: "design", tool: "design_image" } };
     } catch (e) {
       return { refused: e instanceof Error ? e.message.slice(0, 300) : "refused" };
     }
@@ -80,5 +81,5 @@ export async function boxOp(op: string, input: unknown, ctx: HostApi): Promise<A
     return { app_session: { app: p.app.name } };
   }
   if (p.app.aidenhq_app === true) return { refused: `${p.app.name} is an AidenHQ app: it signs in through its read-only session (ui-review login aidenhq), never a supplied login` };
-  return { signin: { secret: "ui_logins", key: p.app.name, ...SIGNIN } };
+  return { signin: { secret: "ui_logins", key: p.app.name } };
 }

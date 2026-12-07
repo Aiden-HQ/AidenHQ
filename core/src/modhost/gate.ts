@@ -77,6 +77,8 @@ export type GateDeps = {
   setting(key: string): unknown;
   // The Board's session from its cookie (owner or member).
   session(cookie: string): Promise<(Session & { id: string }) | undefined>;
+  // A box's read-only session at an app (`ahqb_…`, runtime/app-sessions.ts): the identity to send it, while every check holds.
+  boxSession?(token: string, app: string): Promise<{ identity: string; origin: string; until: number } | undefined>;
   now?(): number;
 };
 
@@ -289,6 +291,10 @@ export function createGate(d: GateDeps) {
       http.route("POST", "/v1/gate/app-session", async (req) => {
         if (!isGate(req)) return hidden();
         const q = await bodyOf(req, z.object({ token: z.string(), app: z.string() }));
+        if (q?.token.startsWith("ahqb_")) {
+          const b = await d.boxSession?.(q.token, q.app);
+          return b ? json(200, { ...b, read_only: true }) : json(401, { why: "this app session has ended" });
+        }
         const s = q ? appSessions.get(sha256(q.token)) : undefined;
         if (!q || !s || s.app !== q.app || s.until <= now()) return json(401, { why: "this app session has ended" });
         // Good only while its owner is: a disabled or demoted account ends every app session it holds.

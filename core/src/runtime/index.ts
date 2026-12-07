@@ -247,7 +247,12 @@ export async function startCore(
   // Without the install's publish settings (the protected repos) no PR opens, as no push lands.
   // A maintained repo's `security_prs` entry decides where security fixes open PRs; the install's list covers the rest.
   const publish = sb?.publish ? { ...sb.publish, securityPrs: securityPrsFrom(host, sb.publish.securityPrs) } : undefined;
-  const appSessions = host && deps.modules ? boxAppSessions({ store, vault: deps.modules.vault }) : undefined;
+  // A box's app session goes through the gate (only it reaches an app's network), opened at the box listener's port.
+  const boxPort = deps.sandbox ? new URL(deps.sandbox.launcher.boxUrl).port : "";
+  const appSessions =
+    host && deps.modules
+      ? boxAppSessions({ store, vault: deps.modules.vault, limits, gateUrl: deps.appsGate?.url ?? "http://gate:3130", origin: (app) => `http://${app}.app-session.localhost${boxPort ? `:${boxPort}` : ""}` })
+      : undefined;
   const boxOp =
     host && deps.modules
       ? bindBoxOps(host, deps.modules.vault, store, limits, { ...(deps.apps?.jobs ? { jobs: deps.apps.jobs } : {}), ...(deps.apps?.renderImage ? { image: deps.apps.renderImage } : {}), ...(appSessions ? { appSessions } : {}) })
@@ -304,7 +309,7 @@ export async function startCore(
   if (host) registerSourceOps(host);
   // The apps gate's view of the install (its route table, who a visitor is): the deployed apps' keys and addresses come from it too.
   const gateDeps: GateDeps | undefined = host && deps.modules
-    ? { store, ws: host.registry.ws, vault: deps.modules.vault, signin: () => deps.board?.origin ?? http?.url ?? "", ...(deps.appsGate?.appOrigin ? { appOrigin: deps.appsGate.appOrigin } : {}), setting: (k) => view.get(host.registry.ws, k), session: (c) => identity.session(c) }
+    ? { store, ws: host.registry.ws, vault: deps.modules.vault, ...(appSessions ? { boxSession: appSessions.check } : {}), signin: () => deps.board?.origin ?? http?.url ?? "", ...(deps.appsGate?.appOrigin ? { appOrigin: deps.appsGate.appOrigin } : {}), setting: (k) => view.get(host.registry.ws, k), session: (c) => identity.session(c) }
     : undefined;
   if (host && deps.apps && gateDeps) {
     const db = String((await store.pool.query("select current_database() as db")).rows[0]?.db);

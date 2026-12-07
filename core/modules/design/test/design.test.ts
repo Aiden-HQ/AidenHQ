@@ -167,13 +167,13 @@ test("with computers wired, the UI Reviewer opens coding sessions from the first
 });
 
 // The kernel's one-shot jobs: each run's input kept, and the answer `reply` gives (a sign-in job's result file).
-function fakeJobs(reply: (input: Record<string, string>) => { output: unknown; log?: string }) {
+function fakeJobs(reply: (input: Record<string, string>) => { output: unknown; log?: string } | Promise<{ output: unknown; log?: string }>) {
   const ran: { image: string; command: string[]; input: Record<string, string>; network: unknown }[] = [];
   const jobs: JobPort = {
     async run(j) {
       const input = JSON.parse(j.input) as Record<string, string>;
       ran.push({ image: j.image, command: j.command, input, network: j.network });
-      const r = reply(input);
+      const r = await reply(input);
       return { exitCode: 0, timedOut: false, output: JSON.stringify(r.output), log: r.log ?? "" };
     },
   };
@@ -204,7 +204,7 @@ test("a pass's session signs in through the kernel, which hands its box only the
   console.log = spy(log);
   console.error = spy(err);
   console.warn = spy(warn);
-  let reply: (i: Record<string, string>) => { output: unknown; log?: string } = () => ({ output: signedInState(), log: `typed ${PASSWORD} into #password` });
+  let reply: (i: Record<string, string>) => { output: unknown; log?: string } | Promise<{ output: unknown; log?: string }> = () => ({ output: signedInState(), log: `typed ${PASSWORD} into #password` });
   const fake = fakeJobs((i) => reply(i));
   try {
     h = await designWorld({ code: computers(), jobs: fake.jobs });
@@ -271,6 +271,19 @@ test("a pass's session signs in through the kernel, which hands its box only the
     reply = () => ({ output: "not a session", log: PASSWORD });
     expect(await ask(pass, "acme")).toEqual({ status: 502, body: { error: "the sign-in gave no answer" } });
 
+    // Two asks while one sign-in runs share it; a pass stopped while its browser signed in gets nothing of it.
+    let release = () => {};
+    const ran = fake.ran.length;
+    reply = () => new Promise((ok) => (release = () => ok({ output: signedInState() })));
+    const both = Promise.all([ask(pass, "acme"), ask(pass, "acme")]);
+    for (let i = 0; i < 100 && fake.ran.length === ran; i++) await Bun.sleep(20);
+    await x.db.owner.pool.query("update mod_design.runs set status = 'stopped', slot = null where id = 'r-pass'");
+    release();
+    const stopped = { status: 403, body: { error: expect.stringContaining("isn't acme's running pass") } };
+    expect(await both).toEqual([stopped, stopped]);
+    expect(fake.ran.length).toBe(ran + 1);
+    await x.db.owner.pool.query("update mod_design.runs set status = 'running', slot = 1 where id = 'r-pass'");
+
     // A scan doesn't sign in; a finished or stopped pass gets nothing.
     reply = () => ({ output: signedInState() });
     await x.db.owner.pool.query("update mod_design.runs set depth = 'scan' where id = 'r-pass'");
@@ -308,7 +321,7 @@ test("an AidenHQ app's pass gets a read-only session for its box, never a suppli
   expect(await ask("board-app")).toEqual({ status: 403, body: { error: "no enabled app board-app" } });
   await x.db.owner.pool.query("insert into core.apps (workspace_id, name, module, owner, decl, address) values ($1, 'board-app', 'apps', 'ui-reviewer', '{}', '10.232.0.2:8080')", [x.ws]);
   const got = await ask("board-app");
-  expect(got).toEqual({ status: 200, body: { app: "board-app", cookie: { name: "aidenhq-app-session", value: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/), expires: expect.any(String) } } });
+  expect(got).toEqual({ status: 200, body: { app: "board-app", cookie: { name: "aidenhq-app-session", value: expect.stringMatching(/^ahqb_[A-Za-z0-9_-]{43}$/), expires: expect.any(String) } } });
   // Only an agent that may look at apps with app_view gets one.
   await x.db.owner.pool.query("delete from core.grants where agent_id = $1 and connection = 'apps' and tool = 'app_view'", [reviewer]);
   expect(await ask("board-app")).toMatchObject({ status: 403 });
@@ -335,6 +348,11 @@ test("the box puts its own run's files and reads any run's, as bytes", async () 
   expect(await op(pass, "evidence-get", { run: "r-old", name: "queue.json", offset: 0, length: 600000 })).toEqual({ status: 200, body: { data: "W10=", type: "application/json", size: 2 } });
   expect(await op(pass, "evidence-get", { run: "r-old", name: "nope.json", offset: 0, length: 10 })).toMatchObject({ status: 403 });
   expect(await op(pass, "evidence-get", { run: "r-old" })).toEqual({ status: 403, body: { error: "send { run, name, offset, length }" } });
+  // Each acts as its tool: without the agent's grant, nothing is read or stored.
+  await x.db.owner.pool.query("delete from core.grants where agent_id = $1 and connection = 'design' and tool in ('design_image', 'design_evidence_put')", [reviewer]);
+  expect(await op(pass, "evidence-get", { run: "r-old", name: "queue.json", offset: 0, length: 10 })).toEqual({ status: 403, body: { error: expect.stringContaining("design_image") } });
+  expect(await op(pass, "evidence-put", { run: "r-pass", files: [{ name: "b.png", data: "aGVsbG8=" }] })).toEqual({ status: 403, body: { error: expect.stringContaining("design_evidence_put") } });
+  expect(await rows(x, "select 1 from mod_design.evidence where name = 'b.png'")).toEqual([]);
 });
 
 test("the kernel signs in only with a secret the module marks for boxes", async () => {
