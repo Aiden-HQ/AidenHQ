@@ -290,7 +290,7 @@ test("the tool map and the prompt parser", () => {
   expect(shell("gh api repos/o/r/issues/1/labels -f 'labels[]=x'")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
   expect(shell("gh api graphql -f query='mutation { x }'")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
   expect(shell("gh pr merge 3")).toEqual({ kind: "unmapped", why: "shell:gh" });
-  expect(shell("cd /repo && gh pr view 1 && rg -n foo src")).toEqual({ kind: "shell_read", reads: [{ connection: "github_official", tool: "pull_request_read" }, { connection: "github_official", tool: "search_code" }] });
+  expect(shell("cd /repo && gh pr view 1 && rg -n foo src")).toEqual({ kind: "shell_read", reads: [...read("pull_request_read").reads, { connection: "github_official", tool: "search_code" }] });
   expect(shell("cd /repo && git push origin main")).toEqual({ kind: "unmapped", why: "shell:git" });
   expect(shell("curl -s https://example.com")).toEqual({ kind: "unmapped", why: "shell:curl" });
   expect(toolMap("paperclip_tasks.task_cancel", {})).toEqual({ kind: "core", tool: "task_close" });
@@ -352,7 +352,7 @@ test("the tool map and the prompt parser", () => {
   // A shell read is offered as the github tool, with no argument shapes of its own.
   const store = { jobs: [{ day: "d", rec: { input: { agent: "chief-of-staff" }, expected: { tape: [{ i: 0, tool: "shell", args: { cmd: "gh pr list" } }, { i: 1, tool: "slack.slack_read_thread", args: { thread: "T" } }] } } }] };
   // as: a store of the two fields `vocabulary` reads
-  expect([...vocabulary(store as never, "chief-of-staff")]).toEqual([["github_official.list_pull_requests", []], ["slack.slack_read_thread", [{ thread: "T" }]]]);
+  expect([...vocabulary(store as never, "chief-of-staff")]).toEqual([["github_official.list_pull_requests", []], ["github.github_search_issues", []], ["slack.slack_read_thread", [{ thread: "T" }]]]);
   const p = parsePrompt(aidenPrompt("Go ahead."));
   expect(p).toMatchObject({ ownerName: "Pat", number: 7, title: "Plan the offsite", body: "Find a venue for twelve.", owner: ["Go ahead."] });
   expect(p.thread.map((l) => [l.who, l.text])).toEqual([
