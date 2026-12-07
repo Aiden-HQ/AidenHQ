@@ -1,7 +1,7 @@
 // The Caddyfile and cloudflared config for each exposure mode (plan p7 Task 4), and the checks nothing a name or an address carries
 // passes without. A leaf both the host's render and the exposure switch use.
 import { isIPv4 } from "node:net";
-import type { Exposure } from "./compose.ts";
+import type { Exposure, Front } from "./compose.ts";
 
 const dashes = (ip: string) => ip.replaceAll(".", "-");
 /** The name a vendor that refuses an IP as its redirect host returns to: `0-signin.<ip-dashes>.sslip.io`. */
@@ -10,8 +10,6 @@ export const KERNEL = "kernel:3000";
 // The apps gate is its own official container: app and door hosts, the loopback 3130 and the certificate question go to it.
 export const GATE = "gate:3130";
 export const CLOUDFLARE_PORT = 8080;
-/** The front door Caddy's port (setting app_front): compose publishes the owner's tailnet address and port onto it. */
-export const FRONT_PORT = 3132;
 
 // A DNS name: dot-separated labels of 1 to 63 letters, digits and inner hyphens, 253 characters at most.
 const isHostname = (h: string) => h.length <= 253 && h.split(".").every((l) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(l));
@@ -27,9 +25,6 @@ export function publicIPv4Problem(ip: string): string | null {
   if (a === 127 || a === 0 || (a === 169 && b === 254) || a >= 224) return `${ip} is not a public unicast address`;
   return null;
 }
-
-/** Where a front door (a hosting platform that signs people in and passes a signed identity header) reaches the gate. */
-export type Front = { address: string; port: number };
 
 /** The setting app_front (`<tailnet IPv4>:<port>`, as legacy's edge.front) as a Front, or the reason it is not one. */
 export function parseFront(v: string): Front | { problem: string } {
@@ -196,11 +191,19 @@ https://*.${dashes(e.ip)}.sslip.io {
   }
 }
 
-/** The front door's own Caddy (compose service `front`, only while app_front is set): its one site goes to the gate, with the
- * outside hygiene. Its own container, so an address it can't bind never takes the board's Caddy down. */
-export function renderFrontCaddy(): string {
-  return `${HEAD}${off(GLOBAL)}http://:${FRONT_PORT} {
-	import gate_outside
+/** The front door's own Caddy (compose service `front`, only while app_front is set): on the host's network, bound to the tailnet
+ * address alone as legacy's gate was, to the gate through the loopback apps site, with the outside hygiene. Its own container,
+ * so an address it can't bind (the tailnet not up yet) never stops the board: Caddy exits and Docker starts it again. */
+export function renderFrontCaddy(f: Front): string {
+  const p = parseFront(`${f.address}:${f.port}`);
+  if ("problem" in p) throw new Error(p.problem);
+  return `${HEAD}${off(GLOBAL)}http://:${p.port} {
+	bind ${p.address}
+	reverse_proxy 127.0.0.1:3130 {
+		import strip
+		header_up -X-Aidenhq-Probe
+		header_up X-Forwarded-Proto {scheme}
+	}
 }
 `;
 }

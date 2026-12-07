@@ -8,8 +8,8 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { Config, ConfigResult } from "./api.ts";
-import { parseFront, type Front } from "./caddy.ts";
-import type { Exposure } from "./compose.ts";
+import { parseFront } from "./caddy.ts";
+import type { Exposure, Front } from "./compose.ts";
 import { publicIPv4Problem, switchExposure, type exposureStore, type ExposureOps } from "./exposure.ts";
 import { writeWhole } from "./host.ts";
 

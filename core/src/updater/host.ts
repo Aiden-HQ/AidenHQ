@@ -7,8 +7,8 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { mergeDaemon } from "./daemon.ts";
 import { CoreManifest } from "./decide.ts";
-import { HEADER, PROJECT, Paths, UID, provisionPlan, renderCompose, type Exposure } from "./compose.ts";
-import { renderCaddy, renderFrontCaddy, type Front } from "./caddy.ts";
+import { HEADER, PROJECT, Paths, UID, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
+import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
 import { seedSecrets } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
@@ -165,10 +165,11 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     // Everything is rendered first (renderCompose can refuse), then written: a refused render leaves the files of the running release alone.
     const compose_ = renderCompose(release, exposure, { launcher, foreignEnabled: enabled, ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
     const caddy = renderCaddy(exposure);
+    const frontCaddy = front ? renderFrontCaddy(front) : undefined;
     const current = join(paths.opt, "manifest.json");
     if (existsSync(current) && JSON.parse(readFileSync(current, "utf8")).release !== release.release) writeWhole(join(paths.opt, "manifest.prev.json"), readFileSync(current, "utf8"));
     writeWhole(join(paths.opt, "Caddyfile"), caddy);
-    writeWhole(join(paths.opt, "Caddyfile.front"), renderFrontCaddy());
+    if (frontCaddy) writeWhole(join(paths.opt, "Caddyfile.front"), frontCaddy);
     writeWhole(composeFile, compose_);
     writeWhole(current, `${JSON.stringify(release)}\n`);
   }

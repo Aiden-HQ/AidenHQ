@@ -2,8 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { renderFrontCaddy } from "../../src/updater/caddy.ts";
-import { applyExposure, chooseDefault, exposureStore, Paths, publicIPv4Problem, recoverExposure, renderCaddy, renderCloudflared, switchExposure, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { renderFrontCaddy, applyExposure, chooseDefault, exposureStore, Paths, publicIPv4Problem, recoverExposure, renderCaddy, renderCloudflared, switchExposure, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
 
 const modes: Record<string, Exposure> = {
   local: { mode: "local", lan: false },
@@ -28,12 +27,15 @@ test("every mode forwards every site to the one kernel listener, and keeps the t
   }
 });
 
-test("the front door's Caddy has one plain-http site, to the gate only, with the outside hygiene", () => {
-  const text = renderFrontCaddy();
-  expect(sites(text)).toEqual(["http://:3132"]);
-  expect(/http:\/\/:3132 \{\n\timport gate_outside\n\}/.test(text)).toBe(true);
+test("the front door's Caddy binds only its tailnet address and reaches only the gate, with the outside hygiene", () => {
+  const text = renderFrontCaddy({ address: "100.83.83.30", port: 8445 });
+  expect(sites(text)).toEqual(["http://:8445"]);
+  expect(text).toContain("\tbind 100.83.83.30\n\treverse_proxy 127.0.0.1:3130 {");
+  expect(text.match(/reverse_proxy /g)?.length).toBe(5);
   expect(text).toContain("header_up -X-Aidenhq-Gate");
+  expect(text).toContain("header_up -X-Aidenhq-Probe");
   expect(text).toContain("auto_https off");
+  expect(() => renderFrontCaddy({ address: "203.0.113.7", port: 8445 })).toThrow("tailnet");
 });
 
 test("every site drops a visitor's gate-secret header", () => {

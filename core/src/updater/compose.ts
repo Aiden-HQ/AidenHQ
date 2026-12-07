@@ -2,7 +2,6 @@
 // paths below, never a setting (spec 4.7); rendering twice with the same input is byte-identical. The body is JSON, which is valid
 // YAML, so the output has one stable shape and the updater needs no YAML library.
 import { z } from "zod";
-import { FRONT_PORT, type Front } from "./caddy.ts";
 import type { CoreManifest } from "./decide.ts";
 
 export type Paths = { opt: string; data: string; secrets: string; dumps: string; run: string };
@@ -22,6 +21,9 @@ export type Exposure =
   | { mode: "public"; ip: string }
   | { mode: "tailscale"; name: string; ip: string }
   | { mode: "cloudflare"; domain: string };
+
+/** Where a front door (a hosting platform that signs people in and passes a signed identity header) reaches the gate. */
+export type Front = { address: string; port: number };
 
 export const HEADER = "# written by aidenhq-updater; edits are replaced\n";
 export const PROJECT = "aidenhq";
@@ -190,15 +192,15 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
       logging: log,
     };
   }
-  // A front door (app_front) reaches the gate on the tailnet address it names, in every mode, through its own Caddy: an address that
-  // can't be bound (the tailnet down at boot) stops only this service, never the board.
+  // A front door (app_front) reaches the gate on the tailnet address it names, in every mode, through its own Caddy on the host's
+  // network (caddy.ts renderFrontCaddy): an address it can't bind stops only that Caddy, which restarts until it can.
   if (o.front) {
     services.front = {
       image: m.images.caddy,
       restart: "unless-stopped",
-      ports: [`${o.front.address}:${o.front.port}:${FRONT_PORT}`],
+      depends_on: ["caddy"],
+      network_mode: "host",
       volumes: [`${paths.opt}/Caddyfile.front:/etc/caddy/Caddyfile:ro`],
-      networks: ["internal"],
       logging: log,
     };
   }

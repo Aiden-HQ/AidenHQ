@@ -5,8 +5,7 @@ import { lookup } from "node:dns/promises";
 import { z } from "zod";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Front } from "./caddy.ts";
-import { type Exposure, PROJECT, Paths } from "./compose.ts";
+import { type Exposure, type Front, PROJECT, Paths } from "./compose.ts";
 import { CoreManifest, chooseRelease, compareCore, runningOf } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
 import { applyExposure, chooseDefault, exposureStore, publicIPv4Problem, switchExposure, type ExposureOps, type HostFacts } from "./exposure.ts";
@@ -219,9 +218,10 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       front: async (front) => {
         stagedFront = { front };
         await host.rerender(expo.read());
-        // The front door's own Caddy: created, recreated for a new address, or removed when unset.
+        // The front door's own Caddy: created, recreated for a new address (its file changed), or removed when unset.
         const r = await exec([...compose, "up", "-d", "--remove-orphans"]);
-        if (r.code !== 0) throw new Error(`starting the front door's listener failed: ${(r.err || r.out).trim().slice(0, 300)}`);
+        const f = r.code === 0 && front ? await exec([...compose, "up", "-d", "--force-recreate", "front"]) : r;
+        if (f.code !== 0) throw new Error(`starting the front door's listener failed: ${(f.err || f.out).trim().slice(0, 300)}`);
         if (!front) return;
         // Up only once the gate answers through it, on the address the front door uses.
         const url = `http://${front.address}:${front.port}/.aidenhq/live`;

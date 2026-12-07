@@ -39,10 +39,10 @@ test("ports follow the exposure", () => {
   expect(render(exposures.tailscale!).services.caddy?.volumes).toContain("/var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock");
 });
 
-test("a front door is its own Caddy, published only on its tailnet address in every mode, and absent when unset", () => {
+test("a front door is its own Caddy on the host's network in every mode, and absent when unset", () => {
   for (const [name, e] of Object.entries(exposures)) {
     const { services } = parse(renderCompose(m, e, { launcher: false, front: { address: "100.83.83.30", port: 8445 } }));
-    expect([name, services.front?.ports, services.front?.image]).toEqual([name, ["100.83.83.30:8445:3132"], m.images.caddy]);
+    expect([name, services.front?.image, services.front?.network_mode, services.front?.ports]).toEqual([name, m.images.caddy, "host", undefined]);
     expect([name, services.front?.volumes]).toEqual([name, [`${Paths.opt}/Caddyfile.front:/etc/caddy/Caddyfile:ro`]]);
     // The board's Caddy is untouched by it.
     expect([name, services.caddy?.ports]).toEqual([name, render(e).services.caddy?.ports]);
