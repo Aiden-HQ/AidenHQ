@@ -51,8 +51,9 @@ is `kernel/src/updates.ts`.
   every plain one; within a format they compare part by part as numbers (`compareRelease`, `scripts/compiler/release.ts`).
 - **When it is filed.** The owner asked (Update now), or auto-updates are on and it is 02:00-05:00 in `settings.timezone`
   (`NIGHT`) and nothing failed here — except that a release refused only at the image pull, with nothing stopped or switched,
-  is re-filed at night after an 18-hour backoff, up to `NIGHT_RETRIES` (3) tries. Any other failure, and one past the cap,
-  waits for Update now.
+  is re-filed at night after an 18-hour backoff, up to `NIGHT_RETRIES` (3) nights after the first failure. Any other failure,
+  and one past the cap, waits for Update now. The updater enforces the same backoff and cap on the start request, so a kernel
+  from before this rule cannot re-file it hourly; Update now is never gated.
 - **Preparing it.** The kernel commit is put on the product checkout's `origin/main`, where the planner reads the product move;
   one commit moving `product:` and `release.{name,sha}` is made on the instance repo's branch `release/<name>`, built on its main.
 - **Filing it.** The kernel files a task of its own for the platform engineer, quiet (the backlog: no agent works on it, and its
@@ -147,6 +148,6 @@ every release that fails a check. Not done: signed releases, or rebuilding image
 - Host-level setup a release might need (new packages, units outside apply): an update runs apply only. A release that needs
   `ops/setup.sh` again says so in its notes, and the owner reruns the installer.
 - Retrying a failed release on its own, beyond the pull-only rule above: every other failure waits for Update now, and so does a
-  pull-only release past its three nightly tries. A check that stops before anything was filed is retried at the next run. An
+  pull-only release past its three nightly tries after the first failure. An install success clears the record. A check that stops before anything was filed is retried at the next run. An
   apply the instance's main moved past before it landed is prepared again on the new main; a candidate is prepared again as that
   same pre-release, keeping its candidate mark.

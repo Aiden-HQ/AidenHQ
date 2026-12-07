@@ -40,11 +40,13 @@ function pair(o: { applied?: Config[]; available?: Available | null; updateStart
     config: async (c) => (o.applied?.push(c), { revision: c.revision, state: "applied" }),
     disk: async () => ({ free: 100e9, reserve: 15e9 }),
   });
+  const sent: unknown[] = [];
   const client = updaterClient(async (method, path, body) => {
     const res = await api.fetch(new Request(`http://updater${path}`, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
+    if (method === "POST" && path === "/update") sent.push(body);
     return { status: res.status, body: await res.json() };
   });
-  return { client, store, api, set: (a: Available | null) => void (avail = a) };
+  return { client, store, api, sent, set: (a: Available | null) => void (avail = a) };
 }
 
 test("saving auto_update off through the revision API pushes the host config once", async () => {
@@ -99,6 +101,8 @@ test("in the night window a due pull-only retry is reviewed and started again; b
   await p.api.idle();
   expect(started).toEqual([TARGET.release]);
   expect(x.reviewed).toHaveLength(1);
+  // The night's filing says so to the updater: the updater enforces the same gate for an older kernel.
+  expect(p.sent).toMatchObject([{ release: TARGET.release, nightly: true }]);
   // The same release and manifest the failed run took, so its record is the one this retry moves on.
   expect(x.reviewed[0]).toMatchObject({ release: TARGET.release, manifestSha256: SHA });
 
@@ -122,6 +126,8 @@ test("Update now starts a pull-only release whatever its retry state; a night lo
   expect(await x.l.updateNow()).toBe(`updating to ${TARGET.release}`);
   await p.api.idle();
   expect(started).toEqual([TARGET.release]);
+  // Update now is the owner's own request: the updater is told not to gate it.
+  expect(p.sent).toMatchObject([{ release: TARGET.release, nightly: false }]);
 
   // A failure after the pull (something was stopped) has no retry record: the night leaves it for Update now.
   const other: string[] = [];

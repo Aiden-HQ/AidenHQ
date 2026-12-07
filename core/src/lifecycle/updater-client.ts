@@ -33,7 +33,7 @@ type UpdaterStatus = z.infer<typeof UpdaterStatus>;
 export type FullClient = UpdaterClient & {
   state(): Promise<UpdaterStatus>;
   check(): Promise<UpdaterStatus>;
-  update(o: { release?: string; force?: boolean; review: { manifest_sha256: string; verdict: "approved" } }): Promise<{ started: string } | { refused: string }>;
+  update(o: { release?: string; force?: boolean; nightly?: boolean; review: { manifest_sha256: string; verdict: "approved" } }): Promise<{ started: string } | { refused: string }>;
   ack(ids: string[]): Promise<void>;
 };
 
@@ -167,7 +167,9 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     }
     // The owner may have turned automatic updates off, or the night ended, while the review ran: only "Update now" bypasses them.
     if (!now && !asked && !(d.autoUpdate() && inNightWindow(d.now(), d.timezone()))) return "waiting for the night window";
-    const r = await d.client.update({ release: a.release, review: { manifest_sha256: digest, verdict: "approved" } });
+    // `nightly` is the updater's own gate for an older kernel: the night's filing can be refused before its backoff or at the
+    // cap; Update now (`false`) always starts it.
+    const r = await d.client.update({ release: a.release, nightly: !now && !asked, review: { manifest_sha256: digest, verdict: "approved" } });
     // The owner's request settled the refusal: Settings offers no Retry for a release the updater has started.
     if ("started" in r) await d.refusals.clear?.(digest);
     return "started" in r ? `updating to ${r.started}` : `the updater did not start ${a.release}: ${r.refused}`;

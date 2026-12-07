@@ -91,7 +91,8 @@ export interface StateStore {
   ack(ids: string[]): Promise<void>;
   /** The night's retry records, keyed by release, `retries.json` beside state.json. */
   retries(): Promise<Retries>;
-  /** The pull-only failure of `release` at `at`: its next try waits the backoff, and is not counted past the cap. */
+  /** The pull-only failure of `release` at `at`: its next try waits the backoff, and is not counted past the cap. The first
+   * failure records 0 retries; each later failure adds one, so the cap allows `NIGHT_RETRIES` retries after it. */
   retryFailed(release: string, at: Date): Promise<void>;
   /** The release installed (or no longer worth retrying): forget its record. */
   retryClear(release: string): Promise<void>;
@@ -127,7 +128,8 @@ export function fileStore(dir: string, fs: Fs = nodeFs, now: () => Date = () => 
       const all = await retries();
       // The same settled failure told again (a restart's resume) is not another attempt.
       if (all[release]?.at === at.toISOString()) return;
-      const seen = all[release]?.attempts ?? 0;
+      // No record yet is the initial failed pull: 0 retries used, not one.
+      const seen = all[release]?.attempts ?? -1;
       const attempts = Math.min(seen + 1, NIGHT_RETRIES);
       all[release] = { attempts, at: at.toISOString(), after: new Date(at.getTime() + RETRY_BACKOFF_MS).toISOString() };
       writeAtomic(fs, retriesPath, `${JSON.stringify(all, null, 2)}\n`);

@@ -111,8 +111,9 @@ export const RETRY_BACKOFF_MS = 18 * 3_600_000;
 /** The run failed at the image pull, before `stop`: nothing was stopped, dumped, migrated or switched, so trying it again is safe. */
 export const pullOnlyFailure = (s: UpdaterState): boolean => s.phase === "failed" && s.last === "pulled";
 
-/** The durable retry record, `retries.json`: per release, the failed pull-only tries and when the next one is due. */
-export const Retries = z.record(z.string(), z.object({ attempts: z.number().int().min(1).max(NIGHT_RETRIES), at: z.string(), after: z.string() }));
+/** The durable retry record, `retries.json`: per release, the nightly retries used and when the next one is due. `attempts` counts
+ * retries, not the initial failed pull, so the first failure records 0 and `NIGHT_RETRIES` more are allowed. */
+export const Retries = z.record(z.string(), z.object({ attempts: z.number().int().min(0).max(NIGHT_RETRIES), at: z.string(), after: z.string() }));
 export type Retries = z.infer<typeof Retries>;
 export type Retry = Retries[string];
 

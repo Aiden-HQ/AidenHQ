@@ -9,7 +9,7 @@ const DIR = "/var/lib/aidenhq/updater";
 const SHA = h("9");
 const forbidden = ["POST /update", "GET /nope", "POST /shell", "GET /file?path=/etc/passwd"];
 
-function setup(o: { verify?: ApiDeps["verify"]; lock?: ApiDeps["lock"]; run?: () => Promise<void> } = {}) {
+function setup(o: { verify?: ApiDeps["verify"]; lock?: ApiDeps["lock"]; run?: () => Promise<void>; now?: () => Date } = {}) {
   const log: string[] = [];
   const fs = memFs(log);
   fs.files.set(`${DIR}/state.json`, JSON.stringify(state("good", { to: PREVIOUS, from: null, settled: true })));
@@ -33,6 +33,7 @@ function setup(o: { verify?: ApiDeps["verify"]; lock?: ApiDeps["lock"]; run?: ()
     available: () => avail,
     config: async (c) => ({ revision: c.revision, state: "applied" }),
     disk: async () => ({ free: 100e9, reserve: 15e9 }),
+    ...(o.now ? { now: o.now } : {}),
   });
   const call = async (method: string, path: string, body?: unknown) => {
     const res = await api.fetch(new Request(`http://updater${path}`, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
@@ -257,9 +258,10 @@ test("status reports the release the last run failed and the pull-only retry the
   const w = setup();
   await w.store.retryFailed(TARGET.release, new Date("2026-12-06T00:00:00Z"));
   const failed = (await w.call("GET", "/status")).body;
-  expect(failed.retry).toMatchObject({ release: TARGET.release, attempts: 1, after: "2026-12-06T18:00:00.000Z" });
+  // The first failure is not a retry: the record starts at 0.
+  expect(failed.retry).toMatchObject({ release: TARGET.release, attempts: 0, after: "2026-12-06T18:00:00.000Z" });
   await w.store.retryFailed(TARGET.release, new Date("2026-12-07T00:00:00Z"));
-  expect((await w.call("GET", "/status")).body.retry).toMatchObject({ release: TARGET.release, attempts: 2 });
+  expect((await w.call("GET", "/status")).body.retry).toMatchObject({ release: TARGET.release, attempts: 1 });
   // Past the cap nothing is offered: the cause must be fixed, then Update now.
   await w.store.retryFailed(TARGET.release, new Date("2026-12-08T00:00:00Z"));
   await w.store.retryFailed(TARGET.release, new Date("2026-12-09T00:00:00Z"));
@@ -273,6 +275,34 @@ test("status reports the release the last run failed and the pull-only retry the
   newer.fs.files.set(`${DIR}/state.json`, JSON.stringify(state("good", { to: { ...PREVIOUS, release: "core-2026.12.21" }, from: null, settled: true })));
   await newer.store.retryFailed("core-2026.12.20", new Date("2026-12-06T00:00:00Z"));
   expect((await newer.call("GET", "/status")).body.retry).toBeNull();
+});
+
+test("the updater refuses a night filing before the backoff and at the cap, and always starts Update now", async () => {
+  const clock = { t: new Date("2026-12-06T12:00:00Z") };
+  const w = setup({ now: () => clock.t });
+  w.fs.files.set(`${DIR}/state.json`, JSON.stringify(state("failed", { to: TARGET, from: PREVIOUS, last: "pulled" })));
+  await w.store.retryFailed(TARGET.release, new Date("2026-12-06T00:00:00Z")); // after 18:00
+  // Before `after`: the night is refused with the reason, an older kernel (no field) too; Update now starts.
+  const early = await w.call("POST", "/update", { release: TARGET.release, review, nightly: true });
+  expect([early.status, early.body.error]).toEqual([409, "retry_backoff"]);
+  expect((await w.call("POST", "/update", { release: TARGET.release, review })).body.error).toBe("retry_backoff");
+  expect(w.started).toEqual([]);
+  expect((await w.call("POST", "/update", { release: TARGET.release, review, nightly: false })).status).toBe(202);
+  await w.api.idle();
+  expect(w.started).toEqual([TARGET.release]);
+
+  // At the cap, after `after`: the night is refused; an older kernel is only held to the backoff, and Update now starts.
+  clock.t = new Date("2026-12-09T12:00:00Z");
+  for (const at of ["2026-12-07T00:00:00Z", "2026-12-08T00:00:00Z", "2026-12-09T00:00:00Z"]) await w.store.retryFailed(TARGET.release, new Date(at));
+  expect((await w.store.retries())[TARGET.release]).toMatchObject({ attempts: 3, after: "2026-12-09T18:00:00.000Z" });
+  clock.t = new Date("2026-12-09T19:00:00Z");
+  const capped = await w.call("POST", "/update", { release: TARGET.release, review, nightly: true });
+  expect([capped.status, capped.body.error]).toEqual([409, "retry_cap"]);
+  expect((await w.call("POST", "/update", { release: TARGET.release, review })).status).toBe(202);
+  await w.api.idle();
+  expect((await w.call("POST", "/update", { release: TARGET.release, review, nightly: false })).status).toBe(202);
+  await w.api.idle();
+  expect(w.started).toEqual([TARGET.release, TARGET.release, TARGET.release]);
 });
 
 test("an acknowledgement never overwrites an alert written meanwhile", async () => {

@@ -259,18 +259,20 @@ describe("the night's retry record", () => {
     const s = await runUpgrade(w.host, w.store, TARGET, { ...opts, now: clock() });
     expect(s).toMatchObject({ phase: "failed", last: "pulled" });
     expect(w.hostCalls()).not.toContain("stop");
-    expect((await w.store.retries())[TARGET.release]).toEqual({ attempts: 1, at: s.at, after: new Date(Date.parse(s.at) + 18 * 3_600_000).toISOString() });
+    // The first failed pull is not a retry: 0 retries used, with three more allowed.
+    expect((await w.store.retries())[TARGET.release]).toEqual({ attempts: 0, at: s.at, after: new Date(Date.parse(s.at) + 18 * 3_600_000).toISOString() });
     expect((await w.store.alerts())[0]?.text).toMatch(/failed at the image pull .*nothing was switched/);
   });
 
-  test("past three attempts it keeps the third record and records nothing new", async () => {
+  test("the initial failure plus three retries: the fourth failure keeps the third record and records nothing new", async () => {
     const w = setup();
     w.host.fail.pull = "connection reset";
     const now = clock();
+    // The initial pull and the three nightly retries all fail.
     for (let i = 0; i < 4; i++) await runUpgrade(w.host, w.store, TARGET, { ...opts, now });
     expect((await w.store.retries())[TARGET.release]).toMatchObject({ attempts: 3 });
     // The last try's alert no longer promises another night: it says the cap was reached and Update now is next.
-    expect((await w.store.alerts()).at(-1)?.text).toMatch(/failed at the pull 3 times; after that Update now does/);
+    expect((await w.store.alerts()).at(-1)?.text).toMatch(/The night tried it 3 times; after that Update now does/);
   });
 
   test("a good state clears the record", async () => {
