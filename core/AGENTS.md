@@ -2,7 +2,7 @@
 
 The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with its own `bun.lock`, like `kernel/`.
 
-- Layout: `src/<module>/` is a module with one public entry, `index.ts`; `migrations/NNNN_name.sql` are forward-only;
+- Layout: `src/<module>/` is a module with one public entry, `index.ts`; `migrations/YYYYMMDDHHMM_name.sql` (UTC time you create the file; never the next number: the old `NNNN_` files stop at 0096) are forward-only;
   tests and the harness live in `test/` and import modules through their entries only.
 - `bun run check` is the fast rung (typecheck). `bun run db` starts Postgres 18 (`compose.dev.yaml`); `bun run test` runs
   the flow tests on real Postgres through `DATABASE_URL` (default `postgres://postgres:postgres@127.0.0.1:54318/postgres`).

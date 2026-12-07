@@ -221,6 +221,8 @@ cite them) for any change under `core/`.
   `reportStatus` (which appends `connection.status`), and "what to do" is derived once by the pure `connectionView`. Every
   surface (Connections, the banner, Get started, the owner MCP) reads that row. Enforced by:
   `core/test/flows/connection-status.test.ts`.
-- **[R:core.migration-order]** The migrator applies every unapplied migration in number order, even one numbered below the
-  newest applied (lanes merge in parallel), and refuses one whose applied file was edited; numbers are unique. Enforced by:
+- **[R:core.migration-order]** The migrator applies every unapplied migration in file-name order, even one that sorts below the
+  newest applied (lanes merge in parallel), and refuses one whose applied file was edited. New migrations are named
+  `core/migrations/YYYYMMDDHHMM_name.sql` (UTC, when you create the file), so two lanes never take the same name; the
+  `NNNN_` files stop at 0096 and sort first. A migration that needs another of yours takes a later minute than it. The ledger is keyed by file name. Enforced by:
   `core/test/flows/store.test.ts`, `core/test/flows/migrations.test.ts`.
