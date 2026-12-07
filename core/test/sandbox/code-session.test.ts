@@ -106,6 +106,7 @@ async function kernel() {
       codeHost: codeHostFor({ local: localCodeHost(join(data, "local")) }),
       dataDir: mkdtempSync(join(data, "kernel-")),
       scope: { listed: (repo) => repo.startsWith("local/"), agentsOrgs: () => [] },
+      publish: { instanceRepo: () => undefined, productRepo: () => undefined, platform: () => false, securityPrs: () => undefined },
       price: () => "unlisted",
       openrouterKey: () => undefined,
       image: () => IMAGE,
@@ -255,4 +256,47 @@ test("queued until a computer frees", async () => {
   } finally {
     limit.max = 4;
   }
+}, 180_000);
+
+test("review loop: a follow-up continues the session and its push fast-forwards", async () => {
+  const x = await kernel();
+  const a = await x.agent("eng");
+  for (const t of ["code_session", "push"]) await x.tx((g) => grant(g, a, "code", t));
+  const pushes = new Map<string, unknown>();
+  x.bodies.set(a, async (ctx) => {
+    const code = x.core.sandbox?.code;
+    if (!code) throw new Error("no sandbox wired");
+    const [t] = await x.q("select number from core.tasks where id = $1", [ctx.task]);
+    const branch = `agent/${String(t.number)}/topic`;
+    if (assigned(ctx)) {
+      const r = await code.run(ctx, "s1", { repo: "local/demo", branch, prompt: script([{ do: "commit", file: "VERSION", content: "v1\n" }, { do: "state", content: "first" }]) });
+      if ("kind" in r) throw new Error(r.why);
+      pushes.set("p1", await ctx.tool("p1", { connection: "code", tool: "push", args: { session: r.session } }));
+      return {};
+    }
+    // A recorded review finding reached the agent as input: it continues the session with the fix, and pushes again.
+    const [prev] = await x.q("select id from core.sandboxes where task_id = $1 order by created_at limit 1", [ctx.task]);
+    const r = await code.run(ctx, "s2", { repo: "local/demo", branch, continue: z.string().parse(prev?.id), prompt: `fix the finding\nSCRIPT:${JSON.stringify([{ do: "commit", file: "VERSION", content: "v2\n" }])}` });
+    if ("kind" in r) throw new Error(r.why);
+    pushes.set("p2", await ctx.tool("p2", { connection: "code", tool: "push", args: { session: r.session } }));
+    return {};
+  });
+  const task = await x.task(a);
+  await settled(x, task);
+  expect(pushes.get("p1")).toMatchObject({ kind: "ok" });
+  const [t] = await x.q("select number from core.tasks where id = $1", [task]);
+  const ref = `refs/heads/agent/${String(t.number)}/topic`;
+  const bare = join(data, "local", "demo.git");
+  const first = git(bare, "rev-parse", ref);
+  await x.tx((g) => comment(g, task, { body: "review: VERSION must be v2", by: x.owner }));
+  await settled(x, task, 2);
+  expect(pushes.get("p2")).toMatchObject({ kind: "ok" });
+  const second = git(bare, "rev-parse", ref);
+  expect(git(bare, "rev-parse", `${second}^`)).toBe(first);
+  // The harness's own session came back with its state, and got the new instruction.
+  const s2 = await sessionOf(x, task, 1);
+  const resumed = z.object({ state: z.string(), session: z.string(), prompt: z.string() }).parse(JSON.parse(new TextDecoder().decode(await launcher().file(s2.id, "resumed.json", 1 << 20))));
+  expect(resumed.state).toBe("first");
+  expect(resumed.session).toStartWith("fake-");
+  expect(resumed.prompt).toContain("fix the finding");
 }, 180_000);

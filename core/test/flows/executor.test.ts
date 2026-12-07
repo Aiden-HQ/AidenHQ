@@ -326,7 +326,7 @@ test("a module's own write applies once, with a kernel receipt", async () => {
   await w.q("update core.writes set state = 'sending', claimed_by = null, updated_at = now() - interval '1 hour' where id = $1", [row.id]);
   await w.core.writes.reconcileSends();
   expect((await writesOf(w, task))[0]).toMatchObject({ state: "delivered", outcome: { saved: { note: "n1" } } });
-  expect(await w.host.executor.execute({ writeId: row.id, connection: "exrw", tool: "save", args: row.args, effectKey: row.effect_key })).toEqual({ outcome: "delivered", result: { saved: { note: "n1" } } });
+  expect(await w.host.executor.execute({ ws: w.ws, writeId: row.id, connection: "exrw", tool: "save", args: row.args, effectKey: row.effect_key })).toEqual({ outcome: "delivered", result: { saved: { note: "n1" } } });
   expect(ran).toHaveLength(1);
   // No module login can write a receipt.
   const forged = await call(w, agent, { connection: "exrw", tool: "forge", args: {} });

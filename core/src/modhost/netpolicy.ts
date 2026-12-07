@@ -77,7 +77,8 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
           url,
           {
             method: r.method,
-            headers: r.headers,
+            // Some vendors refuse a request with no User-Agent (GitHub does); a module's own read may name its own.
+            headers: Object.keys(r.headers).some((k) => k.toLowerCase() === "user-agent") ? r.headers : { ...r.headers, "user-agent": "AidenHQ" },
             lookup: (host: string, opts: { all?: boolean | undefined }, cb: (err: Error | null, address: string | LookupAddress[], family?: number) => void) =>
               resolve(host, port).then(
                 (a) => (opts.all ? cb(null, a) : cb(null, a[0]?.address ?? "", a[0]?.family)),
