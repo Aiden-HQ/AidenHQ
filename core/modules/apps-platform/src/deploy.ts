@@ -71,12 +71,14 @@ async function history(ctx: HostApi, name: string): Promise<Omit<Deploy, "run">[
     return d;
   });
 }
-// The newest healthy generation below `before`, and (given `not`) with another image.
-async function healthy(ctx: HostApi, name: string, before?: number, not?: string): Promise<Deploy | undefined> {
+// The newest healthy generation below `before`, and (given `not`) another image or the same one with other compose settings.
+const runJson = (run: unknown) => (run == null ? null : JSON.stringify(run));
+async function healthy(ctx: HostApi, name: string, before?: number, not?: { image: string; run: unknown }): Promise<Deploy | undefined> {
   const { rows } = await ctx.db.query(
-    `select ${COLS} from deploys where app = $1 and state = 'healthy' and ($2::int is null or gen < $2) and ($3::text is null or image <> $3)
+    `select ${COLS} from deploys where app = $1 and state = 'healthy' and ($2::int is null or gen < $2)
+       and ($3::text is null or not (image = $3 and run is not distinct from $4::jsonb))
      order by gen desc limit 1`,
-    [name, before ?? null, not ?? null],
+    [name, before ?? null, not?.image ?? null, runJson(not?.run)],
   );
   return rows[0] ? rowOf(rows[0]) : undefined;
 }
@@ -127,7 +129,7 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, checks, short
   }
   // The running generation may be ahead of this table (a start whose record was lost): never reuse a generation.
   const gen = Math.max(num(rows[0]?.gen ?? 1), (running?.gen ?? 0) + 1);
-  await ctx.db.query("insert into deploys (app, gen, image, sha, kind, state, auto_token, run) values ($1, $2, $3, $4, $5, 'starting', $6, $7)", [name, gen, image, sha, kind, autoAsk, settings == null ? null : JSON.stringify(settings)]);
+  await ctx.db.query("insert into deploys (app, gen, image, sha, kind, state, auto_token, run) values ($1, $2, $3, $4, $5, 'starting', $6, $7)", [name, gen, image, sha, kind, autoAsk, runJson(settings)]);
   const fail = async (detail: string, started = true, hold?: Outcome["hold"]): Promise<Outcome> => {
     await ctx.db.query("update deploys set state = 'failed', detail = $3, started = $4 where app = $1 and gen = $2", [name, gen, detail.slice(0, 2000), started]);
     return { gen, image, healthy: false, started, detail, ...(hold ? { hold } : {}) };
@@ -175,8 +177,10 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, checks, short
   }
   await ctx.db.query("update deploys set state = 'healthy', detail = $3 where app = $1 and gen = $2", [name, gen, verdict?.note ?? null]);
   // The app's images built from source but this one and the one a rollback returns to go.
-  const back = await healthy(ctx, name, gen, image);
-  const keep = [image, back?.image].filter((i): i is string => i !== undefined && LOCAL.test(i));
+  const back = await healthy(ctx, name, gen, { image, run: settings });
+  // And the newest other image, should the rollback target share this one (only its settings differ).
+  const other = (await ctx.db.query("select image from deploys where app = $1 and state = 'healthy' and gen < $2 and image <> $3 order by gen desc limit 1", [name, gen, image])).rows[0]?.image;
+  const keep = [image, back?.image, typeof other === "string" ? other : undefined].filter((i): i is string => i !== undefined && LOCAL.test(i));
   await ctx.host("apps.image_keep", { name, keep }).catch((err: unknown) => console.error(`apps: removing ${name}'s old images failed`, err));
   return { gen, image, healthy: true, started: true };
 }
@@ -423,7 +427,7 @@ export async function rollback(input: unknown, ctx: HostApi): Promise<unknown> {
     // `gen`: roll back only while that generation is the one serving (the post-deploy watch names the one it judged, so a fix
     // that landed since is never undone).
     if (expected !== undefined && current?.gen !== expected) return { ok: false, app: name, detail: `app ${name} no longer serves generation ${expected}: nothing to roll back` };
-    const before = current ? await healthy(ctx, name, current.gen, current.image) : undefined;
+    const before = current ? await healthy(ctx, name, current.gen, current) : undefined;
     if (!before || !current) return { ok: false, app: name, detail: `app ${name} has no earlier healthy image to roll back to` };
     // The post-deploy watch's rollback (health.ts): its streak on the generation serving now.
     const watch = byWatch && expected !== undefined ? (await ctx.db.query("select why, count, extract(epoch from now() - first) as span from watch_streaks where app = $1 and gen = $2 and filed_at is not null", [name, current.gen])).rows[0] : undefined;
@@ -432,10 +436,10 @@ export async function rollback(input: unknown, ctx: HostApi): Promise<unknown> {
     const at = (s: string | null) => (s ? s.slice(0, 12) : "its image");
     // Never a rollback target again, nor what a failed rollback recovers to; its commit stays deployable (the next one on its
     // branch deploys as usual, app_deploy redeploys it).
-    if (watch) await ctx.db.query("update deploys set state = 'rolled_back', detail = $3 where app = $1 and image = $2 and state = 'healthy'", [name, current.image, `rolled back by the post-deploy watch to ${at(before.sha)}`]);
+    if (watch) await ctx.db.query("update deploys set state = 'rolled_back', detail = $3 where app = $1 and image = $2 and run is not distinct from $4::jsonb and state = 'healthy'", [name, current.image, `rolled back by the post-deploy watch to ${at(before.sha)}`, runJson(current.run)]);
     const r = await run(ctx, name, { image: before.image, sha: before.sha, kind: "rollback", checks: "identity", shorter, endsAt, reserveS: RESERVE_S, run: before.run });
     // A rollback the launcher refused before it started replaced nothing: the judged generation still serves, recorded as it was.
-    if (watch && !r.started) await ctx.db.query("update deploys set state = 'healthy', detail = null where app = $1 and image = $2 and state = 'rolled_back' and detail like 'rolled back by the post-deploy watch%'", [name, current.image]);
+    if (watch && !r.started) await ctx.db.query("update deploys set state = 'healthy', detail = null where app = $1 and image = $2 and run is not distinct from $3::jsonb and state = 'rolled_back' and detail like 'rolled back by the post-deploy watch%'", [name, current.image, runJson(current.run)]);
     if (!r.healthy) return recover(ctx, name, r, { shorter, endsAt });
     await close(ctx, name);
     if (watch) {

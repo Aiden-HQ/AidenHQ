@@ -371,7 +371,10 @@ const RelPath = z.string().max(200).refine((p) => p.split("/").every((x) => x !=
 export const AppBuildOptions = z.strictObject({
   dockerfile: RelPath.optional(),
   target: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/, "a build stage name").optional(),
-  args: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/, "a build arg name"), z.string().max(4096).refine((v) => !v.includes("\0"), "no NUL")).refine((a) => Object.keys(a).length <= 64, "at most 64 build args").default({}),
+  args: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/, "a build arg name"), z.string().max(4096).refine((v) => !v.includes("\0"), "no NUL")).refine((a) => Object.keys(a).length <= 64, "at most 64 build args")
+    // They travel in the request's URL, whose line the HTTP parser caps at 16 KiB.
+    .refine((a) => new URLSearchParams(Object.entries(a).map(([k, v]) => ["arg", `${k}=${v}`])).toString().length <= 8192, "the build args are over 8 KiB encoded")
+    .default({}),
 });
 export type AppBuildOptions = z.infer<typeof AppBuildOptions>;
 export const ImageApp = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "an app name");

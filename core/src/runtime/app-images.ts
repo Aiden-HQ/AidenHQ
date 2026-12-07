@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { type AppBuildOptions, AppBuildView, appImageTag, CONTEXT_MAX } from "../../launcher/protocol.ts";
+import { AppBuildOptions, AppBuildView, appImageTag, CONTEXT_MAX } from "../../launcher/protocol.ts";
 import { type ComposeRun, parseCompose } from "./app-compose.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { HostRefused } from "../modhost/index.ts";
@@ -127,7 +127,9 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
     if (text === undefined && app.compose !== undefined) throw new HostRefused(`app ${app.name}'s ${file} is not in ${app.repo} at ${full.slice(0, 12)}`);
     const c = text === undefined ? { run: { env: {} } } : await parseCompose(text, app.path, read);
     const context = c.build?.context ?? app.path;
-    const opts: AppBuildOptions = { ...(c.build?.dockerfile ? { dockerfile: c.build.dockerfile } : {}), ...(c.build?.target ? { target: c.build.target } : {}), args: c.build?.args ?? {} };
+    const checked = AppBuildOptions.safeParse({ ...(c.build?.dockerfile ? { dockerfile: c.build.dockerfile } : {}), ...(c.build?.target ? { target: c.build.target } : {}), args: c.build?.args ?? {} });
+    if (!checked.success) throw new HostRefused(`app ${app.name}'s build: ${checked.error.issues[0]?.message ?? "options not allowed"}`);
+    const opts = checked.data;
     return { context, opts, run: c.run, id: buildId(d.ws, app, context, full, opts) };
   }
 

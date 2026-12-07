@@ -222,7 +222,7 @@ test("an app's compose file builds its stage with its args and runs its one serv
   git(work, "checkout", "-q", "main");
   write("composed/server.ts", `Bun.serve({ port: 8080, hostname: "0.0.0.0", fetch: () => new Response("ok") });\n`);
   write("composed/docker/app.Dockerfile", `FROM ${BASE} AS base\nARG VERSION\nFROM base AS prod\nENV BUILT_VERSION=$VERSION\nLABEL stage=prod\nCOPY . /app\nFROM base AS other\nLABEL stage=other\n`);
-  write("composed/app.env", `FROM_FILE=file\nONLY_FILE="quoted value"\n# a comment\nexport EXPORTED=1\n`);
+  write("composed/app.env", `FROM_FILE=file\nONLY_FILE="quoted value"\n# a comment\nexport EXPORTED=1\nINTERP=\${NOPE:-from-file}\nLITERAL='\${NOPE:-kept}' # a note\nREF=\${INTERP}/api\n`);
   write("composed/compose.yaml", [
     "services:",
     "  web:",
@@ -240,6 +240,7 @@ test("an app's compose file builds its stage with its args and runs its one serv
     '      DOLLAR: "a$$b"',
     "      UNSET: ${NOPE:-}",
     "      ALT: ${NOPE:+alt}",
+    '      NESTED: "${NOPE:-${ALSO:-8080}}"',
     "      SKIPPED:",
     "      EXPORTED:",
     "      AIDENHQ_ANONYMOUS: tailnet",
@@ -279,6 +280,6 @@ test("an app's compose file builds its stage with its args and runs its one serv
   const c = JSON.parse(sh("docker", ["inspect", "-f", "{{json .}}", id])) as { Config: { Cmd: string[]; User: string; WorkingDir: string; Env: string[] }; HostConfig: { ReadonlyRootfs: boolean; Tmpfs: Record<string, string> } };
   expect(c.Config.Cmd).toEqual(["bun", "/app/server.ts", "--flag=a b"]);
   expect([c.Config.User, c.Config.WorkingDir, c.HostConfig.ReadonlyRootfs, Object.keys(c.HostConfig.Tmpfs)]).toEqual(["1000:1000", "/app", true, ["/tmp"]]);
-  expect(c.Config.Env).toEqual(expect.arrayContaining(["FROM_FILE=env-wins", "ONLY_FILE=quoted value", "DOLLAR=a$b", "UNSET=", "DATABASE_URL_FILE=/run/secrets/DATABASE_URL"]));
+  expect(c.Config.Env).toEqual(expect.arrayContaining(["FROM_FILE=env-wins", "ONLY_FILE=quoted value", "DOLLAR=a$b", "UNSET=", "DATABASE_URL_FILE=/run/secrets/DATABASE_URL", "INTERP=from-file", "NESTED=8080", "REF=from-file/api"]));
   await port.stop(`${RUN}-web`, 1, { remove: true });
 }, 900_000);

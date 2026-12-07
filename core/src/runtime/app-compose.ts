@@ -38,16 +38,51 @@ const refuse = (why: string): never => {
   throw new HostRefused(`the app's compose file: ${why}`);
 };
 
-/** Compose's interpolation of one value against an empty environment (legacy's `--env-file /dev/null`): `${X:-d}` and
- * `${X-d}` give `d`, `${X}`, `$X` and `${X:+a}` give nothing, `${X:?e}` refuses, `$$` is a `$`. */
-function interpolate(text: string): string {
-  return text.replace(/\$(\$|\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?+])([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))/g, (_m, all: string, name?: string, op?: string, word?: string) => {
-    if (all === "$") return "$";
-    if (name === undefined) return "";
-    if (op === "-" || op === ":-") return word ?? "";
-    if (op === "?" || op === ":?") return refuse(`\${${name}} is required (${word || "unset"}), and nothing sets it here`);
-    return "";
-  });
+/** Compose's interpolation of one value against an empty environment (legacy's `--env-file /dev/null`), or an env file's
+ * values read so far: `${X:-d}`, `${X-d}`, `${X:+a}`, `${X+a}` and `${X:?e}` (which refuses) as compose reads them, defaults
+ * nested, `$$` is a `$`. */
+function interpolate(text: string, vars: Record<string, string> = {}): string {
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const ch = text.charAt(i);
+    if (ch !== "$") {
+      out += ch;
+      i++;
+      continue;
+    }
+    const next = text.charAt(i + 1);
+    if (next === "$") {
+      out += "$";
+      i += 2;
+    } else if (next === "{") {
+      // The matching brace, past any nested `${…}` in a default.
+      let depth = 1;
+      let j = i + 2;
+      for (; j < text.length && depth > 0; j++) {
+        if (text.charAt(j) === "{") depth++;
+        else if (text.charAt(j) === "}") depth--;
+      }
+      if (depth > 0) refuse(`${text.slice(i, i + 40)} has no closing brace`);
+      const m = /^([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?+])([\s\S]*))?$/.exec(text.slice(i + 2, j - 1));
+      if (!m) refuse(`${text.slice(i, Math.min(j, i + 40))} is not a variable`);
+      const [, name = "", op, word = ""] = m ?? [];
+      const v = vars[name];
+      const set = op?.startsWith(":") ? Boolean(v) : v !== undefined;
+      if (op === "-" || op === ":-") out += set ? (v ?? "") : interpolate(word, vars);
+      else if (op === "+" || op === ":+") out += set ? interpolate(word, vars) : "";
+      else if (op === "?" || op === ":?") out += set ? (v ?? "") : refuse(`\${${name}} is required (${word || "unset"}), and nothing sets it here`);
+      else out += v ?? "";
+      i = j;
+    } else {
+      const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(text.slice(i + 1));
+      // A lone `$` is kept, as compose keeps it.
+      if (!m) out += "$";
+      else out += vars[m[0]] ?? "";
+      i += 1 + (m?.[0].length ?? 0);
+    }
+  }
+  return out;
 }
 // Every string value of the parsed document, keys left as written (compose interpolates values).
 const interpolated = (v: unknown): unknown =>
@@ -106,7 +141,7 @@ const pairs = (v: unknown, what: string): Record<string, string | null> => {
 };
 
 /** An env file as compose reads it: KEY=VALUE lines, `#` comments, `export ` allowed, one level of matching quotes removed. */
-function envFile(text: string, what: string): Record<string, string> {
+function envFile(text: string, what: string, prior: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.replace(/^\s*export\s+/, "").trim();
@@ -115,10 +150,12 @@ function envFile(text: string, what: string): Record<string, string> {
     const k = (at === -1 ? line : line.slice(0, at)).trim();
     if (!ENV_NAME.test(k)) refuse(`${what}: ${k.slice(0, 40)} is not a variable name`);
     if (at === -1) continue;
-    let v = line.slice(at + 1).trim();
-    const q = v.charAt(0);
-    if ((q === '"' || q === "'") && v.length >= 2 && v.endsWith(q)) v = v.slice(1, -1);
-    else v = v.replace(/\s+#.*$/, "");
+    const value = line.slice(at + 1).trim();
+    // A quoted value ends at its closing quote (a comment may follow): single-quoted is literal, double-quoted interpolated;
+    // an unquoted one ends at ` #` and is interpolated. References read the file's earlier values (and earlier files').
+    const q = value.charAt(0);
+    const close = q === "'" || q === '"' ? value.indexOf(q, 1) : -1;
+    const v = close > 0 ? (q === "'" ? value.slice(1, close) : interpolate(value.slice(1, close), { ...prior, ...out })) : interpolate(value.replace(/\s+#.*$/, ""), { ...prior, ...out });
     out[k] = v;
   }
   return out;
@@ -174,7 +211,7 @@ export async function parseCompose(text: string, dir: string, read: (path: strin
   for (const f of files) {
     const text = await read(inRepo(dir, f.path, "env_file"));
     if (text === undefined && f.required) refuse(`env_file ${f.path} is not in the repository`);
-    if (text !== undefined) Object.assign(env, envFile(text, `env_file ${f.path}`));
+    if (text !== undefined) Object.assign(env, envFile(text, `env_file ${f.path}`, env));
   }
   for (const [k, v] of Object.entries(pairs(svc.environment, "environment"))) {
     if (v === null) delete env[k];
