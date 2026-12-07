@@ -13,7 +13,7 @@ import { ListedPanel } from "./ListedConnections";
 import { OrganisationPicker } from "./Organisation";
 import { QUERIES, useQuery } from "./queries";
 import { SkeletonLines } from "./Skeleton";
-import { Banner, Button, Dialog, Disclosure, EmptyState, Facts, FieldRow, PageHeader, Section, StatusDot, Switch, Tag, Tile, TileGrid } from "./ui";
+import { Banner, Button, Dialog, Disclosure, EmptyState, Facts, FieldRow, LinkButton, PageHeader, Section, StatusDot, Switch, Tag, Tile, TileGrid } from "./ui";
 import { when } from "./util";
 import "./connections.css";
 
@@ -61,9 +61,14 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
     </Tile>
   );
   const sel = all.find((t) => t.name === open);
+  // The page's one primary action is the thing that matters most: a model for Aiden, else a connection that stopped working; with neither,
+  // adding a connection. Optional ones that were never set up are quiet rows.
+  const activeModel = d?.model.providers.find((p) => p.id === d.model.active);
+  const modelOff = !!activeModel && activeModel.view.state !== "connected";
+  const fixFirst = !modelOff && g.needs.length > 0;
   return (
     <main className="ui-page conn-page">
-      <PageHeader title="Connections" sub="The outside systems your team reads and writes: sign in once, and the agents you allow can use it." actions={add ? undefined : <><Button variant="quiet" onClick={() => void q.reload()}>Check again</Button><a className="btn" href="#/connections/add">Add connection</a></>} />
+      <PageHeader title="Connections" sub="The outside systems your team reads and writes: sign in once, and the agents you allow can use it." actions={add ? undefined : <><Button variant="quiet" onClick={() => void q.reload()}>Check again</Button><a className={`btn${d && !modelOff && !fixFirst ? " primary" : ""}`} href="#/connections/add">Add connection</a></>} />
       {add ? (
         <AddConnection prefill={new URLSearchParams(location.hash.split("?")[1] ?? "")} onDone={(name) => void q.reload().then(() => (location.hash = "#/connections", setOpen(name)))} onCancel={() => (location.hash = "#/connections")} onSignIn={onSignIn} />
       ) : !d ? (
@@ -74,9 +79,10 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
         )
       ) : (
         <>
+          {modelOff && <Banner tone="warn" action={<LinkButton variant="primary" href="#/settings/model">Connect a model</LinkButton>}>Aiden needs a model to think with. Connect one first; the rest can wait.</Banner>}
           {g.needs.length > 0 && (
             <Section title="Needs you" count={g.needs.length}>
-              <TileGrid>{g.needs.map((t, i) => tileOf(t, i === 0))}</TileGrid>
+              <TileGrid>{g.needs.map((t, i) => tileOf(t, fixFirst && i === 0))}</TileGrid>
             </Section>
           )}
           {g.connected.length > 0 && (
@@ -91,7 +97,7 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
                   <li key={t.name}>
                     <button type="button" className="conn-name" onClick={() => setOpen(t.name)}>{t.title}</button>
                     <span className="conn-why">{t.view.why ?? ""}</span>
-                    {actionOf(t, g.needs.length === 0 && g.connected.length === 0 && t === g.notConnected[0])}
+                    {actionOf(t)}
                   </li>
                 ))}
               </ul>

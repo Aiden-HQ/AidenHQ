@@ -93,7 +93,8 @@ export function connectionView(s: StatusRow, d: ViewDecl = {}): ConnectionStateV
       return { state: "problem", label: "Not working", ...(s.problem ? { why: s.problem } : {}), ...(s.lastOkAt ? reconnect : {}), ...since };
     case "needs_connect":
       if (!s.lastOkAt) {
-        if (setup.action) return { state: "needs_setup", label: "Not set up", ...(d.why ? { why: d.why } : {}), ...setup };
+        // Never started: an optional thing the owner may set up (it asks nothing of them yet, so it is not "Needs you"). `needs_setup` is half done.
+        if (setup.action) return { state: "not_connected", label: "Not set up", ...(d.why ? { why: d.why } : {}), ...setup };
         // A sign-in that stopped fitting before it was ever checked still says why (the app it was made with changed).
         return { state: "not_connected", label: "Not connected", ...(s.problem ?? d.why ? { why: s.problem ?? d.why } : {}), ...(si ? { action: { kind: "connect" as const, label: "Connect" } } : {}) };
       }

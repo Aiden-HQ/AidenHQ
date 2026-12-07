@@ -107,6 +107,23 @@ describe("Connections door", () => {
     expect(el.querySelectorAll("button.primary").length).toBe(1);
   });
 
+  it("a fresh install has one primary action: connect a model, and no optional connection under Needs you", async () => {
+    const off = { id: "openrouter", label: "OpenRouter", terms: "", connection: "openrouter", view: { state: "not_connected", label: "Not connected" }, account: null, key: true };
+    const notSetUp = (name: string) => tile(name, { state: "not_connected", label: "Not set up", why: "Lets Aiden use it; paste the token.", action: { kind: "setup", label: "Set up", href: `#/connections/setup/${name}` } }, { setup: { flow: name, done: false } });
+    const fresh = { ...list, tiles: [notSetUp("auditor"), notSetUp("slack"), linear], model: { active: "openrouter", providers: [off] } };
+    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => fresh });
+    expect(el.textContent).not.toContain("Needs you");
+    const primaries = [...el.querySelectorAll(".primary")];
+    expect(primaries.map((p) => p.textContent)).toEqual(["Connect a model"]);
+  });
+
+  it("with a model connected and nothing broken, adding a connection is the one primary action", async () => {
+    const on = { id: "openrouter", label: "OpenRouter", terms: "", connection: "openrouter", view: { state: "connected", label: "Connected" }, account: null, key: true };
+    const calm = { ...list, tiles: [linear], model: { active: "openrouter", providers: [on] } };
+    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => calm });
+    expect([...el.querySelectorAll(".primary")].map((p) => p.textContent)).toEqual(["Add connection"]);
+  });
+
   it("a problem shows a plain line, with the kernel's detail folded under Details on the tile and in the dialog; a friendly why stays", async () => {
     const raw = "module channel-push has no worker yet: these tools are not implemented";
     const push = tile("push", { state: "problem", label: "Problem", why: raw, action: { kind: "reconnect", label: "Reconnect" } });
