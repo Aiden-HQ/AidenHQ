@@ -17,20 +17,20 @@
     "jammy": {
       "distro": "ubuntu",
       "apt": {
-        "docker-ce": "5:29.9.3-1~ubuntu.22.04~jammy",
-        "docker-ce-cli": "5:29.9.3-1~ubuntu.22.04~jammy",
+        "docker-ce": "5:29.10.1-1~ubuntu.22.04~jammy",
+        "docker-ce-cli": "5:29.10.1-1~ubuntu.22.04~jammy",
         "containerd.io": "2.4.2-4~ubuntu.22.04~jammy",
-        "docker-buildx-plugin": "0.39.0-1~ubuntu.22.04~jammy",
+        "docker-buildx-plugin": "0.39.1-1~ubuntu.22.04~jammy",
         "docker-compose-plugin": "5.7.0-1~ubuntu.22.04~jammy"
       }
     },
     "noble": {
       "distro": "ubuntu",
       "apt": {
-        "docker-ce": "5:29.9.3-1~ubuntu.24.04~noble",
-        "docker-ce-cli": "5:29.9.3-1~ubuntu.24.04~noble",
+        "docker-ce": "5:29.10.1-1~ubuntu.24.04~noble",
+        "docker-ce-cli": "5:29.10.1-1~ubuntu.24.04~noble",
         "containerd.io": "2.4.2-4~ubuntu.24.04~noble",
-        "docker-buildx-plugin": "0.39.0-1~ubuntu.24.04~noble",
+        "docker-buildx-plugin": "0.39.1-1~ubuntu.24.04~noble",
         "docker-compose-plugin": "5.7.0-1~ubuntu.24.04~noble"
       },
       "base": {
@@ -44,36 +44,37 @@
         "apparmor": "4.0.1really4.0.1-0ubuntu0.24.04.9",
         "apparmor-utils": "4.0.1really4.0.1-0ubuntu0.24.04.9",
         "nftables": "1.0.9-1ubuntu0.2",
-        "iproute2": "6.1.0-1ubuntu6.4"
+        "iproute2": "6.1.0-1ubuntu6.4",
+        "unattended-upgrades": "2.9.1+nmu4ubuntu1"
       }
     },
     "resolute": {
       "distro": "ubuntu",
       "apt": {
-        "docker-ce": "5:29.9.3-1~ubuntu.26.04~resolute",
-        "docker-ce-cli": "5:29.9.3-1~ubuntu.26.04~resolute",
+        "docker-ce": "5:29.10.1-1~ubuntu.26.04~resolute",
+        "docker-ce-cli": "5:29.10.1-1~ubuntu.26.04~resolute",
         "containerd.io": "2.4.2-4~ubuntu.26.04~resolute",
-        "docker-buildx-plugin": "0.39.0-1~ubuntu.26.04~resolute",
+        "docker-buildx-plugin": "0.39.1-1~ubuntu.26.04~resolute",
         "docker-compose-plugin": "5.7.0-1~ubuntu.26.04~resolute"
       }
     },
     "bookworm": {
       "distro": "debian",
       "apt": {
-        "docker-ce": "5:29.9.3-1~debian.12~bookworm",
-        "docker-ce-cli": "5:29.9.3-1~debian.12~bookworm",
+        "docker-ce": "5:29.10.1-1~debian.12~bookworm",
+        "docker-ce-cli": "5:29.10.1-1~debian.12~bookworm",
         "containerd.io": "2.4.2-4~debian.12~bookworm",
-        "docker-buildx-plugin": "0.39.0-1~debian.12~bookworm",
+        "docker-buildx-plugin": "0.39.1-1~debian.12~bookworm",
         "docker-compose-plugin": "5.7.0-1~debian.12~bookworm"
       }
     },
     "trixie": {
       "distro": "debian",
       "apt": {
-        "docker-ce": "5:29.9.3-1~debian.13~trixie",
-        "docker-ce-cli": "5:29.9.3-1~debian.13~trixie",
+        "docker-ce": "5:29.10.1-1~debian.13~trixie",
+        "docker-ce-cli": "5:29.10.1-1~debian.13~trixie",
         "containerd.io": "2.4.2-4~debian.13~trixie",
-        "docker-buildx-plugin": "0.39.0-1~debian.13~trixie",
+        "docker-buildx-plugin": "0.39.1-1~debian.13~trixie",
         "docker-compose-plugin": "5.7.0-1~debian.13~trixie"
       }
     }

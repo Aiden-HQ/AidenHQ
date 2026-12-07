@@ -68,7 +68,8 @@ export type ControlDeps = {
   /** The module host's entries that carry legacy's sign-ins and keys, and probe them for verification. */
   credentials: CredentialsPort;
   /** A loaded module's connection's live check; `serves` tells it apart from the kernel's own rows (the model providers). */
-  signin: { check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }>; serves(connection: string): boolean };
+  /** `ownService`: the connection's address is its module's own service (self-hosted Primer), which starts once the new core is open. */
+  signin: { check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }>; serves(connection: string): boolean; ownService(connection: string): boolean };
   now(): Date;
 };
 
@@ -121,12 +122,19 @@ export async function credentialsCheck(d: Pick<ControlDeps, "ws" | "store" | "va
   return carriedStates({ store: d.store, ws: d.ws, vault: d.vault, port: d.credentials, tokenPath: (c, a) => `${connectionDir(d.ws, c)}/${a}.json`, now: d.now });
 }
 
+const OWN_WAIT_MS = 5 * 60_000;
 /** Every connection's live sign-in check; each failure is marked by the check itself and named to the owner in one notice. */
-export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin">): Promise<{ connection: string; problem: string }[]> {
+export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin">, o: { ownWaitMs?: number; pollMs?: number } = {}): Promise<{ connection: string; problem: string }[]> {
   const { rows } = await d.store.pool.query("select name from core.connections where workspace_id = $1 order by name", [d.ws]);
   const failed: { connection: string; problem: string }[] = [];
   for (const name of rows.map((r) => String(r.name)).filter((n) => d.signin.serves(n))) {
-    const r = await d.signin.check(name);
+    let r = await d.signin.check(name);
+    // A connection to its module's own service is checked once that service has started (the updater places it after open): it is
+    // asked again until it answers or the wait ends, and only then named.
+    for (const end = Date.now() + (o.ownWaitMs ?? OWN_WAIT_MS); !r.ok && d.signin.ownService(name) && Date.now() < end; ) {
+      await Bun.sleep(o.pollMs ?? 10_000);
+      r = await d.signin.check(name);
+    }
     if (!r.ok) failed.push({ connection: name, problem: r.problem });
   }
   if (failed.length)

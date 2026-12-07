@@ -59,6 +59,16 @@ test("core/ is judged whole by the root lint, and a staged commit is refused by 
   reset();
 });
 
+test("the hook's core snapshot resolves a workspace member's own dependencies (bun's isolated linker keeps them in its node_modules)", () => {
+  put("core/package.json", '{ "scripts": { "check": "test -f sdk/node_modules/dep/index.js" } }\n');
+  put("core/sdk/package.json", "{}\n"); put("core/src/a/index.ts", "export const a = 1\n"); git("add", "-A");
+  put("core/node_modules/.keep", ""); put("core/sdk/node_modules/dep/index.js", "export {}\n");
+  const r = run("sh", [".githooks/pre-commit"], { DATABASE_URL: "postgres://x@127.0.0.1:9/x" });
+  assert.ok(r.ok, r.out);
+  rmSync(join(dir, "core"), { recursive: true, force: true });
+  reset();
+});
+
 test("a missing install is refused, never passed", () => {
   put("core/src/a/index.ts", "export const a = 1\n"); git("add", "-A");
   renameSync(join(dir, "node_modules"), join(dir, "modules.away"));

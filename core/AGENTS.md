@@ -2,7 +2,7 @@
 
 The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with its own `bun.lock`, like `kernel/`.
 
-- Layout: `src/<module>/` is a module with one public entry, `index.ts`; `migrations/NNNN_name.sql` are forward-only;
+- Layout: `src/<module>/` is a module with one public entry, `index.ts`; `migrations/YYYYMMDDHHMM_name.sql` (UTC time you create the file; never the next number: the old `NNNN_` files stop at 0096) are forward-only;
   tests and the harness live in `test/` and import modules through their entries only.
 - `bun run check` is the fast rung (typecheck). `bun run db` starts Postgres 18 (`compose.dev.yaml`); `bun run test` runs
   the flow tests on real Postgres through `DATABASE_URL` (default `postgres://postgres:postgres@127.0.0.1:54318/postgres`).
@@ -84,13 +84,19 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   you like me to do" notice, an agent's tells its asker (`greetEmpty`). Chats, held inputs and explicit inputs are exempt. A core service stopped for
   5 minutes (the updater's health loop, `composeServices`) reaches the kernel as the `host.alert` event, which the monitoring module files for the
   fleet's operator like any alert (a core service also tells the owner once).
-- A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` and
+- A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` (with the
+  values of the settings their services read, `foreign_settings`: their own, `when` keys, and the owner's name and email) and
   local and third-party ones as `module_services` (`ModuleServiceSpec` and `placement` in `src/kinds`, derived by
-  `moduleServices` in `src/modhost/services.ts`); a worker reaches only its own module's service through `services.call`.
+  `moduleServices` in `src/modhost/services.ts`); a worker reaches only its own module's service through `services.call`, and an
+  MCP connection may name one of its own module's services at the kernel's address for it (`ownServiceUrl`: the one plain-http,
+  private address allowed). An official module's services are the release's `foreign.<module>.services` in `release-pins.json`
+  (`src/updater/module-services.ts`: images, vault files, read-only host mounts, loopback ports, volume owners, and what a cutover
+  carries from legacy, `src/updater/services-carry.ts`); `test/updater/module-services.test.ts` keeps them in step with the manifests.
 - The release image and the kernel's lifecycle (phase 7): `Dockerfile` (build context: the repository root; `bun run build:image`) holds the
   kernel, the module host, the Board web and the launcher entry behind `ENTRYPOINT aidenhq` (`bin/aidenhq.ts`: `kernel`, `migrate`,
   `schema --packaged`, `prepared`, `open --release <r>`, `ready`, `sandbox-args`, `launcher`). `src/lifecycle/` is the reopen gate (a kernel
   starts held and opens only when `core_meta.reopened` has a row for its release), the SIGTERM drain and the update review.
-  `release-pins.json` pins the upstream images a release names (`release-core.yml` adds the aidenhq image). `src/updater/` also renders the
+  `release-pins.json` pins the upstream and official-module images a release names (`release-core.yml` adds the aidenhq image and the
+  ones it builds: the adapters, the gate, the computer, monitoring's Prometheus and Alertmanager). `src/updater/` also renders the
   compose file (`compose.ts`) and runs the host (`host.ts`: dump, restore, pull, up, prune; the kernel's AppArmor and seccomp profiles are
   in `src/updater/profiles/`). `bun run test:image` builds the image and proves the worker boundary (Linux, AppArmor; CI job `core-image`).

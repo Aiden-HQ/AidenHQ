@@ -49,3 +49,11 @@ test("a page whose comments are out of reach does not block the rest", () =>
     await suite.play(w, v);
     expect((await w.rows("page_comments")).map((r) => r.page_id)).toContain("p1");
   }, { bulk: true, wrap: (vendor) => (tool, args) => (tool === "notion-get-comments" && args.page_id === "p2" ? (() => { throw new Error("object_not_found: Could not find page"); })() : vendor(tool, args)) }), 120_000);
+
+test("the recent-pages list is walked across every nextCursor page", () =>
+  withWorld(suite, async (w, v) => {
+    v.paged();
+    await w.connect();
+    await w.settle();
+    expect(v.asked).toContain("11111111-2222-3333-4444-555555555555");
+  }), 120_000);

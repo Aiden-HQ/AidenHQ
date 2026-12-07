@@ -14,7 +14,7 @@ import type { Store } from "../store/index.ts";
 import { InputError, isRaw, isRefusal, refusalBody, type AnyRoute, type Method, type RawRoute, type Route } from "./route.ts";
 
 /** Every owner tool name, this phase's and later phases': a module page whose opener or tool takes one fails its manifest load. */
-export const OWNER_TOOLS = ["status", "ask", "tasks", "get_task", "create_task", "update_task", "approvals", "decide", "fleet", "modules", "change_settings", "update", "connect", "teammates", "set_up_teammate", "notify_test", "finish_onboarding", "apps", "app_session", "app_build_update", "costs", "build_guide", "build_kit", "source_sample", "propose_module"] as const;
+export const OWNER_TOOLS = ["status", "ask", "tasks", "get_task", "create_task", "update_task", "approvals", "decide", "fleet", "modules", "change_settings", "update", "connect", "attach_file", "teammates", "set_up_teammate", "notify_test", "finish_onboarding", "apps", "app_session", "app_build_update", "costs", "build_guide", "build_kit", "source_sample", "propose_module"] as const;
 export type OwnerToolName = (typeof OWNER_TOOLS)[number];
 const RESERVED: ReadonlySet<string> = new Set(OWNER_TOOLS);
 export const VIEW_MIME = "text/html;profile=mcp-app";
@@ -263,9 +263,20 @@ function boardTools(): OwnerTool[] {
     ownerTool({
       name: "status",
       description: "What needs the owner now: tasks waiting on them, pending decisions, failed work, who they wait on, what changed since they last looked, Get started's state and the team. The place to start.",
-      input: z.object({}),
+      input: z.object({ needs_from: z.number().int().min(0).max(100_000).optional().describe("Read the needs-you rows from this offset on (Home lists the newest ten; each answer's next_offset reads on)") }),
       access: "read",
-      async run(c) {
+      async run(c, a) {
+        if (a.needs_from !== undefined) {
+          const pageOut = await c.call("GET", "/api/home/needs", { input: { offset: String(a.needs_from), limit: "50" } });
+          if (fail(pageOut)) return pageOut;
+          const n = z.object({ total: z.number(), rows: z.array(Obj) }).parse(pageOut);
+          // Long texts are cut to a preview and the rows share the reply's budget; the next offset is past the rows sent.
+          const cut: string[] = [];
+          const sent = page(n.rows.map((r, i) => cutLong(r, String(i), cut)), undefined, n.rows.length).items;
+          const kept = cut.filter((x) => Number(x.split(".")[0]) < sent.length);
+          const next = a.needs_from + sent.length;
+          return { text: `${sent.length} of ${n.total} need you, from ${a.needs_from}.`, data: { needs: { total: n.total, rows: sent }, next_offset: next < n.total && sent.length > 0 ? next : null, ...(kept.length ? { cut: kept } : {}) } };
+        }
         const home = await c.call("GET", "/api/home");
         if (fail(home)) return home;
         const h = z.object({ needs: z.object({ total: z.number() }), waiting: z.object({ total: z.number() }) }).loose().parse(home);
@@ -444,6 +455,21 @@ function boardTools(): OwnerTool[] {
           if (fail(rec)) return refuse(rec.code, `${t.identifier} was created, but its repeat was refused (${rec.why}): change that task with update_task instead of creating another`);
         }
         return { text: `Created ${t.identifier}.`, data: t };
+      },
+    }),
+    ownerTool({
+      name: "attach_file",
+      description: "Attach one file to a task (a design reference or screenshot the task's agent should work from): the task id or identifier, the file's `name` and `mime`, and its bytes as base64 `data` (1 byte to 25 MB).",
+      input: z.object({ id: TaskRefIn, name: z.string().trim().min(1).max(200), mime: z.string().min(1).max(100), data: z.string().min(1).max(36_000_000) }),
+      access: "write",
+      async run(c, a) {
+        const id = await taskId(c, a.id);
+        if (fail(id)) return id;
+        const r = await c.call("POST", "/api/tasks/:id/attachments", { params: { id }, input: { name: a.name, mime: a.mime, data: a.data } });
+        if (fail(r)) return r;
+        // Agents view images up to 5 MB (task_file_read): a larger one is attached all the same, and the answer says so.
+        const big = a.mime.startsWith("image/") && (a.data.length * 3) / 4 > 5 * 1024 * 1024;
+        return { text: `Attached a file to ${a.id}.`, data: { task: id, id: z.object({ id: z.string() }).parse(r).id, ...(big ? { note: "attached, but agents view images up to 5 MB and this one is larger" } : {}) } };
       },
     }),
     ownerTool({
@@ -715,10 +741,12 @@ function boardTools(): OwnerTool[] {
 }
 
 const isRoute = (r: AnyRoute): r is Route => !isRaw(r);
+// The body an MCP call may carry: attach_file's 25 MiB as base64 (the listener's own bound for /mcp, board/serve.ts UPLOADS).
+const MCP_BODY_MAX = 34 * 1024 * 1024;
 const SLUG = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 // Every Board route a tool calls: a missing one fails at start, not on the owner's first call.
 const NEEDS = [
-  "GET /api/home", "GET /api/board", "GET /api/search", "GET /api/tasks/:id", "POST /api/tasks", "POST /api/tasks/:id/comments", "POST /api/tasks/:id/close",
+  "GET /api/home", "GET /api/home/needs", "POST /api/tasks/:id/attachments", "GET /api/board", "GET /api/search", "GET /api/tasks/:id", "POST /api/tasks", "POST /api/tasks/:id/comments", "POST /api/tasks/:id/close",
   "POST /api/tasks/:id/reopen", "POST /api/tasks/:id/plan", "POST /api/tasks/:id/assign", "POST /api/tasks/:id/merge", "POST /api/tasks/:id/recurring",
   "POST /api/tasks/:id/retry", "POST /api/tasks/:id/read", "GET /api/writes", "GET /api/writes/:id", "POST /api/decisions/:id/decide", "GET /api/agents",
   "GET /api/agents/:key", "POST /api/agents/:key/chat", "GET /api/settings", "POST /api/settings", "POST /api/get-started", "GET /api/costs",
@@ -846,7 +874,7 @@ export function ownerMcp(d: OwnerMcpDeps): { routes: RawRoute[]; registerOwnerTo
         if (!ctx.user) return Response.json({ code: "signed_out", why: "a valid bearer for this resource" }, { status: 401 });
         const s = server(ctx.ws, ctx.user);
         // No session id generator: stateless, one server per request.
-        const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
+        const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true, maxRequestBodySize: MCP_BODY_MAX });
         await s.connect(transport);
         try {
           return await transport.handleRequest(req);
