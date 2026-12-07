@@ -1,7 +1,7 @@
 // The legacy install as the cutover sees it (plan p8 Task 9): its units, its containers, the freeze, the drain, Paperclip's dump,
 // the warehouse's quiesce, and the rollback that starts it again. Nothing here deletes legacy state before `good`, and every
 // method is idempotent, so a resumed or repeated step converges. Every method throws on failure; the state machine decides.
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { type LegacyContainer, type LegacyUnit, isLegacyUnit } from "./decide-cutover.ts";
@@ -12,6 +12,12 @@ import { holdLock } from "./state.ts";
 export const FreezeStatus = z.object({ frozen: z.boolean(), running_jobs: z.number(), running_checks: z.number(), claimed_records: z.number(), event_head: z.number() });
 export type FreezeStatus = z.infer<typeof FreezeStatus>;
 export type LegacyRecord = { units: LegacyUnit[]; containers: LegacyContainer[] };
+/** What a one-shot on the release image mounts read-only, and the user it runs as: the checkout's owner, who can read every legacy
+ * store and file (the new core's uid cannot). `instance` is `AIDENHQ_INSTANCE_DIR` from legacy's `.env`; `logs` the runner's job logs;
+ * `data` the target of a symlinked `<checkout>/data` (mounted at its own path, so the link resolves inside the container), else null. */
+export type LegacyMounts = { root: string; uid: number; gid: number; instance: string | null; logs: string | null; data: string | null };
+/** How the held kernel reaches legacy's warehouse: the Docker network it joins and the URL (it carries the password: env only). */
+export type WarehouseAccess = { network: string; url: string };
 
 export interface LegacyHost {
   /** The checkout, its vault and its warehouse container, which the importer reads read-only. */
@@ -27,7 +33,18 @@ export interface LegacyHost {
   units(): Promise<LegacyUnit[]>;
   /** Legacy's containers: those of compose files under the checkout (the main project and the `app-*` ones) and the agent computers. */
   containers(): Promise<LegacyContainer[]>;
-  sizes(): Promise<{ warehouse: number; paperclip: number; data: number }>;
+  sizes(): Promise<{ warehouse: number; paperclip: number; data: number; logs: number }>;
+  mounts(): Promise<LegacyMounts>;
+  /** Legacy's exposure mode (`config/exposure`: local, tailscale, public or cloudflare), or null. */
+  exposureMode(): Promise<string | null>;
+  /** After the commit point, a legacy tailnet board's `tailscale serve` routes (443 to the old board, and the others) cleared. */
+  retireServe(): Promise<void>;
+  /** Legacy's vault as a tar archive written to `file`, read as the checkout's owner (never root: the vault path is in its `.env`). */
+  archiveVault(file: string): Promise<void>;
+  warehouseAccess(): Promise<WarehouseAccess>;
+  /** The DDL of every `app_*` schema of the warehouse, by the warehouse container's own pg_dump, into `<dir>/<schema>.sql` (the
+   * release image has no pg_dump; the importer creates an app schema the new core lacks from it). */
+  dumpAppSchemas(rec: LegacyRecord, dir: string): Promise<void>;
   /** Legacy's apply lock (`data/apply.lock`), taken without waiting and held for the life of this process. */
   lockApply(): Promise<void>;
   /** Legacy `auth.secret`, as it is. */
@@ -194,15 +211,28 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     if (ids.length) await ok(["docker", "stop", ...ids], "stopping legacy containers");
   };
   const unitsBy = (rec: LegacyRecord, scope: LegacyUnit["scope"], pick: (u: LegacyUnit) => boolean = () => true) => rec.units.filter((u) => u.scope === scope && pick(u)).map((u) => u.name);
+  const envOf = () => (existsSync(join(root, ".env")) ? readFileSync(join(root, ".env"), "utf8") : "");
+  const envValue = (key: string) => [...envOf().matchAll(new RegExp(`^\\s*${key}=["']?([^"'\\n]+)["']?\\s*$`, "gm"))].pop()?.[1]?.trim();
+  // As the legacy runner resolves it: `state_dir` in config/runner.yaml, `~` against the user's home, its `logs` inside.
+  const home = async () => (await ok(["getent", "passwd", await userName()], "reading the legacy user's home")).out.split(":")[5]?.trim() || join("/home", await userName());
+  const runnerLogs = async () => {
+    const file = join(root, "config", "runner.yaml");
+    const doc = existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : null;
+    const set = z.object({ state_dir: z.string().min(1).optional() }).nullable().parse(doc)?.state_dir ?? "~/.local/state/aidenhq-runner";
+    const dir = set.startsWith("~/") ? join(await home(), set.slice(2)) : isAbsolute(set) ? set : join(root, set);
+    return join(dir, "logs");
+  };
+  const vaultDir = async () => {
+    const env = existsSync(join(root, ".env")) ? readFileSync(join(root, ".env"), "utf8") : "";
+    const set = [...env.matchAll(/^\s*AIDENHQ_SECRETS_DIR=["']?([^"'\n]+)["']?\s*$/gm)].pop()?.[1];
+    return set ?? join(await home(), ".config", "aidenhq");
+  };
+
   const kernelRunning = async () => (await run(["pgrep", "-u", await userName(), "-f", join(root, "kernel", "src", "main.ts")])).code === 0;
 
   return {
     root,
-    async vaultDir() {
-      const env = existsSync(join(root, ".env")) ? readFileSync(join(root, ".env"), "utf8") : "";
-      const set = [...env.matchAll(/^\s*AIDENHQ_SECRETS_DIR=["']?([^"'\n]+)["']?\s*$/gm)].pop()?.[1];
-      return set ?? join("/home", await userName(), ".config", "aidenhq");
-    },
+    vaultDir,
     dataElsewhere: async () => {
       const home = join(root, "data");
       return data === (existsSync(home) ? realpathSync(home) : home) ? null : data;
@@ -235,7 +265,65 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       const wh = Number((await inWarehouse(rec, "select pg_database_size(current_database())", "reading the warehouse size")).out.trim());
       const du = async (path: string) => (existsSync(path) ? Number((await ok(["du", "-sb", path], `sizing ${path}`)).out.split(/\s/)[0]) : 0);
       // `data/` includes Paperclip's files: counted twice, the estimate errs on the side of refusing.
-      return { warehouse: wh, paperclip: await du(join(data, "paperclip", "instances")), data: await du(data) };
+      return { warehouse: wh, paperclip: await du(join(data, "paperclip", "instances")), data: await du(data), logs: await du(await runnerLogs()) };
+    },
+    async mounts() {
+      const st = statSync(root);
+      const set = envValue("AIDENHQ_INSTANCE_DIR");
+      const instance = set ? (isAbsolute(set) ? set : join(root, set)) : null;
+      const logs = await runnerLogs();
+      const linked = existsSync(join(root, "data")) ? realpathSync(join(root, "data")) : null;
+      return { root, uid: st.uid, gid: st.gid, instance: instance && existsSync(instance) ? instance : null, logs: existsSync(logs) ? logs : null, data: linked && linked !== join(root, "data") ? linked : null };
+    },
+    async exposureMode() {
+      const file = join(root, "config", "exposure");
+      return existsSync(file) ? readFileSync(file, "utf8").trim() || null : null;
+    },
+    async retireServe() {
+      await ok(["tailscale", "serve", "reset"], "clearing legacy's tailscale serve routes");
+    },
+    async archiveVault(file) {
+      const dir = await vaultDir();
+      // Created 0600 by root first: the archive holds every secret, and the tar writes into this file, never a new one.
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, "", { mode: 0o600 });
+      try {
+        await ok(["runuser", "-u", await userName(), "--", "tar", "-C", dir, "-cf", "-", "."], "archiving legacy's vault as its owner", { stdoutFile: file });
+      } catch (e) {
+        rmSync(file, { force: true });
+        throw e;
+      }
+    },
+    async warehouseAccess() {
+      const w = (await containers()).find(isWarehouse);
+      if (!w) throw new Error("legacy has no warehouse Postgres container");
+      const r = await ok(["docker", "inspect", "--format", "{{json .Config.Env}}\t{{json .NetworkSettings.Networks}}", w.id], "reading the warehouse's access");
+      const [envText = "[]", netText = "{}"] = r.out.trim().split("\t");
+      const env = new Map(z.array(z.string()).parse(JSON.parse(envText)).map((e) => [e.slice(0, e.indexOf("=")), e.slice(e.indexOf("=") + 1)] as const));
+      const nets = Object.keys(z.record(z.string(), z.unknown()).parse(JSON.parse(netText))).sort();
+      // The warehouse's own compose network first: the one legacy made for it.
+      const network = nets.find((n) => n.startsWith(w.project)) ?? nets[0];
+      if (!network) throw new Error("the warehouse is on no Docker network the held kernel could join");
+      const user = env.get("POSTGRES_USER") || "postgres";
+      // The stock warehouse reads its password from a file (POSTGRES_PASSWORD_FILE): read inside the container, to stdout only.
+      const file = env.get("POSTGRES_PASSWORD_FILE");
+      const password = file ? (await ok(["docker", "exec", w.id, "cat", file], "reading the warehouse's password file")).out.replace(/\r?\n$/, "") : (env.get("POSTGRES_PASSWORD") ?? "");
+      if (!password) throw new Error("the warehouse names no password (POSTGRES_PASSWORD or POSTGRES_PASSWORD_FILE)");
+      const db = env.get("POSTGRES_DB") || user;
+      const e = encodeURIComponent;
+      return { network, url: `postgres://${e(user)}:${e(password)}@${w.name}:5432/${e(db)}` };
+    },
+    async dumpAppSchemas(rec, dir) {
+      const listed = await inWarehouse(rec, "select nspname from pg_namespace where nspname ~ '^app_[a-z0-9_]+$' order by 1", "listing the warehouse's app schemas");
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      for (const schema of listed.out.split("\n").map((l) => l.trim()).filter(Boolean)) {
+        if (!/^app_[a-z0-9_]+$/.test(schema)) throw new Error(`the warehouse listed ${schema} as an app schema`);
+        const partial = join(dir, `${schema}.sql.partial`);
+        // The schema name goes in as the script's $0, never spliced into its text.
+        await ok(["docker", "exec", warehouse(rec).id, "sh", "-c", 'pg_dump --schema-only --no-owner --no-privileges --schema "$0" -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}"', schema], `dumping the DDL of ${schema}`, { stdoutFile: partial });
+        renameSync(partial, join(dir, `${schema}.sql`));
+      }
     },
     async lockApply() {
       // The lock is at the checkout's fixed path whatever the data dir (ops/apply-config.sh).

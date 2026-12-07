@@ -235,6 +235,9 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           ),
         );
         ref.authority = lowest([ref.authority, snap.authority]);
+        // In its own transaction: the event head is never taken after this attempt's row (`stop` takes them the other way).
+        const channel = askedOn(snap.inputs);
+        if (channel) await ctx.step("working", () => tx((w) => chatWorking(w, { agent: i.agent, task: i.task, attempt: ref.attempt }, channel)));
 
         const a: AttemptCtx = {
           ws: i.ws,
@@ -459,6 +462,19 @@ const OwnerRow = z.object({
   task_id: TaskId.nullable(),
   holds: z.boolean().nullable(),
 });
+
+// A chat run answering the owner's word from a channel says it started (the kernel's `chat.working`, naming that
+// connection), so the notice queue shows the owner "typing…" there. Once per run.
+function askedOn(inputs: Input[]): string | undefined {
+  const asked = inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender;
+  return asked?.kind === "connector" ? asked.connection : undefined;
+}
+
+async function chatWorking(w: W, r: { agent: AgentId; task: TaskId; attempt: string }, connection: string) {
+  const chat = await w.tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and chat_task = $3", [w.ws, r.agent, r.task]);
+  if (!chat.rowCount) return;
+  await emit(w, "chat.working", { task: r.task, body: { connection }, sourceId: `chat.working:${r.attempt}` });
+}
 
 const NOTICE_MAX = 4_000;
 // An agent's answer on its own chat goes back to the channel the owner asked on: when the owner's last word to this run
