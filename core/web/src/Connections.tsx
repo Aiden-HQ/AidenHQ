@@ -13,7 +13,7 @@ import { ListedPanel } from "./ListedConnections";
 import { OrganisationPicker } from "./Organisation";
 import { QUERIES, useQuery } from "./queries";
 import { SkeletonLines } from "./Skeleton";
-import { Banner, Button, Dialog, Disclosure, EmptyState, Facts, FieldRow, PageHeader, Section, StatusDot, Switch, Tag, Tile, TileGrid } from "./ui";
+import { Banner, Button, Dialog, Disclosure, EmptyState, Facts, FieldRow, LinkButton, PageHeader, Section, StatusDot, Switch, Tag, Tile, TileGrid } from "./ui";
 import { when } from "./util";
 import "./connections.css";
 
@@ -29,7 +29,7 @@ function actionOf(t: ConnectionTile, primary?: boolean) {
 
 export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: () => void }) {
   const q = useQuery(QUERIES.connections, onSignIn);
-  useEvents(["connections"], q.reload);
+  useEvents(["connections", "settings"], q.reload);
   // A connect/authorize link (a source's `needs_authorization` state, Aiden's connect tool) opens that connection's dialog,
   // including when the owner follows a second one while this page is already open (the route's `connect` changes).
   const wanted = new URLSearchParams(location.hash.split("?")[1] ?? "").get("connect");
@@ -43,8 +43,8 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
   const g = groupTiles(all);
   const added = new Set(d?.added.map((t) => t.name));
   // A healthy connection needs nothing; one that stopped working offers its fix, else a fresh check.
-  const check = (t: ConnectionTile) => <Button size="sm" onClick={(e) => (e.stopPropagation(), void connectionsApi.test(t.name).finally(() => void q.reload()))}>Check again</Button>;
-  const tileAction = (t: ConnectionTile, primary?: boolean) => (t.view.state === "connected" ? undefined : actionOf(t, primary) ?? (t.view.state === "problem" ? check(t) : undefined));
+  const check = (t: ConnectionTile, primary?: boolean) => <Button size="sm" variant={primary ? "primary" : undefined} onClick={(e) => (e.stopPropagation(), void connectionsApi.test(t.name).finally(() => void q.reload()))}>Check again</Button>;
+  const tileAction = (t: ConnectionTile, primary?: boolean) => (t.view.state === "connected" ? undefined : actionOf(t, primary) ?? (t.view.state === "problem" ? check(t, primary) : undefined));
   const tileOf = (t: ConnectionTile, primary?: boolean) => (
     <Tile
       key={t.name}
@@ -61,9 +61,15 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
     </Tile>
   );
   const sel = all.find((t) => t.name === open);
+  // The page's one primary action is the thing that matters most: a model for Aiden, else a connection that stopped working; with neither,
+  // adding a connection. Optional ones that were never set up are quiet rows.
+  const activeModel = d?.model.providers.find((p) => p.id === d.model.active);
+  // A selected provider this install does not offer (Claude without its box) cannot take a call either.
+  const modelOff = !!d && d.model.providers.length > 0 && activeModel?.view.state !== "connected";
+  const fixFirst = !modelOff && g.needs.length > 0;
   return (
     <main className="ui-page conn-page">
-      <PageHeader title="Connections" sub="The outside systems your team reads and writes: sign in once, and the agents you allow can use it." actions={add ? undefined : <><Button variant="quiet" onClick={() => void q.reload()}>Check again</Button><a className="btn" href="#/connections/add">Add connection</a></>} />
+      <PageHeader title="Connections" sub="The outside systems your team reads and writes: sign in once, and the agents you allow can use it." actions={add ? undefined : <><Button variant="quiet" onClick={() => void q.reload()}>Check again</Button><a className={`btn${d && !modelOff && !fixFirst ? " primary" : ""}`} href="#/connections/add">Add connection</a></>} />
       {add ? (
         <AddConnection prefill={new URLSearchParams(location.hash.split("?")[1] ?? "")} onDone={(name) => void q.reload().then(() => (location.hash = "#/connections", setOpen(name)))} onCancel={() => (location.hash = "#/connections")} onSignIn={onSignIn} />
       ) : !d ? (
@@ -74,9 +80,10 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
         )
       ) : (
         <>
+          {modelOff && <Banner tone="warn" action={<LinkButton variant="primary" href="#/settings/model">Connect a model</LinkButton>}>Aiden needs a model to think with. Connect one first; the rest can wait.</Banner>}
           {g.needs.length > 0 && (
             <Section title="Needs you" count={g.needs.length}>
-              <TileGrid>{g.needs.map((t, i) => tileOf(t, i === 0))}</TileGrid>
+              <TileGrid>{g.needs.map((t, i) => tileOf(t, fixFirst && i === 0))}</TileGrid>
             </Section>
           )}
           {g.connected.length > 0 && (
@@ -91,7 +98,7 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
                   <li key={t.name}>
                     <button type="button" className="conn-name" onClick={() => setOpen(t.name)}>{t.title}</button>
                     <span className="conn-why">{t.view.why ?? ""}</span>
-                    {actionOf(t, g.needs.length === 0 && g.connected.length === 0 && t === g.notConnected[0])}
+                    {actionOf(t)}
                   </li>
                 ))}
               </ul>
@@ -153,6 +160,7 @@ function Detail({ t, addedTile, onClose, reload, onSignIn }: { t: ConnectionTile
         {result && <p className="setup-ok-line" role="status">{result}</p>}
         <div className="conn-actions">
           {actionOf(t, t.view.state !== "connected")}
+          {t.pairing?.paired && <a className="btn" href={`#/connections/setup/${t.module}?pair=${t.pairing.connection}`}>Pair again</a>}
           {canSignIn(t) && <Button disabled={busy} onClick={() => void act(() => connectionsApi.test(t.name).then((r) => setResult(r.problem ? `Not working: ${r.problem}` : r.status === "connected" ? "Working." : `Checked: ${r.status ?? r.state}`)))}>Test</Button>}
           {canSignIn(t) && connectedAny && (confirm ? (
             <>

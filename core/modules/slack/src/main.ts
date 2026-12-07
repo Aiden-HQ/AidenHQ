@@ -9,6 +9,7 @@ import { wantedAgents } from "./agents.ts";
 import { listen } from "./socket.ts";
 import { handle } from "./owner.ts";
 import { createApp, updateApp } from "./slack-apps.ts";
+import { pairLink, pairStalled } from "./pair.ts";
 
 // The Slack bot's code on the new core: `slack_post` and `send_notice` are plans the kernel checks and sends over the
 // `slack_bot` connection (the pasted xoxb token), the owner's app is created by an owner write on `slack_config` (the
@@ -336,6 +337,11 @@ const TOOLS = {
         "Read the recent messages of a Slack channel assigned to you, or one thread of it (thread_ts), for context on a task that came from there. Refuses any other channel. Also returns the channel's memory note, with its revision. You are woken only when someone @mentions the bot; use this to read what else was said.",
       input_schema: { type: "object", required: ["channel"], additionalProperties: false, properties: { channel: CHANNEL_ID, thread_ts: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 100 } } },
     },
+    pair_link: { description: "The link that opens the bot's DM in Slack, where the owner sends the pairing code (the Board's pairing step reads it; this module's own).", input_schema: { type: "object", properties: {} } },
+    pair_stalled: {
+      description: "What this module can see of why a pairing code sent to the bot has not paired (the Board asks once a code has gone a minute unused; this module's own).",
+      input_schema: { type: "object", required: ["since"], additionalProperties: false, properties: { since: { type: "string", description: "when the code was shown (ISO time)" } } },
+    },
     channel_memory: {
       description:
         "Replace the short note you keep about a Slack channel assigned to you (at most 2 KB). Read it, with its revision, from slack_channel_context; pass that revision as base_revision (0 when there is no note). A stale revision is refused: read again and rewrite. An empty note clears it.",
@@ -367,6 +373,6 @@ export default defineModule({
     slack_config: { create_app: createApp, update_app: updateApp },
   },
   tools: {
-    slack_live: { slack_owner: slackOwner, slack_channel_context: channelContext, channel_memory: channelMemory },
+    slack_live: { slack_owner: slackOwner, slack_channel_context: channelContext, channel_memory: channelMemory, pair_link: pairLink, pair_stalled: pairStalled },
   },
 });

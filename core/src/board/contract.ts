@@ -797,6 +797,8 @@ export const ConnectionTile = z.object({
   /** `groups`: optional scope groups Connect may ask for (`granted`: per account, the groups its grant holds, where it records them; `readOnly`: the organisation's read-only app is the client, so none is asked); `many`: Connect may name another account to add. */
   signin: z.object({ id: z.string(), mode: z.enum(["redirect", "device", "qr", "none"]), offer: z.boolean(), phone: z.boolean(), groups: z.array(ScopeGroupView), granted: z.record(z.string(), z.array(z.string())), readOnly: z.boolean(), many: z.boolean() }).nullable(),
   setup: z.object({ flow: z.string(), done: z.boolean() }).nullable(),
+  /** Present when the connection works but a setup step still pairs the owner's own account on it: whether that pairing has landed on `connection`, the attesting one. */
+  pairing: z.object({ paired: z.boolean(), connection: z.string() }).optional(),
   /** The "Ingest everything" toggle (phase 4 reads it). */
   bulkIngest: z.boolean(),
   /** The agents holding any of its tools; `writes` when one of them writes. */
@@ -887,8 +889,10 @@ export const ConnectionTestInput = z.object({ code: z.string().max(4096).optiona
 export const PrimaryInput = z.object({ account: z.string().min(1).max(200) });
 export const DisconnectInput = z.object({ account: z.string().max(200).optional() });
 // A one-time pairing code: the owner sends it from their own account (Telegram's `/start <code>`) within 15 minutes.
-export const PairCode = z.object({ code: z.string(), expires_at: z.string(), link: z.string().optional(), command: z.string().optional() });
-export const OwnerPaired = z.object({ paired: z.boolean(), paired_at: z.string().optional() });
+// `link_label`: the link opens the conversation as it is (it carries no code): the owner sends the code as a message, and the button says this.
+export const PairCode = z.object({ code: z.string(), expires_at: z.string(), link: z.string().optional(), link_label: z.string().optional(), command: z.string().optional() });
+// `stalled`: a code has gone a minute unused; `observed` is what the connection's module can see of why.
+export const OwnerPaired = z.object({ paired: z.boolean(), paired_at: z.string().optional(), stalled: z.object({ observed: z.array(z.string()) }).optional() });
 /** `ended`: a device sign-in attempt that expired or was denied (`problem` says which). */
 export const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "checked", "ended"]), status: z.string().optional(), account: z.string().optional(), problem: z.string().nullable().optional() });
 /**
@@ -899,7 +903,7 @@ export const ConnectionTested = z.object({ state: z.enum(["pending", "connected"
 export const ConnectionSetupFlows = z.object({
   module: z.string(),
   redirect: z.object({ url: z.string(), via: z.enum(["callback", "loopback"]) }).optional(),
-  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), values: z.array(z.string()).optional() })) })),
+  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), check: z.array(z.string()).optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), saved: z.boolean().optional(), values: z.array(z.string()).optional() })) })),
 });
 /** `request`: this press's own id; an action sent again with it runs once. */
 export const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}), request: z.string().min(8).max(100).optional() });

@@ -104,13 +104,15 @@ test("archive acts on exactly the messages read, and a thread that changed since
   expect(writes(g)).toHaveLength(1);
 }, 60_000);
 
-test("restore-to-Inbox adds INBOX to exactly the messages read, reads the thread back, and a thread that changed since is refused with nothing sent", async () => {
+test("restore-to-Inbox adds INBOX to exactly the messages read, reads one of them back, and only a message gone since is refused", async () => {
   g = await googleWorld();
   let current = thread;
+  // The labels each message holds after the write; Gmail leaves out the labels of a message that has none.
+  let labels: Record<string, string[]> = { m1: ["INBOX"] };
   g.vendor.state.answer = (r) => {
     if (path(r).endsWith("/messages") && r.method === "GET") return { status: 200, body: { messages: current.messages } };
-    // The thread read back: one message in the Inbox is the thread back in it; Gmail leaves out the labels of a message that has none.
-    if (r.method === "GET" && r.path.includes("format=minimal")) return { status: 200, body: { ...current, messages: current.messages.map((m) => (m.id === "m1" ? { ...m, labelIds: ["INBOX"] } : m)) } };
+    const one = /\/messages\/(m\d)$/.exec(path(r))?.[1];
+    if (r.method === "GET" && one) return { status: 200, body: { id: one, ...(labels[one] ? { labelIds: labels[one] } : {}) } };
     if (r.method === "GET") return { status: 200, body: current };
     return { status: 204 };
   };
@@ -118,11 +120,34 @@ test("restore-to-Inbox adds INBOX to exactly the messages read, reads the thread
   const [modify] = writes(g);
   expect(path(modify!)).toBe("/gmail/v1/users/me/messages/batchModify");
   expect(json(modify)).toEqual({ ids: ["m1", "m2"], addLabelIds: ["INBOX"] });
-  // The read-back is the thread's own messages and labels.
+  // The read-back is a message the write named, never the whole thread.
   const seen = g.vendor.seen;
-  expect(seen.slice(seen.indexOf(modify!) + 1).filter((r) => r.method === "GET" && path(r) === "/gmail/v1/users/me/threads/t-0001" && r.path.includes("format=minimal"))).toHaveLength(1);
+  expect(seen.slice(seen.indexOf(modify!) + 1).filter((r) => r.method === "GET" && path(r) === "/gmail/v1/users/me/messages/m1" && r.path.includes("format=minimal"))).toHaveLength(1);
+  // A reply that arrived meanwhile refuses nothing: the write still reaches only the messages read.
   current = { ...thread, messages: [...thread.messages, { id: "m3", threadId: "t-0001" }] };
+  expect(await g.call("gmail_restore_to_inbox", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toMatchObject({ kind: "ok" });
+  expect(writes(g).map(json)).toEqual([{ ids: ["m1", "m2"], addLabelIds: ["INBOX"] }, { ids: ["m1", "m2"], addLabelIds: ["INBOX"] }]);
+  // That reply being in the Inbox proves nothing about the messages written: still archived, the restore fails.
+  labels = { m3: ["INBOX"] };
+  expect(await g.call("gmail_restore_to_inbox", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toMatchObject({ kind: "failed" });
+  // A message read and gone since is refused with nothing sent.
+  current = { ...thread, messages: thread.messages.filter((m) => m.id !== "m2") };
   expect(await g.call("gmail_restore_to_inbox", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toMatchObject({ kind: "refused" });
+  expect(writes(g)).toHaveLength(3);
+}, 60_000);
+
+test("untrash restores exactly the messages read; a reply that arrived since refuses nothing, a message gone since is refused", async () => {
+  g = await googleWorld();
+  let current = { ...thread, messages: [...thread.messages, { id: "m3", threadId: "t-0001" }] };
+  g.vendor.state.answer = (r) => {
+    if (path(r).endsWith("/messages") && r.method === "GET") return { status: 200, body: { messages: current.messages } };
+    if (r.method === "GET") return { status: 200, body: current };
+    return { status: 204 };
+  };
+  expect(await g.call("gmail_untrash", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toMatchObject({ kind: "ok" });
+  expect(writes(g).map(json)).toEqual([{ ids: ["m1", "m2"], removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] }]);
+  current = { ...thread, messages: thread.messages.filter((m) => m.id !== "m2") };
+  expect(await g.call("gmail_untrash", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toMatchObject({ kind: "refused" });
   expect(writes(g)).toHaveLength(1);
 }, 60_000);
 
@@ -130,8 +155,8 @@ test("restore-to-Inbox fails when Gmail's 200 left the thread archived, never re
   g = await googleWorld();
   g.vendor.state.answer = (r) => {
     if (path(r).endsWith("/messages") && r.method === "GET") return { status: 200, body: { messages: thread.messages } };
-    // Every message still archived (one with its other labels, one with none at all: Gmail leaves an empty label list out).
-    if (r.method === "GET" && r.path.includes("format=minimal")) return { status: 200, body: { ...thread, messages: [{ id: "m1", labelIds: ["UNREAD"] }, { id: "m2" }] } };
+    // The message read back is still archived, with only its other labels.
+    if (r.method === "GET" && path(r).endsWith("/messages/m1")) return { status: 200, body: { id: "m1", labelIds: ["UNREAD"] } };
     if (r.method === "GET") return { status: 200, body: thread };
     return { status: 204 };
   };
@@ -175,7 +200,7 @@ test("restore-to-Inbox stays unknown when its read-back answers nothing readable
   g = await googleWorld();
   g.vendor.state.answer = (r) => {
     if (path(r).endsWith("/messages") && r.method === "GET") return { status: 200, body: { messages: thread.messages } };
-    if (r.method === "GET" && r.path.includes("format=minimal")) return { status: 200, body: { id: "t-0001" } };
+    if (r.method === "GET" && r.path.includes("format=minimal")) return { status: 200, body: {} };
     if (r.method === "GET") return { status: 200, body: thread };
     return { status: 204 };
   };
