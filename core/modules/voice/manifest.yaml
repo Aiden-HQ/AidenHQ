@@ -1,7 +1,7 @@
 protocol: 2
 name: voice
 title: Voice notes
-description: "Talk to Aiden on Telegram: your voice notes are turned into text on this server and the audio never leaves it. Off by default, nothing to set up. Needs about 2 GB of memory and 8 GB of disk."
+description: "Talk to Aiden on Telegram: your voice notes are turned into text on this server and the audio never leaves it. Nothing to set up: it starts when the Telegram bot is connected and stops when it is not. Needs about 2 GB of memory and 8 GB of disk."
 connections:
   voice:
     transport: { kind: worker }
@@ -16,6 +16,8 @@ services:
   whisper:
     image: ghcr.io/aiden-hq/voice-whisper@sha256:e253970e72f9c5c270fb88163c1b48b4eb7de971d50737dfe05f28642692bd85
     port: 9000
+    # Placed only while the Telegram bot is connected (the one voice channel): an install with none keeps its ~1 GB.
+    when: { connected_telegram_bot: "true" }
     env:
       HOME: /data/whisper # the model download and matplotlib caches need a writable home
       USER: whisper # torch calls getpass.getuser() at import

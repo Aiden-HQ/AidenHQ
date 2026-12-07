@@ -2,7 +2,7 @@
 // state, decides who may finish: a crash anywhere resumes with the same token and the same pending owner.
 //   POST /v1/firstrun/account  { token, email, name, password }      the owner's account
 //   POST /v1/firstrun/totp     { token, password }                   the authenticator's secret, as an otpauth URI
-//   POST /v1/firstrun/finish   { token, password, totp_code, openrouter_key }   signs in, stores and checks the key, closes the token
+//   POST /v1/firstrun/finish   { token, password, totp_code, openrouter_key }   signs in, stores the key, closes the token
 //   GET  /v1/firstrun/state?token=                                   the first unfinished step, for a reload
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
@@ -59,8 +59,9 @@ export type FirstRunDeps = {
   vault: { put(name: string, value: string): void; get(name: string): string | undefined };
   /** OpenRouter accepts this key (false only when it rejects it; an unreachable service passes, so an offline install can finish). */
   verifyKey?(key: string): Promise<boolean>;
-  /** The key is in the vault: the model connection is checked and reported as Settings' Test does, so the one key the owner gave counts everywhere. */
-  keyKept?(): Promise<void>;
+  /** The provider's own key path: checks the key, saves it and reports the connection. A refusal is `key_rejected`; an
+   * unreachable provider saves the key, reports `problem`, and answers a state that is not `connected`. */
+  setKey?(key: string): Promise<{ connected: true } | Refusal>;
   now?(): Date;
   /** The Board's fresh sign-in admission (the committed login policy), asked again at finish; absent, none. */
   admit?(ws: WorkspaceId): Promise<Refusal | undefined>;
@@ -213,15 +214,25 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
         const s = await d.identity.signIn({ email: o.email, password: b.password, totp: b.totp_code }, d.admit);
         if ("kind" in s) return s.code === "rate_limited" || s.code === "oidc_only" ? s : WRONG;
         d.after?.("signIn");
-        if (b.openrouter_key !== undefined) d.vault.put("openrouter_key", b.openrouter_key);
+        // The same path Settings uses: it saves the key and reports the connection, so the one key counts everywhere. An
+        // unreachable provider is not a refusal: the key is kept, the row reads `problem`, and first run still finishes.
+        // Without the provider's path (a build with no provider wired) the key still goes to the vault, as before.
+        if (b.openrouter_key !== undefined && d.setKey) {
+          const saved = await d.setKey(b.openrouter_key);
+          // A refused key spends nothing; an unreachable provider saved it as `problem`, so first run still finishes. A key
+          // not saved because a working one stays is told, not reported as done.
+          if ("kind" in saved && (saved.code === "key_rejected" || d.vault.get("openrouter_key") !== b.openrouter_key)) {
+            // The sign-in above already made a session; a refused key hands none out.
+            await d.identity.signOut(s.cookie);
+            return refuse(saved.code === "key_rejected" ? "key_rejected" : saved.code, saved.why);
+          }
+        } else if (b.openrouter_key !== undefined) d.vault.put("openrouter_key", b.openrouter_key);
         d.after?.("vault");
         await tx.query("update core.setup_tokens set consumed_at = now() where workspace_id = $1 and hash = $2", [d.ws, h]);
         cookie = s.cookie;
         return { ok: true as const };
       });
       if ("kind" in r) return no(r.code === "setup_link_used" ? 410 : r.code === "invalid_credentials" ? 401 : r.code === "rate_limited" ? 429 : r.code === "oidc_only" ? 403 : 422, r);
-      // After the token is spent and the owner is in, off the response (the check may take a minute): a failure never undoes a finished first run.
-      if (b.openrouter_key !== undefined) void d.keyKept?.().catch((e: unknown) => console.error("first run: the model key's check failed:", e instanceof Error ? e.message : e));
       return json(200, { ok: true }, setCookies(cookie));
     },
   };

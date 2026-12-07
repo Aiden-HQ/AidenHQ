@@ -29,6 +29,7 @@
 .setup-ok { margin-left: 8px; font-style: normal; font-weight: 600; color: var(--ok-text); }
 .setup-ok-line { margin: 0; font-weight: 600; color: var(--ok-text); }
 .setup-actions { display: flex; gap: 8px; }
+.setup-paired { align-items: center; flex-wrap: wrap; gap: 12px; }
 .setup-error { margin: 0; padding: 9px 12px; border-radius: var(--radius-md); font-size: var(--text-base); color: var(--bad-text); background: color-mix(in srgb, var(--danger) 9%, var(--surface)); border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border)); }
 .setup-hint { margin: 0; font-size: var(--text-sm); color: var(--muted); }
 .setup-card > .btn { justify-self: start; }
@@ -49,6 +50,10 @@
 .setup-pair-link { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .setup-pair-link .setup-hint { margin: 0 0 10px; }
 .setup-code { padding: 12px 14px; border-radius: var(--radius-md); background: var(--surface-2); border: 1px solid var(--border-strong); font: 600 var(--text-sm)/1.4 var(--mono); overflow-wrap: anywhere; user-select: all; }
+
+/* After a minute without a pairing: what the connection saw, then what only the owner can check. */
+.setup-stalled { display: grid; gap: 6px; padding: 12px 14px; border-radius: var(--radius-md); background: var(--surface-2); border: 1px solid var(--border-strong); }
+.setup-stalled ul { margin: 0 0 4px; padding-left: 20px; display: grid; gap: 4px; font-size: var(--text-sm); color: var(--text); }
 
 .devsign { display: grid; gap: 14px; }
 .devsign-lead { margin: 0; line-height: 1.5; }

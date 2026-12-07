@@ -380,7 +380,7 @@ describe("connectionView", () => {
     expect(v("problem", at, { signin: { ...redirect, mode: "none" } }, "401").action).toBeUndefined();
   });
   test("not set up yet asks for setup first; a declared note explains the absence", () => {
-    expect(v("needs_connect", null, { module: "slack", setup: { flow: "app", done: false }, signin: redirect, why: "Aiden's bot is a separate connection." })).toMatchObject({ state: "needs_setup", why: "Aiden's bot is a separate connection.", action: { kind: "setup", href: "#/connections/setup/slack" } });
+    expect(v("needs_connect", null, { module: "slack", setup: { flow: "app", done: false }, signin: redirect, why: "Aiden's bot is a separate connection." })).toMatchObject({ state: "not_connected", label: "Not set up", why: "Aiden's bot is a separate connection.", action: { kind: "setup", href: "#/connections/setup/slack" } });
     expect(v("needs_connect", null, { setup: { flow: "app", done: true }, signin: redirect }).state).toBe("not_connected");
     expect(v("disabled", null).state).toBe("disabled");
   });
@@ -715,7 +715,8 @@ test("the list holds only connections a person can act on, each with its own nam
   for (const [name, flow] of [["slack_bot", "slack-bot"], ["app_auditor", "app-auditor"], ["telegram_bot", "phone"]] as const) {
     const t = tiles.find((x) => x.name === name);
     expect(t?.setup).toEqual({ flow, done: false });
-    expect(t?.view).toMatchObject({ state: "needs_setup", action: { kind: "setup", href: `#/connections/setup/${t?.module}` } });
+    // Never started is not "Needs you": the owner has not asked for it, and the tile only offers Set up.
+    expect(t?.view).toMatchObject({ state: "not_connected", label: "Not set up", action: { kind: "setup", href: `#/connections/setup/${t?.module}` } });
     const f = await c.call("GET", "/api/connections/setup/:module", { params: { module: t?.module ?? "" } });
     expect(f.status).toBe(200);
     expect(JSON.stringify(f.body)).toContain(`"id":"${flow}"`);

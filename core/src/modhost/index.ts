@@ -65,7 +65,7 @@ export { KERNEL_DIGEST, loadModules, notReadOnly, seedKernelModule } from "./reg
 export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, placeLocal, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner, type IsolatedRun, type Sandbox } from "./sandbox.ts";
 export { consentOf, type Consent, type ConsentLine } from "./consent.ts";
-export { asEnv, moduleServices, ownServiceUrl, SERVICE_CORE_SETTINGS, serviceSettings } from "./services.ts";
+export { asEnv, connectedValue, moduleServices, ownServiceUrl, SERVICE_CORE_SETTINGS, serviceSettings } from "./services.ts";
 export { mountSignin, signins, type Signin } from "./signin.ts";
 export { type Pairing } from "./pairing.ts";
 export { shareFns, type Finding, type MarketplaceHeads, type RepoTrees } from "./share.ts";
@@ -146,6 +146,8 @@ export type ModuleHost = {
   // Writes one of a loaded module's pasteable secrets (`pasteableSecrets`); an empty value clears it. A secret a
   // connection signs with (its header key or path token) goes to the credential store, bound to that connection.
   saveSecret(module: string, name: string, value: string): Promise<{ ok: true } | Refusal>;
+  // Whether a pasteable secret holds a value (never the value): the setup page opens past the steps whose secret is saved.
+  secretSaved(module: string, name: string): boolean;
   // The organisations catalogue (`organisations.json` beside the official modules) as the loaded modules resolve it.
   organisations(): OrgEntry[];
   // An organisation's shared values over the owner's own, all or nothing: `set` keeps the owner's value aside the first
@@ -791,6 +793,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       o.vault.remove(asideOf(module, name));
       return writeSecret(module, name, value);
     },
+    secretSaved: (module, name) => (o.vault.get(`secrets/${module}/${name}`) ?? "") !== "",
     organisations: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()),
     async shareSecrets(set, unset) {
       for (const c of [...set, ...unset]) {
@@ -836,12 +839,12 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       store,
       ws: o.ws,
       registry,
-      // The connection's own read tool, run as the owner's page reads run: it answers the address that opens the pairing, less the code.
-      linkBase: async (connection, tool) => {
+      // The connection's own read tool, run as the owner's page reads run: `tool` of the connection, or `connection.tool` of another of its module.
+      read: async (connection, ref, args) => {
+        const [own, tool] = ref.includes(".") ? ref.split(".") : [connection, ref];
         const m = registry.ownerOf(connection);
-        const r = await toolHost.readFor(undefined, { connection, tool, args: {} }, undefined, m ? { module: m.name, agent: OWNER_CALL } : undefined);
-        const got = r.kind === "ok" ? z.object({ link: z.string() }).safeParse(r.result) : undefined;
-        return got?.success ? got.data.link : undefined;
+        const r = await toolHost.readFor(undefined, { connection: own ?? connection, tool: tool ?? ref, args }, undefined, m ? { module: m.name, agent: OWNER_CALL } : undefined);
+        return r.kind === "ok" ? r.result : undefined;
       },
     }),
     review: (inner) => async (r) => {

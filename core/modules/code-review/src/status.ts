@@ -11,7 +11,7 @@ const HEAD_CHANGED = "code_review.head_changed";
 const CONTEXT = "aidenhq/review";
 
 
-export type CallEffect = { position: string; kind: "call"; connection: "github"; tool: "github_commit_status" | "github_pr_review" | "github_pr_line_comment" | "github_issue_comment"; ref?: string; args: Record<string, unknown> };
+export type CallEffect = { position: string; kind: "call"; connection: "github"; tool: "github_commit_status" | "github_pr_review" | "github_pr_line_comment" | "github_issue_comment" | "pr_setup"; ref?: string; args: Record<string, unknown> };
 
 /** Tells the status subscriber a head's verdict may have changed; `change` names what changed so each change is one event. */
 export async function announce(ctx: HostApi, at: Ref & { head: string }, change: string): Promise<void> {
@@ -31,4 +31,4 @@ export async function statusCall(tx: Tx, entry: Entry | undefined, at: Ref & { h
   return [{ position, kind: "call", connection: "github", tool: "github_commit_status", args: { repo: at.repo, sha: at.head, context: CONTEXT, state: status.state, description: status.description } }];
 }
 
-export const isCall = (x: unknown): x is CallEffect => isMap(x) && x.kind === "call" && (x.tool === "github_commit_status" || x.tool === "github_pr_review" || x.tool === "github_pr_line_comment" || x.tool === "github_issue_comment");
+export const isCall = (x: unknown): x is CallEffect => isMap(x) && x.kind === "call" && (x.tool === "github_commit_status" || x.tool === "github_pr_review" || x.tool === "github_pr_line_comment" || x.tool === "github_issue_comment" || x.tool === "pr_setup");
