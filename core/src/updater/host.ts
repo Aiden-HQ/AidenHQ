@@ -14,6 +14,7 @@ import { seedSecrets } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
 import computerNetScript from "../../launcher/computer-net.sh" with { type: "text" };
+import { imageArchives } from "./mirror.ts";
 import type { Host } from "./run.ts";
 
 export type Result = { code: number; out: string; err: string };
@@ -65,6 +66,8 @@ export type DockerHostOpts = {
   computerNet?: string;
   /** Docker's daemon.json (default /etc/docker/daemon.json). */
   daemonFile?: string;
+  /** An offline install's mirror directory: its `images/*.tar` are loaded and nothing is pulled (mirror.ts). */
+  mirror?: string;
   now?(): number;
 } & Pick<Host, "verifyRoute" | "exposeLocal" | "selfReplace">;
 
@@ -142,6 +145,20 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
   // The image's own defaults: the user is POSTGRES_USER (postgres), the database POSTGRES_DB (the user's name).
   const DB = dbName ? `"${dbName}"` : '"${POSTGRES_DB:-${POSTGRES_USER:-postgres}}"';
   const USER = '"${POSTGRES_USER:-postgres}"';
+  // An offline install: the images come from the mirror's archives, and one still missing afterwards is named, never pulled.
+  const fromMirror = async (images: string[]) => {
+    const missing = async () => {
+      const gone: string[] = [];
+      for (const ref of images) if ((await run(["docker", "image", "inspect", ref])).code !== 0) gone.push(ref);
+      return gone;
+    };
+    let gone = await missing();
+    if (gone.length && o.mirror) {
+      for (const archive of imageArchives(o.mirror)) await ok(["docker", "load", "-i", archive], `loading ${archive}`);
+      gone = await missing();
+    }
+    if (gone.length) throw new Error(`the mirror ${o.mirror ?? ""} lacks ${gone.length} image${gone.length === 1 ? "" : "s"} (docker save one tagged <repository>:mirror per image into images/): ${gone.join(", ")}`);
+  };
   const inPg = (script: string, what: string, x: Parameters<Exec>[1] = {}) => ok([...compose, "exec", "-T", pgService, "sh", "-c", script], what, x);
 
   // The kernel's profiles are loaded before any `up`: the AppArmor profile (and again by apparmor.service at boot, from
@@ -282,6 +299,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     },
 
     async pull(images) {
+      if (o.mirror) return fromMirror(images);
       for (const image of images) await ok(["docker", "pull", "--quiet", image], `pulling ${image}`);
     },
 
@@ -352,6 +370,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     /** A clean host (or one whose containers are gone): the compose file written and Postgres running, so the upgrade's preflight can
      * read the schema and size before anything else starts. */
     async bootstrap(release: CoreManifest) {
+      if (o.mirror) await fromMirror(Object.values(release.images));
       const s = await o.state();
       // A host that already has its compose file keeps the running release's definition: only Postgres is brought up from it. The
       // target's topology is published by the upgrade itself, at its start phase.

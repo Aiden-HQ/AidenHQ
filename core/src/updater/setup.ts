@@ -163,6 +163,18 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       const repo = (k: keyof typeof pins.repos) => pins.repos[k].replace("{distro}", rel.distro).replace("{codename}", cn);
       mkdirSync(paths.opt, { recursive: true });
       noRestarts();
+      // Offline (`--mirror`): no apt source and no vendor key can be reached, so the pinned packages must already be installed.
+      if (o.mirror) {
+        const wanted = [...Object.keys(rel.base ?? {}), ...Object.keys(rel.apt), "runsc", ...(o.tailscale !== false ? ["tailscale"] : [])];
+        const missing: string[] = [];
+        for (const pkg of wanted) {
+          const r = await o.run(["dpkg-query", "-W", "-f", "${Status}", pkg]);
+          if (!r.out.includes("install ok installed")) missing.push(pkg);
+        }
+        if (missing.length) throw new Error(`an offline install needs these packages installed first (no apt source is reachable): ${missing.join(", ")}`);
+        await this.autoUpdates(rel.distro, cn);
+        return (await ok(["sh", "-c", "command -v runsc"], "finding runsc")).out.trim();
+      }
       await apt("update");
       // The base tools at the exact versions the archive offered when they were pinned (host-pins.json), like Docker and runsc below.
       if (!rel.base) throw new Error(`no base package pins for ${cn}`);
