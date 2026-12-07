@@ -153,7 +153,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     if (who.app !== undefined && who.app !== a.name) throw new HostRefused(`app ${who.app} looks only at itself, not at app ${a.name}`);
     let app = await appOf(a.name);
     if (a.gen !== undefined) {
-      const now = await d.port.status(a.name);
+      const now = await d.port.status(a.name).catch(() => null);
       app = now?.gen === a.gen && now.state === "running" && now.address ? { ...app, address: now.address, gen: a.gen } : { ...app, address: null };
     }
     let probes: { path: string; declared: boolean }[];

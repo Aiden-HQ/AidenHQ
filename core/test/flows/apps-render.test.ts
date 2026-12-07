@@ -478,14 +478,14 @@ test("an image found open on a deploy is condemned with its older records: the r
   expect(record).not.toContain("health?");
 }, 90_000);
 
-test("a rollback target that stops answering healthy between its start and its check is not healthy, and a deploy found open stops before the rollback starts", async () => {
+test("a rollback target that stops answering healthy between its check and its route is not healthy, and a deploy found open stops before the rollback starts", async () => {
   const w = await world();
   h = w;
   await w.write("app_deploy", { name: "site", image: IMG("2") });
-  // The target's health read by the check fails: the rollback does not count as healthy.
+  // The target's health read by the route (after its check) fails: the rollback does not count as healthy.
   flaky.add(IMG("1"));
   const failed = await w.write("app_rollback", { name: "site" });
-  expect(failed).toMatchObject({ ok: false, detail: expect.stringContaining("checks failed (health") });
+  expect(failed).toMatchObject({ ok: false, detail: expect.stringContaining("stopped answering healthy") });
   expect(await statuses(w)).toContain("3 rollback failed 1");
   // A deploy that answers without sign-in is stopped (and unrouted) before the older image is started in its place.
   flaky.clear();

@@ -247,13 +247,15 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     );
     if (!rows[0]) throw new HostRefused(`no enabled app ${name}: app_list names them`);
     const candidate = gen === undefined ? undefined : await d.port.status(name);
-    const address = gen === undefined ? z.string().nullable().parse(rows[0].address) : candidate?.gen === gen && candidate.state === "running" ? candidate.address : null;
-    return { key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional(), checks: z.object({ render: z.array(z.string()).optional(), agent: z.array(z.string()).optional() }).optional() }).parse(rows[0].decl), address };
+    const mine = candidate && candidate.gen === gen && candidate.state === "running" ? candidate : undefined;
+    const address = gen === undefined ? z.string().nullable().parse(rows[0].address) : (mine?.address ?? null);
+    return { status: gen === undefined ? undefined : (mine ?? null), key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional(), checks: z.object({ render: z.array(z.string()).optional(), agent: z.array(z.string()).optional() }).optional() }).parse(rows[0].decl), address };
   };
   // What a page check plans from: whether the app runs healthy, where its health answers, whether people open it, its agent API's paths.
   add("apps.facts", z.strictObject({ name: NAME, gen: z.number().int().positive().optional() }), async (call, a) => {
     const v = await viewer(call, a.name, a.gen);
-    const s = await d.port.status(a.name);
+    // One read of the generation: for a candidate, the same status says whether it runs and whether it is healthy.
+    const s = v.status !== undefined ? v.status : await d.port.status(a.name);
     return { name: a.name, agent_declared: v.decl.checks?.agent !== undefined, renders: d.jobs !== undefined && d.renderImage !== undefined, running: v.address !== null, healthy: s?.healthy === true, state: s?.state ?? null, health_path: v.decl.health?.url ? healthOf(v.decl).health : null, expose: v.decl.expose === true, api_paths: v.decl.api?.paths ?? [], render_paths: v.decl.checks?.render ?? null };
   });
   // One page render (or page probe) in the computer image: the module's script on the app's own network, signed in as a
