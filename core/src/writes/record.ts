@@ -22,7 +22,8 @@ export type WriteDeps = {
   gate?: SendGate;
   ports?: ToolPorts;
   // Kernel-composed receipts that may be written with no attempt (a tool on any connection when `connection` is absent).
-  systemTools?: readonly { connection?: string; tool: string }[];
+  // Read at each write: a module turned on live brings its channel's tools.
+  systemTools?: () => readonly { connection?: string; tool: string }[];
   authorize(tx: Tx, ref: AttemptRef, call: { connection: string; tool: string }): Promise<Authorized | Refused>;
   // A module's own call outside an attempt, as its `calls.as` agent (E8).
   authorizeAgent?(tx: Tx, ws: WorkspaceId, by: { module: string; agent: string }, call: { connection: string; tool: string }, authority: Authority): Promise<Authorized | Refused>;
@@ -792,7 +793,7 @@ export function createWrites(d: WriteDeps) {
   // settles a claim left `sending` at once (the executor's status, else unknown) instead of waiting for it to be abandoned.
   function systemWrite(ws: WorkspaceId, w: ToolCall & { run: string; name: string; claim?: string }): Promise<ToolResult> {
     const call = { connection: w.connection, tool: w.tool, args: w.args };
-    const allowed = (d.systemTools ?? []).some((t) => t.tool === w.tool && (t.connection === undefined || t.connection === w.connection));
+    const allowed = (d.systemTools?.() ?? []).some((t) => t.tool === w.tool && (t.connection === undefined || t.connection === w.connection));
     return unattended(ws, { kind: "system", run: w.run }, sha256(`system:${w.run}:${w.name}`), call, async () =>
       allowed ? undefined : refuse("not_allowed", `${w.connection} ${w.tool} is not a kernel receipt`),
       w.claim ?? null,
@@ -825,7 +826,9 @@ export function createWrites(d: WriteDeps) {
   // the reviewer decide: that reviewer approves it unread, so the write goes as a reversible one would.
   // `app`: an app's call (the apps platform's caller route), as the app's owner agent, signed and recorded as the app and
   // keyed by the app's own request id; `live` re-reads the app's entry wherever the grant is checked.
-  async function moduleWrite(ws: WorkspaceId, w: ToolCall & { module: string; agent: string; authority: Authority; key: string; app?: { name: string; live(tx: Tx): Promise<Refusal | undefined> } }): Promise<ToolResult> {
+  // `gated`: a destructive tool gated in code by its own check, made again right before sending (its owner's `tools.gated`,
+  // listed under the calling module's own `calls`): it goes with no review, its check being the gate.
+  async function moduleWrite(ws: WorkspaceId, w: ToolCall & { module: string; agent: string; authority: Authority; key: string; gated?: boolean; pausedBy?: { key: string; default: boolean } | undefined; app?: { name: string; live(tx: Tx): Promise<Refusal | undefined> } }): Promise<ToolResult> {
     const call = { connection: w.connection, tool: w.tool, args: w.args };
     const authorizeAgent = d.authorizeAgent;
     if (!authorizeAgent) return refuse("not_wired", "module calls are not wired in this build");
@@ -833,10 +836,15 @@ export function createWrites(d: WriteDeps) {
     const check = async (tx: Tx): Promise<Refusal | undefined> => {
       const gone = await w.app?.live(tx);
       if (gone) return gone;
+      // The module's own kill switch (`calls.paused_by`), read at intent and again right before sending.
+      if (w.pausedBy) {
+        const { rows } = await tx.query("select value from core.settings where workspace_id = $1 and key = $2", [ws, w.pausedBy.key]);
+        if ((rows.length ? rows[0]?.value : w.pausedBy.default) === true) return refuse("paused", `${w.module} is paused (${w.pausedBy.key}): its own writes wait for the resume`);
+      }
       const v = await authorizeAgent(tx, ws, { module: w.module, agent: w.agent }, call, w.authority);
       if (v.kind === "refused") return v;
       if (v.access === "read") return refuse("not_a_write", `${w.connection} ${w.tool} is a read`);
-      if (v.access === "destructive" && v.rule !== "none") return refuse("needs_review", `${w.connection} ${w.tool} is destructive: an agent's attempt makes it, where it is reviewed`);
+      if (v.access === "destructive" && v.rule !== "none" && w.gated !== true) return refuse("needs_review", `${w.connection} ${w.tool} is destructive: an agent's attempt makes it, where it is reviewed`);
       // No owner can be asked here: while the install's autonomy holds the write for the owner, a module's own write waits for an agent's attempt.
       if (d.route && (await d.route(tx, ws, v.access)) === "review_then_owner") return refuse("autonomy_holds", `the install's autonomy holds ${w.connection} ${w.tool} for the owner: an agent's attempt makes it`);
       return undefined;

@@ -1,21 +1,23 @@
 // Ask Aiden (⌘J, the top bar): a side panel on the right with Aiden's one continuous chat and its composer. Non-modal: no
 // backdrop, no focus trap, the page stays usable and it stays open across pages. "@Max …" hands the message to Max's chat
-// and the panel shows it. Earlier chats are a plain list, each opened read-only. Open state lives in memory only.
+// and the panel shows it. Its chats are a list (active, settled folded away) with New chat; a chat opens in the panel. Open
+// state lives in memory only.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AgentChat, useMates } from "./ChatPane";
+import { useEvents } from "./events";
+import { AgentChat, Conversation, NewChat, useMates } from "./ChatPane";
+import { ChatList } from "./ChatList";
 import { chatApi, sendRequests } from "./kernel-chat";
 import { SignInRequired } from "./kernel";
 import { QUERIES, chatsQuery, useQuery } from "./queries";
 import { askKey } from "./Shell";
 import { Button, Face, Kbd, SidePanel } from "./ui";
-import { ago } from "./util";
 
 const FRONT = "chief-of-staff";
 // The empty chat's example asks: a schedule in plain words and the library, then the two everyday ones.
 const STARTERS = ["Every weekday at 9, list my overdue tasks", "What can you do?", "What needs me today?", "Hire a teammate…"];
 
-/** The panel's state, outside React: any button, key or page opens it. `agent`: whose chat it shows. */
-const store = { open: false, agent: FRONT, text: "", n: 0, listeners: new Set<() => void>() };
+/** The panel's state, outside React: any button, key or page opens it. `agent`: whose chat it shows; `chat`: one of its other chats, or "new" (none: its channel chat). */
+const store = { open: false, agent: FRONT, chat: null as string | null, text: "", n: 0, listeners: new Set<() => void>() };
 const emit = () => (store.n++, store.listeners.forEach((l) => l()));
 const subscribe = (l: () => void) => (store.listeners.add(l), () => void store.listeners.delete(l));
 
@@ -24,7 +26,7 @@ export function openAsk(opts: { text?: string; toggle?: boolean } = {}): void {
   if (opts.toggle && store.open) store.open = false;
   else {
     store.open = true;
-    if (opts.text) (store.text = opts.text), (store.agent = FRONT);
+    if (opts.text) (store.text = opts.text), (store.agent = FRONT), (store.chat = null);
   }
   emit();
   window.dispatchEvent(new CustomEvent("aidenhq:ask", { detail: opts }));
@@ -38,7 +40,7 @@ export function closeAsk(): void {
 }
 /** For tests: back to a closed panel on Aiden's chat. */
 export function resetAskForTest() {
-  Object.assign(store, { open: false, agent: FRONT, text: "" });
+  Object.assign(store, { open: false, agent: FRONT, chat: null, text: "" });
 }
 export const useAskOpen = () => useSyncExternalStore(subscribe, () => store.open);
 
@@ -60,7 +62,8 @@ function AskPanel({ mobile, go, onSignIn, toast }: Props) {
   const mates = useMates(onSignIn);
   const roster = useQuery(QUERIES.chatAgents, onSignIn).data?.roster ?? [];
   const agent = roster.find((r) => r.key === store.agent) ?? { key: store.agent, name: store.agent === FRONT ? "Aiden" : store.agent };
-  const earlier = useQuery(chatsQuery(agent.key), onSignIn).data?.earlier ?? [];
+  const chats = useQuery(chatsQuery(agent.key), onSignIn);
+  useEvents(["chat"], chats.reload);
   const close = useCallback(() => {
     store.open = false;
     emit();
@@ -92,6 +95,7 @@ function AskPanel({ mobile, go, onSignIn, toast }: Props) {
       throw e;
     }
     store.agent = to.key;
+    store.chat = null;
     setHistory(false);
     emit();
     return true;
@@ -99,10 +103,12 @@ function AskPanel({ mobile, go, onSignIn, toast }: Props) {
 
   const job = agent.key === FRONT ? "Chief of staff · knows your whole team" : "Teammate";
   const historyBtn = (
-    <Button variant="quiet" aria-label={history ? "Back to the chat" : "Earlier chats"} aria-pressed={history} title={history ? "Back to the chat" : "Earlier chats"} onClick={() => setHistory(!history)}>
+    <Button variant="quiet" aria-label={history ? "Back to the chat" : "Chats"} aria-pressed={history} title={history ? "Back to the chat" : "Chats"} onClick={() => setHistory(!history)}>
       <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
     </Button>
   );
+  /** Shows one of the agent's chats in the panel (`null`: its channel chat; "new": a chat to start). */
+  const show = (chat: string | null) => ((store.chat = chat), setHistory(false), emit());
   // A prefilled message (openAsk({ text })) seeds the composer once; it then lives in the saved draft, so edits survive a remount.
   // It is Aiden's composer that takes it, once: after that the draft is the truth (a remount, or Max's composer, gets none).
   const seed = useRef({ text: "", n: 0, last: "", used: false });
@@ -121,28 +127,24 @@ function AskPanel({ mobile, go, onSignIn, toast }: Props) {
         face={<Face seed={agent.key} size={32} label={agent.name} />}
         headerActions={
           <>
-            {agent.key !== FRONT && <Button size="sm" variant="quiet" onClick={() => ((store.agent = FRONT), setHistory(false), emit())}>Back to Aiden</Button>}
+            {agent.key !== FRONT && <Button size="sm" variant="quiet" onClick={() => ((store.agent = FRONT), (store.chat = null), setHistory(false), emit())}>Back to Aiden</Button>}
+            {store.chat && !history && <Button size="sm" variant="quiet" onClick={() => show(null)}>Main chat</Button>}
             {historyBtn}
           </>
         }
       >
         {history ? (
           <div className="ask-history">
-            {earlier.length ? (
-              <ul className="ask-list">
-                {earlier.map((c) => (
-                  <li key={c.task.id}>
-                    <a className="ask-row lift" href={`#/agents/t/${agent.key}/c/${c.task.id}`} onClick={() => (setHistory(false), mobile && close())}>
-                      <b>{c.task.title}</b>
-                      <time>{ago(c.updatedAt)}</time>
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="ask-empty">No earlier chats with {agent.name}.</p>
-            )}
+            <div className="ask-history-head">
+              <b>Chats with {agent.name}</b>
+              <Button size="sm" onClick={() => show("new")}>New chat</Button>
+            </div>
+            {chats.data ? <ChatList agent={agent.key} chats={chats.data} href={(task) => `#/agents/t/${agent.key}/c/${task}`} onPick={(task) => show(task)} selected={store.chat ?? chats.data.current ?? undefined} /> : chats.error ? <p className="ask-empty">Couldn't load the chats: {chats.error}</p> : <p className="ask-empty">Loading…</p>}
           </div>
+        ) : store.chat === "new" ? (
+          <NewChat key={`new:${agent.key}`} agent={agent} mobile={mobile} mates={mates} onSignIn={onSignIn} started={(task) => show(task)} />
+        ) : store.chat ? (
+          <Conversation key={store.chat} task={store.chat} agent={agent} mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact intercept={intercept} />
         ) : (
           <AgentChat key={agent.key} agent={agent} mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact intercept={intercept} seed={{ text: seeded.text, n: seeded.n }} onSeeded={onSeeded} starters={agent.key === FRONT ? STARTERS : undefined} empty={agent.key === FRONT ? <>Ask about anything your team is doing, or hand Aiden something to take off your plate. Start with @ to talk to a teammate. <Kbd>{askKey}</Kbd> opens and closes this.</> : undefined} />
         )}

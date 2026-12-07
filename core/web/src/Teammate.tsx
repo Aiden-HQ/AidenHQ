@@ -1,9 +1,10 @@
-// A teammate's page (#/agents/<key>[/c/<chat>]): who it is and what it is doing, its one continuous chat (the thread of its chat task)
-// beside a side column: what it does, its model, recent work and the agents behind it. Earlier chats are closed tasks, opened
-// read-only at #/agents/<key>/c/<chat>. Rename, Pause and the model are on the agent's own page.
+// A teammate's page (#/agents/t/<key>[/c/<chat>|/c/new]): who it is and what it is doing, its chat beside a side column: what it does,
+// its model, its chats (active and settled, with New chat), recent work and the agents behind it. The page opens on the channel
+// chat; any other chat is at /c/<chat>, and /c/new starts one. Rename, Pause and the model are on the agent's own page.
 import { useCallback, useEffect, useState } from "react";
-import { useLive } from "./events";
-import { AgentChat, EarlierChat, useMates } from "./ChatPane";
+import { useEvents, useLive } from "./events";
+import { AgentChat, Conversation, NewChat, useMates } from "./ChatPane";
+import { ChatList } from "./ChatList";
 import { SignInRequired } from "./kernel";
 import { agentsApi, takesChat, teammateOf, type AgentPage, type RosterAgent } from "./kernel-agents";
 import { QUERIES, chatsQuery, useQuery } from "./queries";
@@ -69,6 +70,7 @@ function Mate({ a, roster, chat, text, go, onSignIn, toast, mobile }: { a: Roste
       <div className="mate-grid">
         <ChatCard key={text ?? ""} a={a} chat={chat} text={text} go={go} onSignIn={onSignIn} toast={toast} mobile={mobile} />
         <aside className="mate-side" aria-label={`About ${a.name}`}>
+          <ChatsCard a={a} current={chat} />
           {card?.sample && (
             <SectionCard title={`What ${a.name} does`}>
               <p className="mate-p">{card.sample}</p>
@@ -79,7 +81,6 @@ function Mate({ a, roster, chat, text, go, onSignIn, toast, mobile }: { a: Roste
           </SectionCard>
           <TeammateReach name={a.name} />
           <RecentWork page={page} error={pageError} name={a.name} />
-          <Earlier a={a} current={chat} />
           {staff.length > 0 && (
             <Card>
               <Disclosure summary={`Team behind ${a.name} (${staff.length})`}>
@@ -93,7 +94,7 @@ function Mate({ a, roster, chat, text, go, onSignIn, toast, mobile }: { a: Roste
   );
 }
 
-/** The chat: the agent's one continuous chat, or an earlier one read only (`#/agents/<key>/c/<chat>`). */
+/** The chat: the agent's channel chat, another of its chats (`/c/<chat>`), or a new one (`/c/new`). */
 function ChatCard({ a, chat, text, go, onSignIn, toast, mobile }: { a: RosterAgent; chat?: string; text?: string; go: (h: string) => void; onSignIn: () => void; toast: Toast; mobile: boolean }) {
   const agent = { key: a.key, name: a.name };
   const mates = useMates(onSignIn);
@@ -102,8 +103,16 @@ function ChatCard({ a, chat, text, go, onSignIn, toast, mobile }: { a: RosterAge
   const [prefill, setPrefill] = useState(text ?? "");
   const seeded = () => (setPrefill(""), history.replaceState(null, "", location.hash.split("?")[0]));
   return (
-    <SectionCard title="Chat" meta={chat ? "An earlier chat, read only." : undefined} action={chat ? <a href={`#/agents/t/${a.key}`}>Back to the chat</a> : undefined} flush>
-      <div className="mate-chat">{chat ? <EarlierChat key={chat} task={chat} {...props} /> : <AgentChat {...props} seed={text ? { text: prefill, n: 1 } : undefined} onSeeded={seeded} />}</div>
+    <SectionCard title="Chat" action={chat ? <a href={`#/agents/t/${a.key}`}>Back to the main chat</a> : undefined} flush>
+      <div className="mate-chat">
+        {chat === "new" ? (
+          <NewChat key="new" agent={agent} mobile={mobile} mates={mates} onSignIn={onSignIn} started={(task) => go(`#/agents/t/${a.key}/c/${task}`)} />
+        ) : chat ? (
+          <Conversation key={chat} task={chat} {...props} />
+        ) : (
+          <AgentChat {...props} seed={text ? { text: prefill, n: 1 } : undefined} onSeeded={seeded} />
+        )}
+      </div>
     </SectionCard>
   );
 }
@@ -136,20 +145,13 @@ function RecentWork({ page, error, name }: { page: AgentPage | null; error: stri
   );
 }
 
-/** Earlier chats: closed tasks, each opened read-only. */
-function Earlier({ a, current }: { a: RosterAgent; current?: string }) {
-  const earlier = useQuery(chatsQuery(a.key)).data?.earlier ?? [];
-  if (!earlier.length) return null;
+/** The agent's chats, active and settled, and the New chat button. */
+function ChatsCard({ a, current }: { a: RosterAgent; current?: string }) {
+  const chats = useQuery(chatsQuery(a.key));
+  useEvents(["chat"], chats.reload);
   return (
-    <SectionCard title="Earlier chats">
-      <ul className="mate-work">
-        {earlier.map((c) => (
-          <li key={c.task.id}>
-            <a href={`#/agents/t/${a.key}/c/${c.task.id}`} aria-current={c.task.id === current ? "page" : undefined} title={c.task.title}>{c.task.title}</a>
-            <time>{ago(c.updatedAt)}</time>
-          </li>
-        ))}
-      </ul>
+    <SectionCard title="Chats" action={<a className="btn" href={`#/agents/t/${a.key}/c/new`}>New chat</a>}>
+      {chats.data ? <ChatList agent={a.key} chats={chats.data} href={(task) => `#/agents/t/${a.key}/c/${task}`} selected={current ?? chats.data.current ?? undefined} /> : chats.error ? <p className="muted">Couldn't load the chats: {chats.error}</p> : <SkeletonLines lines={3} />}
     </SectionCard>
   );
 }

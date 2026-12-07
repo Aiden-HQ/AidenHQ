@@ -32,7 +32,7 @@ const run = async (cwd: string, ...cmd: string[]) => {
 const git = (cwd: string, ...args: string[]) => run(cwd, "git", ...args);
 
 type Rig = Awaited<ReturnType<typeof setup>>;
-async function setup(o: { kernelWiring?: boolean; facts?: PublishFacts; codeHost?: (local: CodeHost) => CodeHost; securityPrs?: (repo: string) => boolean | undefined; review?: "approve" | "reject" } = {}) {
+async function setup(o: { kernelWiring?: boolean; facts?: PublishFacts; codeHost?: (local: CodeHost) => CodeHost; securityPrs?: (repo: string) => boolean | undefined; review?: "approve" | "reject"; holders?: string[] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "p6d-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const remotes = join(dir, "codehost-local");
@@ -66,7 +66,7 @@ async function setup(o: { kernelWiring?: boolean; facts?: PublishFacts; codeHost
   const reviewed: unknown[] = [];
   const unlisted = new Set<string>();
   const scope = { listed: (repo: string) => repo.startsWith("local/") && !unlisted.has(repo), agentsOrgs: () => [] };
-  const publish = { instanceRepo: () => "local/instance", productRepo: () => undefined, platform: () => false, securityPrs: o.securityPrs ?? (() => undefined), holderTools: () => ["security.finding_verdict"] };
+  const publish = { instanceRepo: () => "local/instance", productRepo: () => undefined, platform: () => false, securityPrs: o.securityPrs ?? (() => undefined), holderTools: () => o.holders ?? ["security.finding_verdict"] };
   // The release kernel's own wiring: the same options `runKernel` builds from its environment (launcher address and key file, local code host
   // under the data dir, publish facts), instead of the literal ones.
   const keyFile = join(dir, "launcher-key");
@@ -334,10 +334,14 @@ test("tier 1 pushes go to the reviewer", async () => {
   expect(await tip(r, branch)).toBeNull();
 }, 60_000);
 
-test("security work publishes only where security fixes open PRs", async () => {
-  const r = await setup({ securityPrs: (repo) => (repo === "local/instance" ? true : false) });
+for (const off of [false, true])
+test(`security work publishes only where security fixes open PRs${off ? ", also while the module that declared the rule is off" : ""}`, async () => {
+  const r = await setup({ securityPrs: (repo) => (repo === "local/instance" ? true : false), ...(off ? { holders: [] } : {}) });
   const sec = await r.x.agent("security-watch");
+  // The rule as the security module declared it when it last loaded; off, no loaded module names it and its grant is retracted.
+  if (off) await r.x.db.owner.pool.query("insert into core.publish_scopes (workspace_id, module, holder_tool) values ($1, 'security', 'security.finding_verdict')", [r.x.ws]);
   await r.x.tx((x) => grant(x, sec, "security", "finding_verdict"));
+  if (off) await r.x.db.owner.pool.query("delete from core.grants where workspace_id = $1 and agent_id = $2", [r.x.ws, sec]);
   const p = await pusher(r);
   // A child of a task the security agent created: security work, whoever does it.
   const parent = await r.x.tx((x) => createTask(x, { title: "finding", assignee: { agent: p.agent }, by: { kind: "agent", agent: sec, attempt: AttemptId.parse("a-1") }, authority: "owner" }));

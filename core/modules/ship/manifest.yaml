@@ -52,11 +52,12 @@ settings:
 provides: [publish_facts]
 migrations: true
 worker: { entry: src/worker.ts }
-# Ship's own reads outside an attempt. A merge is destructive, so the subscriber files it as a task for Ship's agent, whose
-# attempt is reviewed; the code host re-checks the PR at the head it names.
+# Ship's own calls outside an attempt. The merge is the code host's gated write (`tools.gated`): its merge rule at the head
+# Ship names is checked at intent and again right before sending, so it goes with no agent and no review.
 calls:
   as: ship
-  github: [pr_state]
+  paused_by: ship_paused
+  github: [pr_state, pr_merge]
   code_review: [code_review_gate]
   github_official: [list_repository_collaborators]
 agents:

@@ -14,7 +14,7 @@ import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, reviewWr
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { validZone } from "../schedule/index.ts";
 import { importBody } from "../cutover/index.ts";
-import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
+import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
 import { checkResult, CODE, codePush, codeSession, gitCache, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type SessionHarness } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
@@ -23,14 +23,18 @@ import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { SandboxOpts } from "./computers.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 import { bindAppHostFns, retireApps, type AppsHost } from "./apps.ts";
+import { bindAppDataHostFns } from "./apps-data.ts";
+import { mountAppRequests } from "./app-requests.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
 import { bindCodeHostFns, moduleFacts, securityPrsFrom } from "./codehost.ts";
 
 export { declsOf, type BoardOpts } from "./board.ts";
 export { retireApps, type AppImages } from "./apps.ts";
+export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app-api.ts";
+export type { AppTransport } from "./apps-data.ts";
 // The launcher's deploy port, for the kernel entry to bind (only loop and runtime import the sandbox module).
-export { launcherApps } from "../sandbox/index.ts";
+export { launcherApps, launcherClient, launcherJobs } from "../sandbox/index.ts";
 export { workerSourceCalls } from "./sources.ts";
 export { moduleFacts, securityPrsFrom } from "./codehost.ts";
 
@@ -92,7 +96,7 @@ type CoreDeps = {
   // runs on its worker. Absent both, no source runs.
   // The apps platform's deploy port (the launcher's `app` kind), its image builder and the app-facing caller address;
   // absent, the `apps.*` host functions are not registered and no app runs.
-  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl">;
+  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl" | "transport" | "jobs" | "renderImage" | "lookup">;
   sources?: {
     ws: WorkspaceId;
     loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: { react?: string | undefined } }[];
@@ -299,6 +303,9 @@ export async function startCore(
   }
   const srcCfg = deps.sources ?? (host && deps.modules ? { ws: host.registry.ws, vault: deps.modules.vault, calls: workerSourceCalls(host), loaded: [] } : undefined);
   const schemaDeps = srcCfg ? { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store, vault: srcCfg.vault } : undefined;
+  if (host && deps.apps && deps.modules && schemaDeps) {
+    bindAppDataHostFns(host, { ws: host.registry.ws, store, vault: deps.modules.vault, port: deps.apps.port, reader: warehouseReader(schemaDeps), ...(deps.apps.transport ? { transport: deps.apps.transport } : {}) });
+  }
   if (srcCfg && schemaDeps) {
     for (const l of srcCfg.loaded) {
       const decl = await applySchema(schemaDeps, srcCfg.ws, l.module, l.decl);
@@ -310,7 +317,7 @@ export async function startCore(
   }
   const channels = (): Channel[] =>
     host
-      ? [...host.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) => (c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true }] : [])))
+      ? [...host.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) => (c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true, ...(c.channel.typing ? { typing: c.channel.typing } : {}), ...(c.channel.unpaired ? { unpaired: c.channel.unpaired } : {}) }] : [])))
       : (deps.notices?.channels ?? []);
   // The runner runs wherever sources can load, even with none loaded yet: a module the owner turns on live brings its own.
   const runSources = srcCfg;
@@ -327,11 +334,17 @@ export async function startCore(
     const src = [...sourceList.values()].find((x) => x.connection === connection && x.summon);
     return src?.summon ? { src, react: src.summon.react } : undefined;
   };
-  // Kernel receipts: the caller's, each source's summon reaction and every channel's notice transport.
-  const systemTools = [
+  // Kernel receipts: the caller's, each source's summon reaction and every channel's notice transport, typing and
+  // unpaired line.
+  // The summon reactions are this start's (a module reload keeps them); the channels' are read at each write, so a
+  // channel turned on live can send.
+  const startReceipts = [
     ...(deps.systemTools ?? []),
     ...[...sourceList.values()].flatMap((x) => (x.summon?.react ? [{ connection: x.connection, tool: x.summon.react }] : [])),
-    ...channels().map((c) => ({ connection: c.connection, tool: c.tool })),
+  ];
+  const systemTools = () => [
+    ...startReceipts,
+    ...channels().flatMap((c) => [c.tool, c.typing, c.unpaired].flatMap((tool) => (tool ? [{ connection: c.connection, tool }] : []))),
   ];
   const summonCheck: SourceCalls["summonCheck"] = runSources ? (...a) => runSources.calls.summonCheck(...a) : async () => {
     throw new Error("no source runs in this build");
@@ -352,7 +365,7 @@ export async function startCore(
         gate: deps.gate ?? settings.gate,
         route: settings.route,
         ports: tools,
-        ...(systemTools.length ? { systemTools } : {}),
+        systemTools,
         authorize: async (tx, ref, call) => authorize(tx, ref, call, await limits(tx, ref.ws)),
         authorizeAgent: async (tx, ws, by, call, authority) => authorizeAgent(tx, ws, by, call, authority, await limits(tx, ws)),
         signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE),
@@ -480,7 +493,7 @@ export async function startCore(
     for (const l of await hostSources(host, schemaDeps, host.registry.ws, changed)) {
       const { summon, ...rest } = l;
       // A reaction-less summon needs no receipt; a reaction must be one of this start's.
-      const receipt = summon && reactionAllowed(host, l) && (summon.react === undefined || systemTools.some((t) => t.connection === l.connection && t.tool === summon.react));
+      const receipt = summon && reactionAllowed(host, l) && (summon.react === undefined || startReceipts.some((t) => t.connection === l.connection && t.tool === summon.react));
       const src = receipt ? l : rest;
       sourceList.set(l.decl.name, src);
       added.push(src);
@@ -614,6 +627,7 @@ export async function startCore(
       write: (call) => w.moduleWrite(ws, call),
       effectKey: appEffectKey,
     });
+    if (gateDeps) mountAppRequests(http, { fromGate: gate.isGate, gate: gateDeps, host, work });
   }
   const reader = runSources && schemaDeps ? sourceReader(schemaDeps) : undefined;
   const listeners = gatedListeners?.listeners;

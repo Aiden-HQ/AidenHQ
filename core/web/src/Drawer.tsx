@@ -9,6 +9,7 @@ import { useEvents } from "./events";
 import { BUCKETS, numberOf, prefixOf, tasksApi, type Board, type IssueView, type TaskPlan } from "./kernel-tasks";
 import { assignable, personOf, shortName } from "./own-tasks";
 import { ScheduleField, specFromWords } from "./ScheduleField";
+import { SideChat } from "./SideChat";
 import { cronText } from "./settings-format";
 import { LaterButton, MergeButton, TaskBody } from "./Tasks";
 import type { TasksState, Toast } from "./tasks-state";
@@ -19,7 +20,7 @@ import { ago, fileSize, when } from "./util";
 const MAX_FILE = 25 * 1024 * 1024;
 const DEFAULT_TIME = 9 * 60;
 
-export function TaskPage({ refId, t, onClose, toast, mobile }: { refId: string; t: TasksState; onClose: () => void; toast: Toast; mobile: boolean }) {
+export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId: string; t: TasksState; onClose: () => void; onSignIn: () => void; toast: Toast; mobile: boolean }) {
   const [issue, setIssue] = useState<IssueView | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -95,6 +96,7 @@ export function TaskPage({ refId, t, onClose, toast, mobile }: { refId: string; 
           {issue && (
             <div className="tk-d">
               <h2 className="tk-title">{issue.title}</h2>
+              {issue.asideOf && <p className="tk-dwait calm">A side chat about <a href={`#/t/${issue.asideOf.id}`}>{issue.asideOf.title}</a></p>}
               {issue.mergedInto && <p className="tk-dwait calm">Merged into <a href={`#/t/${issue.mergedInto.identifier}`}>{issue.mergedInto.title}</a></p>}
               {issue.waiting?.toOwner && <p className="tk-dwait">{issue.waiting.kind === "decision" ? "A card waits on you" : issue.waiting.kind === "delivery" ? "Did it arrive? Say on Home" : "Waiting on your reply"} · {ago(issue.waiting.since)}</p>}
               <dl className="tk-fields">
@@ -125,6 +127,7 @@ export function TaskPage({ refId, t, onClose, toast, mobile }: { refId: string; 
                   </ul>
                 </section>
               )}
+              {!issue.asideOf && <SideChat key={issue.id} issue={issue} mobile={mobile} go={(h) => (location.hash = h)} onSignIn={onSignIn} toast={toast} onChanged={() => void load()} />}
               <TaskBody issue={issue} prefix={prefixOf(board)} toast={toast} onChanged={() => void load().then(() => t.reload())} />
             </div>
           )}
