@@ -30,7 +30,7 @@ export type Share = z.infer<typeof Share>;
 /** Legacy's gate as it enforced each shared app (data/gate/accounts.json): its default and each person's role, resolved. */
 type Effective = { default: string; roles: Record<string, string> };
 /** What legacy held of its apps, besides the host's facts. */
-type LegacyApps = { names: string[]; shares: Record<string, Share>; panels: string[]; roles: Record<string, number>; gate: Record<string, Effective> };
+type LegacyApps = { names: string[]; shares: Record<string, Share>; panels: string[]; roles: Record<string, number>; gate: Record<string, Effective>; stored?: Record<string, Record<string, string>>; remote?: Record<string, string> };
 
 /** One app's plan: where it is shared, which secrets and which volume carry, and why the rest does not. */
 export const AppPlan = z.object({
@@ -82,6 +82,8 @@ export function appsPlan(declared: Map<string, AppDecl>, legacy: LegacyApps, hos
       }
     }
     if (legacy.panels.includes(app)) plan.not.push("its panel pin: the new Board lists every app on its apps page");
+    const remote = legacy.remote?.[app];
+    if (remote) plan.not.push(`its volumes: legacy ran it on the Docker host ${remote}, which the cutover does not reach, so copy its data into the app's /data by hand`);
     for (const key of keys) {
       if (key.startsWith("AIDENHQ_")) plan.not.push(`secret ${key}: the platform's own, made again when the app starts`);
       else if (d.database && key.endsWith("DATABASE_URL")) plan.not.push(`secret ${key}: the new core gives the app its own database login`);
@@ -117,7 +119,7 @@ export function planLine(p: AppPlan): string {
 export const APPS_REGISTRY = "config/apps.modules.yaml";
 /** Legacy's gate's account map: each shared app's default and roles as it enforced them (a retired role resolved to blocked). */
 export const GATE_ACCOUNTS = "data/gate/accounts.json";
-const Registry = z.object({ apps: z.array(z.object({ name: z.string(), share: Share.nullable().optional(), panel: z.unknown().optional() }).loose()).nullable().optional() }).loose();
+const Registry = z.object({ apps: z.array(z.object({ name: z.string(), host: z.string().optional(), share: Share.nullable().optional(), panel: z.unknown().optional() }).loose()).nullable().optional() }).loose();
 const GateFile = z.object({ apps: z.record(z.string(), z.object({ default: z.string(), roles: z.record(z.string(), z.string()).default({}) })).default({}) }).loose();
 const AUTH_DB = "data/kernel/auth/auth.db";
 const APPS_DB = "data/apps-mcp/apps-mcp.sqlite";
@@ -128,17 +130,25 @@ export function legacyApps(root: string): LegacyApps {
   const shares: Record<string, Share> = {};
   const panels: string[] = [];
   const names = new Set<string>();
+  const remote: Record<string, string> = {};
   for (const a of registry.apps ?? []) {
     names.add(a.name);
+    if (a.host && a.host !== "local") remote[a.name] = a.host;
     if (a.share) shares[a.name] = a.share;
     if (a.panel !== undefined && a.panel !== null) panels.push(a.name);
   }
   const gateText = file(GATE_ACCOUNTS);
   const gate = GateFile.parse(gateText ? JSON.parse(gateText) : {}).apps;
   const roles: Record<string, number> = {};
+  const stored: Record<string, Record<string, string>> = {};
   const auth = openSqlite(root, AUTH_DB);
   try {
-    if (auth?.tables().includes("app_roles")) for (const r of auth.rows(z.object({ app: z.string(), n: z.number() }), "select app, count(*) n from app_roles group by app")) (names.add(r.app), (roles[r.app] = r.n));
+    if (auth?.tables().includes("app_roles"))
+      for (const r of auth.rows(z.object({ app: z.string(), email: z.string(), role: z.string() }), "select app, email, role from app_roles")) {
+        names.add(r.app);
+        roles[r.app] = (roles[r.app] ?? 0) + 1;
+        (stored[r.app] ??= {})[r.email.trim().toLowerCase()] = r.role;
+      }
     if (auth?.tables().includes("app_defaults")) for (const r of auth.rows(z.object({ app: z.string() }), "select app from app_defaults")) names.add(r.app);
   } finally {
     auth?.close();
@@ -149,7 +159,7 @@ export function legacyApps(root: string): LegacyApps {
   } finally {
     platform?.close();
   }
-  return { names: [...names].sort(), shares, panels, roles, gate };
+  return { names: [...names].sort(), shares, panels, roles, gate, stored, remote };
 }
 
 /** The apps the release's own modules declare: the dry run's view (the held kernel answers from the apps it loaded). */
@@ -217,10 +227,13 @@ export async function importApps(ctx: StepCtx): Promise<Counts> {
     counts.imported++;
     const landed: AppPlan = { ...p, not: [...p.not] };
     if (p.share?.host) landed.share = await shareApp(ctx, p.app, p.share, landed.not);
-    // Legacy's gate resolved each person's role and the default against the app's own roles: what it enforced is what carries.
-    const gate = legacy.gate[p.app];
-    for (const [email, role] of Object.entries(gate?.roles ?? {}))
-      await ctx.store.pool.query("update core.app_roles set role = $4 where workspace_id = $1 and app = $2 and email = $3 and role <> $4", [ctx.ws, p.app, email.trim().toLowerCase(), role]);
+    // A role legacy's gate enforced as blocked (the app had retired it) is blocked here too; only a row still holding the role
+    // legacy stored is changed, so nothing set on the new core since is undone, and no role is ever raised.
+    for (const [email, role] of Object.entries(legacy.gate[p.app]?.roles ?? {})) {
+      const was = legacy.stored?.[p.app]?.[email.trim().toLowerCase()];
+      if (role === "blocked" && was && was !== "blocked")
+        await ctx.store.pool.query("update core.app_roles set role = 'blocked' where workspace_id = $1 and app = $2 and email = $3 and role = $4", [ctx.ws, p.app, email.trim().toLowerCase(), was]);
+    }
     landed.secrets = [];
     for (const key of p.secrets) {
       const r = await carrySecret(ctx, p.app, key);
@@ -240,7 +253,7 @@ async function shareApp(ctx: StepCtx, app: string, s: Share, not: string[]): Pro
        on conflict (workspace_id, app) do update set
          host = coalesce(core.app_access.host, excluded.host),
          aud = case when core.app_access.host is null or core.app_access.host = excluded.host then coalesce(core.app_access.aud, excluded.aud) else core.app_access.aud end,
-         default_role = case when core.app_access.host is null or core.app_access.host = excluded.host then coalesce($5, core.app_access.default_role) else core.app_access.default_role end
+         default_role = case when core.app_access.host is null then coalesce($5, core.app_access.default_role) else core.app_access.default_role end
        returning host, aud, default_role`,
       [ctx.ws, app, s.host, s.aud ?? null, s.default_role ?? null],
     );

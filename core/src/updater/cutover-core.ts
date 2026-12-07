@@ -3,7 +3,7 @@
 // The two installs share the compose project `aidenhq`, so before reopen only `postgres` and `kernel` are ever named (never a bare
 // `up`, `stop` or `down`, never `--remove-orphans`), Docker's daemon.json is left alone (its runsc runtime is legacy's computers'),
 // and the vault is the new core's own (`aidenhq-core-vault*`) without Docker requiring it yet.
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, writeSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type CoreManifest, type UpdaterState } from "./decide.ts";
 import { APP_HOST_ENV, type AppHostFacts, AppsPlanOut, type Connections } from "./decide-cutover.ts";
@@ -37,7 +37,9 @@ export type CutoverPaths = {
  * services are ever named, never a bare `up`, `stop` or `down`.
  */
 export interface CoreSide {
-  disk(): Promise<{ free: number; total: number }>;
+  disk(): Promise<{ free: number; total: number; dev: number }>;
+  /** Docker's data root's filesystem (where app volumes live), read only. */
+  dockerDisk(): Promise<{ free: number; total: number; dev: number }>;
   /** New-core data is on this host (an install's state.json, or a database a layout started). */
   installed(): Promise<boolean>;
   /** The new vault's file, or null. */
@@ -209,7 +211,12 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       let at = paths.data;
       while (!existsSync(at)) at = dirname(at);
       const f = statfsSync(at);
-      return { free: f.bavail * f.bsize, total: f.blocks * f.bsize };
+      return { free: f.bavail * f.bsize, total: f.blocks * f.bsize, dev: statSync(at).dev };
+    },
+    async dockerDisk() {
+      const at = (await ok(["docker", "info", "-f", "{{.DockerRootDir}}"], "finding Docker's data root")).out.trim();
+      const f = statfsSync(at);
+      return { free: f.bavail * f.bsize, total: f.blocks * f.bsize, dev: statSync(at).dev };
     },
     // Any new-core data on the host counts, not only a finished install's state.json.
     async installed() {

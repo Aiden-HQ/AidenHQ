@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
+import { checkedProblems, DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
 import { TARGET, h, memFs } from "./world.ts";
 
 const ROOT = "/home/owner/aidenhq";
@@ -146,7 +146,8 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     legacyVault: () => call("core.legacyVault", () => undefined),
     unstage: () => call("core.unstage", () => undefined),
     exposure: () => call("core.exposure", () => undefined),
-    disk: () => call("core.disk", () => ({ free: 500e9, total: 1000e9 })),
+    disk: () => call("core.disk", () => ({ free: 500e9, total: 1000e9, dev: 1 })),
+    dockerDisk: () => call("core.dockerDisk", () => ({ free: 500e9, total: 1000e9, dev: 1 })),
     installed: () => call("core.installed", () => C.installed),
     vaultRead: (n) => call(`core.vaultRead ${n}`, () => C.vault.get(n) ?? null),
     vaultWrite: (n, t) => call(`core.vaultWrite ${n}`, () => void C.vault.set(n, t)),
@@ -212,7 +213,7 @@ function setup(w = world()) {
 }
 const opts = { release: TARGET, manifestSha256: h("9"), owner: "owner@example.com" };
 // The calls `checked` and the dry run make that only read.
-const READS = /^(legacy\.(containers|unitNames|sizes|status|warehouseReadOnly|appHost)|core\.(disk|installed|layoutMark|appsPlan))$/;
+const READS = /^(legacy\.(containers|unitNames|sizes|status|warehouseReadOnly|appHost)|core\.(disk|dockerDisk|installed|layoutMark|appsPlan))$/;
 const PHASES_BEFORE = ["installed", "precopied", "frozen", "imported", "ingress_stopped", "verified"] as const;
 // The call each phase makes that a test fails to force a rollback from that phase.
 const FAIL_IN: Record<(typeof PHASES_BEFORE)[number], string> = {
@@ -614,6 +615,19 @@ describe("legacy units", () => {
     for (const k of KEPT_UNITS) expect(LEGACY_UNITS).not.toContain(k);
     expect(unknownUnits([...KEPT_UNITS, "aidenhq-ci-runner@4.service", "aidenhq-apply-1733.service", "aidenhq-apply-recover.service"])).toEqual([]);
     expect(unknownUnits(["aidenhq-graduation-core.service"])).toEqual(["aidenhq-graduation-core.service"]);
+  });
+});
+
+describe("the disk preflight", () => {
+  const facts = (docker: { free: number; dev: number }) => ({
+    units: [], disk: { free: 500e9, total: 1000e9, dev: 1 }, dockerDisk: { total: 100e9, ...docker }, sizes: { warehouse: 1e9, paperclip: 0, data: 1e9, logs: 0, volumes: 20e9 },
+    coreInstalled: false, dataElsewhere: null, frozen: false, warehouseReadOnly: false, clashes: [], containers: [],
+  });
+  test("app volumes are checked against Docker's own filesystem when it is another one", () => {
+    expect(checkedProblems(facts({ free: 10e9, dev: 2 }))).toEqual([expect.stringContaining("not enough disk for the apps' volumes on Docker's filesystem")]);
+    expect(checkedProblems(facts({ free: 50e9, dev: 2 }))).toEqual([]);
+    // One filesystem: the volumes count with the rest, and Docker's own free space is not asked again.
+    expect(checkedProblems(facts({ free: 10e9, dev: 1 }))).toEqual([]);
   });
 });
 

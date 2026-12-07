@@ -40,7 +40,7 @@ const recOf = (s: CutoverState): LegacyRecord => s.legacy ?? { units: [], contai
 // The release's own Postgres image runs psql and pg_dump against legacy's databases.
 const pgImage = (s: CutoverState) => s.to.images.postgres ?? "";
 
-type FactsDeps = { legacy: LegacyHost; core: Pick<CoreSide, "disk" | "installed" | "layoutMark"> };
+type FactsDeps = { legacy: LegacyHost; core: Pick<CoreSide, "disk" | "dockerDisk" | "installed" | "layoutMark"> };
 /** The core on this host is this verb's: its vault names the attempt (`coreLeft`) that laid it out. */
 const ours = async (core: Pick<CoreSide, "layoutMark">, ids: (string | null)[]) => {
   const mark = await core.layoutMark();
@@ -51,6 +51,7 @@ async function facts(d: FactsDeps, coreLeft: string | null) {
   return {
     units: await d.legacy.unitNames(),
     disk: await d.core.disk(),
+    dockerDisk: await d.core.dockerDisk(),
     sizes: await d.legacy.sizes(),
     coreInstalled: (await d.core.installed()) && !(await ours(d.core, [coreLeft])),
     dataElsewhere: await d.legacy.dataElsewhere(),

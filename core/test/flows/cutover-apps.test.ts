@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { appsPlan, importLegacy, legacyApps, manifestApps, planLine, verifyImport } from "../../src/cutover/index.ts";
 import { manifestOf } from "../cutover-credentials.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { importedWorld, type Imported } from "../cutover-world.ts";
+import { AUTH, importedWorld, type Imported } from "../cutover-world.ts";
 
 setDefaultTimeout(60_000);
 
@@ -56,6 +56,11 @@ describe("the apps plan", () => {
     expect(by("gone").not).toEqual(["no enabled module of the new core declares this app, so it does not start: 1 secret, its volume (kept on the host), its roles not carried"]);
   });
 
+  test("an app legacy ran on another Docker host is named: its volume is out of reach", () => {
+    const [p] = appsPlan(declared, { names: ["notes"], shares: {}, panels: [], roles: {}, gate: {}, remote: { notes: "edge-box" } }, { secrets: [], volumes: [] });
+    expect(p?.not).toContain("its volumes: legacy ran it on the Docker host edge-box, which the cutover does not reach, so copy its data into the app's /data by hand");
+  });
+
   test("two volumes for one app are not guessed at", () => {
     const [p] = appsPlan(declared, { names: ["notes"], shares: {}, panels: [], roles: {}, gate: {} }, { secrets: [], volumes: [{ app: "notes", name: "a", kind: "volume", target: "/a" }, { app: "notes", name: "b", kind: "volume", target: "/b" }] });
     expect(p?.copy).toBeNull();
@@ -77,6 +82,8 @@ test("legacy's apps are read from the registry its platform served, its gate's a
     panels: ["notes"],
     roles: { notes: 2, "roles-only": 1 },
     gate: { notes: { default: "member", roles: { "B@x.test": "blocked" } } },
+    stored: { notes: { "a@x.test": "member", "b@x.test": "editor" }, "roles-only": { "c@x.test": "member" } },
+    remote: {},
   });
   const m = manifestOf("protocol: 2\nname: notes\ntitle: Notes\ndescription: test\napps:\n  - { name: notes, owner: app-maintainer, description: Notes, stateful: true, secrets: [API_KEY] }\n");
   expect(manifestApps([m]).get("notes")).toEqual({ module: "notes", stateful: true, database: false, secrets: ["API_KEY"] });
@@ -93,13 +100,15 @@ async function carry() {
   const i = open;
   write(join(i.src.root, "config/apps.modules.yaml"), "apps:\n  - { name: notes, share: { host: notes.example.test, aud: aud-1, default_role: member } }\n  - { name: dash, share: { host: dash.example.test, default_role: member } }\n  - { name: gone, share: { host: gone.example.test } }\n");
   // Legacy's gate: dash's Access-list default was blocked, and a role notes no longer declares was enforced as blocked.
-  write(join(i.src.root, "data/gate/accounts.json"), JSON.stringify({ accounts: [], apps: { dash: { default: "blocked", roles: {} }, notes: { default: "member", roles: { "Old@x.test": "blocked" } } } }));
+  write(join(i.src.root, "data/gate/accounts.json"), JSON.stringify({ accounts: [], apps: { dash: { default: "blocked", roles: {} }, notes: { default: "member", roles: { "Old@x.test": "blocked", "set@x.test": "blocked" } } } }));
   // The new core's loaded apps: notes keeps a volume and declares two secrets; dash's own Access-list default was imported first.
   await i.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'notes', 'local', 'd', 'loaded'), ($1, 'kit', 'official', 'd', 'loaded') on conflict do nothing", [i.w.ws]);
   await i.q("insert into core.apps (workspace_id, name, module, owner, decl) values ($1, 'notes', 'notes', 'app-maintainer', $2), ($1, 'dash', 'kit', 'app-maintainer', '{}')", [i.w.ws, JSON.stringify({ stateful: true, database: "warehouse", secrets: ["API_KEY", "DATABASE_URL", "NEW_KEY"] })]);
   await i.q("insert into core.app_access (workspace_id, app, default_role) values ($1, 'dash', 'blocked')", [i.w.ws]);
   // What the apps platform's import wrote from legacy's role rows: the retired custom role as it was stored.
-  await i.q("insert into core.app_roles (workspace_id, app, email, role) values ($1, 'notes', 'old@x.test', 'reviewer'), ($1, 'notes', 'new@x.test', 'reviewer')", [i.w.ws]);
+  await i.q("insert into core.app_roles (workspace_id, app, email, role) values ($1, 'notes', 'old@x.test', 'reviewer'), ($1, 'notes', 'new@x.test', 'reviewer'), ($1, 'notes', 'set@x.test', 'member')", [i.w.ws]);
+  // Legacy's own rows: set@x.test held the retired role too, and its row here was set to member on the new core since.
+  for (const email of ["old@x.test", "new@x.test", "set@x.test"]) i.mini.insert(AUTH, "app_roles", { app: "notes", email, role: "reviewer", set_by: "owner@example.test", at: "2026-11-01T00:00:00Z" });
   const vault = mkdtempSync(join(tmpdir(), "legacy-vault-"));
   write(join(vault, "apps/notes/API_KEY"), `key-${SECRET}`);
   write(join(vault, "apps/notes/DATABASE_URL"), `postgres://u:${SECRET}@old/db`);
@@ -138,6 +147,7 @@ describe("carrying legacy's apps", () => {
     expect(await i.q("select email, role from core.app_roles where workspace_id = $1 and app = 'notes' order by email", [i.w.ws])).toEqual([
       { email: "new@x.test", role: "reviewer" },
       { email: "old@x.test", role: "blocked" },
+      { email: "set@x.test", role: "member" },
     ]);
     expect(String(report.find((r) => r.ref === "gone")?.why)).toContain("does not start");
     // Verify finds what was carried.

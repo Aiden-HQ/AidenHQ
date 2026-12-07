@@ -85,6 +85,7 @@ function setup() {
     if (argv[0] === "gocryptfs-xray") return { code: 0, out: `${h("e")}\n`, err: "" };
     if (argv[0] === "apparmor_parser") return { code: 1, out: "", err: "" };
     if (line.startsWith("sh -c command -v runsc")) return { code: 0, out: "/usr/bin/runsc\n", err: "" };
+    if (line.startsWith("docker info")) return { code: 0, out: `${tmp}\n`, err: "" };
     if (argv.includes("--apps")) return { code: 0, out: `${JSON.stringify({ apps: [{ app: "notes", line: "notes: carries its volume", copy: { name: "app-notes_data", kind: "volume" } }, { app: "gone", line: "gone: not declared", copy: null }] })}\n`, err: "" };
     if (line.startsWith("docker volume inspect")) return { code: 1, out: "", err: "Error: No such volume" };
     return { code: 0, out: "", err: "" };
