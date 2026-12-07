@@ -210,6 +210,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       output: Ok,
       handle: async ({ ws, user, params }) => {
         if (!user) return refuse("not_owner", "sign in");
+        if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         const id = z.uuid().safeParse(params.id);
         if (!id.success) return refuse("not_found", "no such person");
         const { rows } = await d.store.pool.query("select email, role from core.users where workspace_id = $1 and id = $2", [ws, id.data]);
