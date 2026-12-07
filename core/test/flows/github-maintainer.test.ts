@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { afterEach, expect, test } from "bun:test";
 import type { Seen } from "../fakes/http-vendor.ts";
 import { githubWorld, type GithubWorld } from "../github-world.ts";
@@ -119,4 +120,12 @@ test("hand-graduating needs the product repo setting, and only a listed repo", a
   expect(await g.call("github_release_graduate", { repo: "acme/distro", tag: "v2026.12.01" })).toMatchObject({ kind: "refused", why: expect.stringContaining("no product repo") });
   expect(await g.call("github_release_graduate", { repo: "acme/api", tag: "v2026.12.01" })).toMatchObject({ kind: "refused", why: expect.stringContaining("not a maintained repo") });
   expect(g.vendor.seen).toHaveLength(0);
+});
+
+test("the security-PRs gate reads the repos whose entry sets security_prs,", async () => {
+  g = await githubWorld();
+  g.h.host.registerOpNamespace("maintained", z.string());
+  const ask = async () => g?.h.host.workers.invoke("github", "maintained:security_prs", {}, 20_000, {});
+  await g.setting("maintainer_repos", { repos: [{ repo: "Acme/Api", security_prs: true }, { repo: "acme/web" }, "acme/docs"] });
+  expect(await ask()).toMatchObject({ ok: true, value: { repos: ["acme/api"] } });
 });

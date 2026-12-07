@@ -372,3 +372,8 @@ export const maintainerWrites: Record<string, Write> = {
 };
 
 export type { Ctx };
+
+/** The repos whose Maintainer entry sets `security_prs`: the security-PRs push gate's allowlist (`maintained:security_prs`). */
+export async function securityPrRepos(ctx: HostApi): Promise<{ repos: string[] }> {
+  return { repos: (await maintained(ctx)).filter((r) => r.security_prs).map((r) => r.repo.toLowerCase()) };
+}

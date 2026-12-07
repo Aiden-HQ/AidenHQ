@@ -1,6 +1,6 @@
 import { defineModule, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
 import { client, GITHUB, Refused, type Api } from "./client.ts";
-import { maintainerReads, maintainerWrites, validateRepos } from "./maintainer.ts";
+import { maintainerReads, maintainerWrites, securityPrRepos, validateRepos } from "./maintainer.ts";
 import { linkReads, productReads, productWrites } from "./product.ts";
 import { reads as coreReads } from "./reads.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
@@ -33,6 +33,8 @@ export function github(api: Api): ModuleDef {
       [LINK]: Object.fromEntries(Object.entries(linkReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),
     },
     plans: { [CONNECTION]: Object.fromEntries(Object.entries(writes).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)))])) },
+    // The security-PRs push gate's reader: the repos whose Maintainer entry sets `security_prs` (a malformed list answers nothing, so the gate fails closed).
+    ops: { maintained: async (rest, _input, ctx) => (rest === "security_prs" ? securityPrRepos(ctx) : Promise.reject(new Error(`github has no op maintained:${rest}`))) },
     hooks: {
       validate: async (input) => validateRepos(input),
       tools: () => ({
