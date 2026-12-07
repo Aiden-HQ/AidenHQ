@@ -40,8 +40,12 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
       const out: ScopeDecl[] = [];
       for (const repo of await deps.config.repos()) if (REPO.test(repo)) out.push({ scope: `feed:${repo.toLowerCase()}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: FEED_REQUIRED_BY });
       // An app's own branch is read whatever else is watched (a repo the feed also reads announces a default-branch move twice;
-      // the apps platform takes a commit once).
-      for (const b of (await deps.config.deployBranches?.()) ?? []) if (REPO.test(b.repo) && BRANCH.test(b.branch)) out.push({ scope: `branch:${b.repo.toLowerCase()}@${b.branch}`, retire: "purge", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: ["apps-platform"] });
+      // the apps platform takes a commit once). A lookup that fails costs only these scopes this time (`keep` holds their tips).
+      try {
+        for (const b of (await deps.config.deployBranches?.()) ?? []) if (REPO.test(b.repo) && BRANCH.test(b.branch)) out.push({ scope: `branch:${b.repo.toLowerCase()}@${b.branch}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: ["apps-platform"] });
+      } catch (err) {
+        deps.warn?.(`github: no app branch scopes this time: ${err instanceof Error ? err.message : String(err)}`);
+      }
       const orgs = (await deps.config.orgs()).filter((o) => NAME.test(o));
       for (const org of orgs) out.push({ scope: `org:${org.toLowerCase()}`, retire: "keep" });
       const owners = [...new Set([...orgs, ...(await deps.config.coverage()).map((e) => e.split("/")[0] ?? "")].filter((o) => NAME.test(o)))];
