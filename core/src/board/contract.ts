@@ -739,8 +739,12 @@ export const ModulesList = z.object({ modules: z.array(ModuleRow), library: z.ar
 export type ModulesList = z.infer<typeof ModulesList>;
 /** `base`: the `module` setting's revision the web showed; absent, the current one. */
 export const ModuleToggle = z.object({ on: z.boolean(), base: z.number().int().min(0).optional() });
-/** `sha`: the commit the dialog showed; if the marketplace's pin moved since, the install is refused (`moved`) so what the owner read is what installs. */
-export const LibraryInstall = z.object({ marketplace: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/), name: ModuleName, sha: z.string().regex(/^[0-9a-f]{40}$/).optional() });
+/** `pin`: the repository, folder and commit the dialog showed; if the marketplace lists another since, the install is refused (`moved`) before anything is recorded, so what the owner read is what installs. */
+export const LibraryInstall = z.object({
+  marketplace: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/),
+  name: ModuleName,
+  pin: z.object({ url: z.string().max(300), path: z.string().max(300), sha: z.string().regex(/^[0-9a-f]{40}$/) }).optional(),
+});
 
 // --- Connections (Task 9) ---
 

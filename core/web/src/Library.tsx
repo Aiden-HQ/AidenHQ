@@ -22,8 +22,9 @@ function sourceLink(l: Listing): string | undefined {
   const repo = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(l.from.url)?.[1];
   return repo ? `https://github.com/${repo}/tree/${l.sha}/${l.from.path}`.replace(/\/$/, "") : undefined;
 }
-/** A listing is AidenHQ's own, or from a source the owner added: only the second is shown the trust warning. */
-const outside = (l: Listing) => l.marketplace !== "aidenhq";
+/** What the owner read: the listing at its repository, folder and commit. The acknowledgment and the install are for exactly this. */
+const pinOf = (l: Listing) => ({ url: l.from.url, path: l.from.path, sha: l.sha });
+const pinKey = (l: Listing) => `${l.marketplace}/${l.name}@${l.from.url}#${l.from.path}@${l.sha}`;
 
 export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?: string }) {
   const q = useQuery(QUERIES.modules, onSignIn);
@@ -37,22 +38,23 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
   const [installing, setInstalling] = useState(false);
   const [problem, setProblem] = useState("");
   const [moved, setMoved] = useState(false);
-  const [understood, setUnderstood] = useState(false);
+  // The listing (and commit) the owner ticked for: a refreshed library that pins another one asks again.
+  const [understood, setUnderstood] = useState("");
   useEffect(() => setOpen(entry ?? null), [entry]);
-  useEffect(() => (setMoved(false), setUnderstood(false), setProblem("")), [open]);
+  useEffect(() => (setMoved(false), setUnderstood(""), setProblem("")), [open]);
   const header = <PageHeader title="Library" sub="Modules your marketplaces list. Each is added at the commit its marketplace pins, and you connect what it needs afterwards." />;
   const install = async (l: Listing) => {
     setInstalling(true);
     setProblem("");
     try {
-      const r = await modulesApi.install(l.marketplace, l.name, l.sha);
+      const r = await modulesApi.install(l.marketplace, l.name, pinOf(l));
       live.adopt(r.revision);
       setOpen(null);
       await q.reload();
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
       // 409 `moved`: the marketplace pinned another commit while the owner read; the dialog reads the new one.
-      else if (e instanceof HttpStatusError && e.code === "moved") (setMoved(true), setUnderstood(false), await q.reload());
+      else if (e instanceof HttpStatusError && e.code === "moved") (setMoved(true), setUnderstood(""), await q.reload());
       else setProblem(e instanceof HttpStatusError ? e.body.why : (e as Error).message);
     } finally {
       setInstalling(false);
@@ -64,7 +66,8 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
         const needle = search.trim().toLowerCase();
         const shown = listings.filter((l) => !needle || `${l.name} ${l.title} ${l.description}`.toLowerCase().includes(needle));
         const target = open ? listings.find((l) => isEntry(l, open)) : undefined;
-        const needsBox = !!target && outside(target) && target.consent.lines.some((l) => l.class === "serious");
+        // A marketplace is a source the owner added, so nothing in it is AidenHQ's own: the serious things it can do are acknowledged.
+        const needsBox = !!target && target.consent.lines.some((l) => l.class === "serious");
         return (
           <>
             {problems.map((p) => <Banner key={p} tone="warn">{p}</Banner>)}
@@ -93,18 +96,16 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
               actions={target && (
                 <>
                   <Button variant="quiet" onClick={() => setOpen(null)}>Cancel</Button>
-                  <Button variant="primary" disabled={installing || (needsBox && !understood)} onClick={() => void install(target)}>{installing ? "Installing…" : "Install and turn on"}</Button>
+                  <Button variant="primary" disabled={installing || (needsBox && understood !== pinKey(target))} onClick={() => void install(target)}>{installing ? "Installing…" : "Install and turn on"}</Button>
                 </>
               )}
             >
             {target && (
               <div className="lib-dialog">
-                {outside(target) && (
-                  <Banner tone="warn" action={sourceLink(target) ? <a className="btn" href={safeHref(sourceLink(target)!)} target="_blank" rel="noreferrer noopener">See the code</a> : undefined}>
-                    <b>Not written by AidenHQ.</b> It can do everything listed below with your accounts. Install only if you trust {market(target.marketplace)}.
+                <Banner tone="warn" action={sourceLink(target) ? <a className="btn" href={safeHref(sourceLink(target)!)} target="_blank" rel="noreferrer noopener">See the code</a> : undefined}>
+                    <b>From a source you added: AidenHQ hasn't checked it.</b> It can do everything listed below with your accounts. Install only if you trust {market(target.marketplace)}.
                   </Banner>
-                )}
-                {moved && <Banner tone="warn">This changed while you were reading. What is shown now is the new one: read it again before you install.</Banner>}
+                  {moved && <Banner tone="warn">This changed while you were reading. What is shown now is the new one: read it again before you install.</Banner>}
                 <p className="lib-dialog-desc">{target.description}</p>
                 {target.consent.sample && <blockquote className="lib-sample">{target.consent.sample}</blockquote>}
                 <section aria-label="What it can do">
@@ -126,7 +127,7 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
                   </div>
                   {needsBox && (
                   <label className="lib-understand">
-                    <input type="checkbox" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />
+                    <input type="checkbox" checked={understood === pinKey(target)} onChange={(e) => setUnderstood(e.target.checked ? pinKey(target) : "")} />
                     <span>I understand it can do the serious things listed above, and I trust its source.</span>
                   </label>
                 )}

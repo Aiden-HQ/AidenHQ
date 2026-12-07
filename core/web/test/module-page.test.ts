@@ -261,7 +261,7 @@ describe("Agents › Modules", () => {
     // The consent: what it can do (serious first), what it needs, the source to read; a source the owner added asks for a tick.
     expect(document.body.textContent).toContain("Extra can read and change github");
     expect(document.body.textContent).toContain("Serious");
-    expect(document.body.textContent).toContain("Not written by AidenHQ");
+    expect(document.body.textContent).toContain("From a source you added");
     expect(document.body.querySelector("a[href='https://github.com/acme/mods/tree/0123456789abcdef0123456789abcdef01234567/extra']")).not.toBeNull();
     const install = button(document.body as unknown as Element, "Install and turn on") as HTMLButtonElement;
     expect(install.disabled).toBe(true);
@@ -269,7 +269,7 @@ describe("Agents › Modules", () => {
     expect(install.disabled).toBe(false);
     await act(async () => install.click());
     await settle();
-    expect(sent.find((s) => s.path === "/api/library/install")!.body).toEqual({ marketplace: "acme-market", name: "extra", sha: "0123456789abcdef0123456789abcdef01234567" });
+    expect(sent.find((s) => s.path === "/api/library/install")!.body).toEqual({ marketplace: "acme-market", name: "extra", pin: { url: "https://github.com/acme/mods", path: "extra", sha: "0123456789abcdef0123456789abcdef01234567" } });
     expect(el.textContent).toContain("Saved");
   });
 });

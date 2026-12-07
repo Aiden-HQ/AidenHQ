@@ -25,6 +25,8 @@ export type ModulesDeps = {
   root: string;
 };
 
+// The "newer version" hint reads each marketplace's index; one that can't be had in this long is no hint, so a slow remote never holds the page.
+const UPDATE_HINT_MS = 8_000;
 const Advisory = z.object({ id: z.string(), module: z.string(), severity: z.string(), summary: z.string(), url: z.string(), fixed: z.string() });
 const MarketSource = z.object({ marketplace: z.string(), url: z.string(), path: z.string(), sha: z.string() });
 const Row = z.object({ name: z.string(), tier: z.enum(["official", "local", "third-party"]), state: z.string(), why: z.string().nullable(), enabled: z.boolean(), source: z.unknown() });
@@ -60,13 +62,14 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         const open = z.array(Advisory).catch([]).parse(await d.modules.advisories?.(ctx.ws).catch(() => []));
         const enabled = new Set(mods.filter((m) => m.enabled).map((m) => m.name));
         const needs = (name: string) => reg?.modules.get(name)?.manifest.requires ?? [];
+        const giveUp = new Promise<undefined>((resolve) => void setTimeout(resolve, UPDATE_HINT_MS, undefined).unref());
         const modules = await Promise.all(
           mods.map(async (m) => {
             const loaded = reg?.modules.get(m.name);
-            const src = z.object({ marketplace: z.string(), sha: z.string() }).safeParse(m.source);
+            const src = z.object({ marketplace: z.string(), url: z.string(), path: z.string(), sha: z.string() }).safeParse(m.source);
             const market = src.success && Array.isArray(mkts) ? mkts.find((k) => k.name === src.data.marketplace) : undefined;
             // Where its marketplace lists it now, at the marketplace's own pin (an index read from the warm cache).
-            const listed = market && src.success ? await listedAt(d.fetch, market, m.name) : undefined;
+            const listed = market && src.success ? await Promise.race([listedAt(d.fetch, market, m.name), giveUp]) : undefined;
             return ModuleRow.parse({
               name: m.name,
               title: loaded?.manifest.title ?? m.name,
@@ -80,7 +83,7 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
               requires: needs(m.name),
               neededBy: [...enabled].filter((n) => n !== m.name && needs(n).includes(m.name)).sort(),
               advisories: open.filter((a) => a.module === m.name).map(({ id, severity, summary, url, fixed }) => ({ id, severity, summary, url, fixed })),
-              newer: listed !== undefined && !("refused" in listed) && src.success && listed.sha !== src.data.sha,
+              newer: listed !== undefined && !("refused" in listed) && src.success && (listed.sha !== src.data.sha || listed.url !== src.data.url || listed.path !== src.data.path),
             });
           }),
         );
@@ -159,10 +162,16 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         if (!ctx.user) return noOwner;
         const mkts = await marketplaces(ctx.ws);
         if (typeof mkts === "string") return refuse("invalid", `marketplaces: ${mkts}`);
+        // The dialog showed one repository, folder and commit: a listing that moved since is read again, never installed unseen. Checked before the fetch records anything.
+        const pin = ctx.input.pin;
+        const market = mkts.find((m) => m.name === ctx.input.marketplace);
+        if (pin && market) {
+          const now = await listedAt(d.fetch, market, ctx.input.name);
+          if ("refused" in now) return refuse("fetch_refused", now.refused);
+          if (now.url !== pin.url || now.path !== pin.path || now.sha !== pin.sha) return refuse("moved", `${ctx.input.name} changed while you were reading: its marketplace now lists another version. Read the install again.`);
+        }
         const got = await fetchListed(d.store, ctx.ws, { root: d.root, fetch: d.fetch, marketplaces: mkts }, ctx.input.marketplace, ctx.input.name);
         if ("refused" in got) return refuse("fetch_refused", got.refused);
-        // The dialog showed one commit: a pin that moved since is read again, never installed unseen.
-        if (ctx.input.sha && ctx.input.sha !== got.sha) return refuse("moved", `${ctx.input.name} changed while you were reading: its marketplace now pins another commit. Read the install again.`);
         const cur = await current(ctx.ws, ctx.input.name);
         if (!cur) return refuse("unknown_module", `there is no module ${ctx.input.name}`);
         return save(ctx.ws, ctx.user, ctx.input.name, { on: true, source: got }, cur.rev, ctx.via);

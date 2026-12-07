@@ -358,7 +358,9 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         await lock(tx, lockKey(d.ws, connection));
         const held = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, account]);
         if (!held.rowCount) return false;
-        await tx.query("update core.connection_accounts set is_default = (account = $3) where workspace_id = $1 and connection = $2", [d.ws, connection, account]);
+        // The one-default index is checked per row: the old default is cleared before the new one is set.
+        await tx.query("update core.connection_accounts set is_default = false where workspace_id = $1 and connection = $2 and is_default", [d.ws, connection]);
+        await tx.query("update core.connection_accounts set is_default = true where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, account]);
         return true;
       });
     },

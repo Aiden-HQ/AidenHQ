@@ -254,7 +254,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     return out;
   }
 
-  const tile = (j: Joined & { bulk: boolean }, users: Map<string, ConnectionTile["usedBy"]>, access: Map<string, { readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string }>): ConnectionTile => {
+  const tile = (j: Joined & { bulk: boolean }, users: Map<string, ConnectionTile["usedBy"]>, access: Map<string, { readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string; accounts?: string[] }>): ConnectionTile => {
     const decl = j.decl;
     const view = connectionView({ status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at }, decl ?? {});
     const held = access.get(j.name);
@@ -270,8 +270,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       view: shown,
       account: j.row.account,
       lines: j.row.lines,
-      // The kernel's default account is the main one (calls naming none use it): it overrides what a module's status said.
-      accounts: held?.defaultAccount && j.row.accounts ? j.row.accounts.map((a) => ({ ...a, primary: a.id === held.defaultAccount })) : j.row.accounts,
+      // The saved accounts are the kernel's: the one it holds as default is the main one (calls naming none use it), and a connection no module reported accounts for lists them as signed in.
+      accounts: j.row.accounts?.length
+        ? held?.defaultAccount ? j.row.accounts.map((a) => ({ ...a, primary: a.id === held.defaultAccount })) : j.row.accounts
+        : held?.accounts?.length ? held.accounts.map((id) => ({ id, label: id, state: "ok" as const, ...(id === held.defaultAccount ? { primary: true } : {}) })) : j.row.accounts,
       connectedAt: j.row.connected_at?.toISOString() ?? null,
       lastOkAt: j.row.last_ok_at?.toISOString() ?? null,
       signin: decl?.signin ? { id: decl.signin.id, mode: decl.signin.mode, offer: decl.signin.offer ?? false, phone: decl.signin.phone ?? false, groups, granted: held?.granted ?? {}, readOnly: held?.readOnly === true, many: decl.many === true } : null,
@@ -295,7 +297,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const mine = rows.filter((j) => !isProvider(j.name) && listed(j.decl, j.row.status));
       const active = await activeProvider(d.settings, ctx.ws);
       // What Connect may ask each connection that has scope groups: whether an organisation's read-only app refuses them, and which its grant holds.
-      const access = new Map(await Promise.all(mine.filter((j) => j.decl?.signin?.groups?.length).map(async (j) => [j.name, (await d.signin?.access(j.name)) ?? { readOnly: false }] as const)));
+      const access = new Map(await Promise.all(mine.filter((j) => j.decl?.signin?.groups?.length || j.decl?.many).map(async (j) => [j.name, (await d.signin?.access(j.name)) ?? { readOnly: false }] as const)));
       const [chosen, email] = await d.settings.read(ctx.ws, [ORGANISATION, { kind: "setting", key: "owner_email" }]);
       const orgs = d.connections.organisations?.(ctx.ws) ?? [];
       const picked = z.string().catch("").parse(chosen?.value);

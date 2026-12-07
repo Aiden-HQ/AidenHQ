@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
-import { consentOf } from "../../src/modhost/consent.ts";
+import { consentOf } from "../../src/modhost/index.ts";
 
 test("a manifest's consent lists what it can change first, its connections and the settings it asks for", () => {
   const c = consentOf({
     agents: { scout: { name: "Scout", connections: { github: "write", slack: "read", jira: ["jira_update"] } } },
     services: { poller: {} },
+    default_grants: [{ tools: ["github.merge_pull_request", "github.read"] }],
     http: { hosts: ["api.example.com"] },
     secrets: { token: {} },
     requires: ["github"],
@@ -12,7 +13,8 @@ test("a manifest's consent lists what it can change first, its connections and t
     connections: { example: {} },
     settings: { repo: { title: "Repository" }, depth: { title: "Depth", default: 3 }, optional: { title: "Optional", required: false } },
   });
-  expect(c.lines.map((l) => l.class)).toEqual(["serious", "serious", "serious", "notable", "notable", "notable", "notable", "plain"]);
+  expect(c.lines.map((l) => l.class)).toEqual(["serious", "serious", "serious", "serious", "notable", "notable", "notable", "notable", "plain"]);
+  expect(c.lines.map((l) => l.text)).toContain("Agents are granted github.merge_pull_request, github.read");
   expect(c.lines[0]?.text).toBe("Scout can read and change github");
   expect(c.lines.map((l) => l.text)).toContain("Scout can use jira: jira_update");
   expect(c.lines.at(-1)?.text).toBe("Runs on its own: every day at 6:00 (Daily scan)");

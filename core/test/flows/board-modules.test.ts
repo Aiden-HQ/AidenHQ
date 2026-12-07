@@ -260,9 +260,13 @@ test("a pinned module installs from its sha", async () => {
   expect(listed.status).toBe(200);
   expect(listed.body).toMatchObject({ library: [{ name: "gadget", marketplace: "acme", consent: { lines: [], needs: [] } }] });
 
-  // The dialog's commit rides along: a pin that moved since is refused, never installed unseen.
-  expect(await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget", sha: "a".repeat(40) })).toMatchObject({ status: 409, body: { code: "moved" } });
-  const installed = await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget" });
+  // The dialog's repository, folder and commit ride along: a listing that moved since is refused before anything is recorded.
+  const shown = (listed.body as { library: { from: { url: string; path: string }; sha: string }[] }).library[0]!;
+  for (const stale of [{ ...shown.from, sha: "a".repeat(40) }, { url: shown.from.url, path: "elsewhere", sha: shown.sha }]) {
+    expect(await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget", pin: stale })).toMatchObject({ status: 409, body: { code: "moved" } });
+    expect(await w.row("gadget")).toBeUndefined();
+  }
+  const installed = await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget", pin: { ...shown.from, sha: shown.sha } });
   expect(installed).toMatchObject({ status: 200, body: { revision: expect.any(String) } });
   const row = await w.row("gadget");
   // The approval carries the repository and folder the marketplace resolved, with the sha.

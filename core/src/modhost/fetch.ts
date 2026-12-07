@@ -168,7 +168,7 @@ async function repoAt(w: Where, f: FetchOpts, deadline?: number): Promise<string
 }
 
 /** The least age of a commit a branch or tag may be pinned at (the supply-chain rule: no same-day commit); a sha the owner names is their own deliberate pin. */
-export const MIN_PIN_AGE_MS = 7 * 24 * 3600_000;
+const MIN_PIN_AGE_MS = 7 * 24 * 3600_000;
 
 /**
  * A branch, tag or sha of the owner's repository as the commit it names and that commit's date: what a marketplace is pinned at.

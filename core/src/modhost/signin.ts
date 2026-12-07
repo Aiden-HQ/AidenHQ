@@ -53,7 +53,7 @@ export type Signin = {
   callbackPaths(): string[];
   // What Connect may ask for this connection: `readOnly`, the organisation's read-only shared app is its client in place (no optional scope group is asked), and
   // `granted`, per account, the optional groups its grant already holds (the picker starts from the account being connected), for the grants that record their scopes.
-  access(connection: string): Promise<{ readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string }>;
+  access(connection: string): Promise<{ readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string; /** The saved accounts: what the tile lists when no module reported its own. */ accounts?: string[] }>;
   stop(): void;
 };
 
@@ -519,7 +519,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         if (scopes) granted[a.account] = Object.entries(optional).filter(([, list]) => list.every((x) => scopes.includes(x))).map(([g]) => g);
       }
       const defaultAccount = accounts.find((a) => a.isDefault)?.account;
-      return { readOnly, ...(Object.keys(granted).length ? { granted } : {}), ...(defaultAccount ? { defaultAccount } : {}) };
+      return { readOnly, ...(Object.keys(granted).length ? { granted } : {}), ...(defaultAccount ? { defaultAccount } : {}), ...(accounts.length ? { accounts: accounts.map((a) => a.account) } : {}) };
     },
     stop() {
       for (const r of devices.values()) r.cancel();

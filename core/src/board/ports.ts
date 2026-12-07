@@ -53,7 +53,7 @@ type UpdatesPort = {
   updateNow(): Promise<string>;
 };
 /** The loaded modules' skills, for the every-agent list on Settings. */
-export type SkillsPort = { list(ws: WorkspaceId): { id: string; summary: string }[] };
+type SkillsPort = { list(ws: WorkspaceId): { id: string; summary: string }[] };
 export type BoardPorts = { skills?: SkillsPort; today?: TodayPort; taskLines?: TaskLinesPort; status?: StatusPort; sources?: SourcesPort; pages?: PageKeysPort; search?: SearchPorts; afterSetup?: AfterSetupPort; modules?: RegistryPort; models?: ModelsPort; updates?: UpdatesPort };
 
 /** What `boardRoutes` binds: the store, the settings and write record from `startCore`, the work deps (engine, clock) and the ports. */

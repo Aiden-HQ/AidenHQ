@@ -44,6 +44,12 @@ export function consentOf(man: Record<string, unknown>): Consent {
     const l = grantLine("It", c, g);
     if (l) lines.push(l);
   }
+  // Tools a module's grants hand to agents (its own or others'): whether each reads or writes is the connection's, so they read as serious.
+  if (Array.isArray(man.default_grants)) for (const g of man.default_grants) {
+    if (!isMap(g) || !Array.isArray(g.tools)) continue;
+    const tools = g.tools.map((t) => text(t, 80)).filter(Boolean);
+    if (tools.length) lines.push({ text: `Agents are granted ${tools.slice(0, 8).join(", ")}${tools.length > 8 ? ` and ${tools.length - 8} more` : ""}`, class: "serious" });
+  }
   if (recipe && man.web_search === true) lines.push({ text: "It searches the public web", class: "notable" });
   if (isMap(man.services) && Object.keys(man.services).length) lines.push({ text: `Runs its own code on your server: ${names(man.services).join(", ")}`, class: "serious" });
   if (isMap(man.worker)) lines.push({ text: "Runs its own code in the module host", class: "notable" });
@@ -60,5 +66,5 @@ export function consentOf(man: Record<string, unknown>): Consent {
   if (Array.isArray(man.needs)) for (const n of man.needs) if (typeof n === "string") needs.add(text(n.replace(/\?$/, ""), 80));
   const settings = isMap(man.settings) ? Object.entries(man.settings).flatMap(([key, d]) => (isMap(d) && d.default === undefined && d.required === true ? [{ key: text(key, 80), title: text(d.title, 120) || text(key, 80) }] : [])) : [];
   const rank = { serious: 0, notable: 1, plain: 2 } as const;
-  return { lines: lines.map((l, i) => ({ l, i })).sort((a, b) => rank[a.l.class] - rank[b.l.class] || a.i - b.i).map((x) => x.l).slice(0, 40), needs: [...needs].filter(Boolean).slice(0, 20), settings, sample: text(man.sample, 400), recipe };
+  return { lines: lines.map((l, i) => ({ l, i })).sort((a, b) => rank[a.l.class] - rank[b.l.class] || a.i - b.i).map((x) => x.l), needs: [...needs].filter(Boolean).slice(0, 20), settings, sample: text(man.sample, 400), recipe };
 }

@@ -282,6 +282,21 @@ test("account routing never crosses accounts", async () => {
   expect((await s.w.host.credentials.get("sgn-dyn", "b"))?.value).toBe(b?.value);
 });
 
+test("the owner makes another saved account the main one: calls naming none follow it, and an unknown account is refused", async () => {
+  const s = await setup();
+  await s.connect("sgn-dyn", { account: "a" });
+  await s.connect("sgn-dyn", { account: "b" });
+  const a = await s.w.host.credentials.get("sgn-dyn", "a");
+  const b = await s.w.host.credentials.get("sgn-dyn", "b");
+  expect((await s.w.host.credentials.get("sgn-dyn"))?.value).toBe(a?.value);
+  expect(await s.w.host.signin.primary("sgn-dyn", "b")).toEqual({ ok: true });
+  expect((await s.w.host.credentials.get("sgn-dyn"))?.value).toBe(b?.value);
+  expect((await s.w.host.credentials.accounts("sgn-dyn")).filter((x) => x.isDefault).map((x) => x.account)).toEqual(["b"]);
+  expect(await s.w.host.signin.primary("sgn-dyn", "nobody")).toMatchObject({ kind: "refused", code: "unknown_account" });
+  expect((await s.w.host.signin.access("sgn-dyn")).accounts).toEqual(["a", "b"]);
+  expect((await s.w.host.signin.access("sgn-dyn")).defaultAccount).toBe("b");
+});
+
 test("the callback paths are listed for the updater alone, by its probe key, and a callback with no state answers 400", async () => {
   const s = await setup({ probeKey: PROBE });
   const ask = (headers: Record<string, string> = {}) => fetch(`${s.http.url}/v1/signin/routes`, { headers });
@@ -470,10 +485,10 @@ test("access() says which optional groups the saved grant already holds, read as
   // No grant, nothing to start the picker from.
   expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false });
   await credentials.put("sgn-dialect", "default", { access_token: "t".repeat(24), scope: "read,more,offline_access" });
-  expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false, granted: { default: [] }, defaultAccount: "default" });
+  expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false, granted: { default: [] }, defaultAccount: "default", accounts: ["default"] });
   await credentials.put("sgn-dialect", "default", { access_token: "t".repeat(24), scope: "read,more,post,offline_access" });
-  expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false, granted: { default: ["write"] }, defaultAccount: "default" });
+  expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false, granted: { default: ["write"] }, defaultAccount: "default", accounts: ["default"] });
   // A grant that records no scopes says nothing (the recommended set stands in).
   await credentials.put("sgn-dialect", "default", { access_token: "t".repeat(24) });
-  expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false, defaultAccount: "default" });
+  expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false, defaultAccount: "default", accounts: ["default"] });
 });
