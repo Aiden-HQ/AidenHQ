@@ -30,12 +30,13 @@ export default defineModule({
     "codehost": async (rest, input, ctx) => {
       if (rest !== "facts") throw new Error(`ship has no op codehost:${rest}`);
       const q = z.object({ repo: z.string(), branch: z.string(), task: z.string().optional() }).parse(input);
-      const r = (await ctx.db.query("select number, generation, head, head_ref, state, held_why from adoptions where repo = $1 and head_ref = $2 and state <> 'closed'", [q.repo.toLowerCase(), q.branch])).rows[0];
+      const r = (await ctx.db.query("select number, generation, head, head_ref, state, held_why, task from adoptions where repo = $1 and head_ref = $2 and state <> 'closed'", [q.repo.toLowerCase(), q.branch])).rows[0];
       if (!r) return {};
       const hold = !q.task ? { kind: "no-task", reason: "the push names no task" } : r.state === "active" ? undefined : { kind: String(r.state), ...(r.held_why ? { reason: String(r.held_why) } : {}) };
-      // The tasks Ship filed for this adoption's current generation: a push from any other task is refused by the gate, and so is
-      // every push while none is known yet (fail closed).
-      const filed = (await ctx.db.query("select task from fixes where repo = $1 and number = $2 and generation = $3 and task is not null", [q.repo.toLowerCase(), r.number, r.generation])).rows.map((x) => String(x.task));
+      // The tasks Ship filed for this adoption's current generation, and the task that opened a fleet PR: a push from any other
+      // task is refused by the gate, and so is every push while none is known yet (fail closed).
+      const fixes = (await ctx.db.query("select task from fixes where repo = $1 and number = $2 and generation = $3 and task is not null", [q.repo.toLowerCase(), r.number, r.generation])).rows.map((x) => String(x.task));
+      const filed = typeof r.task === "string" ? [r.task, ...fixes] : fixes;
       return { ship: { ...(q.task ? { task: q.task } : {}), filedOn: filed, number: Number(r.number), generation: Number(r.generation), expected: String(r.head), head: String(r.head), headRef: String(r.head_ref), branch: q.branch, current: Number(r.generation), ...(hold ? { hold } : {}) } };
     },
   },

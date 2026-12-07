@@ -68,7 +68,7 @@ agents:
       ship: [ship_config, ship_status, ship_configure, ship_quiet, ship_quiet_done]
       github: [github_issue_read, github_issue_comment, pr_close, pr_state, pr_merge]
       github_official: [list_repository_collaborators]
-      apps: [app_view, web_view]
+      apps?: [app_view, web_view]
     teammate:
       job: Release manager
       sample: Invoices export v2 merged at 06:10.

@@ -89,7 +89,7 @@ test("bulk off, ship still fed", async () => {
   // The subscriber reads only the events it is handed: no stored table of the feed is needed to adopt and merge.
   expect(await rows(h, "select count(*)::int as n from information_schema.tables where table_schema = 'src_github'")).toEqual([{ n: 0 }]);
   await h.facts({ task: "t1" });
-  const out = await feed(h, event("pull_request.opened", { number: 10, author_kind: "fleet", head: "h1" }, { author: "aiden-bot" }));
+  const out = await feed(h, event("pull_request.opened", { number: 10, author_kind: "agent", head: "h1" }, { author: "maya" }));
   expect(out).toEqual([expect.objectContaining({ tool: "pr_merge", args: { repo: REPO, number: 10, head: "h1" } })]);
 });
 
@@ -97,7 +97,7 @@ test("a cap holds a PR for a person, and Dependabot is adopted by the repo's set
   h = await shipWorld();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { caps: { wakes_per_head: 1 }, dependabot: "failing" } } });
   await h.facts({ dirty: true });
-  await feed(h, event("pull_request.opened", { number: 11, author_kind: "bot", head: "h1" }, { author: "dependabot[bot]" }));
+  await feed(h, event("pull_request.opened", { number: 11, author_kind: "outside", head: "h1" }, { author: "dependabot[bot]", bot: true }));
   expect((await rows(h, "select via, state, wakes from mod_ship.adoptions"))[0]).toMatchObject({ via: "dependabot", wakes: 1 });
   await h.facts({ dirty: false, checks: { state: "red", failing: 1 } });
   await feed(h, event("check_run.completed", { head: "h1", prs: [11] }));
@@ -159,7 +159,7 @@ test("a refused merge is asked again at the same head, and an ask in flight is n
   h = await shipWorld();
   await h.setting("ship", ship);
   await h.facts({ task: "t1" });
-  await feed(h, event("pull_request.opened", { number: 22, author_kind: "fleet", head: "h1" }, { author: "bot" }));
+  await feed(h, event("pull_request.opened", { number: 22, author_kind: "agent", head: "h1" }, { author: "maya" }));
   expect(await feed(h, event("status", { head: "h1", prs: [22] }))).toEqual([]);
   await h.db.owner.pool.query("update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes'");
   expect(await feed(h, event("check_run.completed", { head: "h1", prs: [22] }))).toEqual([expect.objectContaining({ tool: "pr_merge" })]);
@@ -184,7 +184,7 @@ test("caps judge new fix requests only, and a new hand-off resets the CI rounds"
 test("a repo Ship is off for records nothing, and the quiet duty respects pause and enabled", async () => {
   h = await shipWorld();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { enabled: false, dependabot: "all", quiet_pr_days: 7 } } });
-  expect(await feed(h, event("pull_request.opened", { number: 24, author_kind: "bot" }, { author: "dependabot[bot]" }))).toEqual([]);
+  expect(await feed(h, event("pull_request.opened", { number: 24, author_kind: "outside" }, { author: "dependabot[bot]", bot: true }))).toEqual([]);
   expect(await rows(h, "select 1 from mod_ship.adoptions")).toEqual([]);
   await feed(h, event("pull_request.opened", { number: 25, author_kind: "outside" }, { author: "zed" }));
   await h.db.owner.pool.query("update mod_ship.watched set activity = now() - interval '30 days'");

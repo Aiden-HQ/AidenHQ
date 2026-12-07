@@ -74,15 +74,15 @@ async function adopt(q: Query, e: Ev, n: number, via: string, by: string | null)
   );
 }
 
-const isHuman = (e: Ev) => !["bot", "fleet"].includes(e.data.author_kind ?? "");
-const isDependabot = (e: Ev) => e.author.toLowerCase().startsWith("dependabot");
+// Dependabot by its login and GitHub's bot mark; a person's login can't end in `[bot]`.
+const isDependabot = (e: Ev) => e.bot && e.author.toLowerCase().startsWith("dependabot");
 const AUTHORED = new Set(["pull_request.synchronize", "issue_comment.created", "pull_request_review_comment.created"]);
 
-/** The quiet-PR bookkeeping: a person's open PR, and when its author last did anything. */
-async function watch(q: Query, e: Ev, n: number): Promise<void> {
+/** The quiet-PR bookkeeping: a person's open PR (no bot's, no fleet task's), and when its author last did anything. */
+async function watch(q: Query, e: Ev, n: number, fleet: boolean): Promise<void> {
   const repo = e.repo.toLowerCase();
   if (e.kind === "pull_request.closed") return void (await q("delete from watched where repo = $1 and number = $2", [repo, n]));
-  if (e.kind === "pull_request.opened" && isHuman(e) && !isDependabot(e)) {
+  if (e.kind === "pull_request.opened" && !e.bot && !fleet) {
     await q("insert into watched (repo, number, author, draft, activity) values ($1, $2, $3, $4, now()) on conflict do nothing", [repo, n, e.author.toLowerCase(), e.data.draft === true]);
   } else if (e.kind === "pull_request.converted_to_draft" || e.kind === "pull_request.ready_for_review") {
     await q("update watched set draft = $3 where repo = $1 and number = $2", [repo, n, e.kind === "pull_request.converted_to_draft"]);
@@ -94,7 +94,9 @@ async function watch(q: Query, e: Ev, n: number): Promise<void> {
 type Cfg = Awaited<ReturnType<typeof readConfig>>;
 
 async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise<Effect[]> {
-  await watch(q, e, n);
+  // A fleet task PR is the one the code host recorded a task opening (never the feed's footer-based author_kind).
+  const task = e.kind === "pull_request.opened" ? (await readFacts(ctx, e.repo, n)).task : null;
+  await watch(q, e, n, task !== null);
   if (cfg.paused) return [];
   const s = effective(cfg.raw, e.repo, cfg.fleet);
   // A repo Ship is off for records nothing and files nothing (the quiet-PR watch above still runs).
@@ -106,11 +108,17 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise
   const stopLabel = s.stop_label;
   switch (e.kind) {
     case "pull_request.opened":
-      if ((await readFacts(ctx, e.repo, n)).task !== null) await adopt(q, e, n, "task", null);
+      if (task !== null) await adopt(q, e, n, "task", null);
       else if (isDependabot(e) && s.dependabot !== "off") {
         await adopt(q, e, n, "dependabot", null);
-        if (s.dependabot === "all") out.push({ position: e.position, kind: "create_task", agent: ENGINEER, title: `Ship: take the Dependabot bump ${e.repo}#${n}`, body: `Dependabot opened ${url(e.repo, n)}. Follow your dependabot skill to get it green, publishing to its own branch with code_session.`, markers: [`ship:dependabot:${repo}#${n}`] });
-      } else if (s.handoff === "all" && isHuman(e)) await adopt(q, e, n, "label", e.author);
+        if (s.dependabot === "all") {
+          // Kept with the fixes, so the task filed under it is one the push gate lets push to the PR.
+          const marker = `ship:dependabot:${repo}#${n}`;
+          const g = (await adoption(q, repo, n))?.generation ?? 1;
+          if ((await q("insert into fixes (marker, repo, number, head, generation) values ($1, $2, $3, $4, $5) on conflict do nothing returning marker", [marker, repo, n, e.data.head ?? "", g])).rowCount)
+            out.push({ position: e.position, kind: "create_task", agent: ENGINEER, title: `Ship: take the Dependabot bump ${e.repo}#${n}`, body: `Dependabot opened ${url(e.repo, n)}. Follow your dependabot skill to get it green, publishing to its own branch with code_session.`, markers: [marker] });
+        }
+      } else if (s.handoff === "all" && !e.bot) await adopt(q, e, n, "label", e.author);
       break;
     case "pull_request.labeled": {
       const label = e.data.label ?? "";
@@ -122,7 +130,8 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise
       if (e.data.label === stopLabel && row?.state === "stopped") await q("update adoptions set state = 'active' where repo = $1 and number = $2", [repo, n]);
       break;
     case "issue_comment.created":
-      if (e.text.trim().startsWith("/ship") && s.handoff !== "none" && e.data.author_kind === "owner") await adopt(q, e, n, "comment", e.author);
+      // A member is a collaborator with write access, as for the label (the feed's `owner` also counts members without it).
+      if (e.text.trim().startsWith("/ship") && s.handoff !== "none" && !e.bot && !(await isStopped(q, repo, n)) && (await isMember(ctx, e.repo, e.author))) await adopt(q, e, n, "comment", e.author);
       break;
     case "pull_request.converted_to_draft":
       if (row) await q("update adoptions set state = 'stopped' where repo = $1 and number = $2 and state <> 'closed'", [repo, n]);
@@ -157,8 +166,8 @@ async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Settings, cfg:
     await q("update adoptions set fork = true where repo = $1 and number = $2", [repo, n]);
     r = { ...r, fork: true };
   }
-  // The branch the PR is on, for the push gate's `codehost:facts` question (asked by branch).
-  await q("update adoptions set head_ref = $3 where repo = $1 and number = $2 and head_ref is distinct from $3", [repo, n, f.headRef]);
+  // The branch the PR is on and the task that opened it, for the push gate's `codehost:facts` question (asked by branch).
+  await q("update adoptions set head_ref = $3, task = coalesce($4, task) where repo = $1 and number = $2 and (head_ref is distinct from $3 or task is distinct from coalesce($4, task))", [repo, n, f.headRef, f.task]);
   // A new head starts its own counters.
   if (f.head !== r.head) {
     await q("update adoptions set head = $3, wakes = 0, merge_asked = null, merge_asked_at = null where repo = $1 and number = $2", [repo, n, f.head]);
@@ -200,14 +209,14 @@ async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Settings, cfg:
 
 const Created = z.object({ events: z.array(z.object({ kind: z.string(), taskId: z.string().optional(), body: z.object({ markers: z.array(z.string()).default([]) }).loose() })) });
 
-/** The core's `task.created`: a task carrying one of Ship's fix markers is that fix's task (what the push gate reads as the adoption's own work). */
+/** The core's `task.created`: a task carrying one of Ship's markers is that fix's task (what the push gate reads as the adoption's own work). */
 async function onTask(input: unknown, ctx: HostApi): Promise<Effect[]> {
   const parsed = Created.safeParse(input);
   if (!parsed.success) return [];
   await ctx.db.tx(async ({ query: q }) => {
     for (const e of parsed.data.events) {
       if (e.kind !== "task.created" || !e.taskId) continue;
-      for (const m of e.body.markers) if (m.startsWith("ship:fix:")) await q("update fixes set task = $2 where marker = $1 and task is null", [m, e.taskId]);
+      for (const m of e.body.markers) if (m.startsWith("ship:fix:") || m.startsWith("ship:dependabot:")) await q("update fixes set task = $2 where marker = $1 and task is null", [m, e.taskId]);
     }
   });
   return [];

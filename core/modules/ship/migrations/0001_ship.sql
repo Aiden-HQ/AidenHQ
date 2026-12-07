@@ -20,6 +20,8 @@ create table adoptions (
   merge_asked text,
   merge_asked_at timestamptz,
   fork boolean not null default false,
+  -- The task that opened the PR (the code host's record), for a fleet task PR: it keeps pushing to its own PR once adopted.
+  task text,
   wakes integer not null default 0,
   rounds integer not null default 0,
   at timestamptz not null default now(),
