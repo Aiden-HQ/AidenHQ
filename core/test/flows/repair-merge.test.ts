@@ -61,7 +61,7 @@ test("the merge with the regenerated file and the rewritten lockfile is the tree
   expect(got.baseTree).toBe(r.git("rev-parse", `${r.base}^{tree}`));
   expect(got.changes.map((c) => c.path).sort()).toEqual(["bun.lock", "gen.txt", "src/b.ts"]);
   // Only the blobs the check made are uploaded; the PR's own file GitHub already has.
-  expect(got.upload.sort()).toEqual([r.file("bun.lock", "{ \"v\": \"both\" }\n").sha, r.file("gen.txt", "base+head\n").sha].sort());
+  expect(got.upload.sort()).toEqual([String(r.file("bun.lock", "{ \"v\": \"both\" }\n").sha), String(r.file("gen.txt", "base+head\n").sha)].sort());
 });
 
 test("the check's files go only on generated paths and conflicted lockfiles: never a workflow, a gitlink, a source file, an untouched lockfile or a new symlink", async () => {

@@ -58,7 +58,10 @@ function world() {
 }
 let n = 0;
 const pr = () => ({ repo: "acme/api", number: ++n, head: HEAD, generation: 1 });
-const q = (sql: string, params?: unknown[]) => client.query(sql, params);
+const q = async (sql: string, params?: unknown[]) => {
+  const r = await client.query(sql, params);
+  return { rows: r.rows, rowCount: r.rowCount ?? 0 };
+};
 const finished = (result: unknown): View => ({ state: "exited", result: { result: JSON.stringify(result) }, receipt: { check: "x" } });
 const late = (p: { number: number }) => q("update repairs set started_at = now() - interval '6 minutes' where number = $1", [p.number]);
 

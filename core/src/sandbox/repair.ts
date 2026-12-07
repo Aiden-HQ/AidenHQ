@@ -63,14 +63,25 @@ export async function repairMerge(git: GitRun, tmp: string, a: RepairAsk): Promi
   const d = mkdtempSync(join(tmp, "r-"));
   try {
     const env = { GIT_INDEX_FILE: join(d, "index") };
-    const at = async (commit: string, p: string) => (await ok(["--literal-pathspecs", "ls-tree", "-z", commit, "--", p], { env })).split("\0")[0]?.split(/[ \t]/) ?? [];
+    // Each tree listed once (a repair names every path the base changed): path to its mode and object.
+    const listing = async (t: string) => {
+      const out = new Map<string, { mode: string; sha: string }>();
+      for (const line of nul(await ok(["ls-tree", "-r", "-z", "--full-tree", t]))) {
+        const tab = line.indexOf("\t");
+        const [mode = "", , sha = ""] = line.slice(0, tab).split(" ");
+        out.set(line.slice(tab + 1), { mode, sha });
+      }
+      return out;
+    };
+    const inMerge = await listing(tree);
+    let inBase: Map<string, { mode: string; sha: string }> | undefined;
     await ok(["read-tree", tree], { env });
     const taken = new Set<string>();
     const made = new Set<string>();
     for (const e of a.entries) {
       if (!plain(e.path)) return refuse("kept a path that isn't a plain repo path");
       if (e.sha !== null && !["100644", "100755", "120000"].includes(e.mode)) return refuse(`kept \`${e.path}\` as mode ${e.mode} (only files and symlinks)`);
-      const [mode, , sha] = await at(tree, e.path);
+      const { mode, sha } = inMerge.get(e.path) ?? {};
       // As git's merge has it: nothing to write, but on a generated path or a lockfile it is the repair's decision (a conflict
       // it resolved to that same side).
       if (e.sha === (sha ?? null) && (e.sha === null || e.mode === mode)) {
@@ -80,7 +91,7 @@ export async function repairMerge(git: GitRun, tmp: string, a: RepairAsk): Promi
       if (!allowed(e.path)) return refuse(`changed \`${e.path}\`, which is neither a generated path nor a conflicted lockfile`);
       // A symlink only where git's merge already has one: a new link could point outside the repo.
       if (e.mode === "120000" && mode !== "120000") return refuse(`kept \`${e.path}\` as a symlink where the merge has none`);
-      if (e.path.startsWith(".github/") && e.sha !== ((await at(a.base, e.path))[2] ?? null)) return refuse(`changed \`${e.path}\` under .github/`);
+      if (e.path.startsWith(".github/") && e.sha !== ((inBase ??= await listing(a.base)).get(e.path)?.sha ?? null)) return refuse(`changed \`${e.path}\` under .github/`);
       if (e.sha === null) {
         await ok(["update-index", "-z", "--index-info"], { env, input: Buffer.from(`0 ${"0".repeat(40)}\t${e.path}\0`) });
         taken.add(e.path);
