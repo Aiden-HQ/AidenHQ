@@ -219,7 +219,7 @@ test("a routine body never reads another module's setting", async () => {
 }, 60_000);
 
 test("board points accept their contributors", async () => {
-  // Every board.reads and board.reach entry the legacy modules contribute today, as one module's contributions.
+  // Every board.reach entry the legacy modules contribute today, and a task line as grading declares it, as one module's contributions.
   const legacy = join(import.meta.dir, "../../../modules");
   const contributes: Record<string, (Obj & { id: string })[]> = {};
   for (const m of readdirSync(legacy)) {
@@ -227,13 +227,14 @@ test("board points accept their contributors", async () => {
     if (!existsSync(file)) continue;
     const parsed: unknown = Bun.YAML.parse(readFileSync(file, "utf8"));
     const c = isObj(parsed) && isObj(parsed.contributes) ? parsed.contributes : {};
-    for (const point of ["reads", "reach"]) {
+    for (const point of ["reach"]) {
       const list = c[`board.${point}`];
       (Array.isArray(list) ? list : []).forEach((e, i) => {
         if (isObj(e)) (contributes[`board.${point}`] ??= []).push({ ...e, id: typeof e.id === "string" ? e.id : `${m.replace(/-/g, "_")}_${i}` });
       });
     }
   }
+  contributes["board.task_lines"] = [{ id: "grade", label: "Check", connection: "grading", tool: "grading_line" }];
   expect(Object.values(contributes).flat().length).toBeGreaterThan(0);
   const board = h.host.registry.modules.get("board");
   if (!board) throw new Error("board did not load");

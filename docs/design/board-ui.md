@@ -374,9 +374,9 @@ real state (the applied setting, the stored tokens): On, Needs tokens or Off, wi
 (the one that edits that secret map) or its settings. Two fixed rows come first: "Your chats" (always on; it names email only when the
 teammate has an address) and "AidenHQ bot" (only while the Slack advanced setup's tokens are stored, so a basic install advertises no bot).
 
-**`board.reads`** are a module's owner-view reads for Home: `{id, connection, tool}`, a read tool of its own connection,
-called by the board through the kernel's view route (google's `calendar_today`, owner-channel's `told`). Home names no
-module: it asks for a read by id, and leaves its block out when the read is absent or fails.
+**`board.task_lines`** are a module's lines in a task's detail: `{id, label, connection, tool}`, a read tool of its own connection that takes
+`{ task: <number> }` and answers `{ text, tone? }` (tone `ok`, `warn` or `bad`) or null. The board asks each for the task it shows and
+adds the answers to `GET /api/tasks/:id` as `lines`; a read that fails is logged and left out. The drawer names no module (grading's `grading_line` is one).
 
 ## Library and Scheduled
 

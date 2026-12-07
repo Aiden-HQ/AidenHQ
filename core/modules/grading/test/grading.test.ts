@@ -1,4 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { parseManifest } from "@aidenhq/core-sdk";
+import { parse } from "yaml";
 import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { gradingWorld } from "./world.ts";
@@ -21,7 +24,7 @@ test("a closed task is graded once and its line shows", async () => {
   expect(await tool(h, "grading_record", { task: 7, verdict: "unmet", reason: "The report says the migration was skipped." }, true)).toEqual({ ok: { task: 7, recorded: true } });
   // A replayed run, even with another verdict, changes nothing.
   expect(await tool(h, "grading_record", { task: 7, verdict: "met", reason: "Done." }, true)).toEqual({ ok: { task: 7, recorded: false } });
-  expect(await tool(h, "grading_line", { task: 7 })).toEqual({ ok: { verdict: "unmet", reason: "The report says the migration was skipped.", at: expect.any(String) } });
+  expect(await tool(h, "grading_line", { task: 7 })).toEqual({ ok: { text: "Not met: The report says the migration was skipped.", tone: "bad", verdict: "unmet", reason: "The report says the migration was skipped.", at: expect.any(String) } });
   expect((await h.db.owner.pool.query("select count(*)::int as n from mod_grading.grades")).rows[0]?.n).toBe(1);
 });
 
@@ -38,4 +41,12 @@ test("the grader's routine reads closed tasks and nothing is held or sent back",
   expect(rows.map((r) => r.key)).toContain("grading.grade");
   const granted = (await h.db.owner.pool.query("select g.tool from core.grants g join core.agents a on a.id = g.agent_id where a.key = 'grader'")).rows.map((r) => r.tool);
   expect(granted).toEqual(["grading_record"]);
+});
+
+test("grading's one line is declared for the task drawer over its own read tool", () => {
+  const r = parseManifest(parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
+  if (!r.ok) throw new Error(JSON.stringify(r));
+  const [line] = r.manifest.contributes?.["board.task_lines?"] ?? [];
+  expect(line).toEqual({ id: "grade", label: "Check", connection: "grading", tool: "grading_line" });
+  expect(r.manifest.connections?.grading?.tools?.read).toContain("grading_line");
 });

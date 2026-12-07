@@ -79,6 +79,9 @@ export async function seedBoard(w: World, state: State, post: Post, stop: AbortS
   const offsite = z.object({ task: TaskId }).parse(await post("/api/chats", { agent: "chief-of-staff", text: "Where should the offsite be this spring?" }));
   const budget = z.object({ task: TaskId }).parse(await post("/api/chats", { agent: "chief-of-staff", text: "Summarise last quarter's budget" }));
   const stalled = z.object({ id: TaskId }).parse((await w.q("select id from core.tasks where workspace_id = $1 and title = 'Fix the invoice export timeout'", [w.ws]))[0]);
+  // A grade the Grading module recorded: the task's detail shows it as one line.
+  const [stalledRow] = await w.q("select number from core.tasks where id = $1", [stalled.id]);
+  await w.db.owner.pool.query("insert into mod_grading.grades (task, verdict, reason, agent) values ($1, 'unmet', 'The report says the export still times out on large accounts.', 'grader')", [Number(stalledRow?.number)]);
   await post(`/api/tasks/${stalled.id}/aside`, { text: "Why is the export slow?" });
   await w.settled(budget.task);
   await w.settled(offsite.task);

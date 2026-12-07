@@ -16,6 +16,10 @@ connections:
       write: [grading_record]
     sends:
       grading_record: { none: "records a grade in Grading's own store; nothing leaves the workspace" }
+# The task drawer shows the grade as one line: the board asks this read for each open task.
+contributes:
+  board.task_lines?:
+    - { id: grade, label: Check, connection: grading, tool: grading_line }
 migrations: true
 worker: { entry: src/worker.ts }
 agents:

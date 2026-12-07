@@ -96,7 +96,10 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       async handle(ctx) {
         const id = uuid(ctx.params.id);
         const got = id ? await reading(ctx, (tx, i) => issueRead(tx, i, id)) : undefined;
-        return got ?? notFound("task");
+        if (!got || "kind" in got) return got ?? notFound("task");
+        // The modules' lines come from their own reads, outside the read transaction.
+        const number = Number((await store.pool.query("select number from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, id])).rows[0]?.number);
+        return { ...got, lines: ports?.taskLines && Number.isInteger(number) ? await ports.taskLines.lines(ctx.ws, number) : [] };
       },
     }),
     route({
