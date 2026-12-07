@@ -235,10 +235,12 @@ export function controlServer(cfg: Config, runtime: string) {
     const mine = await docker(["image", "inspect", "-f", "{{.Id}}", own]);
     // Each (image, name) pair is inventoried: an alias is a target of its own, and two images under one tag (a rolling
     // update) are two SBOMs of one target, which the scan reconciles as one inventory.
-    const seen = new Map<string, { ref: string; img: string; product: boolean }>();
+    // An image id (and a tag) is the product's only while every use of it is.
+    const seen = new Map<string, { ref: string; img: string }>();
+    const imgProduct = new Map<string, boolean>();
     const note = (img: string, ref: string, product: boolean) => {
-      const key = `${img}\t${ref}`;
-      seen.set(key, { ref, img, product: product && (seen.get(key)?.product ?? true) });
+      seen.set(`${img}\t${ref}`, { ref, img });
+      imgProduct.set(img, product && (imgProduct.get(img) ?? true));
     };
     for (const l of pairs.stdout.split("\n")) {
       const [img, ref, kind = "", project = ""] = l.split("\t");
@@ -246,6 +248,8 @@ export function controlServer(cfg: Config, runtime: string) {
     }
     // The check's own image is the release's computer image.
     if (mine.exitCode === 0) note(mine.stdout.trim(), own, cfg.productImages.has(own));
+    const refProduct = new Map<string, boolean>();
+    for (const { ref, img } of seen.values()) refProduct.set(ref, (imgProduct.get(img) ?? false) && (refProduct.get(ref) ?? true));
     rmSync(next, { recursive: true, force: true });
     mkdirSync(work, { recursive: true });
     // Whatever stays in the temp folder (a failure, a removal) is deleted; a published one has been renamed away.
@@ -253,9 +257,10 @@ export function controlServer(cfg: Config, runtime: string) {
       const lines: string[] = [];
       if (mine.exitCode !== 0) lines.push(tsv("", own, oneLine(mine.stderr, "docker image inspect failed")));
       let n = 0;
-      for (const { ref, img, product } of seen.values()) {
+      for (const { ref, img } of seen.values()) {
         if (job.cancelled) break;
-        if (product && !scanProduct) {
+        // Left out only when every image inventoried under the tag is product-only (the scan drops a target on any one member's reason).
+        if (refProduct.get(ref) && !scanProduct) {
           lines.push(tsv("", ref, "", PRODUCT_OUT_OF_SCOPE));
           continue;
         }
