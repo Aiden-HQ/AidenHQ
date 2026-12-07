@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 
 import { dirname, join } from "node:path";
 import { type CoreManifest } from "./decide.ts";
 import { Paths } from "./compose.ts";
-import { APP_HOST_ENV, Connections, StageOut, type CutoverResult, type CutoverState, checkedProblems, ciRunnerCounts, ciRunnerLines, ciRunnersValue, cutoverResume, cutoverSettled, cutoverStep } from "./decide-cutover.ts";
+import { APP_HOST_ENV, Connections, StageOut, type CutoverResult, type CutoverState, checkedProblems, checkpointRefusal, ciRunnerCounts, ciRunnerLines, ciRunnersValue, cutoverResume, cutoverSettled, cutoverStep } from "./decide-cutover.ts";
 import { type CoreSide, type CutoverPaths, cutoverCore } from "./cutover-core.ts";
 import { adapterLine, adapterPlans } from "./adapters-plan.ts";
 import { serviceLine, servicePlans } from "./services-carry.ts";
@@ -323,6 +323,9 @@ export async function cutover(d: CutoverDeps, root: string, o: CutoverOpts): Pro
       return drive(d, r.run);
     }
   } else if (o.rollback) throw new Refused("no cutover is recorded: there is nothing to roll back");
+  // A new attempt only: a resume or a rollback runs on the release it recorded.
+  const hop = checkpointRefusal(o.release, root);
+  if (hop) throw new Refused(hop);
   const now = d.now ?? (() => new Date());
   const start: CutoverState = {
     phase: "checked", legacyRoot: root, owner: o.owner ?? null, connections: o.connections ?? {}, to: o.release, manifestSha256: o.manifestSha256, attempt: now().toISOString(),
@@ -337,6 +340,8 @@ export async function cutover(d: CutoverDeps, root: string, o: CutoverOpts): Pro
  */
 export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsPlan" | "connectionsPlan" | "localPort">; legacy: Pick<LegacyHost, "connectionFacts" | "mounts">; store: CutoverStore; say(line: string): void }, root: string, release: CoreManifest): Promise<string[]> {
   const cur = await d.store.read();
+  const hop = checkpointRefusal(release, root);
+  if (hop) throw new Refused(hop);
   const f = await facts(d, cur?.coreLeft ?? null, release);
   const problems = checkedProblems(f);
   d.say(cur ? `dry run: a cutover of ${cur.legacyRoot} is recorded at ${cur.phase}` : `dry run: would cut ${root} over to ${release.release}`);

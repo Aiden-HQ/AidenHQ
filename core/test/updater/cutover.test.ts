@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { checkedProblems, DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
 import { bundledManifests, connectionsPlan, modulesDir } from "../../src/cutover/index.ts";
 import { ciRunnerCounts, ciRunnersValue } from "../../src/updater/index.ts";
-import { TARGET, h, memFs } from "./world.ts";
+import { TARGET, h, manifest, memFs } from "./world.ts";
 
 const ROOT = "/home/owner/aidenhq";
 const DIR = "/var/lib/aidenhq/updater";
@@ -286,6 +286,30 @@ function expectLegacyAsBefore(w: World) {
 }
 // A call log entry may carry a trailing argument (the vault path): match on its start.
 const callIndex = (log: string[], name: string) => log.findIndex((l) => l === name || l.startsWith(`${name} `));
+
+describe("the checkpoint", () => {
+  const PAST = manifest({ release: "core-2026.12.27", min_from: TARGET.release });
+  const needs = /core-2026\.12\.27 needs core-2026\.12\.20 installed first.*aidenhq-updater cutover --legacy-root \/home\/owner\/aidenhq --release core-2026\.12\.20/;
+
+  test("a legacy install cannot cut over straight to a release past the checkpoint: nothing runs, the command to run is named", async () => {
+    const t = setup();
+    await expect(cutover(t.deps(), ROOT, { ...opts, release: PAST })).rejects.toThrow(needs);
+    await expect(cutover(t.deps(), ROOT, { ...opts, release: PAST })).rejects.toBeInstanceOf(Refused);
+    expect(t.w.log).toEqual([]);
+    expect(t.fsLog.filter((l) => l.startsWith("write"))).toEqual([]);
+  });
+
+  test("the dry run refuses it the same way, before it reads the host", async () => {
+    const t = setup();
+    await expect(cutoverDryRun({ ...t.deps(), say: () => undefined }, ROOT, PAST)).rejects.toThrow(needs);
+    expect(t.w.log).toEqual([]);
+  });
+
+  test("the checkpoint release itself (no min_from) is cut over to", async () => {
+    const t = setup();
+    expect((await cutover(t.deps(), ROOT, opts)).phase).toBe("good");
+  });
+});
 
 describe("cutover", () => {
   test("a clean cutover runs every phase in order and ends good", async () => {
