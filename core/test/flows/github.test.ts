@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import type { Seen } from "../fakes/http-vendor.ts";
+import { normaliseFingerprint } from "../../modules/github/src/product.ts";
 import { CONN, githubWorld, type GithubWorld } from "../github-world.ts";
 
 // The github module on the new core, through its real worker code against a fake GitHub: reads use the connection's
@@ -137,6 +138,53 @@ test("a product bug refuses owner data before anything is sent, and a known fing
   expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] })).toMatchObject({ kind: "ok", result: { issues: [{ number: 41 }] } });
   const status = await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] });
   expect(status.kind === "ok" ? (status.result as { issues: unknown[] }).issues : []).toHaveLength(1);
+}, 60_000);
+
+test("a product bug normalises the fingerprint before it is filed and dedupes case and punctuation into one issue", async () => {
+  g = await githubWorld();
+  await g.setting("github_product_repo", "acme/product");
+  await g.setting("github_owner_terms", ["acme-internal.example", "Ada"]);
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it on acme-internal.example", log: "boom" };
+  let opened: { title: string; body: string } | undefined;
+  let comment = "";
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    // Search returns the issue as it was posted, signature and fingerprint included.
+    if (p === "/search/issues") return { status: 200, body: { items: opened ? [{ number: 12, html_url: "u12", state: "open", body: opened.body }] : [] } };
+    if (p === "/repos/acme/product/issues" && r.method === "POST") {
+      opened = json(r) as { title: string; body: string };
+      return { status: 201, body: { number: 12, html_url: "u12" } };
+    }
+    if (p.endsWith("/issues/12/comments")) {
+      comment = String(json(r).body);
+      return { status: 201, body: { id: 77, html_url: "u12#c77" } };
+    }
+    return { status: 200, body: [] };
+  };
+  const first = await g.call("github_product_issue", { fingerprint: "product-bug:Runner Rebase Asks", title: "Boot loop on Ada", body: "Seen on acme-internal.example after update.", evidence });
+  expect(first).toMatchObject({ kind: "ok" });
+  expect(opened?.title).toBe("Boot loop on [redacted]");
+  expect(opened?.body.startsWith("Seen on [redacted] after update.\n\n**Module:** kernel@abc1234")).toBe(true);
+  expect(opened?.body).toContain("1. run it on [redacted]");
+  // The kernel signs the body after the hook, so the fingerprint is the last paragraph before the signature.
+  expect(opened?.body).toContain("\n\nproduct-bug:runner-rebase-asks\n\nSent by ");
+  // The fleet's own spelling of it: normalised, so it is a comment on that issue rather than a second one.
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:runner_rebase asks", title: "Boot loop", body: "The kernel restarts in a loop.", evidence })).toMatchObject({ kind: "ok", result: { deduplicated: true, number: 12 } });
+  expect(comment).toContain("\n\nproduct-bug:runner-rebase-asks\n\nSent by ");
+}, 60_000);
+
+test("two long fingerprints that normalise close together stay distinct, and a credential the rewrite can't reach is still refused", async () => {
+  g = await githubWorld();
+  await g.setting("github_product_repo", "acme/product");
+  const long = (tail: string) => `product-bug:${"x".repeat(90)}${tail}`;
+  expect(normaliseFingerprint(long("a"))).not.toBe(normaliseFingerprint(long("b")));
+  expect(normaliseFingerprint("product-bug:Telegram Typing")).toBe("product-bug:telegram-typing");
+  expect(normaliseFingerprint("product-bug:telegram-typing-indicator")).not.toBe("product-bug:telegram-typing");
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+  // A key written with a zero-width space inside its header is not rewritten, and still refuses the whole report.
+  const key = "-----BEGIN RSA\u200bPRIVATE KEY-----\nMIIE\n-----END RSA\u200bPRIVATE KEY-----";
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: key, evidence })).toMatchObject({ kind: "refused", why: expect.stringContaining("private key") });
+  expect(g.vendor.seen).toHaveLength(0);
 }, 60_000);
 
 test("a thread is resolved by its GraphQL id, found from the comment the agent named", async () => {

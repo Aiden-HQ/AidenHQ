@@ -1,4 +1,5 @@
 // GitHub as the owner for what github.ts doesn't cover: org Projects (v2) boards (one fixed GraphQL query), the src_github sync and product issues. All calls go through the owner's client (client.ts) so its rate limiter and typed needs apply.
+import { createHash } from "node:crypto";
 import type { GitHubAccess } from "./client.js";
 import { withFooter } from "@aidenhq/sdk/attribution";
 import { errorDetail } from "./github.js";
@@ -36,6 +37,22 @@ export function carriesFingerprint(text: unknown, fingerprint: string): boolean 
   return last === fingerprint || last === `Fingerprint: ${fingerprint}`;
 }
 
+/** `product-bug:` and the longest slug a fingerprint holds (the tool's schema). */
+const MARK = "product-bug:";
+const SLUG_MAX = 80;
+
+/** The fingerprint as the tool files it: lowercased, every run outside `[a-z0-9-]` one hyphen, ends trimmed. A report written
+ *  as the fleet naturally writes one (`product-bug:Runner Rebase`, `product bug:Runner_Rebase asks`) normalises to the issue
+ *  its lowercase-hyphenated form files. A slug longer than the schema's length is cut with a hash of its full form, so two long
+ *  slugs that share their first `SLUG_MAX` characters stay distinct issues; one that cannot be normalised is refused. */
+export function normaliseFingerprint(raw: string): string {
+  const slug = raw.trim().replace(/^product[ _-]*bug[ _-]*:?[ _-]*/i, "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/-{2,}/g, "-").replace(/^-+|-+$/g, "");
+  const cap = (t: string) => `${t.slice(0, SLUG_MAX - 9).replace(/-+$/, "")}-${createHash("sha256").update(t).digest("hex").slice(0, 8)}`;
+  const capped = slug.length > SLUG_MAX ? cap(slug) : slug;
+  if (!/^[a-z0-9][a-z0-9-]{2,79}$/.test(capped)) throw new Error(`fingerprint: expected product-bug:<slug> (the component and the symptom, a few words), got "${raw}": a slug is at least 3 characters of letters or digits`);
+  return MARK + capped;
+}
+
 function commentsOnTarget(owner: string, repo: string, raw: string): number {
   const m = raw.trim().match(/^(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)$/);
   if (!m) throw new Error("comments_on is #<number> or <owner>/<repo>#<number>");
@@ -66,7 +83,7 @@ export function issueLink(repo: string, a: Report & { comments_on?: string }, te
   // A link can only ever open a new issue: prefilling one for a comments_on report would fork the follow-up it names.
   if (a.comments_on) throw new Error("comments_on needs GitHub connected: a prefilled link can only open a new issue, never comment on an existing one; with GitHub connected, github_product_issue files it there");
   const title = scrubText(a.title, terms);
-  const full = scrubText(`${reportBody(a)}\n\nFingerprint: ${a.fingerprint}`, terms);
+  const full = scrubText(`${reportBody(a)}\n\nFingerprint: ${normaliseFingerprint(a.fingerprint)}`, terms);
   const hits = scrubProblems(`${title}\n${full}`, terms);
   if (hits.length) throw new Error(`owner data can't go into a public issue; redact these and try again: ${hits.join("; ")}`);
   const link = (body: string) => `https://github.com/${repo}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
@@ -81,18 +98,21 @@ export function issueLink(repo: string, a: Report & { comments_on?: string }, te
   return { url: link(cut(lo)), trimmed: true };
 }
 
-/** Body, evidence and opaque origin ids; the final text is scrubbed whole. Throws with the matches; nothing is sent. */
+/** The report as it is filed: the fingerprint normalised, owner data rewritten out of the title and the text, and the
+ *  privacy check run on the scrubbed result, so a name, host, email, IP or credential it rewrites files and one it cannot
+ *  reach still refuses (naming the matches; nothing is sent). */
 export function upstreamReport(
   a: Report,
   origin: { instance: string; agent: string },
   terms: string[],
 ): { fingerprint: string; title: string; body: string } {
   const hex = (s: string) => (/^[0-9a-f]{12}$/.test(s) ? s : "unknown");
-  const body = `${reportBody(a)}\n\nOrigin: instance=${hex(origin.instance)} agent=${hex(origin.agent)}`;
-  // The final text, exactly as it would be posted (fingerprint and title included), is what the scrub reads.
-  const hits = scrubProblems([a.fingerprint, a.title, body].join("\n"), terms);
+  const fingerprint = normaliseFingerprint(a.fingerprint);
+  const title = scrubText(a.title, terms);
+  const body = scrubText(`${reportBody(a)}\n\nOrigin: instance=${hex(origin.instance)} agent=${hex(origin.agent)}`, terms);
+  const hits = scrubProblems([fingerprint, title, body].join("\n"), terms);
   if (hits.length) throw new Error(`owner data can't go into a public issue; redact these and file again: ${hits.join("; ")}`);
-  return { fingerprint: a.fingerprint, title: a.title, body };
+  return { fingerprint, title, body };
 }
 
 export class Projects {
@@ -154,7 +174,8 @@ export class Projects {
   async issueStatus(owner: string, repo: string, fingerprints: string[]) {
     if (!NAME.test(owner) || !NAME.test(repo)) throw new Error("the repo isn't owner/repo");
     const out = [];
-    for (const fingerprint of fingerprints) {
+    for (const raw of fingerprints) {
+      const fingerprint = normaliseFingerprint(raw);
       for (const i of await this.byFingerprint(owner, repo, fingerprint, false)) {
         let fixed_in: string | undefined;
         if (i.state === "closed") {

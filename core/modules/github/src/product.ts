@@ -1,14 +1,29 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import { NAME, Refused, request, type GitHub } from "./client.ts";
 import { ownerTerms, scrubProblems, scrubText } from "./scrub.ts";
 import { read, write, type Read, type Write } from "./tool.ts";
 
 // The product-bug pipeline, ported from the legacy projects.ts: a report goes only to the owner's product repo (the
-// github_product_repo setting), deduped by its fingerprint, with owner data refused before anything is sent. Who may file
-// is the tool's grant.
+// github_product_repo setting), deduped by its normalised fingerprint, with owner data rewritten out (and anything the
+// rewrite can't reach refused) before anything is sent. Who may file is the tool's grant.
 
-const FINGERPRINT = z.string().regex(/^product-bug:[a-z0-9][a-z0-9-]{2,79}$/).describe("product-bug:<slug>: the component and the symptom, a few lowercase words");
+const FINGERPRINT = z.string().min(1).max(299).describe("product-bug:<slug>: the component and the symptom, a few lowercase words. Lowercased and hyphenated before it is filed, so `product-bug:Runner_Rebase` is `product-bug:runner-rebase`");
+/** `product-bug:` and the longest slug a fingerprint holds (the tool's schema). */
+const MARK = "product-bug:";
+const SLUG_MAX = 80;
+
+/** The fingerprint as the tool files it: lowercased, every run outside `[a-z0-9-]` one hyphen, ends trimmed. A report written
+ *  as the fleet naturally writes one (`product-bug:Runner Rebase`, `product bug:Runner_Rebase asks`) normalises to the issue
+ *  its lowercase-hyphenated form files. A slug longer than the schema's length is cut with a hash of its full form, so two long
+ *  slugs that share their first `SLUG_MAX` characters stay distinct issues; one that cannot be normalised is refused. */
+export function normaliseFingerprint(raw: string): string {
+  const slug = raw.trim().replace(/^product[ _-]*bug[ _-]*:?[ _-]*/i, "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/-{2,}/g, "-").replace(/^-+|-+$/g, "");
+  const capped = slug.length > SLUG_MAX ? `${slug.slice(0, SLUG_MAX - 9).replace(/-+$/, "")}-${createHash("sha256").update(slug).digest("hex").slice(0, 8)}` : slug;
+  if (!/^[a-z0-9][a-z0-9-]{2,79}$/.test(capped)) throw new Refused(`fingerprint: expected product-bug:<slug> (the component and the symptom, a few words), got "${raw}": a slug is at least 3 characters of letters or digits`);
+  return MARK + capped;
+}
+
 const COMMENTS_ON = z
   .string()
   .regex(/^(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#\d+$/)
@@ -118,7 +133,7 @@ const TRIM_NOTE = "\n\n[trimmed to fit a link]";
 function issueLink(repo: string, a: Report, terms: string[]): { url: string; trimmed: boolean } {
   if (a.comments_on) throw new Refused("comments_on needs GitHub connected: a prefilled link can only open a new issue, never comment on an existing one; with GitHub connected, github_product_issue files it there");
   const title = scrubText(a.title, terms);
-  const marker = `\n\nFingerprint: ${a.fingerprint}`;
+  const marker = `\n\nFingerprint: ${normaliseFingerprint(a.fingerprint)}`;
   const report = scrubText(reportBody(a), terms);
   const full = report + marker;
   const hits = scrubProblems(`${title}\n${full}`, terms);
@@ -141,7 +156,7 @@ const COMPOSED = z.object({ ...REPORT, body: z.string().min(1).max(60_000) });
 
 export const productWrites: Record<string, Write> = {
   github_product_issue: write(
-    "Report a product bug on the product repo (the github_product_repo setting), signed by you. Deduped by `fingerprint`: the issue carrying it (an open one first, else the latest closed one) gets the report as a comment; only a new fingerprint opens an issue with `title` (no label: the Maintainer triages it like any issue). `comments_on` (`#600`, or `owner/name#600` naming the product repo) targets an existing open issue: the report is posted there whatever its fingerprint, and the fingerprint recorded so a later report with it dedupes to the same issue; a closed, missing or other-repo target is refused. The report is `body` plus `evidence` (module, product version, reproduction, log lines), then opaque instance and agent ids and the fingerprint. Public to the product repo's readers and can't be edited or deleted from here, so owner data (names, emails, hosts, IPs, account and chat ids, uuids, credentials) is refused before anything is sent: redact and file again.",
+    "Report a product bug on the product repo (the github_product_repo setting), signed by you. Deduped by `fingerprint`: the issue carrying it (an open one first, else the latest closed one) gets the report as a comment; only a new fingerprint opens an issue with `title` (no label: the Maintainer triages it like any issue). `comments_on` (`#600`, or `owner/name#600` naming the product repo) targets an existing open issue: the report is posted there whatever its fingerprint, and the fingerprint recorded so a later report with it dedupes to the same issue; a closed, missing or other-repo target is refused. The report is `body` plus `evidence` (module, product version, reproduction, log lines), then opaque instance and agent ids and the fingerprint. The fingerprint is normalised before it is filed (lowercased, each run outside \`[a-z0-9-]\` one hyphen, cut past the schema's length with a hash so two long slugs stay distinct). Public to the product repo's readers and can't be edited or deleted from here, so this instance's own names and hosts, and emails, IPs, account and chat ids, uuids and credentials, are rewritten out of the title, body and evidence before it is sent; anything the rewrite cannot reach (a credential) is still refused: redact and file again.",
     COMPOSED,
     async (a, { gh, ctx }) => {
       const { repo, terms } = await product(ctx);
@@ -158,14 +173,18 @@ export const productWrites: Record<string, Write> = {
       const hit = all.find((i) => i.state === "open") ?? [...all].sort((x, y) => y.number - x.number)[0];
       return { requests: [hit ? request("POST", `/repos/${owner}/${name}/issues/${hit.number}/comments`, { body: a.body }) : request("POST", `/repos/${owner}/${name}/issues`, { title: a.title, body: a.body })] };
     },
-    // The text the reviewer approves and the kernel signs is the whole report as it will be posted, scrubbed whole.
+    // What the reviewer approves and the kernel signs is the report as it will be posted: the fingerprint normalised, the
+    // title and text with this instance's names and hosts rewritten out, and the privacy check on the scrubbed result (an
+    // email, IP, id or credential the scrub cannot rewrite still refuses).
     async (a, { ctx }) => {
       const { repo, terms } = await product(ctx);
-      const body = `${reportBody(a)}\n\nOrigin: ${await originOf(ctx)}\n\n${a.fingerprint}`;
-      const hits = scrubProblems([a.fingerprint, a.title, body].join("\n"), terms);
+      const fingerprint = normaliseFingerprint(a.fingerprint);
+      const title = scrubText(a.title, terms);
+      const body = scrubText(`${reportBody(a)}\n\nOrigin: ${await originOf(ctx)}\n\n${fingerprint}`, terms);
+      const hits = scrubProblems([fingerprint, title, body].join("\n"), terms);
       if (hits.length) throw new Refused(`owner data can't go into a public issue; redact these and file again: ${hits.join("; ")}`);
       if (a.comments_on !== undefined) commentsOnTarget(repo[0], repo[1], a.comments_on);
-      return { ...a, body };
+      return { ...a, fingerprint, title, body };
     },
   ),
 };
@@ -188,7 +207,8 @@ export const productReads: Record<string, Read> = {
     async (a, { gh, ctx }) => {
       const [owner, name] = (await product(ctx)).repo;
       const out = [];
-      for (const fingerprint of a.fingerprints) {
+      for (const raw of a.fingerprints) {
+        const fingerprint = normaliseFingerprint(raw);
         for (const i of await byFingerprint(gh, owner, name, fingerprint)) {
           let fixed_in: string | undefined;
           if (i.state === "closed") {

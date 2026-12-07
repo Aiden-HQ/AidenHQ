@@ -1,0 +1,93 @@
+import { expect, test } from "bun:test";
+import { carriesFingerprint, normaliseFingerprint, productWrites } from "../src/product.ts";
+import type { Ctx } from "../src/tool.ts";
+
+// The product-issue report's own rules, without a host: the fingerprint as it is filed and the text the reviewer sees
+// (fingerprint normalised, this instance's names and hosts rewritten out, the privacy check run on the scrubbed result).
+
+const issue = productWrites.github_product_issue!;
+
+function ctxOf(o: { repo?: string; terms?: string[]; name?: string; email?: string; ref?: boolean } = {}): Ctx {
+  const settings: Record<string, { value: unknown }> = {
+    github_product_repo: { value: o.repo ?? "upstream-org/product" },
+    github_owner_terms: { value: o.terms ?? [] },
+    ...(o.name ? { owner_name: { value: o.name } } : {}),
+    ...(o.email ? { owner_email: { value: o.email } } : {}),
+  };
+  const ctx = {
+    call: { id: "c1", signal: new AbortController().signal, deadline: () => Date.now() + 10_000, ...(o.ref === false ? {} : { ref: { ws: "ws-1", agent: "agent-1" } }) },
+    db: { query: async () => ({ rows: [{ salt: "a".repeat(64) }], rowCount: 1 }), tx: async (f: (q: unknown) => unknown) => f({ query: async () => ({ rows: [] }) }) },
+    host: async (fn: string) => (fn === "settings.read" ? settings : {}),
+  };
+  return { gh: {} as never, ctx: ctx as never };
+}
+
+const EVIDENCE = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+
+test("the fingerprint is lowercased and hyphenated before it is filed", () => {
+  expect(normaliseFingerprint("product-bug:Runner Rebase Asks")).toBe("product-bug:runner-rebase-asks");
+  expect(normaliseFingerprint("product-bug:runner_rebase_asks")).toBe("product-bug:runner-rebase-asks");
+  expect(normaliseFingerprint("product-bug:Runner_Rebase")).toBe("product-bug:runner-rebase");
+  expect(normaliseFingerprint("  Product Bug: runner--rebase  asks! ")).toBe("product-bug:runner-rebase-asks");
+  // Nothing to file under is refused, never filed as an empty or unanchored slug.
+  for (const bad of ["product-bug:", "product-bug:!!", "product-bug:ab"]) expect(() => normaliseFingerprint(bad)).toThrow(/product-bug:<slug>/);
+});
+
+test("long fingerprints that normalise close together stay distinct", () => {
+  const long = (tail: string) => `product-bug:${"x".repeat(100)}${tail}`;
+  const a = normaliseFingerprint(long("a"));
+  const b = normaliseFingerprint(long("b"));
+  expect(a).not.toBe(b);
+  expect(a).toMatch(/^product-bug:[a-z0-9][a-z0-9-]{2,79}$/);
+  expect(normaliseFingerprint("product-bug:telegram-typing")).not.toBe(normaliseFingerprint("product-bug:telegram-typing-indicator"));
+});
+
+test("the args hook files the normalised fingerprint and scrubs this instance's names and hosts out of the report", async () => {
+  const args = await issue.args!(
+    { fingerprint: "product-bug:Runner Rebase Asks", title: "Boot loop on Alpha", body: "Seen on acme-internal.example after update.", evidence: { ...EVIDENCE, reproduction: "1. repro on acme-internal.example", log: "GET https://acme-internal.example/health failed" } },
+    ctxOf({ terms: ["acme-internal.example"], name: "Alpha" }),
+    false,
+  );
+  expect(args.fingerprint).toBe("product-bug:runner-rebase-asks");
+  expect(args.title).toBe("Boot loop on [redacted]");
+  const body = String(args.body);
+  expect(body).toContain("[redacted] after update.");
+  expect(body).toContain("1. repro on [redacted]");
+  expect(body).toContain("GET https://[redacted]/health failed");
+  expect(`${String(args.title)}\n${body}`).not.toMatch(/acme-internal|Alpha/);
+  expect(body.endsWith("product-bug:runner-rebase-asks")).toBe(true);
+});
+
+test("the posted report (signed after the hook) still carries its normalised fingerprint as the tool's marker", async () => {
+  const args = await issue.args!({ fingerprint: "product-bug:Runner Rebase Asks", title: "Boot loop", body: "Seen on acme-internal.example.", evidence: EVIDENCE }, ctxOf({ terms: ["acme-internal.example"] }), false);
+  // The kernel signs the body after the hook, so the signature closes it and the fingerprint sits just before it.
+  const posted = `${String(args.body)}\n\nSent by assistant from [AidenHQ](https://aidenhq.ai)`;
+  expect(carriesFingerprint(posted, "product-bug:runner-rebase-asks")).toBe(true);
+  expect(carriesFingerprint(posted, "product-bug:runner-rebase")).toBe(false);
+});
+
+test("the plan opens the issue with the scrubbed title and body and the normalised fingerprint as its marker", async () => {
+  const args = await issue.args!(
+    { fingerprint: "product-bug:Runner_Rebase asks", title: "Boot loop on Alpha", body: "Seen on acme-internal.example.", evidence: EVIDENCE },
+    ctxOf({ terms: ["acme-internal.example"], name: "Alpha" }),
+    false,
+  );
+  // Nothing is filed yet, so the dedupe search finds none and the plan opens an issue.
+  const gh = { get: async () => ({ items: [] }) } as never;
+  const plan = await issue.plan(args, { gh, ctx: ctxOf({ terms: ["acme-internal.example"], name: "Alpha" }).ctx });
+  const [req] = (plan as { requests: { method: string; path: string; body: { title: string; body: string } }[] }).requests;
+  expect(req?.method).toBe("POST");
+  expect(req?.path).toBe("/repos/upstream-org/product/issues");
+  expect(req?.body.title).toBe("Boot loop on [redacted]");
+  expect(req?.body.body.startsWith("Seen on [redacted].\n\n**Module:** kernel@abc1234")).toBe(true);
+  expect(req?.body.body).toContain("\n\nproduct-bug:runner-rebase-asks");
+});
+
+test("the privacy check still refuses, after scrubbing, content the rewrite cannot reach", async () => {
+  // A private key written with a zero-width space inside its header is not matched by the rewrite, so it still refuses.
+  const key = "-----BEGIN RSA\u200bPRIVATE KEY-----\nMIIE\n-----END RSA\u200bPRIVATE KEY-----";
+  await expect(issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: key, evidence: EVIDENCE }, ctxOf(), false)).rejects.toThrow(/private key/);
+  // A plain credential is rewritten, not refused, and a name or host with it.
+  const out = await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: `key ${"gh" + "p_" + "x".repeat(36)} on acme-internal.example`, evidence: EVIDENCE }, ctxOf({ terms: ["acme-internal.example"] }), false);
+  expect(out.body).toContain("key [redacted] on [redacted]");
+});
