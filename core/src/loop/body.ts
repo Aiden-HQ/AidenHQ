@@ -2,32 +2,31 @@ import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
 import { WriteId, type AgentId } from "../kinds/index.ts";
 import { AgentModels, ModelError, Turn, type Models, type TurnRequest } from "../models/index.ts";
-import { scopeOf } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import type { AttemptBody, AttemptCtx } from "../work/index.ts";
-import type { ToolResult } from "../writes/index.ts";
 import { startOfDay } from "../notify/index.ts";
 import { ACK, CONTINUE, CONTINUE_TRIES, deferred, PROMISE } from "./chat.ts";
 import type { IsolatedRun } from "./pdf.ts";
 import { contextStep, readContext, type ContextDeps } from "./context.ts";
 import { next, type LoopState } from "./decide.ts";
 import { createProgress } from "./progress.ts";
-import { cap, fence } from "./fence.ts";
+import { fence } from "./fence.ts";
 import { parse, type ParseTurn } from "./parse.ts";
-import { suspends, type Item, type ToolView } from "./render.ts";
+import { suspends, type Item } from "./render.ts";
 import type { CodeSession } from "../sandbox/index.ts";
 import type { DeployPort, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
 import type { StreamBus } from "./stream.ts";
 import { billedTurn } from "./billing.ts";
-import { coreToolOf, refOf, runCore, sideCall, type BilledCall, type Status, type ToolEnv } from "./tools.ts";
-import { runWeb, WEB } from "./web.ts";
+import { coreToolOf, refOf, sideCall, type BilledCall, type Status } from "./tools.ts";
+import { runCall, resultText, type DispatchDeps } from "./dispatch.ts";
+import { runEnv } from "./env.ts";
 
 // The loop body: the work item's persisted context, then model turns and their tool calls until a final. Every model
 // call is a step (`m<i>`, `fix<k>`), every tool call too (`t<i>.<j>`), so a rerun replays them and buys nothing twice;
 // the reply, the requester's notice and the own-task close are committed by `finish`. [R:core.loop-steps]
 
 export { TOOL_RESULT_MAX } from "../kinds/index.ts";
-import { TOOL_RESULT_MAX } from "../kinds/index.ts";
+export { resultText } from "./dispatch.ts";
 export const PAUSE_MS = 5 * 60_000;
 // An engineer run (one granted code_session) whose only tool calls were the core's status calls (`status` in its table) made
 // no work, so a report built from any other read (GitHub, Glean) is work. Its retries are legacy's six tries less the first.
@@ -71,32 +70,9 @@ type BodyDeps = ContextDeps & {
   deploy?: DeployPort;
 };
 
-const AgentRow = z.object({ chat: z.boolean(), models: z.unknown(), skills: z.array(z.string()), standing: z.boolean(), every: z.unknown(), executor: z.object({ model: z.string().optional(), effort: z.string().optional(), provider: z.string().optional() }).nullable() });
 const Called = z.union([z.object({ turn: Turn }), z.object({ paused: z.enum(["quota", "auth"]), message: z.string() })]);
 const DecisionMade = z.object({ kind: z.literal("decision.made"), write: WriteId, decision: z.literal("approve") });
 const user = (content: string): Item => ({ role: "user", content });
-
-/** A tool's result as the model reads it: capped, fenced when the tool's output is untrusted, errors typed. */
-export function resultText(r: ToolResult, tool: Pick<ToolView, "connection" | "tool" | "fenced">): string {
-  switch (r.kind) {
-    case "ok": {
-      const text = cap(typeof r.result === "string" ? r.result : JSON.stringify(r.result ?? null), TOOL_RESULT_MAX);
-      return tool.fenced ? fence(text, `${tool.connection}.${tool.tool}`) : text;
-    }
-    case "refused":
-      // The code is the core's; the detail may be a module's words, fenced like the tool's results.
-      return tool.fenced ? `error: ${r.code}:\n${fence(cap(r.why, 2_000), `${tool.connection}.${tool.tool}`)}` : `error: ${r.code}: ${r.why}`;
-    case "failed":
-      // A vendor's failure text is the vendor's, fenced like its result.
-      return tool.fenced ? `error: failed:\n${fence(cap(r.error, 2_000), `${tool.connection}.${tool.tool}`)}` : `error: failed: ${cap(r.error, 2_000)}`;
-    case "unknown":
-      return "error: delivery_unknown: the vendor may or may not have acted; it is not retried";
-    default: {
-      const never: never = r;
-      return never;
-    }
-  }
-}
 
 // The run's agent still holds its open task and nothing the core can see is armed to wake it there: no reminder, blocker, open
 // child task or subscription (a feed). Journaled by the caller, so a rerun decides the same.
@@ -127,17 +103,7 @@ async function beating<T>(a: AttemptCtx, every: number, log: BodyDeps["log"], fn
 export function createBody(d: BodyDeps): AttemptBody {
   const { store, models } = d;
   return async (a) => {
-    const row = AgentRow.parse(
-      (
-        await store.tx((tx) =>
-          tx.query(
-            `select t.chat_agent is not null as chat, t.executor, (select value from core.settings s where s.workspace_id = $1 and s.key = 'agent_skills_all') as every, g.models, g.skills, (t.chat_agent is not null or exists (select 1 from core.subscriptions s where s.workspace_id = $1 and s.task_id = $3)) as standing
-             from core.agents g join core.tasks t on t.workspace_id = g.workspace_id and t.id = $3 where g.workspace_id = $1 and g.id = $2`,
-            [a.ws, a.agent, a.task],
-          ),
-        )
-      ).rows[0],
-    );
+    const { row, chat, standing, scope, taskSince, env } = await runEnv(d, a);
     // A stalled-work check whose task has closed has nothing to say: it ends without a model call.
     const settled = await store.tx((tx) =>
       tx.query(
@@ -147,10 +113,6 @@ export function createBody(d: BodyDeps): AttemptBody {
       ),
     );
     if (settled.rowCount) return { close: "done" };
-    const chat = row.chat;
-    const standing = row.standing === true;
-    const scope = await store.tx((tx) => scopeOf(tx, a.ws, a.item));
-    const taskSince = standing ? startOfDay(d.now(), d.facts().timezone) : undefined;
     const ack = chat ? setTimeout(() => void a.notice("ack", ACK).catch((e: unknown) => d.log("loop: acknowledgement not posted", { error: String(e) })), d.ackAfterMs) : undefined;
     try {
       await contextStep(a, store, d);
@@ -176,30 +138,9 @@ export function createBody(d: BodyDeps): AttemptBody {
       const pick = { model: ex?.model ?? own.model, effort: ex?.effort ?? own.effort };
       const offered = ctx.tools;
       const schemas = offered.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
-      const env: ToolEnv = {
-        a,
-        store,
-        models,
-        prompts: d.prompts,
-        skills: d.skills,
-        billedCall: d.billedCall,
-        facts: d.facts,
-        now: d.now,
-        agentSkills: [...new Set([...row.skills, ...z.array(z.string()).catch([]).parse(row.every)])],
-        chat,
-        standing,
-        scope,
-        ...(taskSince ? { taskSince } : {}),
-        ...(d.isolated ? { isolated: d.isolated } : {}),
-        ...(d.setupGuide ? { setupGuide: d.setupGuide } : {}),
-        ...(d.fetchPage ? { fetchPage: d.fetchPage } : {}),
-        ...(d.searchTasks ? { searchTasks: d.searchTasks } : {}),
-        ...(d.deploy ? { deploy: d.deploy } : {}),
-        counters: { created: 0, advice: 0 },
-      };
-
       // A run that makes no progress is stopped (progress.ts).
       const progress = createProgress({ now: d.now });
+      const dispatch: DispatchDeps = { beating: (fn) => beating(a, d.heartbeatMs, d.log, fn), waiting: (fn) => progress.waiting(fn), ...(d.code ? { code: d.code } : {}) };
 
       // One model call: a step around policy's paid call. A plan or key limit is journaled as the step's answer, so a
       // timer wake replays the pauses already taken and calls the provider once.
@@ -299,35 +240,15 @@ export function createBody(d: BodyDeps): AttemptBody {
               // A write moves the run only when it was accepted: a refused or failed one is no progress.
               let moved = false;
               if (c.kind === "reject") output = `error: ${c.why}: ${c.detail}`;
-              else if (c.tool.connection === "core" && coreToolOf(c.tool.tool)) {
-                const r = await beating(a, d.heartbeatMs, d.log, () => runCore(env, name, c.tool.tool, c.args));
+              else {
+                const r = await runCall(env, dispatch, { name, tool: c.tool, args: c.args, detach: chat });
+                ({ output, moved } = r);
                 if (r.close) {
                   close = r.close;
-                  closeNote = r.note;
+                  closeNote = r.closeNote;
                 }
-                moved = !r.error;
                 if (r.reply) reported = reported ? `${reported}\n\n${r.reply}` : r.reply;
                 if (r.images) seen.push(...r.images);
-                output = c.tool.fenced && !r.error ? fence(cap(r.text, TOOL_RESULT_MAX), `core.${c.tool.tool}`) : r.text;
-              } else if (c.tool.connection === WEB) {
-                const r = await beating(a, d.heartbeatMs, d.log, () => runWeb(env, name, c.tool.tool, c.args));
-                moved = !r.error;
-                // An error can carry what the remote side said too, so it is fenced like the answer.
-                output = fence(cap(r.text, TOOL_RESULT_MAX), `${WEB}.${c.tool.tool}`);
-              } else if (suspends(c.tool) && d.code) {
-                const code = d.code;
-                // A session waits up to hours on its box; the chat never waits [R:core.no-chat-suspension].
-                const r = chat
-                  ? { kind: "refused" as const, code: "not_in_chat", why: "a coding session runs on a task: file one (task_create) and run code_session there" }
-                  : await progress.waiting(() => beating(a, d.heartbeatMs, d.log, () => code.run(a, name, c.args)));
-                moved = !("kind" in r);
-                output = resultText("kind" in r ? r : { kind: "ok", result: r }, c.tool);
-              } else {
-                const use = () => beating(a, d.heartbeatMs, d.log, () => a.tool(name, { connection: c.tool.connection, tool: c.tool.tool, args: c.args, ...(chat ? { detachDelivery: true } : {}) }));
-                // A write may wait on the owner's decision or its delivery; that wait is not idle time.
-                const r = await (c.tool.access === "read" ? use() : progress.waiting(use));
-                moved = r.kind === "ok" || r.kind === "unknown";
-                output = resultText(r, c.tool);
               }
               if (!moved) refusedCall = true;
               // Work is a call that went through, never a refused one, and never the run's own status calls.

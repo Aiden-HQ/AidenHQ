@@ -1,0 +1,108 @@
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { errText, inputValidator, type AttemptRef } from "../kinds/index.ts";
+import type { AgentCalls, AgentTool } from "../sandbox/index.ts";
+import type { AttemptCtx } from "../work/index.ts";
+import { readContext } from "./context.ts";
+import { runCall } from "./dispatch.ts";
+import { runEnv, type EnvDeps } from "./env.ts";
+import { suspends, type ToolView } from "./render.ts";
+import { coreToolOf } from "./tools.ts";
+
+// A Codex run's tools (ADR 0024): what the loop would offer its work item, less what can't run inside one MCP call. Each
+// call is validated against its tool's schema and run through the loop's own dispatch as the attempt that holds the box's
+// work item now. What a call leaves for the attempt's finish (a close, a report, whether work went through) is written on
+// the box's row in the call's own turn, so a kernel restart loses none of it.
+
+// `ask` and the coding tool hold the attempt on a wait; a Codex turn asks with `task_handoff` (its `questions` keep the
+// one-tap choices), whose answer wakes the task, as legacy's `task_wait {for, question}` did.
+const HELD = (t: Pick<ToolView, "connection" | "tool">) => suspends(t) || (t.connection === "core" && t.tool === "ask");
+// What an untrusted run may still use (ADR 0022): the core's own tools, which reach no connection.
+const UNTRUSTED_OK = (t: Pick<ToolView, "connection">) => t.connection === "core";
+
+/** What a run's calls left for its finish, kept on its box's row. */
+export const RunState = z.object({
+  close: z.enum(["done", "cancelled"]).optional(),
+  closeNote: z.string().optional(),
+  reported: z.string().optional(),
+  worked: z.boolean().default(false),
+  created: z.number().int().default(0),
+  // Advisor calls this run made: the cap holds across the run's calls, as the loop's per-run counter does.
+  advice: z.number().int().default(0),
+});
+export type RunState = z.infer<typeof RunState>;
+
+/** The tools a Codex run is offered, in the loop's order. */
+export const codexTools = (offered: readonly ToolView[], untrusted: boolean): ToolView[] => offered.filter((t) => !HELD(t) && (!untrusted || UNTRUSTED_OK(t)));
+const asMcp = (t: ToolView): AgentTool => ({ name: t.name, description: t.description, inputSchema: t.parameters, ack: t.connection === "core" && t.access !== "read" });
+
+export type CodexCallsDeps = EnvDeps & {
+  // The attempt as a box's call acts for it (work's `boxAttempt`).
+  attempt(ref: AttemptRef, item: string, sandbox: string): Promise<AttemptCtx | undefined>;
+};
+
+export function codexCalls(d: CodexCallsDeps): AgentCalls {
+  const { store } = d;
+  // The attempt the box's token resolves to, while it waits on this box; else the box acts for no one.
+  const offered = async (caller: { ref: AttemptRef; item: string | null; sandbox: string; gen: number; untrusted: boolean }) => {
+    // The box's generation rides on the attempt's ref, so every authority check down to a write's claim rechecks it.
+    const a = caller.item ? await d.attempt({ ...caller.ref, box: { sandbox: caller.sandbox, gen: caller.gen } }, caller.item, caller.sandbox) : undefined;
+    if (!a) return undefined;
+    const ctx = await store.tx((tx) => readContext(tx, a));
+    return { a, tools: codexTools(ctx.tools, caller.untrusted) };
+  };
+  const STALE = { text: "error: stale_authority: this run no longer holds its task", isError: true };
+  return {
+    async tools(caller) {
+      return (await offered(caller))?.tools.map(asMcp);
+    },
+    async call(caller, name, args) {
+      const got = await offered(caller);
+      if (!got) return STALE;
+      const { a, tools } = got;
+      const tool = tools.find((t) => t.name === name);
+      if (!tool) return { text: `error: unknown_tool: no tool named ${name.slice(0, 80)} is offered here`, isError: true };
+      const v = inputValidator(tool.parameters);
+      if ("unreadable" in v) return { text: `error: schema: the input schema of ${tool.name} cannot be read`, isError: true };
+      const parsed = v.safeParse(args);
+      if (!parsed.success) return { text: `error: schema: ${z.prettifyError(parsed.error).slice(0, 600)}`, isError: true };
+      const { env } = await runEnv(d, a);
+      const before = await readState(caller.ws, caller.sandbox);
+      env.counters.created = before.created;
+      env.counters.advice = before.advice;
+      // Each call is its own step, never replayed: a second call is a second action, as a call to legacy's MCP was.
+      let r: Awaited<ReturnType<typeof runCall>>;
+      try {
+        r = await runCall(env, { beating: (fn) => fn(), waiting: (fn) => fn() }, { name: `mcp:${randomUUID()}`, tool, args: parsed.data, detach: true });
+      } catch (e) {
+        // The attempt lost the task (fenced, reassigned, closed) or a step failed: the call is answered, never left hanging.
+        const why = errText(e);
+        return /stale_authority|no longer holds/.test(why) ? STALE : { text: `error: failed: ${why.slice(0, 500)}`, isError: true };
+      }
+      await store.tx(async (tx) => {
+        // Only for the generation that asked: a relaunched box's run state is its own.
+        const { rows } = await tx.query("select run_state from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3 for update", [caller.ws, caller.sandbox, caller.gen]);
+        if (!rows[0]) return;
+        const s = RunState.parse(rows[0]?.run_state ?? {});
+        // The latest close stands whole: a later one with no note drops an earlier note.
+        if (r.close) {
+          s.close = r.close;
+          if (r.closeNote === undefined) delete s.closeNote;
+          else s.closeNote = r.closeNote;
+        }
+        if (r.reply) s.reported = s.reported ? `${s.reported}\n\n${r.reply}` : r.reply;
+        if (r.moved && !(tool.connection === "core" && coreToolOf(tool.tool)?.status)) s.worked = true;
+        s.created = env.counters.created;
+        s.advice = env.counters.advice;
+        await tx.query("update core.sandboxes set run_state = $3 where workspace_id = $1 and id = $2", [caller.ws, caller.sandbox, JSON.stringify(s)]);
+      });
+      // Images a tool returned reach Codex beside the text, which already says they are data.
+      return { text: r.output, isError: !r.moved, ...(r.images?.length ? { images: r.images } : {}) };
+    },
+  };
+
+  async function readState(ws: string, sandbox: string): Promise<RunState> {
+    const { rows } = await store.pool.query("select run_state from core.sandboxes where workspace_id = $1 and id = $2", [ws, sandbox]);
+    return RunState.parse(rows[0]?.run_state ?? {});
+  }
+}
