@@ -195,7 +195,7 @@ export function createBody(d: BodyDeps): AttemptBody {
         ...(d.fetchPage ? { fetchPage: d.fetchPage } : {}),
         ...(d.searchTasks ? { searchTasks: d.searchTasks } : {}),
         ...(d.deploy ? { deploy: d.deploy } : {}),
-        counters: { created: 0 },
+        counters: { created: 0, advice: 0 },
       };
 
       // A run that makes no progress is stopped (progress.ts).

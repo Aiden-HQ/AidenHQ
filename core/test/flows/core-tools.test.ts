@@ -7,6 +7,7 @@ import { indexTask, search } from "../../src/board/index.ts";
 import { EMBEDDING_MODEL } from "../../src/models/index.ts";
 import { loadSkills } from "../../src/loop/index.ts";
 import { forget, note } from "../../src/memory/index.ts";
+import { DECISIONS_MAX, ownerDecisionsBlock } from "../../src/kinds/index.ts";
 import { close, comment, createTask, enqueue } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
 import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -227,17 +228,50 @@ test("a malformed every-agent skills value never stops an agent's run", async ()
   expect(w.bodies().length).toBeGreaterThan(0);
 });
 
-test("every advisor question is answered and billed to the attempt", async () => {
+test("every run carries the owner's decisions from their profile, and nothing else of it", async () => {
   w = await loopWorld();
   const agent = await w.agent("a");
-  const asks = Array.from({ length: 6 }, (_, i) => call(`c${i}`, "core__advisor_ask", { question: `q${i}` }));
-  w.replyAs(agent, { events: calls(...asks) }, ...Array.from({ length: 6 }, (_, i) => ({ events: answer(`advice ${i}`) })), { events: answer("NO_REPLY") });
+  const profile = "## How I work\n\nShort messages, please.\n\n## Owner decisions\n\n- Ship on green CI. (2026-12-01)\n- No Friday deploys. (2026-12-02)\n";
+  await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'owner_profile', $2::jsonb)", [w.ws, JSON.stringify(profile)]);
+  w.replyAs(agent, { events: answer("Done.") });
+  await w.settled(await w.task(agent));
+  const said = inputOf(w.bodies().at(-1)).map((i) => String(i["content"] ?? ""));
+  expect(said.find((t) => t.startsWith("## Owner decisions"))).toBe(ownerDecisionsBlock(profile));
+  expect(said.join("\n")).not.toContain("Short messages, please.");
+});
+
+test("the decisions block keeps the newest decisions past its size, and points to the profile for the rest", () => {
+  expect(ownerDecisionsBlock("## How I work\n\nNo decisions yet.\n")).toBe("");
+  const lines = Array.from({ length: 200 }, (_, i) => `- Decision number ${i} says something long enough to count.`);
+  const block = ownerDecisionsBlock(`## Owner decisions\n\n${lines.join("\n")}\n\n## Other\n\n- not a decision\n`);
+  expect(block.length).toBeLessThan(DECISIONS_MAX + 400);
+  expect(block).toContain("- Decision number 199 says");
+  expect(block).not.toContain("- Decision number 0 says");
+  expect(block).not.toContain("not a decision");
+  expect(block).toMatch(/\(\d+ older decisions in `owner_profile`\.\)$/);
+});
+
+test("the advisor answers up to five real briefs a run, each billed and saying how many are left", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("a");
+  const brief = (i: number) => ({ question: `Which of the two rollout plans should go first, case ${i}?`, context: "Plan A is safer; plan B is faster." });
+  const asks = [call("short", "core__advisor_ask", { question: "help?" }), ...Array.from({ length: 6 }, (_, i) => call(`c${i}`, "core__advisor_ask", brief(i)))];
+  w.replyAs(agent, { events: calls(...asks) }, ...Array.from({ length: 5 }, (_, i) => ({ events: answer(`advice ${i}`) })), { events: answer("NO_REPLY") });
   const task = await w.task(agent);
   await w.settled(task);
   const outs = outputs(w.bodies().at(-1));
-  expect(outs).toEqual(["advice 0", "advice 1", "advice 2", "advice 3", "advice 4", "advice 5"]);
+  expect(outs[0]).toStartWith("error: brief_too_short");
+  expect(outs.slice(1, 6)).toEqual([4, 3, 2, 1, 0].map((left, i) => `advice ${i}\n\n(advisor calls left this run: ${left})`));
+  expect(outs[6]).toStartWith("error: advisor_limit");
   const run = String((await w.attempts(task))[0]?.id);
-  expect((await w.q("select 1 from core.spend where attempt_id = $1 and step like '%:advice'", [run])).length).toBe(6);
+  expect((await w.q("select 1 from core.spend where attempt_id = $1 and step like '%:advice'", [run])).length).toBe(5);
+  // The advisor model gets its own instruction, never the agent-facing "when to consult" text.
+  const advice = w.bodies().filter((b) => !b["tools"] || (Array.isArray(b["tools"]) && b["tools"].length === 0));
+  expect(advice.length).toBe(5);
+  for (const b of advice) {
+    expect(String(b["instructions"])).toStartWith("You advise an AI agent");
+    expect(String(b["instructions"])).not.toContain("advisor_ask");
+  }
 });
 
 test("fan-out covers each item once and marks failures", async () => {
@@ -257,6 +291,7 @@ test("fan-out covers each item once and marks failures", async () => {
   await w.settled(task);
   const fanned = w.bodies().filter((b) => JSON.stringify(b["input"]).includes("summarise") && !b["tools"]);
   expect(fanned.length).toBe(3);
+  for (const b of fanned) expect(String(b["instructions"])).toStartWith("You process one item for an AI agent");
   const out = outputs(w.bodies().at(-1))[0] ?? "";
   expect(out.match(/not_covered/g)?.length).toBe(1);
   expect((await w.attempts(task))[0]?.state).toBe("done");

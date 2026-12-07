@@ -103,7 +103,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   gets `core.agents.settler`. A question or failure nobody nearer answers (its delegator gone, or a schedule's or the system's
   task) goes to it (`src/work/requester.ts`), a subscriber's `create_task` with `prefer: fleet_ops` files for it (monitoring's
   alerts; the named agent while none is on), and it is offered `core.fleet_status` (`src/work/fleet.ts`; its `agent` review is the
-  settler's alone; its `deploy` is the updater's live status, `deployPort` in `src/lifecycle/updater-client.ts`) and may `task_assign` any open task. Every agent reads the owner's decisions with `core.owner_profile`.
+  settler's alone; its `deploy` is the updater's live status, `deployPort` in `src/lifecycle/updater-client.ts`) and may `task_assign` any open task. Every run carries the owner's decisions (`ownerDecisionsBlock` in `src/kinds`: the profile's "Owner decisions" lines, the newest kept past 6,000 characters), and `core.owner_profile` reads the whole profile.
 - Core task tools (`src/loop/tools.ts`, `src/loop/task-tools.ts`): every run has the task basics plus `task_update`, `task_schedule`,
   the files (`task_files`, `task_file_read`: text, a PDF as its text (poppler's pdftotext, run in the module workers' bwrap sandbox: no network, no vault, no kernel env), or a PNG/JPEG/GIF/WebP up to 5 MB the model sees as an `input_image` part after the call batch; `task_file_upload`), `task_block` (first-class blockers, `core.task_blockers`: the
   blocked task's agent runs again when the last one closes), `task_handoff`, `task_join` and `task_approvals`. The rest are granted
