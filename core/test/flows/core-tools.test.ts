@@ -308,12 +308,17 @@ test("an ask with choices carries them as the Board's form, one line that can't 
   const agent = await w.agent("asker");
   const questions = [{ question: "Which vendor?", options: ["Acme --> best", "Globex"] }];
   w.replyAs(agent, { events: calls(call("a1", "core__ask", { question: "Which vendor?", questions })) });
-  const task = await w.task(agent, { title: "Pick" });
+  const other = await w.agent("other");
+  // An agent filed it with no parent open: the question falls through to the owner as a notice.
+  const task = await w.task(agent, { title: "Pick", by: { kind: "agent", agent: other, attempt: AttemptId.parse("a0") } });
   await until("the ask", async () => (await w?.q("select status from core.tasks where id = $1", [task]))?.[0]?.status === "waiting_owner" || undefined);
   const body = (await w.comments(task)).find((c) => c.author.kind === "agent")?.body ?? "";
   const m = /^Which vendor\?\n<!-- aidenhq-questions:(\[[^\n]*?\]) -->$/.exec(body);
   expect(m?.[1] && JSON.parse(m[1])).toEqual(questions);
   expect(body.match(/-->/g)?.length).toBe(1);
+  // The owner's channels get the question without the form marker, and its options as answers.
+  const told = (await w.events("notice.owner")).map((e) => e.body as { text: string; questions?: string[] });
+  expect(told.at(-1)).toMatchObject({ kind: "decision", text: "Which vendor?", questions: ["Acme --> best", "Globex"] });
 });
 
 test("an agent's notices about one task stop at five until the owner writes there; a decision always goes", async () => {

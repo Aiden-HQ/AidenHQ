@@ -46,7 +46,8 @@ export type ToolAttempt = AttemptRef & {
   step: StepCtx["step"];
   waitFor: StepCtx["waitFor"];
 };
-export type Decider = { user: UserId } | { device: string };
+// `channel`: the owner's own button on an owner channel (Telegram), which the kernel accepts only from an event it verified as the attested owner's.
+export type Decider = { user: UserId } | { device: string } | { channel: string };
 /**
  * A legacy record as a write (E8-1). `holder`: the self-task that holds it (it runs the resume, and holds the decision or
  * delivery wait); `task` and `agent` are the legacy task and its agent, whose assignment still gates the send.
@@ -928,7 +929,9 @@ export function createWrites(d: WriteDeps) {
     const { rows } =
       "user" in by
         ? await tx.query("select id from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null for share", [ws, by.user])
-        : await tx.query(
+        : "channel" in by
+          ? await tx.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null order by created_at limit 1 for share", [ws])
+          : await tx.query(
             `select u.id from core.devices dv join core.users u on u.workspace_id = dv.workspace_id and u.id = dv.user_id
              where dv.workspace_id = $1 and dv.id = $2 and dv.revoked_at is null and u.role = 'owner' and u.disabled_at is null for share of dv, u`,
             [ws, by.device],
@@ -942,7 +945,7 @@ export function createWrites(d: WriteDeps) {
     ws: WorkspaceId,
     id: string,
     // `stale`: a reject that clears a stale or duplicate decision, never the owner's veto.
-    b: { digest: string; decision: "approve" | "reject"; by: Decider; via: "board" | "mcp" | "telegram" | "device"; reason?: string; stale?: boolean },
+    b: { digest: string; decision: "approve" | "reject"; by: Decider; via: "board" | "mcp" | "telegram" | "device" | "channel"; reason?: string; stale?: boolean },
   ): Promise<{ id: string; state: "approved" | "rejected" } | Refusal> {
     const user = await ownerOf(tx, ws, b.by);
     if (!user) return refuse("not_owner", "only the owner or the owner's paired device decides");
