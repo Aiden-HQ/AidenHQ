@@ -252,6 +252,8 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
   const a = checked<{ source_id: string; calendar_status: "ok" | "unavailable"; events: CalendarEvent[]; hints?: MatchHints }>(input);
   const { cfg } = await owner(ctx);
   return ctx.db.tx(async ({ query: q }) => {
+    // Every write that moves a source between meetings runs under the revision lock, taken before its first read.
+    await lockRevs(q);
     const s = await source(q, a.source_id);
     if (!s) refuse(`no source ${a.source_id}`);
     if (["processed", "ignored", "superseded"].includes(s.status)) return { source_id: s.id, status: s.status, note: "nothing to do for this source revision" };
@@ -374,6 +376,8 @@ async function resolve(input: unknown, ctx: HostApi): Promise<Dict> {
   const a = checked<{ source_id: string; choice: string; note?: string }>(input);
   const { cfg } = await owner(ctx);
   return ctx.db.tx(async ({ query: q }) => {
+    // Every write that moves a source between meetings runs under the revision lock, taken before its first read.
+    await lockRevs(q);
     const s = await source(q, a.source_id);
     if (!s) refuse(`no source ${a.source_id}`);
     if (s.status === "superseded") refuse("this source revision was replaced by a newer one: resolve the newer revision");
@@ -411,16 +415,16 @@ async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
   const a = checked<{ source_id: string; extraction?: Extraction; title?: string }>(input);
   const { cfg } = await owner(ctx);
   return ctx.db.tx(async ({ query: q }) => {
-    // The file's lock before any read: a registration or another publish of the same file waits, so the revision checks hold.
+    // The file's lock, then the revision lock, before any read of the source, its decision or its link: a registration, a
+    // match, a resolution or another publish waits, so everything read below holds until this commits.
     const { rows: f } = await q("select file_id from sources where id = $1", [a.source_id]);
     if (f[0]) await lockFile(q, String(f[0].file_id));
+    await lockRevs(q);
     const s = await source(q, a.source_id);
     if (!s) refuse(`no source ${a.source_id}`);
     const d = await decision(q, s.id);
     const linked = await meetingOfSource(q, s.id);
-    // The revision lock, then the meeting's row: publishes, corrections and retirements run one after another (each from
-    // the other's result), always in the order every meetings write takes them.
-    await lockRevs(q);
+    // The meeting's row, after the revision lock (the order every meetings write takes them).
     if (linked) await q("select 1 from meetings where id = $1 for update", [linked.id]);
     const m = linked ? await meeting(q, linked.id) : undefined;
     if (!d || d.status !== "matched" || !m) refuse("this source is not matched to a meeting: nothing may be written");
