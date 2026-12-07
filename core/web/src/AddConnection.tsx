@@ -267,7 +267,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
         <section className="lc-step">
           <h2>Who uses it</h2>
           {needsTools || kind === "http" ? (
-            <WhoUses agents={agents} grants={grants} onChange={(g) => setGrants(kind === "http" && reviewAll ? Object.fromEntries(Object.entries(g).map(([id, x]) => [id, { ...x, destructive: [HTTP_TOOLS[1]!.name] }])) : g)} destructive={destructive} canWrite={canWriteGrants(kind, tools)} />
+            <WhoUses agents={agents} grants={grants} onChange={(g) => setGrants(kind === "http" && reviewAll ? Object.fromEntries(Object.entries(g).map(([id, x]) => [id, grants[id] ? x : { ...x, destructive: [HTTP_TOOLS[1]!.name] }])) : g)} destructive={destructive} canWrite={canWriteGrants(kind, tools)} />
           ) : (
             <p className="lc-muted">Its tools appear once you have signed in. Then choose who uses it from its page in Connections.</p>
           )}
