@@ -15,6 +15,8 @@
 set -uo pipefail
 export NEEDRESTART_SUSPEND=1
 export DEBIAN_FRONTEND=noninteractive
+# apt-cache's "Candidate:" is parsed below: a translated locale would hide every candidate.
+export LC_ALL=C
 failed=0
 run() {
   local rc=0
