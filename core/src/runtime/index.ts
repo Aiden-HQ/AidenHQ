@@ -14,7 +14,7 @@ import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, phoneDec
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { validZone } from "../schedule/index.ts";
 import { importBody } from "../cutover/index.ts";
-import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
+import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactTarget, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
 import { checkResult, CODE, codePush, codeSession, gitCache, localChanges, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type SessionHarness } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
@@ -330,7 +330,7 @@ export async function startCore(
   let writes: Writes | undefined;
   for (const src of sourceList.values()) {
     if (src.summon && !reactionAllowed(host, src)) {
-      console.error(`runtime: source ${src.decl.name}'s summon reaction ${String(src.summon.react)} is not a write tool of ${src.connection}; summons are off for it`);
+      console.error(`runtime: source ${src.decl.name}'s summon reaction ${String(src.summon.react)} is not a write tool of a connection of its module (a bare tool name is one of ${src.connection}); summons are off for it`);
       const { summon: _off, ...rest } = src;
       sourceList.set(src.decl.name, rest);
     }
@@ -345,7 +345,7 @@ export async function startCore(
   // channel turned on live can send.
   const startReceipts = [
     ...(deps.systemTools ?? []),
-    ...[...sourceList.values()].flatMap((x) => (x.summon?.react ? [{ connection: x.connection, tool: x.summon.react }] : [])),
+    ...[...sourceList.values()].flatMap((x) => (x.summon?.react ? [reactTarget(x.connection, x.summon.react)] : [])),
   ];
   const systemTools = () => [
     ...startReceipts,
@@ -510,7 +510,8 @@ export async function startCore(
     for (const l of await hostSources(host, schemaDeps, host.registry.ws, changed)) {
       const { summon, ...rest } = l;
       // A reaction-less summon needs no receipt; a reaction must be one of this start's.
-      const receipt = summon && reactionAllowed(host, l) && (summon.react === undefined || startReceipts.some((t) => t.connection === l.connection && t.tool === summon.react));
+      const target = summon?.react === undefined ? undefined : reactTarget(l.connection, summon.react);
+      const receipt = summon && reactionAllowed(host, l) && (target === undefined || startReceipts.some((t) => t.connection === target.connection && t.tool === target.tool));
       const src = receipt ? l : rest;
       sourceList.set(l.decl.name, src);
       added.push(src);

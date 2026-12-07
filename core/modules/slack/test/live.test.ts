@@ -66,14 +66,15 @@ test("a team maps to the account that signed in to it", async () => {
   expect(h.sql[0]?.params).toEqual(["T1"]);
 });
 
-test("the events setting says what live events need and offers only what works", async () => {
+test("live events default to Socket Mode, which needs no public address; the Events API is the other choice", async () => {
   const manifest = Manifest.parse(Bun.YAML.parse(await Bun.file(new URL("../manifest.yaml", import.meta.url).pathname).text()));
   const setting = manifest.settings.slack_events;
-  expect(setting?.default).toBe("http");
-  expect(setting?.values).toEqual(["http"]);
-  expect(setting?.doc).toContain("public address");
-  expect(setting?.doc).toContain("Socket Mode");
-  expect(manifest.setup_flows.find((f) => f.id === "slack-bot")?.steps.map((x) => x.id)).toEqual(["slack_live_bot_token", "slack_signing_secret", "pair"]);
+  expect(setting?.default).toBe("socket");
+  expect(setting?.values).toEqual(["socket", "http"]);
+  expect(setting?.doc).toContain("no public address");
+  const steps = (id: string) => manifest.setup_flows.find((f) => f.id === id)?.steps.map((x) => x.id);
+  expect(steps("slack-bot")).toEqual(["slack_live_bot_token", "slack_live_app_token", "pair"]);
+  expect(steps("slack-bot-http")).toEqual(["slack_live_bot_token", "slack_signing_secret", "pair"]);
 });
 
 test("a reconcile asks Slack again, so a sign-in moved to another workspace changes the account's team", async () => {

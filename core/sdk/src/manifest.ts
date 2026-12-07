@@ -344,7 +344,8 @@ const SourceEntry = z.strictObject({
       challenge: z.literal("slack-url-verification").optional(),
     })
     .optional(),
-  // `react`: the write tool that adds the source's own acknowledgement of a summons (Slack's 👀). A source with no such thing
+  // `react`: the write tool that adds the source's own acknowledgement of a summons (Slack's 👀), `<connection>.<tool>` when it is
+  // another connection's of the same module. A source with no such thing
   // (mail) declares `summon: {}`: its summonses are filed without a reaction.
   summon: z.strictObject({ react: text.optional() }).optional(),
 });
@@ -684,6 +685,13 @@ export const Manifest = z.strictObject({
     const first = summoners.get(def.connection);
     if (first !== undefined) fail(["sources", s, "summon"], `sources ${first} and ${s} both declare summon on connection ${def.connection}: declare it on one`);
     summoners.set(def.connection, s);
+    // `<connection>.<tool>`: a reversible write of another connection of this module (the source's own tool needs no prefix).
+    const react = def.summon.react;
+    const dot = react?.indexOf(".") ?? -1;
+    if (react !== undefined && dot > 0) {
+      const other = m.connections?.[react.slice(0, dot)];
+      if (!other?.tools.write.includes(react.slice(dot + 1))) fail(["sources", s, "summon", "react"], `${react} is not a write tool of a connection of this module`);
+    }
   }
 
 });

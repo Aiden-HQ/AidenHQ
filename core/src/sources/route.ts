@@ -6,7 +6,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { authorityFor, comment, createTask, type W, type WorkDeps } from "../work/index.ts";
 import { echoSigned, type ToolResult } from "../writes/index.ts";
 import { route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
-import type { LoadedSource, SourceCalls } from "./pass.ts";
+import { reactTarget, type LoadedSource, type SourceCalls } from "./pass.ts";
 
 // The router: one system subscription per workspace that reads the log in position order and, in one transaction per
 // batch, applies each event's route (claims, holds, dispositions), writes `core.event_routes` and advances its position.
@@ -276,7 +276,8 @@ export function settleSummon(d: SettleDeps) {
       let reacted: { ok: boolean; result: string | null; inFlight?: boolean } = { ok: false, result: null, inFlight: true };
       for (let k = 0; reacted.inFlight; k++) {
         reacted = await ctx.step(`react:${k}`, async () => {
-          const r = await d.systemWrite(ws, { connection: c.connection, tool: react, args: { account: c.account, conversation: c.conversation, message: c.message, emoji: "eyes" }, run: "summon", name: `summon-react:${c.connection}:${c.account}:${c.message}` });
+          const target = reactTarget(c.connection, react);
+          const r = await d.systemWrite(ws, { connection: target.connection, tool: target.tool, args: { account: c.account, conversation: c.conversation, message: c.message, emoji: "eyes" }, run: "summon", name: `summon-react:${c.connection}:${c.account}:${c.message}` });
           if (r.kind === "refused" && r.code === "in_flight" && c.opened_at.getTime() + REACT_WAIT_MS > d.now().getTime()) return { ok: false, result: null, inFlight: true };
           return { ok: r.kind === "ok", result: r.kind === "ok" ? null : r.kind === "refused" ? `${r.code}: ${r.why}` : r.kind === "failed" ? r.error : "unknown" };
         });

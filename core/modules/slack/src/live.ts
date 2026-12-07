@@ -128,7 +128,7 @@ const field = (o: unknown, k: string): unknown => (isObj(o) ? o[k] : undefined);
 export function sourceOp(rest: string, input: unknown, ctx: HostApi): unknown {
   const op = rest.slice(rest.indexOf(".") + 1);
   const account = str(field(input, "account")) ?? "";
-  if (op === "decl") return { decl, listen: false };
+  if (op === "decl") return { decl, listen: true };
   if (op === "scopes") return scopes(envFor(ctx, account));
   if (op === "start") return start(field(input, "since") === "now" ? "now" : new Date(String(field(input, "since"))), Date.now());
   if (op === "fetch") {

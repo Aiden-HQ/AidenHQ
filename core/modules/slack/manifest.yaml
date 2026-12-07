@@ -161,8 +161,8 @@ connections:
         secret: slack_live_bot_token
         prefix: "Bearer "
     # Slack answers every call with 200: `"ok": true` is the only proof it acted, and only the documented refusals
-    # below changed nothing (an `internal_error` may have posted).
-    delivered: '"ok"\s*:\s*true'
+    # below changed nothing (an `internal_error` may have posted). A reaction that is already there is the reaction done.
+    delivered: '"ok"\s*:\s*true|"error"\s*:\s*"already_reacted"'
     no_effect:
       - status: [200]
         error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(channel_not_found|not_in_channel|is_archived|msg_too_long|no_text|invalid_blocks|restricted_action|invalid_auth|not_authed|account_inactive|token_revoked|token_expired|missing_scope|user_not_found|cannot_dm_bot)"'
@@ -171,6 +171,8 @@ connections:
       read: []
       write:
         - send_notice
+        # The summons' 👀 (`sources.slack.summon.react`): a reversible acknowledgement, sent by the kernel as a receipt.
+        - add_reaction
       # Every agent post is read by the AI reviewer before it goes, as today.
       destructive:
         - slack_post
@@ -200,6 +202,14 @@ connections:
             answer: /channel/id
           only:
             body: [channel, text, unfurl_links, thread_ts]
+      add_reaction:
+        none: an emoji reaction carries no message text
+        verify:
+          format: json
+          routes:
+            - POST /api/reactions\.add
+          only:
+            body: [channel, timestamp, name]
       send_notice:
         none: notices to the owner's own command channel
         verify:
@@ -260,9 +270,13 @@ subscribes:
     handler: owner_input
     filter: { kind: [slack.action, reply.outcome, slack.pair] }
 # The Web API, and a press's own response_url (the edit of the pressed message).
+# Socket Mode's wss address is a one-label subdomain of slack.com (wss-primary, wss-backup).
 http:
-  hosts: [hooks.slack.com, slack.com]
+  hosts: [hooks.slack.com, slack.com, "*.slack.com"]
   read_posts:
+    # Opens a Socket Mode connection with the app-level token: the answer is the single-use wss address.
+    - host: slack.com
+      path: /api/apps.connections.open
     # Reads an app's own manifest for the owner's update, so the settings they chose stay.
     - host: slack.com
       path: /api/apps.manifest.export
@@ -272,9 +286,11 @@ sources:
     reads:
       - slack_read_channel
       - slack_read_thread
-    # A message to the bot or a mention of an agent is a summons, filed without a reaction: the router's reaction call passes
-    # its own arguments, which Slack's tools do not take.
-    summon: {}
+    # A message to the bot, a mention of an agent or the owner's `cc <agent>` is a summons: the bot reacts 👀 on the message
+    # (`slack_bot.add_reaction`, a tool of this module's bot connection: the router's reaction call passes its own arguments,
+    # which Slack's MCP tools do not take), and the conversation is checked first (`summon_check`).
+    summon:
+      react: slack_bot.add_reaction
     webhook:
       path: /slack/events
       verify:
@@ -292,9 +308,10 @@ settings:
     default: []
   slack_events:
     title: Slack events
-    doc: "Live Slack events (messages, button presses, slash commands) arrive at the Events API request URL, https://<your public address>/slack/events, so they need a public address for this instance. Socket Mode, which needs no public address, is coming. Without either, Slack is still read by the history sync every 15 minutes."
-    default: http
+    doc: "How live Slack events (messages, button presses, slash commands) reach AidenHQ. socket (the default): Socket Mode, a connection AidenHQ opens to Slack with the app-level token, so this instance needs no public address. http: Slack posts signed events to the Events API request URL, https://<your public address>/slack/events. Without either, Slack is still read by the history sync every 15 minutes."
+    default: socket
     values:
+      - socket
       - http
     install: true
   slack_post_channels:
@@ -339,7 +356,21 @@ setup_flows:
       - id: slack_live_bot_token
         kind: paste
         secret: slack_live_bot_token
-      # The Signing Secret of the Slack app (Basic Information): the webhook route verifies every delivery with it.
+      # The app-level token (Basic Information, App-Level Tokens, scope connections:write): Socket Mode's key. Slack has no API
+      # that makes it.
+      - id: slack_live_app_token
+        kind: paste
+        secret: slack_live_app_token
+      - id: pair
+        kind: wait
+  # The same bot over Slack's Events API (`slack_events: http`): Slack posts to this instance's public address, and the Signing
+  # Secret of the Slack app (Basic Information) is what the webhook route verifies every delivery with.
+  - id: slack-bot-http
+    label: Aiden's Slack bot (public address)
+    steps:
+      - id: slack_live_bot_token
+        kind: paste
+        secret: slack_live_bot_token
       - id: slack_signing_secret
         kind: paste
         secret: slack_signing_secret
@@ -409,6 +440,14 @@ secrets:
       - slack.com
     shape:
       pattern: ^xoxb-[A-Za-z0-9-]{20,300}$
+  # Socket Mode's app-level token (connections:write): only the listen's `apps.connections.open` uses it.
+  slack_live_app_token:
+    header: authorization
+    prefix: "Bearer "
+    hosts:
+      - slack.com
+    shape:
+      pattern: ^xapp-[A-Za-z0-9-]{20,300}$
   # Only the webhook route's check reads it (src/push.ts); the declaration is what lets the Board save it. It is bound to
   # Slack's own host like the bot token.
   slack_signing_secret:

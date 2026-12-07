@@ -12,6 +12,12 @@ export type SourceWebhook = NonNullable<SourceEntry["webhook"]>;
 // A source as the kernel holds it after load: its module, the one connection it reads with, its declaration, whether
 // the module holds a vendor connection (`listen`), its manifest's webhook, the connection's read tools that let an agent
 // see its events (`reads`), and its summon reaction.
+// The tool a summon's reaction names: `<connection>.<tool>` for a tool on another connection of the same module (Slack's
+// MCP connection takes no reaction of its own), else a tool of the source's own connection.
+export function reactTarget(connection: string, react: string): { connection: string; tool: string } {
+  const dot = react.indexOf(".");
+  return dot < 0 ? { connection, tool: react } : { connection: react.slice(0, dot), tool: react.slice(dot + 1) };
+}
 export type LoadedSource = { module: string; connection: string; decl: ParsedSourceDecl; listen: boolean; webhook?: SourceWebhook; reads: string[]; summon?: { react?: string | undefined } };
 
 // The port runtime implements with module workers: every call is bounded by its deadline, except `listen`, which runs

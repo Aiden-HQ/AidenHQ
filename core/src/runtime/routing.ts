@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
-import type { LoadedSource } from "../sources/index.ts";
+import { reactTarget, type LoadedSource } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
 import { Selector, syncModuleSubscriptions, type ConsumerPorts } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
@@ -99,6 +99,8 @@ export async function syncSubscribers(store: Store, ws: WorkspaceId, host: Modul
 export function reactionAllowed(host: ModuleHost | undefined, src: LoadedSource): boolean {
   if (!src.summon) return false;
   if (src.summon.react === undefined || !host) return true;
-  const conn = host.registry.modules.get(src.module)?.manifest.connections?.[src.connection];
-  return conn?.tools.write.includes(src.summon.react) === true;
+  // A tool of the source's own connection, or `<connection>.<tool>` of another connection of the same module.
+  const target = reactTarget(src.connection, src.summon.react);
+  const conn = host.registry.modules.get(src.module)?.manifest.connections?.[target.connection];
+  return conn?.tools.write.includes(target.tool) === true;
 }
