@@ -379,6 +379,7 @@ test("a rollback is judged by its identity gate only: a broken page does not fai
   expect(stopped).toMatchObject({ ok: false, detail: expect.stringContaining("stopped") });
   expect(await w.q("select address from core.apps where workspace_id = $1 and name = 'site'", [w.ws])).toEqual([{ address: null }]);
   expect(await w.events("app.incident")).toHaveLength(1);
+  expect(await w.write("app_rollback", { name: "site" })).toMatchObject({ ok: false, detail: expect.stringContaining("no earlier healthy image") });
 }, 90_000);
 
 test("a candidate that answers without sign-in is checked at its own address and never routed", async () => {
