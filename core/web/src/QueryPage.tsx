@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import type { Cached } from "./cache";
 import { SkeletonLines } from "./Skeleton";
-import { EmptyState, Page } from "./ui";
+import { Banner, EmptyState, Page } from "./ui";
 
 export function QueryPage<T>({ q, what, label, className, header, skeleton, children }: { q: Cached<T>; what: string; label: string; className?: string; header: ReactNode; skeleton?: ReactNode; children: (data: T) => ReactNode }) {
   return (
@@ -11,7 +11,12 @@ export function QueryPage<T>({ q, what, label, className, header, skeleton, chil
       {header}
       {q.data === undefined ? (
         q.error ? <EmptyState action={<button className="btn" onClick={() => void q.reload()}>Try again</button>}><strong>Couldn't load {what}.</strong> {q.error}</EmptyState> : (skeleton ?? <SkeletonLines lines={6} />)
-      ) : children(q.data)}
+      ) : (
+        <>
+          {q.error && <Banner tone="warn" action={<button className="btn" onClick={() => void q.reload()}>Try again</button>}>Couldn't refresh {what}: {q.error}. What shows may be out of date.</Banner>}
+          {children(q.data)}
+        </>
+      )}
     </Page>
   );
 }

@@ -139,7 +139,7 @@ function problemOf(r: SettingRow, o: RowOpts, next: unknown): string | null {
     const bad = [next].flat().some((x) => (d?.entry && typeof name(x) !== "string") || (d?.pattern !== undefined && typeof name(x) === "string" && !new RegExp(d.pattern).test(name(x) as string)));
     return bad ? (d?.pattern ? `a value like ${d.pattern}` : "a value for each entry") : null;
   }
-  if (d?.type === "url") return next === null ? null : urlSettingProblem(next, d.host);
+  if (d?.type === "url") return next === null ? (d.required || o.required ? "a value" : null) : urlSettingProblem(next, d.host);
   if (isNumber(r)) return numberProblem(next, hasBounds(d) ? { min: d?.min, max: d?.max, whole: d?.whole, exclusiveMin: d?.exclusiveMin } : { min: 0 });
   const bad = [next].flat().find((x) => d?.pattern && typeof x === "string" && x !== "" && !new RegExp(d.pattern).test(x));
   if (bad !== undefined) return `a value like ${d?.pattern}`;
@@ -308,7 +308,7 @@ export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead
           <div className="st-bar-actions">
             {stale ? (
               <>
-                <Button variant="quiet" onClick={keepMine} disabled={busy}>Keep mine</Button>
+                <Button variant="quiet" onClick={keepMine} disabled={busy || problems.size > 0}>Keep mine</Button>
                 <Button variant="primary" onClick={useTheirs} disabled={busy}>{stale.value && typeof stale.value === "object" ? "Use theirs" : `Use ${valueText(stale.value, theirs?.decl?.values, theirs ? optsOf(theirs).labels : undefined)}`}</Button>
               </>
             ) : (
