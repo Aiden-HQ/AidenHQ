@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isRefusal, moduleRoutes, refusalBody, statusOf, type LibraryPort, type Route } from "../../src/board/index.ts";
+import { InputError } from "../../src/board/index.ts";
 import { fetchLocal, fetchThirdParty, libraryListings, listedAt, loadModules, marketplacesOf, pinnedRoots, type FetchOpts, type ModuleDirs, type Registry, type Run } from "../../src/modhost/index.ts";
 import { seedDefault, type ModuleFacts, type SettingsPorts } from "../../src/settings/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
@@ -279,6 +280,11 @@ test("a pinned module installs from its sha", async () => {
   const shown = (listed.body as { library: { from: { url: string; path: string }; sha: string }[] }).library[0]!;
   for (const stale of [{ ...shown.from, sha: "a".repeat(40) }, { url: shown.from.url, path: "elsewhere", sha: shown.sha }]) {
     expect(await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget", pin: stale })).toMatchObject({ status: 409, body: { code: "moved" } });
+    expect(await w.row("gadget")).toBeUndefined();
+  }
+  // A request without the pin, or an older board tab's `sha` alone, is refused and records nothing.
+  for (const body of [{ marketplace: "acme", name: "gadget" }, { marketplace: "acme", name: "gadget", sha: shown.sha }]) {
+    await expect(w.call("POST", "/api/library/install", body)).rejects.toBeInstanceOf(InputError);
     expect(await w.row("gadget")).toBeUndefined();
   }
   const installed = await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget", pin: { ...shown.from, sha: shown.sha } });
