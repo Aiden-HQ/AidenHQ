@@ -34,6 +34,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends git openssh-cli
 # (the apps-edge sidecar), from a config file this service writes.
 COPY --from=docker /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=compose /usr/local/bin/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
+# The CLI's default socket path points at the mounted directory (compose.yaml), so a socket the daemon replaces is followed.
+RUN ln -s /run/docker-host/docker.sock /var/run/docker.sock
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
