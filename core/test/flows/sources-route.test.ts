@@ -409,3 +409,34 @@ test("a mailbox copy naming only agents its address already reached is held, not
     expect(await s.intakeInputs()).toEqual([]);
     expect((await s.dispositions()).some((d) => d.outcome === "held" && d.why.includes("address already took"))).toBe(true);
   }));
+
+// The owner's `summon` setting: off sends every message that would summon to triage, and says so.
+const summonOff = async (s: S) => {
+  const subject = { kind: "setting" as const, key: "summon" };
+  const cur = (await s.w.core.settings.read(s.w.ws, [subject]))[0];
+  expect(await s.w.core.settings.ownerSave(s.w.ws, s.w.ownerId, [{ subject, value: "off", base: cur?.rev ?? 0 }], "board")).toMatchObject({ revision: expect.any(String) });
+  await until("the live setting is off", async () => s.w.core.view.get(s.w.ws, "summon") === "off");
+};
+
+test("with summons off, the owner's `cc <name>` goes to triage and the router records why", () =>
+  run({}, async (s) => {
+    await summonOff(s);
+    await s.post({ id: "o1", text: "cc Ada can you check the invoice", owner: true });
+    await pass(s.w);
+    expect(await s.claims()).toEqual([]);
+    expect(await s.tasksOf(s.ada)).toEqual([]);
+    expect(await s.intakeInputs()).toHaveLength(1);
+    expect((await s.dispositions()).filter((d) => d.outcome === "refused").map((d) => d.why)).toEqual([expect.stringContaining("summons are off")]);
+  }));
+
+test("with summons off, mail to an agent's address goes to triage too, and a plain message records nothing", () =>
+  run({ reaction: false }, async (s) => {
+    await summonOff(s);
+    await s.post({ id: "o2", text: "Ada, please look", to_agent: "ada", author: "alice@corp.test", resource: "acct:ada@x" });
+    await s.post({ id: "o3", text: "just a note", author: "alice@corp.test", resource: "acct:ada@x", thread: "t3" });
+    await pass(s.w);
+    expect(await s.claims()).toEqual([]);
+    expect(await s.tasksOf(s.ada)).toEqual([]);
+    expect(await s.intakeInputs()).toHaveLength(2);
+    expect((await s.dispositions()).filter((d) => d.outcome === "refused")).toHaveLength(1);
+  }));

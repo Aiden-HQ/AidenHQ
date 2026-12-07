@@ -144,6 +144,9 @@ export async function loginIn(tx: Tx, ws: WorkspaceId, catalog: Catalog): Promis
   return { oidc: value("login") === "oidc", issuer: str("oidc_issuer"), clientId: str("oidc_client_id"), ownerSubject: str("oidc_owner_subject"), requireMfa: value("oidc_require_mfa") !== false };
 }
 
+/** Whether the owner's summons are on (the setting `summon`, default on), live. */
+export const summonsOn = (view: SettingsView, ws: WorkspaceId): boolean => view.get(ws, "summon") !== "off";
+
 /** The agent signature template, live. */
 export const signatureOf = (view: SettingsView, ws: WorkspaceId, fallback: string): string =>
   z.string().refine((t) => t.trim().length > 0).catch(fallback).parse(view.get(ws, "agent_signature"));

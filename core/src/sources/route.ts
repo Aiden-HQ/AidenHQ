@@ -5,7 +5,7 @@ import { AgentId, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { authorityFor, comment, createTask, type W, type WorkDeps } from "../work/index.ts";
 import { echoSigned, type ToolResult } from "../writes/index.ts";
-import { route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
+import { matchSummons, route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
 import type { LoadedSource, SourceCalls } from "./pass.ts";
 
 // The router: one system subscription per workspace that reads the log in position order and, in one transaction per
@@ -18,6 +18,8 @@ export type RouterDeps = WorkDeps & {
   summonOf(connection: string): { src: LoadedSource; react: string | undefined } | undefined;
   // The workspace's agent signature template (an echo ends with it).
   signature(ws: WorkspaceId): string;
+  // The owner's `summon` setting, live: off sends every message that would summon to triage.
+  summonsOn(ws: WorkspaceId): boolean;
   // A sign-in saved or removed on a connection (`connection.account`), or its link recorded (`connection.status`): its sources' accounts follow. Absent when no
   // source runs.
   accountsChanged?(tx: Tx, ws: WorkspaceId, connection: string, position: bigint): Promise<void>;
@@ -100,8 +102,13 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   const owner = attests && e.actor.attestedOwner;
   const account = f.account ?? "";
   const message = e.kind === "message" && f.bot !== true;
-  const summonable = message && d.summonOf(connection) !== undefined && f.id !== undefined;
   const roster = await rosterOf(tx, ws);
+  const summons = message && d.summonOf(connection) !== undefined && f.id !== undefined;
+  // With the setting off no message summons: each goes to triage like any other, and one that would have summoned says so.
+  const summonable = summons && d.summonsOn(ws);
+  if (summons && !summonable && ((attests && typeof f.to_agent === "string") || (owner && matchSummons(f.text ?? "", roster).length > 0))) {
+    await eventDisposition(tx, ws, e, "refused", "summons are off (the setting `summon`): this message went to triage", { connection });
+  }
   const echo = message && (await echoed(d, tx, ws, connection, f, owner, roster));
   let claims: (OpenClaim & { conversation: string; task: string | null })[] = [];
   let conversation = "";
