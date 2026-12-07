@@ -1,34 +1,71 @@
-// The only place Ship names the code host's tools (the github module's `codehost/` port, built by the Task 5 lane). The
-// shapes below are Ship's assumptions of that interface; when its signatures settle, only this file changes.
-//   facts   `github.pr_facts({ repo, number })`: a read of one PR's merge-relevant state at its current head.
-//   merge   `github.pr_merge({ repo, number, sha })`: the destructive, reviewed merge, bound to the reviewed head. The
-//           code host refuses it while checks, review or receipts are missing, so Ship asks only once its own view is green.
+// The only place Ship names the code host's tools (the github module's code host, C1):
+//   facts   `github.pr_state({ repo, number })`: a read of one PR's merge-relevant state at its current head, with the code
+//           host's own merge verdict (`merge`: merge, wait, fail or done), which already weighs checks, review and receipts.
+//   merge   `github.pr_merge({ repo, number, head })`: the destructive, synchronous merge bound to the reviewed head. It
+//           refuses with "wait: ..." or "fail: ..." until the merge rule holds, so Ship asks once the verdict says merge.
+//   close   `github.pr_close({ repo, number })`.
 //   member  `github_official.list_repository_collaborators({ owner, repo })`: who holds write access, for a `ship` label.
+// Tier, open findings and member comments are not in pr_state (code review's op and C1b): Ship reads them as zero.
 import { z, type HostApi } from "@aidenhq/core-sdk";
 
 export const AGENT = "ship";
-const FACTS = { connection: "github", tool: "pr_facts" } as const;
+const STATE = { connection: "github", tool: "pr_state" } as const;
 export const MERGE = { connection: "github", tool: "pr_merge" } as const;
 /** The quiet-PR close: the code host's own PR close (`github.pr_close({ repo, number })`, destructive); an issue update refuses PRs. */
 export const CLOSE = { connection: "github", tool: "pr_close" } as const;
 
-export const Facts = z.object({
-  state: z.enum(["open", "closed", "merged"]),
+const State = z.object({
+  state: z.enum(["OPEN", "MERGED", "CLOSED"]),
   head: z.string().min(1),
+  head_ref: z.string().default(""),
   draft: z.boolean().default(false),
-  /** The head lives in another repository: Ship files no repair work for it. */
   fork: z.boolean().default(false),
   labels: z.array(z.string()).default([]),
-  /** GitHub cannot merge it as it stands: a conflict with the base. */
-  dirty: z.boolean().default(false),
-  checks: z.object({ state: z.enum(["green", "red", "pending"]), failing: z.number().int().min(0).default(0) }),
-  /** Code review's tier for this head, when it reviews the repo, and whether its gate passed. */
-  tier: z.enum(["skip", "trivial", "standard", "sensitive"]).nullable().default(null),
-  review: z.object({ passed: z.boolean(), open_findings: z.number().int().min(0).default(0) }).default({ passed: false, open_findings: 0 }),
-  /** Members' review comments nobody answered yet. */
+  merge_state: z.string().default(""),
+  checks: z.array(z.object({ name: z.string(), status: z.string() })).default([]),
+  // Not in pr_state today (code review's op and C1b); read as zero until the code host adds them.
   member_comments: z.number().int().min(0).default(0),
+  merge: z.object({ do: z.enum(["merge", "wait", "fail", "done"]) }).loose(),
 });
-export type Facts = z.infer<typeof Facts>;
+
+/** What Ship reads of a PR: the code host's state, reduced to the facts the rounds judge. */
+export type Facts = {
+  state: "open" | "closed" | "merged";
+  head: string;
+  headRef: string;
+  draft: boolean;
+  /** The head lives in another repository: Ship files no repair work for it. */
+  fork: boolean;
+  labels: string[];
+  /** GitHub cannot merge it as it stands: a conflict with the base. */
+  dirty: boolean;
+  checks: { state: "green" | "red" | "pending"; failing: number };
+  tier: "skip" | "trivial" | "standard" | "sensitive" | null;
+  review: { passed: boolean; open_findings: number };
+  member_comments: number;
+};
+
+const FAILED = new Set(["failure", "error", "cancelled", "timed_out", "action_required", "startup_failure"]);
+const DONE = new Set(["success", "neutral", "skipped"]);
+
+function factsOf(s: z.infer<typeof State>): Facts {
+  const failing = s.checks.filter((c) => FAILED.has(c.status.toLowerCase())).length;
+  const pending = s.checks.some((c) => !FAILED.has(c.status.toLowerCase()) && !DONE.has(c.status.toLowerCase()));
+  return {
+    state: s.state === "OPEN" ? "open" : s.state === "MERGED" ? "merged" : "closed",
+    head: s.head,
+    headRef: s.head_ref,
+    draft: s.draft,
+    fork: s.fork,
+    labels: s.labels,
+    dirty: s.merge_state.toUpperCase() === "DIRTY",
+    checks: { state: failing ? "red" : pending ? "pending" : "green", failing },
+    tier: null,
+    // The code host's verdict weighs review and receipts: only "merge" (or already merged) means they passed.
+    review: { passed: s.merge.do === "merge" || s.merge.do === "done", open_findings: 0 },
+    member_comments: s.member_comments,
+  };
+}
 
 const Answer = z.discriminatedUnion("kind", [z.object({ kind: z.literal("ok"), result: z.unknown() }), z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() }), z.object({ kind: z.literal("failed"), error: z.string() }), z.object({ kind: z.literal("unknown") })]);
 
@@ -40,7 +77,7 @@ async function read(ctx: HostApi, connection: string, tool: string, args: unknow
 }
 
 export async function readFacts(ctx: HostApi, repo: string, number: number): Promise<Facts> {
-  return Facts.parse(await read(ctx, FACTS.connection, FACTS.tool, { repo, number }));
+  return factsOf(State.parse(await read(ctx, STATE.connection, STATE.tool, { repo, number })));
 }
 
 const Collaborators = z.array(z.object({ login: z.string(), permissions: z.object({ admin: z.boolean().optional(), maintain: z.boolean().optional(), push: z.boolean().optional() }).optional() }).loose());

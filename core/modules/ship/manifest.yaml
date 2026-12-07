@@ -48,12 +48,14 @@ settings:
     type: array
     default: []
     writers: [owner]
+# The push gate asks every module providing this for who owns a PR's branch (op codehost:facts).
+provides: [publish_facts]
 migrations: true
 worker: { entry: src/worker.ts }
 # A merge is the code host's reviewed write, asked as Ship's own granted work once its facts show the PR green.
 calls:
   as: ship
-  github: [pr_facts, pr_merge]
+  github: [pr_state, pr_merge]
   github_official: [list_repository_collaborators]
 agents:
   ship:
@@ -64,7 +66,7 @@ agents:
     skills: []
     connections:
       ship: [ship_config, ship_status, ship_configure, ship_quiet, ship_quiet_done]
-      github: [github_issue_read, github_issue_comment, pr_close, pr_facts, pr_merge]
+      github: [github_issue_read, github_issue_comment, pr_close, pr_state, pr_merge]
       github_official: [list_repository_collaborators]
       apps: [app_view, web_view]
     teammate:

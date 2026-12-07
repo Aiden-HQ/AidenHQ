@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { parse } from "yaml";
+import { z } from "zod";
 import { shipWorld, type ShipWorld } from "./world.ts";
 
 let h: ShipWorld | undefined;
@@ -35,7 +36,7 @@ test("an adopted PR merges once green and its fixes go through code_session", as
   // The Engineer pushed h2 and its checks went green: Ship asks for the merge at that head, once.
   h.facts({ head: "h2" });
   const green = await feed(h, event("check_run.completed", { head: "h2", prs: [7] }));
-  expect(green).toEqual([expect.objectContaining({ kind: "call", connection: "github", tool: "pr_merge", args: { repo: REPO, number: 7, sha: "h2" } })]);
+  expect(green).toEqual([expect.objectContaining({ kind: "call", connection: "github", tool: "pr_merge", args: { repo: REPO, number: 7, head: "h2" } })]);
   expect(await feed(h, event("status", { head: "h2", prs: [7] }))).toEqual([]);
   // A delivered position replays the effects it returned.
   const again = event("pull_request.synchronize", { number: 7, head: "h3" });
@@ -89,7 +90,7 @@ test("bulk off, ship still fed", async () => {
   // The subscriber reads only the events it is handed: no stored table of the feed is needed to adopt and merge.
   expect(await rows(h, "select count(*)::int as n from information_schema.tables where table_schema = 'src_github'")).toEqual([{ n: 0 }]);
   const out = await feed(h, event("pull_request.opened", { number: 10, author_kind: "fleet", head: "h1" }, { author: "aiden-bot" }));
-  expect(out).toEqual([expect.objectContaining({ tool: "pr_merge", args: { repo: REPO, number: 10, sha: "h1" } })]);
+  expect(out).toEqual([expect.objectContaining({ tool: "pr_merge", args: { repo: REPO, number: 10, head: "h1" } })]);
 });
 
 test("a cap holds a PR for a person, and Dependabot is adopted by the repo's setting", async () => {
@@ -202,4 +203,18 @@ test("the quiet close uses the code host's PR close", async () => {
   const { CLOSE } = await import("../src/codehost.ts");
   const m = parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8"));
   expect(m.agents.ship.connections[CLOSE.connection]).toContain(CLOSE.tool);
+});
+
+test("the push gate asks codehost:facts: an adopted branch answers as Ship's adoption, a stopped one holds, others are not Ship's", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  h.facts({ checks: { state: "red", failing: 1 } });
+  await feed(h, event("pull_request.labeled", { number: 7, label: "ship", actor: "maya" }));
+  // C1 registers the `codehost` namespace in the kernel; the test host stands in for it.
+  h.host.registerOpNamespace("codehost", z.string());
+  const ask = (branch: string) => op(h as ShipWorld, "codehost:facts", { repo: REPO, branch, task: "t1" });
+  expect(await ask("agent/1/x")).toEqual({ ship: { number: 7, generation: 1, expected: "h1", head: "h1", headRef: "agent/1/x", branch: "agent/1/x", current: 1 } });
+  expect(await ask("agent/9/other")).toEqual({});
+  await feed(h, event("pull_request.labeled", { number: 7, label: "ship:stop", actor: "maya" }));
+  expect(await ask("agent/1/x")).toMatchObject({ ship: { hold: { kind: "stopped" } } });
 });

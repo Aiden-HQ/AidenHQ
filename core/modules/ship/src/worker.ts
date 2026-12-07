@@ -25,11 +25,15 @@ export default defineModule({
   ops: {
     // `subscriber:ship.<handler>`, the handler the `subscribes` entry names.
     subscriber: (rest, input, ctx) => handle(rest.startsWith("ship.") ? rest.slice("ship.".length) : rest, input, ctx),
-    // Adoption rows for the code host's `codehost:facts` (the merge queue and the push gate read who owns a PR).
-    ship: async (rest, _input, ctx) => {
-      if (rest !== "adoptions") throw new Error(`ship has no op ${rest}`);
-      const { rows } = await ctx.db.query("select repo, number, state, via, head, generation from adoptions where state <> 'closed'");
-      return z.array(z.record(z.string(), z.unknown())).parse(rows);
+    // The push gate's question (`codehost:facts`, kernel-routed to every module providing publish_facts): the adoption on
+    // this branch as the code host's Ship type, or nothing when Ship does not hold it.
+    "codehost": async (rest, input, ctx) => {
+      if (rest !== "facts") throw new Error(`ship has no op codehost:${rest}`);
+      const q = z.object({ repo: z.string(), branch: z.string() }).parse(input);
+      const r = (await ctx.db.query("select number, generation, head, head_ref, state, held_why from adoptions where repo = $1 and head_ref = $2 and state <> 'closed'", [q.repo.toLowerCase(), q.branch])).rows[0];
+      if (!r) return {};
+      const hold = r.state === "active" ? undefined : { kind: String(r.state), ...(r.held_why ? { reason: String(r.held_why) } : {}) };
+      return { ship: { number: Number(r.number), generation: Number(r.generation), expected: String(r.head), head: String(r.head), headRef: String(r.head_ref), branch: q.branch, current: Number(r.generation), ...(hold ? { hold } : {}) } };
     },
   },
 });

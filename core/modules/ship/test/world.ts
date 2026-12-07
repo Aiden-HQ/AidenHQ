@@ -1,4 +1,4 @@
-// Loads the real ship module beside stand-ins for the modules it names. The github stand-in answers `pr_facts` from a
+// Loads the real ship module beside stand-ins for the modules it names. The github stand-in answers `pr_state` from a
 // file the test rewrites and records every `pr_merge`; `github_official` lists one member and one outsider.
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +14,7 @@ const stubs = (files: { facts: string; merges: string }): Record<string, { manif
   github:
     transport: { kind: worker }
     tools:
-      read: [pr_facts, github_issue_read]
+      read: [pr_state, github_issue_read]
       write: []
       destructive: [pr_merge, pr_close, github_issue_comment]
       review: { pr_merge: none, pr_close: none, github_issue_comment: none }
@@ -25,7 +25,12 @@ const stubs = (files: { facts: string; merges: string }): Record<string, { manif
 worker: { entry: src/main.ts }`,
     main: `import { appendFileSync, readFileSync } from "node:fs";
 export default { tools: { github: {
-  pr_facts: () => JSON.parse(readFileSync(${JSON.stringify(files.facts)}, "utf8")),
+  // The test writes the reduced facts; the stand-in answers in the code host's pr_state shape.
+  pr_state: () => {
+    const f = JSON.parse(readFileSync(${JSON.stringify(files.facts)}, "utf8"));
+    const status = f.checks.state === "red" ? "failure" : f.checks.state === "pending" ? "in_progress" : "success";
+    return { state: f.state.toUpperCase(), head: f.head, head_ref: f.headRef ?? "agent/1/x", draft: f.draft, fork: f.fork, labels: f.labels, merge_state: f.dirty ? "DIRTY" : "CLEAN", member_comments: f.member_comments, checks: [{ name: "ci", status }], merge: { do: f.review.passed && f.checks.state === "green" ? "merge" : "wait" } };
+  },
   github_issue_read: () => ({}),
   pr_merge: (a) => { appendFileSync(${JSON.stringify(files.merges)}, JSON.stringify(a) + "\\n"); return { merged: true }; },
   github_issue_comment: () => ({}), pr_close: () => ({}),
@@ -46,7 +51,7 @@ worker: { entry: src/main.ts }`,
   "chief-of-staff": { manifest: `agents:\n  chief-of-staff: { name: Aiden }`, agent: "chief-of-staff" },
 });
 
-const FACTS_OK: Facts = { state: "open", head: "h1", draft: false, fork: false, labels: [], dirty: false, checks: { state: "green", failing: 0 }, tier: "standard", review: { passed: true, open_findings: 0 }, member_comments: 0 };
+const FACTS_OK: Facts = { headRef: "agent/1/x", state: "open", head: "h1", draft: false, fork: false, labels: [], dirty: false, checks: { state: "green", failing: 0 }, tier: "standard", review: { passed: true, open_findings: 0 }, member_comments: 0 };
 
 export type ShipWorld = HostWorld & { facts(f: Partial<Facts>): void; merges(): Record<string, unknown>[]; setting(key: string, value: unknown): Promise<void> };
 

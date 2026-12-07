@@ -157,6 +157,8 @@ async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Settings, cfg:
     await q("update adoptions set fork = true where repo = $1 and number = $2", [repo, n]);
     r = { ...r, fork: true };
   }
+  // The branch the PR is on, for the push gate's `codehost:facts` question (asked by branch).
+  await q("update adoptions set head_ref = $3 where repo = $1 and number = $2 and head_ref is distinct from $3", [repo, n, f.headRef]);
   // A new head starts its own counters.
   if (f.head !== r.head) {
     await q("update adoptions set head = $3, wakes = 0, merge_asked = null, merge_asked_at = null where repo = $1 and number = $2", [repo, n, f.head]);
@@ -183,7 +185,7 @@ async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Settings, cfg:
   }
   if (d.kind === "merge") {
     await q("update adoptions set merge_asked = $3, merge_asked_at = now() where repo = $1 and number = $2", [repo, n, f.head]);
-    return [{ position: e.position, kind: "call", connection: MERGE.connection, tool: MERGE.tool, args: { repo: e.repo, number: n, sha: f.head } }];
+    return [{ position: e.position, kind: "call", connection: MERGE.connection, tool: MERGE.tool, args: { repo: e.repo, number: n, head: f.head } }];
   }
   if (d.kind === "fix") {
     const task = fixTask(e, n, at, d.fix, s);

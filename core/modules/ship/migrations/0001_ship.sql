@@ -13,6 +13,7 @@ create table adoptions (
   state text not null check (state in ('active', 'stopped', 'held', 'closed')),
   via text not null check (via in ('label', 'comment', 'task', 'dependabot')),
   head text not null,
+  head_ref text,
   generation integer not null default 1,
   handed_by text,
   held_why text,
