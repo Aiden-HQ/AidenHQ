@@ -1,4 +1,4 @@
-import type { SourceDecl, Table } from "@aidenhq/core-sdk";
+import { HOUR_MS, type SourceDecl, type Table } from "@aidenhq/core-sdk";
 import { VIEWS } from "./views.ts";
 
 // src_github's tables, as the legacy DDL declares them (modules/github/connections/github-mcp/src/{sources,velocity}.ts at
@@ -71,7 +71,6 @@ export const COVERAGE = t("coverage_repo", ["repo"], {
 
 export const TABLES: Table[] = [ISSUE, PROJECT, ITEM, USERS, PR_STAT, PR_REVIEW, PR_EVENT, CI_CHECK, RELEASE, DEPLOYMENT, COMMIT, PR_COMMENT, PR_THREAD, PR_FILE, WF_RUN, WF_JOB, COVERAGE];
 
-const HOUR = 3_600_000;
 // Org syncs and velocity walks are time cursors that re-read two hours behind their newest item (search and list endpoints
 // show an item late); the feed's scopes carry token cursors of ETags.
 export const DECL: SourceDecl = {
@@ -79,7 +78,7 @@ export const DECL: SourceDecl = {
   tables: TABLES,
   views: VIEWS,
   cursor: "time",
-  overlapMs: 2 * HOUR,
+  overlapMs: 2 * HOUR_MS,
   historyDays: 30,
   everyMs: 15 * 60_000,
 };
