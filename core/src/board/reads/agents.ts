@@ -166,7 +166,9 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: 
   const tools = await tx.query(
     `select t.connection, t.tool, t.access, exists (select 1 from core.grants g where g.workspace_id = t.workspace_id and g.agent_id = $2 and g.connection = t.connection and g.tool = t.tool) as granted,
        coalesce((select r.rev from core.subject_revs r where r.workspace_id = t.workspace_id and r.subject_key = 'grant:' || $2::text || ':' || t.connection), 0) as rev
-     from core.tools t where t.workspace_id = $1 and t.connection in (select connection from core.grants where workspace_id = $1 and agent_id = $2) order by t.connection, t.tool`,
+     from core.tools t where t.workspace_id = $1
+       and (t.connection in (select connection from core.grants where workspace_id = $1 and agent_id = $2) or t.connection in (select name from core.connections where workspace_id = $1 and status <> 'disabled'))
+     order by t.connection, t.tool`,
     [ws, profile.id],
   );
   const grants = new Map<string, GrantConnection>();

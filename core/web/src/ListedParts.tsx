@@ -1,7 +1,7 @@
 // The two choices an added connection shares between the Add form and its own dialog: which tools are on and how each is
 // treated (read, write, destructive), and which agents use it. Words are plain; ids never show.
 import { Checks, Select, Switch, Tag } from "./ui";
-import type { AgentChoice, Grants, ToolClass } from "./legacy/listed-connections";
+import type { AgentChoice, Grants, ToolClass } from "./kernel-added";
 import "./listed-connections.css";
 
 export interface ToolRow { name: string; class: ToolClass; on: boolean; description?: string; isNew?: boolean; /** The schema the vendor sent at the test that made this row: a re-test compares it, so an unchanged tool keeps the owner's switches. */ inputSchema?: unknown }
@@ -87,6 +87,3 @@ export function WhoUses({ agents, grants, onChange, destructive, disabled, canWr
     </ul>
   );
 }
-
-/** The default grants of a new connection: each agent the kernel marks with a default starts ticked at it. */
-export const defaultGrants = (agents: AgentChoice[]): Grants => Object.fromEntries(agents.flatMap((a) => (a.default ? [[a.id, { access: a.default }] as const] : [])));

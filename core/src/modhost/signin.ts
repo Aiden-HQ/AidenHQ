@@ -41,6 +41,8 @@ export type Signin = {
   callback(path: string, query: URLSearchParams, connection?: string): Promise<{ ok: true; connection: string; account: string; returnTo?: string } | Refusal>;
   check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }>;
   status(connection: string, host: string): Promise<Record<string, unknown> | Refusal>;
+  // The latest device sign-in attempt on a connection; an ended one is read once and dropped, so a later Test reads the connection itself.
+  device(connection: string): { state: DeviceState["state"]; why?: string } | undefined;
   // `revoked`: whether the vendor took the revoke (absent when it names no revocation endpoint). The disconnect completes either way.
   disconnect(connection: string, account: string): Promise<{ ok: true; revoked?: boolean } | Refusal>;
   // Every path a vendor may return to: each sign-in's `callback_path`, default `/<id>/callback`.
@@ -387,7 +389,13 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       if (c.health) {
         const r = await d.probe(connection, c.health.tool, c.health.args ?? {});
         // A transport the kernel's client doesn't read yet (Task 7) can't be probed: the stored credential stands.
-        if (pairs && r.kind !== "ok") return { ok: false, problem: `${connection}'s pairing can't be verified until its adapter attests it`, fix: "pair it from its setup page" };
+        if (pairs && r.kind !== "ok") {
+          const problem = `${connection}'s pairing can't be verified until its adapter attests it`;
+          // A link that held and can't be proven now reads as not working; one never made is not a failure.
+          const held = await d.store.pool.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'connected'", [d.ws, connection]);
+          if (held.rowCount) await setProblem(connection, problem);
+          return { ok: false, problem, fix: "pair it from its setup page" };
+        }
         if (r.kind === "failed" || (r.kind === "refused" && r.code !== "not_wired")) {
           const problem = `${c.health.tool} failed: ${(r.kind === "failed" ? r.error : r.why).slice(0, 300)}`;
           await setProblem(connection, problem);
@@ -396,6 +404,17 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       }
       await d.creds.setStatus(connection, "connected");
       return { ok: true };
+    },
+
+    device(connection) {
+      const found = [...devices].filter(([k]) => k.startsWith(`${connection}/`));
+      const ended = found.find(([, v]) => v.state === "ended");
+      if (ended) {
+        devices.delete(ended[0]);
+        return { state: "ended", ...(ended[1].why ? { why: ended[1].why } : {}) };
+      }
+      const live = found[0]?.[1];
+      return live ? { state: live.state, ...(live.why ? { why: live.why } : {}) } : undefined;
     },
 
     async status(connection, host) {

@@ -56,6 +56,22 @@ test("agent reads carry each field's and grant's revision, and pausing every age
   ]);
 });
 
+test("an agent's page lists every connection it could be granted, so the last grant removed can be given again", async () => {
+  const x = await open();
+  const a = await x.agent("alpha");
+  await x.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'cal', 'official', 'd', 'loaded') on conflict do nothing", [x.ws]);
+  await x.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'cal', 'cal', '{\"kind\":\"http\"}', 'connected')", [x.ws]);
+  await x.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'cal', 'list', 'read'), ($1, 'cal', 'move', 'write')", [x.ws]);
+  const grants = async () => AgentPage.parse((await x.call("GET", "/api/agents/:key", { params: { key: "alpha" } })).body).grants;
+  // Never granted: its tools are still there to tick.
+  expect(await grants()).toMatchObject([{ id: "cal", rev: 0, tools: [{ name: "list", granted: false }, { name: "move", granted: false }] }]);
+  expect((await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "grant", agent: a, connection: "cal" }, value: ["list"], base: 0 }] } })).status).toBe(200);
+  expect(await grants()).toMatchObject([{ id: "cal", rev: 1, tools: [{ name: "list", granted: true }, { name: "move", granted: false }] }]);
+  // Removing the last grant leaves the connection to edit.
+  expect((await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "grant", agent: a, connection: "cal" }, value: [], base: 1 }] } })).status).toBe(200);
+  expect(await grants()).toMatchObject([{ id: "cal", rev: 2, tools: [{ name: "list", granted: false }, { name: "move", granted: false }] }]);
+});
+
 test("teammates come from manifests: the list, the roster's card, and start resumes their paused routines", async () => {
   let reg: Registry | undefined;
   let modelReady = false;

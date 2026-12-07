@@ -8,6 +8,7 @@ import { HttpStatusError } from "./kernel";
 import { connectionsApi, type ConnectionTile } from "./kernel-connections";
 import { groupTiles, tileLine, tonesFor, canSignIn } from "./connection-groups";
 import { useEvents } from "./events";
+import type { AddedTile } from "./kernel-added";
 import { ListedPanel } from "./ListedConnections";
 import { OrganisationPicker } from "./Organisation";
 import { QUERIES, useQuery } from "./queries";
@@ -57,7 +58,7 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
   const sel = all.find((t) => t.name === open);
   return (
     <main className="ui-page conn-page">
-      <PageHeader title="Connections" sub="The outside systems your team reads and writes: sign in once, and the agents you allow can use it." actions={<Button variant="quiet" onClick={() => void q.reload()}>Check again</Button>} />
+      <PageHeader title="Connections" sub="The outside systems your team reads and writes: sign in once, and the agents you allow can use it." actions={add ? undefined : <><Button variant="quiet" onClick={() => void q.reload()}>Check again</Button><a className="btn" href="#/connections/add">Add connection</a></>} />
       {add ? (
         <AddConnection prefill={new URLSearchParams(location.hash.split("?")[1] ?? "")} onDone={() => (location.hash = "#/connections")} onCancel={() => (location.hash = "#/connections")} onSignIn={onSignIn} />
       ) : !d ? (
@@ -109,12 +110,12 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
           <OrganisationPicker choices={d.organisations} onApplied={() => setOrg(false)} compact />
         </Dialog>
       )}
-      {sel && <Detail t={sel} added={added.has(sel.name)} onClose={() => setOpen(null)} reload={q.reload} />}
+      {sel && <Detail t={sel} addedTile={d?.added.find((x) => x.name === sel.name)} onClose={() => setOpen(null)} reload={q.reload} onSignIn={onSignIn} />}
     </main>
   );
 }
 
-function Detail({ t, added, onClose, reload }: { t: ConnectionTile; added: boolean; onClose: () => void; reload: () => Promise<void> }) {
+function Detail({ t, addedTile, onClose, reload, onSignIn }: { t: ConnectionTile; addedTile: AddedTile | undefined; onClose: () => void; reload: () => Promise<void>; onSignIn: () => void }) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState("");
   const [error, setError] = useState("");
@@ -191,7 +192,7 @@ function Detail({ t, added, onClose, reload }: { t: ConnectionTile; added: boole
         <FieldRow title="Ingest everything" help={`Agents always read ${t.title} live through its tools. Turn this on to also keep a full copy in your warehouse; a feature that needs the copy turns it on itself and says so.`}>
           <Switch on={t.bulkIngest} label="Ingest everything" onChange={(on) => void act(() => connectionsApi.ingest(t.name, on))} disabled={busy} />
         </FieldRow>
-        {added && <ListedPanel title={t.title} />}
+        {addedTile && <ListedPanel key={addedTile.def.revision} tile={addedTile} primary={t.view.state === "connected"} reload={reload} onRemoved={onClose} onSignIn={onSignIn} />}
         <Facts items={[["Connected", t.connectedAt ? when(t.connectedAt) : null], ["Last worked", t.lastOkAt ? when(t.lastOkAt) : null], ["Account", t.account]]} />
         {t.module && (
           <Disclosure summary="Details">

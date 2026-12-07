@@ -98,7 +98,7 @@ function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: 
       setError("");
       try {
         // A paste step's value goes to the step itself: the kernel checks and stores it as the step's secret.
-        await connectionsApi.step(module, flow, step.id, input);
+        await connectionsApi.step(module, flow, step.id, input, step.kind === "action" ? crypto.randomUUID() : undefined);
         setValue("");
         onDone();
       } catch (e) {

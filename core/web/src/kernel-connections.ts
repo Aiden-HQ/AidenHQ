@@ -28,5 +28,6 @@ export const connectionsApi = {
   finish: (id: string, url: string) => kernel.post<{ ok: true; account?: string }>(path`/c/${id}/auth/finish`, { url }),
   ingest: (id: string, on: boolean) => kernel.post(path`/api/connections/${id}/ingest`, { on } satisfies In<typeof C.IngestInput>),
   flows: (module: string) => kernel.get<SetupFlows>(path`/api/connections/setup/${module}`),
-  step: (module: string, flow: string, step: string, input: Record<string, unknown> = {}) => kernel.post<Of<typeof C.ConnectionSetupDone>>(path`/api/connections/setup/${module}`, { flow, step, input } satisfies In<typeof C.ConnectionSetupStep>),
+  /** `request` is this press's own id: an action sent again with it runs once. */
+  step: (module: string, flow: string, step: string, input: Record<string, unknown> = {}, request?: string) => kernel.post<Of<typeof C.ConnectionSetupDone>>(path`/api/connections/setup/${module}`, { flow, step, input, ...(request ? { request } : {}) } satisfies In<typeof C.ConnectionSetupStep>),
 };

@@ -1,31 +1,143 @@
 // An owner-added connection's own sections in its detail: the tools (which are on, how each is treated), who uses it, Review
-// every call and Remove. Its data and routes come with Board API PR F: until then the layout shows with nothing to change,
-// and each action says "Coming with the next update".
-// TODO(board-api F): load the connection's tools, grants and review_all from the route; wire Refresh tools, Save changes
-// and Remove (kernel-listed.ts), and drop the notice.
-import { COMING } from "./kernel-listed";
-import { ToolsEditor, WhoUses } from "./ListedParts";
-import { Button, Switch } from "./ui";
+// every call and Remove. Save changes replaces the connection on the revision this page read (a change made elsewhere since
+// is refused, not overwritten) and then files who uses it as one settings save. No key or secret is held here: a replace
+// sends none, so the kernel keeps the stored one.
+import { useEffect, useState } from "react";
+import { HttpStatusError, SignInRequired } from "./kernel";
+import { accessOf, addedApi, grantsOf, saveGrants, type Access, type AddedTile, type Grants } from "./kernel-added";
+import { ToolsEditor, WhoUses, type ToolRow } from "./ListedParts";
+import { canWriteGrants, cleanGrants } from "./AddConnection";
+import { Banner, Button, Switch } from "./ui";
 import "./listed-connections.css";
 
-export function ListedPanel({ title }: { title: string }) {
+const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : e instanceof Error ? e.message : String(e));
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** `primary`: Save changes is the dialog's one primary action only when the connection needs nothing else from the owner. */
+export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { tile: AddedTile; primary: boolean; reload: () => Promise<void>; onRemoved: () => void; onSignIn: () => void }) {
+  const { def, name } = tile;
+  const [tools, setTools] = useState<ToolRow[]>(def.tools);
+  const [reviewAll, setReviewAll] = useState(def.reviewAll);
+  const [access, setAccess] = useState<Access[] | null>(null);
+  const [grants, setGrants] = useState<Grants>({});
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [note, setNote] = useState("");
+  const [confirm, setConfirm] = useState(false);
+  const fail = (e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError(message(e)));
+
+  // Who holds what now, as the kernel lists it; read again after every save.
+  const loadAccess = async () => {
+    const a = await accessOf(name);
+    setAccess(a);
+    setGrants(grantsOf(a));
+    return a;
+  };
+  useEffect(() => void loadAccess().catch(fail), [name, def.revision]);
+
+  const held = grantsOf(access ?? []);
+  const dirty = !same(tools.map(({ name: n, class: c, on }) => ({ n, c, on })), def.tools.map((t) => ({ n: t.name, c: t.class, on: t.on }))) || reviewAll !== def.reviewAll || (access !== null && !same(grants, held));
+  const choices = (access ?? []).map((a) => a.agent);
+  // The destructive tools any agent may be given by name: those the kernel lists on this connection.
+  const destructive = [...new Set((access ?? []).flatMap((a) => a.tools.filter((t) => t.class === "destructive").map((t) => t.name)))];
+
+  const refresh = async () => {
+    setBusy("refresh");
+    setError("");
+    setNote("");
+    try {
+      const r = await addedApi.refresh(name);
+      const have = new Set(tools.map((t) => t.name));
+      // A tool the server now offers that isn't saved yet comes in off: the owner confirms it before any agent can use it.
+      const fresh: ToolRow[] = r.tools.filter((t) => !have.has(t.name)).map((t) => ({ name: t.name, class: t.proposed, on: false, description: t.description, isNew: true }));
+      const described = new Map(r.tools.map((t) => [t.name, t.description]));
+      setTools([...tools.map((t) => ({ ...t, description: described.get(t.name) ?? t.description })), ...fresh]);
+      setNote(fresh.length ? `${fresh.length} new tool${fresh.length === 1 ? "" : "s"} found. They are off until you switch them on.` : "No new tools.");
+      await loadAccess();
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const save = async () => {
+    setBusy("save");
+    setError("");
+    setNote("");
+    const list = tools.map(({ name: n, class: c, on }) => ({ name: n, class: c, on }));
+    try {
+      await addedApi.save({
+        name,
+        label: def.label,
+        kind: def.kind,
+        url: def.url,
+        auth: def.auth,
+        tools: list,
+        revision: def.revision,
+        ...(def.guide ? { guide: def.guide } : {}),
+        ...(def.kind === "http" ? { reviewAll } : {}),
+        ...(def.testPath ? { testPath: def.testPath } : {}),
+      });
+    } catch (e) {
+      fail(e);
+      setBusy("");
+      return;
+    }
+    try {
+      await saveGrants(name, cleanGrants(grants, list, def.kind));
+      setNote("Saved.");
+    } catch (e) {
+      setError(`The connection is saved, but who uses it wasn't: ${message(e)}`);
+    }
+    await reload().catch(fail);
+    setBusy("");
+  };
+
+  const remove = async () => {
+    setBusy("remove");
+    setError("");
+    try {
+      await addedApi.remove(name, def.revision);
+      await reload();
+      onRemoved();
+    } catch (e) {
+      fail(e);
+      setBusy("");
+    }
+  };
+
   return (
     <div className="lc-dialog">
+      {error && <Banner tone="danger">{error}</Banner>}
+      {note && <p className="lc-muted" role="status">{note}</p>}
       <section className="lc-step">
         <h3>Tools</h3>
-        <ToolsEditor tools={[]} onChange={() => {}} disabled />
-        <p className="lc-muted">Which of {title}'s tools are on, and how each is treated, shows here. {COMING}.</p>
-        <Button disabled>Refresh tools</Button>
+        {tools.length ? <ToolsEditor tools={tools} onChange={setTools} disabled={busy !== ""} /> : <p className="lc-muted">{def.auth.mode === "oauth" ? "Connect it first: its tools appear once it is signed in." : "It lists no tools yet."}</p>}
+        <div className="lc-row"><Button disabled={busy !== ""} onClick={() => void refresh()}>{busy === "refresh" ? "Looking…" : "Refresh tools"}</Button></div>
       </section>
       <section className="lc-step">
         <h3>Who uses it</h3>
-        <WhoUses agents={[]} grants={{}} onChange={() => {}} destructive={[]} disabled canWrite />
+        {access === null ? <p className="lc-muted">Loading…</p> : <WhoUses agents={choices} grants={grants} onChange={setGrants} destructive={destructive} disabled={busy !== ""} canWrite={canWriteGrants(def.kind, tools)} />}
       </section>
-      <label className="lc-switch">
-        <Switch on={false} disabled onChange={() => {}} label="Review every call" />
-        <span><b>Review every call</b></span>
-      </label>
-      <p className="lc-muted">{COMING}: saving these changes, and Remove.</p>
+      {def.kind === "http" && (
+        <label className="lc-switch">
+          <Switch on={reviewAll} onChange={setReviewAll} disabled={busy !== ""} label="Review every call" />
+          <span><b>Review every call</b><span className="lc-muted"> Reads are free and everything else is reviewed. Turn this on if even this API's GET calls change things.</span></span>
+        </label>
+      )}
+      <div className="lc-row">
+        <Button variant={primary && dirty ? "primary" : undefined} disabled={!dirty || busy !== ""} onClick={() => void save()}>{busy === "save" ? "Saving…" : "Save changes"}</Button>
+        {confirm ? (
+          <>
+            <Button variant="danger" disabled={busy !== ""} onClick={() => void remove()}>Remove {tile.title}</Button>
+            <Button variant="quiet" onClick={() => setConfirm(false)}>Keep it</Button>
+          </>
+        ) : (
+          <Button variant="quiet" disabled={busy !== ""} onClick={() => setConfirm(true)}>Remove</Button>
+        )}
+      </div>
+      {confirm && <p className="lc-muted">Removing {tile.title} signs it out and takes its tools from every agent.</p>}
     </div>
   );
 }
