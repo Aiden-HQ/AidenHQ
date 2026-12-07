@@ -76,7 +76,7 @@ let reads = 0;
 // Reads the relay refused (not a read, not granted, or past the cap): a source may catch one and still end clean, so a recording
 // holding any is not written.
 let refused = 0;
-// Reads per tool: where a recording's budget went.
+// Reads the relay sent, per tool: where a recording's budget went.
 const perTool = new Map<string, number>();
 // Why the relay refused them (its own words, never a vendor's): each reason once.
 const refusals = new Set<string>();
@@ -85,14 +85,13 @@ const live: ToolRead = (c, tool, args) =>
     if (gone) return reject(gone);
     const id = ++ids;
     reads++;
-    perTool.set(tool, (perTool.get(tool) ?? 0) + 1);
     waiting.set(id, {
       resolve(answer) {
         const r = z.object({ kind: z.literal("refused"), why: z.string() }).safeParse(answer);
         if (r.success) {
           refused++;
           refusals.add(r.data.why);
-        }
+        } else perTool.set(tool, (perTool.get(tool) ?? 0) + 1);
         resolve(answer);
       },
       reject,
