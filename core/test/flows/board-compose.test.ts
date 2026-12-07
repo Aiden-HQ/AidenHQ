@@ -439,3 +439,18 @@ pages:
   await until("the stop reaches the live view", async () => (await h.q("select body from events.log where workspace_id = $1 and kind = 'module.live'", [h.ws])).some((r) => JSON.stringify(r.body).includes("paged")));
   expect(boardEventOf("module.live")).toContain("fleet");
 });
+
+test("an added connection listing a tool twice is refused, whatever the order of its classes", async () => {
+  const vendor = await fakeMcp({ tools: [{ name: "search", inputSchema: { type: "object" } }] });
+  cleanups.push(() => vendor.close());
+  const h = await hostWorld({ withBoard: true, dirs: { official: "/nonexistent" }, net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }) });
+  cleanups.push(() => h.close());
+  const http = h.core.http;
+  if (!http) throw new Error("the board option starts the listener");
+  const cookie = await signIn(h, http.url);
+  const save = (tools: unknown[]) => fetch(`${http.url}/api/connections/added`, { method: "POST", headers: { cookie, origin: http.url, "content-type": "application/json" }, body: JSON.stringify({ name: "twice", kind: "mcp", url: vendor.url, auth: { mode: "none" }, tools }) });
+  const d = { name: "search", class: "destructive", on: true };
+  const r = { name: "search", class: "read", on: true };
+  expect([(await save([d, r])).status, (await save([r, d])).status]).toEqual([422, 422]);
+  expect(await h.q("select count(*)::int as n from core.added_connections")).toEqual([{ n: 0 }]);
+}, 60_000);

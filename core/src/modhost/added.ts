@@ -72,17 +72,17 @@ export function propose(t: { name: string; annotations?: { readOnlyHint?: unknow
 /** The HTTP API's tool classes are the kernel's: `get` reads, `request` writes and is reviewed. */
 const httpClass = (tool: string) => (tool === "get" ? "read" : "destructive");
 
-/** The tools a definition serves and the class each is served as. */
-function served(d: AddedDef): Map<string, z.infer<typeof Access>> {
+/** The tools a definition serves and the class each is served as, one entry per listed tool (a name listed twice stays twice, for the manifest check to refuse). */
+function served(d: AddedDef): [string, z.infer<typeof Access>][] {
   const http = d.kind === "http";
   const on = d.tools.filter((t) => t.on && (!http || (RAW_TOOL_NAMES.includes(t.name) && !(d.reviewAll && t.name === "get"))));
-  return new Map(on.map((t) => [t.name, http ? httpClass(t.name) : t.class]));
+  return on.map((t) => [t.name, http ? httpClass(t.name) : t.class]);
 }
 
 function connectionOf(name: string, d: AddedDef): unknown {
   const http = d.kind === "http";
   const on = served(d);
-  const by = (k: string) => [...on].filter(([, c]) => c === k).map(([n]) => n);
+  const by = (k: string) => on.filter(([, c]) => c === k).map(([n]) => n);
   const auth =
     d.auth.mode === "none"
       ? "none"
@@ -92,9 +92,9 @@ function connectionOf(name: string, d: AddedDef): unknown {
   return {
     transport: http ? { kind: "http", base: d.url, auth } : { kind: "mcp", url: d.url, auth },
     ...(d.guide ? { guide: d.guide } : {}),
-    ...(http && d.testPath && on.has("get") ? { health: { tool: "get", args: { path: d.testPath } } } : {}),
+    ...(http && d.testPath && on.some(([n]) => n === "get") ? { health: { tool: "get", args: { path: d.testPath } } } : {}),
     tools: { read: by("read"), write: by("write"), destructive: by("destructive") },
-    sends: Object.fromEntries([...on].filter(([, c]) => c !== "read").map(([n]) => [n, http ? { none: RAW_WHY, verify: { format: "json" } } : { none: WRITE_WHY }])),
+    sends: Object.fromEntries(on.filter(([, c]) => c !== "read").map(([n]) => [n, http ? { none: RAW_WHY, verify: { format: "json" } } : { none: WRITE_WHY }])),
   };
 }
 
@@ -228,8 +228,8 @@ export function addedConnections(d: Deps): Added {
           // A tool the new definition stops serving, or serves in another class, loses its grants in the same transaction: no
           // agent keeps access on terms the owner never chose.
           if (r.rows[0] && before) {
-            const now = served(def);
-            const gone = [...served(before)].filter(([tool, access]) => now.get(tool) !== access).map(([tool]) => tool);
+            const now = new Map(served(def));
+            const gone = served(before).filter(([tool, access]) => now.get(tool) !== access).map(([tool]) => tool);
             if (gone.length) {
               // The counters first, in sorted order (as a settings save takes them), then the grant rows.
               const holders = await tx.query("select distinct agent_id from core.grants where workspace_id = $1 and connection = $2 and tool = any($3::text[])", [d.ws, name, gone]);
