@@ -6,7 +6,7 @@ import { z } from "zod";
 import { KIND, listed } from "./idmap.ts";
 import { sqliteFiles } from "./legacy.ts";
 import { importSourceState, type SourceScopeState } from "./cursors.ts";
-import { moduleOwners } from "./map.ts";
+import { declares, moduleOwners } from "./map.ts";
 import type { Counts, ModuleImports, StepCtx } from "./step.ts";
 
 // Module legacy state (plan Task 7). A module that carries state out of a legacy store declares `legacy_import: { files }` in
@@ -47,10 +47,19 @@ const Result = z.object({
  */
 function snapshot(from: string, to: string, tables: string[] | "all"): void {
   const src = new DatabaseSync(from, { readOnly: true });
+  // A store the module owns whole is copied with its whole schema (indexes, views, triggers), WAL data included.
+  if (tables === "all") {
+    try {
+      src.exec(`vacuum into '${to.replaceAll("'", "''")}'`);
+    } finally {
+      src.close();
+    }
+    return;
+  }
   const dest = new DatabaseSync(to);
   try {
     const defs = z.array(z.object({ name: z.string(), sql: z.string() })).parse(src.prepare("select name, sql from sqlite_master where type = 'table' and name not like 'sqlite_%'").all());
-    const chosen = defs.filter((d) => tables === "all" || tables.includes(d.name));
+    const chosen = defs.filter((d) => tables.includes(d.name));
     // Every table first and no foreign-key checks while rows go in, so a child created before its parent copies as it was.
     dest.exec("pragma foreign_keys = off");
     for (const t of chosen) dest.exec(t.sql);
@@ -82,18 +91,19 @@ async function idmaps(ctx: StepCtx): Promise<{ tasks: Record<string, string>; ag
 /** Runs every loaded module's `legacy_import` over snapshots of the legacy tables it owns. */
 export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
   const counts: Counts = { legacy: 0, imported: 0, dropped: {} };
-  const port = ctx.modules;
-  if (!port) return counts;
   // Each module's tables, by store, from every SQLite store the install has.
   const owned = new Map<string, { rel: string; tables: string[] | "all" }[]>();
   for (const rel of sqliteFiles(ctx.src.root))
     for (const o of moduleOwners(rel)) owned.set(o.module, [...(owned.get(o.module) ?? []), { rel, tables: o.tables }]);
+  if (!owned.size) return counts;
+  const port = ctx.modules;
+  if (!port) throw new Error(`the legacy stores of ${[...owned.keys()].join(", ")} need their modules' legacy_import, and no module host was given to the import`);
   const maps = await idmaps(ctx);
   for (const [module, stores] of owned) {
     const stage = port.stage(module);
     const declared = port.files(module);
     // A store a module owns and has no importer for would be carried by nobody: stop, naming both.
-    for (const s of stores) if (!declared?.includes(s.rel)) throw new Error(`module ${module} owns legacy store ${s.rel} but declares no legacy_import for it`);
+    for (const s of stores) if (!declares(declared, s.rel)) throw new Error(`module ${module} owns legacy store ${s.rel} but declares no legacy_import for it`);
     if (!stage) throw new Error(`module ${module} is not loaded: its legacy stores cannot be imported`);
     const dir = join(stage.dir, module);
     try {

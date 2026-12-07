@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { EVENT_RELEASES, moduleOwners, READER, REQUESTER_KINDS, STORE_PREFIXES, STORES, WAREHOUSE_IGNORED, WAREHOUSE_SCHEMAS } from "./map.ts";
+import { declares as covers, EVENT_RELEASES, moduleOwners, READER, REQUESTER_KINDS, STORE_PREFIXES, STORES, WAREHOUSE_IGNORED, WAREHOUSE_SCHEMAS } from "./map.ts";
 import { openSqlite, readOnlyPg, sqliteFiles, type LegacySources, type Sqlite } from "./legacy.ts";
 
 export type Unclassified = { store: string; table: string };
@@ -71,7 +71,7 @@ function undeclared(dbs: Map<string, Sqlite>, declares?: (module: string) => rea
   if (!declares) return [];
   return [...dbs.keys()].flatMap((store) =>
     moduleOwners(store)
-      .filter((o) => !declares(o.module)?.includes(store))
+      .filter((o) => !covers(declares(o.module), store))
       .map((o) => ({ store, table: `legacy_import:${o.module}` })),
   );
 }

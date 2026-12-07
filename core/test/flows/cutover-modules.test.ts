@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { z } from "zod";
 import { existsSync, mkdtempSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
@@ -94,6 +95,41 @@ describe("cutover module imports", () => {
     const s = await setup(RESULT);
     s.ctx.modules = { ...s.ctx.modules!, invoke: async () => ({ error: "bad_input", why: "the file is not a store" }) };
     await expect(importModuleStores(s.ctx)).rejects.toThrow("intake");
+  });
+
+  test("a store whole to a module keeps its indexes, and stores named by directory are declared by directory", async () => {
+    const s = await setup(RESULT);
+    // A store under `data/apps/` belongs to the apps platform whole; a manifest names the directory.
+    const APP = "data/apps/crm/app.db";
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    mkdirSync(join(s.mini.root, "data/apps/crm"), { recursive: true });
+    const db = new DatabaseSync(join(s.mini.root, APP));
+    db.exec("create table notes (id integer primary key, n text); create index notes_n on notes (n); insert into notes values (1, 'a')");
+    db.close();
+    writeFileSync(join(s.mini.root, "data/apps/crm/readme.txt"), "not a store");
+    const seenIdx: string[] = [];
+    s.ctx.modules = {
+      ...s.ctx.modules!,
+      files: (m) => (m === "intake" ? [INTAKE] : m === "apps-platform" ? ["data/apps/"] : undefined),
+      stage: (m) => ({ dir: s.dir, at: "/legacy" }),
+      invoke: async (module, input) => {
+        if (module === "apps-platform") {
+          const f = z.object({ files: z.array(z.object({ rel: z.string() })) }).parse(input).files[0];
+          const d = new DatabaseSync(join(s.dir, module, f?.rel ?? ""), { readOnly: true });
+          seenIdx.push(...d.prepare("select name from sqlite_master where type = 'index' and name = 'notes_n'").all().map((r) => String(r.name)));
+          d.close();
+        }
+        return { ok: true, value: { counts: {} } };
+      },
+    };
+    await importModuleStores(s.ctx);
+    expect(seenIdx).toEqual(["notes_n"]);
+  });
+
+  test("module stores with no module host stop the import", async () => {
+    const s = await setup(RESULT);
+    delete s.ctx.modules;
+    await expect(importModuleStores(s.ctx)).rejects.toThrow("no module host");
   });
 
   test("a store its module declares no importer for stops the import", async () => {

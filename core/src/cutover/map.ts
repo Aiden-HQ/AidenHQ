@@ -161,3 +161,6 @@ export function moduleOwners(store: string): { module: string; tables: string[] 
   const whole = STORE_PREFIXES.find((p) => store.startsWith(p.prefix))?.fate;
   return whole?.fate === "module" ? [{ module: whole.module, tables: "all" }] : [];
 }
+
+/** Whether a module's declared legacy files cover a store: the exact path, or a directory entry (`dir/`) for stores named by the install. */
+export const declares = (files: readonly string[] | undefined, store: string): boolean => (files ?? []).some((f) => f === store || (f.endsWith("/") && store.startsWith(f)));
