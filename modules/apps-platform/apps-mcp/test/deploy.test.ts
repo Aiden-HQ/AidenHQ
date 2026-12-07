@@ -1,8 +1,8 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "bun:test";
-import { createEngine, type Deps, STOPPED_OPEN, STOPPED_UNCONFIRMED, TEARDOWN_FAILED } from "../src/deploy.js";
-import { NO_SIGN_IN, judgePage, probeResult } from "../src/checks.js";
+import { createEngine, type Deps, GATE_PENDING, STOPPED_OPEN, STOPPED_UNCONFIRMED, TEARDOWN_FAILED } from "../src/deploy.js";
+import { NO_SIGN_IN, PlatformFault, judgePage, probeResult } from "../src/checks.js";
 import { previewApp } from "../src/previews.js";
 import { parseApp } from "../src/registry.js";
 import { openStore } from "../src/store.js";
@@ -11,7 +11,7 @@ const app = (o: object = {}) => parseApp({ name: "demo", repo: "example-org/x", 
 
 // Fake docker: `config` returns a minimal compose file, `up` marks the checked-out sha as running. Health is true for "good" shas.
 function setup(good: string[], check?: Deps["check"], identity?: Deps["identity"], o: { secretsDir?: string; log?: Deps["log"] } = {}) {
-  const st = { out: "", running: "", downFails: false, broken: new Set<string>(), exposed: 0, deployed: [] as { app: string; id: number; sha: string }[] };
+  const st = { out: "", running: "", downFails: false, downFailsTimes: 0, broken: new Set<string>(), exposed: 0, order: [] as string[], deployed: [] as { app: string; id: number; sha: string }[] };
   const t = { now: 0 };
   const src = mkdtempSync(`${tmpdir()}/src-`);
   writeFileSync(`${src}/compose.yaml`, "services:\n  web:\n    image: x\n");
@@ -24,7 +24,8 @@ function setup(good: string[], check?: Deps["check"], identity?: Deps["identity"
     identityKeysHostFile: "/none/keys.json", tailnetNode: () => true,
     exec: async (args) => {
       if (args.includes("config")) return '{"services":{"web":{"image":"x"}}}';
-      if (args.includes("down") && st.downFails) throw new Error("docker compose down failed");
+      if (args.includes("down") && (st.downFails || st.downFailsTimes > 0)) { if (st.downFailsTimes > 0) st.downFailsTimes--; st.order.push("down"); throw new Error("docker compose down failed"); }
+      if (args.includes("down")) st.order.push("down");
       if (args.includes("up") && st.broken.has(st.out)) throw new Error("docker compose up failed");
       if (args.includes("up")) st.running = st.out;
       return "";
@@ -33,7 +34,7 @@ function setup(good: string[], check?: Deps["check"], identity?: Deps["identity"
     probe: async () => ({ ok: good.includes(st.running), ms: 1 }),
     check,
     identity,
-    expose: async () => void st.exposed++,
+    expose: async () => { st.exposed++; st.order.push("expose"); },
     deployed: async (a, e) => void st.deployed.push({ app: a.name, ...e }),
     log: o.log,
     now: () => t.now,
@@ -170,6 +171,145 @@ describe("deploy engine", () => {
     // The probe recovers: another refused commit rolls back to the same target, probed again and accepted this time.
     unconfirmed = false;
     expect(await r0.engine.deploy(app(), { sha: "v3", by: "t" })).toMatchObject({ sha: "v3", status: "rolled_back", previous: "v1" });
+  });
+  // The identity scan's Docker path broke (a one-shot the socket proxy couldn't carry). That is the platform's,
+  // not the app's: the deploy is neither failed nor passed, no deploy_failed incident follows, and the rollback target is
+  // not accepted as healthy on a probe that proved nothing.
+  it("a platform-faulted identity probe records unknown, opens no incident, and does not leave the unverified commit serving", async () => {
+    // The fault is the platform's and transient: it hits v3's probe, and v2's re-probe after the restore answers normally.
+    let faulted = false, calls = 0;
+    const r0 = setup(["v1", "v2", "v3"], undefined, async () => {
+      if (!faulted) return probeResult("identity", "/", []);
+      if (++calls > 1) return probeResult("identity", "/", []); // the restore's re-probe answers; v3's own probe faulted
+      throw new PlatformFault("the identity probe couldn't run: docker ps failed: empty stdout");
+    });
+    // Two healthy commits go out, then the platform's gate breaks and a third (v3) deploys on top.
+    await r0.engine.deploy(app(), { sha: "v1", by: "t" });
+    await r0.engine.deploy(app(), { sha: "v2", by: "t" });
+    faulted = true;
+    const r = await r0.engine.deploy(app(), { sha: "v3", by: "t" });
+    // v3 is up and its pages pass, but the security gate never ran. Fail closed: v3 did not stay running (an app that
+    // `connects` here reaches it on the shared network, behind any edge hold), and the previous commit — whose own deploy
+    // passed the gate — is restored and served.
+    expect(r).toMatchObject({ sha: "v3", status: "unknown", previous: "v2" });
+    const id = r.checks?.find((c) => c.probe === "identity");
+    expect(id?.ok).toBe(false); // never a pass
+    expect(id?.fault).toBeTruthy();
+    expect(id?.findings).toEqual([{ hard: false, verdict: "fault", what: expect.stringContaining("not checked: the identity probe couldn't run") }]);
+    expect(r0.store.openIncident("demo")).toBeUndefined(); // no deploy_failed (or any) incident for the fault
+    expect(r0.store.running("demo")).toBe("v2"); // the gate-verified commit runs, not the unverified one
+    // An unknown row is no healthy record of v3: not a rollback target, no app.deployed. v2's restore passed a fresh probe and
+    // is recorded healthy for what runs, on top of its earlier record.
+    expect(r0.store.goodDeploys("demo").map((g) => g.sha)).toEqual(["v2", "v2", "v1"]);
+    expect(r0.st.deployed.map((e) => e.sha)).toEqual(["v1", "v2"]);
+    expect(r0.store.withheld("demo")).toBeUndefined();
+    expect(r0.store.publishable("demo")).toBe(true);
+
+    // The manual rollback path sees the same fault: the target that passed health is not accepted as healthy on a probe
+    // that proved nothing, and an unverified revision may not run, so it is stopped rather than left reachable, though not
+    // disqualified. Nothing is recorded healthy for it. (Stop v2 first so the rollback targets v1, whose own deploy passed
+    // the gate but whose probe now can't run.)
+    r0.st.running = "";
+    calls = 0; // the platform's probe fails again for this rollback
+    const back = await r0.engine.rollback(app(), { by: "t" });
+    expect(back.status).toBe("unknown"); // not failed: healthy history must not make the health loop probe a deliberate stop
+    expect(back.stopped).toBeUndefined(); // the stop confirmed; `stopped` carries only a failed teardown
+    expect(r0.store.running("demo")).toBeUndefined(); // the unverified target is not left serving
+    expect(r0.store.goodDeploys("demo").find((g) => g.sha === "v1")?.disqualified).toBeFalsy();
+    expect(r0.store.recentDeploys("demo").filter((d) => d.by === "auto-rollback")).toHaveLength(0); // never recorded healthy
+    expect(r0.store.withheld("demo")).toBe(GATE_PENDING);
+    expect(r0.store.publishable("demo")).toBe(false);
+  });
+
+  // A rollback target recorded healthy before the identity gate existed carries no `gate`: health alone must not restore it
+  // into service when the new revision's probe faults. Nothing unverified runs; nothing verified is recorded for it.
+  it("a platform fault that persists stops everything and withholds the routes", async () => {
+    let faulted = false;
+    const r0 = setup(["v1", "v2"], undefined, async () => {
+      if (faulted) throw new PlatformFault("the identity probe couldn't run: docker ps failed: empty stdout");
+      return probeResult("identity", "/", []);
+    });
+    await r0.engine.deploy(app(), { sha: "v1", by: "t" });
+    faulted = true;
+    const r = await r0.engine.deploy(app(), { sha: "v2", by: "t" });
+    // The restore cannot be verified either: nothing stays up, no incident, routes withheld.
+    expect(r).toMatchObject({ sha: "v2", status: "unknown" });
+    expect(r.previous).toBeUndefined();
+    expect(r0.store.running("demo")).toBeUndefined();
+    expect(r0.store.openIncident("demo")).toBeUndefined();
+    expect(r0.store.withheld("demo")).toBe(GATE_PENDING);
+    expect(r0.store.publishable("demo")).toBe(false);
+  });
+
+  // The first teardown fails, so the previous revision is restored into containers the failed `down` may have left behind.
+  // Its own re-probe faults too: the restore is not verified, so the teardown is attempted again after it. A failed first
+  // teardown must not stand in for that second attempt, or the unverified container keeps running on the shared network.
+  it("stops the restored revision even when the initial teardown failed", async () => {
+    let faulted = false;
+    // The previous commit's own deploy passed the gate; from then on every probe faults (so the restore is unverified too).
+    const r0 = setup(["v1", "v2"], undefined, async () => {
+      if (faulted) throw new PlatformFault("the identity probe couldn't run: docker ps failed: empty stdout");
+      return probeResult("identity", "/", []);
+    });
+    await r0.engine.deploy(app(), { sha: "v1", by: "t" });
+    faulted = true;
+    // The initial teardown fails, so the failed `down` may still be serving; the restore's `up` then fails as well, so
+    // nothing here is known to have started. The teardown must be attempted again after the restore anyway; a failure of
+    // either earlier step must not stand in for it, or an unverified container is left on the shared network.
+    r0.st.downFailsTimes = 1;
+    r0.st.broken.add("v1");
+    const r = await r0.engine.deploy(app(), { sha: "v2", by: "t" });
+    expect(r).toMatchObject({ sha: "v2", status: "unknown" });
+    expect(r.stopped).toBeUndefined(); // the second teardown ran and confirmed the stop
+    expect(r0.store.running("demo")).toBeUndefined(); // not left running behind the failed first teardown
+    expect(r0.store.openIncident("demo")).toBeUndefined();
+    expect(r0.store.publishable("demo")).toBe(false);
+  });
+
+  // The existing route must be withdrawn before the (possibly slow) teardown, so it never reaches the unverified
+  // replacement while that stops: both the automatic and the manual rollback paths withheld only after `halt()`.
+  it("withholds the routes before awaiting a faulted rollback target's teardown", async () => {
+    // v2 passes health but answers without sign-in (a hard check failure, so it is rolled back to v1); v1's own re-probe
+    // then faults. The route must be withdrawn before the (possibly slow) `down` is awaited, not after it.
+    let armed = false;
+    let probe = 0;
+    const r0 = setup(["v1", "v2"], undefined, async () => {
+      if (!armed) return probeResult("identity", "/", []); // v1's own deploy passed the gate
+      // v2's identity check says open; the rollback target v1's probe cannot run.
+      return ++probe === 1
+        ? probeResult("identity", "/", [{ hard: true, verdict: "open", what: NO_SIGN_IN }])
+        : Promise.reject(new PlatformFault("the identity probe couldn't run: docker ps failed: empty stdout"));
+    });
+    await r0.engine.deploy(app(), { sha: "v1", by: "t" });
+    armed = true;
+    r0.st.order.length = 0; // only this deploy's calls
+    const r = await r0.engine.deploy(app(), { sha: "v2", by: "t" });
+    expect(r.stopped).toBeUndefined(); // the stop confirmed
+    // The edge was read (withheld) before the `down` that stops the unverified restore was awaited.
+    const exposeAt = r0.st.order.lastIndexOf("expose");
+    const downAt = r0.st.order.lastIndexOf("down");
+    expect(exposeAt).toBeGreaterThanOrEqual(0);
+    expect(downAt).toBeGreaterThan(exposeAt);
+    expect(r0.store.running("demo")).toBeUndefined(); // the unverified target was stopped
+  });
+
+  it("a gate fault does not restore a pre-gate healthy record into service", async () => {
+    let faulted = false;
+    const r0 = setup(["v1", "v2"], undefined, async () => {
+      if (faulted) throw new PlatformFault("the identity probe couldn't run: docker ps failed: empty stdout");
+      return probeResult("identity", "/", []);
+    });
+    // A healthy record from before this column existed: status healthy, `gate` unset.
+    r0.store.addDeploy({ app: "demo", sha: "v1", images_json: "[]", by: "auto-deploy", at: 0, status: "healthy", detail: "" });
+    r0.st.deployed.length = 0;
+    faulted = true;
+    const r = await r0.engine.deploy(app(), { sha: "v2", by: "t" });
+    expect(r).toMatchObject({ sha: "v2", status: "unknown" });
+    expect(r.previous).toBeUndefined(); // v1 is not gate-verified, so it is not restored
+    expect(r0.store.running("demo")).toBeUndefined(); // nothing unverified runs
+    expect(r0.store.openIncident("demo")).toBeUndefined(); // still no incident: the platform's fault, not the app's
+    expect(r0.store.withheld("demo")).toBe(GATE_PENDING);
+    expect(r0.store.publishable("demo")).toBe(false);
   });
   it("a hard identity finding with no verdict is not accepted as a healthy rollback", async () => {
     let armed = false;

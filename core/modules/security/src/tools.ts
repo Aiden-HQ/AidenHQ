@@ -1,4 +1,4 @@
-import type { HostApi } from "@aidenhq/core-sdk";
+import { z, type HostApi } from "@aidenhq/core-sdk";
 import { auditStep, type App, type Call, type Step } from "./auditor.ts";
 import { record } from "./record.ts";
 import { parseResult } from "./result.ts";
@@ -65,7 +65,9 @@ export async function securityAppAudit(input: unknown, ctx: HostApi): Promise<St
   const a = only(input, ["apps"], "security_app_audit");
   if (!Array.isArray(a.apps) || a.apps.length > 200) throw new Error("apps is a list of at most 200 { name, repo }");
   const apps = a.apps.flatMap((x): App[] => (isMap(x) && typeof x.name === "string" && typeof x.repo === "string" ? [{ name: x.name, repo: x.repo }] : []));
-  const [url, org] = await Promise.all([ctx.host("settings.get", { key: "app_auditor_url" }), ctx.host("settings.get", { key: "github_fleet_org" })]);
+  const set = z.record(z.string(), z.object({ value: z.unknown() }).optional()).parse(await ctx.host("settings.read", { keys: ["app_auditor_url", "github_fleet_org"] }));
+  const url = set.app_auditor_url?.value;
+  const org = set.github_fleet_org?.value;
   if (typeof url !== "string" || !url) return { written: 0, due: [], collected: [], notes: ["the App Auditor address is not set: the pass is off"] };
   const call: Call = (tool, args) => ctx.tools.call("app_auditor", tool, args);
   return ctx.db.tx(({ query }) => auditStep(query, call, { apps, org: typeof org === "string" ? org : "", now: new Date(), lock: async () => void (await query("select pg_advisory_xact_lock(hashtext('security.seq'))")) }));

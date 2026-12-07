@@ -39,6 +39,36 @@ describe("status row", () => {
   });
 });
 
+// A faulted attempt with nothing running left (the unverified revision was stopped and a previous one could not be
+// restored) must not report its commit, time and deployer as the deployed revision: only the fault detail remains, as the
+// state reason. A running revision, even behind a fault, is still reported.
+describe("status row of a stopped fault", () => {
+  const setup = () => {
+    const dir = mkdtempSync(join(tmpdir(), "status-"));
+    const registryPath = join(dir, "apps.modules.yaml");
+    writeFileSync(registryPath, "apps:\n  - { name: notes, repo: example-org/notes, owner: a, description: d }\n");
+    const p = createPlatform(
+      { registryPath, appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir } },
+      { warn: () => {}, info: () => {} },
+    );
+    return p;
+  };
+
+  it("omits the deployed fields when nothing runs, keeping the fault as state_reason", async () => {
+    const p = setup();
+    p.store.addDeploy({ app: "notes", sha: "a".repeat(40), images_json: "[]", by: "t", at: 5, status: "healthy", detail: "" });
+    p.store.addDeploy({ app: "notes", sha: "b".repeat(40), images_json: "[]", by: "auto-deploy", at: 6, status: "unknown", detail: "platform fault: the identity probe couldn't run; stopped" });
+    const row = await p.status(p.find("notes"));
+    expect(row).toMatchObject({ state: "unknown", state_reason: expect.stringMatching(/^platform fault/) });
+    expect(row).not.toHaveProperty("sha");
+    expect(row).not.toHaveProperty("deployed_at");
+    expect(row).not.toHaveProperty("deployed_by");
+    // A revision that is running (a faulted same-commit redeploy, or a fault behind a restore) is still reported.
+    p.store.setRunning("notes", "b".repeat(40));
+    expect(await p.status(p.find("notes"))).toMatchObject({ state: "unknown", sha: "b".repeat(40), deployed_at: 6, deployed_by: "auto-deploy" });
+  });
+});
+
 // A panel is an app pinned into the board's nav: the status row carries its label and the app's own URL (the gate's host
 // for a shared app), which is all the board needs to link to it. Pinning is sensitive, so an agent proposes it as a card.
 describe("panel", () => {

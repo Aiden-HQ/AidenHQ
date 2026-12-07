@@ -1,6 +1,5 @@
 setTimeout(() => out({ error: "render timed out (40 s)" }), 40000);
-let s = "";
-process.stdin.on("data", (c) => (s += c)).on("end", async () => {
+request().then(async (s) => {
   try {
     const r = JSON.parse(s);
     await ab("open"); // the launch, on about:blank

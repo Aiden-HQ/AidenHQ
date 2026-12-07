@@ -1,8 +1,7 @@
 const results = [];
 setTimeout(() => out({ pages: results, error: "render check timed out" }), VARS.checkTimeoutMs - 2000);
 const cap = (a, n) => a.slice(0, n).map((s) => typeof s === "string" ? s.slice(0, 300) : s);
-let s = "";
-process.stdin.on("data", (c) => (s += c)).on("end", async () => {
+request().then(async (s) => {
   try {
     const r = JSON.parse(s);
     await ab("open"); // the launch, on about:blank

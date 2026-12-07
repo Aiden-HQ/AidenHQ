@@ -45,7 +45,9 @@ export function openStore(path: string) {
   const setWithheld = db.prepare(`INSERT INTO withheld (app, why, at) VALUES (?, ?, ?) ON CONFLICT (app) DO UPDATE SET why = excluded.why, at = excluded.at`);
   const getWithheld = db.prepare(`SELECT why FROM withheld WHERE app = ?`);
   const clearWithheld = db.prepare(`DELETE FROM withheld WHERE app = ? RETURNING why`);
-  if (!(db.prepare(`PRAGMA table_info(deploys)`).all() as { name: string }[]).some((c) => c.name === "disqualified")) db.exec(`ALTER TABLE deploys ADD COLUMN disqualified INTEGER`);
+  // as: PRAGMA table_info's own shape, read at the schema boundary.
+  const deployCols = (db.prepare(`PRAGMA table_info(deploys)`).all() as { name: string }[]).map((c) => c.name);
+  if (!deployCols.includes("disqualified")) db.exec(`ALTER TABLE deploys ADD COLUMN disqualified INTEGER`);
   const addDeploy = db.prepare(`INSERT INTO deploys (app, sha, images_json, by, at, status, detail) VALUES (@app, @sha, @images_json, @by, @at, @status, @detail)`);
   const lastDeploy = db.prepare(`SELECT * FROM deploys WHERE app = ? ORDER BY id DESC LIMIT 1`);
   const goodDeploys = db.prepare(`SELECT * FROM deploys WHERE app = ? AND status = 'healthy' ORDER BY id DESC`);

@@ -214,6 +214,21 @@ test("the App Auditor step collects finished audits, names one repo to start, an
   expect(await tool(h, "security_audit_started", { repo: "not a repo", job_id: "j9" }, "security-watch")).toEqual({ error: expect.stringContaining("owner/name") });
 });
 
+test("security_app_audit reads its settings through the host: off while the address is empty, then audits the fleet org's repos", async () => {
+  h = await securityWorld();
+  const save = async (key: string, value: unknown) => {
+    const subject = { kind: "setting" as const, key };
+    const rev = (await h!.core.settings.read(h!.ws, [subject]))[0]?.rev ?? 0;
+    const r = await h!.core.settings.ownerSave(h!.ws, h!.ownerId, [{ subject, value, base: rev }], "board");
+    if ("kind" in r && r.kind === "refused") throw new Error(`setting ${key}: ${JSON.stringify(r)}`);
+  };
+  const apps = [{ name: "notes", repo: "fleet/notes" }, { name: "theirs", repo: "other/app" }];
+  expect(await tool(h, "security_app_audit", { apps })).toEqual({ ok: expect.objectContaining({ due: [], notes: [expect.stringContaining("not set")] }) });
+  await save("app_auditor_url", "https://auditor.example.com");
+  await save("github_fleet_org", "fleet");
+  expect(await tool(h, "security_app_audit", { apps })).toEqual({ ok: expect.objectContaining({ due: ["fleet/notes"] }) });
+});
+
 test("a stale inventory resolves only present rows, and never revives a row settled out of scope", async () => {
   h = await securityWorld();
   const STALE = new Date(Date.now() - 5 * 86_400_000).toISOString();

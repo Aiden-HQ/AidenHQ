@@ -113,8 +113,12 @@ export async function webView(url: string, caller: { key: string }, req: { width
   }
 }
 
-/** `docker run` argv for one render: no mounts, env or secrets beyond HOME; non-root, no capabilities, read-only, limited. */
-export function renderArgs(network: string, image: string, script = VIEW_SCRIPT): string[] {
+/**
+ * `docker run` argv for one render: a read-only bind of the request file when `input` names one (the Docker path; a
+ * hosted render Job still carries it on stdin), nothing else mounted, no secrets beyond HOME; non-root, no capabilities,
+ * read-only, limited.
+ */
+export function renderArgs(network: string, image: string, script = VIEW_SCRIPT, input?: string): string[] {
   // The canary network's own disposable test bridge (test/render.e2e.test.ts) is the one other name allowed: production
   // renders reach exactly WEB_NETWORK, CANARY_NETWORK or a container's namespace.
   if (!/^container:[0-9a-f]{64}$/.test(network) && network !== WEB_NETWORK && network !== CANARY_NETWORK && !/^aidenhq-canary-test-\d+$/.test(network)) throw new Error(`bad render network ${network}`);
@@ -122,11 +126,13 @@ export function renderArgs(network: string, image: string, script = VIEW_SCRIPT)
   // at the lookup instead of being forwarded by Docker's embedded resolver (a lookup is data leaving the box too). The app's
   // name is mapped to the listener by Chrome's host-resolver-rules, so nothing the canary needs is looked up.
   const noDns = network === CANARY_NETWORK ? ["--dns", "127.0.0.1"] : [];
+  // No file means the caller still passes the request on stdin (the e2e suite, a hosted-shaped run): keep the attach.
+  const mount = input ? ["--mount", `type=bind,source=${input},target=${input},readonly`] : ["-i"];
   return [
-    "run", "--rm", "-i", "--init", "--pull", "never", "--network", network, ...noDns,
+    "run", "--rm", ...mount, "--init", "--pull", "never", "--network", network, ...noDns,
     "--user", "65534:65534", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "-e", "HOME=/tmp",
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "1g", "--cpus", "1", "--pids-limit", "512", "--shm-size", "256m",
-    image, "node", "-e", script,
+    image, "node", "-e", script, ...(input ? [input] : []),
   ];
 }
 
