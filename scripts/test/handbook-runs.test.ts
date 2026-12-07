@@ -39,6 +39,19 @@ test("publishHandbooks writes each crew agent's handbook per kind of run under t
   assert.deepEqual(books, crew.flatMap((k) => RUNS.map((r) => `pc-${k}.${r}.md`)).sort());
   assert.ok(!books.some((f) => /^chief-of-staff\./.test(f)), "the compiled key is not a file name: jobs are admitted by Paperclip id");
   assert.equal(readFileSync(join(out, "handbooks", "pc-chief-of-staff.task.md"), "utf8"), forRun(handbookParts(cfg, "chief-of-staff", cfg.agents["chief-of-staff"], { repo: product, instanceDir: dir, fleetIssues: "WOR-0" }).map(([, t]) => t).join(""), "task"));
+  // The Approvals section names the Fleet issues log by the identifier the grants table records, so an agent comments on that
+  // task and not another carrying the title.
+  const written = (f: string) => readFileSync(join(out, "handbooks", f), "utf8");
+  assert.match(written("pc-assistant.task.md"), /Fleet issues[\s\S]*?log is `WOR-0`/, "the grants identifier is named");
+  // Without one (no heartbeat agents, so no log) the section still reads: no throw, no empty slot, no raw token.
+  rmSync(join(out, "handbooks"), { recursive: true, force: true });
+  publishHandbooks(cfg, { configDir: out, by: (key) => `pc-${key}`, repo: product, instanceDir: dir });
+  const section = (book: string) => /## Approvals\n([\s\S]*?)(?=\n## )/.exec(book)?.[1] ?? "";
+  const approvals = section(written("pc-assistant.task.md"));
+  assert.ok(approvals, "the Approvals section is in the handbook");
+  assert.ok(!approvals.includes("{{"), "no raw placeholder is left");
+  assert.match(approvals, /never another task that merely carries the title\. With neither a Fleet Steward nor the log on this host/, "the sentence reads with no empty slot");
+  assert.doesNotMatch(approvals, /the log is\s*[.`(]/, "no empty identifier slot");
   // A handbook whose section needs the Fleet issues task this run does not know is skipped, not written half-built; setup, which
   // has the identifier, writes it.
   rmSync(join(out, "handbooks"), { recursive: true, force: true });
