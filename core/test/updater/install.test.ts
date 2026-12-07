@@ -191,6 +191,18 @@ test("a failed log write never masks the original error, and the line says the l
   expect(failed[0]).toContain("could not write it");
 });
 
+test("a failed upgrade the state machine records still writes the step and reason to the install log", async () => {
+  const w = world();
+  w.host.fail.pull = "pulling ghcr.io/aiden-hq/aidenhq:x failed (exit 1): …EACCES";
+  expect(await install(w.deps, FLAGS)).toBe(1);
+  const line = w.out.find((l) => l.startsWith("install did not finish"));
+  expect(line).toContain("EACCES");
+  expect(line).toContain(w.deps.logFile ?? "");
+  const log = readFileSync(w.deps.logFile ?? "", "utf8");
+  expect(log).toContain("release");
+  expect(log).toContain("EACCES");
+});
+
 test("Restart and SelfUpdated propagate out of install untouched", async () => {
   const restart = world();
   restart.deps.kernel = async () => {

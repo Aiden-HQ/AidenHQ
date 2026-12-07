@@ -176,5 +176,14 @@ test("a failed docker pull keeps the end of its output, marked as truncated, and
   expect(message.startsWith("pulling") && message.includes("…")).toBe(true);
   expect(message).not.toContain("Pulling fs layer:xxxxx");
   expect(error.detail()).toContain("Pulling fs layer:");
+  expect(error.detail()).toContain("stderr:");
   expect(error.detail().length).toBeGreaterThan(message.length);
+});
+
+test("CommandFailed keeps both streams whole in detail() and only the end in its message", () => {
+  const err = new CommandFailed("running apt-get install", { code: 100, out: "Setting up docker-ce\nstdout cause", err: "Reading package lists...\nerr cause" });
+  expect(err.message).toContain("running apt-get install failed (exit 100):");
+  const detail = err.detail();
+  expect(detail).toContain("stderr:\nReading package lists...\nerr cause");
+  expect(detail).toContain("stdout:\nSetting up docker-ce\nstdout cause");
 });

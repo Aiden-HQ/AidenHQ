@@ -49,7 +49,7 @@ export type InstallDeps = {
 
 const STEPS = ["host packages", "directories and vault", "release", "route", "setup link"];
 /** The step install() is in, so a failure names it: a step from STEPS, or the work before the first or outside them. */
-type Track = { enter(n: number): void; at(label: string): void };
+type Track = { enter(n: number): void; at(label: string): void; name(): string };
 /** The work before the first step: the release is fetched and verified, then the host is inspected. */
 const BEFORE = "fetching the release";
 const progress = (say: InstallDeps["say"], n: number) => say(`AIDENHQ_PROGRESS=${n + 1}/${STEPS.length} ${Math.round(((n + 1) / STEPS.length) * 100)}% ${STEPS[n]}`);
@@ -86,6 +86,7 @@ export async function install(d: InstallDeps, f: InstallFlags): Promise<number> 
     at(label) {
       step = label;
     },
+    name: () => step,
   };
   try {
     return await installSteps(d, f, track);
@@ -160,7 +161,13 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
       throw e;
     }
     if (end.phase !== "good") {
-      d.say(`install did not finish (${end.phase}): ${end.why ?? "no reason recorded"}`);
+      const reason = end.why ?? "no reason recorded";
+      // The state machine records the failure instead of throwing it: its log gets the step and the reason, as a throw's would.
+      const path = d.logFile ?? INSTALL_LOG;
+      const logged = appendInstallLog(`${new Date().toISOString()} ${track.name()}: the upgrade to ${manifest.release} failed (${end.phase}): ${reason}`, path);
+      const where = logged === null ? path : `${path} (could not write it: ${logged})`;
+      track.at(`the release step (the upgrade ended ${end.phase})`);
+      d.say(`install did not finish (${end.phase}): ${reason} (full output in ${where})`);
       return 1;
     }
   }

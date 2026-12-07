@@ -32,19 +32,21 @@ export const outputTail = (r: Pick<Result, "out" | "err">, limit = 400): string 
   return text.length > limit ? `…${text.slice(-limit)}` : text;
 };
 
-/** A failed command. The message is one line (the output's end); `detail()` keeps all of it for the install log. */
+/** A failed command. The message is one line (the output's end); `detail()` keeps both streams whole for the install log. */
 export class CommandFailed extends Error {
   readonly what: string;
   readonly code: number;
-  readonly output: string;
+  readonly out: string;
+  readonly err: string;
   constructor(what: string, r: Result) {
     super(`${what} failed (exit ${r.code}): ${outputTail(r)}`);
     this.what = what;
     this.code = r.code;
-    this.output = (r.err.trim() || r.out).trim();
+    this.out = r.out.trim();
+    this.err = r.err.trim();
   }
   detail(): string {
-    return `${this.what} failed (exit ${this.code}):\n${this.output}`;
+    return [`${this.what} failed (exit ${this.code})`, this.err && `stderr:\n${this.err}`, this.out && `stdout:\n${this.out}`].filter(Boolean).join("\n");
   }
 }
 
