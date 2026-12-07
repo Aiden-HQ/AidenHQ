@@ -399,9 +399,9 @@ export function createCp({ whoami, asserter, plugin, once, frozen = () => false,
     }
     // This job's own `task_finish` (not an evidence close, a settler's, nor a close by another actor): its dispatcher must let the
     // run's turn end, not stop it as a task closed under it. Marked before the close lands, so a dispatcher that sees the task done
-    // finds the job marked. A task already `done` when this write reads it is someone else's close (the plugin makes no status
-    // transition): it is not marked, so its own reply stays dropped as any other close's.
-    const ownFinish = status === "done" && t.id === task && t.status !== "done" ? live.flight.job : undefined;
+    // finds the job marked. A task already `done` or `cancelled` when this write reads it is someone else's close (the plugin makes
+    // no status transition): it is not marked, so its own reply stays dropped as any other close's — a cancelled task's included.
+    const ownFinish = status === "done" && t.id === task && !["done", "cancelled"].includes(String(t.status)) ? live.flight.job : undefined;
     if (ownFinish) selfFinished(ownFinish);
     const blocked = status === "blocked";
     const { blockedByIssueIds, project, ...rest } = patch;
