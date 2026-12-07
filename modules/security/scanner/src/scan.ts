@@ -297,7 +297,11 @@ function failureReason(msg: string): string {
   const lines = cause.split("\n").map((l) => l.trim()).filter(Boolean);
   // A quiet failure (a timeout with no stderr) leaves only the argv line: group on the cause, never the SBOM path.
   const diagnostic = lines.find((l) => !/^Command failed:/.test(l)) ?? "the command failed";
-  return capText(diagnostic, 100).text ?? "";
+  // A grype stderr tail is trimmed from the front to fit its facts, so the same cause at two SBOM sizes starts at a different
+  // offset: group on its end, which is the part every tail keeps whole, before the 100-byte display cap.
+  if (!grypeFacts) return capText(diagnostic, 100).text ?? "";
+  const clean = diagnostic.replace(/\u0000/g, "");
+  return clean.length > 100 ? clean.slice(-100) : clean;
 }
 
 /** The pass row's failure text: how many targets failed and why, the distinct reasons grouped and truncated. */

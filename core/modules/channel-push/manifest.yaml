@@ -13,6 +13,11 @@ setup_flows:
     steps:
       - id: pair
         kind: wait
+        title: Turn on notifications
+        text: |
+          1. Open the board on your phone.
+          2. Add it to your Home Screen (iPhone: Share, then Add to Home Screen; Android: the install prompt).
+          3. Open it from the Home Screen, go to Settings, **Phone app**, and press **Turn on notifications**.
 worker:
   entry: src/main.ts
 connections:

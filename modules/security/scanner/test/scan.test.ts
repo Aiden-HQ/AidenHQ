@@ -654,6 +654,29 @@ it("src_security: a grype non-zero exit records the stderr tail, exit code and S
   rmSync(root, { recursive: true, force: true });
 });
 
+it("src_security: the same grype cause at two SBOM sizes groups as one, not one per tail offset", async () => {
+  const { store } = fakeStore();
+  const root = mkdtempSync(join(tmpdir(), "scanner-grype-"));
+  // The sizes render with different widths, so each stored tail is trimmed to a different offset of the same stderr.
+  writeFileSync(join(root, "host.json"), "x".repeat(2 * 1024 * 1024));
+  writeFileSync(join(root, "other.json"), "x");
+  const now = Date.parse("2026-12-07T10:37:00Z");
+  const noise = `STDERR HEAD ${"noise ".repeat(200)}`;
+  const exec = async () => { throw execFailure(`${noise}failed to load vulnerability db: the database is corrupt\nsee grype's log for the full trace`); };
+  const deps = {
+    dbUpdate: async () => undefined,
+    readBatch: async (): Promise<Batch> => ({ finishedAt: new Date(now - 3_600_000), targets: parseTargets("host\thost.json\t\t\nimage:acme/other:local\tother.json\t\t", root), imagesComplete: true }),
+    grype: (f: string, timeoutMs?: number) => grypeScan(f, timeoutMs ?? 45 * 60_000, exec),
+    now: () => now,
+  };
+
+  const failure = await scanPass(store, deps).catch((err: Error) => err.message);
+  // One cause on two targets, even though the two SBOM sizes leave room for different parts of the tail.
+  expect(failure).toMatch(/^failed: no target scanned \(2 targets: 2 /);
+  expect(failure).toMatch(/see grype's log for the full trace/);
+  rmSync(root, { recursive: true, force: true });
+});
+
 it("src_security: a grype failure with no stderr still names its exit status, never \"the command failed\"", async () => {
   const { store, runs } = fakeStore();
   const root = mkdtempSync(join(tmpdir(), "scanner-grype-"));

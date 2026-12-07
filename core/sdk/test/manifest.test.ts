@@ -38,6 +38,18 @@ describe("manifest", () => {
     expect(errorsOf(signin({ id: "api" })).length).toBeGreaterThan(0);
   });
 
+  test("a setup step may carry a heading and instructions, kept as written, and no other prose key", () => {
+    const flow = (step: Record<string, unknown>) => base({ setup_flows: [{ id: "demo", label: "Demo", steps: [{ id: "token", kind: "paste", secret: "demo_token", ...step }] }] });
+    const text = "1. {#client} Add `{redirect_url}` as the redirect, then {callback_note}";
+    const r = parseManifest(flow({ title: "Make the app", text }), "official");
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.manifest.setup_flows?.[0]?.steps[0]).toMatchObject({ title: "Make the app", text });
+    expect(errorsOf(flow({}))).toEqual([]);
+    expect(errorsOf(flow({ text: "" })).join()).toContain("text");
+    expect(errorsOf(flow({ text: "x".repeat(6001) })).join()).toContain("text");
+    expect(errorsOf(flow({ help: "no such key" })).length).toBeGreaterThan(0);
+  });
+
   test("a no-effect rejection names a status or an error, with the vendor's doc", () => {
     expect(errorsOf(base({ connections: { demo: conn({ no_effect: [{ status: [400], error: "^chat not found", doc: "https://vendor.test/errors" }] }) } }))).toEqual([]);
     expect(errorsOf(base({ connections: { demo: conn({ no_effect: [{ doc: "https://vendor.test/errors" }] }) } })).join()).toContain("give a status list, an error pattern or both");
