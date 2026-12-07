@@ -18,6 +18,14 @@ import "./settings.css";
 import "./modules.css";
 import "./library.css";
 
+/** The run's time in the schedule's own zone; a zone this browser doesn't know shows as UTC, labelled. */
+const inZone = (iso: string, tz: string) => {
+  try {
+    return runTime(iso, tz);
+  } catch {
+    return `${runTime(iso, "UTC")} UTC`;
+  }
+};
 const message = (e: unknown) =>
   e instanceof HttpStatusError && e.code === "stale_base" ? "This schedule changed elsewhere. It now shows the latest." : e instanceof Error ? e.message : String(e);
 
@@ -95,7 +103,7 @@ function ScheduleRow({ r, stale, reload, onSignIn }: { r: ScheduledRow; stale: b
           {r.paused && <Tag tone="needs">Paused</Tag>}
         </h3>
         <span className="sched-when">{cap(cronText(r.cron))} · {r.tz}</span>
-        <span className="sched-next">{r.paused ? "Paused: it won't run until you resume it." : r.nextRunAt ? `Next run ${runTime(r.nextRunAt, r.tz)}` : "No run scheduled"}</span>
+        <span className="sched-next">{r.paused ? "Paused: it won't run until you resume it." : r.nextRunAt ? `Next run ${inZone(r.nextRunAt, r.tz)}` : "No run scheduled"}</span>
       </div>
       <div className="sched-last" aria-label="Last due">
         {r.lastRunAt ? <span className="sched-last-at" title="The last time this schedule came due. A paused schedule skips its slots.">Last due {agoLabel(r.lastRunAt)}</span> : <span className="none">Hasn't come due yet</span>}

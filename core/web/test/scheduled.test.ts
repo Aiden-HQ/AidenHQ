@@ -133,8 +133,9 @@ describe("Scheduled", () => {
   });
 
   it("names the schedule's own time zone for the next run, and shows a step that restarts each hour as its line", async () => {
-    const { el } = await mount(() => reply(200, { revision: "r3", rev: {} }), [{ ...row, tz: "Asia/Dubai", nextRunAt: "2026-12-08T04:00:00Z", cron: "*/45 * * * *" }]);
-    expect(el.querySelector(".sched-next")?.textContent).toContain("8:00");
+    const { el } = await mount(() => reply(200, { revision: "r3", rev: {} }), [{ ...row, tz: "Pacific/Kiritimati", nextRunAt: "2026-12-08T04:00:00Z", cron: "*/45 * * * *" }, { ...row, id: "s9", title: "Odd zone", tz: "Not/AZone", nextRunAt: "2026-12-08T04:00:00Z" }]);
+    expect(el.querySelector(".sched-next")?.textContent).toContain("6:00");
+    expect(el.textContent).toContain("4:00");
     expect(el.querySelector(".sched-when")?.textContent).toContain("*/45 * * * *");
   });
 
