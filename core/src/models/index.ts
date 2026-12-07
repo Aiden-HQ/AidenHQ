@@ -69,6 +69,8 @@ type TurnPorts = {
   onText?(d: string): void;
 };
 
+// About 2,000 tokens at the estimate's three bytes a token.
+const IMAGE_EST_BYTES = 6_000;
 export type Models = {
   turn(r: TurnRequest, x: TurnPorts): Promise<{ value: Turn; receipt: Receipt }>;
   estimateUsd(r: TurnRequest, room: number): { usd: number; maxOutput: number };
@@ -249,7 +251,8 @@ export function createModels(o: ModelsOptions): Models {
     estimateUsd(r, room) {
       const { p, prices } = current();
       const price = priceOf(prices, r.model);
-      const raw = JSON.stringify({ instructions: r.instructions, input: r.input, tools: r.tools });
+      // An attached image is billed as the vendor's image tokens, not as its base64 text.
+      const raw = JSON.stringify({ instructions: r.instructions, input: r.input, tools: r.tools }, (k, v) => (k === "image_url" && typeof v === "string" && v.startsWith("data:") ? "x".repeat(IMAGE_EST_BYTES) : v));
       const inUsd = (Math.ceil(Buffer.byteLength(raw) / 3) * price.in) / 1e6;
       const perOut = price.out / 1e6;
       const ceiling = r.maxOutput > 0 ? Math.min(r.maxOutput, price.output) : price.output;
