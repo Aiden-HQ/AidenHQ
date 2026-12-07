@@ -124,6 +124,9 @@ async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
   const text = toSlackMrkdwn(words);
   // A thread the bot cannot post in is a normal send failure (the notice waits and retries), never a post to the timeline.
   const thread = str(a, "thread");
+  // Where a notice goes is the kernel's to name for a reply it composes (a system receipt with no attempt). An agent asking
+  // for its own notice never picks a destination: its notices reach the owner's command DM, as every agent notice does.
+  if (thread !== undefined && ctx.call.ref) throw new Refused("a threaded notice is only the kernel's: an agent's notice goes to the owner's command DM");
   const to = thread === undefined ? (await ownerOf(ctx)).channel ?? "" : str(a, "channel") ?? "";
   if (!to) throw new Refused(thread === undefined ? "no owner is paired with the Slack bot yet" : "a threaded notice names no channel");
   if (!POST_CHANNEL.test(to)) throw new Refused("the notice's channel is not a Slack channel id");

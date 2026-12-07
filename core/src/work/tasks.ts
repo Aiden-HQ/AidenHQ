@@ -418,12 +418,34 @@ export async function chatTask(w: W, agent: AgentId, by: Actor, conversation?: C
 // The chat of one conversation (a Slack thread), found or made, once however many messages arrive at once: the
 // conversation's own lock serialises the find-and-make, and the partial unique index at `core.tasks` refuses a second.
 async function threadChat(w: W, agent: AgentId, by: Actor, conversation: Conversation): Promise<TaskId | undefined> {
-  await w.tx.query("select pg_advisory_xact_lock(hashtextextended('core.chat:' || $1 || ':' || $2 || ':' || $3, 0))", [w.ws, agent, conversation.key]);
-  const hit = await w.tx.query("select id from core.tasks where workspace_id = $1 and chat_agent = $2 and conversation = $3", [w.ws, agent, conversation.key]);
-  if (hit.rows[0]) return TaskId.parse(hit.rows[0].id);
+  const found = await findConversationChat(w, agent, conversation, "for no key update");
+  if (found) return found;
   const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled", [w.ws, agent]);
   if (!rows[0]) return undefined;
   return createTask(w, { title: `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent, conversation });
+}
+
+async function findConversationChat(w: W, agent: AgentId, conversation: Conversation, lock: "" | "for no key update"): Promise<TaskId | undefined> {
+  await w.tx.query("select pg_advisory_xact_lock(hashtextextended('core.chat:' || $1 || ':' || $2 || ':' || $3, 0))", [w.ws, agent, conversation.key]);
+  const hit = await w.tx.query(`select id, settled_at from core.tasks where workspace_id = $1 and chat_agent = $2 and conversation = $3 ${lock}`, [w.ws, agent, conversation.key]);
+  if (!hit.rows[0]) return undefined;
+  // A settled chat comes back with the message that names it, as any chat the owner says something on does; so does a closed one.
+  await w.tx.query("update core.tasks set settled_at = null where workspace_id = $1 and id = $2 and settled_at is not null", [w.ws, hit.rows[0].id]);
+  return TaskId.parse(hit.rows[0].id);
+}
+
+/**
+ * The chat an owner's own message lands on, found or made: a thread is a chat of its own, and the DM's main timeline is the
+ * agent's channel chat (`chatTask`, `agents.chat_task`), so a non-threaded message keeps the chat it always had. Unlike the
+ * Board's `chatTask`, a new chat's first message is the source's own, so it runs rather than waiting for one.
+ */
+export async function conversationChat(w: W, agent: AgentId, by: Actor, conversation: Conversation, title?: string): Promise<TaskId | undefined> {
+  if (onMainTimeline(conversation)) return chatTask(w, agent, by);
+  const found = await findConversationChat(w, agent, conversation, "for no key update");
+  if (found) return found;
+  const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled", [w.ws, agent]);
+  if (!rows[0]) return undefined;
+  return createTask(w, { title: title ?? `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), chat: agent, conversation });
 }
 
 export async function createTask(

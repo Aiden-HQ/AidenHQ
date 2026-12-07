@@ -69,13 +69,15 @@ async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reac
     intake,
     standing,
     ada,
+    // The agent's chats as the Board reads them: the channel chat first, each conversation's own.
+    chats: (agent: AgentId) => w.q("select id, conversation, conversation_channel, conversation_thread, conversation_url from core.tasks where chat_agent = $1 order by conversation nulls first, conversation", [agent]),
     agent: async (key: string, name: string) => (await w.q("insert into core.agents (workspace_id, key, name, model) values ($1, $2, $3, 'test') returning id", [w.ws, key, name]))[0].id as AgentId,
     // One message as the source posts it, appended as the page transaction would (connection and actor host-bound).
     post: (m: { id: string; text: string; owner?: boolean; author?: string; resource?: string; thread?: string; to_agent?: string; entry?: string; connection?: string; data?: Record<string, unknown> }) =>
       w.tx((x) => {
         const connection = m.connection ?? CONN;
         const attests = connection === CONN;
-        const body = { id: m.id, kind: "message", resource: m.resource ?? "D1", text: m.text, author: m.author ?? (m.owner ? "UOWNER" : "U9"), connection, account: "acct", ...(m.owner === undefined ? {} : { from_owner: m.owner }), ...(m.thread ? { thread: m.thread } : {}), ...(m.to_agent ? { to_agent: m.to_agent } : {}), ...(m.entry ? { entry: m.entry } : {}), ...(m.data ? { data: m.data } : {}) };
+        const body = { id: m.id, kind: "message", resource: m.resource ?? "D1", text: m.text, author: m.author ?? (m.owner ? "UOWNER" : "U9"), connection, account: "acct", url: `https://example.slack.com/archives/${m.resource ?? "D1"}/p${m.thread ?? m.id}`, ...(m.owner === undefined ? {} : { from_owner: m.owner }), ...(m.thread ? { thread: m.thread } : {}), ...(m.to_agent ? { to_agent: m.to_agent } : {}), ...(m.entry ? { entry: m.entry } : {}), ...(m.data ? { data: m.data } : {}) };
         return append(x.tx, x.ws, { source: connection, sourceId: m.id, kind: "message", actor: { kind: "connector", connection, externalId: body.author, attestedOwner: m.owner === true && attests }, body });
       }),
     intakeInputs: () => w.q("select body, authority, sender from core.inputs where task_id = $1 and key like 'event:%' order by revision", [standing]),
@@ -138,6 +140,34 @@ test("owner summons an agent", async () => {
     expect(s.seen.map((e) => [e.body && z.object({ id: z.string() }).parse(e.body).id, e.route])).toEqual([["m1", "pending"], ["m2", "pending"], ["m3", "pending"]]);
   });
 });
+
+test("the owner's thread is its own chat, the DM's its channel chat, and a later line in the thread lands on it", () =>
+  run({}, async (s) => {
+    // Two threads and the DM's main timeline each open their own chat; a second message in a thread reuses its chat.
+    await s.post({ id: "C0TEAM:100.1", text: "cc Ada look at this", owner: true, resource: "C0TEAM", thread: "100.1" });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    await s.post({ id: "C0TEAM:200.2", text: "cc Ada and this one", owner: true, resource: "C0TEAM", thread: "200.2" });
+    await pass(s.w);
+    await claimIs(s, "filed", 2);
+    await s.post({ id: "D0DM:1", text: "cc Ada in the DM", owner: true, resource: "D0DM" });
+    await pass(s.w);
+    await claimIs(s, "filed", 3);
+    await s.post({ id: "C0TEAM:100.3", text: "again in the first thread", owner: true, resource: "C0TEAM", thread: "100.1" });
+    await pass(s.w);
+    // Two thread chats and the DM's one: the DM's is the channel chat, with no conversation; each thread names its own.
+    const chats = z.array(z.object({ conversation: z.string().nullable(), conversation_channel: z.string().nullable(), conversation_thread: z.string().nullable(), conversation_url: z.string().nullable() })).parse(await s.chats(s.ada));
+    expect(chats.map((c) => c.conversation_thread)).toEqual([null, "100.1", "200.2"]);
+    expect(chats[0]).toMatchObject({ conversation: null });
+    expect(chats[1]).toMatchObject({ conversation: `${CONN}|acct|C0TEAM|100.1`, conversation_channel: "C0TEAM", conversation_url: expect.stringContaining("/archives/C0TEAM/p100.1") });
+    expect(chats[2]).toMatchObject({ conversation: `${CONN}|acct|C0TEAM|200.2`, conversation_thread: "200.2" });
+    // The first thread's chat holds both its lines; the DM's its one. Each thread's chat is one chat on the Board.
+    expect((await s.w.q("select count(*)::int as n from core.tasks where chat_agent = $1", [s.ada]))[0]).toMatchObject({ n: 3 });
+    const held = async (conversation: string | null) => (await s.w.q("select c.body from core.comments c join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id where t.chat_agent = $1 and t.conversation is not distinct from $2::text order by c.at", [s.ada, conversation])).map((r) => String(r.body));
+    expect(await held(`${CONN}|acct|C0TEAM|100.1`)).toEqual(["cc Ada look at this", "again in the first thread"]);
+    expect(await held(`${CONN}|acct|C0TEAM|200.2`)).toEqual(["cc Ada and this one"]);
+    expect(await held(null)).toEqual(["cc Ada in the DM"]);
+  }));
 
 test("a stranger in a summoned conversation is external", () =>
   run({}, async (s) => {

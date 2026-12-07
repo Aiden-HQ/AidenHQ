@@ -4,7 +4,7 @@ import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/i
 import { append, read, type Logged } from "../events/index.ts";
 import { AgentId, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { authorityFor, comment, createTask, type W, type WorkDeps } from "../work/index.ts";
+import { authorityFor, chatTask, comment, conversationChat, createTask, eventConversation, type W, type WorkDeps } from "../work/index.ts";
 import { echoSigned, type ToolResult } from "../writes/index.ts";
 import { route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
 import { reactFor, reactTarget, type LoadedSource, type SourceCalls } from "./pass.ts";
@@ -334,14 +334,19 @@ async function eventsAt(tx: Tx, ws: WorkspaceId, positions: bigint[]): Promise<L
 }
 
 // Filed: the entry task (created, or the conversation's open one reused) holds every attached line as a comment, the
-// owner's words as the owner's; the assignee runs once on all of them.
+// owner's words as the owner's; the assignee runs once on all of them. When the owner opened the conversation, the entry is
+// that conversation's chat instead: the DM's main-timeline chat for a top-level message, its own chat for a thread, so the
+// answer goes back where they wrote and the Board lists it with a link to the thread.
 async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean) {
   const { tx, ws } = w;
-  const agent = await tx.query("select key from core.agents where workspace_id = $1 and id = $2", [ws, c.agent_id]);
-  const marker = `summon:${c.connection}:${c.conversation}:${z.string().parse(agent.rows[0]?.key)}`;
+  const agent = await tx.query("select key, name from core.agents where workspace_id = $1 and id = $2", [ws, c.agent_id]);
+  const key = z.string().parse(agent.rows[0]?.key);
+  const marker = `summon:${c.connection}:${c.conversation}:${key}`;
   const events = await eventsAt(tx, ws, c.events);
   const first = events[0];
   const by: Actor = first?.actor ?? { kind: "system" };
+  // The owner's own line opens their chat with the agent; a colleague's mention in a shared channel is an ordinary task.
+  const opened = first?.actor.kind === "connector" && first.actor.attestedOwner === true ? eventConversation(c.connection, first.body) : undefined;
   const reuse = await tx.query(
     `select t.id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
      where m.workspace_id = $1 and m.marker = $2 and t.assignee_agent_id = $3 and t.status in ('open', 'waiting_owner') limit 1`,
@@ -349,7 +354,11 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
   );
   // Every line's input is due together, after the debounce, so the assignee's first attempt holds them all.
   const due = new Date(d.now().getTime() + DEBOUNCE_MS);
-  const task = reuse.rows[0]
+  // The chat keeps the first message as its history: a later message in the same thread lands on it, never a new one. A
+  // settled chat is reopened by that message, as the Board's own chats are. An agent turned off since the claim is no chat:
+  // the line stays on the conversation's task, which refuses it as any filing with no agent does.
+  const chat = opened ? await conversationChat(w, c.agent_id, by, opened, `Chat with ${z.string().parse(agent.rows[0]?.name)}`) : undefined;
+  const task = chat ?? (reuse.rows[0]
     ? TaskId.parse(reuse.rows[0].id)
     : await createTask(w, {
         title: `Conversation on ${c.connection}`,
@@ -359,7 +368,7 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
         authority: await authorityFor(w, by),
         due,
         input: { key: `summon:${id}`, body: { kind: "summon", connection: c.connection, conversation: c.conversation, message: c.message } },
-      });
+      }));
   // Consecutive lines from one sender are one comment (as legacy folded the opener's quick lines into its summons), so
   // the assignee's one attempt holds them all.
   const groups: Logged[][] = [];
