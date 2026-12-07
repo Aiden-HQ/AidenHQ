@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { proposalRefusal } from "../../src/sandbox/index.ts";
 import { secretIn } from "../../src/sources/index.ts";
 
-// Its own file so it stays in the PR tier: code-push.test.ts as a whole is too slow for it, and #3048 merged a module file
-// this check refuses.
+// Its own file so it stays in the PR tier: code-push.test.ts as a whole is too slow for it, and a module file it never
+// scanned merged with a credential-shaped name.
 test("the proposal credential check: literals refused, references and the modules' own files pass, in linear time", async () => {
   const base = "a".repeat(40);
   // A manifest names its secrets and endpoints in credential-named fields; code names them in property reads.
