@@ -69,7 +69,10 @@ function cachedProvider(p: Provider, dir: string, ns: string): Provider {
   return {
     ...p,
     async send(body, x) {
-      const key = createHash("sha256").update(ns).update("\0").update(JSON.stringify(body)).update("\0").update(x.affinity).digest("hex");
+      // A run moved to a fresh routing session (`<agent>:<attempt>:<n>`) gets fresh answers; the ids in it are the replay's
+      // own random ones, so only the move itself is in the key, and a re-run still hits.
+      const moved = x.affinity.split(":").length > 1 ? x.affinity.slice(x.affinity.lastIndexOf(":") + 1) : "";
+      const key = createHash("sha256").update(ns).update("\0").update(JSON.stringify(body)).update("\0").update(moved).digest("hex");
       const file = join(dir, key.slice(0, 2), `${key}.sse`);
       if (existsSync(file)) return new Response(readFileSync(file), { headers: { "content-type": "text/event-stream" } });
       const res = await p.send(body, x);

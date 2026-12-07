@@ -846,14 +846,16 @@ test("a wait the tape lacks is armed as the module answers, and a deployed one i
   }
 }, 120_000);
 
-test("a cached model output is keyed by its routing affinity", async () => {
+test("a cached model output is keyed by its routing move, not the replay's own ids", async () => {
   const or = fakeServer({ models, route: () => ({ events: answer("hello") }) });
   const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: mkdtempSync(join(tmpdir(), "evals-aff-")) }, "aff");
   try {
     const turn = (affinity: string) => m.turn({ model: "~deepseek/deepseek-flash-latest", effort: "high", instructions: "", input: [{ role: "user", content: "hi" }], tools: [], affinity, maxOutput: 4096 }, { signal: new AbortController().signal, effectKey: affinity, stamp: async () => undefined, release: async () => undefined });
-    await turn("one");
-    await turn("one");
-    await turn("two");
+    await turn("agent-1");
+    // Another replay's agent id, same request: a hit.
+    await turn("agent-2");
+    // A run moved to a fresh session: a fresh answer.
+    await turn("agent-2:attempt-1:1");
     expect(or.requests.filter((q) => q.path === "/responses").length).toBe(2);
   } finally {
     m.close();
