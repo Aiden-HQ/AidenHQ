@@ -154,6 +154,22 @@ describe("models: ChatGPT and Claude providers", () => {
     expect(own === "cold" ? own : own.provider).toBe("claude");
   });
 
+  test("OpenRouter's list stays fresh while Claude is chosen", async () => {
+    const list = { data: [listed("~deepseek/deepseek-flash-latest")] };
+    const or = fakeServer({ models: list });
+    const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: or.url }), createClaude({ spawn: fakeBox([]).spawn, log: () => undefined, now: Date.now })], active: () => ({ provider: "claude" }), log: () => undefined, refreshMs: 50 });
+    stop.push(async () => {
+      models.close();
+      await or.stop();
+    });
+    await until("OpenRouter's list", async () => models.catalog("openrouter") !== "cold" || undefined);
+    list.data.push(listed("~new/model"));
+    await until("the model OpenRouter added", async () => {
+      const c = models.catalog("openrouter");
+      return (c !== "cold" && c.models.some((m) => m.id === "~new/model")) || undefined;
+    });
+  });
+
   test("unset provider is OpenRouter", async () => {
     const w = world();
     await w.models.turn(req("~deepseek/deepseek-flash-latest", "high"), ports().x);

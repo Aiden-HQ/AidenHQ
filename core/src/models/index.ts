@@ -158,10 +158,12 @@ export function createModels(o: ModelsOptions): Models {
     return (t.input * m.in + t.cached * m.cachedIn + t.output * m.out) / 1e6;
   };
 
-  // The chosen provider may be uninstalled or malformed: that fails the calls, never the timer.
+  // The chosen provider may be uninstalled or malformed: that fails the calls, never the timer. OpenRouter's list is kept
+  // fresh too, whichever provider is chosen: agent computers' gateway prices on it.
   const refreshActive = async () => {
     try {
-      await current().prices.refresh();
+      const active = current().prices, or = caches.get("openrouter");
+      await Promise.all([active.refresh(), ...(or && or !== active ? [or.refresh()] : [])]);
     } catch (e) {
       o.log("model catalog refresh failed", { err: String(e instanceof Error ? e.message : e).slice(0, 200) });
     }

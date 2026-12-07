@@ -215,7 +215,8 @@ export function claudeBox(d: Deps) {
       if (done || cancelling) return;
       cancelling = true;
       void (async () => {
-        for (let i = 0; i < 60 && !done; i++) {
+        // Until the run ends on its own: its docker CLI stays up meanwhile, so the run is either signalled or already over.
+        while (!done) {
           if ((await docker(["exec", box, "test", "-s", pid])).exitCode === 0) {
             await signal(box, pid);
             break;
