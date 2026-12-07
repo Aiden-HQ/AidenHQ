@@ -22,26 +22,26 @@ const no = (status: number, error: string): Reply => ({ status, body: { error } 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 // A box op acts under the grant that opened the box: authorized as the session's `code.code_session` call by the attempt that
-// holds the task, before the module is asked and again before its answer leaves, so a revocation meanwhile withholds it.
+// holds the task, in one transaction held while the module answers, so a revocation waits on the op (its grant row is read
+// `for share`) and never lands between the check and a write the op makes.
 const SESSION = { connection: "code", tool: "code_session" };
+type Loaded = NonNullable<ReturnType<ModuleHost["registry"]["modules"]["get"]>>;
 
 export function bindBoxOps(host: ModuleHost, vault: Vault, store: Store, limits: LimitsOf) {
-  const allowed = (ref: AttemptRef) =>
-    store.tx(async (tx) => {
-      await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ref.ws, ref.task]);
-      return authorize(tx, ref, SESSION, await limits(tx, ref.ws));
-    });
   host.registerOpNamespace("box", z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/));
   return async function boxOp(ref: AttemptRef, module: string, op: string, body: unknown): Promise<Reply> {
+    // The module host serves one workspace: a session of another never reaches its modules, store or vault.
+    if (ref.ws !== host.registry.ws) return no(404, `no module ${module}`);
     const m = host.registry.modules.get(module);
     if (!m) return no(404, `no module ${module}`);
-    const before = await allowed(ref);
-    if (before.kind === "refused") return no(403, before.why);
-    const reply = await answer(ref, m, module, op, body);
-    const after = await allowed(ref);
-    return after.kind === "refused" ? no(403, after.why) : reply;
+    return store.tx(async (tx) => {
+      await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ref.ws, ref.task]);
+      const az = await authorize(tx, ref, SESSION, await limits(tx, ref.ws));
+      if (az.kind === "refused") return no(403, az.why);
+      return answer(ref, m, module, op, body);
+    });
   };
-  async function answer(ref: AttemptRef, m: NonNullable<ReturnType<ModuleHost["registry"]["modules"]["get"]>>, module: string, op: string, body: unknown): Promise<Reply> {
+  async function answer(ref: AttemptRef, m: Loaded, module: string, op: string, body: unknown): Promise<Reply> {
     // An agent's task_create may set any marker: only a task the system filed (a module's subscriber, a schedule) speaks by its markers.
     const { rows } = await store.pool.query(
       `select m.marker from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id

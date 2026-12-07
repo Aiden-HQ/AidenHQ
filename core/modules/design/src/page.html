@@ -62,7 +62,7 @@
 </head>
 <body>
 <div class="wrap">
-  <div class="bar"><p class="intro">The UI Reviewer opens each app you list, as a signed-in test account if you give it one, and reports what a person would trip on. A pass runs when you press Run now, or on the schedule you pick. Test accounts go under Sign-ins below the page.</p>
+  <div class="bar"><p class="intro">The UI Reviewer opens each app you list and reports what a person would trip on. A pass runs when you press Run now, or on the schedule you pick. Passes run signed out for now: test accounts you save under Sign-ins below are kept but not used yet.</p>
     <button type="button" class="primary" id="addbtn" aria-expanded="false" aria-controls="adder" disabled>+ Add app</button></div>
   <div class="card adder" id="adder" hidden></div>
   <div id="rows"><div class="card"><div class="empty">Loading the apps…</div></div></div>
@@ -145,7 +145,7 @@
     cap.addEventListener("change", () => { unlater(typing); const x = capOk(); if (x !== undefined) return edit(n, { day_cap_usd: x }); cap.value = String(a.day_cap_usd ?? 5); say("The cap is dollars, from 0 to 100.", true); });
     return [h("div", { className: "sec last" },
       srow("Schedule", ["When a pass starts by itself. On request waits for Run now. After deploy runs when the app has a new deploy or its repo gets a push."], seg(n, "schedule", schedFor(a), a.schedule ?? "on-request", (v) => edit(n, { schedule: v }))),
-      srow("Depth", ["Scan reads pages signed out. Standard also tests as the signed-in account and renders the top fixes. Thorough goes further, on the advisor model."], seg(n, "spend", SPEND, a.spend ?? "standard", (v) => edit(n, { spend: v }))),
+      srow("Depth", ["Scan reads pages signed out. Standard also clicks through the app and renders the top fixes. Thorough goes further, on the advisor model."], seg(n, "spend", SPEND, a.spend ?? "standard", (v) => edit(n, { spend: v }))),
       srow("What a pass may do", [own ? "An app on this AidenHQ is always read only." : "Read only loads pages. Test data lets the test account change its own data: deletes, payments, sends and invites stay blocked. Anything allows everything."], own ? h("span", { className: "soft", textContent: "Read only, always" }) : seg(n, "live_mode", MODE, a.live_mode ?? "read", (v) => edit(n, { live_mode: v }))),
       srow("Daily cap", ["The most a day of passes on this app may cost. Run now is refused once it is spent."], h("label", { className: "usd" }, "$", cap, "a day")),
       srow("Recording", ["Keeps a video of the clicking pass with the run."], seg(n, "recording", [[false, "Off"], [true, "On"]], a.recording === true, (v) => edit(n, { recording: v }))))];

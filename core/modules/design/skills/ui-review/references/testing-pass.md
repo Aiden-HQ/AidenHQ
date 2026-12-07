@@ -9,9 +9,13 @@ you), the target, the live-app mode, the model, the spend mode (how many fixes a
 whether recording is on, where coverage resumes, how to sign in and the app's known issues. Run the app, capture, review,
 show the fixes and work the clicking pass as above, at that depth; the steps below take the place of "Report":
 
-1. **A new cycle.** Every capture of a pass names what it captures: `--commit <the checked-out sha>` for a repo app,
-   `--commit live` for an app reviewed at its url. A session can't restore an earlier pass's queue (`ui-review get` doesn't
-   work there), so a pass that the task says to resume starts a new cycle from the first page instead; say so in the notes.
+1. **Resume.** Every capture of a pass names what it captures: `--commit <the checked-out sha>` for a repo app,
+   `--commit live` for an app reviewed at its url. When the task says "resume from <previous run>", the session restores
+   `queue.json` and `run.json` of that run into `review/` with its `design_image` tool (session.md "Files to the run"). When
+   that fails (the run was swept or kept no queue), or `review/run.json`'s `base` is not this pass's address, or its `commit` is
+   not this pass's, the app changed since: delete `review/`, start a new cycle (no `--resume`) and say so in the notes.
+   Otherwise `ui-review capture … --resume` takes the pages the earlier passes left; when it still refuses (it names the
+   commit), do the same: a clean `review/` and a new cycle.
 2. **Keep the resume point.** Right after every `capture` returns, put `review/queue.json` and `review/run.json` on this run
    (step 5), so the run shows how far the pass got.
 3. **Spend.** The task's `Spend:` line is the budget: its fixes count and its clicking passes (an explicit depth overrides the

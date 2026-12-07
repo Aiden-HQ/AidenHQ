@@ -10,10 +10,8 @@ A signed-in pass signs in with `ui-review login`, which writes a Playwright `sta
 1. **An AidenHQ app** (the pass's task says so): never signed in from a session, and never with a supplied login (the job tool
    refuses one). Its signed-in pages are the ones `app_view` shows, as a member that may only read: review those and say the
    pass was read-only.
-2. **A supplied login** (the owner set one for the app): in the session,
-   `ui-review login supplied --app <app> --out state.json`. The kernel releases it
-   only to the session of the app's own running pass, started by you on this task, at depth `signed-in` or `tester`; any other
-   session, a scan or a finished pass is refused. A login with a TOTP step isn't supported yet: go on to the next rung.
+2. **A saved login** (the owner set one for the app on the UI testing page): kept but not used yet. Review the live app signed
+   out and say so in the notes; the owner's login is never asked for, fetched or typed.
 3. **The repo's own user**, on a local build: a seed or test user the repo creates (fixtures, seed scripts, its README), a
    non-admin one; create one through the app when the repo shows how. Write its password to a file and
    `ui-review login form --url <login url> --user <user> --password-file <f> [--totp-file <f>] --out state.json`. When the repo

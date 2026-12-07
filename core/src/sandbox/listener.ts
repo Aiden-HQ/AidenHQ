@@ -40,7 +40,8 @@ export type SandboxDeps = {
 const MCP_MAX = 1024 * 1024;
 // Evidence files (8 MB a call) come this way too.
 const BOX_OP_MAX = 12 * 1024 * 1024;
-const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const MODULE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const OP = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const MODEL_ROUTES: ModelRoute[] = ["responses", "chat/completions", "messages"];
 const status = (n: number, text: string) => new Response(text, { status: n });
 const digest = (s: string) => createHash("sha256").update(s).digest();
@@ -157,9 +158,12 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     if (!s.c.ref) return new Response("the session's work item is between attempts; retry shortly", { status: 503, headers: { "retry-after": "2" } });
     const module = params["module"] ?? "";
     const name = params["op"] ?? "";
-    if (!NAME.test(module) || !NAME.test(name)) return status(404, "no such op");
+    if (!MODULE.test(module) || !OP.test(name)) return status(404, "no such op");
     const body: unknown = await req.json().catch(() => undefined);
     const r = await op(s.c.ref, module, name, body);
+    // The box is read again before the answer leaves: a session ended, relaunched or marked untrusted meanwhile gets nothing.
+    const again = await caller(req);
+    if (!again || again.c.kind !== "session" || again.c.untrusted || again.c.ref?.attempt !== s.c.ref.attempt) return status(403, "forbidden");
     return Response.json(r.body, { status: r.status, headers: { "cache-control": "no-store" } });
   });
 

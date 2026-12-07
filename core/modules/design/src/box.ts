@@ -9,6 +9,9 @@ import { PASS_MS, putEvidence } from "./store.ts";
 import { appsOf } from "./subscriber.ts";
 import { Inputs } from "./tools.ts";
 
+// Off until the kernel or the toolkit signs in itself and hands the box only cookies: a password in a box is within the
+// session model's reach. Turning it on is this line.
+const SUPPLIED_LOGINS = false;
 const Body = z.object({ app: z.string().min(1).max(40) });
 type Answer = { refused: string } | { answer: Record<string, unknown> } | { release: { secret: "ui_logins"; key: string } };
 const Input = z.object({ body: z.unknown(), task: z.object({ markers: z.array(z.string()) }) });
@@ -29,6 +32,7 @@ export async function boxOp(op: string, input: unknown, ctx: HostApi): Promise<A
     }
   }
   if (op !== "login") return { refused: `design has no job tool ${op.slice(0, 40)}` };
+  if (!SUPPLIED_LOGINS) return { refused: "supplied logins are saved but not used yet: review the app signed out" };
   const asked = Body.safeParse(given.body);
   if (!asked.success) return { refused: "send { app }" };
   const app = (await appsOf(ctx)).find((a) => a.name === asked.data.app);

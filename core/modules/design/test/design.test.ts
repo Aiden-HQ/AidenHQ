@@ -112,7 +112,11 @@ test("evidence is stored for the run's own agent and read back in parts", async 
   await x.db.owner.pool.query("insert into mod_design.evidence (run, name, data) values ('r-1','a.png', 'aGVsbG8=')");
   expect(await tool(x, "design_image", { run: "r-1", name: "a.png", offset: 1, length: 3 })).toEqual({ ok: { data: Buffer.from("ell").toString("base64"), type: "image/png", size: 5 } });
   await x.db.owner.pool.query("insert into mod_design.evidence (run, name, data) values ('r-1','report.json', $1)", [Buffer.from('{"bugs":[]}').toString("base64")]);
-  expect(await tool(x, "design_image", { run: "r-1", name: "report.json", offset: 1, length: 6 })).toEqual({ ok: { text: '"bugs"', type: "application/json", size: 11 } });
+  expect(await tool(x, "design_image", { run: "r-1", name: "report.json", offset: 1, length: 6 })).toEqual({ ok: { text: '"bugs"', type: "application/json", size: 11, next: 7 } });
+  // A part that would end inside a character stops before it; the next part starts there.
+  await x.db.owner.pool.query("insert into mod_design.evidence (run, name, data) values ('r-1','notes.md', $1)", [Buffer.from('{"a":"é"}').toString("base64")]);
+  expect(await tool(x, "design_image", { run: "r-1", name: "notes.md", offset: 0, length: 7 })).toEqual({ ok: { text: '{"a":"', type: "text/markdown", size: 10, next: 6 } });
+  expect(await tool(x, "design_image", { run: "r-1", name: "notes.md", offset: 6, length: 7 })).toEqual({ ok: { text: 'é"}', type: "text/markdown", size: 10, next: 10 } });
 });
 
 test("design's agents hold only the tools they need", async () => {
@@ -123,6 +127,8 @@ test("design's agents hold only the tools they need", async () => {
   expect(await granted("ui-reviewer")).not.toContain("design.design_configure");
 });
 
+// Supplied logins switched on in the module's copy (src/box.ts ships them off).
+const loginsOn = { "src/box.ts": (t: string) => t.replace("const SUPPLIED_LOGINS = false;", "const SUPPLIED_LOGINS = true;") };
 // Computers wired (a launcher nobody answers): the code connection's tools exist, so the UI Reviewer holds code_session.
 function computers() {
   const dir = mkdtempSync(join(tmpdir(), "ahq-design-code-"));
@@ -157,7 +163,7 @@ test("with computers wired, the UI Reviewer opens coding sessions from the first
 });
 
 test("a pass's session gets its app's supplied login only while it runs that pass, and the login is stored nowhere", async () => {
-  h = await designWorld({ code: computers() });
+  h = await designWorld({ code: computers(), edit: loginsOn });
   const x = h;
   const boxOp = x.core.boxOp;
   if (!boxOp) throw new Error("the kernel has no box ops");
@@ -212,7 +218,7 @@ test("a pass's session gets its app's supplied login only while it runs that pas
 });
 
 test("the kernel releases only a secret the module marks for boxes", async () => {
-  h = await designWorld({ code: computers(), manifest: (t) => t.replace("    box: true\n", "") });
+  h = await designWorld({ code: computers(), edit: { ...loginsOn, "manifest.yaml": (t) => t.replace("    box: true\n", "") } });
   const x = h;
   await setting(x, "ui_testing", { apps: [APP] });
   x.vault.put("secrets/design/ui_logins", JSON.stringify({ acme: { login_url: "https://acme.example.com/login", username: "u", password: "pw-unmarked" } }));
@@ -247,4 +253,16 @@ test("the UI testing page is a served view over tools Design declares, with the 
   await setting(h, "ui_testing", { apps: [APP] });
   expect(await tool(h, "design_overview", {})).toMatchObject({ ok: { apps: [{ name: "acme" }] } });
   expect(await tool(h, "design_runs", { limit: 12 })).toEqual({ ok: { runs: [] } });
+});
+
+test("as shipped, supplied logins are saved but never released: passes run signed out", async () => {
+  h = await designWorld({ code: computers() });
+  const x = h;
+  await setting(x, "ui_testing", { apps: [APP] });
+  x.vault.put("secrets/design/ui_logins", JSON.stringify({ acme: { login_url: "https://acme.example.com/login", username: "u", password: "pw-off" } }));
+  const reviewer = String((await rows(x, "select id from core.agents where key = 'ui-reviewer'"))[0]?.id);
+  const held = await heldTask(x, reviewer, { kind: "system" }, ["design:pass:acme:r-pass"]);
+  await x.db.owner.pool.query("insert into mod_design.runs (id, target, kind, app, task, agent, model, status, depth, slot) values ('r-pass', 't', 'pass', 'acme', $1, $2, 'm', 'running', 'tester', 1)", [held.task, reviewer]);
+  expect(await x.core.boxOp?.(held as never, "design", "login", { app: "acme" })).toEqual({ status: 403, body: { error: expect.stringContaining("not used yet") } });
+  expect(await x.core.boxOp?.(held as never, "design", "evidence-put", { run: "r-pass", files: [{ name: "home.png", data: "aGVsbG8=" }] })).toEqual({ status: 200, body: { stored: 1 } });
 });

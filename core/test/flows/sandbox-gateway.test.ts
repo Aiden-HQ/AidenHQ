@@ -125,7 +125,12 @@ async function world(o: { spec?: Partial<SessionSpec>; codeHost?: CodeHost; list
     tools: readTools(db.store, { read: async (r, c) => (reads.push({ ref: r, c }), { kind: "ok", result: (await o.reads?.(r, c)) ?? { ok: c.tool } }) }, () => limits),
     gateway: { limits: () => limits, price: (m) => (m === MODEL ? PRICE : "unlisted"), openrouterKey: () => "or-key", upstream: o.upstream ?? or.url, trueUp: async () => 0.25 },
     wake: () => void woken++,
-    boxOp: async (ref, module, op, body) => (asked.push({ ref, module, op, body }), { status: 200, body: { ok: op } }),
+    boxOp: async (ref, module, op, body) => {
+      asked.push({ ref, module, op, body });
+      // A mark that lands while the module answers.
+      if (op === "mark") await db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [ref.ws, ref.task]));
+      return { status: 200, body: { ok: op } };
+    },
   }))
     http.route(r.method, r.pattern, r.handler, r);
   const token = id.mintSandboxToken(sbx, 1);
@@ -545,4 +550,9 @@ test("a box op asks as the attempt that holds the session, never for an untruste
   await w.db.owner.tx((tx) => tx.query("update core.sandboxes set state = 'exited'"));
   expect((await w.post("/v1/jobtools/module/design/login", {})).status).toBe(401);
   expect(w.asked).toHaveLength(1);
+  // A session marked untrusted while the module answered gets nothing of the answer.
+  await w.db.owner.tx((tx) => tx.query("update core.sandboxes set state = 'running'"));
+  const marked = await w.post("/v1/jobtools/module/design/mark", {});
+  expect(marked.status).toBe(403);
+  expect(await marked.text()).toBe("forbidden");
 });

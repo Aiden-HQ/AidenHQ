@@ -33,10 +33,11 @@ worker: { entry: src/main.ts }`,
   board: { manifest: "" },
 };
 
-function root(manifest?: (text: string) => string): string {
+// `edit`: a file of the module's copy (by path inside it) rewritten before it loads.
+function root(edit: Record<string, (text: string) => string> = {}): string {
   const dir = mkdtempSync(join(tmpdir(), "ahq-design-"));
   cpSync(here, join(dir, "design"), { recursive: true, filter: (p) => !p.includes("/test") });
-  if (manifest) writeFileSync(join(dir, "design", "manifest.yaml"), manifest(readFileSync(join(dir, "design", "manifest.yaml"), "utf8")));
+  for (const [file, f] of Object.entries(edit)) writeFileSync(join(dir, "design", file), f(readFileSync(join(dir, "design", file), "utf8")));
   for (const [name, s] of Object.entries(STUBS)) {
     mkdirSync(join(dir, name, "src"), { recursive: true });
     writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
@@ -53,8 +54,8 @@ function root(manifest?: (text: string) => string): string {
   return dir;
 }
 
-export async function designWorld(o: { code?: SandboxOpts; manifest?: (text: string) => string } = {}): Promise<HostWorld> {
-  const h = await hostWorld({ dirs: { official: root(o.manifest) }, livenessMs: 5_000, ...(o.code ? { code: o.code } : {}) });
+export async function designWorld(o: { code?: SandboxOpts; edit?: Record<string, (text: string) => string> } = {}): Promise<HostWorld> {
+  const h = await hostWorld({ dirs: { official: root(o.edit) }, livenessMs: 5_000, ...(o.code ? { code: o.code } : {}) });
   const refused = h.host.registry.refused.get("design");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("design")) throw new Error(`design did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
   return h;
