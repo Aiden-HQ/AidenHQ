@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, dumpDue, next, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
+import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, dumpDue, nightFiling, next, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
 import { Refused, type ReleaseSource } from "./manifest.ts";
 import { Busy, type StateStore, nodeFs } from "./state.ts";
 
@@ -173,17 +173,19 @@ async function keepRetries(store: StateStore, s: UpdaterState, now: () => Date):
   const release = s.to.release;
   if (s.phase === "good") return store.retryClear(release);
   if (!pullOnlyFailure(s)) return store.retries().then((all) => (release in all ? store.retryClear(release) : undefined));
-  // A force run is the owner's or a repair's own request, not the night's: it neither adds an attempt nor earns one.
+  // A repair's rerun is neither the night's nor a new failure: it changes nothing.
   if (s.force) return;
   const seen: Retry | undefined = (await store.retries())[release];
   // This settled state was told already (a resume after the kill): its failure is the record's own.
   if (seen?.at === s.at) return;
-  // Update now (`nightly: false`) never uses up a nightly retry, but an already-scheduled one moves its backoff on, so the next
-  // hourly check does not re-file a release whose just-failed manual pull is not yet 18 h old.
-  if (!s.nightly) return seen ? store.retryDefer(release, s.at ? new Date(s.at) : now()) : undefined;
+  // Only the night's own retry is charged. Any other pull-only failure (Update now, the root CLI, the installer) starts or moves
+  // the schedule without using a nightly retry, so the owner's own tries never exhaust the cap. An older kernel sends no
+  // `nightly` and its request reads as the night's; a state an older updater wrote with origin "cli" is not one.
+  const night = nightFiling(s) && s.origin === "kernel";
   // Every failure moves `after` on, even at the cap: an older kernel that sends no `nightly` field is held to the backoff, so
   // without this it would retry hourly once the last window passed. `retryFailed` caps `attempts`, so the count stays at the
   // cap while the due time advances.
+  if (!night && seen) return store.retryDefer(release, s.at ? new Date(s.at) : now());
   await store.retryFailed(release, s.at ? new Date(s.at) : now());
 }
 
@@ -191,12 +193,9 @@ async function tell(store: StateStore, s: UpdaterState) {
   const running = s.from?.release ?? "nothing";
   if (s.phase === "failed" && s.force) return store.alert(said(s, "failed"), `Re-running ${s.to.release} failed (${s.why}). It stays installed but may not be serving: run the installer again to repair.`);
   if (pullOnlyFailure(s) && !s.force) {
-    // `attempts` counts retries after the first failure, so the record reads 0 on the first one.
-    const record = (await store.retries())[s.to.release];
-    // Only a failure the night scheduled is promised another night: a manual Update now's first failure leaves no record, so it
-    // says so rather than promising a retry that will not come.
-    if (!record) return store.alert(said(s, "failed"), `The update to ${s.to.release} failed at the image pull (${s.why}); nothing was switched, ${running} keeps running. Update now starts it again.`);
-    const next = record.attempts < NIGHT_RETRIES ? `The night tries this again, up to ${NIGHT_RETRIES} nights` : `The night tried it ${NIGHT_RETRIES} times`;
+    // `attempts` counts failed nightly retries, so the record reads 0 after the first failure whoever started it.
+    const seen = (await store.retries())[s.to.release]?.attempts ?? 0;
+    const next = seen < NIGHT_RETRIES ? `The night tries this again, up to ${NIGHT_RETRIES} nights` : `The night tried it ${NIGHT_RETRIES} times`;
     return store.alert(said(s, "failed"), `The update to ${s.to.release} failed at the image pull (${s.why}); nothing was switched, ${running} keeps running. ${next}; after that Update now does.`);
   }
   if (s.phase === "failed") return store.alert(said(s, "failed"), `The update to ${s.to.release} failed and will not be retried automatically (${s.why}). ${running} keeps running.`);
@@ -241,7 +240,11 @@ export async function runUpgrade(host: Host, store: StateStore, target: CoreMani
   if (force && from?.release !== target.release) throw new Refused(`force re-runs only the running release, not ${target.release}`);
   if (!force && from && compareCore(target.release, from.release) <= 0) throw new Refused(`${target.release} is not newer than the running ${from.release}`);
   const now = o.now ?? (() => new Date());
-  const start: UpdaterState = { phase: "verified", to: target, from, origin: o.origin, manifestSha256: o.manifestSha256, attempt: now().toISOString(), force, nightly: o.nightly !== false, dumpDue: false, dumped: false, replaced: false, why: null, at: "" };
+  // Only the kernel's night filing is `nightly`; the root CLI and the installer are the owner's own runs, so their failures
+  // never use up a nightly retry. An older kernel's request reads as the night's (the default), which is what holds it to the
+  // backoff.
+  const nightly = o.origin === "kernel" ? o.nightly !== false : false;
+  const start: UpdaterState = { phase: "verified", to: target, from, origin: o.origin, manifestSha256: o.manifestSha256, attempt: now().toISOString(), force, nightly, dumpDue: false, dumped: false, replaced: false, why: null, at: "" };
   return drive(host, store, start, now);
 }
 

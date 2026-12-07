@@ -278,14 +278,19 @@ describe("the night's retry record", () => {
   test("a manual Update now failure never uses a nightly retry, and a failure at the cap still moves `after` on", async () => {
     const w = setup();
     w.host.fail.pull = "connection reset";
-    // Update now (`nightly: false`) fails at the pull with no record: none is created, so the night's three tries are still
-    // whole, and the alert says Update now restarts it rather than promising a night that was never scheduled.
+    // Update now (`nightly: false`) fails at the pull: the night may still retry it later, so a record starts, but at 0 attempts
+    // (the first failure is never charged) and with the backoff in front of it.
     const now = clock();
     const manual = await runUpgrade(w.host, w.store, TARGET, { ...opts, nightly: false, now });
     expect(manual).toMatchObject({ phase: "failed", last: "pulled" });
-    expect(await w.store.retries()).toEqual({});
-    expect((await w.store.alerts()).at(-1)?.text).toMatch(/Update now starts it again/);
-    expect((await w.store.alerts()).at(-1)?.text).not.toMatch(/The night tries/);
+    expect((await w.store.retries())[TARGET.release]).toMatchObject({ attempts: 0, at: manual.at, after: new Date(Date.parse(manual.at) + 18 * 3_600_000).toISOString() });
+    expect((await w.store.alerts()).at(-1)?.text).toMatch(/The night tries this again/);
+
+    // The root CLI is the owner's own run too: its first failure is not charged either.
+    const cli = setup();
+    cli.host.fail.pull = "connection reset";
+    await runUpgrade(cli.host, cli.store, TARGET, { ...opts, origin: "cli" });
+    expect((await cli.store.retries())[TARGET.release]).toMatchObject({ attempts: 0 });
 
     // A manual failure after a nightly one moves the backoff on without using a nightly retry.
     await w.store.retryFailed(TARGET.release, new Date("2026-12-06T00:00:00Z"));

@@ -79,9 +79,9 @@ const Run = z.object({
   attempt: z.string(),
   /** Onto the running release (graduation's first cut, repairs): its reopen row exists, so nothing is held and nothing rolls back. */
   force: z.boolean(),
-  /** The start was the night's own filing. The owner's Update now (`false`) never counts toward the retry cap; an older kernel's
-   * request carries no field and reads as the night's, so its failures still move the backoff on. */
-  nightly: z.boolean().default(true),
+  /** The start was the night's own filing. The owner's Update now (`false`) never counts toward the retry cap. Absent from a
+   * state an older updater wrote: then `origin` decides (only a kernel start could be the night's). */
+  nightly: z.boolean().optional(),
   dumpDue: z.boolean(),
   dumped: z.boolean(),
   /** The updater replaced its own binary for this run (a second mismatch is a failure, never a loop). */
@@ -110,6 +110,9 @@ export const runningOf = (s: UpdaterState): CoreManifest | null =>
 export const NIGHT_RETRIES = 3;
 /** A retry waits this long after the failure it follows: past the same night's 05:00 close, so it lands in a later night. */
 export const RETRY_BACKOFF_MS = 18 * 3_600_000;
+
+/** Whether this state is the night's own filing: an older state without the field is the night's only if the kernel started it. */
+export const nightFiling = (s: Pick<UpdaterState, "origin" | "nightly">): boolean => s.nightly ?? s.origin === "kernel";
 
 /** The run failed at the image pull, before `stop`: nothing was stopped, dumped, migrated or switched, so trying it again is safe. */
 export const pullOnlyFailure = (s: UpdaterState): boolean => s.phase === "failed" && s.last === "pulled";

@@ -130,6 +130,11 @@ export function createApi(d: ApiDeps) {
     if (body.data.nightly !== false) {
       const cur = await d.store.read();
       const record = (await d.store.retries())[target.manifest.release];
+      // A failure after the pull stopped or switched something: no night re-files it. Only a kernel that says it is the night is
+      // refused; an absent field is an older kernel, whose Update now cannot be told apart from its night, so it is let through.
+      if (body.data.nightly === true && cur && cur.phase.startsWith("failed") && cur.to.release === target.manifest.release && !pullOnlyFailure(cur)) {
+        return refuse(409, "retry_refused", { why: `${target.manifest.release}'s last attempt failed after the pull (${cur.why}): wait for Update now` });
+      }
       if (cur && pullOnlyFailure(cur) && cur.to.release === target.manifest.release && record) {
         if (!retryDue(record, clock())) return refuse(409, "retry_backoff", { why: `${target.manifest.release} failed at the image pull; the night tries it again after ${record.after}` });
         if (body.data.nightly === true && record.attempts >= NIGHT_RETRIES) return refuse(409, "retry_cap", { why: `${target.manifest.release} failed at the image pull ${NIGHT_RETRIES} times: wait for Update now` });
