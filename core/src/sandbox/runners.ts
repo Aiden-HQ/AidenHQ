@@ -98,10 +98,11 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
   };
 
   // One alert per org per outage (its slots fail together), filed again until the append lands; cleared when the org's runners are healthy.
+  // Its id carries the day the outage began, not a timer: a restarted kernel files the same id (an event with that source id is kept once).
   const alerts = new Map<string, { id: string; filed: boolean }>();
   const alertOrg = async (org: string, since: number, detail: string) => {
     const key = org.toLowerCase();
-    const a = alerts.get(key) ?? { id: `ci-runners-${key}-${since}`, filed: false };
+    const a = alerts.get(key) ?? { id: `ci-runners-${key}-${new Date(since).toISOString().slice(0, 10)}`, filed: false };
     alerts.set(key, a);
     if (a.filed) return;
     try {
@@ -196,6 +197,8 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
     }
     const asked = new Set(want.map((w) => w.org.toLowerCase()));
     for (const key of [...alerts.keys()]) if (!asked.has(key)) alerts.delete(key);
+    // A slot no longer in the plan keeps no failure state: the org coming back starts clean.
+    for (const id of [...backoff.keys(), ...started.keys()]) if (!byId.has(id)) (backoff.delete(id), started.delete(id));
     for (const org of [...raised.keys()]) if (!asked.has(org) && !refused.some((r) => r.org.toLowerCase() === org)) await raise(org, null);
   }
 
