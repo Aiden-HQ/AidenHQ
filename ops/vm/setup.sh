@@ -314,7 +314,7 @@ APT::Periodic::Unattended-Upgrade "1";
 CONF
 cat >/etc/apt/apt.conf.d/52aidenhq-unattended <<CONF
 Unattended-Upgrade::Automatic-Reboot "false";
-Unattended-Upgrade::Allowed-Origins { "\${distro_id}:\${distro_codename}-updates"; };
+Unattended-Upgrade::Origins-Pattern { "o=\${distro_id},${updates_field}=\${distro_codename}-updates"; };
 CONF
 # unattended-upgrades cannot scope an origin to a package, so -updates is admitted for kernels only here: a specific-form
 # linux* record (first, apt takes the first matching specific record) keeps kernels at 500, and the * record after it pins

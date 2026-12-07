@@ -605,6 +605,12 @@ describe("legacy units", () => {
     expect(unknownUnits([...KEPT_UNITS, "aidenhq-ci-runner@4.service", "aidenhq-apply-1733.service", "aidenhq-apply-recover.service"])).toEqual([]);
     expect(unknownUnits(["aidenhq-graduation-core.service"])).toEqual(["aidenhq-graduation-core.service"]);
   });
+  test("the kernel cleanup units setup installs are known, so a host carrying them cuts over", () => {
+    for (const n of ["aidenhq-kernel-cleanup.service", "aidenhq-kernel-cleanup.timer"]) {
+      expect(LEGACY_UNITS).toContain(n);
+      expect(unknownUnits([n])).toEqual([]);
+    }
+  });
 });
 
 describe("legacy host commands", () => {

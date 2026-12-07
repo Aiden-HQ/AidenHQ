@@ -150,6 +150,8 @@ export const LEGACY_UNITS: readonly string[] = [
   "aidenhq-transcripts.service",
   "aidenhq-ci-runner@.service",
   "aidenhq-thp.service",
+  "aidenhq-kernel-cleanup.service",
+  "aidenhq-kernel-cleanup.timer",
 ];
 
 /**

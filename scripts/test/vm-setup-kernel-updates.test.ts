@@ -51,12 +51,14 @@ function runSlice(body: string, osRelease: string) {
   return { dir, etc, run, systemctl: () => readFileSync(join(dir, "systemctl.log"), "utf8") };
 }
 
-test("the -updates origin is admitted for kernels and the reboot stays manual", () => {
+test("the -updates pocket is admitted for kernels and the reboot stays manual", () => {
   const { etc, run } = runSlice(config, "ID=ubuntu\nVERSION_CODENAME=resolute\nUBUNTU_CODENAME=resolute\n");
   assert.equal(run.status, 0, `the config block ran: ${run.stderr}`);
   const unattended = readFileSync(join(etc, "apt/apt.conf.d/52aidenhq-unattended"), "utf8");
-  // The macros are literal: unattended-upgrades substitutes them from the host's own os-release at run time.
-  assert.match(unattended, /^Unattended-Upgrade::Allowed-Origins \{ "\$\{distro_id\}:\$\{distro_codename\}-updates"; \};$/m);
+  // The macros are literal: unattended-upgrades substitutes them from the host's own os-release at run time. The field is
+  // the same one the pin uses: Ubuntu names the pocket in the Suite (a=, ${distro_codename}-updates), Debian in the Codename
+  // (n=, ${distro_codename}-updates); a fixed a= would miss Debian, a fixed n= would miss Ubuntu.
+  assert.match(unattended, /^Unattended-Upgrade::Origins-Pattern \{ "o=\$\{distro_id\},a=\$\{distro_codename\}-updates"; \};$/m);
   assert.match(unattended, /^Unattended-Upgrade::Automatic-Reboot "false";$/m);
 });
 
@@ -78,12 +80,14 @@ test("the preferences pin admits linux* from -updates and pins every other packa
   assert.match(second, /^Pin: release o=Ubuntu,a=resolute-updates$/m, "the * record names the same pocket");
 });
 
-test("a Debian host pins the Codename, which is where Debian names its -updates pocket", () => {
+test("a Debian host names the pocket by Codename, which is where Debian's -updates lives", () => {
   // Debian's bookworm-updates Release is Suite: oldstable-updates, Codename: bookworm-updates, so a= would match nothing.
   const { etc, run } = runSlice(config, "ID=debian\nVERSION_CODENAME=bookworm\n");
   assert.equal(run.status, 0, `the config block ran: ${run.stderr}`);
   const prefs = readFileSync(join(etc, "apt/preferences.d/52aidenhq-kernel-updates"), "utf8");
   assert.match(prefs, /^Pin: release o=Debian,n=bookworm-updates$/m);
+  const unattended = readFileSync(join(etc, "apt/apt.conf.d/52aidenhq-unattended"), "utf8");
+  assert.match(unattended, /^Unattended-Upgrade::Origins-Pattern \{ "o=\$\{distro_id\},n=\$\{distro_codename\}-updates"; \};$/m);
 });
 
 test("setup installs the cleanup service and timer and enables the timer", () => {
@@ -135,7 +139,7 @@ test("host-setup-hash.sh moves when either cleanup unit changes", () => {
     mkdirSync(dirname(join(dir, f)), { recursive: true });
     writeFileSync(join(dir, f), readFileSync(join(repo, f)));
   }
-  const h = () => spawnSync("bash", [join(dir, "ops/vm/host-setup-hash.sh"), "mudit", "tailscale", "0", "0"], { cwd: dir, encoding: "utf8" });
+  const h = () => spawnSync("bash", [join(dir, "ops/vm/host-setup-hash.sh"), "alice", "tailscale", "0", "0"], { cwd: dir, encoding: "utf8" });
   const before = h();
   assert.equal(before.status, 0, before.stderr);
   assert.match(before.stdout.trim(), /^[0-9a-f]{64}$/);
