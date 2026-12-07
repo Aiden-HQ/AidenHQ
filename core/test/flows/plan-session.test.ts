@@ -198,3 +198,13 @@ test("a plan session the launcher refuses for want of a sign-in says so, and the
   expect((await x.q("select result from core.sandboxes where id = $1", [row.id]))[0]?.result).toMatchObject({ exit: "lost", why: "claude_signed_out" });
   await until("the claude connection to need a reconnect", async () => (await x.q("select status from core.connections where workspace_id = $1 and name = 'claude'", [x.ws]))[0]?.status === "needs_connect" || undefined, 10_000);
 });
+
+test("a plan session whose task is marked untrusted before its box starts never gets the login", async () => {
+  const { x, provider, launch } = await setup();
+  await provider("claude");
+  const row = await launch("eng");
+  const [r] = await x.q("select task_id from core.sandboxes where id = $1", [row.id]);
+  await x.tx((t) => markUntrusted(t.tx, x.ws, r.task_id, "a later session's fork head"));
+  await until("the session to end", async () => (await x.q("select state from core.sandboxes where id = $1", [row.id]))[0]?.state === "exited" || undefined, 30_000);
+  expect((await x.q("select result from core.sandboxes where id = $1", [row.id]))[0]?.result).toMatchObject({ exit: "lost", why: "untrusted" });
+});

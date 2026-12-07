@@ -127,7 +127,8 @@ export const CONTINUE = "You were interrupted by a restart. Your working tree is
 // with a connection-class error, the session resumes once the listener answers, a few times at most.
 export async function runHarness(h: Harness, spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> {
   let r = await h.run(spec, o);
-  for (let tries = 0; tries < 3 && r.exit === "failed" && r.session && CONNECTION.test(r.final) && !o.abort.aborted; tries++) {
+  // A plan session calls Anthropic, not the listener, and a new CLI process would get its whole budget again: no retry.
+  for (let tries = 0; tries < 3 && !spec.plan && r.exit === "failed" && r.session && CONNECTION.test(r.final) && !o.abort.aborted; tries++) {
     o.progress("waiting for the model listener");
     if (!(await listenerAnswers(spec.kernelUrl, o))) break;
     r = await h.run(spec, { ...o, resume: r.session, prompt: CONTINUE });

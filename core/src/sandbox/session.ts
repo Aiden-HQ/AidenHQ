@@ -426,7 +426,7 @@ function completionOf(raw: unknown): SessionResult | Synthesized {
   if (r.success) return r.data;
   const s = z
     .union([
-      z.object({ exit: z.literal("lost"), why: z.enum(["missing", "no_result", "no_computer", "unobserved", "claude_signed_out"]), checkpoint: z.number().nullable() }),
+      z.object({ exit: z.literal("lost"), why: z.enum(["missing", "no_result", "no_computer", "unobserved", "claude_signed_out", "untrusted"]), checkpoint: z.number().nullable() }),
       z.object({ exit: z.literal("harness_failed"), why: z.literal("oom"), checkpoint: z.number().nullable() }),
       z.object({ exit: z.literal("stopped"), checkpoint: z.number().nullable() }),
     ])

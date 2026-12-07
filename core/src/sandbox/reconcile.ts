@@ -208,6 +208,12 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const { rows } = await store.pool.query("select spec, image from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3", [r.workspace_id, r.id, gen]);
     if (!rows[0]) return false;
     const spec = SessionSpec.parse(rows[0].spec);
+    // The plan login never goes to a box whose task was marked as holding outside code since this session was admitted (a
+    // relaunch included): it ends instead.
+    if (spec.plan && r.task_id && (await store.pool.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [r.workspace_id, r.task_id])).rowCount) {
+      await exited({ ...r, gen }, { exit: "lost", why: "untrusted", checkpoint: null }, r.stop_reason);
+      return "refused";
+    }
     // The repo image chosen at launch, else the computer image.
     const image = z.string().nullable().parse(rows[0].image) ?? d.image();
     await d.launcher.context(r.id, await contextTar(spec.skills, (id) => d.skillDir(r.workspace_id, id)));
