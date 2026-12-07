@@ -57,7 +57,7 @@ async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, s
     : (
         await tx.query(
           `select f.id, f.severity, f.path, f.line, f.title, f.why, f.evidence, (f.severity = 'important' and x.mandatory and x.posted = 'posted') as gating
-           from findings f join runs x on x.id = f.run where f.repo = $1 and f.number = $2 and f.outcome is null order by f.id`,
+           from findings f join runs x on x.id = f.run where f.repo = $1 and f.number = $2 and f.outcome is null and x.posted is distinct from 'refused' order by f.id`,
           [r.repo, r.number],
         )
       ).rows;
@@ -89,7 +89,7 @@ export async function startQueued(ctx: HostApi, position?: string): Promise<{ he
            select r.id from runs r where r.check_id is null and (r.status = 'queued' or (r.status = 'running' and r.started_at < now() - interval '${STRANDED}'))
            order by r.created_at limit 20 for update skip locked)
          returning id, repo, number, head, kind, engine, model, effort, mandatory, why, focus, (select base_sha from prs p where p.repo = runs.repo and p.number = runs.number) as base_sha,
-           (select base_ref from prs p where p.repo = runs.repo and p.number = runs.number) as base_ref,
+           coalesce(runs.base_ref, (select base_ref from prs p where p.repo = runs.repo and p.number = runs.number)) as base_ref,
            (select intent from prs p where p.repo = runs.repo and p.number = runs.number) as intent`,
       )
     ).rows.map((x): RunRow => ({ id: text(x.id), repo: text(x.repo), number: Number(x.number), head: text(x.head), kind: text(x.kind), engine: text(x.engine), model: text(x.model), effort: text(x.effort), mandatory: x.mandatory === true, why: typeof x.why === "string" ? x.why : null, base_sha: typeof x.base_sha === "string" ? x.base_sha : null, base_ref: text(x.base_ref), intent: typeof x.intent === "string" ? x.intent : "", focus: typeof x.focus === "string" ? x.focus : "" })),

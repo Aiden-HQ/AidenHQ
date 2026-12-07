@@ -51,12 +51,8 @@ export async function oneoff(input: unknown, ctx: HostApi) {
   const entry = cfg.repos.find((r) => r.repo === repo);
   const asker = ctx.call.ref?.task ?? null;
   const out = await ctx.db.tx(async (tx) => {
-    // The PR's row gives the review its base: a watched PR's row is the feed's, any other is the live read's.
-    await tx.query(
-      `insert into prs (repo, number, head, base_ref, open, merged) values ($1, $2, $3, $4, $5, $6)
-       on conflict (repo, number) do update set head = excluded.head, base_ref = excluded.base_ref, open = excluded.open, merged = excluded.merged where not $7::boolean`,
-      [repo, number, pr.head, pr.base_ref, pr.open, pr.merged, entry !== undefined],
-    );
+    // A PR code review never saw gets its row; each run carries the base its own read found.
+    await tx.query("insert into prs (repo, number, head, base_ref, open, merged) values ($1, $2, $3, $4, $5, $6) on conflict (repo, number) do nothing", [repo, number, pr.head, pr.base_ref, pr.open, pr.merged]);
     // Locked, so two identical asks at once find one run between them.
     const row = (await tx.query("select tier, tier_head, tier_config from prs where repo = $1 and number = $2 for update", [repo, number])).rows[0];
     const tier = entry && row?.tier_head === pr.head && row.tier_config === entry.hash ? tierOf(entry, text(row.tier)) : undefined;
@@ -64,9 +60,9 @@ export async function oneoff(input: unknown, ctx: HostApi) {
     const ids: string[] = [];
     for (const c of list) {
       // The same ask (head, combo and focus) while its run is still waiting or running is that run: a second ask never pays twice.
-      const same = (await tx.query("select id from runs where repo = $1 and number = $2 and head = $3 and kind = 'oneoff' and engine = $4 and model = $5 and effort = $6 and coalesce(focus, '') = $7 and status in ('queued', 'running') limit 1", [repo, number, pr.head, c.engine, c.model, c.effort, focus])).rows[0];
+      const same = (await tx.query("select id from runs where repo = $1 and number = $2 and head = $3 and kind = 'oneoff' and engine = $4 and model = $5 and effort = $6 and coalesce(focus, '') = $7 and coalesce(base_ref, '') = $8 and status in ('queued', 'running') limit 1", [repo, number, pr.head, c.engine, c.model, c.effort, focus, pr.base_ref])).rows[0];
       const id = same ? text(same.id) : `cr-${randomBytes(8).toString("hex")}`;
-      if (!same) await tx.query("insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, focus) values ($1, $2, $3, $4, 'open', 'oneoff', $5, $6, $7, false, 'queued', $8)", [id, repo, number, pr.head, c.engine, c.model, c.effort, focus || null]);
+      if (!same) await tx.query("insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, focus, base_ref) values ($1, $2, $3, $4, 'open', 'oneoff', $5, $6, $7, false, 'queued', $8, $9)", [id, repo, number, pr.head, c.engine, c.model, c.effort, focus || null, pr.base_ref || null]);
       ids.push(id);
     }
     // The same ask twice from one task (a retry, a double call) is one ask, told once.
@@ -78,11 +74,12 @@ export async function oneoff(input: unknown, ctx: HostApi) {
   await startQueued(ctx);
   const rows = (await ctx.db.query("select id, status, why from runs where id = any($1)", [out.ids])).rows;
   // Every run already ended (none could start): this reply says so, and no summary follows.
-  if (rows.every((r) => r.status === "failed" || r.status === "skipped")) await ctx.db.query("update asks set told_position = 'reply' where id = $1", [out.ask]);
+  const ended = rows.every((r) => r.status === "failed" || r.status === "skipped");
+  if (ended) await ctx.db.query("update asks set told_position = 'reply' where id = $1", [out.ask]);
   return {
     pr: `${repo}#${number}`, head: pr.head,
     runs: out.ids.map((id, i) => { const r = rows.find((x) => x.id === id); return { run: id, combo: label(out.combos[i] ?? ADVICE[0]!), status: text(r?.status), ...(r?.why ? { why: text(r.why) } : {}) }; }),
-    note: asker ? "Each review posts to the pull request. One summary comes back to this task once every run has settled." : "Each review posts to the pull request.",
+    note: ended ? "No review could start (each run's why says so): nothing posts, and no summary follows." : asker ? "Each review posts to the pull request. One summary comes back to this task once every run has settled." : "Each review posts to the pull request.",
   };
 }
 

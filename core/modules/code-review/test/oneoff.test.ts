@@ -45,7 +45,7 @@ test("a PR link is reviewed once per ask, posted, never gating, and its asker he
   expect(got.ok).toMatchObject({ pr: "acme/app#7", head: A, runs: [{ status: "running" }] });
   const run = got.ok.runs[0]!.run;
   expect(await newRuns(h)).toHaveLength(1);
-  expect(await h.db.owner.pool.query(`select kind, mandatory, focus from ${T}.runs`).then((r) => r.rows)).toEqual([{ kind: "oneoff", mandatory: false, focus: "the retry loop" }]);
+  expect(await h.db.owner.pool.query(`select kind, mandatory, focus, base_ref from ${T}.runs`).then((r) => r.rows)).toEqual([{ kind: "oneoff", mandatory: false, focus: "the retry loop", base_ref: "main" }]);
   expect((await h.core.store.pool.query("select spec->'spec'->>'focus' as focus from core.sandboxes where kind = 'check'")).rows).toEqual([{ focus: "the retry loop" }]);
   // The same ask while its run is going is that run.
   const again = (await tool(h, "code_review_run", { pr_url: URL, focus: "the retry loop" })) as { task: string; ok: { runs: { run: string }[] } };
