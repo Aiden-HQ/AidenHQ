@@ -349,7 +349,7 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
     await comment(w, task, { body: lineOf({ ...(f.success ? f.data : {}), text }, owner), by: head.actor, effect: { key: `summon:${id}:${head.position}`, item: `summon:${id}` }, due });
     for (const e of g) await setRoute(tx, ws, e.position, "held", task);
   }
-  await tx.query("update core.summon_claims set state = 'filed', task_id = $3, reacted_at = $4, react_result = $5::jsonb where workspace_id = $1 and id = $2", [ws, id, task, reacted ? d.now() : null, reacted ? '"delivered"' : null]);
+  await tx.query("update core.summon_claims set state = 'filed', task_id = $3, reacted_at = coalesce($4, reacted_at), react_result = coalesce($5::jsonb, react_result) where workspace_id = $1 and id = $2", [ws, id, task, reacted ? d.now() : null, reacted ? '"delivered"' : null]);
   return { settled: "filed", task };
 }
 
