@@ -44,11 +44,8 @@ export async function pairStalled(input: unknown, ctx: HostApi): Promise<{ obser
     (err: unknown) => bad(err),
   );
   const token = typeof me === "string" ? `Slack doesn't accept the bot token (${me})` : `Slack accepts the bot token (@${str(me.user) ?? "the bot"}, workspace ${str(me.team_id) ?? "?"})`;
-  // Socket Mode needs the app-level token, and a signed-in account of the bot's workspace to take the events through.
+  // Socket Mode needs the app-level token.
   const noAppToken = await ctx.http.fetch({ url: "https://slack.com/api/auth.test", secret: "slack_live_app_token" }).then(() => false, (err: unknown) => err instanceof Error && /is not set$/.test(err.message));
-  const team = typeof me === "string" ? undefined : str(me.team_id);
-  // Every reconcile of a signed-in account learns its team again (at least every 15 minutes), so a mapping not renewed for an hour has no account behind it.
-  const signedIn = team === undefined || (await ctx.db.query("select 1 from teams where team = $1 and learned_at > now() - interval '1 hour'", [team])).rowCount > 0;
   const w = (await ctx.db.query(`select event_at > $1 as event, dm_at > $1 as dm, refused_at > $1 as refused, socket_up and ${HELD} as up, socket_problem from pair_watch`, [since])).rows[0] ?? {};
   const events = w.refused === true
     ? "The bot got a code that didn't work: make a new code and paste it alone, exactly as shown"
@@ -61,7 +58,6 @@ export async function pairStalled(input: unknown, ctx: HostApi): Promise<{ obser
     observed: [
       token,
       ...(noAppToken ? ["The app-level token isn't saved yet: the bot's setup asks for it before the code can arrive"] : []),
-      ...(signedIn ? [] : ["Slack (your account) isn't connected to the bot's workspace: the bot takes its events through that sign-in"]),
       ...(typeof w.socket_problem === "string" ? [w.socket_problem] : []),
       w.up === true ? "The socket to Slack is connected" : "The socket to Slack is not connected",
       events,

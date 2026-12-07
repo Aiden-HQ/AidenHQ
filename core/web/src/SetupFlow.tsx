@@ -45,7 +45,7 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
   const body = !flows || !tile ? (
     <p className="setup-hint" role="status">{error || tiles.error ? `Couldn't load setup: ${error || tiles.error}` : flows === null ? "This module has no setup." : "Loading…"}</p>
   ) : (
-    <Ways module={module} flows={flows} onDone={onDone} onSignIn={onSignIn} done={mine?.setup?.done === true} pairing={[...tile.tiles, ...tile.added].find((t) => t.module === module && t.pairing)?.pairing} inline={inline} />
+    <Ways module={module} flows={flows} onDone={onDone} onSignIn={onSignIn} done={mine?.setup?.done === true} pairings={[...tile.tiles, ...tile.added].flatMap((t) => (t.module === module && t.pairing ? [t.pairing] : []))} inline={inline} />
   );
   if (inline) return body;
   return (
@@ -59,11 +59,14 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
   );
 }
 
-function Ways({ module, flows, done, pairing, inline, onDone, onSignIn }: { module: string; flows: Flow[]; done: boolean; pairing?: { paired: boolean }; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
-  // A link or an error that names a step (`?step=audience`) opens the way whose instructions hold it; "Finish pairing" and "Pair again"
-  // (`?pair`) open the way that pairs: of several, the one whose secrets are all saved (the way this owner set up), else the first.
-  const pairingWays = flows.filter((f) => f.steps.some((s) => s.pairs));
-  const wantsPair = pairing?.paired === false || new URLSearchParams(location.hash.split("?")[1] ?? "").has("pair");
+function Ways({ module, flows, done, pairings, inline, onDone, onSignIn }: { module: string; flows: Flow[]; done: boolean; pairings: { paired: boolean; connection: string }[]; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
+  // `?pair=<connection>` ("Pair again", "Finish pairing") names the pairing to open; the module's only unpaired one stands in for it.
+  const asked = new URLSearchParams(location.hash.split("?")[1] ?? "").get("pair");
+  const pairing = pairings.find((p) => p.connection === asked) ?? (asked === null ? pairings.find((p) => !p.paired) : undefined) ?? pairings[0];
+  const wantsPair = asked !== null || pairing?.paired === false;
+  // A link or an error that names a step (`?step=audience`) opens the way whose instructions hold it; a pairing link opens a way that pairs
+  // that connection: of several, the one whose secrets are all saved (the way this owner set up), else the first.
+  const pairingWays = flows.filter((f) => f.steps.some((s) => s.pairs !== undefined && s.pairs === pairing?.connection));
   const [way, setWay] = useState((flows.find((f) => f.id === requestedFlow()) ?? flows.find((f) => f.steps.some((s) => names(s, requestedStep()))) ?? (wantsPair ? (pairingWays.find((f) => f.steps.every((s) => s.kind !== "paste" || s.saved)) ?? pairingWays[0]) : undefined) ?? flows[0])?.id ?? "");
   const flow = flows.find((f) => f.id === way) ?? flows[0];
   // A recovery link inside the page (`?step=audience`) keeps this page mounted: it switches to the way holding the step and shows it.
@@ -81,7 +84,7 @@ function Ways({ module, flows, done, pairing, inline, onDone, onSignIn }: { modu
   }, [flows, way]);
   // The connection works, so the page opens at its pairing step (to finish pairing, or to pair again), or at the first secret still to be saved before it.
   const resume = (f: Flow) => {
-    const at = f.steps.findIndex((s) => s.pairs);
+    const at = f.steps.findIndex((s) => s.pairs !== undefined && s.pairs === pairing?.connection);
     const unsaved = f.steps.findIndex((s) => s.kind === "paste" && !s.saved);
     return at < 0 ? 0 : unsaved >= 0 && unsaved < at ? unsaved : at;
   };

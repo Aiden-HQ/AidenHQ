@@ -68,7 +68,6 @@ test("the pairing link opens the bot's DM without the code, and a stalled code s
   expect(await stalled()).toEqual([
     "Slack accepts the bot token (@aiden, workspace T1)",
     "The app-level token isn't saved yet: the bot's setup asks for it before the code can arrive",
-    "Slack (your account) isn't connected to the bot's workspace: the bot takes its events through that sign-in",
     "The socket to Slack is not connected",
     "No Slack event has reached the bot since the code was shown",
   ]);
@@ -78,15 +77,10 @@ test("the pairing link opens the bot's DM without the code, and a stalled code s
   expect("stalled" in again ? again.stalled?.observed.at(-1) : undefined).toBe("No Slack event has reached the bot since the code was shown");
   await h.db.owner.pool.query("update mod_slack.pair_watch set event_at = null");
 
-  // With the app-level token saved and the workspace signed in, those two lines go; a socket flag whose holder went quiet is not "connected".
+  // With the app-level token saved, that line goes; a socket flag whose holder went quiet is not "connected".
   h.vault.put("secrets/slack/slack_live_app_token", "xapp-1-test-app-level-token");
-  await h.db.owner.pool.query("insert into mod_slack.teams (account, team) values ('default', 'T1')");
   await h.db.owner.pool.query("update mod_slack.pair_watch set socket_up = true");
   expect(await stalled()).toEqual(["Slack accepts the bot token (@aiden, workspace T1)", "The socket to Slack is not connected", "No Slack event has reached the bot since the code was shown"]);
-  // A sign-in mapping not renewed for an hour has no account behind it.
-  await h.db.owner.pool.query("update mod_slack.teams set learned_at = now() - interval '2 hours'");
-  expect((await stalled())?.[1]).toBe("Slack (your account) isn't connected to the bot's workspace: the bot takes its events through that sign-in");
-  await h.db.owner.pool.query("update mod_slack.teams set learned_at = now()");
   await h.db.owner.pool.query("insert into mod_slack.socket_holder (team, account, beat_at) values ('T1', 'default', now())");
   expect((await stalled())?.[1]).toBe("The socket to Slack is connected");
 

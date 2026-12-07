@@ -743,8 +743,8 @@ export const ConnectionTile = z.object({
   /** `groups`: optional scope groups Connect may ask for (`granted`: per account, the groups its grant holds, where it records them; `readOnly`: the organisation's read-only app is the client, so none is asked); `many`: Connect may name another account to add. */
   signin: z.object({ id: z.string(), mode: z.enum(["redirect", "device", "qr", "none"]), offer: z.boolean(), phone: z.boolean(), groups: z.array(ScopeGroupView), granted: z.record(z.string(), z.array(z.string())), readOnly: z.boolean(), many: z.boolean() }).nullable(),
   setup: z.object({ flow: z.string(), done: z.boolean() }).nullable(),
-  /** Present when the connection works but a setup step still pairs the owner's own account on it: whether that pairing has landed. */
-  pairing: z.object({ paired: z.boolean() }).optional(),
+  /** Present when the connection works but a setup step still pairs the owner's own account on it: whether that pairing has landed on `connection`, the attesting one. */
+  pairing: z.object({ paired: z.boolean(), connection: z.string() }).optional(),
   /** The "Ingest everything" toggle (phase 4 reads it). */
   bulkIngest: z.boolean(),
   /** The agents holding any of its tools; `writes` when one of them writes. */

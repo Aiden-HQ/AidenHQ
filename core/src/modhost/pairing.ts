@@ -32,7 +32,7 @@ export function pairing(d: {
   read?: (connection: string, ref: string, args: Record<string, unknown>) => Promise<unknown>;
 }): Pairing {
   // The board asks every two seconds; what a module saw is asked again only every so often (it may call the vendor).
-  const seen = new Map<string, { code: string; at: number; observed: string[] }>();
+  const seen = new Map<string, { code: string; at: number; observed: Promise<string[]> }>();
   return {
     async mint(connection) {
       if (!d.registry.ownerOf(connection)) return refuse("unknown_connection", `no loaded module serves ${connection}`);
@@ -68,13 +68,16 @@ export function pairing(d: {
       const since = new Date(new Date(String(live.rows[0].expires_at)).getTime() - PAIR_CODE_MS);
       if (Date.now() - since.getTime() < STALL_MS) return owner;
       const tool = d.registry.ownerOf(connection)?.manifest.connections?.[connection]?.pair_stalled;
-      const asked = since.toISOString();
+      const code = String(live.rows[0].hash);
       const known = seen.get(connection);
-      if (known && known.code === String(live.rows[0].hash) && Date.now() - known.at < OBSERVED_MS) return { ...owner, stalled: { observed: known.observed } };
-      const got = tool ? Observed.safeParse(await d.read?.(connection, tool, { since: asked }).catch(() => undefined)) : undefined;
-      const observed = got?.success ? got.data.observed : [];
-      seen.set(connection, { code: String(live.rows[0].hash), at: Date.now(), observed });
-      return { ...owner, stalled: { observed } };
+      // One look at a time per code: a slow vendor answer is shared by the polls that arrive while it is out.
+      if (known && known.code === code && Date.now() - known.at < OBSERVED_MS) return { ...owner, stalled: { observed: await known.observed } };
+      const observed = (async () => {
+        const got = tool ? Observed.safeParse(await d.read?.(connection, tool, { since: since.toISOString() }).catch(() => undefined)) : undefined;
+        return got?.success ? got.data.observed : [];
+      })();
+      seen.set(connection, { code, at: Date.now(), observed });
+      return { ...owner, stalled: { observed: await observed } };
     },
   };
 }

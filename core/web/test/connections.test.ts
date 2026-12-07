@@ -445,7 +445,7 @@ describe("Connect asks what the product may do", () => {
 
 describe("the pairing step of a setup flow", () => {
   const flows = { module: "slack", flows: [{ id: "bot", label: "Bot", steps: [{ id: "slack_live_bot_token", kind: "paste", secret: "slack_live_bot_token", title: "Bot token", saved: true }, { id: "pair", kind: "wait", pairs: "slack", title: "Pair with the bot", check: ["A workspace admin has approved the install"] }] }] };
-  const tiles = (pairing: { paired: boolean }) => ({ ...list, tiles: [tile("slack", { state: "connected", label: "Connected" }, { pairing })] });
+  const tiles = (pairing: { paired: boolean; connection?: string }) => ({ ...list, tiles: [tile("slack", { state: "connected", label: "Connected" }, { pairing: { connection: "slack", ...pairing } })] });
   const code = { code: "c0de-c0de", expires_at: new Date(Date.now() + 900_000).toISOString(), link: "https://slack.com/app_redirect?app=A1&team=T1&tab=messages", link_label: "Open the DM with @aiden" };
 
   it("a paired owner sees Paired and Pair again at the pairing step, and a new code only when asked", async () => {
@@ -504,7 +504,7 @@ describe("the pairing step of a setup flow", () => {
     })),
   });
   const open = async (saved: string[], paired: boolean) => {
-    location.hash = "#/connections/setup/slack?pair";
+    location.hash = "#/connections/setup/slack?pair=slack";
     const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
       "GET /api/connections": () => tiles({ paired }),
       "GET /api/connections/setup/slack": () => ways(saved),
@@ -530,11 +530,11 @@ describe("the pairing step of a setup flow", () => {
   });
 
   it("a connected, paired connection offers Pair again in its details", async () => {
-    const bot = tile("slack_bot", { state: "connected", label: "Connected" }, { module: "slack", title: "Slack bot", signin: null, setup: { flow: "slack-bot", done: false }, pairing: { paired: true } });
+    const bot = tile("slack_bot", { state: "connected", label: "Connected" }, { module: "slack", title: "Slack bot", signin: null, setup: { flow: "slack-bot", done: false }, pairing: { paired: true, connection: "slack" } });
     const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => ({ ...list, tiles: [bot] }) });
     await act(async () => button(el, "Slack bot").click());
     await settle();
     const link = [...document.querySelectorAll<HTMLAnchorElement>("dialog[aria-label='Slack bot'] a.btn")].find((a) => a.textContent === "Pair again");
-    expect(link?.getAttribute("href")).toBe("#/connections/setup/slack?pair");
+    expect(link?.getAttribute("href")).toBe("#/connections/setup/slack?pair=slack");
   });
 });

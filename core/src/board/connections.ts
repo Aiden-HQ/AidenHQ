@@ -262,10 +262,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     const held = access.get(j.name);
     // With the organisation's read-only app in place there is no access to change: it is a plain Reconnect. A grant that records its scopes starts the picker from them.
     const working = view.state === "connected" || view.state === "unchecked";
-    const pairing = decl?.pairs !== undefined && working ? { paired: paired.has(decl.pairs) } : undefined;
+    const pairing = decl?.pairs !== undefined && working ? { paired: paired.has(decl.pairs), connection: decl.pairs } : undefined;
     const unpaired = pairing?.paired === false;
     const shown: ConnectionStateView = unpaired
-      ? { state: "needs_setup", label: "Not paired yet", why: "Open the link on your phone to finish.", action: { kind: "setup", label: "Finish pairing", href: `#/connections/setup/${decl?.module ?? ""}` } }
+      ? { state: "needs_setup", label: "Not paired yet", why: "Send the pairing code from your own account to finish.", action: { kind: "setup", label: "Finish pairing", href: `#/connections/setup/${decl?.module ?? ""}?pair=${pairing?.connection}` } }
       : held?.readOnly && view.action?.label === "Change access" ? { ...view, action: { ...view.action, label: "Reconnect" } } : view;
     const start = held?.defaultAccount ? held.granted?.[held.defaultAccount] : undefined;
     const groups = (decl?.signin?.groups ?? []).map((g) => (start ? { ...g, on: start.includes(g.id) } : g));
