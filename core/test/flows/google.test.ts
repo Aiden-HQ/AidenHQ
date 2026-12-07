@@ -123,7 +123,7 @@ test("restore-to-Inbox adds INBOX to exactly the messages read, reads one of the
   // The read-back is a message the write named, never the whole thread.
   const seen = g.vendor.seen;
   expect(seen.slice(seen.indexOf(modify!) + 1).filter((r) => r.method === "GET" && path(r) === "/gmail/v1/users/me/messages/m1" && r.path.includes("format=minimal"))).toHaveLength(1);
-  // A thread that gained a reply since the read is still restored (only a lost message is refused): #3310's scoped guard.
+  // A thread that gained a reply since the read is still restored: only a lost message is refused.
   current = { ...thread, messages: [...thread.messages, { id: "m3", threadId: "t-0001" }] };
   expect(await g.call("gmail_restore_to_inbox", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toMatchObject({ kind: "ok" });
   expect(writes(g).map(json)).toEqual([{ ids: ["m1", "m2"], addLabelIds: ["INBOX"] }, { ids: ["m1", "m2"], addLabelIds: ["INBOX"] }]);
