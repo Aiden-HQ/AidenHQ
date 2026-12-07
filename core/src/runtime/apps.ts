@@ -3,6 +3,7 @@ import { AppSpec, type AppPort } from "../../launcher/protocol.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import type { Store } from "../store/index.ts";
+import type { AppTransport } from "./apps-data.ts";
 
 // The apps platform's host functions (phase 3b Task 9): the declared apps run on the deploy port (`AppPort`, the
 // launcher's `app` kind). The app's spec is assembled here from its live declaration and the vault, never from the
@@ -16,6 +17,8 @@ export type AppsHost = {
   vault: { get(name: string): string | undefined };
   port: AppPort;
   images?: AppImages;
+  // How the apps platform's data tools reach an app's own API (`app_query`, `app_api`); absent, a plain fetch to its address.
+  transport?: AppTransport;
   // The app-facing address of the kernel's caller route (`/apps/v1`), through the gate; absent, an app with `calls` starts without it.
   toolsUrl?: string;
   // The database an app's own login connects to, and the host name its network gives Postgres.

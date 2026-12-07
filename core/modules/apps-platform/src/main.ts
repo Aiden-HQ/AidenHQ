@@ -1,5 +1,6 @@
 import { defineModule } from "@aidenhq/core-sdk";
 import { deploy, list, logs, restart, rollback, show } from "./deploy.ts";
+import { dataDeclared, dataTools } from "./data.ts";
 
 const notYet = (tool: string) => ({ ok: false, error: `${tool} is not available in this release yet` });
 
@@ -14,14 +15,11 @@ export default defineModule({
       app_check: () => notYet("app_check"),
       web_view: () => notYet("web_view"),
       app_page_canary: () => notYet("app_page_canary"),
-      app_api: () => notYet("app_api"),
-      app_build_update: () => notYet("app_build_update"),
-      warehouse_query: () => notYet("warehouse_query"),
-      source_new: () => notYet("source_new"),
-      source_ack: () => notYet("source_ack"),
       app_deploy: (input, ctx) => deploy(input, ctx),
       app_restart: (input, ctx) => restart(input, ctx),
       app_rollback: (input, ctx) => rollback(input, ctx),
+      ...dataTools,
     },
   },
+  hooks: { tools: () => ({ apps: dataDeclared }) },
 });

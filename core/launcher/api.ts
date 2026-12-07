@@ -52,6 +52,7 @@ function walkClean(dir: string) {
 
 const PROGRESS_BYTES = 256 * 1024;
 const LINE_MAX = 16 * 1024;
+const AppExec = z.object({ gen: z.number().int().positive(), script: z.string().regex(/^[a-z0-9][a-z0-9:_-]{0,63}$/), timeoutMs: z.number().int().min(1000).max(600_000) }).strict();
 const TermJson = z.object({ username: z.string().min(1), credential: z.string().min(1) });
 const CKPT_FILES = ["state.bundle", "harness.tar", "manifest.json"];
 // A `docker run` may pull its image first.
@@ -476,7 +477,7 @@ export function controlServer(cfg: Config, runtime: string) {
       if (r.exitCode === 0 || /No such image/i.test(r.stderr)) return json(res, 200, { removed: ref });
       throw new Problem(409, "in_use", r.stderr.trim().slice(0, 300));
     }
-    const r = /^\/runs\/([^/]+)(?:\/(context|result|progress|app|logs|files\/.+))?$/.exec(p);
+    const r = /^\/runs\/([^/]+)(?:\/(context|result|progress|app|logs|exec|files\/.+))?$/.exec(p);
     if (!r) throw new Problem(404, "not_found");
     const id = RunId.parse(r[1]), sub = r[2];
     if (m === "PUT" && !sub) return json(res, 200, await put(id, JSON.parse((await body(req, JSON_MAX)).toString("utf8"))));
@@ -485,6 +486,15 @@ export function controlServer(cfg: Config, runtime: string) {
       const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
       const mode = url.searchParams.get("purge") === "1" ? "purge" : url.searchParams.get("remove") === "1" ? "remove" : "stop";
       return json(res, 200, await serial(id, () => stop(id, gen, mode)));
+    }
+    if (m === "POST" && sub === "exec") {
+      const a = AppExec.parse(JSON.parse((await body(req, JSON_MAX)).toString("utf8")));
+      const run = latest(await boxes(id));
+      if (!run || run.kind !== "app" || run.state !== "running" || run.gen !== a.gen) throw new Problem(409, "not_running", `app run ${id} is not running generation ${a.gen}`);
+      // Argv only, no shell. `timeout` runs inside the container and kills the script's whole process group at the deadline
+      // (killing the docker CLI alone leaves the script running); npm's cache goes to /tmp (an app's rootfs is read-only).
+      const r = await docker(["exec", "-e", "npm_config_cache=/tmp/.npm", "-e", "npm_config_update_notifier=false", run.name, "timeout", "-k", "10", String(Math.ceil(a.timeoutMs / 1000)), "npm", "run", a.script], { timeoutMs: a.timeoutMs + 20_000, max: 16 * 1024 });
+      return json(res, 200, { exitCode: r.timedOut ? null : r.exitCode, timedOut: r.timedOut || r.exitCode === 124, output: Array.from((r.stdout + r.stderr).replaceAll("\0", "")).slice(-16 * 1024).join("") });
     }
     if (m !== "GET" || !sub) throw new Problem(404, "not_found");
     const b = latest(await boxes(id));

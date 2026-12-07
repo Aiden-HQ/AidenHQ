@@ -131,7 +131,12 @@ export type AppPort = {
   stop(name: string, gen: number, o?: { remove?: boolean }): Promise<void>;
   status(name: string): Promise<AppStatus | null>;
   logs(name: string): Promise<string>;
+  // `npm run <script>` once inside the running generation `gen`, killed at `timeoutMs`; argv only, no shell. A deployer that
+  // cannot run commands in an app leaves it out.
+  run?(name: string, gen: number, script: string, timeoutMs: number): Promise<AppRun>;
 };
+export const AppRun = z.object({ exitCode: z.number().int().nullable(), timedOut: z.boolean(), output: z.string() }).strict();
+export type AppRun = z.infer<typeof AppRun>;
 
 export const LaunchSpec = z.discriminatedUnion("kind", [
   z

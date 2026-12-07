@@ -1,0 +1,135 @@
+import { randomBytes } from "node:crypto";
+import { z } from "zod";
+import { AgentId, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import type { Http } from "../http/index.ts";
+import { whoIs, type GateDeps, type ModuleHost } from "../modhost/index.ts";
+import { comment, createTask, type WorkDeps } from "../work/index.ts";
+
+// What people in an app ask of it (phase 3b Task 9; the legacy board's `app-request` routes). The gate verifies the visitor and
+// forwards the request here with its secret; the kernel decides who the visitor is on that app (never the request's body).
+//   ask / action  -> the viewer's own thread: a child task of the app's durable task, one per viewer, so viewers never share
+//                    conversation context. The message is a comment from the viewer with `external` authority: the loop
+//                    renders it as another party's words, fenced. The owning agent answers with `app_request_reply`, which
+//                    reaches only that request's viewer.
+//   access        -> an open request for the app builder (`app.request`).
+//   feedback      -> the app's own intake got something (`app.feedback`).
+// The requests themselves live in the apps platform's module (its `requests` table); this file only reaches its worker.
+
+const Kind = z.enum(["ask", "action", "access", "feedback"]);
+const Viewer = z.object({ host: z.string().max(300), email: z.string().max(300).optional(), session: z.string().max(300).optional() });
+const NewBody = Viewer.extend({
+  kind: Kind.optional(),
+  text: z.string().max(4000).optional(),
+  context: z.string().max(500).optional(),
+  action: z.string().regex(/^[a-z][a-z0-9_]{1,40}$/).optional(),
+  inputs: z.record(z.string().max(100), z.string().max(4000)).optional(),
+});
+const OneBody = Viewer.extend({ id: z.string().regex(/^req_[0-9a-f]{12}$/) });
+const Answer = z.object({ id: z.string(), status: z.string() });
+
+const DECL = z.object({ actions: z.array(z.object({ name: z.string(), inputs: z.array(z.string()).default([]), does: z.string() })).optional() });
+
+type AppRequests = { fromGate(req: Request): boolean; gate: GateDeps; host: ModuleHost; work: WorkDeps };
+
+export function mountAppRequests(http: Http, d: AppRequests): void {
+  const json = (status: number, body: unknown) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
+  const hidden = () => new Response("not found", { status: 404 });
+  const ws: WorkspaceId = d.gate.ws;
+  // The module that serves the apps platform's data (the one declaring `apps_host`), invoked outside any attempt.
+  const worker = async (op: string, input: unknown): Promise<unknown> => {
+    const m = [...d.host.registry.modules.values()].find((x) => x.manifest.apps_host === true);
+    if (!m) throw new Error("no apps platform is loaded");
+    const r = await d.host.workers.invoke(m.name, `tool:apps.${op}`, input, 15_000, { bound: { connection: "apps", account: "default" } });
+    if ("error" in r) throw new Error(r.why);
+    return r.value;
+  };
+  const visitor = async (v: z.infer<typeof Viewer>) => {
+    if ((v.email === undefined) === (v.session === undefined)) return { status: 400 as const, why: "send host and one of email or session" };
+    const w = await whoIs(d.gate, { host: v.host, ...(v.email !== undefined ? { email: v.email } : {}), ...(v.session !== undefined ? { session: v.session } : {}) });
+    return "status" in w ? w : { ok: w };
+  };
+
+  // The viewer's thread: the app's durable task (once), then this viewer's child of it (once), under one lock so two first
+  // messages make one thread. The viewer is named by the lowercase email the gate verified.
+  async function thread(app: string, owner: string, viewer: { email: string; name: string }, id: string, body: string): Promise<string> {
+    return d.gate.store.tx(async (tx) => {
+      const w = { ...d.work, tx, ws };
+      const agent = (await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [ws, owner])).rows[0];
+      if (!agent) throw new Error(`app ${app}'s owner agent ${owner} is not available`);
+      const assignee = { agent: AgentId.parse(agent.id) };
+      await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`app-thread:${ws}:${app}:${viewer.email}`]);
+      const marked = async (marker: string) => {
+        const r = (await tx.query("select task_id from core.task_markers where workspace_id = $1 and marker = $2", [ws, marker])).rows[0];
+        return r ? TaskId.parse(r.task_id) : undefined;
+      };
+      const appMarker = `app:${app}`;
+      const appTask = (await marked(appMarker)) ?? (await createTask(w, { title: `App ${app}`, body: `Everything people ask of app ${app} arrives as one thread per person under this task.`, assignee, markers: [appMarker], by: { kind: "system" }, authority: "external", hold: true }));
+      const marker = `app-ask:${app}:${viewer.email}`;
+      const mine =
+        (await marked(marker)) ??
+        (await createTask(w, { title: `${app}: ${viewer.name || viewer.email}`.slice(0, 200), assignee, parent: appTask, markers: [marker], by: { kind: "system" }, authority: "external", hold: true }));
+      await comment(w, mine, { body, by: { kind: "connector", connection: "apps", externalId: viewer.email, attestedOwner: false }, effect: { key: `app-request:${id}`, item: id } });
+      return mine;
+    });
+  }
+
+  http.route("POST", "/v1/gate/app-request/new", async (req) => {
+    if (!d.fromGate(req)) return hidden();
+    const b = NewBody.safeParse(await req.json().catch(() => undefined));
+    if (!b.success) return json(400, { error: "send {text}, {action, inputs}, {kind: \"access\", text, context?} or {kind: \"feedback\"}" });
+    const kind = b.data.kind ?? (b.data.action !== undefined ? "action" : "ask");
+    const text = (b.data.text ?? "").trim();
+    if ((kind === "ask" || kind === "access") && !text) return json(400, { error: `${kind} needs text` });
+    if (kind === "ask" && b.data.context !== undefined) return json(400, { error: "context belongs to an access request" });
+    if (kind === "action" && b.data.action === undefined) return json(400, { error: "an action needs its name" });
+    const v = await visitor(b.data);
+    if ("status" in v) return json(v.status, { error: v.why });
+    const { app, email, name, role } = v.ok;
+    const row = (await d.gate.store.pool.query(
+      `select a.owner, a.decl from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled where a.workspace_id = $1 and a.name = $2 and a.enabled`,
+      [ws, app],
+    )).rows[0];
+    if (!row) return json(404, { error: "no such app" });
+    let action: { name: string; does: string } | undefined;
+    if (kind === "action") {
+      const declared = DECL.parse(row.decl).actions?.find((x) => x.name === b.data.action);
+      if (!declared || Object.keys(b.data.inputs ?? {}).some((k) => !declared.inputs.includes(k))) return json(400, { error: `${app} declares no such action, or not with those inputs` });
+      action = declared;
+    }
+    const id = `req_${randomBytes(6).toString("hex")}`;
+    try {
+      let threadTask: string | undefined;
+      if (kind === "ask" || kind === "action") {
+        const said = kind === "ask" ? text : `Action ${b.data.action ?? ""} (${action?.does ?? ""})\n${JSON.stringify(b.data.inputs ?? {})}`;
+        threadTask = await thread(app, String(row.owner), { email, name }, id, `Request ${id} (${kind}) from ${name || email}, role ${role}:\n${said}`);
+      }
+      const made = Answer.parse(
+        await worker("request_new", { id, app, kind, email, name, role, ...(text ? { text } : {}), ...(b.data.context !== undefined ? { context: b.data.context } : {}), ...(b.data.action !== undefined ? { action: b.data.action, inputs: b.data.inputs ?? {} } : {}), ...(threadTask ? { thread: threadTask } : {}) }),
+      );
+      return json(200, made);
+    } catch (e) {
+      console.error("app request failed", e);
+      return json(503, { error: "unavailable: try again" });
+    }
+  });
+
+  const read = (op: string, withId: boolean) =>
+    async (req: Request): Promise<Response> => {
+      if (!d.fromGate(req)) return hidden();
+      const raw: unknown = await req.json().catch(() => undefined);
+      const b = (withId ? OneBody : Viewer).safeParse(raw);
+      if (!b.success) return json(400, { error: withId ? "send host, who and a request id" : "send host and who" });
+      const v = await visitor(b.data);
+      if ("status" in v) return json(v.status, { error: v.why });
+      try {
+        // Only the visitor's own items: the app and the viewer's email come from the gate's verified identity, never the body.
+        const out = await worker(op, { app: v.ok.app, email: v.ok.email, ...("id" in b.data ? { id: b.data.id } : {}) });
+        return out === null ? json(404, { error: "no such request" }) : json(200, out);
+      } catch (e) {
+        console.error("app request read failed", e);
+        return json(503, { error: "unavailable: try again" });
+      }
+    };
+  http.route("POST", "/v1/gate/app-request/one", read("request_one", true));
+  http.route("POST", "/v1/gate/app-request/mine", read("request_mine", false));
+}

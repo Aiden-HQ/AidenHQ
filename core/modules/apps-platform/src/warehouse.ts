@@ -1,0 +1,221 @@
+import type { HostApi } from "@aidenhq/core-sdk";
+import { z } from "@aidenhq/core-sdk";
+import { createHash } from "node:crypto";
+import { isMap, pageRows, parse, who } from "./util.ts";
+
+// The warehouse tools (ported from apps-mcp sources.ts): every source view is readable by every agent granted them, as the
+// agents' reader login (the kernel's `warehouse.read`), whose grants are the real control. `source_new` and `source_ack` keep
+// each agent's own cursor over a view (`seq` allocated in commit order, so `seq > cursor` never misses a late commit).
+
+const ROWS = 200;
+const BYTES = 200_000;
+const SOURCE_BYTES = 1_000_000;
+const ROW_CHARS = 20_000;
+const VIEW = /^(src_[a-z0-9_]+)\.([a-z_][a-z0-9_]*)$/;
+const ident = (s: string) => `"${s.replaceAll('"', '""')}"`;
+const rowText = (alias: string) => `left((to_jsonb(${alias}) - 'tsv')::text, ${ROW_CHARS})`;
+// Wraps a query whose rows are (n, r): r a row's JSON text, n its order. Postgres keeps a running byte total and sends r only
+// while it stays within the cap (later rows come back with r null), so no large result ever reaches the worker.
+const capped = (inner: string, bytes: number) =>
+  `SELECT n, CASE WHEN total <= ${bytes} THEN r END AS r FROM (
+     SELECT n, r, sum(octet_length(r)) OVER (ORDER BY n ROWS UNBOUNDED PRECEDING) AS total FROM (${inner}) a
+   ) b ORDER BY n`;
+
+const Rows = z.object({ rows: z.array(z.record(z.string(), z.unknown())) });
+const read = async (ctx: HostApi, sql: string, params: unknown[] = [], searchPath?: string[]) => Rows.parse(await ctx.host("warehouse.read", { sql, params, ...(searchPath ? { search_path: searchPath } : {}) })).rows;
+// The apps platform's own schema, where the people tables live: agents' SQL finds `people_identities` there unqualified.
+async function ownSchema(ctx: HostApi): Promise<string> {
+  const r = await ctx.db.query("select current_schema() as s");
+  return z.string().parse(r.rows[0]?.s);
+}
+
+/** Capped rows back to objects: stops at the first row the byte cap withheld. */
+function parseRows(rows: { r?: unknown }[]): { rows: Record<string, unknown>[]; cut: boolean } {
+  const out: Record<string, unknown>[] = [];
+  for (const { r } of rows) {
+    if (typeof r !== "string") return { rows: out, cut: true };
+    try {
+      const v: unknown = JSON.parse(r);
+      out.push(isMap(v) ? v : { _truncated_row: r });
+    } catch {
+      out.push({ _truncated_row: r });
+    }
+  }
+  return { rows: out, cut: false };
+}
+
+const Query = z.strictObject({ sql: z.string().min(1).max(20_000), limit: z.number().int().min(1).max(500).optional(), cursor: z.number().int().min(0).optional() });
+
+/** One read-only SELECT on the shared warehouse: 15 s, at most 200 rows, whole rows up to about 4k characters a reply. */
+export async function warehouseQuery(input: unknown, ctx: HostApi): Promise<unknown> {
+  const a = parse(Query, input, "warehouse_query");
+  const body = a.sql.trim().replace(/;\s*$/, "");
+  if (!body) throw new Error("empty query");
+  const inner = `SELECT row_number() OVER () AS n, ${rowText("_q")} AS r FROM (${body}\n) _q LIMIT ${ROWS + 1}`;
+  const raw = await read(ctx, capped(inner, BYTES), [], [await ownSchema(ctx), "src_meta"]);
+  const got = parseRows(raw.slice(0, ROWS));
+  const truncated = got.cut || raw.length > ROWS || got.rows.some((x) => "_truncated_row" in x);
+  const page = pageRows(got.rows, { ...(a.cursor !== undefined ? { offset: a.cursor } : {}), ...(a.limit ? { limit: a.limit } : {}) });
+  return { rows: page.rows, truncated, ...(page.more ? { more: page.more } : {}) };
+}
+
+// ---- Source streams ----
+
+type Stream = { schema: string; view: string; cols: Set<string> };
+/** The views the reader can see (the grants are the control) with their columns: a stream has `seq`. */
+async function streams(ctx: HostApi): Promise<Map<string, Stream>> {
+  const rows = await read(ctx, `SELECT table_schema AS s, table_name AS v, column_name AS c FROM information_schema.columns WHERE table_schema LIKE 'src\\_%' AND table_schema <> 'src_meta'`);
+  const out = new Map<string, Stream>();
+  for (const r of rows) {
+    const s = z.string().parse(r.s);
+    const v = z.string().parse(r.v);
+    const key = `${s}.${v}`;
+    const have = out.get(key) ?? { schema: s, view: v, cols: new Set<string>() };
+    have.cols.add(z.string().parse(r.c));
+    out.set(key, have);
+  }
+  for (const [k, s] of out) if (!s.cols.has("seq")) out.delete(k);
+  return out;
+}
+const pick = (all: Map<string, Stream>, name: string): Stream => {
+  if (!VIEW.test(name)) throw new Error("view is a source view as schema.view, like src_github.issues");
+  const s = all.get(name);
+  if (!s) throw new Error(`unknown view ${name} (one of ${[...all.keys()].sort().join(", ") || "none: no source is on"})`);
+  return s;
+};
+
+const Filter = z.object({
+  channels: z.array(z.string().max(30)).max(200).optional(),
+  repos: z.array(z.string().max(140)).max(200).optional(),
+  projects: z.array(z.string().max(140)).max(200).optional(),
+  q: z.string().max(500).optional(),
+  include_baseline: z.boolean().optional(),
+});
+type Filter = z.infer<typeof Filter>;
+// The column each filter reads: the first of these the view has (a view's filter columns follow the sources' own names for a
+// chat, a repository and a project-like scope). A view with none has no such filter.
+const COLUMNS = {
+  channels: ["channel_id", "chat_id", "chat_jid", "channel"],
+  repos: ["repo"],
+  projects: ["project", "space", "team", "workspace", "pipeline", "container", "target", "scope", "type"],
+} as const;
+const FILTERS = (["channels", "repos", "projects"] as const).map((k) => [k, COLUMNS[k]] as const);
+const columnOf = (s: Stream, candidates: readonly string[]) => candidates.find((c) => s.cols.has(c));
+// The column a first read looks back a day on.
+const timeOf = (s: Stream) => ["ingested_at", "observed_at", "updated_at"].find((c) => s.cols.has(c));
+
+/** The cursor a read keeps: '' unfiltered, else a hash of its scopes and words (include_baseline only adds rows, so it is no part of it). */
+function filterKey(f: Filter): string {
+  const list = (x?: string[]) => [...new Set(x ?? [])].sort();
+  const n = { channels: list(f.channels), repos: list(f.repos), projects: list(f.projects), q: f.q?.trim() ?? "" };
+  if (!n.channels.length && !n.repos.length && !n.projects.length && !n.q) return "";
+  return createHash("sha256").update(JSON.stringify(n)).digest("hex").slice(0, 16);
+}
+const TOKEN = /^(\d{1,18})(?:\.([0-9a-f]{16}))?$/;
+
+/** Rows after the cursor (or, with none yet, ingested in the last day), oldest first, filtered, baseline rows left out unless asked. */
+export function newRowsSql(s: Stream, f: Filter, cursor: number | null, limit: number): { text: string; values: unknown[] } {
+  const values: unknown[] = [];
+  const p = (x: unknown) => (values.push(x), `$${values.length}`);
+  const view = `${ident(s.schema)}.${ident(s.view)}`;
+  const where: string[] = [];
+  const time = timeOf(s);
+  if (cursor !== null) where.push(`seq > ${p(cursor)}`);
+  else if (time) where.push(`${ident(time)} > now() - interval '1 day'`);
+  if (s.cols.has("baseline") && !f.include_baseline) where.push("NOT baseline");
+  for (const [k, candidates] of FILTERS) {
+    const list = f[k];
+    if (!list?.length) continue;
+    const col = columnOf(s, candidates);
+    if (!col) throw new Error(`${s.schema}.${s.view} has no ${k} filter (it needs a ${candidates.join(", ")} column)`);
+    where.push(`${ident(col)} = ANY(${p(list)}::text[])`);
+  }
+  if (f.q) {
+    if (!s.cols.has("tsv")) throw new Error(`${s.schema}.${s.view} has no full-text column; q works on views with a tsv column`);
+    where.push(`tsv @@ websearch_to_tsquery('simple', ${p(f.q)})`);
+  }
+  return { text: capped(`SELECT seq AS n, ${rowText("v")} AS r FROM ${view} v ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY seq LIMIT ${p(limit)}`, SOURCE_BYTES), values };
+}
+
+/** Refuses scope values with no row in the view's source: a guessed name would read nothing and say nothing. */
+async function checkScopes(ctx: HostApi, s: Stream, f: Filter, all: Map<string, Stream>): Promise<void> {
+  const bad: string[] = [];
+  for (const [k, candidates] of FILTERS) {
+    const want = [...new Set(f[k] ?? [])];
+    if (!want.length) continue;
+    // A changes view has rows only for changed entities, so every view of the same source counts.
+    const homes = [...all.values()].flatMap((x) => {
+      const col = x.schema === s.schema ? columnOf(x, candidates) : undefined;
+      return col ? [{ ...x, col }] : [];
+    });
+    const exists = (u: string) => homes.map((h) => `EXISTS (SELECT 1 FROM ${ident(h.schema)}.${ident(h.view)} WHERE ${ident(h.col)} = ${u})`).join(" OR ");
+    const missing = homes.length ? await read(ctx, `SELECT u FROM unnest($1::text[]) u WHERE NOT (${exists("u")})`, [want]) : want.map((u) => ({ u }));
+    const every = homes.map((h) => `SELECT ${ident(h.col)} AS s FROM ${ident(h.schema)}.${ident(h.view)}`).join(" UNION ");
+    for (const m of missing.slice(0, 5)) {
+      const u = z.string().parse(m.u);
+      const like = `%${(u.split("/").pop() ?? u).toLowerCase().replace(/[\\%_]/g, "\\$&")}%`;
+      const near = every ? await read(ctx, `SELECT s FROM (${every}) x WHERE s ILIKE $1 ORDER BY s LIMIT 6`, [like]) : [];
+      const some = near.length ? near : every ? await read(ctx, `SELECT s FROM (${every}) x WHERE s IS NOT NULL ORDER BY s LIMIT 10`) : [];
+      bad.push(`${u} (${near.length ? "did you mean" : "some that exist:"} ${some.map((r) => String(r.s)).join(", ")})`);
+    }
+    if (missing.length > 5) bad.push(`and ${missing.length - 5} more`);
+  }
+  if (bad.length) throw new Error(`${s.schema}.${s.view}: nothing ingested for ${bad.join("; ")}. Filter only by values that exist (look them up with warehouse_query); nothing was read.`);
+}
+
+const NewArgs = Filter.extend({ view: z.string().max(100), limit: z.number().int().min(1).max(500).optional() }).strict();
+
+/** Rows of a view new since the caller's own cursor for that filter; the caller acks the returned cursor once the rows are handled. */
+export async function sourceNew(input: unknown, ctx: HostApi): Promise<unknown> {
+  const { view, limit: asked, ...filter } = parse(NewArgs, input, "source_new");
+  const limit = asked ?? 100;
+  const agent = (await who(ctx)).key;
+  const all = await streams(ctx);
+  const s = pick(all, view);
+  const key = filterKey(filter);
+  newRowsSql(s, filter, null, limit);
+  await checkScopes(ctx, s, filter, all);
+  // A filtered read starts after the later of its own cursor and the unfiltered one (whose reads covered every scope), or a day back.
+  const cur = await ctx.db.query("select seq from cursors where agent = $1 and view = $2 and filter_key in ('', $3)", [agent, view, key]);
+  // A view's rows are never deleted, so its seq only grows: a stored cursor past the newest seq cannot be a read position
+  // in this view, and would keep `seq > cursor` false forever.
+  const top = await read(ctx, `SELECT max(seq) AS seq FROM ${ident(s.schema)}.${ident(s.view)}`);
+  const newest = top[0]?.seq == null ? null : Number(top[0].seq);
+  const stored = cur.rows.length ? Math.max(...cur.rows.map((r) => Number(r.seq))) : null;
+  const cursor = stored !== null && (newest === null || stored > newest) ? null : stored;
+  const q = newRowsSql(s, filter, cursor, limit);
+  const raw = await read(ctx, q.text, q.values);
+  const got = parseRows(raw);
+  const last = got.rows.length ? raw[got.rows.length - 1]?.n : undefined;
+  const seq = last != null ? String(last) : cursor !== null ? String(cursor) : null;
+  return {
+    rows: got.rows,
+    // Ack this once the rows are handled; the next call with the same filter starts after it.
+    cursor: seq !== null && key ? `${seq}.${key}` : seq,
+    capped: got.cut,
+    byte_cap: SOURCE_BYTES,
+    more: got.cut || raw.length === limit,
+  };
+}
+
+const AckArgs = z.strictObject({ view: z.string().max(100), cursor: z.string().max(40) });
+
+/** Moves the caller's own cursor over a view forward to the cursor source_new returned. It never touches another agent's. */
+export async function sourceAck(input: unknown, ctx: HostApi): Promise<{ view: string; cursor: string }> {
+  const a = parse(AckArgs, input, "source_ack");
+  const agent = (await who(ctx)).key;
+  const s = pick(await streams(ctx), a.view);
+  const m = TOKEN.exec(a.cursor);
+  if (!m) throw new Error("cursor must be the cursor source_new returned");
+  // A cursor past the view's newest row is not a position in it: refuse it, so a bad ack can't wedge the read again.
+  const top = await read(ctx, `SELECT max(seq) AS seq FROM ${ident(s.schema)}.${ident(s.view)}`);
+  const newest = top[0]?.seq == null ? null : Number(top[0].seq);
+  if (newest === null || Number(m[1]) > newest) throw new Error(`cursor is past the newest row in ${a.view}; pass the cursor source_new returned`);
+  // Forward only, but a stored position already past the view's newest row (a seq reset or a foreign value) is replaced.
+  await ctx.db.query(
+    `insert into cursors (agent, view, filter_key, seq) values ($1, $2, $3, $4::bigint)
+     on conflict (agent, view, filter_key) do update set seq = case when cursors.seq > $5::bigint then excluded.seq else greatest(cursors.seq, excluded.seq) end, updated_at = now()`,
+    [agent, a.view, m[2] ?? "", m[1], newest],
+  );
+  return { view: a.view, cursor: a.cursor };
+}
