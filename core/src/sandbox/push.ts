@@ -74,14 +74,6 @@ function headElsewhere(facts: Awaited<ReturnType<PublishFacts["facts"]>>, repo: 
   return refuse("ship_fork", `that PR's head is ${s.headRepo ?? repo} \`${s.headRef ?? branch}\`, not this session's branch: nothing was pushed`);
 }
 
-/** Every agent granted one of `tools` now, kept as a holder for good: a grant retracted later (its module off) still scopes its work. */
-export async function rememberHolders(tx: Tx, ws: WorkspaceId, tools: string[]): Promise<void> {
-  await tx.query(
-    "insert into core.publish_scope_holders (workspace_id, holder_tool, agent_id) select workspace_id, connection || '.' || tool, agent_id from core.grants where workspace_id = $1 and connection || '.' || tool = any($2::text[]) on conflict do nothing",
-    [ws, tools],
-  );
-}
-
 // Scoped work (legacy security-prs.ts) publishes only where the owner said security fixes open PRs, whatever the publish
 // facts say: a task created or held, itself or an ancestor, by an agent granted a loaded module's `publish_scope` holder
 // tool. The holders and the task chain are read from core tables; `code.push` and the code host's PR writes both ask it.
@@ -93,8 +85,15 @@ export async function publishScopeRefusal(tx: Tx, ws: WorkspaceId, task: TaskId,
   const kept = (await tx.query("select holder_tool from core.publish_scopes where workspace_id = $1", [ws])).rows.map((r) => String(r.holder_tool));
   const tools = [...new Set([...scope.holderTools(), ...kept])];
   if (!tools.length) return undefined;
-  await rememberHolders(tx, ws, tools);
-  const holders = new Set((await tx.query("select agent_id from core.publish_scope_holders where workspace_id = $1 and holder_tool = any($2::text[])", [ws, tools])).rows.map((r) => String(r.agent_id)));
+  // Granted now, or ever granted while the rule was declared (a retracted grant still scopes its holder's work).
+  const holders = new Set(
+    (
+      await tx.query(
+        "select agent_id from core.grants where workspace_id = $1 and connection || '.' || tool = any($2::text[]) union select agent_id from core.publish_scope_holders where workspace_id = $1 and holder_tool = any($2::text[])",
+        [ws, tools],
+      )
+    ).rows.map((r) => String(r.agent_id)),
+  );
   if (!holders.size) return undefined;
   const seen = new Set<string>();
   for (let id: string | null = task; id; ) {

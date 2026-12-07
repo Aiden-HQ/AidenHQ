@@ -16,7 +16,6 @@ import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 // answer delivered (`status`).
 
 const SHA = /^[0-9a-f]{40}$/;
-const ZERO = "0".repeat(40);
 const MARK = /^AidenHQ-Merge: [0-9a-f-]{36}$/;
 const repoArg = z.string().min(3).max(201).describe("owner/repo");
 const number = z.number().int().min(1).max(9_999_999_999);
@@ -123,7 +122,7 @@ async function baseInUse(gh: GitHub, owner: string, name: string, branch: string
   return z.array(z.unknown()).parse(await gh.get(`/repos/${owner}/${name}/pulls`, { state: "open", per_page: 1, base: branch })).length > 0;
 }
 
-const AsyncMerge = z.looseObject({ status: z.string(), details: z.looseObject({ message: z.string().optional() }).optional() });
+const AsyncMerge = z.looseObject({ status: z.string() });
 
 /**
  * The merge-queue request GitHub still holds for this head, read on its own GET: why the PR waits, or undefined when there
@@ -135,13 +134,14 @@ async function queueRequest(gh: GitHub, ctx: HostApi, owner: string, name: strin
   const uuid = typeof rows[0]?.uuid === "string" ? rows[0].uuid : undefined;
   if (!uuid) return undefined;
   const r = await gh.raw(`/repos/${owner}/${name}/pulls/${number}/merge-async/${encodeURIComponent(uuid)}`);
-  const settled = async () => void (await ctx.db.query("delete from queue_requests where repo = $1 and number = $2 and head = $3", [repo, number, head]));
+  // Only the request read here is retired: one asked since (a new uuid) stays.
+  const settled = async () => void (await ctx.db.query("delete from queue_requests where repo = $1 and number = $2 and head = $3 and uuid = $4", [repo, number, head, uuid]));
   if (r.status === 404) return void (await settled());
   if (r.status >= 300) throw new Error(`GitHub ${r.status} reading the merge-queue request for ${repo}#${number}`);
-  const got = AsyncMerge.parse(JSON.parse(r.body));
-  if (got.status === "pending") return `GitHub is still putting it in the merge queue (request ${uuid})`;
-  if (got.status === "failed") return void (await settled());
-  return `GitHub ${got.status === "merged" ? "merged it" : "put it in the merge queue"} (request ${uuid})`;
+  if (AsyncMerge.parse(JSON.parse(r.body)).status === "pending") return `GitHub is still putting it in the merge queue (request ${uuid})`;
+  // Settled (queued, merged or refused): the PR's own state says the rest, and a PR taken out of the queue may enter again.
+  await settled();
+  return undefined;
 }
 
 async function defaultBranch(gh: GitHub, owner: string, name: string): Promise<string> {
@@ -200,19 +200,22 @@ const branchInput = z.object({
   repo_id: z.string().optional().describe("Set by the code host"),
 });
 // The compare-and-delete: GitHub deletes the ref only while it is still at `beforeOid`.
-const UPDATE_REFS = "mutation($input: UpdateRefsInput!) { updateRefs(input: $input) { clientMutationId } }";
+// One ref, from scalar variables: the request can name no other ref than the one checked.
+const UPDATE_REFS = 'mutation($repo: ID!, $ref: GitRefname!, $before: GitObjectID!) { updateRefs(input: { repositoryId: $repo, refUpdates: [{ name: $ref, beforeOid: $before, afterOid: "0000000000000000000000000000000000000000" }] }) { clientMutationId } }';
 
 const SWEEP_PAGE = 100;
 
 export const codehostReads: Record<string, Read> = {
   branch_sweep: read(
-    "The branches of a repository the sweep may delete: each a closed or merged pull request's head branch still at that PR's head, in this repository, not the default branch, used by no open pull request, in a repository that deletes head branches on merge. Delete each with branch_delete at its `tip`.",
-    z.object({ repo: repoArg }),
+    "The branches of a repository the sweep may delete, a hundred at a time by name (ask again with `after: next` for the rest): each a closed or merged pull request's head branch still at that PR's head, in this repository, not the default branch, used by no open pull request, in a repository that deletes head branches on merge. Delete each with branch_delete at its `tip`.",
+    z.object({ repo: repoArg, after: z.string().max(255).optional().describe("The `next` of the previous page") }),
     async (a, { gh }) => {
       const { owner, name } = splitRepo(a.repo);
-      const all = sweepable(await sweepView(gh, owner, name));
-      // The first hundred; the rest come up on a later sweep, once these are gone.
-      return { branches: all.slice(0, SWEEP_PAGE), more: all.length > SWEEP_PAGE };
+      const all = sweepable(await sweepView(gh, owner, name))
+        .filter((b) => a.after === undefined || b.branch > a.after)
+        .sort((x, y) => (x.branch < y.branch ? -1 : x.branch > y.branch ? 1 : 0));
+      const page = all.slice(0, SWEEP_PAGE);
+      return { branches: page, ...(all.length > SWEEP_PAGE ? { next: page.at(-1)?.branch } : {}) };
     },
   ),
   pr_state: read(
@@ -371,7 +374,7 @@ export const codehostWrites: Record<string, Write> = {
     branchInput,
     async (a) => {
       if (!a.tip || !a.ref || !a.repo_id) throw new Refused("the deletion was not checked: ask for it again");
-      return { requests: [request("POST", "/graphql", { query: UPDATE_REFS, variables: { input: { repositoryId: a.repo_id, refUpdates: [{ name: a.ref, beforeOid: a.tip, afterOid: ZERO }] } } })] };
+      return { requests: [request("POST", "/graphql", { query: UPDATE_REFS, variables: { repo: a.repo_id, ref: a.ref, before: a.tip } })] };
     },
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
@@ -434,7 +437,7 @@ const QueueAsk = z.object({ repo: z.string(), number: z.number().int(), head: z.
 const Accepted = z.looseObject({ details: z.looseObject({ uuid: z.string().min(1).max(100) }) });
 const Merged = z.looseObject({ sha: z.string(), merged: z.literal(true) });
 const Changed = z.object({ repo: z.string(), number: z.number().int(), head: z.string().optional(), base: z.string().optional() });
-export const PR_CHANGED = "codehost.pr_changed";
+const PR_CHANGED = "codehost.pr_changed";
 
 /**
  * The fleet's own PR changes, said at once (`codehost.pr_changed`), so a subscriber re-rounds without waiting for the change

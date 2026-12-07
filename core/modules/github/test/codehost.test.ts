@@ -300,9 +300,9 @@ test("a branch is deleted only at the tip it was decided on, never the default b
   expect(await del("agent/3/base")).toMatchObject({ kind: "refused", why: expect.stringContaining("based on") });
   expect(await del("agent/3/fix", TIP)).toMatchObject({ kind: "ok" });
   expect(await del("agent/3/fix#2")).toMatchObject({ kind: "ok" });
-  expect(sent(w).map((r) => z.object({ variables: z.object({ input: z.unknown() }) }).parse(json(r)).variables.input)).toEqual([
-    { repositoryId: "R_1", refUpdates: [{ name: "refs/heads/agent/3/fix", beforeOid: TIP, afterOid: "0".repeat(40) }] },
-    { repositoryId: "R_1", refUpdates: [{ name: "refs/heads/agent/3/fix#2", beforeOid: TIP, afterOid: "0".repeat(40) }] },
+  expect(sent(w).map((r) => json(r).variables)).toEqual([
+    { repo: "R_1", ref: "refs/heads/agent/3/fix", before: TIP },
+    { repo: "R_1", ref: "refs/heads/agent/3/fix#2", before: TIP },
   ]);
   // A push after the last read: GitHub's compare refuses, and the write fails rather than reading as done.
   stale = true;

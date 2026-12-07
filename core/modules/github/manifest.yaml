@@ -113,10 +113,11 @@ connections:
       - status: [422]
         error: No commits between|A pull request already exists
         doc: https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request
-      # A compare-and-delete GitHub refused (the branch moved, or is gone) answers 200 with errors and deletes nothing.
+      # A GraphQL write GitHub refused (a compare-and-delete whose branch moved or is gone) answers 200 with top-level errors
+      # and changes nothing.
       - status: [200]
-        error: '^\{"data":\{"updateRefs":null\},"errors":\['
-        doc: https://docs.github.com/en/graphql/reference/mutations#updaterefs
+        error: '"errors"\s*:\s*\['
+        doc: https://docs.github.com/en/graphql/guides/forming-calls-with-graphql#the-graphql-endpoint
     sends:
       pr_open:
         recheck: true
@@ -190,16 +191,15 @@ connections:
           routes:
             - POST /graphql
           member:
-            - { arg: repo_id, at: /variables/input/repositoryId, required: true }
-            - { arg: ref, at: /variables/input/refUpdates/0/name, required: true }
-            - { arg: tip, at: /variables/input/refUpdates/0/beforeOid, required: true }
+            - { arg: repo_id, at: /variables/repo, required: true }
+            - { arg: ref, at: /variables/ref, required: true }
+            - { arg: tip, at: /variables/before, required: true }
           only: { body: [query, variables] }
           fixed:
-            /query: "mutation($input: UpdateRefsInput!) { updateRefs(input: $input) { clientMutationId } }"
-            /variables/input/refUpdates/0/afterOid: "0000000000000000000000000000000000000000"
+            /query: 'mutation($repo: ID!, $ref: GitRefname!, $before: GitObjectID!) { updateRefs(input: { repositoryId: $repo, refUpdates: [{ name: $ref, beforeOid: $before, afterOid: "0000000000000000000000000000000000000000" }] }) { clientMutationId } }'
           allowed:
-            /variables/input/refUpdates/0/name: ["refs/heads/.+"]
-            /variables/input/refUpdates/0/beforeOid: ["[0-9a-f]{40}"]
+            /variables/ref: ["refs/heads/.+"]
+            /variables/before: ["[0-9a-f]{40}"]
       github_issue_comment:
         signs: body
         verify:

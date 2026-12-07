@@ -13,3 +13,13 @@ create table core.publish_scope_holders (
   agent_id uuid not null,
   primary key (workspace_id, holder_tool, agent_id)
 );
+-- Every grant of a declared holder tool is remembered as it is made, whichever path grants it.
+create function core.remember_publish_scope_holder() returns trigger language plpgsql as $$
+begin
+  insert into core.publish_scope_holders (workspace_id, holder_tool, agent_id)
+  select new.workspace_id, s.holder_tool, new.agent_id from core.publish_scopes s
+  where s.workspace_id = new.workspace_id and s.holder_tool = new.connection || '.' || new.tool
+  on conflict do nothing;
+  return new;
+end $$;
+create trigger grants_publish_scope_holders after insert on core.grants for each row execute function core.remember_publish_scope_holder();

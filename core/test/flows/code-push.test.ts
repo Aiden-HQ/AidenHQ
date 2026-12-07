@@ -322,12 +322,10 @@ for (const off of [false, true])
 test(`security work publishes only where security fixes open PRs${off ? ", also while the module that declared the rule is off" : ""}`, async () => {
   const r = await setup({ securityPrs: (repo) => (repo === "local/instance" ? true : false), ...(off ? { holders: [] } : {}) });
   const sec = await r.x.agent("security-watch");
-  if (off) {
-    // The rule and its holder as the security module left them when it last loaded; with it off, no loaded module names
-    // the rule and its seeded grant is gone.
-    await r.x.db.owner.pool.query("insert into core.publish_scopes (workspace_id, module, holder_tool) values ($1, 'security', 'security.finding_verdict')", [r.x.ws]);
-    await r.x.db.owner.pool.query("insert into core.publish_scope_holders (workspace_id, holder_tool, agent_id) values ($1, 'security.finding_verdict', $2)", [r.x.ws, sec]);
-  } else await r.x.tx((x) => grant(x, sec, "security", "finding_verdict"));
+  // The rule as the security module declared it when it last loaded; off, no loaded module names it and its grant is retracted.
+  if (off) await r.x.db.owner.pool.query("insert into core.publish_scopes (workspace_id, module, holder_tool) values ($1, 'security', 'security.finding_verdict')", [r.x.ws]);
+  await r.x.tx((x) => grant(x, sec, "security", "finding_verdict"));
+  if (off) await r.x.db.owner.pool.query("delete from core.grants where workspace_id = $1 and agent_id = $2", [r.x.ws, sec]);
   const p = await pusher(r);
   // A child of a task the security agent created: security work, whoever does it.
   const parent = await r.x.tx((x) => createTask(x, { title: "finding", assignee: { agent: p.agent }, by: { kind: "agent", agent: sec, attempt: AttemptId.parse("a-1") }, authority: "owner" }));
