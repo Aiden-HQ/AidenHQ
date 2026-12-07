@@ -26,12 +26,17 @@ function setup(exec: (args: string[]) => Promise<string>) {
 const dockerDown = async (): Promise<string> => {
   throw Object.assign(new Error("docker run --rm --pull never failed: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"), { stdout: "", killed: false });
 };
-const healthyProbe = async (): Promise<string> => "null"; // PROBE's stdout: no checks
+// The probe's answer now goes in a file (one-shot.ts), so a healthy run writes PROBE's `null` there and prints nothing.
+const healthyProbe = (args: string[]): Promise<string> => {
+  const env = args[args.indexOf("-e") + 1]!;
+  writeFileSync(env.slice(env.indexOf("=") + 1), "null");
+  return Promise.resolve("");
+};
 
 describe("a probe that couldn't run", () => {
   it("opens no incident, reads unknown, not unhealthy, and a later probe returns it to healthy", async () => {
     let down = true;
-    const p = setup((args) => (args[0] === "run" ? (down ? dockerDown() : healthyProbe()) : Promise.reject(new Error("no docker"))));
+    const p = setup((args) => (args[0] === "run" ? (down ? dockerDown() : healthyProbe(args)) : args[0] === "wait" ? Promise.resolve("0") : Promise.reject(new Error("no docker"))));
     await healthTick(p, quiet);
     // The platform fault: no per-app incident, and the app is unknown (the containers' own reading would fail too).
     expect(p.store.openIncident("notes")).toBeUndefined();
@@ -48,7 +53,7 @@ describe("a probe that couldn't run", () => {
 
   it("leaves an existing incident as it is and starts no rollback streak", async () => {
     let down = false;
-    const p = setup((args) => (args[0] === "run" ? (down ? dockerDown() : healthyProbe()) : Promise.reject(new Error("no docker"))));
+    const p = setup((args) => (args[0] === "run" ? (down ? dockerDown() : healthyProbe(args)) : args[0] === "wait" ? Promise.resolve("0") : Promise.reject(new Error("no docker"))));
     await healthTick(p, quiet);
     // An auto-deployed app whose earlier, app-side failures the watch is counting; the fault must not extend that streak.
     p.store.addDeploy({ app: "notes", sha: "b".repeat(40), images_json: "[]", by: "auto-deploy", at: Date.now() - 60_000, status: "healthy", detail: "" });
@@ -80,6 +85,22 @@ describe("the daemon check doesn't depend on how the failure reads", () => {
     await healthTick(p, quiet);
     expect(p.store.openIncident("notes")).toMatchObject({ kind: "unhealthy", detail: expect.stringMatching(/^health probe failed: connection-refused/) });
   });
+});
+
+it("a failed `wait` with the helper still present is a platform fault, even when the daemon answers `version`", async () => {
+  // The runner sees `wait` lose its connection and `inspect` still find the container: the helper may be running, so this is
+  // not the app's outage. The daemon answering `version` afterwards must not turn it into one: the runner already decided.
+  const p = setup(async (args) => {
+    if (args[0] === "run") return healthyProbe(args);
+    if (args[0] === "wait") throw new Error("docker wait failed: socket hang up");
+    if (args[0] === "inspect") return "{}";
+    return "29.10.1"; // `version --format`: the daemon is up
+  });
+  await healthTick(p, quiet);
+  expect(p.store.openIncident("notes")).toBeUndefined();
+  const row = await p.status(p.find("notes"));
+  expect(row).toMatchObject({ state: "unknown", healthy: false });
+  expect(row.state_reason).toMatch(/^probe could not run: docker wait failed: .*socket hang up/);
 });
 
 describe("app-side failures still raise their incidents", () => {

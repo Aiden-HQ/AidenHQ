@@ -16,7 +16,7 @@ import type { TasksState, Toast } from "./tasks-state";
 import { Button, Dialog, DigestRow, Kbd, Monogram, RowDrawer, buttonClass } from "./ui";
 import type { DigestItem } from "./ui/DigestList";
 import { Icon, type IconName } from "./ui/icons";
-import { addDays, ago, agoLabel, clockOpts, todayIn, when } from "./util";
+import { addDays, ago, agoLabel, clockTime, dayDate, todayIn, when } from "./util";
 import "./tasks.css";
 
 export type TasksTab = "mine" | "delegated" | "all";
@@ -456,7 +456,7 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
           {!mobile && <h1>Tasks</h1>}
           <TasksTabs tab={tab} counts={counts} />
           <span className="spacer" />
-          {tab === "delegated" && <span className={`tt-asof${t.stale ? " stale" : ""}`} title="Every lane is one snapshot of the board">As of {new Date(board.asOf).toLocaleTimeString(undefined, clockOpts())}</span>}
+          {tab === "delegated" && <span className={`tt-asof${t.stale ? " stale" : ""}`} title="Every lane is one snapshot of the board">As of {clockTime(board.asOf)}</span>}
           {tab !== "all" && <LayoutSwitch mode={mode} onChange={tab === "mine" ? setMineMode : setDelegatedMode} />}
           {tab === "all" && <button type="button" className={`btn${showDone ? " on" : ""}`} aria-pressed={showDone} onClick={() => setShowDone(!showDone)}>Done</button>}
           {!mobile && search}
@@ -533,7 +533,7 @@ function TaskDrawer({ card, board, t, section, mergeTargets, onClose, onAssign, 
     ["Assignee", owner && assignable(card) ? <AssignTrigger who={owner} open={assigning === card.id} label={`${owner.kind === "me" ? "Assign" : "Reassign"} ${card.title}, now ${shortName(owner)}`} onOpen={(a) => onAssign(card, a)} /> : owner && shortName(owner)],
     ["Project", project],
     ["Filed by", filer && shortName(filer)],
-    ["When", card.scheduled ? new Date(`${card.scheduled.date}T12:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) : when(card.createdAt)],
+    ["When", card.scheduled ? dayDate(card.scheduled.date) : when(card.createdAt)],
     ["Repeats", card.recurring && (card.recurring.paused ? "Paused" : card.recurring.nextRunAt ? `Next ${when(card.recurring.nextRunAt)}` : "Yes")],
     ["Task", <span title="The task's reference">{card.identifier}</span>],
   ];

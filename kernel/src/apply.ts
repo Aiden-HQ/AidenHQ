@@ -210,7 +210,11 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
     return inflight.get(r.id)!;
   }
   async function carry(r: Rec): Promise<Outcome> {
-    const a = r.args as { repo: string; branch: string; sha: string; files: string[] };
+    const a = r.args as { repo: string; branch: string; sha: string; files: string[]; retry?: boolean }; // as: the kernel parses a write's args against its kind's schema before the executor sees them
+    // A retry applies exactly the commit its card names (already on main, its newest generation refused): unlike a normal land,
+    // it never applies whatever main has become since. The host is told the commit, so its own exact-tip check refuses a moved
+    // main too, and only generations after this launch count.
+    const retry = a.retry === true;
     db.prepare("INSERT OR IGNORE INTO applies (record, sha) VALUES (?, ?)").run(r.id, a.sha);
     let row = get(r.id)!;
     if (!row.landed) {
@@ -222,7 +226,12 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
         // Already on main (a land whose answer was lost, or a restart before it was recorded): its diff against its own merge
         // base is empty by then, so the checks below can't be re-read; the approved commit itself is what landed, and main
         // (however far past it) is what the apply applies.
-        if (c.base === a.sha) return { landed: a.sha, already: true };
+        // A retry is the exception: its card names one commit already on main, so main must still be that commit now, or the
+        // apply would land a different one than was approved.
+        if (c.base === a.sha) {
+          if (retry && c.main !== undefined && c.main !== a.sha) return { ok: false, text: `Not applied: the instance's main moved past ${a.sha.slice(0, 9)} since the retry was filed, so the commit its card names is no longer what an apply applies; file a new apply.` };
+          return { landed: a.sha, already: true };
+        }
         // What lands is what the card showed: the same files, read again from git at the commit, never from the args alone.
         if ([...c.files].sort().join("\n") !== [...a.files].sort().join("\n")) return { ok: false, text: "Not applied: the commit no longer changes the files that were approved; it needs a new approval." };
         // And exactly what was reviewed: every text and the diff, not only the file names.
@@ -244,7 +253,10 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
       // too, and its generation is the outcome (an apply of a commit already applied adds none). A commit found already on
       // main may have been applied before this record saw it land (a lost answer, a restart): every generation counts then
       // (only one containing the commit is ever the outcome).
-      db.prepare("UPDATE applies SET landed = ?, mark = ? WHERE record = ?").run(landed, already ? 0 : generations().reduce((m, g) => Math.max(m, g.n), 0), r.id);
+      // A retry's commit was already on main before it launched, so only the generations after this launch can be its outcome
+      // (an earlier good one containing it is not this apply); any other already-landed commit counts every generation.
+      const mark = already && !retry ? 0 : generations().reduce((m, g) => Math.max(m, g.n), 0);
+      db.prepare("UPDATE applies SET landed = ?, mark = ? WHERE record = ?").run(landed, mark, r.id);
       log("apply landed", { record: r.id, sha: landed });
       row = get(r.id)!;
     }
@@ -253,7 +265,8 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
       const intent = db.prepare("UPDATE applies SET unit = ? WHERE record = ? AND unit IS NULL").run(`aidenhq-apply-${r.id}`, r.id).changes === 1;
       row = get(r.id)!;
       if (intent) {
-        await launch(row.unit!);
+        // A retry passes the commit: the host refuses a main that moved past it (ops/apply-config-work.sh's exact-tip check).
+        await launch(row.unit!, retry ? [a.sha] : undefined);
         log("apply launched", { record: r.id, unit: row.unit, sha: row.landed });
       }
     }

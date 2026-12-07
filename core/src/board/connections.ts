@@ -401,10 +401,11 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       if (attempt?.state === "ended") return { state: "ended" as const, problem: attempt.why ?? "the sign-in ended before it finished" };
       if (attempt?.state === "pending") return { state: "pending" as const };
       // The check records what it found on the row; the answer is the row, so a never-connected one isn't a problem.
-      await d.signin.check(id);
+      // A vendor's outage is not a row status (it must never read needs_connect): its answer is the check's own problem.
+      const checked = await d.signin.check(id);
       const { rows } = await store.pool.query("select status, problem from core.connections where workspace_id = $1 and name = $2", [ctx.ws, id]);
       const row = z.object({ status: z.string(), problem: z.string().nullable() }).parse(rows[0]);
-      return { state: "checked" as const, status: row.status, problem: row.problem };
+      return { state: "checked" as const, status: row.status, problem: checked.ok || !checked.outage ? row.problem : checked.problem };
     },
   });
 

@@ -216,7 +216,8 @@ const capped = (v: unknown) => capText(asText(v)).text;
  * What a writer measured on one pass: `total` is the source's own count for the scope and `fetched` the distinct records
  * the pass read. Both are recorded whenever the writer measured them, whether or not the pass finished. `finished` is true
  * only when the pass ran from the scope's start to its end, so its counters are comparable with another finished pass; a
- * pass that stopped early (budget, a resume inside a bulk edit) sets it false and still records its counters.
+ * pass that stopped early (budget, a resume inside a bulk edit) sets it false and still records its counters. A pass that
+ * declares nothing leaves it unset, and that records NULL: a dormant pass is not a cut, so no reader reads it as one.
  */
 export type Pass = { total?: number; fetched?: number; finished?: boolean; detail?: string };
 
@@ -458,9 +459,10 @@ export class SourceStore {
    * One ingest pass: records src_meta.ingest_run (rows = rows written with a difference), rethrows failures. `commit`: the
    * git HEAD a repo target was read at. The writer records the counters it measured on the pass (`pass.total`,
    * `pass.fetched`) and sets `pass.finished` only when the pass ran from its start to the scope's end; a pass that stopped
-   * early (budget, a resume inside a bulk edit) still records its counters with `finished` false. A failed pass keeps its
-   * counters NULL, so a failure is never read as a comparison. The Fleet Steward flags scopes whose last two finished
-   * passes both fetched fewer than the source's total.
+   * early (budget, a resume inside a bulk edit) still records its counters with `finished` false. A pass that leaves
+   * `finished` unset records NULL, so a dormant pass is not read as one cut short. A failed pass keeps its counters NULL,
+   * so a failure is never read as a comparison. The Fleet Steward flags scopes whose last two finished passes both fetched
+   * fewer than the source's total.
    *
    * A pass that runs past `deadlineMs` (100 minutes by default) is ended as failed, with a message naming the source, scope and
    * elapsed time, and the writer's timer re-arms as after any pass, so one wedged outbound call no longer stops that writer.
@@ -519,8 +521,8 @@ export class SourceStore {
         const core = [source, scope, started, rows, error, meta.commit || null];
         const counters = [...core, error ? null : (pass.total ?? null), error ? null : (pass.fetched ?? null)];
         const statements: [string, unknown[]][] = [
-          [`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit, total, fetched, finished, detail) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, [...counters, pass.finished === true, pass.detail?.slice(0, 200) ?? null]],
-          [`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit, total, fetched, finished) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, [...counters, pass.finished === true]],
+          [`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit, total, fetched, finished, detail) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, [...counters, pass.finished ?? null, pass.detail?.slice(0, 200) ?? null]],
+          [`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit, total, fetched, finished) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, [...counters, pass.finished ?? null]],
           [`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit, total, fetched) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, counters],
           [`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit) VALUES ($1, $2, $3, $4, $5, $6)`, core],
         ];

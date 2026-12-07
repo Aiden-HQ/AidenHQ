@@ -106,6 +106,13 @@ describe("renderer", () => {
     expect(m.slice(-5)).toEqual([BROWSER_IMAGE, "node", "-e", VIEW_SCRIPT, request]);
     expect(m).not.toContain("-i"); // the file replaces stdin: no hijacked attach through the proxy
     expect(m.join(" ")).not.toMatch(/--privileged|--cap-add|-v \/var|--volume/);
+
+    // The answer file is a second bind of its own path, no `readonly` (the helper writes it), and the request stays read-only.
+    const answer = "/repo/data/apps/.platform/.one-shot/render-abc.answer";
+    const a2 = renderArgs(`container:${ID}`, BROWSER_IMAGE, VIEW_SCRIPT, request, ["--mount", `type=bind,source=${answer},target=${answer}`]);
+    expect(a2.filter((x) => x === "--mount")).toHaveLength(2);
+    expect(a2).toContain(`type=bind,source=${answer},target=${answer}`);
+    expect(a2.slice(-5)).toEqual([BROWSER_IMAGE, "node", "-e", VIEW_SCRIPT, request]);
   });
   it("answers with the fenced snapshot, and the screenshot only when taken", () => {
     const c = viewContent(PAGE);

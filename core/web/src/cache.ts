@@ -233,7 +233,7 @@ export function useCached<T>(key: string, fetcher: () => Promise<T>, opts: { per
   const persist = opts.persist ?? true;
   const ref = useRef({ fetcher, onSignIn: opts.onSignIn });
   ref.current = { fetcher, onSignIn: opts.onSignIn };
-  const [error, setError] = useState({ key, text: "" });
+  const [error, setError] = useState({ key, text: "", at: 0 });
   const entry = useSyncExternalStore(
     useCallback((l: () => void) => subscribe(key, l), [key]),
     () => peek<T>(key),
@@ -242,10 +242,10 @@ export function useCached<T>(key: string, fetcher: () => Promise<T>, opts: { per
     async (after: boolean) => {
       try {
         await load(key, () => ref.current.fetcher(), persist, after);
-        setError({ key, text: "" });
+        setError({ key, text: "", at: 0 });
       } catch (e) {
         if (signedOut(e)) ref.current.onSignIn?.();
-        else setError({ key, text: (e as Error).message });
+        else setError({ key, text: (e as Error).message, at: Date.now() });
       }
     },
     [key, persist],
@@ -261,5 +261,5 @@ export function useCached<T>(key: string, fetcher: () => Promise<T>, opts: { per
   // Stale: loaded before this view opened (an earlier visit, or storage), until a load that lands after.
   const opened = useRef({ key, at: Date.now() });
   if (opened.current.key !== key) opened.current = { key, at: Date.now() };
-  return { data: entry?.data, stale: !!entry && (entry.at < opened.current.at || (entry.data as { stale?: unknown } | null)?.stale === true), error: error.key === key ? error.text : "", reload };
+  return { data: entry?.data, stale: !!entry && (entry.at < opened.current.at || (entry.data as { stale?: unknown } | null)?.stale === true), error: error.key === key && (!entry || entry.at <= error.at) ? error.text : "", reload };
 }

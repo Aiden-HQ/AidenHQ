@@ -102,7 +102,7 @@ export interface OAuthOptions {
   accepts?: (accessToken: string) => Promise<boolean>;
   /** How often an expired mark re-asks `accepts` (default 30 s). */
   healMs?: number;
-  /** How a device sign-in waits between polls (tests: no wait). */
+  /** How a device sign-in waits between polls and a refresh between tries (tests: no wait). */
   wait?: (ms: number) => Promise<void>;
   /** Where the token lives (default: token.json in `stateDir`): a connection with several accounts keeps one per account. */
   store?: TokenStore;
@@ -171,6 +171,11 @@ interface Endpoints {
 }
 
 const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/[\w/-]*$/;
+const VENDOR_DOWN = new Set([502, 503, 504]);
+const RETRY_WAITS = [300, 900];
+// The whole sequence, under the legacy Board's 20 s check ceiling; the first try keeps room for a slow answer.
+const RETRY_BUDGET_MS = 18_000;
+const RETRY_ATTEMPT_MIN_MS = 1_500;
 export function redirectAllowed(redirectUri: string, boardUrl = process.env.BOARD_URL ?? ""): boolean {
   if (LOOPBACK.test(redirectUri)) return true;
   const board = URL.canParse(boardUrl) ? new URL(boardUrl) : undefined;
@@ -317,7 +322,9 @@ export function oauth(o: OAuthOptions): Auth {
   };
   const token = () => current();
 
-  async function doRefresh(): Promise<StoredToken> {
+  // `retry`: whether an outage is retried. A token that has not run out is refreshed proactively with one attempt, so a
+  // still-serving token is not held past the caller's deadline; only a token that has run out waits out the retries.
+  async function doRefresh(retry = true): Promise<StoredToken> {
     const t = load();
     const endpoint = t.token_endpoint ?? o.endpoints?.token;
     const clientId = t.client_id ?? o.client?.()?.id;
@@ -333,8 +340,44 @@ export function oauth(o: OAuthOptions): Auth {
     const secret = t.client_secret ?? o.client?.()?.secret;
     if (secret) body.set("client_secret", secret);
     if (t.resource) body.set("resource", t.resource);
-    const res = await fetchImpl(endpoint, { method: "POST", body, redirect: "error", headers: { accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
-    const answer = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    // A token endpoint that is down (502, 503, 504 or no answer) is retried a few times, then named as unavailable. One
+    // budget bounds the whole sequence, so a hung endpoint costs one timeout and the caller still gets our sentence.
+    // `tried`: an answer after an ambiguous attempt (a 502, 504 or timeout may have been acted on) is not proof a
+    // refusal of the grant is final.
+    const waits = retry ? RETRY_WAITS : [];
+    const { res, answer, tried } = await (async (): Promise<{ res: Response; answer: Record<string, unknown>; tried: number }> => {
+      const deadline = Date.now() + (waits.length ? RETRY_BUDGET_MS : 15_000);
+      const unanswered = (n: number) => new AuthError(`${o.name} is unavailable: its token endpoint did not answer after ${n} tries`);
+      for (let tries = 1; ; tries++) {
+        // One budget for the whole sequence: each attempt may use what is left after the waits still owed, so a slow
+        // but live answer is kept while a hung endpoint ends in ~15 s rather than 15 s per try.
+        const future = waits.length - tries;
+        const waitsLeft = waits.slice(tries - 1).reduce((sum, ms) => sum + ms, 0);
+        const left = Math.floor(deadline - Date.now() - waitsLeft - RETRY_ATTEMPT_MIN_MS * future);
+        if (left <= 0) throw unanswered(tries - 1);
+        const signal = AbortSignal.timeout(Math.max(1, left));
+        const r = await fetchImpl(endpoint, { method: "POST", body, redirect: "error", headers: { accept: "application/json" }, signal }).catch(() => undefined);
+        // The body read is part of the attempt: a 200 whose body stalls is an endpoint that did not answer (the timeout
+        // aborts the read too), not a refusal. A body that ends and fails to parse is still an answer.
+        let answer: Record<string, unknown> | undefined;
+        let hung = false;
+        if (r && !VENDOR_DOWN.has(r.status)) {
+          try {
+            const raw = (await r.json()) as unknown;
+            answer = raw !== null && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+          } catch (err) {
+            // A body that ended but is not JSON is an answer (it fails to parse); any other read failure, the abort
+            // included, is the endpoint not answering.
+            hung = !(err instanceof SyntaxError);
+            if (!hung) answer = {};
+          }
+        }
+        if (r && !hung && answer) return { res: r, answer, tried: tries };
+        const delay = waits[tries - 1];
+        if (delay === undefined) throw new AuthError(`${o.name} is unavailable: its token endpoint ${r && !hung ? `answered ${r.status}` : "did not answer"} after ${tries} tries`);
+        await wait(Math.min(delay, Math.max(0, deadline - Date.now())));
+      }
+    })();
     // A reconnect saved a newer grant while this refresh was in flight: its answer, good or bad, is stale.
     if (token() !== t) return token()!;
     let next;
@@ -342,8 +385,11 @@ export function oauth(o: OAuthOptions): Auth {
       if (!res.ok && typeof answer.error !== "string") throw new AuthError(`${o.name} token endpoint answered ${res.status}`);
       next = parse(answer);
     } catch (err) {
-      // A refusal (invalid_grant) needs the owner; a 5xx is the vendor's and may pass. A refused refresh on a token the vendor still answers (rotated refresh token reused after a restart) is not an expiry.
-      if (res.status < 500) {
+      // A refusal (invalid_grant) needs the owner; a 5xx is the vendor's and may pass. A refused refresh on a token the vendor still answers (rotated refresh token reused after a restart) is not an expiry, and one after an ambiguous retry proves nothing about the grant.
+      // A refusal after an ambiguous retry (a 502, 504 or timeout may have rotated the token) is not proof of expiry,
+      // whichever status carried it; the SDK marks no expiry for it.
+      // A 429 is a rate limit that may pass, never a refusal: it never marks the grant expired.
+      if (res.status < 500 && res.status !== 429 && tried === 1) {
         const gone = await refused();
         // A reconnect saved a newer grant while the probe was in flight: its verdict is on the old token.
         if (token() !== t) return token()!;
@@ -357,7 +403,7 @@ export function oauth(o: OAuthOptions): Auth {
     return token()!;
   }
 
-  const refresh = (): Promise<StoredToken> => (refreshing ??= doRefresh().finally(() => (refreshing = undefined)));
+  const refresh = (retry = true): Promise<StoredToken> => (refreshing ??= doRefresh(retry).finally(() => (refreshing = undefined)));
 
   /** The vendor's endpoints and scopes: the 401 names its resource metadata (the MCP way), else the well-known paths. */
   async function discover(): Promise<Endpoints> {
@@ -559,7 +605,8 @@ export function oauth(o: OAuthOptions): Auth {
       let access = t.access_token;
       if (t.expires_at && t.expires_at - 120_000 <= Date.now()) {
         try {
-          access = (await refresh()).access_token;
+          // A token that has not run out yet is refreshed proactively: one attempt, so an outage keeps it serving.
+          access = (await refresh(t.expires_at <= Date.now())).access_token;
         } catch (err) {
           // A refused refresh is no reason to drop a token that has not run out and still answers.
           if (status.state === "expired" || t.expires_at <= Date.now()) throw err;

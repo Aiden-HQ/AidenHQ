@@ -82,7 +82,7 @@ agents:
     connections:
       apps: [ app_list, web_view, app_view ]
       # knowledge_*: reference docs mounted from the meetings knowledge_mounts setting. Notes vault: reads, owner-asked meeting-note corrections and voice notes.
-      ops_mcp?: [ obsidian_search, obsidian_read, obsidian_read_document_map, meeting_note_correct, voice_note_read, voice_note_add, knowledge_list, knowledge_index, knowledge_search, knowledge_read ]
+      ops_mcp?: [ obsidian_search, obsidian_list, obsidian_read, obsidian_read_document_map, meeting_note_correct, voice_note_read, voice_note_add, knowledge_list, knowledge_index, knowledge_search, knowledge_read ]
       glean?: read
       # Governed metrics, saved charts and dashboards. Not run_sql (raw SQL is destructive: it needs a grant naming it).
       lightdash?: read
