@@ -19,7 +19,7 @@ export const CONN = "github";
 // `publish_scope`.
 // `publish`: the install's publish settings (no computers run here: the launcher is unreachable), so PRs may open.
 // `review`: the AI reviewer, run between a destructive write's intent and its send (default: approve).
-export async function githubWorld(o: { stubs?: Record<string, { manifest: string; main?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean }; review?: () => Promise<void> } = {}) {
+export async function githubWorld(o: { stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean }; review?: () => Promise<void> } = {}) {
   const vendor = await fakeHttp();
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-github-"));
@@ -35,6 +35,10 @@ export async function githubWorld(o: { stubs?: Record<string, { manifest: string
     mkdirSync(join(root, name, "src"), { recursive: true });
     writeFileSync(join(root, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${stub.manifest}\n`);
     if (stub.main) writeFileSync(join(root, name, "src", "main.ts"), stub.main);
+    if (stub.agent) {
+      mkdirSync(join(root, name, "agents", stub.agent), { recursive: true });
+      writeFileSync(join(root, name, "agents", stub.agent, "AGENTS.md"), "A stand-in agent.\n");
+    }
   }
   writeFileSync(join(dir, "src", "test-main.ts"), `import { github } from "./main.ts";\nexport default github({ rest: ${JSON.stringify(vendor.url)} });\n`);
   const h = await hostWorld({

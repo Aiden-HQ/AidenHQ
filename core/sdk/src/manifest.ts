@@ -156,6 +156,9 @@ const Tools = z.strictObject({
   // Read tools that, called with no `account`, run across every connected account (the kernel binds each one).
   sweep: z.array(ToolName).optional(),
   review: z.record(z.string(), z.union([z.enum(["owner", "none"]), settingsRef])).optional(),
+  // Destructive tools gated in code by their own deterministic check, made again right before sending (product-only;
+  // `sends.<tool>.recheck: true`): a module that lists one under its own `calls` may make it with no agent and no review.
+  gated: z.array(ToolName).optional(),
 });
 
 const Connection = z
@@ -200,8 +203,9 @@ const Connection = z
     for (const [t, send] of Object.entries(c.sends)) {
       if (send.recheck && c.transport.kind !== "http") ctx.addIssue({ code: "custom", path: ["sends", t, "recheck"], message: "recheck runs before an http plan is sent: only an http connection's tool can declare it" });
     }
-    const { read, write, destructive, named = [], review = {} } = c.tools;
+    const { read, write, destructive, named = [], review = {}, gated = [] } = c.tools;
     const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
+    for (const t of gated) if (!destructive.includes(t) || c.sends?.[t]?.recheck !== true) fail(["tools", "gated"], `gated tool ${t} must be destructive and declare sends.${t}.recheck: true`);
     const lists = { read, write, destructive };
     const where = new Map<string, string[]>();
     for (const [access, tools] of Object.entries(lists)) for (const t of tools) where.set(t, [...(where.get(t) ?? []), access]);
@@ -627,6 +631,7 @@ export type Manifest = z.infer<typeof Manifest>;
 
 export const PRODUCT_ONLY = [
   "connections.<name>.tools.review: none | owner",
+  "connections.<name>.tools.gated",
   "connections.<name>.returns: trusted",
   "connections.<name>.channel",
   "connections.<name>.attests: true",
@@ -644,6 +649,7 @@ function productOnlyUses(m: Manifest): string[] {
   const out: string[] = [];
   for (const [c, def] of Object.entries(m.connections ?? {})) {
     for (const [t, v] of Object.entries(def.tools.review ?? {})) if (v === "none" || v === "owner") out.push(`connections.${c}.tools.review.${t}: ${v}`);
+    if (def.tools.gated?.length) out.push(`connections.${c}.tools.gated`);
     if (def.returns === "trusted") out.push(`connections.${c}.returns: trusted`);
     if (def.channel) out.push(`connections.${c}.channel`);
     if (def.attests === true) out.push(`connections.${c}.attests: true`);
