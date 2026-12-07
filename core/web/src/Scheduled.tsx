@@ -10,7 +10,7 @@ import { QueryPage } from "./QueryPage";
 import { useEvents } from "./events";
 import { SkeletonLines } from "./Skeleton";
 import { cronText } from "./settings-format";
-import { agoLabel, clockOpts } from "./util";
+import { agoLabel, runTime } from "./util";
 import { EmptyState, PageHeader, Tag } from "./ui";
 import { ScheduleField } from "./ScheduleField";
 import { cap } from "./format";
@@ -18,7 +18,6 @@ import "./settings.css";
 import "./modules.css";
 import "./library.css";
 
-const at = (iso: string) => new Date(iso).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", ...clockOpts() });
 const message = (e: unknown) =>
   e instanceof HttpStatusError && e.code === "stale_base" ? "This schedule changed elsewhere. It now shows the latest." : e instanceof Error ? e.message : String(e);
 
@@ -96,7 +95,7 @@ function ScheduleRow({ r, stale, reload, onSignIn }: { r: ScheduledRow; stale: b
           {r.paused && <Tag tone="needs">Paused</Tag>}
         </h3>
         <span className="sched-when">{cap(cronText(r.cron))} · {r.tz}</span>
-        <span className="sched-next">{r.paused ? "Paused: it won't run until you resume it." : r.nextRunAt ? `Next run ${at(r.nextRunAt)}` : "No run scheduled"}</span>
+        <span className="sched-next">{r.paused ? "Paused: it won't run until you resume it." : r.nextRunAt ? `Next run ${runTime(r.nextRunAt, r.tz)}` : "No run scheduled"}</span>
       </div>
       <div className="sched-last" aria-label="Last due">
         {r.lastRunAt ? <span className="sched-last-at" title="The last time this schedule came due. A paused schedule skips its slots.">Last due {agoLabel(r.lastRunAt)}</span> : <span className="none">Hasn't come due yet</span>}

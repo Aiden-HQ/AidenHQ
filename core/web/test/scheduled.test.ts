@@ -132,6 +132,12 @@ describe("Scheduled", () => {
     expect(el.querySelector(".sched-preview")?.textContent).not.toContain("No preview");
   });
 
+  it("names the schedule's own time zone for the next run, and shows a step that restarts each hour as its line", async () => {
+    const { el } = await mount(() => reply(200, { revision: "r3", rev: {} }), [{ ...row, tz: "Asia/Dubai", nextRunAt: "2026-12-08T04:00:00Z", cron: "*/45 * * * *" }]);
+    expect(el.querySelector(".sched-next")?.textContent).toContain("8:00");
+    expect(el.querySelector(".sched-when")?.textContent).toContain("*/45 * * * *");
+  });
+
   it("saves a change on the revision the draft began with, even after another tab's save refreshed the row", async () => {
     const current = { rows: [row] };
     const { el, posts } = await mount(() => reply(409, { code: "stale_base", why: "changed" }), [row], current);
