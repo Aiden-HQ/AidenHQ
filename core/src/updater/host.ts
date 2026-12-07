@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeDaemon, replaceOldCap } from "./daemon.ts";
 import { CoreManifest } from "./decide.ts";
-import type { ModuleServiceSpec } from "../kinds/index.ts";
+import { serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
 import { HEADER, PROJECT, Paths, UID, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
 import { PLACED_RESOLV, placedResolv, placeModuleServices, volumeOwners } from "./module-services.ts";
@@ -273,7 +273,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
   }
 
   // Seed the kernel's own secrets, provision the container-mounted vault files, learn the workspace an adapter needs, write the compose file and the manifest it is for.
-  async function render(release: CoreManifest, exposure: Exposure, enabled: string[], launcher: boolean, front: Front | undefined, env: Record<string, Record<string, string>> = {}, modules: ModuleServiceSpec[] = []) {
+  async function render(release: CoreManifest, exposure: Exposure, enabled: string[], launcher: boolean, front: Front | undefined, env: Record<string, Record<string, string>> = {}, modules: ModuleServiceSpec[] = [], seen?: boolean) {
     seedSecrets(paths, ["auth_secret"]);
     const plan = provisionPlan(release, enabled);
     if (plan.gate || plan.adapters.length || plan.generated.length || plan.empty.length || plan.shared.length) {
@@ -288,8 +288,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     // Everything is rendered first (renderCompose can refuse), then written: a refused render leaves the files of the running release alone.
     // A module's own containers: runsc where the host has it. Their data folders exist (world-writable: the image's user is the module's
     // own, whoever that is, and the folder is bind-mounted into that one container) before compose could make them root's.
-    const runsc = modules.length ? await hasRunsc() : false;
-    renderedRunsc = modules.length ? runsc : undefined;
+    const runsc = modules.length ? (seen ?? (await hasRunsc())) : false;
     const placed = placeModuleServices(modules, { paths, runsc, log: null });
     if (placed.resolv) {
       mkdirSync(dirname(placedResolv(paths)), { recursive: true });
@@ -362,10 +361,14 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     const runsc = await hasRunsc();
     if (renderedRunsc !== undefined && renderedRunsc === runsc) return;
     const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
-    await render(running, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, modules);
-    renderedRunsc = undefined;
-    const names = Object.keys(placeModuleServices(modules, { paths, runsc, log: null }).services);
+    // One reading of the runtimes renders the file and picks what starts and what goes; it counts as made only once all of it is done.
+    await render(running, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, modules, runsc);
+    const placed = placeModuleServices(modules, { paths, runsc, log: null });
+    const names = Object.keys(placed.services);
     if (names.length) await ok([...compose, "up", "-d", ...names], "placing the module services");
+    // A third-party service the host can no longer sandbox is stopped and removed, as a render without it would (never the rest of the project).
+    const off = placed.disabled.map((d) => serviceName(d.module, d.service));
+    if (off.length) await ok([...compose, "rm", "-sf", ...off], "removing the module services the host cannot sandbox");
     renderedRunsc = runsc;
   }
 

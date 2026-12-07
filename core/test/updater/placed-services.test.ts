@@ -178,5 +178,10 @@ test("services placed without runsc are placed again once the host has it, only 
   expect(ups()).toHaveLength(3);
   await h.reconcilePlacement();
   expect(ups()).toHaveLength(3);
-  expect(Object.keys(doc(readFileSync(join(paths.opt, "compose.yaml"), "utf8")).services)).toContain(serviceName("beta", "tool"));
+  // gVisor goes again: the third-party service is stopped and removed, the rest of the project is left alone.
+  runsc = false;
+  await h.reconcilePlacement();
+  // (The first call, without gVisor, removed it too: nothing was there.)
+  expect(calls.filter((c) => c.includes(" rm "))).toEqual(Array(2).fill(`docker compose rm -sf ${serviceName("beta", "tool")}`));
+  expect(Object.keys(doc(readFileSync(join(paths.opt, "compose.yaml"), "utf8")).services)).not.toContain(serviceName("beta", "tool"));
 });
