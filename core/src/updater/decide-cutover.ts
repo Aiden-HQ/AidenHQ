@@ -27,6 +27,9 @@ export type AppHostFacts = z.infer<typeof AppHostFacts>;
 /** `aidenhq import --apps`: each legacy app's line, and the one volume the verb copies into the app's new one. */
 export const AppsPlanOut = z.object({ apps: z.array(z.object({ app: z.string(), line: z.string(), copy: z.object({ name: z.string(), kind: z.enum(["volume", "dir"]) }).loose().nullable() }).loose()) });
 export type AppsPlanOut = z.infer<typeof AppsPlanOut>;
+/** `import --archive`'s answer (the kernel's `ArchiveOut`): each item kept, by its path under the archive folder. */
+export const ArchiveOut = z.object({ archived: z.array(z.object({ path: z.string(), from: z.string(), size: z.number(), module: z.string().nullable(), tables: z.array(z.string()).optional() }).loose()) });
+export type ArchiveOut = z.infer<typeof ArchiveOut>;
 export const APP_HOST_ENV = "AIDENHQ_LEGACY_APP_HOST";
 
 /** What the host tells the importer about legacy's vault for the dry run's connections plan: its file paths (names only) and the address each
@@ -48,8 +51,6 @@ export const LocalPortOut = z.object({
   modules: z.array(z.object({ module: z.string().regex(MODULE_NAME), state: z.enum(["ported", "kept", "needs_agent"]), written: z.boolean(), apps: z.array(z.string()), agents: z.array(z.string().regex(AGENT_KEY)), line: z.string() }).loose()),
 });
 export type LocalPortOut = z.infer<typeof LocalPortOut>;
-/** Where a local module left off keeps its legacy data, under the core's data folder (the census's archive root too). */
-export const LOCAL_ARCHIVE = "legacy-archive/local-modules";
 
 export const Connections = z.record(z.string().min(1), z.strictObject({ source: z.string().min(1), account: z.string().min(1) }));
 export type Connections = z.infer<typeof Connections>;
