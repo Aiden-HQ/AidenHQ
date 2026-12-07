@@ -240,7 +240,7 @@ async function shareApp(ctx: StepCtx, app: string, s: Share, not: string[]): Pro
        on conflict (workspace_id, app) do update set
          host = coalesce(core.app_access.host, excluded.host),
          aud = case when core.app_access.host is null or core.app_access.host = excluded.host then coalesce(core.app_access.aud, excluded.aud) else core.app_access.aud end,
-         default_role = coalesce($5, core.app_access.default_role)
+         default_role = case when core.app_access.host is null or core.app_access.host = excluded.host then coalesce($5, core.app_access.default_role) else core.app_access.default_role end
        returning host, aud, default_role`,
       [ctx.ws, app, s.host, s.aud ?? null, s.default_role ?? null],
     );

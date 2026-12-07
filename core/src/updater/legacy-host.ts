@@ -246,10 +246,15 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         for (const m of Mounts.parse(JSON.parse(line))) if (m.Type === "volume" && m.Name && !out.some((v) => v.name === m.Name)) out.push({ app: app(apps[i]?.project ?? ""), name: m.Name, kind: "volume", target: m.Destination });
       });
     }
+    // A volume no container mounts names only its project: it is this checkout's when the project is one of its apps' (a
+    // container of it, or an app its compiled registry serves), never another install's of the same name.
+    const registry = join(root, "config", "apps.modules.yaml");
+    const served = new Set(z.object({ apps: z.array(z.object({ name: z.string() }).loose()).nullable().optional() }).loose().parse((existsSync(registry) ? Bun.YAML.parse(readFileSync(registry, "utf8")) : null) ?? {}).apps?.map((a) => a.name) ?? []);
+    const projects = new Set(apps.map((c) => c.project));
     const vols = await ok(["docker", "volume", "ls", "--filter", "label=com.docker.compose.project", "--format", '{{.Name}}\t{{.Label "com.docker.compose.project"}}'], "listing the apps' volumes");
     for (const line of vols.out.split("\n").filter(Boolean)) {
       const [name = "", project = ""] = line.split("\t");
-      if (ours(project) && !out.some((v) => v.name === name)) out.push({ app: app(project), name, kind: "volume", target: null });
+      if (ours(project) && (projects.has(project) || served.has(app(project))) && !out.some((v) => v.name === name)) out.push({ app: app(project), name, kind: "volume", target: null });
     }
     const kube = join(data, "apps", ".volumes");
     const real = existsSync(kube) ? realpathSync(kube) : "";

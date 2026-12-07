@@ -165,6 +165,8 @@ describe("carrying legacy's apps", () => {
     await run();
     expect(String((await i.q("select why from cutover.report where kind = 'app' and ref = 'notes'"))[0]?.why)).toContain("shared host notes.example.test: kept, the new core already shares the app at dash.example.test");
     expect(String((await i.q("select why from cutover.report where kind = 'app' and ref = 'dash'"))[0]?.why)).toContain("shared host dash.example.test: another app of the new core is shared there");
+    // A share kept at another host keeps its own default too (legacy's member does not open it).
+    expect((await i.q("select default_role from core.app_access where app = 'notes'"))[0]?.default_role).toBe("blocked");
     // The line says what landed: neither app claims a host it did not get.
     expect(String((await i.q("select why from cutover.report where kind = 'app' and ref = 'dash'"))[0]?.why)).not.toContain("carries shared at");
     expect(String((await i.q("select why from cutover.report where kind = 'app' and ref = 'notes'"))[0]?.why)).not.toContain("shared at notes.example.test");

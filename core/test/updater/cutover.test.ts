@@ -2,6 +2,8 @@
 // the state a real host would (units enabled and running, the freeze marker, the warehouse's read-only default, the vault),
 // so each test checks where the host ends, not only which calls ran.
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
 import { TARGET, h, memFs } from "./world.ts";
@@ -643,6 +645,21 @@ describe("legacy host commands", () => {
     await r.host.stopAllButWarehouse(rec);
     expect(r.calls.some((c) => c[0] === "systemctl" && c.includes("disable") && c.includes("aidenhq-thp.service"))).toBe(true);
     expect(r.calls.some((c) => c[1] === "update" && c.includes("--restart=no") && c.includes("c-wh"))).toBe(false);
+  });
+
+  test("an app volume no container mounts is legacy's only when its project is one of this checkout's apps", async () => {
+    const root = mkdtempSync(join(tmpdir(), "legacy-root-"));
+    mkdirSync(join(root, "config"), { recursive: true });
+    writeFileSync(join(root, "config/apps.modules.yaml"), "apps:\n  - name: notes\n");
+    const exec: Exec = async (argv) => {
+      if (argv[0] === "docker" && argv[1] === "ps") return { code: 0, out: "", err: "" };
+      if (argv[0] === "docker" && argv[1] === "volume" && argv[2] === "ls") return { code: 0, out: "app-notes_data\tapp-notes\napp-other_data\tapp-other\napp-warehouse_pg\tapp-warehouse\n", err: "" };
+      if (argv[0] === "id") return { code: 0, out: "owner\n", err: "" };
+      if (argv[0] === "getent") return { code: 0, out: "owner:x:1000:1000::/home/owner:/bin/sh\n", err: "" };
+      return { code: 1, out: "", err: "" };
+    };
+    const host = legacyHost({ root, exec, sleep: async () => undefined });
+    expect((await host.appHost()).volumes).toEqual([{ app: "notes", name: "app-notes_data", kind: "volume", target: null }]);
   });
 
   test("a dry run's read of the warehouse never starts it", async () => {
