@@ -29,6 +29,10 @@ export type CommitInput = Pick<Page, "next" | "done" | "state" | "lost" | "measu
 // attests, which tables bulk-off keeps writing, and the injected clock.
 export type CommitCtx = { decl: ParsedSourceDecl; attests: boolean; writes(table: string): boolean; now: Date; startedAt?: Date; fetchedAt?: Date };
 
+/** A source event's identity in the log: two accounts of one connection may reuse an id, so the account is part of it. */
+export const eventSourceId = (account: string, e: { id: string; revision?: string | undefined }) =>
+  `${account ? `${encodeURIComponent(account)}/` : ""}${e.revision === undefined ? e.id : `${e.id}:${e.revision}`}`;
+
 export const subjectOf = (k: Pick<SourceKey, "source" | "account" | "scope">) => `${k.source}/${k.account}/${k.scope}`;
 
 export function capText(s: string | null, cap = TEXT_CAP): string | null {
@@ -240,11 +244,9 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
           await disposition(tx, ws, subject, { outcome: "invalid_item", why: "connection mismatch", detail: { claimed: e.connection, connection: key.connection } }, { sourceId: e.id, kind: "event" });
           continue;
         }
-        const bare = e.revision === undefined ? e.id : `${e.id}:${e.revision}`;
         const res = await append(tx, ws, {
           source: key.connection,
-          // Two accounts of one connection may reuse an id: the account is part of the event's identity.
-          sourceId: `${key.account ? `${encodeURIComponent(key.account)}/` : ""}${bare}`,
+          sourceId: eventSourceId(key.account, e),
           kind: e.kind,
           actor: { kind: "connector", connection: key.connection, externalId: e.author ?? "", attestedOwner: e.from_owner === true && ctx.attests },
           // The account is host-bound like the connection: the summons it opens is settled as that account.

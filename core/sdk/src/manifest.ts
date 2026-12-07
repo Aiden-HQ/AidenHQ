@@ -64,8 +64,9 @@ const Auth = z.union([
       authorize_params: z.record(z.string(), z.string()).optional(),
       token_in: z.literal("authed_user").optional(),
       // Fixed endpoints for a vendor that publishes no discovery metadata (GitHub's device flow, Google over http);
-      // without them they are discovered from the MCP address (RFC 9728, then RFC 8414).
-      endpoints: z.strictObject({ authorize: z.url({ protocol: /^https$/ }), token: z.url({ protocol: /^https$/ }), device: z.url({ protocol: /^https$/ }).optional() }).optional(),
+      // without them they are discovered from the MCP address (RFC 9728, then RFC 8414). `revoke` is where disconnect
+      // revokes the grant for a vendor with no RFC 7009 metadata (Slack's auth.revoke); discovery reads the standard one.
+      endpoints: z.strictObject({ authorize: z.url({ protocol: /^https$/ }), token: z.url({ protocol: /^https$/ }), device: z.url({ protocol: /^https$/ }).optional(), revoke: z.url({ protocol: /^https$/ }).optional() }).optional(),
     }),
   }),
   z.strictObject({ header: text, secret: text, prefix: z.string().optional() }),
@@ -85,7 +86,9 @@ const Transport = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("worker") }),
 ]);
 
-const Pointer = z.strictObject({ arg: text, at: text });
+// `route`: the pointer holds only on requests on this `METHOD /path` pattern (a plan that also posts other requests, such as
+// GitHub's issue then its project board); a given argument must reach at least one such request.
+const Pointer = z.strictObject({ arg: text, at: text, route: Regex.optional() });
 // `recipient` lists several pointers for a message with To, Cc and Bcc; `raw` names the JSON body field that carries a
 // `mime` message as base64url; `related` is a multipart/related upload ({ metadata, media } as base64); a `fixed` key
 // `?name` pins a query parameter.
