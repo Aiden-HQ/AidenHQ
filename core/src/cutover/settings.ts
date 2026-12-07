@@ -33,7 +33,7 @@ async function saveIfDiffers(ctx: StepCtx, subject: Subject, value: unknown): Pr
 // ---- legacy files
 
 const ModulesJson = z.array(z.object({ name: z.string(), enabled: z.boolean() }));
-const Instance = z.object({ settings: z.record(z.string(), z.unknown()).optional(), apps: z.record(z.string(), z.unknown()).optional(), teams: z.record(z.string(), z.unknown()).optional() });
+const Instance = z.object({ settings: z.record(z.string(), z.unknown()).optional(), apps: z.record(z.string(), z.unknown()).optional(), teams: z.record(z.string(), z.unknown()).nullish() });
 export const GrantsJson = z.object({
   agents: z.record(z.string(), z.object({ key: z.string(), tools: z.record(z.string(), z.array(z.string())).default({}) })).default({}),
   routine_keys: z.record(z.string(), z.string()).default({}),

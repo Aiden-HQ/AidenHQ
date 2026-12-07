@@ -30,7 +30,8 @@ export const ctxOf = (ws: WorkspaceId, ports: SettingsPorts, now: Date): KindCtx
 async function lockAll(tx: Tx, ws: WorkspaceId, keys: string[]): Promise<Map<string, Locked>> {
   // A module publish holds the declarations lock while it writes agent, grant, schedule and module rows, then seeds their
   // counters: a save of those kinds takes the same lock first, so the two never lock a row and a counter in opposite orders.
-  if (keys.some((k) => !k.startsWith("setting:"))) await tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [ws]);
+  // A teams save writes member agents and grants too (syncTeams).
+  if (keys.some((k) => !k.startsWith("setting:") || k === "setting:teams")) await tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [ws]);
   const out = new Map<string, Locked>();
   for (const key of [...keys].sort()) {
     await tx.query("insert into core.subject_revs (workspace_id, subject_key) values ($1, $2) on conflict do nothing", [ws, key]);

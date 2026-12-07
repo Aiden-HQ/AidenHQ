@@ -92,6 +92,8 @@ test("work given to the team goes to the repo's owner, else the member with cont
   const repo = await delegate("Fix the login bug in acme/api");
   expect(await assignee(x, repo)).toBe(kenji);
   expect((await x.q("select body from core.comments where task_id = $1 and kind = 'notice'", [repo]))[0]?.body).toContain("**Routed to kenji** (team engineering).");
+  // A link to the repo names it too.
+  expect(await assignee(x, await delegate("Fix https://github.com/acme/api/issues/42"))).toBe(kenji);
 
   // Continuity: Tomas finished a part of this parent, so its next part goes to him.
   const parent = await delegate("Ship the redesign");

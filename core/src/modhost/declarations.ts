@@ -678,9 +678,11 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
       // A member's own model or effort (as legacy's teams took them) is its OpenRouter pick over the template's.
       const models = AgentModels.parse(tpl.models ?? {});
       const or = models.openrouter;
+      // Only a concrete model: an effort alone over a role default (`role:…`) leaves the template's picks as they are.
+      const base = own.model ?? or?.model ?? (tpl.model.startsWith("role:") ? undefined : tpl.model);
       const picks =
-        own.model || own.reasoning_effort
-          ? { ...models, openrouter: { model: (own.model ?? or?.model ?? tpl.model).replace(/^openrouter\//, ""), effort: own.reasoning_effort ?? or?.effort ?? tpl.effort ?? "high" } }
+        (own.model || own.reasoning_effort) && base
+          ? { ...models, openrouter: { model: base.replace(/^openrouter\//, ""), effort: own.reasoning_effort ?? or?.effort ?? tpl.effort ?? "high" } }
           : models;
       for (const [field, value] of [["name", own.name ?? k], ["models", picks], ["enabled", tpl.enabled], ["handbook", handbook], ["max_parallel", own.max_parallel ?? tpl.max_parallel]] as const)
         await seed(tx, ws, { kind: "agent", agent: id, field }, value);
@@ -689,6 +691,8 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
       // Nothing beyond its template's connections: an adopted agent's own grants go.
       const held = (await tx.query("select distinct connection from core.grants where workspace_id = $1 and agent_id = $2", [ws, id])).rows.map((r) => String(r.connection));
       for (const c of held.filter((x) => !grants.some((g) => g.connection === x))) await seed(tx, ws, { kind: "grant", agent: id, connection: c }, []);
+      // Whatever was saved on it before, a member holds no more than its template: an adopted agent's other grants go now.
+      await tx.query("delete from core.grants g where g.workspace_id = $1 and g.agent_id = $2 and not exists (select 1 from core.grants t where t.workspace_id = $1 and t.agent_id = $3 and t.connection = g.connection and t.tool = g.tool)", [ws, id, tpl.id]);
     }
   }
   // A member of a team that no longer lists it, or of a team that is gone, stops (it keeps its key and history).

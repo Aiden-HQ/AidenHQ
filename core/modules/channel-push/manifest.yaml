@@ -6,16 +6,7 @@ description: Notifications on your phone and desktop, with one-tap Approve and R
 license: MIT
 requires:
   - board
-settings:
-  push_decide:
-    title: Phone approvals
-    writers:
-      - owner
-    default: all
-    values:
-      - all
-      - standard
-      - none
+# Phone approvals (`push_decide`) are the core's setting: the kernel holds the taps to it.
 setup_flows:
   - id: phone-app
     label: Phone app

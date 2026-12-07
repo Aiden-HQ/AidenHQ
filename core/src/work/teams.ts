@@ -133,7 +133,10 @@ function decisionText(team: string, repos: string[], w: Weights, scored: Scored[
 
 // Repos a project lists, named in the task's text as owner/name.
 async function namedRepos(tx: Tx, ws: WorkspaceId, text: string): Promise<string[]> {
-  const said = new Set([...text.matchAll(/(?<![\w./-])([\w.-]+\/[\w.-]+)(?![\w/-])/g)].map((m) => (m[1] ?? "").toLowerCase().replace(/\.$/, "")));
+  // owner/name as a bare slug or in a code host's link (https://github.com/owner/name/...).
+  const slugs = [...text.matchAll(/(?<![\w./-])([\w.-]+\/[\w.-]+)(?![\w/-])/g)].map((m) => m[1] ?? "");
+  const links = [...text.matchAll(/https?:\/\/[\w.-]+\/([\w.-]+\/[\w.-]+)/g)].map((m) => m[1] ?? "");
+  const said = new Set([...slugs, ...links].map((r) => r.toLowerCase().replace(/\.(git)?$/, "")));
   if (!said.size) return [];
   const { rows } = await tx.query("select distinct lower(r) as r from core.projects p, unnest(p.repos) r where p.workspace_id = $1", [ws]);
   return rows.map((r) => String(r.r)).filter((r) => said.has(r)).sort();
@@ -159,7 +162,7 @@ export async function routeTo(tx: Tx, ws: WorkspaceId, agent: AgentId, t: { titl
     `select m.id, m.key, m.max_parallel,
        (select count(*)::int from core.tasks x where x.workspace_id = m.workspace_id and x.assignee_agent_id = m.id and x.status in ('open', 'waiting_owner') and x.id is distinct from $5) as open,
        ($4::uuid is not null and exists (select 1 from core.tasks x where x.workspace_id = m.workspace_id and x.assignee_agent_id = m.id and (x.id = $4 or x.parent_id = $4)
-          and x.id is distinct from $5 and (x.status in ('open', 'waiting_owner') or x.updated_at > now() - make_interval(days => $7))))
+          and x.id is distinct from $5 and x.updated_at > now() - make_interval(days => $7)))
        or (cardinality($6::text[]) > 0 and exists (select 1 from core.tasks x where x.workspace_id = m.workspace_id and x.assignee_agent_id = m.id and x.status = 'done'
           and x.updated_at > now() - make_interval(days => $7) and lower(x.title || ' ' || x.body) like any (select '%' || r || '%' from unnest($6::text[]) r))) as continuity
      from core.agents m where m.workspace_id = $1 and m.template = $2 and m.module = $3 and m.enabled order by m.key`,
