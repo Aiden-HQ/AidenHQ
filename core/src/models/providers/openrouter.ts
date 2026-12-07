@@ -12,7 +12,9 @@ export const IGNORED_UPSTREAMS = ["sail-research"] as const;
 export const ZDR_ROUTING: Readonly<{ zdr: true; ignore: readonly string[] }> = Object.freeze({ zdr: true, ignore: Object.freeze([...IGNORED_UPSTREAMS]) });
 // OpenRouter's hosted search (its `openrouter:web_search` server tool, billed per search on the generation), on Exa, a
 // few results and at most two searches a call, so one `web.search` stays a few cents.
-const OPENROUTER_WEB_SEARCH = Object.freeze({ type: "openrouter:web_search", parameters: Object.freeze({ engine: "exa", max_results: 5, max_uses: 2 }) });
+export const OPENROUTER_WEB_SEARCH = Object.freeze({ type: "openrouter:web_search", parameters: Object.freeze({ engine: "exa", max_results: 5, max_uses: 2 }) });
+/** The most one call's searches can cost (Exa at $4 per 1,000 results, 5 results, 2 searches): what a reservation holds for them. */
+export const OPENROUTER_WEB_SEARCH_USD = (OPENROUTER_WEB_SEARCH.parameters.max_uses * OPENROUTER_WEB_SEARCH.parameters.max_results * 4) / 1000;
 export const OPENROUTER_PICKS: Picks = {
   default: { model: "~deepseek/deepseek-flash-latest", effort: "high" },
   checker: { model: "~openai/gpt-luna-latest", effort: "" },

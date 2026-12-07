@@ -436,7 +436,7 @@ export function controlServer(cfg: Config, runtime: string) {
       chmodSync(runDir(cfg.state, id), 0o700);
     }
     if (spec.kind === "session") {
-      const resume = spec.sessionJson.resumeFrom;
+      const resume = spec.sessionJson.mode === "agent" ? undefined : spec.sessionJson.resumeFrom;
       if (resume) await stageCheckpoint(id, gen, resume.sandbox, resume.checkpoint);
       writeFileSync(join(out, "session.json"), JSON.stringify(spec.sessionJson));
     }

@@ -1,6 +1,6 @@
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
-import { GENERATION, OPENROUTER, ZDR_ROUTING, type CatalogModel } from "../models/index.ts";
+import { GENERATION, OPENROUTER, OPENROUTER_WEB_SEARCH, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../models/index.ts";
 import { chargeChild, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { isMap } from "../kinds/index.ts";
@@ -117,7 +117,9 @@ const positive = (v: unknown) => (typeof v === "number" && Number.isInteger(v) &
 // The request as it goes upstream, and what it may cost: its input at the list price (bytes / 3 as tokens) plus its
 // output bound, which is always written into the body (the model's ceiling when the request sets none), so the upstream
 // never generates more than was reserved. ZDR is written last, so nothing in the body can unset it.
-function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>, p: CatalogModel): { body: Record<string, unknown>; usd: number } | Response {
+// `web`: the box may search the web as legacy's Codex did (its agent's `web_search`): the Responses `web_search` tool goes up
+// as OpenRouter's bounded hosted search, and its most cost is reserved with the call.
+function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>, p: CatalogModel, web: boolean): { body: Record<string, unknown>; usd: number } | Response {
   const body: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(parsed)) {
     if (ROUTING_FIELDS.includes(k) || k === "web_search_options") continue;
@@ -126,11 +128,14 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
   }
   const client = (t: unknown): boolean => isMap(t) && CLIENT_TOOLS[route].has(String(t["type"] ?? DEFAULT_TOOL[route]));
   // Codex groups MCP tools as a Responses `namespace` of functions: allowed when every member is one the harness runs.
-  const allowed = (t: unknown) => client(t) || (route === "responses" && isMap(t) && t["type"] === "namespace" && Array.isArray(t["tools"]) && t["tools"].every(client));
+  const search = (t: unknown) => web && route === "responses" && isMap(t) && t["type"] === "web_search";
+  const allowed = (t: unknown) => client(t) || search(t) || (route === "responses" && isMap(t) && t["type"] === "namespace" && Array.isArray(t["tools"]) && t["tools"].every(client));
   const tools = body["tools"];
   if (tools !== undefined && (!Array.isArray(tools) || !tools.every(allowed))) {
     return error(403, "not_allowed", "only tools the harness runs itself may be sent: a vendor's own tool is billed outside the call's reservation");
   }
+  const searches = Array.isArray(tools) && tools.some(search);
+  if (searches && Array.isArray(tools)) body["tools"] = tools.map((t) => (search(t) ? OPENROUTER_WEB_SEARCH : t));
   const field = OUTPUT_FIELD[route];
   const given = route === "chat/completions" ? (body["max_completion_tokens"] ?? body["max_tokens"]) : body[field];
   // A bound the harness set must be one the upstream accepts; absent, the model's listed ceiling is written.
@@ -140,12 +145,12 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
   body[field] = out;
   if (route === "responses") body["store"] = false;
   body["provider"] = ZDR_ROUTING;
-  return { body, usd: (Math.ceil(Buffer.byteLength(raw) / 3) * p.in + out * p.out) / 1e6 };
+  return { body, usd: (Math.ceil(Buffer.byteLength(raw) / 3) * p.in + out * p.out) / 1e6 + (searches ? OPENROUTER_WEB_SEARCH_USD : 0) };
 }
 
 // `env` is the session's envelope and `models` its allowed list, both from the sandbox's own record; null (a model check):
 // any model the install's list prices.
-export async function forwardModel(call: { env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request }, d: GatewayDeps): Promise<Response> {
+export async function forwardModel(call: { env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; web?: boolean }, d: GatewayDeps): Promise<Response> {
   const { env, models, route, req } = call;
   const raw = await req.text();
   let parsed: unknown;
@@ -162,7 +167,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   if (listed === "unlisted") return error(400, "model_not_allowed", `OpenRouter lists no model ${model}`);
   // Before the list loads there is no known output ceiling to send: the harness retries shortly.
   if (listed === "cold") return error(503, "prices_loading", "the model list is still loading; retry shortly");
-  const prepared = prepare(route, raw, parsed, listed);
+  const prepared = prepare(route, raw, parsed, listed, call.web === true);
   if (prepared instanceof Response) return prepared;
   const { body, usd } = prepared;
   const sse = body["stream"] === true;

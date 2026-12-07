@@ -1,7 +1,7 @@
 // The fake Harness the runner tests use in place of a model: it runs the script at the end of the prompt. A resumed session ignores
 // the script and dumps what it was restored to.
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
@@ -74,6 +74,14 @@ async function model(kernelUrl: string, token: string, name: string, deadline: D
 const harness: Harness = {
   name: "codex",
   async run(spec, o) {
+    // An agent run: what the turn was given, and a thread kept in its home as Codex keeps one.
+    if (spec.mode === "agent") {
+      const skills = existsSync(join(o.stateDir, "skills")) ? readdirSync(join(o.stateDir, "skills")) : [];
+      writeFileSync(join(OUT, "agent.json"), JSON.stringify({ resume: o.resume, prompt: o.prompt, home: o.stateDir, workdir: o.workdir, handbook: readFileSync(join(o.stateDir, "AGENTS.md"), "utf8"), skills }));
+      const thread = o.resume ?? `thread-${Date.now()}`;
+      if (!o.resume) saveSession(o.stateDir, thread);
+      return { exit: "done", final: "agent said", session: thread };
+    }
     if (o.resume) {
       if (existsSync(join(o.stateDir, "hold-resume")) && !(await latch(readFileSync(join(o.stateDir, "hold-resume"), "utf8"), o.abort))) return { exit: "failed", final: "", session: o.resume };
       const status = git(o.workdir, "status", "--porcelain").stdout;

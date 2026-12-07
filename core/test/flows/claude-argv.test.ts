@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { SessionSpec } from "../../launcher/protocol.ts";
+import type { CodeSessionSpec } from "../../launcher/protocol.ts";
 import { claude, claudeArgv, claudeEnv } from "../../image/runner/harness-claude.ts";
 import { lineSink, loadSession, redact, saveSession } from "../../image/runner/harness.ts";
 
@@ -10,7 +10,7 @@ const tmp = mkdtempSync(join(tmpdir(), "claude-harness-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
 test("the claude harness takes its prompt and steering as stream-json lines, echoed when consumed", () => {
-  const argv = claudeArgv({ model: "m", effort: "high" } as SessionSpec, "/s/mcp.json", "sess-1");
+  const argv = claudeArgv({ model: "m", effort: "high" } as CodeSessionSpec, "/s/mcp.json", "sess-1");
   expect(argv.slice(0, 2)).toEqual(["claude", "-p"]);
   expect(argv.join(" ")).toContain("--input-format stream-json --output-format stream-json --replay-user-messages");
   expect(argv.join(" ")).toContain("--resume sess-1");
@@ -19,12 +19,12 @@ test("the claude harness takes its prompt and steering as stream-json lines, ech
 // The agent's skills sit in CLAUDE_CONFIG_DIR/skills, which Claude Code lists only from the `user` setting source (claude-check.ts
 // proves that against the pinned CLI); no project source, so the repo's own .claude settings are never read.
 test("the claude harness reads the user setting source only, so its installed skills reach the model", () => {
-  const argv = claudeArgv({ model: "m", effort: "high" } as SessionSpec, "/s/mcp.json", null);
+  const argv = claudeArgv({ model: "m", effort: "high" } as CodeSessionSpec, "/s/mcp.json", null);
   expect(argv[argv.indexOf("--setting-sources") + 1]).toBe("user");
 });
 
 test("the claude harness runs in bypass mode as root too, and reaches only the kernel's gateway with the box token", () => {
-  const env = claudeEnv({ PATH: "/bin" }, { kernelUrl: "http://k:8200" } as SessionSpec, "/s", "tok");
+  const env = claudeEnv({ PATH: "/bin" }, { kernelUrl: "http://k:8200" } as CodeSessionSpec, "/s", "tok");
   expect(env).toMatchObject({ IS_SANDBOX: "1", ANTHROPIC_BASE_URL: "http://k:8200/api", ANTHROPIC_AUTH_TOKEN: "tok", CLAUDE_CONFIG_DIR: "/s", PATH: "/bin", CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1" });
 });
 
@@ -56,7 +56,7 @@ for (const l of [{ type: "system", subtype: "init", session_id: "s1" }, { type: 
   delete process.env.ANTHROPIC_API_KEY;
   delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
   try {
-    const spec = { model: "m", effort: "high", kernelUrl: `http://127.0.0.1:${kernel.port}` } as SessionSpec;
+    const spec = { model: "m", effort: "high", kernelUrl: `http://127.0.0.1:${kernel.port}` } as CodeSessionSpec;
     const r = await claude.run(spec, { workdir: tmp, stateDir: state, resume: null, prompt: "go", deadline: new Date(Date.now() + 30_000), token: TOKEN, abort: new AbortController().signal, progress() {}, log() {} });
     expect(r).toMatchObject({ exit: "done", final: "done", session: "s1" });
   } finally {
@@ -75,9 +75,9 @@ for (const l of [{ type: "system", subtype: "init", session_id: "s1" }, { type: 
 // is set, so the unmodified CLI calls Anthropic itself on that login, held to the session's budget. Its reported cost and its own
 // error text come back for the kernel.
 test("a plan session runs the CLI on the mounted login, with no gateway, and reports its cost and error", async () => {
-  const spec = { model: "sonnet", effort: "medium", kernelUrl: "http://k:8200", plan: { budgetUsd: 5 } } as SessionSpec;
+  const spec = { model: "sonnet", effort: "medium", kernelUrl: "http://k:8200", plan: { budgetUsd: 5 } } as CodeSessionSpec;
   expect(claudeArgv(spec, "/s/mcp.json", null).join(" ")).toContain("--max-budget-usd 5");
-  expect(claudeArgv({ ...spec, plan: undefined } as SessionSpec, "/s/mcp.json", null)).not.toContain("--max-budget-usd");
+  expect(claudeArgv({ ...spec, plan: undefined } as CodeSessionSpec, "/s/mcp.json", null)).not.toContain("--max-budget-usd");
   expect(claudeArgv(spec, "/s/mcp.json", null, "/s/plugin").join(" ")).toContain("--plugin-dir /s/plugin");
   // The shared login folder's settings are never read: no setting source on the plan.
   expect(claudeArgv(spec, "/s/mcp.json", null).join(" ")).toContain('--setting-sources  --tools');

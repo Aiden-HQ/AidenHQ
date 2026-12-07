@@ -1,0 +1,200 @@
+// An agent's own run (ADR 0024): one Codex turn on its task's thread, in the task's workspace volume. The Codex home lives on the
+// volume, so the thread carries across runs; each run resets the home's instructions, config and skills (legacy engine-codex's
+// `reset`), writes the handbook the kernel froze, brings the task's named repos and runs the turn. No setup, services, evidence or
+// checkpoint: the volume is the state.
+import { createHash, randomBytes } from "node:crypto";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import type { AgentSessionSpec, SessionResult } from "../../launcher/protocol.ts";
+import { forgetSession, installSkills, loadSession, runHarness, type Harness, type HarnessResult } from "./harness.ts";
+import { git, run } from "./proc.ts";
+
+/** What no run leaves for a later one (legacy modules/engine-codex/module.yaml `reset`). */
+const RESET = ["AGENTS.md", "AGENTS.override.md", "skills", "config.toml", "auth.json", "hooks.json", "rules", "plugins", ".agents"];
+
+/**
+ * Codex's refusal to resume a thread its home has no record of (legacy kernel/src/jobs.ts STALE_SESSION): the turn reruns once on a
+ * fresh thread with the full prompt, and nothing is reported.
+ */
+const STALE_SESSION = /no rollout found for thread id|No conversation found with session ID|failed to record rollout items: thread[^\n]*not found|write_stdin failed: Unknown process id/;
+/** The log's diagnostic lines: Codex's stdout is its JSON stream, so a phrase there is text the run read, never Codex refusing a thread. */
+const diagnostics = (log: string) => log.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.startsWith("{"));
+const LOG_TAIL = 64 * 1024;
+
+/** The kernel couldn't send a bundle now (unreachable, a 5xx): the run fails. Any other failure to bring a repo is a note to the run. */
+export class BundleUnavailable extends Error {}
+
+export type AgentRunOpts = {
+  ws: string;
+  in: string;
+  out: string;
+  token: string;
+  harness: Harness;
+  deadline: Date;
+  abort: AbortSignal;
+  progress(line: string): void;
+  log(chunk: string): void;
+  bundle(repo: string, to: string, have?: string): Promise<void>;
+};
+
+/** Removes an entry without following a link (legacy kernel/src/sandbox.ts removeEntry); a folder installSkills left read-only goes too. */
+function removeEntry(p: string) {
+  const st = lstatSync(p, { throwIfNoEntry: false });
+  if (!st) return;
+  if (!st.isDirectory()) return unlinkSync(p);
+  writable(p);
+  rmSync(p, { recursive: true, force: true });
+}
+function writable(dir: string) {
+  chmodSync(dir, 0o700);
+  for (const e of readdirSync(dir, { withFileTypes: true })) if (e.isDirectory()) writable(join(dir, e.name));
+}
+
+/** A folder of the runner's own on the volume: made if missing, refused if anything else (a link) stands there. */
+function ownDir(p: string) {
+  mkdirSync(p, { recursive: true, mode: 0o700 });
+  if (!lstatSync(p).isDirectory()) throw new Error(`${p} is not a folder`);
+}
+
+/**
+ * A file written whole via a random-suffixed temp name and `wx` (an existing file or link fails instead of being followed), then
+ * renamed over (legacy kernel/src/boxes.ts writeWhole): the home is the agent's to write, so a fixed name could be a planted link.
+ */
+function writeWhole(file: string, text: string) {
+  for (let n = 0; ; n++) {
+    const tmp = join(dirname(file), `.${basename(file)}.${randomBytes(8).toString("hex")}.tmp`);
+    try {
+      writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
+      renameSync(tmp, file);
+      return;
+    } catch (e) {
+      if (!(e instanceof Error && "code" in e && e.code === "EEXIST") || n >= 4) throw e;
+    }
+  }
+}
+
+/** The home's state for this run: reset, the frozen handbook as AGENTS.md, the agent's skills. */
+function prepareHome(home: string, handbook: string, skillsFrom: string, skills: string[]) {
+  ownDir(dirname(home));
+  ownDir(home);
+  for (const f of RESET) removeEntry(join(home, f));
+  writeWhole(join(home, "AGENTS.md"), handbook);
+  installSkills(home, skillsFrom, skills);
+}
+
+const ORIGINS = ["aidenhq://", "https://github.com/", "git@github.com:", "ssh://git@github.com/"];
+async function originIs(dir: string, repo: string): Promise<boolean> {
+  const r = await run(["git", "-C", dir, "config", "--get-all", "remote.origin.url"]);
+  const url = (r.stdout.split("\n")[0] ?? "").trim().toLowerCase().replace(/\/+$/, "").replace(/\.git$/, "");
+  return r.code === 0 && ORIGINS.some((p) => url === p + repo.toLowerCase());
+}
+
+/**
+ * A named repo in the workspace (legacy `aidenhq clone`, services/computer/image/bin/aidenhq): its clone at /workspace/<name> (or
+ * <org>--<name>) whose origin is this repo gets the default branch fetched into origin/<branch>, never touching the agent's own
+ * branches or files; with none, a full clone is made beside it and renamed into place. A note for the run when it can't be.
+ */
+async function syncRepo(repo: string, o: AgentRunOpts): Promise<string | undefined> {
+  const [org = "", name = ""] = repo.split("/");
+  const there = [name, `${org}--${name}`].map((d) => join(o.ws, d)).filter((d) => existsSync(join(d, ".git")));
+  let have: string | undefined;
+  for (const d of there) if (!have && (await originIs(d, repo))) have = d;
+  if (!have && there[0]) return `${there[0]} isn't a clone of ${repo} (its origin names another repository, or none)`;
+  const dest = have ?? join(o.ws, name);
+  if (!have && existsSync(dest)) return `${dest} is already there and isn't a clone`;
+  const file = join(o.out, `repo-${createHash("sha1").update(repo).digest("hex").slice(0, 8)}.bundle`);
+  try {
+    if (have) {
+      // What origin already holds, never the agent's HEAD: a local commit is one the kernel doesn't have.
+      const known = await git(have, ["for-each-ref", "--count=1", "--format=%(objectname)", "refs/remotes/origin/"]).catch(() => "");
+      await o.bundle(repo, file, known || undefined);
+      await git(have, ["fetch", "--quiet", "--no-tags", file, "+refs/heads/*:refs/remotes/origin/*"]);
+      return undefined;
+    }
+    await o.bundle(repo, file);
+    // origin has no transport (writes go through the kernel); set before the clone is moved into place.
+    const part = mkdtempSync(join(o.ws, `.${name}.cloning-`));
+    try {
+      await git(o.ws, ["clone", "--quiet", file, part]);
+      await git(part, ["remote", "set-url", "origin", `aidenhq://${repo}`]);
+      renameSync(part, dest);
+    } catch (e) {
+      rmSync(part, { recursive: true, force: true });
+      throw e;
+    }
+    return undefined;
+  } catch (e) {
+    if (e instanceof BundleUnavailable) throw e;
+    return e instanceof Error ? e.message : String(e);
+  } finally {
+    rmSync(file, { force: true });
+  }
+}
+
+/**
+ * Waits until the kernel serves this box's tools. It answers 503 until the run's attempt waits on the box (a box can boot
+ * first), and Codex never retries its MCP start, so a turn started earlier would run without its tools.
+ */
+export async function mcpReady(url: string, token: string, o: { deadline: Date; abort: AbortSignal; progress(line: string): void }): Promise<void> {
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "aidenhq-runner", version: "1" } } });
+  for (let said = false; ; said = true) {
+    const r = await fetch(`${url}/mcp`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body, signal: o.abort }).catch(() => undefined);
+    await r?.body?.cancel();
+    if (r && r.status !== 503) {
+      if (!r.ok) throw new Error(`the kernel refused this run's tools (${r.status})`);
+      return;
+    }
+    if (Date.now() > o.deadline.getTime()) throw new Error("the kernel never served this run's tools");
+    if (!said) o.progress("waiting for the run's tools");
+    await new Promise((ok) => setTimeout(ok, 1000));
+  }
+}
+
+export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise<SessionResult> {
+  const home = join(o.ws, ".aidenhq", "codex");
+  let harness: HarnessResult = { exit: "failed", final: "", session: null };
+  let why: string | undefined;
+  try {
+    prepareHome(home, spec.handbook, join(o.in, "skills"), spec.skills);
+    const notes: string[] = [];
+    for (const repo of spec.repos) {
+      o.progress(`bringing ${repo}`);
+      const said = await syncRepo(repo, o);
+      if (said) notes.push(`\`${repo}\` is named in the task but couldn't be cloned into your workspace (${said.slice(0, 200)}).`);
+    }
+    // Legacy kernel/src/boxes.ts: what the kernel has to say leads the turn's prompt, the full one and the resumed one alike.
+    const withNotes = (text: string) => (notes.length ? `(Kernel note: ${notes.join(" ")})\n\n${text}` : text);
+    const full = withNotes(spec.fullPrompt ?? spec.prompt);
+    await mcpReady(spec.kernelUrl, o.token, o);
+    // A fresh thread forgets the old one first, so a start that fails never leaves it to be resumed by the next run.
+    if (spec.fresh) forgetSession(home);
+    const resume = loadSession(home);
+    let tail = "";
+    const attempt = (from: string | null, prompt: string) => {
+      tail = "";
+      return runHarness(o.harness, spec, {
+        workdir: o.ws, stateDir: home, resume: from, prompt, deadline: o.deadline, token: o.token, abort: o.abort, progress: o.progress,
+        log: (chunk) => {
+          o.log(chunk);
+          tail = (tail + chunk).slice(-LOG_TAIL);
+        },
+      });
+    };
+    harness = await attempt(resume, resume ? withNotes(spec.prompt) : full);
+    const stale = (r: HarnessResult) => STALE_SESSION.test(r.final) || diagnostics(tail).some((l) => STALE_SESSION.test(l));
+    if (resume && harness.exit === "failed" && !o.abort.aborted && stale(harness)) {
+      o.progress("thread not found: the turn runs again on a fresh thread");
+      forgetSession(home);
+      harness = await attempt(null, full);
+    }
+  } catch (e) {
+    why = e instanceof Error ? e.message : String(e);
+  }
+  const stopped = o.abort.aborted;
+  const exit = stopped ? "stopped" : why !== undefined || harness.exit === "failed" ? "harness_failed" : harness.exit;
+  if (exit === "harness_failed") why ??= harness.final.slice(0, 2000) || "the harness failed";
+  return {
+    exit, base: "", head: null, dirty: false, commits: 0, diffstat: { files: 0, added: 0, removed: 0 }, final: harness.final, evidence: [], checkpoint: 0,
+    harnessSession: harness.session, steered: [], ...(why === undefined ? {} : { why }), ...(harness.error === undefined ? {} : { harnessError: harness.error }),
+  };
+}

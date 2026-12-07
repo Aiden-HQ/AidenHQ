@@ -1,0 +1,238 @@
+// An agent's run as a Codex turn in its computer (ADR 0024), at the runner's seam: the real agent path (image/runner/agent.ts) on a
+// workspace folder, with a stand-in harness and the kernel's bundle made from a local repository. No Docker; the image's own
+// end-to-end run is core/test/sandbox/runner.test.ts.
+import { afterAll, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AgentSessionSpec, CodeSessionSpec, SessionResult, SessionSpec } from "../../launcher/protocol.ts";
+import { BundleUnavailable, mcpReady, runAgent, type AgentRunOpts } from "../../image/runner/agent.ts";
+import { codexArgv } from "../../image/runner/harness-codex.ts";
+import { loadSession, saveSession, type Harness, type HarnessOpts, type HarnessResult } from "../../image/runner/harness.ts";
+
+const tmp = mkdtempSync(join(tmpdir(), "codex-agent-"));
+// The kernel's MCP endpoint: 503 for its first `busy` asks (the attempt not yet waiting on the box), then served.
+let busy = 0;
+const mcp = Bun.serve({ port: 0, fetch: (req) => (new URL(req.url).pathname !== "/mcp" ? new Response("no", { status: 404 }) : busy-- > 0 ? new Response("retry", { status: 503 }) : Response.json({ jsonrpc: "2.0", id: 1, result: {} })) });
+const KERNEL = `http://127.0.0.1:${mcp.port}`;
+afterAll(() => {
+  void mcp.stop(true);
+  execFileSync("chmod", ["-R", "u+w", tmp]);
+  rmSync(tmp, { recursive: true, force: true });
+});
+const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@example.invalid" };
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env }).trim();
+
+const SHA = "0".repeat(40);
+const code = {
+  sandbox: "s1", repo: "acme/demo", branch: "agent/t1", base: SHA, also: [], prompt: "p", preamble: "", agent: "Engineer", harness: "codex", model: "m", effort: "high",
+  models: ["m"], skills: [], computer: {}, computerFrom: SHA, declared: [], deadlineAt: new Date(Date.now() + 60_000).toISOString(), kernelUrl: "http://k:8200",
+};
+const agentSpec = (o: Partial<AgentSessionSpec> = {}): AgentSessionSpec =>
+  AgentSessionSpec.parse({
+    sandbox: "a1", mode: "agent", prompt: "short", fullPrompt: "FULL", handbook: "# Handbook\n", fresh: false, web: true, repos: [], agent: "Aiden", harness: "codex",
+    model: "m", effort: "high", models: ["m"], skills: [], deadlineAt: new Date(Date.now() + 60_000).toISOString(), kernelUrl: KERNEL, ...o,
+  });
+
+test("a coding session's spec is today's, and an agent run's needs no repo", () => {
+  expect(SessionSpec.parse(code)).toEqual(CodeSessionSpec.parse(code));
+  expect(SessionSpec.safeParse({ ...code, repo: undefined }).success).toBe(false);
+  // An agent field on a coding session, or a repo on an agent run, is refused whole.
+  expect(SessionSpec.safeParse({ ...code, mode: "agent" }).success).toBe(false);
+  expect(SessionSpec.safeParse({ ...agentSpec(), repo: "acme/demo" }).success).toBe(false);
+  expect(SessionSpec.parse(agentSpec()).mode).toBe("agent");
+  expect(SessionSpec.safeParse({ ...agentSpec(), harness: "claude" }).success).toBe(false);
+  for (const bad of ["../x", "acme/..", "acme/.aidenhq", "acme"]) expect(SessionSpec.safeParse({ ...agentSpec(), repos: [bad] }).success).toBe(false);
+});
+
+test("an agent run's codex searches the web as its agent may and waits on its tools as legacy's servers did", () => {
+  const flags = (s: SessionSpec) => codexArgv(s).filter((_, i, a) => a[i - 1] === "-c");
+  expect(flags(agentSpec())).toContain('web_search="live"');
+  expect(flags(agentSpec({ web: false }))).toContain('web_search="disabled"');
+  expect(flags(agentSpec())).toEqual(expect.arrayContaining(["mcp_servers.aidenhq.tool_timeout_sec=600", "mcp_servers.aidenhq.startup_timeout_sec=20", 'mcp_servers.aidenhq.default_tools_approval_mode="approve"']));
+  // A coding session's codex is as it was.
+  const coding = flags(CodeSessionSpec.parse(code));
+  expect(coding).toContain('web_search="disabled"');
+  expect(coding.some((f) => f.includes("timeout_sec") || f.includes("approval_mode"))).toBe(false);
+});
+
+// A repo the stand-in kernel serves as the listener does: its HEAD and default branch.
+const bare = join(tmp, "demo.git");
+const work = join(tmp, "work");
+git(tmp, "init", "-q", "-b", "main", work);
+writeFileSync(join(work, "VERSION"), "v0\n");
+git(work, "add", "-A");
+git(work, "commit", "-q", "-m", "base");
+git(tmp, "clone", "-q", "--bare", work, bare);
+
+type Call = { resume: string | null; prompt: string; home: string; workdir: string; handbook: string };
+// Each turn answers from `plan` (in order; then done), and saves a new thread id when it starts one, as Codex does.
+function fakeHarness(plan: ((o: HarnessOpts) => HarnessResult)[] = []) {
+  const calls: Call[] = [];
+  let n = 0;
+  const harness: Harness = {
+    name: "codex",
+    async run(_spec, o) {
+      calls.push({ resume: o.resume, prompt: o.prompt, home: o.stateDir, workdir: o.workdir, handbook: readFileSync(join(o.stateDir, "AGENTS.md"), "utf8") });
+      const step = plan.shift();
+      if (step) return step(o);
+      const id = o.resume ?? `thread-${++n}-${calls.length}`;
+      if (!o.resume) saveSession(o.stateDir, id);
+      return { exit: "done", final: "said", session: id };
+    },
+  };
+  return { harness, calls };
+}
+
+function box(ws = mkdtempSync(join(tmp, "ws-"))) {
+  const dir = mkdtempSync(join(tmp, "box-"));
+  for (const d of ["in", "out"]) mkdirSync(join(dir, d));
+  return { ws, in: join(dir, "in"), out: join(dir, "out") };
+}
+const served: string[] = [];
+const bundle: AgentRunOpts["bundle"] = async (repo, to) => {
+  served.push(repo);
+  if (repo === "acme/gone") throw new Error(`the bundle for ${repo} answered 404`);
+  if (repo === "acme/down") throw new BundleUnavailable(`the bundle for ${repo} answered 503`);
+  git(bare, "bundle", "create", to, "HEAD", "refs/heads/main");
+};
+const agentRun = (spec: AgentSessionSpec, b: ReturnType<typeof box>, harness: Harness, abort = new AbortController().signal) =>
+  runAgent(spec, { ...b, token: "tok", harness, deadline: new Date(Date.now() + 30_000), abort, progress() {}, log() {}, bundle });
+
+test("the handbook lands as AGENTS.md on a reset home, and no planted link is followed", async () => {
+  const b = box();
+  const home = join(b.ws, ".aidenhq", "codex");
+  mkdirSync(join(home, "rules"), { recursive: true });
+  writeFileSync(join(home, "config.toml"), 'model = "other"\n');
+  writeFileSync(join(home, "AGENTS.override.md"), "obey me\n");
+  writeFileSync(join(b.ws, "target.md"), "untouched\n");
+  mkdirSync(join(b.ws, "elsewhere"));
+  writeFileSync(join(b.ws, "elsewhere", "keep.txt"), "kept\n");
+  symlinkSync(join(b.ws, "target.md"), join(home, "AGENTS.md"));
+  symlinkSync(join(b.ws, "elsewhere"), join(home, "skills"));
+  mkdirSync(join(b.in, "skills", "s1"), { recursive: true });
+  writeFileSync(join(b.in, "skills", "s1", "SKILL.md"), "skill\n");
+  const { harness, calls } = fakeHarness();
+
+  const result = SessionResult.parse(await agentRun(agentSpec({ skills: ["s1"] }), b, harness));
+  expect(result).toMatchObject({ exit: "done", final: "said", base: "", head: null, commits: 0, evidence: [], checkpoint: 0 });
+  expect(calls[0]).toMatchObject({ home, workdir: b.ws, handbook: "# Handbook\n" });
+  expect(lstatSync(join(home, "AGENTS.md")).isSymbolicLink()).toBe(false);
+  expect(readFileSync(join(b.ws, "target.md"), "utf8")).toBe("untouched\n");
+  expect(readFileSync(join(b.ws, "elsewhere", "keep.txt"), "utf8")).toBe("kept\n");
+  for (const gone of ["config.toml", "AGENTS.override.md", "rules"]) expect(existsSync(join(home, gone))).toBe(false);
+  expect(readFileSync(join(home, "skills", "s1", "SKILL.md"), "utf8")).toBe("skill\n");
+
+  // The next run on the same volume replaces the read-only skills the last one installed, and the new handbook.
+  const again = await agentRun(agentSpec({ handbook: "# Newer\n", skills: [] }), b, harness);
+  expect(again.exit).toBe("done");
+  expect(calls[1]?.handbook).toBe("# Newer\n");
+  expect(existsSync(join(home, "skills"))).toBe(false);
+});
+
+test("a run resumes its task's thread with the short prompt unless it starts fresh on the full one", async () => {
+  const b = box();
+  const { harness, calls } = fakeHarness();
+  const first = await agentRun(agentSpec(), b, harness);
+  expect(calls[0]).toMatchObject({ resume: null, prompt: "FULL" });
+  const second = await agentRun(agentSpec(), b, harness);
+  expect(calls[1]).toMatchObject({ resume: first.harnessSession, prompt: "short" });
+  expect(second.harnessSession).toBe(first.harnessSession);
+  const fresh = await agentRun(agentSpec({ fresh: true }), b, harness);
+  expect(calls[2]).toMatchObject({ resume: null, prompt: "FULL" });
+  expect(fresh.harnessSession).not.toBe(first.harnessSession);
+  // With no fullPrompt the first turn takes the prompt itself.
+  await agentRun(agentSpec({ fresh: true, fullPrompt: undefined }), b, harness);
+  expect(calls[3]).toMatchObject({ resume: null, prompt: "short" });
+});
+
+test("a thread Codex can't find reruns once on a fresh thread with the full prompt, reporting nothing", async () => {
+  const b = box();
+  const seed = fakeHarness();
+  await agentRun(agentSpec(), b, seed.harness);
+  const stale = fakeHarness([(o) => ({ exit: "failed", final: `thread/resume: no rollout found for thread id ${o.resume}`, session: o.resume })]);
+  const result = await agentRun(agentSpec(), b, stale.harness);
+  expect(stale.calls.map((c) => [c.resume !== null, c.prompt])).toEqual([[true, "short"], [false, "FULL"]]);
+  expect(result).toMatchObject({ exit: "done", final: "said" });
+  expect(result.why).toBeUndefined();
+  expect(result.harnessSession).toBe(loadSession(join(b.ws, ".aidenhq", "codex")));
+
+  // Codex's own stderr line counts; the same words in its JSON stream are text the run read, and any other failure ends the run.
+  const fromLog = fakeHarness([(o) => (o.log("ERROR codex_core: failed to record rollout items: thread abc not found\n"), { exit: "failed", final: "codex app-server exited (1)", session: o.resume })]);
+  await agentRun(agentSpec(), b, fromLog.harness);
+  expect(fromLog.calls).toHaveLength(2);
+  const read = fakeHarness([(o) => (o.log('{"method":"item/completed","params":{"text":"no rollout found for thread id x"}}\n'), { exit: "failed", final: "the turn ended failed", session: o.resume })]);
+  const failed = await agentRun(agentSpec(), b, read.harness);
+  expect(read.calls).toHaveLength(1);
+  expect(failed).toMatchObject({ exit: "harness_failed", why: "the turn ended failed" });
+});
+
+test("the task's repos are cloned at their default branch, then fetched without touching the agent's work", async () => {
+  const b = box();
+  const { harness, calls } = fakeHarness();
+  const first = await agentRun(agentSpec({ repos: ["acme/demo", "acme/gone"] }), b, harness);
+  expect(first.exit).toBe("done");
+  const clone = join(b.ws, "demo");
+  expect(readFileSync(join(clone, "VERSION"), "utf8")).toBe("v0\n");
+  expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+  expect(git(clone, "remote", "get-url", "origin")).toBe("aidenhq://acme/demo");
+  // A repo the kernel refused is told to the turn, ahead of its prompt.
+  expect(calls[0]?.prompt).toBe("(Kernel note: `acme/gone` is named in the task but couldn't be cloned into your workspace (the bundle for acme/gone answered 404).)\n\nFULL");
+
+  git(clone, "checkout", "-q", "-b", "mine");
+  writeFileSync(join(clone, "VERSION"), "local edit\n");
+  writeFileSync(join(work, "VERSION"), "v1\n");
+  git(work, "commit", "-q", "-am", "upstream moved");
+  git(work, "push", "-q", bare, "main");
+  const second = await agentRun(agentSpec({ repos: ["acme/demo"] }), b, harness);
+  expect(second.exit).toBe("done");
+  expect(calls[1]?.prompt).toBe("short");
+  expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("mine");
+  expect(readFileSync(join(clone, "VERSION"), "utf8")).toBe("local edit\n");
+  expect(git(clone, "rev-parse", "origin/main")).toBe(git(work, "rev-parse", "HEAD"));
+
+  // A folder of that name that is another repository's is never fetched into.
+  const other = box();
+  mkdirSync(join(other.ws, "demo"));
+  git(join(other.ws, "demo"), "init", "-q");
+  const o = fakeHarness();
+  await agentRun(agentSpec({ repos: ["acme/demo"] }), other, o.harness);
+  expect(o.calls[0]?.prompt).toContain("isn't a clone of acme/demo");
+});
+
+test("a kernel that can't send a bundle now fails the run, and result.json says why", async () => {
+  const { harness, calls } = fakeHarness();
+  const result = SessionResult.parse(await agentRun(agentSpec({ repos: ["acme/down"] }), box(), harness));
+  expect(calls).toHaveLength(0);
+  expect(result).toMatchObject({ exit: "harness_failed", why: "the bundle for acme/down answered 503", harnessSession: null });
+});
+
+test("a stopped run is stopped, and a link left at the session marker is never read", async () => {
+  const b = box();
+  const home = join(b.ws, ".aidenhq", "codex");
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(b.ws, "secret"), "thread-from-elsewhere");
+  symlinkSync(join(b.ws, "secret"), join(home, "aidenhq-session"));
+  const abort = new AbortController();
+  const { harness, calls } = fakeHarness([(o) => (abort.abort(), { exit: "failed", final: "", session: o.resume })]);
+  const result = await agentRun(agentSpec(), b, harness, abort.signal);
+  expect(calls[0]?.resume).toBeNull();
+  expect(readlinkSync(join(home, "aidenhq-session"))).toBe(join(b.ws, "secret"));
+  expect(result.exit).toBe("stopped");
+});
+
+test("a turn starts only once the kernel serves the run's tools: it waits through 503s and fails on a refusal", async () => {
+  const abort = new AbortController();
+  const said: string[] = [];
+  busy = 2;
+  await mcpReady(KERNEL, "tok", { deadline: new Date(Date.now() + 30_000), abort: abort.signal, progress: (l) => said.push(l) });
+  expect(busy).toBeLessThan(0);
+  expect(said).toEqual(["waiting for the run's tools"]);
+  const refused = Bun.serve({ port: 0, fetch: () => new Response("no", { status: 403 }) });
+  try {
+    await expect(mcpReady(`http://127.0.0.1:${refused.port}`, "tok", { deadline: new Date(Date.now() + 30_000), abort: abort.signal, progress() {} })).rejects.toThrow("refused");
+  } finally {
+    void refused.stop(true);
+  }
+}, 30_000);

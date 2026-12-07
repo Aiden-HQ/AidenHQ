@@ -74,7 +74,7 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
     // login by replacing the file in place (rotating its refresh token), which a read-only or single-file mount would break,
     // signing the claude box out (legacy claudeLoginMount). Only such a session; never before a sign-in (Docker would make the
     // folder as root). [R:core.box-no-credentials]
-    const plan = spec.sessionJson.plan ? [`${planLogin(c.state)}:${PLAN_LOGIN}`] : [];
+    const plan = spec.sessionJson.mode !== "agent" && spec.sessionJson.plan ? [`${planLogin(c.state)}:${PLAN_LOGIN}`] : [];
     return [
       ...head(spec.limits), ...(c.envFile ? ["--env-file", c.envFile] : []), ...Object.entries(env).flatMap(([k, x]) => ["-e", `${k}=${x}`]), "-w", "/workspace",
       ...v(resolv, `${out}:/aidenhq-out`, `${inn}:/aidenhq-in:ro`, ...(spec.volume ? [`${spec.volume}:/workspace`] : []), ...plan),
