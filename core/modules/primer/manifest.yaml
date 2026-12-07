@@ -178,12 +178,13 @@ services:
     image: ghcr.io/aiden-hq/primer-server@sha256:17463fc598e91ced132312c8075ca31e08442fee9a1fe30738af050836d8242a
     port: 3000
     when: { primer_mode: self-host }
+    share: true
     env:
       ADMIN_EMAILS: ${settings.owner_email}
       OWNER_EMAIL: ${settings.owner_email}
       OWNER_NAME: ${settings.owner_name}
       AIDENHQ_APP: primer
-      AIDENHQ_APP_URL: https://${settings.primer_host}
+      AIDENHQ_APP_URL: ${settings.door_url}
     limits: { memory: 1g, cpus: 1 }
   primer-db:
     image: ghcr.io/aiden-hq/primer-db@sha256:8658dbe69227fd70ca4e1eb22796e53ae58dc4b11784aa4760164aa5206c0c16

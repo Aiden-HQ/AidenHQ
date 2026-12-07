@@ -51,7 +51,11 @@ export const inCanary = (ip: string, p: Pool) => {
   return isIPv4(v) && v.startsWith(`${p.a}.${p.b}.`) && Number(v.split(".")[2]) >= 240;
 };
 /** An app's address (`ip:port`) only when it lies inside the pool: the gate is never pointed at the host or a core service. */
-export function target(address: string | null, p: Pool): { host: string; port: number } | undefined {
+// The module door's service: its derived name on a module's network (`aidenhq-<module>-<service>-<hash>`), which the gate joins.
+const SERVICE_ADDRESS = /^(aidenhq-[a-z0-9_-]{1,60}):(\d{1,5})$/;
+export function target(address: string | null, p: Pool, o: { service?: boolean } = {}): { host: string; port: number } | undefined {
+  const svc = o.service && address ? SERVICE_ADDRESS.exec(address) : null;
+  if (svc?.[1]) return Number(svc[2]) >= 1 && Number(svc[2]) <= 65535 ? { host: svc[1], port: Number(svc[2]) } : undefined;
   const m = address ? /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(address) : null;
   if (!m?.[1] || !inPool(m[1], p)) return undefined;
   const port = Number(m[2]);
@@ -303,7 +307,7 @@ export function createGate(d: GateDeps): Server {
       return { intake: { ...i, who: sessions ? { host, session } : { host, email: fe?.email ?? "" } } };
     }
     if ((upgrade || !read) && !sameOrigin(req, origin)) return no(403, "forbidden: cross-origin");
-    const at = Object.hasOwn(t.apps, site.app) ? target(t.apps[site.app]?.address ?? null, d.pool) : undefined;
+    const at = Object.hasOwn(t.apps, site.app) ? target(t.apps[site.app]?.address ?? null, d.pool, { service: site.door === true }) : undefined;
     if (!at) return no(503, "unavailable: this app isn't running");
     return { pass: { app: site.app, at, token: await signFor(site.app, who, idp), host, proto: new URL(origin).protocol.replace(":", ""), ...(t.identity ? { strip: t.identity.header } : {}) } };
   }

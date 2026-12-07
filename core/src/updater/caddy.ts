@@ -1,7 +1,7 @@
 // The Caddyfile and cloudflared config for each exposure mode (plan p7 Task 4), and the checks nothing a name or an address carries
 // passes without. A leaf both the host's render and the exposure switch use.
 import { isIPv4 } from "node:net";
-import type { Exposure, Front } from "./compose.ts";
+import { DOOR_PORT, type Exposure, type Front } from "./compose.ts";
 
 const dashes = (ip: string) => ip.replaceAll(".", "-");
 /** The name a vendor that refuses an IP as its redirect host returns to: `0-signin.<ip-dashes>.sslip.io`. */
@@ -159,6 +159,11 @@ ${tls(" force_automate")}	import outside
 	import response
 	header Cache-Control no-store
 }
+# The module door: a module's own web app for AidenHQ admins, on the board's own address (the gate sets nothing a board cookie answers to).
+https://${e.ip}:${DOOR_PORT} {
+${tls()}	import gate_outside
+	import response
+}
 https://*.${dashes(e.ip)}.sslip.io {
 	tls {
 		on_demand
@@ -175,6 +180,11 @@ https://*.${dashes(e.ip)}.sslip.io {
       // Caddy takes a `*.ts.net` certificate from the mounted tailscaled socket by itself.
       return `${HEAD}${GLOBAL}${LOOPBACK}https://${e.name} {
 	import outside
+	import response
+}
+# The module door: a module's own web app for AidenHQ admins, on the board's own name.
+https://${e.name}:${DOOR_PORT} {
+	import gate_outside
 	import response
 }
 `;

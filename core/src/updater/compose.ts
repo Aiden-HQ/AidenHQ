@@ -1,6 +1,7 @@
 // The rendered compose file (plan p7 Task 3): the one topology a release runs. It holds only image digests, exposure ports and the
 // paths below, never a setting (spec 4.7); rendering twice with the same input is byte-identical. The body is JSON, which is valid
 // YAML, so the output has one stable shape and the updater needs no YAML library.
+import { SERVICE_DOOR_SETTING } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { CoreManifest } from "./decide.ts";
 import { isModuleServices, moduleNetwork, renderModuleServices, vaultFiles } from "./module-services.ts";
@@ -35,6 +36,8 @@ export const INTERNAL_NETWORK = `${PROJECT}_internal`;
 export const UID = 10001;
 const BOARD_PORT = 3121;
 const APPS_PORT = 3130;
+/** The module door's port on the board's own host name, in public and tailscale (cloudflare's door is its own name; local's is the gate's port). */
+export const DOOR_PORT = 8447;
 const KERNEL_PORT = 3000;
 // The computers network's gateway: where the launcher binds its box listener (core/launcher/computer-net.sh's host-network route).
 const BOX_GATEWAY = "10.231.10.1";
@@ -75,6 +78,20 @@ function appOriginOf(e: Exposure): string | undefined {
       return `https://{app}.${e.domain}`;
     case "tailscale":
       return undefined;
+  }
+}
+
+/** The module door's origin (a module's own web app, for AidenHQ admins: Primer), or none where a mode has no door (a LAN board is not on loopback). */
+export function doorOriginOf(e: Exposure): string | undefined {
+  switch (e.mode) {
+    case "local":
+      return e.lan ? undefined : `http://localhost:${APPS_PORT}`;
+    case "public":
+      return `https://${e.ip}:${DOOR_PORT}`;
+    case "tailscale":
+      return `https://${e.name}:${DOOR_PORT}`;
+    case "cloudflare":
+      return `https://door.${e.domain}`;
   }
 }
 
@@ -184,8 +201,8 @@ function caddy(m: CoreManifest, e: Exposure, paths: Paths): Service {
   const loop = (port: number) => `127.0.0.1:${port}:${port}`;
   const ports = [loop(BOARD_PORT), loop(APPS_PORT)];
   if (e.mode === "local" && e.lan) ports.splice(1, 0, `${e.ip}:${BOARD_PORT}:${BOARD_PORT}`);
-  if (e.mode === "public") ports.push("443:443");
-  if (e.mode === "tailscale") ports.push(`${e.ip}:443:443`);
+  if (e.mode === "public") ports.push("443:443", `${DOOR_PORT}:${DOOR_PORT}`);
+  if (e.mode === "tailscale") ports.push(`${e.ip}:443:443`, `${e.ip}:${DOOR_PORT}:${DOOR_PORT}`);
   const volumes = [`${paths.opt}/Caddyfile:/etc/caddy/Caddyfile:ro`, `${paths.data}/caddy:/data`];
   if (e.mode === "tailscale") volumes.push("/var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock");
   return { image: m.images.caddy, restart: "unless-stopped", depends_on: ["kernel"], ports, volumes, networks: ["internal"], logging: log };
@@ -213,7 +230,7 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
       user: `${UID}:${UID}`,
       depends_on: { postgres: { condition: "service_healthy" } },
       env_file: [`${paths.opt}/kernel.env`],
-      environment: { AIDENHQ_RELEASE: m.release, AIDENHQ_SECRETS: paths.secrets, AIDENHQ_RUN_DIR: "/run/kernel", AIDENHQ_PORT: String(KERNEL_PORT), AIDENHQ_HOST: "0.0.0.0", AIDENHQ_BOARD_ORIGIN: originOf(e), AIDENHQ_DATA_DIR: `${paths.data}/kernel`, ...(appOriginOf(e) ? { AIDENHQ_APP_ORIGIN: appOriginOf(e) } : {}), ...(o.launcher && m.images.computer ? { AIDENHQ_COMPUTER_IMAGE: m.images.computer, AIDENHQ_LAUNCHER_URL: `http://${BOX_GATEWAY}:${LAUNCHER_CONTROL_PORT}`, AIDENHQ_LAUNCHER_BOX_URL: `http://${BOX_GATEWAY}:8200`, AIDENHQ_LAUNCHER_KEY_FILE: "/run/launcher/key" } : {}) },
+      environment: { AIDENHQ_RELEASE: m.release, AIDENHQ_SECRETS: paths.secrets, AIDENHQ_RUN_DIR: "/run/kernel", AIDENHQ_PORT: String(KERNEL_PORT), AIDENHQ_HOST: "0.0.0.0", AIDENHQ_BOARD_ORIGIN: originOf(e), AIDENHQ_DATA_DIR: `${paths.data}/kernel`, ...(appOriginOf(e) ? { AIDENHQ_APP_ORIGIN: appOriginOf(e) } : {}), ...(doorOriginOf(e) ? { AIDENHQ_DOOR_ORIGIN: doorOriginOf(e) } : {}), ...(o.launcher && m.images.computer ? { AIDENHQ_COMPUTER_IMAGE: m.images.computer, AIDENHQ_LAUNCHER_URL: `http://${BOX_GATEWAY}:${LAUNCHER_CONTROL_PORT}`, AIDENHQ_LAUNCHER_BOX_URL: `http://${BOX_GATEWAY}:8200`, AIDENHQ_LAUNCHER_KEY_FILE: "/run/launcher/key" } : {}) },
       // The vault view and the updater's socket directory are the kernel process's alone: the worker's sandbox binds neither.
       volumes: [`${paths.secrets}:${paths.secrets}`, `${paths.run}/updater:${paths.run}/updater`, `${paths.data}/kernel:${paths.data}/kernel`, ...(o.launcher && m.images.computer ? [`${paths.data}/launcher/key:/run/launcher/key:ro`] : [])],
       tmpfs: ["/run/kernel:uid=10001,gid=10001,mode=0700"],
@@ -302,7 +319,7 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
   for (const name of [...(o.foreignEnabled ?? [])].sort()) {
     if (name in services || RESERVED.has(name)) throw new Error(`foreign module ${name} would replace the release's own service ${name}`);
     if (isModuleServices(m.foreign[name])) {
-      const r = renderModuleServices(m, name, o.foreignEnv?.[name] ?? {}, paths, log);
+      const r = renderModuleServices(m, name, { ...(o.foreignEnv?.[name] ?? {}), [SERVICE_DOOR_SETTING]: doorOriginOf(e) ?? "" }, paths, log);
       for (const [k, svc] of Object.entries(r.services)) {
         if (k in services || RESERVED.has(k)) throw new Error(`foreign module ${name}'s service ${k} would replace the release's own service ${k}`);
         services[k] = svc;
@@ -319,6 +336,8 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
   const moduleNets = Object.keys(m.foreign).filter((n) => isModuleServices(m.foreign[n])).sort().map(moduleNetwork);
   for (const n of moduleNets) networks[n] = {};
   if (moduleNets.length) services.kernel = { ...services.kernel, networks: ["internal", ...moduleNets] };
+  // The gate is on them too, to reach the one service the module door serves (Primer's server): it answers there to its derived name.
+  if (moduleNets.length && services.gate) services.gate = { ...services.gate, networks: ["internal", ...moduleNets] };
   const doc = { name: PROJECT, services, networks, ...(Object.keys(named).length ? { volumes: named } : {}) };
   return `${HEADER}${JSON.stringify(doc, null, 2)}\n`;
 }

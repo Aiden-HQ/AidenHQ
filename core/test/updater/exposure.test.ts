@@ -53,16 +53,16 @@ test("local has no public listener and cloudflare opens no inbound port", () => 
 
 test("public serves the IP, the sign-in name and the app doors, certificates by TLS-ALPN only", () => {
   const text = renderCaddy(modes.public!);
-  expect(sites(text)).toEqual(expect.arrayContaining(["https://203.0.113.7", "https://0-signin.203-0-113-7.sslip.io", "https://*.203-0-113-7.sslip.io"]));
+  expect(sites(text)).toEqual(expect.arrayContaining(["https://203.0.113.7", "https://0-signin.203-0-113-7.sslip.io", "https://*.203-0-113-7.sslip.io", "https://203.0.113.7:8447"]));
   expect(text).toContain("profile shortlived");
   expect(text).toContain("default_sni 203.0.113.7");
   // No listener on 80: every ACME issuer disables the HTTP challenge.
-  expect(text.match(/disable_http_challenge/g)?.length).toBe(3);
+  expect(text.match(/disable_http_challenge/g)?.length).toBe(4);
   expect(text).toContain("ask http://gate:3130/.aidenhq/door-ask");
 });
 
 test("tailscale serves the tailnet name", () => {
-  expect(sites(renderCaddy(modes.tailscale!))).toEqual(["http://:3121", "http://:3130", "https://host.tailnet.ts.net"]);
+  expect(sites(renderCaddy(modes.tailscale!))).toEqual(["http://:3121", "http://:3130", "https://host.tailnet.ts.net", "https://host.tailnet.ts.net:8447"]);
 });
 
 test("a value that is not an address or a name never reaches a config file", () => {
@@ -146,8 +146,9 @@ test("applying public writes the Caddyfile, opens 443 in an active ufw only if i
   const w = world({ ufw: "Status: active\n22/tcp ALLOW Anywhere" });
   await applyExposure(w.ops, modes.public!);
   expect(readFileSync(join(w.opt, "Caddyfile"), "utf8")).toContain("https://203.0.113.7");
-  expect(w.calls).toEqual(["ufw status", "ufw allow 443/tcp", "rerender public", "docker compose up -d --remove-orphans", "docker compose up -d --force-recreate caddy"]);
+  expect(w.calls).toEqual(["ufw status", "ufw allow 443/tcp", "ufw allow 8447/tcp", "rerender public", "docker compose up -d --remove-orphans", "docker compose up -d --force-recreate caddy"]);
   expect(existsSync(join(w.opt, "ufw-443-added"))).toBe(true);
+  expect(existsSync(join(w.opt, "ufw-8447-added"))).toBe(true);
   // The operator's own 443 rule is left alone, and an inactive ufw needs nothing.
   const theirs = world({ ufw: "Status: active\n443/tcp ALLOW Anywhere" });
   await applyExposure(theirs.ops, modes.public!);

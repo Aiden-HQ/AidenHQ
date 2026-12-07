@@ -6,7 +6,7 @@ import { chmodSync, chownSync, existsSync, readFileSync, rmSync } from "node:fs"
 import { isIPv4 } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
-import { Paths, type Exposure } from "./compose.ts";
+import { DOOR_PORT, Paths, type Exposure } from "./compose.ts";
 import { checked, publicIPv4Problem, renderCaddy, renderCloudflared } from "./caddy.ts";
 import { writeWhole, type Exec } from "./host.ts";
 import { errText } from "../kinds/index.ts";
@@ -145,30 +145,35 @@ export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void
   await must(ops, [...ops.compose, "up", "-d", "--force-recreate", "caddy", ...(e.mode === "cloudflare" ? ["cloudflared"] : [])], "starting Caddy");
 }
 
-// 443 is opened in an active ufw only for public mode, and only by the updater: a marker records a rule it added, so leaving public
-// mode removes exactly that rule and never an operator's own. A host without ufw needs nothing.
+// 443 and the module door's 8447 are opened in an active ufw only for public mode, and only by the updater: a marker per port records a
+// rule it added, so leaving public mode removes exactly those rules and never an operator's own. A host without ufw needs nothing.
 async function firewall(ops: ExposureOps, paths: Paths, e: Exposure): Promise<void> {
-  const marker = join(paths.opt, "ufw-443-added");
   const status = await ops.run(["ufw", "status"]);
   const active = status.code === 0 && /^Status: active/m.test(status.out);
+  for (const port of [443, DOOR_PORT]) await firewallPort(ops, paths, e, port, status, active);
+}
+
+async function firewallPort(ops: ExposureOps, paths: Paths, e: Exposure, port: number, status: { code: number; out: string }, active: boolean): Promise<void> {
+  // 443's marker keeps the name it always had.
+  const marker = join(paths.opt, `ufw-${port}-added`);
   if (e.mode === "public") {
     if (!active) return;
-    if (/^443(\/tcp)?\s+ALLOW/m.test(status.out)) return;
-    await must(ops, ["ufw", "allow", "443/tcp"], "allowing 443 in ufw");
-    writeWhole(marker, "443/tcp\n", 0o600);
+    if (new RegExp(`^${port}(/tcp)?\\s+ALLOW`, "m").test(status.out)) return;
+    await must(ops, ["ufw", "allow", `${port}/tcp`], `allowing ${port} in ufw`);
+    writeWhole(marker, `${port}/tcp\n`, 0o600);
     return;
   }
   if (existsSync(marker)) {
     // ufw keeps its rules while it is disabled, so the rule is deleted either way. The marker stays until the rule is gone (or was
     // never there), so a failed delete is tried again at the next switch.
     if (status.code === 0) {
-      const r = await ops.run(["ufw", "delete", "allow", "443/tcp"]);
+      const r = await ops.run(["ufw", "delete", "allow", `${port}/tcp`]);
       if (r.code !== 0) {
         // `ufw show added` lists the configured rules whether or not ufw is active.
         const left = await ops.run(["ufw", "show", "added"]);
-        if (left.code !== 0 || /^ufw allow 443(\/tcp)?\s*$/m.test(left.out)) {
+        if (left.code !== 0 || new RegExp(`^ufw allow ${port}(/tcp)?\\s*$`, "m").test(left.out)) {
           if (!active) return;
-          throw failed("removing the 443 rule from ufw", r);
+          throw failed(`removing the ${port} rule from ufw`, r);
         }
       }
     }

@@ -2,7 +2,7 @@ import { createHash, generateKeyPairSync, randomBytes, timingSafeEqual, createPr
 import { z } from "zod";
 import type { Http } from "../http/index.ts";
 import type { Session } from "../identity/index.ts";
-import { errText, type Refusal, refuse, type WorkspaceId } from "../kinds/index.ts";
+import { errText, type Refusal, refuse, serviceName, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { accessView, knownRoles, lockRole, setDefault, setRole, type AccessView } from "./app-roles.ts";
 import type { Vault } from "./moddb.ts";
@@ -82,6 +82,8 @@ export type GateDeps = {
   signin(): string;
   // AIDENHQ_APP_ORIGIN: every exposed app's door, as an origin with `{app}` (https://{app}.example.com); absent, no doors.
   appOrigin?: string;
+  // AIDENHQ_DOOR_ORIGIN: the module door, the one origin an official module's own web app (a service that declares `share`) opens at for the owner; absent, none.
+  doorOrigin?: string;
   setting(key: string): unknown;
   // The Board's session from its cookie (owner or member).
   session(cookie: string): Promise<(Session & { id: string }) | undefined>;
@@ -107,8 +109,13 @@ export async function gateTable(d: GateDeps): Promise<GateTable> {
   );
   const hosts: Record<string, Host> = {};
   const apps: GateTable["apps"] = {};
+  // The module door: an official module's service that declares `share` (Primer's server) while its `when` holds. It is first-party only
+  // (no agent app, no other tier), and one per install: the first by module name takes it.
+  const door = await moduleDoor(d);
   const list = z.array(z.object({ name: z.string(), expose: z.boolean().nullable(), address: z.string().nullable(), host: z.string().nullable(), aud: z.string().nullable() })).parse(rows);
   for (const r of list) {
+    // An agent app never takes the module door's name: a token for it would be audience-valid at the module's service.
+    if (door && r.name === door.app) continue;
     apps[r.name] = { address: r.address };
     if (r.host) hosts[r.host] = { app: r.name, origin: `https://${r.host}`, ...(r.aud ? { aud: r.aud } : {}) };
   }
@@ -131,11 +138,15 @@ export async function gateTable(d: GateDeps): Promise<GateTable> {
   }
   // A door never takes a host an app is shared at.
   for (const r of list) {
-    if (r.host || !r.expose || !d.appOrigin) continue;
+    if (r.host || !r.expose || !d.appOrigin || (door && r.name === door.app)) continue;
     const origin = d.appOrigin.replace("{app}", r.name);
     const host = new URL(origin).hostname;
     // Nor the My apps host: an app's own page must never run on the origin that lists every app and role.
     if (!Object.hasOwn(hosts, host) && host !== mine?.host) hosts[host] = { app: r.name, origin, door: true };
+  }
+  if (door && !Object.hasOwn(hosts, door.host) && door.host !== mine?.host) {
+    apps[door.app] = { address: door.address };
+    hosts[door.host] = { app: door.app, origin: door.origin, door: true };
   }
   return {
     login,
@@ -146,6 +157,22 @@ export async function gateTable(d: GateDeps): Promise<GateTable> {
     hosts,
     apps,
   };
+}
+
+/** The module door's host, origin and the service's address on the gate's side (its derived name on the module's network), or none. */
+async function moduleDoor(d: GateDeps): Promise<{ app: string; host: string; origin: string; address: string } | undefined> {
+  if (!d.doorOrigin) return undefined;
+  const { rows } = await d.store.pool.query("select name, services from core.modules where workspace_id = $1 and tier = 'official' and enabled and state = 'loaded' order by name", [d.ws]);
+  for (const r of rows) {
+    const services = z.record(z.string(), z.object({ port: z.number(), share: z.boolean().optional(), when: z.record(z.string(), z.string()).optional() })).catch({}).parse(r.services);
+    for (const [service, s] of Object.entries(services).sort(([a], [b]) => a.localeCompare(b))) {
+      // `when` is the module's own settings, as the host runs the service by them.
+      if (!s.share || !Object.entries(s.when ?? {}).every(([k, v]) => String(d.setting(k) ?? "") === v)) continue;
+      const origin = new URL(d.doorOrigin);
+      return { app: String(r.name), host: origin.hostname, origin: origin.origin, address: `${serviceName(String(r.name), service)}:${s.port}` };
+    }
+  }
+  return undefined;
 }
 
 /** Where people open an app (AIDENHQ_APP_URL): its shared host, else its door; undefined when it has neither. */

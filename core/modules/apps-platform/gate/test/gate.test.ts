@@ -3,7 +3,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createLocalJWKSet, exportJWK, jwtVerify, SignJWT } from "jose";
-import { createAppDoor, createGate, parsePool, SESSION_COOKIE, type Table } from "../src/gate.ts";
+import { createAppDoor, createGate, parsePool, SESSION_COOKIE, target, type Table } from "../src/gate.ts";
 import { signer, subOf } from "../src/identity.ts";
 import { kernelClient } from "../src/kernel.ts";
 
@@ -496,4 +496,15 @@ test("My apps: the Access form posts a role, a removal or the default from exact
   accessAnswer = { status: 400, body: { why: "alpha has no role boss" } };
   const bad = await formPost({ action: "role", app: "alpha", email: "bob@x.test", role: "boss" });
   expect([bad.status, bad.body]).toEqual([400, "alpha has no role boss\n"]);
+});
+
+test("a module door's service is reached by its derived name, never an app's or a canary's", () => {
+  const pool = parsePool("10.232.0.0/16");
+  const svc = "aidenhq-primer-primer-server-0123456789abcdef:3000";
+  expect(target(svc, pool, { service: true })).toEqual({ host: "aidenhq-primer-primer-server-0123456789abcdef", port: 3000 });
+  // Only the module door asks for it: an app's address stays a pool IP.
+  expect(target(svc, pool)).toBeUndefined();
+  expect(target("evil.example.com:80", pool, { service: true })).toBeUndefined();
+  expect(target("aidenhq-x:0", pool, { service: true })).toBeUndefined();
+  expect(target("10.232.0.8:8080", pool, { service: true })).toEqual({ host: "10.232.0.8", port: 8080 });
 });

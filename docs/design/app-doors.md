@@ -119,6 +119,16 @@ address as `AIDENHQ_APP_URL` (with `edge` and a host, `https://<host>` instead),
 links. One module door per install: a second module sharing with no host fails compile. With `edge` and `app_login`
 `access` or `header-jwt` and no host the service has no address and says so when it starts. A LAN VM's board in `local` exposure (not on loopback) gets no door.
 
+**In the core (`core/`).** A module service that declares `share: true` (official modules only; Primer's server) is the module door,
+one per install, served by the same gate as the app doors. The updater derives the door's origin from the exposure
+(`doorOriginOf`, `compose.ts`): `http://localhost:3130` (local; none on a LAN board), `https://<ip>:8447` (public),
+`https://<tailnet name>:8447` (tailscale), `https://door.<domain>` (cloudflare, already a tunnel route). It hands the origin to the
+kernel (`AIDENHQ_DOOR_ORIGIN`) and to the service (`${settings.door_url}`, Primer's `AIDENHQ_APP_URL`); Caddy gets the 8447 site, compose
+publishes 8447 and ufw opens it in public mode, and the gate joins the module networks to reach the service by its derived name.
+The kernel's route table (`gateTable`) adds the door host (`door: true`, the owner only, its own gate session cookie) while the
+service's `when` holds; an agent app of the module's name is dropped from the table. A shared host for the module (`primer_host`)
+is not served in the core.
+
 **A shared host name.** The door is the board's and the admin listener's host name on another port, and cookies ignore
 ports, so:
 

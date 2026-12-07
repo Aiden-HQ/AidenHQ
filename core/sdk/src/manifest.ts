@@ -525,6 +525,8 @@ const Entry = z.looseObject({ id: name });
 // kernel places it (official modules through the release's foreign runtimes, others through module_services).
 // Core settings a service may read besides its module's own (the kernel fills them for official modules only).
 export const SERVICE_OWNER_SETTINGS: readonly string[] = ["owner_name", "owner_email"];
+/** `${settings.door_url}` in a service's environment: where the module door serves a `share` service, filled by the updater from the install's exposure (never a setting). */
+export const SERVICE_DOOR_SETTING = "door_url";
 /** A service's `when` may test `connected_<connection>`: "true" while that connection (any module's) is connected, else "false", as the host reads it
  * at each push. A service that only serves a connection (Whisper for the Telegram bot's voice notes) runs only while one exists. */
 export const CONNECTED_KEY = /^connected_([a-z][a-z0-9_]{0,40})$/;
@@ -548,6 +550,9 @@ const Service = z.strictObject({
   // The module's settings that must hold for the service to run (`primer_mode: self-host`); otherwise it is not placed.
   when: z.record(z.string(), z.string()).optional(),
   volume: z.boolean().optional(),
+  // The service is the module's own web app: AidenHQ admins open it at the module door (the gate's door host for the install's exposure).
+  // Only an official module's declaration takes effect; the kernel serves one door per install.
+  share: z.literal(true).optional(),
   limits: z.strictObject(
     {
       memory: z.string().regex(/^[1-9][0-9]{0,5}[mg]$/, "memory is a whole number of megabytes or gigabytes (at most 6 digits), like 512m or 2g"),
@@ -807,7 +812,7 @@ export const Manifest = z.strictObject({
     for (const [k, v] of Object.entries(def.env ?? {})) {
       for (const [, key = ""] of v.matchAll(/\$\{settings\.([A-Za-z0-9_.-]+)\}/g)) {
         // The owner's name and email are the core's: an official module's service gets them, any other module's an empty value.
-        if (SERVICE_OWNER_SETTINGS.includes(key)) continue;
+        if (SERVICE_OWNER_SETTINGS.includes(key) || key === SERVICE_DOOR_SETTING) continue;
         if (!m.settings || !Object.hasOwn(m.settings, key)) fail(["services", svc, "env", k], `\${settings.${key}} names no setting of this module: declare it under settings, or write the value`);
       }
     }

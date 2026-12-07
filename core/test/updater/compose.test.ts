@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HEADER, INTERNAL_NETWORK, Paths, provisionPlan, renderCompose, type Exposure } from "../../src/updater/index.ts";
+import { HEADER, INTERNAL_NETWORK, Paths, provisionPlan, renderCaddy, renderCompose, type Exposure } from "../../src/updater/index.ts";
+import { doorOriginOf } from "../../src/updater/compose.ts";
 import { h, manifest } from "./world.ts";
 
 const exposures: Record<string, Exposure> = {
@@ -12,7 +13,7 @@ const exposures: Record<string, Exposure> = {
   tailscale: { mode: "tailscale", name: "host.tailnet.ts.net", ip: "100.64.0.7" },
   cloudflare: { mode: "cloudflare", domain: "example.test" },
 };
-type Svc = { image: string; ports?: string[]; volumes?: string[]; security_opt?: string[]; cap_add?: string[]; restart?: string; stop_grace_period?: string; network_mode?: string; init?: boolean };
+type Svc = { image: string; networks?: unknown; environment?: Record<string, string>; ports?: string[]; volumes?: string[]; security_opt?: string[]; cap_add?: string[]; restart?: string; stop_grace_period?: string; network_mode?: string; init?: boolean };
 const parse = (text: string) => {
   expect(text.startsWith(HEADER)).toBe(true);
   return JSON.parse(text.slice(HEADER.length)) as { services: Record<string, Svc>; networks: unknown };
@@ -33,8 +34,8 @@ test("ports follow the exposure", () => {
   const ports = (e: Exposure) => render(e).services.caddy?.ports;
   expect(ports(exposures.local!)).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130"]);
   expect(ports(exposures.lan!)).toEqual(["127.0.0.1:3121:3121", "192.168.1.20:3121:3121", "127.0.0.1:3130:3130"]);
-  expect(ports(exposures.public!)).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130", "443:443"]);
-  expect(ports(exposures.tailscale!)).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130", "100.64.0.7:443:443"]);
+  expect(ports(exposures.public!)).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130", "443:443", "8447:8447"]);
+  expect(ports(exposures.tailscale!)).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130", "100.64.0.7:443:443", "100.64.0.7:8447:8447"]);
   expect(ports(exposures.cloudflare!)).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130"]);
   expect(render(exposures.tailscale!).services.caddy?.volumes).toContain("/var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock");
 });
@@ -228,4 +229,22 @@ test("the release places the CI runners: the launcher gets the release's runner 
   // The runners are the launcher's containers, never compose services of their own.
   expect(Object.keys(parse(renderCompose(manifest({ images: { ...m.images, "ci-runner": image } }), exposures.local!, { launcher: true }, Paths)).services).some((s) => s.includes("runner"))).toBe(false);
   expect(launcher(m).environment.LAUNCHER_CI_RUNNER_IMAGE).toBeUndefined();
+});
+
+test("the module door has one origin per exposure, handed to the kernel and (with Caddy's site) served on 8447 where the board's host name is shared", () => {
+  expect(Object.fromEntries(Object.entries(exposures).map(([k, e]) => [k, doorOriginOf(e)]))).toEqual({
+    local: "http://localhost:3130",
+    // A LAN board is not on loopback, so `localhost` would be the viewer's own machine.
+    lan: undefined,
+    public: "https://203.0.113.7:8447",
+    tailscale: "https://host.tailnet.ts.net:8447",
+    cloudflare: "https://door.example.test",
+  });
+  for (const [k, e] of Object.entries(exposures)) {
+    const env = render(e).services.kernel?.environment ?? {};
+    expect([k, env.AIDENHQ_DOOR_ORIGIN]).toEqual([k, doorOriginOf(e)]);
+  }
+  expect(renderCaddy(exposures.public!)).toContain("https://203.0.113.7:8447 {");
+  expect(renderCaddy(exposures.tailscale!)).toContain("https://host.tailnet.ts.net:8447 {\n\timport gate_outside");
+  for (const k of ["local", "cloudflare"] as const) expect(renderCaddy(exposures[k]!)).not.toContain("8447");
 });
