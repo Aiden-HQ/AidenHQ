@@ -15,6 +15,9 @@ import "./setup-flow.css";
 type Flow = SetupFlows["flows"][number];
 type StepDecl = Flow["steps"][number];
 
+const requestedStep = () => new URLSearchParams(location.hash.split("?")[1] ?? "").get("step");
+/** Whether a step's instructions hold the list item a link or an error named (`{#id}`): it stays readable once the step is done. */
+const names = (step: StepDecl, id: string | null) => id !== null && step.text?.includes(`{#${id}}`) === true;
 const words = (id: string) => id.replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
 const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : e instanceof Error ? e.message : String(e));
 
@@ -53,7 +56,8 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
 }
 
 function Ways({ module, flows, done, inline, onDone, onSignIn }: { module: string; flows: Flow[]; done: boolean; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
-  const [way, setWay] = useState(flows[0]?.id ?? "");
+  // A link or an error that names a step (`?step=audience`) opens the way whose instructions hold it.
+  const [way, setWay] = useState((flows.find((f) => f.steps.some((s) => names(s, requestedStep()))) ?? flows[0])?.id ?? "");
   const flow = flows.find((f) => f.id === way) ?? flows[0];
   const [finished, setFinished] = useState<Record<string, number>>({});
   const n = finished[way] ?? 0;
@@ -126,7 +130,7 @@ function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: 
   }, [step.kind, state, module, onDone]);
   return (
     <Step n={n} title={step.title ?? words(step.id)} state={state}>
-      {state === "open" && step.text && <Steps text={step.text} />}
+      {step.text && (state === "open" || names(step, requestedStep())) && <Steps text={step.text} />}
       {state === "open" && step.kind === "paste" && (
         <>
           <Field label={words(step.secret ?? step.id)} error={error}>
@@ -166,7 +170,6 @@ function copy(el: HTMLElement, text: string, button: HTMLButtonElement) {
   else select();
 }
 
-const requestedStep = () => new URLSearchParams(location.hash.split("?")[1] ?? "").get("step");
 
 /** Scrolls to the step a link or an error named (`#/setup/<module>?step=<id>`) and marks it until the next one. */
 function focusStep() {

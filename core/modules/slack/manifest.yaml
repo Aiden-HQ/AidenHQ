@@ -434,7 +434,7 @@ setup_flows:
           2. Scroll past your list of apps to **Your App Configuration Tokens** and press **Generate Token**.
           3. Pick your workspace and press **Generate**, then **Copy** the **Access Token** (it starts xoxe.xoxp-) and paste it into the **Slack config token** box.
 
-          It lasts 12 hours. AidenHQ uses it once to make your app and keeps nothing.
+          It lasts 12 hours. AidenHQ uses it to make your app.
       - id: create_app
         kind: action
         op: setup:slack_config.create_app
@@ -447,7 +447,7 @@ setup_flows:
         kind: wait
         title: Allow the app
         text: |
-          Press **Connect** on the Slack connection (Settings, Connections): Slack asks you to allow the app, and a workspace admin may need to approve it. Connect starts with the recommended reads: agents see only what you can see. To let them act as you too (every post, reaction or change is reviewed first), add the **User Token Scopes** you want under **OAuth & Permissions** in your app (`chat:write`, `reactions:write`, `channels:write`, `groups:write`, `im:write`, `mpim:write`, `files:write`, `canvases:write`, `lists:write`), then use **Change access** on the Slack connection.
+          Press **Connect** on the Slack connection (Settings, Connections): Slack asks you to allow the app, and a workspace admin may need to approve it. Connect starts with the recommended reads: agents see only what you can see.
   - id: slack-app-update
     label: Update the Slack app
     steps:

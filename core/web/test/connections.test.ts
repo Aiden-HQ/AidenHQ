@@ -200,6 +200,21 @@ describe("Setup flow", () => {
     expect(el.querySelector("a.setup-link-btn")?.getAttribute("href")).toBe("https://console.example.test/clients");
   });
 
+  it("a recovery link that names a step opens the way holding it, and keeps its instructions in view once done", async () => {
+    location.hash = "#/connections/setup/google?step=audience";
+    const guide = {
+      module: "google",
+      flows: [
+        { id: "colleague", label: "I already have a client", steps: [{ id: "google_client_id", kind: "paste", secret: "google_client_id", title: "Ask for the client", text: "1. {#client} Ask a colleague." }] },
+        { id: "create", label: "Create one", steps: [{ id: "google_client_id", kind: "paste", secret: "google_client_id", title: "Make a Google app", text: "1. {#audience} Pick the audience." }, { id: "connect", kind: "wait", title: "Connect Google", text: "Redo the [audience step](#/connections/setup/google?step=audience)." }] },
+      ],
+    };
+    const { el } = await mount(createElement(SetupFlow, { module: "google", onDone: () => {}, onSignIn: () => {} }), { "GET /api/connections": () => list, "GET /api/connections/setup/google": () => guide });
+    location.hash = "";
+    expect(el.querySelector(".setup-step h2")?.textContent).toContain("Make a Google app");
+    expect(el.querySelector("#step-audience")?.textContent).toContain("Pick the audience.");
+  });
+
   it("titles a step by its id when the module wrote no title", async () => {
     const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), { "GET /api/connections": () => list, "GET /api/connections/setup/slack": () => ({ module: "slack", flows: [{ id: "bot", label: "Bot", steps: [{ id: "slack_config_token", kind: "paste", secret: "slack_config_token" }] }] }) });
     expect(el.querySelector(".setup-step h2")?.textContent).toContain("Slack config token");

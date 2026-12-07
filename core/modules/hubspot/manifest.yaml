@@ -137,4 +137,4 @@ setup_flows:
         text: |
           Copy the connector's **Client secret** and paste it below. Then press **Connect** on the HubSpot connection (Settings, Connections) and allow access: {callback_note}
 
-          Agents read as you, so they see only what you can see in HubSpot. Every change they make to the CRM is reviewed first.
+          Agents read as you, so they see only what you can see in HubSpot.

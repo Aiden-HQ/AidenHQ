@@ -101,4 +101,4 @@ setup_flows:
       - id: pair
         kind: wait
         title: Start the chat
-        text: Scan the QR code that appears next with your phone's camera (or tap the link on the phone) and press **Start**. That chat is now yours with Aiden.
+        text: Open your new bot in Telegram and press **Start**. That chat becomes your chat with Aiden once the board shows it paired.
