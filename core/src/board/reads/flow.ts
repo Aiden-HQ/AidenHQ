@@ -18,57 +18,56 @@ const Row = z.object({
   failed: Num,
 });
 
-/** A module's declared journey: the event kind that starts it and the one that ends it. */
-export type JourneyDecl = { name: string; label: string; start: string; end: string };
+/** A module's declared journey: the event kind that starts it and the one that ends it, among the events of the module's own connections. */
+export type JourneyDecl = { name: string; label: string; start: string; end: string; sources: string[] };
 const Decl = z.record(z.string(), z.object({ label: z.string(), start: z.string(), end: z.string() }));
 /** The journeys the loaded modules declare (a malformed or foreign `journeys:` is left out). */
-export function declaredJourneys(manifests: Iterable<{ journeys?: unknown }>): JourneyDecl[] {
+export function declaredJourneys(modules: Iterable<{ manifest: { journeys?: unknown; connections?: Record<string, unknown> | undefined } }>): JourneyDecl[] {
   const out = new Map<string, JourneyDecl>();
-  for (const m of manifests) {
+  for (const { manifest: m } of modules) {
     const d = Decl.safeParse(m.journeys);
-    if (d.success) for (const [name, j] of Object.entries(d.data)) if (!out.has(name)) out.set(name, { name, label: j.label, start: j.start, end: j.end });
+    if (d.success) for (const [name, j] of Object.entries(d.data)) if (!out.has(name)) out.set(name, { name, label: j.label, start: j.start, end: j.end, sources: Object.keys(m.connections ?? {}) });
   }
   return [...out.values()];
 }
 
-const Logged = z.object({ source_id: z.string(), kind: z.string(), at: z.date(), body: z.unknown() });
-// One subject's events share an id up to the last `:`: `acme/api#12:opened` and `acme/api#12:closed` are PR 12.
-const subjectOf = (sourceId: string) => sourceId.replace(/:[^:]*$/, "").replace(/^[^/]*\/(?=[^/]*\/)/, "");
-const text = (v: unknown, max: number) => (typeof v === "string" ? v.split("\n")[0]!.replace(/[\p{Cc}\p{Cf}]/gu, " ").trim().slice(0, max) : "");
+const Logged = z.object({ source: z.string(), source_id: z.string(), kind: z.string(), at: z.date(), body: z.unknown() });
+const Body = z.object({ account: z.string().catch(""), url: z.string().optional().catch(undefined), text: z.string().optional().catch(undefined) }).catch({ account: "" });
+// An event's id is `[<account>/]<subject>:<what>[:<more>]` (`acme/api#12:opened`, `acme/api#12:merged:<sha>`): its subject is what comes before the first `:`, once the account's prefix is off.
+const subjectOf = (sourceId: string, account: string) => (account && sourceId.startsWith(`${encodeURIComponent(account)}/`) ? sourceId.slice(encodeURIComponent(account).length + 1) : sourceId).split(":")[0] ?? sourceId;
+const text = (v: string | undefined, max: number) => (v ?? "").split("\n")[0]!.replace(/[\p{Cc}\p{Cf}]/gu, " ").trim().slice(0, max);
 
-/** Each declared journey over the window: its subjects (events sharing a subject) in progress or finished, and the median time to finish. */
+/** Each declared journey over the window: its subjects (one source's events sharing a subject) in progress or finished, and the median time to finish. Times are when the kernel recorded the events, so a pass that finds both an open and its close dates them together. */
 export async function lifecycles(tx: Tx, ws: WorkspaceId, decls: JourneyDecl[], since: Date): Promise<Lifecycle[]> {
-  if (!decls.length) return [];
-  const { rows } = await tx.query(
-    "select source_id, kind, at, body from events.log where workspace_id = $1 and at >= $2 and kind = any($3) order by position limit 20000",
-    [ws, since, [...new Set(decls.flatMap((d) => [d.start, d.end]))]],
-  );
-  const events = rows.map((r) => Logged.parse(r));
-  return decls.map((d) => {
-    const subjects = new Map<string, { title: string | null; url: string | null; startedAt: Date; endedAt: Date | null }>();
-    for (const e of events) {
-      const id = subjectOf(e.source_id);
-      const have = subjects.get(id);
-      if (e.kind === d.start && !have) {
-        const b = z.record(z.string(), z.unknown()).catch({}).parse(e.body);
-        const url = typeof b.url === "string" && b.url.startsWith("https://") ? b.url : null;
-        subjects.set(id, { title: text(b.text, 120) || null, url, startedAt: e.at, endedAt: null });
-      } else if (e.kind === d.end && have && !have.endedAt) have.endedAt = e.at;
+  const out: Lifecycle[] = [];
+  for (const d of decls) {
+    if (!d.sources.length) continue;
+    const { rows } = await tx.query("select source, source_id, kind, at, body from events.log where workspace_id = $1 and at >= $2 and kind in ($3, $4) and source = any($5) order by position", [ws, since, d.start, d.end, d.sources]);
+    const subjects = new Map<string, { subject: string; title: string | null; url: string | null; startedAt: Date; endedAt: Date | null }>();
+    for (const r of rows) {
+      const e = Logged.parse(r);
+      const b = Body.parse(e.body);
+      const subject = subjectOf(e.source_id, b.account);
+      const key = `${e.source}\0${b.account}\0${subject}`;
+      const have = subjects.get(key);
+      if (e.kind === d.start && !have) subjects.set(key, { subject, title: text(b.text, 120) || null, url: b.url?.startsWith("https://") ? b.url : null, startedAt: e.at, endedAt: null });
+      else if (e.kind === d.end && have && !have.endedAt) have.endedAt = e.at;
     }
-    const all = [...subjects.entries()].map(([subject, s]) => ({ subject, ...s }));
+    const all = [...subjects.values()];
     const open = all.filter((s) => !s.endedAt).sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime());
     const done = all.filter((s) => s.endedAt).sort((a, b) => b.endedAt!.getTime() - a.endedAt!.getTime());
     const spans = done.map((s) => s.endedAt!.getTime() - s.startedAt.getTime()).sort((a, b) => a - b);
     const mid = spans.length ? (spans.length % 2 ? spans[(spans.length - 1) / 2]! : (spans[spans.length / 2 - 1]! + spans[spans.length / 2]!) / 2) : null;
-    return {
+    out.push({
       name: d.name,
       label: d.label,
       open: open.length,
       finished: done.length,
       medianMs: mid,
       rows: [...open, ...done].slice(0, 30).map((s) => ({ subject: s.subject, title: s.title, url: s.url, startedAt: iso(s.startedAt), endedAt: s.endedAt ? iso(s.endedAt) : null })),
-    };
-  });
+    });
+  }
+  return out;
 }
 
 /** Journeys: the events of each task over the window, grouped by task, newest activity first; attempts and failures are the window's too. */
