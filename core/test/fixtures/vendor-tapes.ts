@@ -40,9 +40,9 @@ const windowed = (impl: (now: () => Date) => SourceImpl, days: number) => (now: 
 // A run is clean when every scope is live with a live cursor and no pass left an error.
 export const clean = (s: Summary) => s.scopes.every((x) => x.last_error === null && x.state === "live" && x.live);
 
-export async function tapeRun(o: { module: string; connection: string; impl: (now: () => Date) => SourceImpl; tools: ToolRead; at: Date; historyDays: number; settings: Record<string, string> }): Promise<Summary> {
+export async function tapeRun(o: { module: string; connection: string; impl: (now: () => Date) => SourceImpl; tools: ToolRead; at: Date; historyDays: number; settings: Record<string, string>; settleMs?: number }): Promise<Summary> {
   const impl = windowed(o.impl, o.historyDays);
-  const w = await sourceWorld({ module: o.module, connection: o.connection, impl, tools: o.tools, at: o.at, pin: true, bulk: true, settings: o.settings });
+  const w = await sourceWorld({ module: o.module, connection: o.connection, impl, tools: o.tools, at: o.at, pin: true, bulk: true, settings: o.settings, ...(o.settleMs ? { settleMs: o.settleMs } : {}) });
   try {
     const failed = await w.connect();
     if (failed) throw new Error(`connect: ${failed.why}`);

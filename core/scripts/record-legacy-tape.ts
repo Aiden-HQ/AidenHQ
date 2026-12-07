@@ -13,8 +13,6 @@ import { hubspot } from "../modules/hubspot/src/source.ts";
 import { jira } from "../modules/jira/src/source.ts";
 import { linear } from "../modules/linear/src/source.ts";
 import { notion } from "../modules/notion/src/source.ts";
-import { telegram } from "../modules/telegram/src/source.ts";
-import { whatsapp } from "../modules/whatsapp/src/source.ts";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -24,8 +22,9 @@ import { z } from "zod";
 import { openTape, withToolTape, type ToolRead } from "../src/sources/index.ts";
 import { clean, tapeRun, type Meta } from "../test/fixtures/vendor-tapes.ts";
 
-// The sources that read through their connection's tools, each on the recording's clock (as its port suite builds it).
-const SOURCES: Record<string, (now: () => Date) => SourceImpl> = { linear, notion, telegram, whatsapp, jira: (now) => jira({ now }), hubspot: (now) => hubspot({ now }) };
+// The sources that poll through their connection's tools, each on the recording's clock (as its port suite builds it). Telegram and
+// WhatsApp read their own adapter's feed, which no legacy connection offers.
+const SOURCES: Record<string, (now: () => Date) => SourceImpl> = { linear, notion, jira: (now) => jira({ now }), hubspot: (now) => hubspot({ now }) };
 
 const { values } = parseArgs({ options: { module: { type: "string" }, days: { type: "string", default: "7" }, max: { type: "string", default: "1000" }, setting: { type: "string", multiple: true, default: [] }, out: { type: "string" } } });
 const module = values.module;
@@ -74,19 +73,31 @@ void (async () => {
 })().catch((err: unknown) => fail(err instanceof Error ? err : new Error(String(err))));
 let ids = 0;
 let reads = 0;
+// Reads the relay refused (not a read, not granted, or past the cap): a source may catch one and still end clean, so a recording
+// holding any is not written.
+let refused = 0;
 const live: ToolRead = (c, tool, args) =>
   new Promise((resolve, reject) => {
     if (gone) return reject(gone);
     const id = ++ids;
     reads++;
-    waiting.set(id, { resolve, reject });
+    waiting.set(id, {
+      resolve(answer) {
+        if (z.object({ kind: z.literal("refused") }).safeParse(answer).success) refused++;
+        resolve(answer);
+      },
+      reject,
+    });
     proc.stdin.write(`${JSON.stringify({ id, connection: c, tool, args })}\n`);
   });
 
 const tape = openTape({ record: out });
 try {
-  const summary = await tapeRun({ module, connection, impl, tools: withToolTape(live, tape), at, historyDays, settings });
-  if (!clean(summary)) {
+  const summary = await tapeRun({ module, connection, impl, tools: withToolTape(live, tape), at, historyDays, settings, settleMs: 30 * 60_000 });
+  if (refused > 0) {
+    console.error(`record-legacy-tape: not written; the relay refused ${refused} read(s) (not a granted read, or past --max)`);
+    process.exitCode = 1;
+  } else if (!clean(summary)) {
     // The vendor's error text can name the instance's own sites: it goes to the private folder, the terminal gets the scopes.
     mkdirSync(dirname(out), { recursive: true, mode: 0o700 });
     writeFileSync(`${out}.failed.json`, JSON.stringify(summary.scopes, null, 2), { mode: 0o600, flag: "wx" });

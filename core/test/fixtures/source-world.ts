@@ -53,10 +53,13 @@ export async function sourceWorld(o: {
   attests?: string;
   features?: string[];
   bulk?: boolean;
+  // How long a pass may take to settle (a live vendor's recording needs longer than a scripted one).
+  settleMs?: number;
   // The module's settings as the install holds them.
   settings?: Record<string, string>;
 }) {
   const vault = memVault();
+  const settleMs = o.settleMs ?? 60_000;
   const ref: { read?: ReturnType<typeof sourceReader>; ws?: WorkspaceId; w?: World } = {};
   const requests: Request[] = [];
   // What the source asked the host to tell the owner (`ctx.notify`), by key.
@@ -161,7 +164,7 @@ export async function sourceWorld(o: {
       const failed = rows.find((s) => s.last_error !== null && s.live_run === null && s.next_at !== null && new Date(String(s.next_at)).getTime() > t);
       if (failed) bump(new Date(String(failed.next_at)).getTime() - t + 1000);
       return !failed && rows.length > 0 && rows.every((s) => s.live_run === null && s.state !== "starting" && (s.state === "retired" || (s.polled_at !== null && (s.next_at === null || new Date(String(s.next_at)).getTime() > t)))) && rows;
-    }, 60_000);
+    }, settleMs);
   return {
     w,
     requests,

@@ -43,7 +43,7 @@ async function read(connection, tool, args) {
   if (!tags.read.includes(tool) || tags.write.includes(tool) || tags.destructive.includes(tool)) return { kind: "refused", why: `${connection}.${tool} is not a read` };
   const holder = Object.entries(modules).find(([, m]) => m.token && m.tools?.[connection]?.includes(tool));
   if (!holder) return { kind: "refused", why: `no legacy module reads ${connection}.${tool}` };
-  if (++sent > max) throw new Error(`the relay's cap of ${max} reads is spent`);
+  if (++sent > max) return { kind: "refused", why: `the relay's cap of ${max} reads is spent` };
   const { message } = await client(holder[0], holder[1].token).request(connection, "tools/call", { name: tool, arguments: args }, { signal: AbortSignal.timeout(120_000), tool });
   if (message.error) return { kind: "failed", error: unfence(String(message.error.message ?? "")) };
   // As core's tool host answers a module (src/modhost/tools.ts): an error is `failed`, otherwise the text.
@@ -56,5 +56,4 @@ for await (const line of createInterface({ input: process.stdin })) {
   const { id, connection, tool, args } = JSON.parse(line);
   const answer = await read(connection, tool, args).catch((e) => ({ kind: "failed", error: String(e?.message ?? e) }));
   process.stdout.write(`${JSON.stringify({ id, answer })}\n`);
-  if (sent > max) process.exit(3);
 }
