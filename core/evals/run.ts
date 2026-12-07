@@ -1,7 +1,8 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { fence, loadPrompts, loadSkills, PROMPTS_DIR, type SkillIndex } from "../src/loop/index.ts";
@@ -204,19 +205,19 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
         const pick = m1.resolve(choice);
         const model = choice === "role:default" ? undefined : pick;
         // A case with a tape miss, or one the judge never gave a valid verdict, is not covered.
-        const coverageOf = (missed: readonly CaseRun[], unscored = 0) => {
-          const miss = missed.filter((r) => r.misses.length).length;
-          // A failed or unsettled replay never counts: it has no outcome to judge.
-          const failed = missed.filter((r) => r.failed && !r.misses.length).length;
-          const covered = cases.length - miss - failed - unscored;
+        // A case counts once, from every replay of it: a tape miss, a failed or unsettled run, or no verdict leaves it uncovered.
+        const coverageOf = (all: readonly CaseRun[], unscored = 0) => {
+          const miss = new Set(all.filter((r) => r.misses.length).map((r) => r.id));
+          const failed = new Set(all.filter((r) => r.failed && !miss.has(r.id)).map((r) => r.id));
+          const covered = cases.length - miss.size - failed.size - unscored;
           return {
             eligible,
             covered,
             rate: eligible ? covered / eligible : 0,
             uncovered: count(uncovered.map((u) => u.why)),
             unmapped: count(uncovered.flatMap((u) => u.unmapped ?? [])),
-            tape_miss: miss,
-            failed,
+            tape_miss: miss.size,
+            failed: failed.size,
             unscored,
           };
         };
@@ -241,7 +242,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
             if (!v) unscoredItems++;
             judged.set(it.item, v !== undefined && v.winner !== "today");
           });
-          const coverage = { ...coverageOf(r1.runs), unscored: unscoredItems };
+          const coverage = { ...coverageOf([...r1.runs, ...r2.runs]), unscored: unscoredItems };
           o.onDetail?.({ model: pick.model, runs: r1.runs, extra: { decisions: Object.fromEntries(got1), judged: Object.fromEntries(judged), tasks: r1.tasks, alerts: r1.alerts } });
           // Days that contribute scored items, not days merely read.
           const days = new Set(refs.items.map((i) => i.day)).size;
@@ -295,11 +296,9 @@ if (import.meta.main) {
   // `--dump <path>`: every case's result, text included, written only there and never inside the repository.
   const parent = values.dump ? dirname(resolve(values.dump)) : undefined;
   const dump = values.dump && parent && existsSync(parent) ? join(realpathSync(parent), basename(values.dump)) : undefined;
-  const inRepo = (p: string) => {
-    const rel = relative(realpathSync(join(import.meta.dirname, "../..")), p);
-    return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
-  };
-  if (values.dump && (!dump || existsSync(dump) || inRepo(dump))) throw new Error("--dump must name a new file in an existing folder outside the repository");
+  // Never inside any Git worktree (the instance checkout holds baselines that get committed).
+  const inGit = (dir: string) => spawnSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], { stdio: "ignore" }).status === 0;
+  if (values.dump && (!dump || existsSync(dump) || inGit(dirname(dump)))) throw new Error("--dump must name a new file in an existing folder outside any Git worktree");
   const details: unknown[] = [];
   const reports = await runEval({
     ...(dump ? { onDetail: (d: unknown) => details.push(d) } : {}),

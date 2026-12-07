@@ -251,6 +251,7 @@ test("the tool map and the prompt parser", () => {
   expect(shell("env GH_REPO=o/r gh pr merge 3")).toEqual({ kind: "unmapped", why: "shell:gh" });
   // Writes, verbs without a tool, and any other command stay unmapped, whatever surrounds them.
   expect(shell("gh api -X POST repos/o/r/issues/1/comments -f body=hi")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
+  expect(shell("gh api -XPOST repos/o/r/issues/1/comments -fbody=hi")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
   expect(shell("gh api repos/o/r/issues/1/labels -f 'labels[]=x'")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
   expect(shell("gh api graphql -f query='mutation { x }'")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
   expect(shell("gh pr merge 3")).toEqual({ kind: "unmapped", why: "shell:gh" });

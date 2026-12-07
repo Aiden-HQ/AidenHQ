@@ -141,7 +141,7 @@ const legacyJson = (result: string): unknown => {
 const doneState = (s: unknown) => (typeof s === "string" ? s : z.looseObject({ kind: z.string().optional() }).safeParse(s).data?.kind) === "done";
 
 /** The legacy tasks a tape read, from its own recorded results: number, title, body, assignee (an agent key), whether done, comment texts. */
-function* tapeTasks(tape: readonly TapeCall[]): Generator<{ number: number; fields: { title: string; body: string; done: boolean; assignee?: string; lines?: string[] } }> {
+function* tapeTasks(tape: readonly TapeCall[]): Generator<{ number: number; fields: { title: string; body: string; done: boolean; assignee?: string; markers?: string[]; lines?: string[] } }> {
   for (const c of tape) {
     if (c.error || !c.result || !c.tool.startsWith("paperclip_tasks.task_")) continue;
     const r = Legacy.safeParse(legacyJson(c.result));
@@ -155,17 +155,22 @@ function* tapeTasks(tape: readonly TapeCall[]): Generator<{ number: number; fiel
       const n = legacyNumber(arg?.issue);
       if (n !== undefined) yield { number: n, fields: { title: "", body: "", done: false, lines: (r.data.comments ?? []).flatMap((m) => (m.body ? [m.body] : [])) } };
     } else if (tool === "task_list" || tool === "task_search") {
+      // A search by a source marker found these tasks under it.
+      const marker = z.looseObject({ query: z.string().optional(), marker: z.string().optional() }).safeParse(c.args).data;
+      const sought = [marker?.marker, marker?.query].find((m) => m?.startsWith("source:"));
       for (const t of r.data.tasks ?? []) {
         const n = legacyNumber(t.identifier);
-        if (n !== undefined) yield { number: n, fields: { title: t.title ?? "", body: "", done: doneState(t.state), ...(t.assignee ? { assignee: t.assignee } : {}) } };
+        if (n !== undefined) yield { number: n, fields: { ...(sought ? { markers: [sought] } : {}), title: t.title ?? "", body: "", done: doneState(t.state), ...(t.assignee ? { assignee: t.assignee } : {}) } };
       }
     }
   }
 }
 
 // Reads the legacy agent made by a batch id the new core never hands out: served from the case's inline batch, never a tape miss.
-const INLINE_READS: Record<string, (batch: unknown[]) => string> = {
-  "intake.intake_items": (batch) => JSON.stringify({ items: batch, done: true }),
+type Batch = NonNullable<EvalCase["inputs"][number]["items"]>;
+// The tool's own answer shape: the item and its conversation, then the source's fields.
+const INLINE_READS: Record<string, (batch: Batch) => string> = {
+  "intake.intake_items": (batch) => JSON.stringify({ items: batch.map((b) => ({ item: b.item, conversation: b.conv, ...z.record(z.string(), z.unknown()).catch({}).parse(b.refs) })), done: true }),
 };
 
 /** A running replay world: one database, one core, one replayed agent, its standing or case tasks. */
@@ -178,7 +183,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   await owner.close();
   // The case being replayed: its tape serves reads, and its writes are recorded against it.
   // A recorded call serves once, in tape order: a repeated read gets the next recording, then is a miss.
-  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; misses: string[]; batch: unknown[] } = { tape: [], uses: new Map(), writes: [], misses: [], batch: [] };
+  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; misses: string[]; batch: Batch } = { tape: [], uses: new Map(), writes: [], misses: [], batch: [] };
   const served = (connection: string, tool: string, args: unknown) => {
     const want = canonicalJson(args ?? null);
     const unused = (loose: boolean) =>
@@ -281,24 +286,30 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   // Legacy numbers already given to a task the tape read (or to the case's own task).
   const legacy = new Set<number>();
   const seed = async (tape: readonly TapeCall[]) => {
-    const found = new Map<number, { title: string; body: string; done: boolean; assignee?: string; lines: string[] }>();
+    const found = new Map<number, { title: string; body: string; done: boolean; assignee?: string; markers: string[]; lines: string[] }>();
     for (const t of tapeTasks(tape)) {
       const old = found.get(t.number);
       const assignee = t.fields.assignee ?? old?.assignee;
-      found.set(t.number, { title: t.fields.title || old?.title || "", body: t.fields.body || old?.body || "", done: t.fields.done || old?.done === true, ...(assignee ? { assignee } : {}), lines: [...(old?.lines ?? []), ...(t.fields.lines ?? [])] });
+      found.set(t.number, { title: t.fields.title || old?.title || "", body: t.fields.body || old?.body || "", done: t.fields.done || old?.done === true, ...(assignee ? { assignee } : {}), markers: [...new Set([...(old?.markers ?? []), ...(t.fields.markers ?? [])])], lines: [...(old?.lines ?? []), ...(t.fields.lines ?? [])] });
     }
     const by: Actor = { kind: "user", user };
     const history: Actor = { kind: "connector", connection: "history", externalId: "history", attestedOwner: false };
     for (const [number, f] of found) {
-      if (legacy.has(number)) continue;
+      if (legacy.has(number)) {
+        // Seeded by an earlier case: only what it lacked is filled in, never what the replay changed since.
+        await q("update core.tasks set title = $3 where workspace_id = $1 and number = $2 and title = 'Task ' || $2 and $3 <> ''", [ws, number, f.title]);
+        await q("update core.tasks set body = $3 where workspace_id = $1 and number = $2 and body = '' and $3 <> ''", [ws, number, f.body]);
+        continue;
+      }
       legacy.add(number);
       // A replay-made task holding the number steps aside: the number means the legacy task.
       await q("update core.tasks set number = (select max(number) + 1 from core.tasks where workspace_id = $1) where workspace_id = $1 and number = $2", [ws, number]);
-      const id = await tx((x) => createTask(x, { title: f.title || `Task ${number}`, body: f.body, assignee: { user }, by, authority: "owner" }));
-      // Handed to its legacy assignee without a wake: no event, only the row.
-      const to = f.assignee ? (await q("select id from core.agents where key = $1", [f.assignee]))[0]?.id : undefined;
-      await q("update core.tasks set number = $2, status = $3, assignee_agent_id = $4, assignee_user_id = case when $4::uuid is null then assignee_user_id end where id = $1", [id, number, f.done ? "done" : "open", to ?? null]);
+      const id = await tx((x) => createTask(x, { title: f.title || `Task ${number}`, body: f.body, assignee: { user }, by, authority: "owner", ...(f.markers.length ? { markers: f.markers } : {}) }));
+      await q("update core.tasks set number = $2, status = $3 where id = $1", [id, number, f.done ? "done" : "open"]);
+      // The history goes in while the owner holds the task, so it wakes no one; then it is handed to its legacy assignee, again with no event.
       for (const line of f.lines) await tx((x) => comment(x, id, { body: line, by: history }));
+      const to = f.assignee ? (await q("select id from core.agents where key = $1", [f.assignee]))[0]?.id : undefined;
+      if (to) await q("update core.tasks set assignee_agent_id = $2, assignee_user_id = null where id = $1", [id, to]);
     }
   };
   return {

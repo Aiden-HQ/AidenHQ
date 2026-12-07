@@ -173,7 +173,9 @@ function ghMap(args: string[], text: string): Mapped {
   for (let i = 0; i < args.length; i++) {
     const a = args[i] ?? "";
     if (a.startsWith("-")) {
-      const [name = "", inline] = a.split(/=(.*)/s);
+      // `-XPOST` and `-fbody=x` are the short flag with its value attached.
+      const attached = /^-([XHfFqtRLsAlBbw])(.+)$/s.exec(a);
+      const [name = "", inline] = attached ? [`-${attached[1]}`, attached[2]] : a.split(/=(.*)/s);
       if (inline !== undefined) flags.set(name, inline);
       else if (GH_VALUE_FLAGS.has(name)) flags.set(name, args[++i] ?? "");
       else flags.set(name, "");
