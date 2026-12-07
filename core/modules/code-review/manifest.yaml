@@ -201,6 +201,8 @@ agents:
       code_review:
         - code_review_config
         - code_review_configure
+        - code_review_catalog
+        - code_review_available
         - code_review_findings
         - code_review_gate
         - code_review_record

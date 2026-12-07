@@ -195,6 +195,8 @@ test("aiden review from someone with write access runs the head's mandatory revi
   expect(await deliver(h, comment("aiden review", { pr: false }))).toEqual([]);
   // The maintainer's command queues the opening review again and the push review, once for this comment.
   const asked = comment("Aiden review please");
+  // Prose, an indented example and a longer command ask for nothing.
+  for (const text of ["could you aiden review this?", "    aiden review", "aiden review stop", "aiden reviewer"]) expect(await deliver(h, comment(text))).toEqual([]);
   const again = await deliver(h, asked);
   expect(again).toHaveLength(2);
   expect(await deliver(h, asked)).toEqual(again);

@@ -117,7 +117,8 @@ async function queueRuns(tx: Tx, p: { repo: string; number: number; head: string
   return out;
 }
 
-const COMMAND = /^\s*aiden review\b/i;
+// The supported form only: `aiden review` alone on the comment's first line (not indented as a code example, not a longer command).
+const COMMAND = /^ {0,3}aiden review(?: (?:please|now))?[.!]?\s*$/i;
 
 /**
  * `aiden review` on a pull request from someone with write access (an owner, member or collaborator): the head's mandatory
@@ -128,7 +129,7 @@ async function onComment(tx: Tx, entry: Entry | undefined, e: Delivered): Promis
   const b = isMap(e.body) ? e.body : {};
   const d = isMap(b.data) ? b.data : {};
   const repo = text(b.resource).toLowerCase();
-  if (!entry || entry.repo !== repo || d.pr !== true || d.author_kind !== "owner" || typeof d.number !== "number" || !COMMAND.test(text(b.text))) return [];
+  if (!entry || entry.repo !== repo || d.pr !== true || d.author_kind !== "owner" || typeof d.number !== "number" || !COMMAND.test(text(b.text).split("\n")[0] ?? "")) return [];
   const pr = (await tx.query("select head, open, tier from prs where repo = $1 and number = $2", [repo, d.number])).rows[0];
   const found = pr && pr.open === true ? tierOf(entry, text(pr.tier)) : undefined;
   if (!found || typeof pr?.head !== "string") return [];

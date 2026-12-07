@@ -55,9 +55,12 @@
   const VERDICT = { pass: ["pass", "Ready to merge"], wait: ["wait", "Waiting"], block: ["block", "Blocked by findings"] };
   let data = null, catalog = null;
 
-  // A change to who is watched is only proposed: the Board's Save bar holds it until the owner applies it.
+  // The unsaved edits, all of them: the Board keeps only the latest proposal, so each press proposes the whole draft.
+  const draft = { watch: new Map(), unwatch: new Set() };
   function propose(change, what) {
-    tool("code_review_configure", change).then(
+    for (const w of change.watch ?? []) { draft.unwatch.delete(w.repo); draft.watch.set(w.repo, { ...(draft.watch.get(w.repo) ?? {}), ...w }); }
+    for (const r of change.unwatch ?? []) { draft.watch.delete(r); draft.unwatch.add(r); }
+    tool("code_review_configure", { watch: [...draft.watch.values()], unwatch: [...draft.unwatch] }).then(
       (out) => { const proposed = Array.isArray(out?._aidenhq?.settings_change) && out._aidenhq.settings_change.length > 0; say(proposed ? `${what}: Save in the bar above applies it.` : "That is how it is already.", false); },
       (e) => say(e.message, true));
   }
@@ -79,7 +82,7 @@
   }
 
   function prRow(pr, repo) {
-    const v = pr.findings.some((f) => f.severity === "important") ? VERDICT.block : VERDICT[pr.verdict];
+    const v = pr.blocked ? VERDICT.block : VERDICT[pr.verdict];
     return h("div", { className: "pr" },
       h("div", { className: "line" },
         h("span", { className: "num", textContent: `#${pr.number}` }),
@@ -95,7 +98,7 @@
   function repoCard(r) {
     return h("div", { className: "card repo-card" },
       h("div", { className: "top" }, h("div", { className: "name", textContent: r.repo }), h("div", { className: "facts" }, h("span", { className: "chip", textContent: `${r.preset} preset` }), h("span", { className: "chip", textContent: `${r.repo_class} repo` }))),
-      r.prs.length ? h("div", {}, ...r.prs.map((pr) => prRow(pr, r.repo))) : h("div", { className: "empty", textContent: "No open pull requests." }));
+      r.prs.length ? h("div", {}, ...r.prs.map((pr) => prRow(pr, r.repo)), r.total > r.prs.length ? h("div", { className: "empty", textContent: `Showing the newest ${r.prs.length} of ${r.total} open pull requests.` }) : null) : h("div", { className: "empty", textContent: "No open pull requests." }));
   }
 
   function seg(values, current, label, pick) {
