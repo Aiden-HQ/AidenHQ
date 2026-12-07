@@ -80,7 +80,7 @@ async function signIn(page: PwPage, url: string, user: string, password: string,
   const pwh = await fillOwn(pw, password);
   // The one code field in the password's own form is filled before it is sent; a code step shown only after is handled below.
   const together = code && await pwh.evaluate((p, [codeSel, userSel]) => {
-    const hits = [...((p as HTMLInputElement).form?.querySelectorAll(codeSel) ?? [])].filter((e) => e !== p && !e.matches(userSel) && (e as HTMLInputElement).type !== "password" && (e as HTMLElement).offsetParent !== null);
+    const hits = [...((p as HTMLInputElement).form?.elements ?? [])].filter((e) => e !== p && e.matches(codeSel) && !e.matches(userSel) && (e as HTMLInputElement).type !== "password" && e.checkVisibility({ visibilityProperty: true }));
     if (hits.length !== 1) return false;
     hits[0].setAttribute("data-ui-review-code", "");
     return true;

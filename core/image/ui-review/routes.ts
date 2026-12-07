@@ -96,14 +96,14 @@ async function openAt(s: Session, base: string, path: string) {
 }
 async function settle(s: Session) { await ready(s.page); }
 /** A route (routeOf's path, query, hash route and its query) as its path with the hash route, and the keys of each query. */
-function routeParts(route: string): { path: string; keys: string } {
+function routeParts(route: string): { path: string; keys: string[][] } {
   const h = route.indexOf("#/"), head = h < 0 ? route : route.slice(0, h), hash = h < 0 ? "" : route.slice(h);
   const q = head.indexOf("?"), hq = hash.indexOf("?");
-  const keys = (x: string) => [...new Set(new URLSearchParams(x).keys())].sort().join(",");
-  return { path: (q < 0 ? head : head.slice(0, q)) + (hq < 0 ? hash : hash.slice(0, hq)), keys: `${keys(q < 0 ? "" : head.slice(q + 1))}#${keys(hq < 0 ? "" : hash.slice(hq + 1))}` };
+  const keys = (x: string) => [...new Set(new URLSearchParams(x).keys())].sort();
+  return { path: (q < 0 ? head : head.slice(0, q)) + (hq < 0 ? hash : hash.slice(0, hq)), keys: [keys(q < 0 ? "" : head.slice(q + 1)), keys(hq < 0 ? "" : hash.slice(hq + 1))] };
 }
 /** A link's kind: links alike in it go to the same view (one of each is checked). */
-export const linkKind = (route: string) => { const p = routeParts(route); return `${p.path}?${p.keys}`; };
+export const linkKind = (route: string) => { const p = routeParts(route); return JSON.stringify([p.path, ...p.keys]); };
 /** A link reached its target: the same route (query aside), or a route below it. */
 export const lands = (reached: string, to: string) => { const r = routeParts(reached).path, t = routeParts(to).path.replace(/\/$/, ""); return r === t || r === `${t}/` || r.startsWith(`${t}/`) || (t === "" && r === "/"); };
 const look = async (s: Session) => { await prep(s); return s.page.evaluate(() => (window as unknown as { __uiRoutes: R }).__uiRoutes.view()); };

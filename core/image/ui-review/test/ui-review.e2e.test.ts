@@ -422,6 +422,7 @@ test("route kinds keep hash routes apart, a link lands under its query, and a ba
   assert.notEqual(linkKind("/?theme=dark#/settings"), linkKind("/?theme=dark#/billing"));
   assert.equal(linkKind("/?theme=dark#/settings?tab=a"), linkKind("/?theme=light#/settings?tab=b"));
   assert.notEqual(linkKind("/?tab=a#/settings"), linkKind("/#/settings?tab=a"));
+  assert.notEqual(linkKind("/?a%23b=1#/settings?c=1"), linkKind("/?a=1#/settings?b%23c=1"));
   assert.equal(linkKind("/orders?page=2"), linkKind("/orders?page=3"));
   assert.notEqual(linkKind("/orders?page=2"), linkKind("/orders"));
   assert.ok(lands("/?theme=dark#/settings", "/?theme=dark#/settings?tab=a"));
