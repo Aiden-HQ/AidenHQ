@@ -1,4 +1,3 @@
-import { recordNotice } from "../events/index.ts";
 import { z } from "zod";
 import { Actor, AgentId, TaskId, type Authority } from "../kinds/index.ts";
 import type { Requester } from "./decide.ts";
@@ -41,8 +40,7 @@ export async function requesterOf(w: W, task: TaskId): Promise<Route> {
 export async function tellRequester(
   w: W,
   task: TaskId,
-  // `notice`: what the owner reads when the notice reaches them (the `notice.owner` body's kind and text).
-  o: { key: string; item: string; title: string; body: Record<string, unknown>; notice: { kind: "decision" | "alert"; text: string }; by: Actor; authority: Authority; noticeDirectOwner: boolean },
+  o: { key: string; item: string; title: string; body: unknown; by: Actor; authority: Authority; noticeDirectOwner: boolean },
 ): Promise<Requester> {
   const r = await requesterOf(w, task);
   const input = { sender: o.by, authority: o.authority, body: o.body };
@@ -62,7 +60,7 @@ export async function tellRequester(
       return { kind: "agent", agent: r.agent, task: settle };
     }
     case "owner":
-      if (o.noticeDirectOwner || r.fallthrough) await recordNotice(w.tx, w.ws, { source: "core", key: `requester:${o.key}`, actor: o.by, task, notice: o.notice });
+      if (o.noticeDirectOwner || r.fallthrough) await emit(w, "notice.owner", { actor: o.by, task, body: o.body, sourceId: `notice.owner:${o.key}` });
       return { kind: "owner" };
     default: {
       const never: never = r;

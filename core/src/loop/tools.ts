@@ -4,7 +4,6 @@ import { z } from "zod";
 import { OwnerNotice, recordNotice } from "../events/index.ts";
 import { AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { forget, note } from "../memory/index.ts";
-import { NOTICE_CURSOR, recentNotices } from "../notify/index.ts";
 import { ModelError, modelCall, Turn, type Models, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, PolicyRefused, releaseUnstarted, stampGeneration, TASK_USD, type BilledOpts } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -21,10 +20,6 @@ import type { SkillIndex } from "./skills.ts";
 export const ADVICE_MAX = 5;
 export const FANOUT_ITEMS = 25;
 const FANOUT_ITEM_CHARS = 8_000;
-// `notify_recent` pages: at most this many notices, whole, in a reply of at most this many characters.
-const RECENT_PAGE = 50;
-const RECENT_PAGE_CHARS = 12_000;
-const RECENT_ENTRY_CHARS = 6_000;
 export const FANOUT_AT_ONCE = 8;
 export const CHECK_AFTER_MS = 30 * 60_000;
 const QUESTION_MAX = 2_000;
@@ -69,8 +64,6 @@ const Schemas = {
   report: z.object({ body: z.string().min(1).max(20_000) }),
   team: z.object({}),
   notify: z.object(OwnerNotice.shape),
-  // `before`: the `more_before` of the previous page.
-  notify_recent: z.object({ before: z.string().regex(NOTICE_CURSOR, "before is the more_before of an earlier page").optional() }),
   task_assign: z.object({ task: Num, to: z.string().min(1) }),
   // `questions`: choices the owner can answer with one tap (recommended option first); they may always answer in their own words.
   ask: z.object({
@@ -91,18 +84,15 @@ const Schemas = {
 } as const;
 type Name = keyof typeof Schemas;
 const isName = (n: string): n is Name => Object.hasOwn(Schemas, n);
+/** Whether a `core` tool is the loop's own (run here); every other offered `core` tool goes through the write record. */
+export const loopTool = (tool: string): boolean => isName(tool);
 
 const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fenced: boolean }> = {
   task_create: { access: "write", fenced: false, text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. `markers` (such as source:<conversation>) let a later run find it with task_search. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none." },
   task_comment: { access: "write", fenced: false, text: "Comment on a task (by number; this task when omitted). The task's agent reads it as new input." },
   report: { access: "write", fenced: false, text: "Report on the task this one is part of (its parent), without waking anyone: how a reminder, check or follow-up delivers its note." },
   team: { access: "read", fenced: true, text: "The enabled agents, by key and name, each with what it does (as its module describes it)." },
-  notify: {
-    access: "write",
-    fenced: false,
-    text: "Tell the owner directly, on the first of their channels that delivers it. `kind`: `decision` needs their call, `alert` something wrong now, `report` one they scheduled (these go at once); `done` a finished result and `info` news wait for their 9:00 digest. The same words about the same task within 10 minutes go once (`dedupe_key` names that sameness yourself, on the same task). `questions`: up to 5 options for a decision, the recommended one first.",
-  },
-  notify_recent: { access: "read", fenced: true, text: "What the owner was told in the last 14 days, from any agent or task, and what waits in their next digest: each notice's time, kind, text, task and state, newest first. A long history comes in pages: pass `more_before` back as `before`." },
+  notify: { access: "write", fenced: false, text: "Tell the owner directly: `alert` for something that needs them now, `info` otherwise." },
   task_assign: { access: "write", fenced: false, text: "Reassign this task, or a task under it, to another agent by key." },
   ask: { access: "write", fenced: false, text: "Ask whoever decides this task a question, and wait for the answer. Offer `questions` with options (recommended first) when the answer is a choice: the owner taps one." },
   task_list: { access: "read", fenced: true, text: "Open tasks: `mine` for those assigned to you, `due` for your own reminders and checks still to come." },
@@ -253,24 +243,7 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
           return true;
         }),
       );
-      return ok(p.kind === "done" || p.kind === "info" ? "queued for the owner's next digest" : "queued for the owner's channels");
-    }
-    case "notify_recent": {
-      const p = Schemas.notify_recent.parse(raw);
-      const all = await read((tx) => recentNotices(tx, ws, e.now(), RECENT_PAGE, p.before));
-      // Whole notices up to a reply that stays readable (one notice's text is cut to fit on its own); the rest is the next page.
-      const page: { cursor: string; notice: (typeof all)[number]["notice"] }[] = [];
-      let size = 200;
-      for (const r of all) {
-        let n = r.notice;
-        while (JSON.stringify(n).length > RECENT_ENTRY_CHARS) n = { ...n, text: `${n.text.slice(0, Math.floor(n.text.length / 2))}…` };
-        size += JSON.stringify(n).length + 1;
-        if (page.length && size > RECENT_PAGE_CHARS) break;
-        page.push({ cursor: r.cursor, notice: n });
-      }
-      const last = page.at(-1);
-      const more = last && (page.length < all.length || all.length === RECENT_PAGE);
-      return ok(JSON.stringify({ notices: page.map((x) => x.notice), ...(more ? { more_before: last.cursor } : {}) }));
+      return ok("the owner was told");
     }
     case "task_assign": {
       const p = Schemas.task_assign.parse(raw);

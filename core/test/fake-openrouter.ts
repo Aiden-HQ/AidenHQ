@@ -42,7 +42,7 @@ export function answer(text: string, o: { items?: Record<string, unknown>[]; cos
 }
 
 // `route` answers a request before the shared script (a per-caller script, keyed by its headers).
-export function fakeServer(o: { prefix?: string; models?: unknown; modelsMs?: number; token?: () => unknown; /** The token endpoint refuses instead (a revoked refresh token). */ tokenFails?: { status: number; body: unknown }; route?: (headers: Headers, body: Record<string, unknown>) => Reply | undefined } = {}) {
+export function fakeServer(o: { prefix?: string; models?: unknown; modelsMs?: number; token?: () => unknown; route?: (headers: Headers, body: Record<string, unknown>) => Reply | undefined } = {}) {
   const prefix = o.prefix ?? "/api/v1";
   const requests: Recorded[] = [];
   const script: Reply[] = [];
@@ -61,7 +61,6 @@ export function fakeServer(o: { prefix?: string; models?: unknown; modelsMs?: nu
       }
       if (path === "/oauth/token") {
         requests.push({ path, body: {}, headers: req.headers, at });
-        if (o.tokenFails) return Response.json(o.tokenFails.body, { status: o.tokenFails.status });
         return Response.json(o.token?.() ?? {}, { status: o.token ? 200 : 400 });
       }
       if (req.method === "GET" && path === "/generation") return Response.json({ data: { total_cost: 0.5 } });

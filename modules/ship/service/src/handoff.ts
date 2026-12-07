@@ -39,13 +39,7 @@ export type Kept = Adoption & {
   /** A quiet task that holds the adoption's records (a merge, a repair, a fork's review summary) while no Engineer task exists:
    * the kernel files a reviewed write only on a task. It wakes nobody. */
   holder?: string;
-  repair?: { head: string; record: string; woke?: boolean; retried?: boolean; /** When the record was filed at this head: a record still unfinished after REPAIR_WAIT_MS holds the PR (rounds.ts). */ filedAt?: string; /** The head this repair's outcome was read at, and whether the Engineer's push answered its wake (rounds.ts ciRegen). */ checked?: string; answered?: boolean };
-  /** A conflict repair filing that returned no record (its answer was lost), or one whose record is not read yet: when it began at
-   * this head, so a filing that never turns into a record holds the PR after REPAIR_WAIT_MS rather than retrying silently (rounds.ts). */
-  repairFile?: { head: string; at: string };
-  /** The record of a repair held for making no progress: kept so a head its late push makes is still read against the repo's
-   * generated-file workflow (`generated.ci`), never taken for ordinary code (rounds.ts). */
-  repairDone?: Kept["repair"];
+  repair?: { head: string; record: string; woke?: boolean; retried?: boolean; /** The head this repair's outcome was read at, and whether the Engineer's push answered its wake (rounds.ts ciRegen). */ checked?: string; answered?: boolean };
   /** A head ship's repair made that took the base side of generated paths the repo's CI regenerates (`generated.ci`), and when ship
    * saw it: it merges only once that workflow's newest run on it succeeded, and holds after 30 minutes without that. */
   ciRegen?: { head: string; at: string };

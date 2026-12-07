@@ -175,6 +175,25 @@ test("a routine with no cron line resumes", async () => {
   expect((await x.q("select paused, cron from core.schedules where id = $1", [row.id]))[0]).toEqual({ paused: false, cron: null });
 });
 
+test("an edited schedule keeps the loader's day rule", async () => {
+  const x = await open();
+  const agent = await x.agent("cos");
+  const [row] = await x.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, '{\"title\":\"brief\"}', '0 9 * * *', 'UTC', now() + interval '1 hour') returning id", [x.ws, agent]);
+  // The first Monday of the month at 09:00: days 1-7 AND a Monday, as the schedule parser writes it.
+  const cron = { kind: "schedule" as const, schedule: row.id, field: "cron" as const };
+  expect(await x.s.ownerSave(x.ws, x.ownerId, [{ subject: cron, value: "0 9 1-7 * 1", base: 0 }], "board")).toMatchObject({ rev: { [`schedule:${row.id}:cron`]: 1 } });
+  const [after] = await x.q("select next_at from core.schedules where id = $1", [row.id]);
+  expect([after.next_at.getUTCDay(), after.next_at.getUTCDate() <= 7]).toEqual([1, true]);
+});
+
+test("the timezone takes only a named zone", async () => {
+  const x = await open();
+  const tz = (value: string) => x.s.ownerSave(x.ws, x.ownerId, [setting("timezone", value, 0)], "board");
+  expect(await tz("+05:30")).toMatchObject({ code: "invalid" });
+  expect(await tz("Not/AZone")).toMatchObject({ code: "invalid" });
+  expect(await tz("Asia/Tokyo")).toMatchObject({ rev: { "setting:timezone": 1 } });
+});
+
 test("a repeated effect key returns the stored revision", async () => {
   const x = await open();
   const b = { changes: [setting("summon", "off", 0)], by: x.owner, authority: "owner" as const, via: "import" as const, effectKey: "import:summon" };

@@ -7,11 +7,11 @@ import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import { resultText, type HostPorts } from "../loop/index.ts";
 import { refuse, WorkspaceId, type Actor, type AttemptRef, type Refusal, type SandboxId } from "../kinds/index.ts";
-import { appSources, mountAppCalls, mountSetup, mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
-import { createNotices, type Channel, type Notices } from "../notify/index.ts";
+import { appSources, mountAppCalls, mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
-import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
+import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, reviewWrapper, seedDefault, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
+import { validZone } from "../schedule/index.ts";
 import { importBody } from "../cutover/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
 import { checkResult, CODE, codePush, codeSession, gitCache, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type SessionHarness } from "../sandbox/index.ts";
@@ -103,8 +103,6 @@ type CoreDeps = {
   trueUp?: TrueUp;
   // Kernel-composed receipts allowed as system writes, such as the summon reaction.
   systemTools?: readonly { connection?: string; tool: string }[];
-  // The owner's notice transports without the module host (tests); with it, every loaded module's declared `channel`.
-  notices?: { ws: WorkspaceId; channels: Channel[]; leaseMs?: number };
   // The source runner without the module host (tests): the loaded sources (their declarations are applied as schemas at
   // start) and the port that runs their ops. With the module host and no `sources`, every source a loaded module declares
   // runs on its worker. Absent both, no source runs.
@@ -163,7 +161,6 @@ export async function startCore(
   settings: Settings;
   view: SettingsView;
   modules?: ModuleHost;
-  notices?: Notices;
   http?: Http;
   sources?: SourcesApi;
   subscriptions: SubscriptionsApi;
@@ -186,7 +183,7 @@ export async function startCore(
   const identity = createIdentity(store, deps.secret);
   // Absent an explicit port, settings read the module host started below (none: the core alone).
   let loadedHost: ModuleHost | undefined;
-  const ports = deps.settings ?? (deps.modules ? registrySettingsPorts(() => loadedHost) : NO_MODULES);
+  const ports = deps.settings ?? (deps.modules ? registrySettingsPorts(deps.modules.ws, () => loadedHost) : NO_MODULES);
   const settings = createSettings(store, ports, deps.now ?? (() => new Date()));
   await store.tx((tx) => installCoreTools(tx));
   const view = await startSettingsView(store, settings.catalog);
@@ -199,19 +196,48 @@ export async function startCore(
   };
   const providersWs = deps.modules?.ws ?? deps.board?.ws;
   if (providersWs) await seedProviders(store, providersWs);
-  const host = deps.modules
+  const mods = deps.modules;
+  const host = mods
     ? await startModuleHost(store, {
         ...(boardHttps ? { board: boardHttps } : {}),
-        ...deps.modules,
+        // Settings as saved now (a test may hand its own view); the host serves a module only its own keys.
+        settings: {
+          get: (module, key) => {
+            // A key the catalog gives another module (a duplicate declaration) reads as this module's own default.
+            const owner = settings.catalog(mods.ws).decl(key)?.module;
+            if (owner !== undefined && owner !== module) return undefined;
+            const v = view.get(mods.ws, key);
+            return typeof v === "string" ? v : undefined;
+          },
+        },
+        ...mods,
         databaseUrl: cfg.databaseUrl,
         admin: () => openStore(cfg, { role: "owner" }),
         limits,
         mint: identity.mintCapToken,
         verify: identity.verifyCapToken,
+        // The loader writes manifest values through settings (a saved value is kept) and takes the install's timezone
+        // from its saved row.
+        seed: seedDefault,
+        // A stored zone that no longer reads as one (saved before validation) runs as UTC rather than refusing modules.
+        timezone: async () => {
+          const v = (await store.pool.query("select value from core.settings where workspace_id = $1 and key = 'timezone'", [mods.ws])).rows[0]?.value;
+          return typeof v === "string" && validZone(v) ? v : "UTC";
+        },
       })
     : undefined;
   loadedHost = host;
-  if (host) bindSettingsHostFns(host, settings, host.registry.ws);
+  if (host) {
+    const ws = host.registry.ws;
+    bindSettingsHostFns(host, settings, ws);
+    // A loaded module's own setting, saved: its connections read it again. The install's timezone: its routines move.
+    const failed = (err: unknown) => console.error("runtime: applying a settings change to the modules failed", err);
+    view.onChange((w, keys) => {
+      if (w !== ws) return;
+      if (keys.includes("timezone")) void host.timezoneChanged().catch(failed);
+      if (keys.some((k) => host.registry.modules.has(settings.catalog(ws).decl(k)?.module ?? ""))) void host.settingsChanged().catch(failed);
+    });
+  }
   const sb = deps.sandbox;
   const git = sb ? gitCache(sb.dataDir, sb.codeHost) : undefined;
   const launcher = sb ? launcherClient({ url: sb.launcher.url, key: sb.launcher.key }) : undefined;
@@ -276,10 +302,6 @@ export async function startCore(
     // The sources' views may have changed: every app login reads exactly its declared sources' views again.
     await host?.apps.reconcile();
   }
-  const channels = (): Channel[] =>
-    host
-      ? [...host.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) => (c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true }] : [])))
-      : (deps.notices?.channels ?? []);
   const runSources = srcCfg && sourceList.size > 0 ? srcCfg : undefined;
   let sourcesDeps: SourcesDeps | undefined;
   let writes: Writes | undefined;
@@ -294,12 +316,8 @@ export async function startCore(
     const src = [...sourceList.values()].find((x) => x.connection === connection && x.summon);
     return src?.summon ? { src, react: src.summon.react } : undefined;
   };
-  // Kernel receipts: the caller's, each source's summon reaction and every channel's notice transport.
-  const systemTools = [
-    ...(deps.systemTools ?? []),
-    ...[...sourceList.values()].flatMap((x) => (x.summon?.react ? [{ connection: x.connection, tool: x.summon.react }] : [])),
-    ...channels().map((c) => ({ connection: c.connection, tool: c.tool })),
-  ];
+  // The summon reaction of every loaded source is a kernel receipt.
+  const systemTools = [...(deps.systemTools ?? []), ...[...sourceList.values()].flatMap((x) => (x.summon?.react ? [{ connection: x.connection, tool: x.summon.react }] : []))];
   const summonCheck: SourceCalls["summonCheck"] = runSources ? (...a) => runSources.calls.summonCheck(...a) : async () => {
     throw new Error("no source runs in this build");
   };
@@ -348,30 +366,6 @@ export async function startCore(
     { leaseSeconds: deps.leaseSeconds ?? 120, retry: deps.retry ?? ATTEMPT_RETRY, ...(deps.reopen ? { open: opened } : {}) },
   );
   if (!writes) throw new Error("runtime: the engine started without building its handlers");
-  // Owner notices: the intake follows the log's `notice.owner` events and delivers each through a channel's system write.
-  let notices: Notices | undefined;
-  const noticeWs = host?.registry.ws ?? deps.notices?.ws;
-  if (noticeWs) {
-    const ws = noticeWs;
-    const wr = writes;
-    notices = createNotices({
-      store,
-      ws,
-      // Every channel; up unless its connection is known and not connected now (a credential-free one, like push, is
-      // connected once loaded).
-      channels: async () => {
-        const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and status <> 'connected'", [ws]);
-        const down = new Set(rows.map((r) => String(r.name)));
-        return channels().map((c) => ({ ...c, up: !down.has(c.connection) }));
-      },
-      moduleOf: (connection) => [...(host?.registry.modules.values() ?? [])].find((m) => Object.hasOwn(m.manifest.connections ?? {}, connection))?.name ?? channels().find((c) => c.connection === connection)?.module,
-      setting: (key) => view.get(ws, key),
-      systemWrite: (w, call) => wr.systemWrite(w, call),
-      systemResume: (w, call) => wr.systemResume(w, call),
-      now: base.now,
-      ...(deps.notices?.leaseMs ? { leaseMs: deps.notices.leaseMs } : {}),
-    });
-  }
   const work: WorkDeps = { ...base, engine: started.engine };
   const w = writes;
   const sd = sourcesDeps;
@@ -511,8 +505,6 @@ export async function startCore(
         : {}),
     });
     const consumer = startConsumer(store, work, { route: router.pass, ports: { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()] }), ...(deps.consumer && deps.sources ? { ...deps.consumer, workspace: deps.sources.ws } : {}) } });
-    // Owner notices send like every other writer: only once the kernel is open.
-    notices?.start();
     return { scheduler, consumer, hostApply: startHostApply(store, ports, deps.updater, { now: base.now }) };
   };
   // Behind the reopen gate with the other writers: a held kernel starts or stops no module.
@@ -536,7 +528,6 @@ export async function startCore(
   const listen = deps.board ? boardListen(deps.board.listen) : deps.http;
   const http = listen ? startHttp({ ...listen, ...(deps.reopen ? { held: () => !deps.reopen?.isOpen() } : {}) }) : undefined;
   if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session, ...(deps.probeKey ? { probeKey: deps.probeKey } : {}) });
-  if (http && host) mountSetup(http, { ws: host.registry.ws, registry: host.registry, session: identity.session, ownerWrite: (ws, x) => w.ownerWrite(ws, x) });
   if (http && host) {
     const ws = host.registry.ws;
     mountAppCalls(http, {
@@ -588,7 +579,6 @@ export async function startCore(
     settings,
     view,
     ...(host ? { modules: host } : {}),
-    ...(notices ? { notices } : {}),
     ...(sd && listeners ? { sources: sourcesApi(sd, listeners) } : {}),
     ...(http ? { http } : {}),
     ...(code && reconciler
@@ -629,7 +619,6 @@ export async function startCore(
       await writers?.scheduler.close();
       await sourcesReconciling;
       await started.close();
-      await notices?.stop();
       await modulesLive?.close();
       await host?.stop();
       await reader?.close();

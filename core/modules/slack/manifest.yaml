@@ -7,9 +7,6 @@ replaces:
   - channel-slack
 requires:
   - board
-worker:
-  entry: src/main.ts
-migrations: true
 connections:
   slack:
     title: Slack (your account)
@@ -157,91 +154,25 @@ connections:
         header: authorization
         secret: slack_live_bot_token
         prefix: "Bearer "
-    # Slack answers every call with 200: `"ok": true` is the only proof it acted, and only the documented refusals
-    # below changed nothing (an `internal_error` may have posted).
-    delivered: '"ok"\s*:\s*true'
-    no_effect:
-      - status: [200]
-        error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(channel_not_found|not_in_channel|is_archived|msg_too_long|no_text|invalid_blocks|restricted_action|invalid_auth|not_authed|account_inactive|token_revoked|token_expired|missing_scope|user_not_found|cannot_dm_bot)"'
-        doc: https://docs.slack.dev/reference/methods/chat.postMessage/#errors
     tools:
       read: []
       write:
-        - send_notice
-      # Every agent post is read by the AI reviewer before it goes, as today.
-      destructive:
         - slack_post
+        - send_notice
+      destructive: []
       app:
         - slack_post
     sends:
       slack_post:
         signs: text
-        listed:
-          arg: channel
-          setting: slack_post_channels
-        verify:
-          format: json
-          recipient:
-            arg: channel
-            at: /channel
-          content:
-            arg: text
-            at: /text
-          fixed:
-            /unfurl_links: false
-          routes:
-            - POST /api/chat\.postMessage
-          via:
-            route: POST /api/conversations\.open
-            at: /users
-            answer: /channel/id
-          only:
-            body: [channel, text, unfurl_links, thread_ts]
       send_notice:
         none: notices to the owner's own command channel
-        verify:
-          format: json
-          fixed:
-            /unfurl_links: false
-            /unfurl_media: false
-          routes:
-            - POST /api/chat\.postMessage
     channel:
       send: send_notice
-  # The owner's App Configuration Token (pasted in the setup flow): only the owner's own setup action uses it.
-  slack_config:
-    title: Slack (app setup)
-    why: Lets Aiden create Slack apps for you; paste your Slack app configuration token to turn it on.
-    transport:
-      kind: http
-      base: https://slack.com/api
-      auth:
-        header: authorization
-        secret: slack_config_token
-        prefix: "Bearer "
-    delivered: '"ok"\s*:\s*true'
-    no_effect:
-      - status: [200]
-        error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(invalid_manifest|invalid_auth|not_authed|token_revoked|token_expired|missing_scope)"'
-        doc: https://docs.slack.dev/reference/methods/apps.manifest.create/#errors
-    tools:
-      read: []
-      write:
-        - create_app
-      destructive: []
-    sends:
-      create_app:
-        none: creates the owner's own Slack app from the shipped manifest; it messages no one
-        # The answer also carries the new app's secrets: only these fields are recorded.
-        keep: [ok, app_id, oauth_authorize_url]
-        verify:
-          format: json
-          routes:
-            - POST /api/apps\.manifest\.create
-          only:
-            body: [manifest]
 # The owner's button presses and the kernel's outcome of each press's reply (src/owner.ts). The Slack source logs
 # `slack.action` on the attesting `slack` connection.
+worker: { entry: src/worker.ts }
+migrations: true
 subscribes:
   slack:
     handler: owner_input
@@ -274,12 +205,9 @@ setup_flows:
   - id: slack
     label: Slack
     steps:
-      - id: slack_config_token
-        kind: paste
-        secret: slack_config_token
       - id: create_app
         kind: action
-        op: setup:slack_config.create_app
+        op: setup:slack.create_app
       - id: slack_client_id
         kind: paste
         secret: slack_client_id
@@ -315,13 +243,6 @@ contributes:
       setting: slack_agent_apps
       secret_map: slack_agent_apps
 secrets:
-  slack_config_token:
-    header: authorization
-    prefix: "Bearer "
-    hosts:
-      - slack.com
-    shape:
-      pattern: ^xoxe\.xoxp-[A-Za-z0-9-]{20,400}$
   slack_live_bot_token:
     header: authorization
     prefix: "Bearer "

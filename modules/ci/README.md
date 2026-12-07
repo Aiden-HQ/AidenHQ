@@ -98,18 +98,26 @@ not the boundary: the org's runner group is. To serve the product org:
 3. On the VM: `systemctl --user enable --now aidenhq-ci-runner@<org>-1 aidenhq-ci-runner@<org>-2` (the org's login as
    in its URL, e.g. `aidenhq-ci-runner@acme-1`). Check: the group's runners list them idle.
 
-**The public Aiden-HQ repos (AidenHQ, aidenhq-distro).** The product's ci.yml runs every job on GitHub-hosted runners (the
-organization's Team plan runs 60 at once); it no longer routes any job to `[self-hosted, aidenhq]` (the `CI_SELF_HOSTED` variables
-are unused and can be deleted). The runners stay registered for other repos that choose them. The boundaries on them are:
-*Require approval for all outside collaborators*, the org runner group (only these repos), and the runner's job-started hook
-(modules/ci/runner/job-started.*, baked into the image read-only, run under `env -i`): it fails any job, before checkout, whose
-repository is not in the fleet org or the `ci_runner_repos` setting, or whose event is not a push or workflow_dispatch on the
-default branch, a schedule, or a pull_request from the same repository (no fork PRs, merge trains, merge_group,
-pull_request_target, issue_comment, workflow_run, release or repository_dispatch). To enable runners: the owner's sign-in with
-`admin:org` on the Aiden-HQ org; a runner group there limited to the repos with *Allow public repositories* on, named in
+**The public Aiden-HQ repos (AidenHQ, aidenhq-distro).** Their CI runs on GitHub-hosted runners first.
+In the product's ci.yml the first job (`checks`) counts the hosted jobs this repo's other runs hold (queued or running) and
+sends the heavy jobs (the packages shards and board) to `[self-hosted, aidenhq]` only when that count is 12 or
+more (the free plan runs ~20 at once), the repository variable `CI_SELF_HOSTED` is `true`, and the run is a push to main or
+a same-repo PR (never a merge train: it holds PRs that may come from forks); any API error keeps them hosted. That routing
+lives in the workflow file the run carries, so it is no boundary. The boundaries are: *Require approval for all outside
+collaborators* (a fork's workflow runs only after a maintainer approves it), the org runner group (only these repos), and
+the runner's job-started hook (modules/ci/runner/job-started.*, baked into the image read-only, run under `env -i`): it
+fails any job, before checkout, whose repository is not in the fleet org or the `ci_runner_repos` setting, or whose event
+is not a push or workflow_dispatch on the default branch, a schedule, or a pull_request from the same repository (no fork
+PRs, merge trains, merge_group, pull_request_target, issue_comment, workflow_run, release or repository_dispatch). The
+runner starts the hook with an environment of its own (the github and runner contexts), never the job's `env:`, so a
+job-level `BASH_ENV` or `NODE_OPTIONS` does not reach it. To enable: the owner's sign-in with `admin:org` on the
+Aiden-HQ org; a runner group there limited to the two repos with *Allow public repositories* on, named in
 `settings.ci_org_runner_group`; a product at or after the hook; on the VM `systemctl --user enable --now
-aidenhq-ci-runner@Aiden-HQ-1 … aidenhq-ci-runner@Aiden-HQ-4`. To scale down, `systemctl --user disable --now` each instance above
-the new count (and `reset-failed` it): a unit that is only stopped stays enabled, so `ops/ci-runner-units.sh` restarts it and a failed one keeps alerting.
+aidenhq-ci-runner@Aiden-HQ-1 … aidenhq-ci-runner@Aiden-HQ-4` (four on the reference host); then the repo variables
+(Settings -> Secrets and variables -> Actions -> Variables): `CI_SELF_HOSTED` and `CI_SELF_HOSTED_RUNNERS` (the number of runners, 4). Unset it to go back to hosted only.
+To scale down, `systemctl --user disable --now` each instance above the new count (and `reset-failed` it): a unit that is
+only stopped stays enabled, so `ops/ci-runner-units.sh` restarts it and a failed one keeps alerting.
+aidenhq-distro can adopt the same routing in its ci.yml later.
 
 A push runs about 21 jobs (the test matrix is 18), each in a fresh container that installs Node and its packages: roughly
 10 minutes on two runners. Jobs for one org never take another org's runners.

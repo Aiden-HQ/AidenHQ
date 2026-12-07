@@ -38,8 +38,6 @@ const env = z
     DRAIN_MS: z.coerce.number().default(20_000),
     // Every task runs on the real agent loop against OPENROUTER_URL instead of the scripted bodies.
     LOOP: z.enum(["", "1"]).default(""),
-    // Set, the owner's notices run with two channels on connection `t` (modules t and t2, tools send and send_b).
-    NOTICES: z.enum(["", "1"]).default(""),
   })
   .parse(process.env);
 const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 4 });
@@ -212,9 +210,6 @@ const core = await startCore(loadConfig({ DATABASE_URL: env.DATABASE_URL }), {
   retry: { attempts: 20, baseSeconds: 0 },
   limits: () => ({ dayUsd: 100, monthUsd: 1000 }),
   executor,
-  ...(env.NOTICES
-    ? { notices: { ws: WorkspaceId.parse(env.WS), leaseMs: 500, channels: [{ module: "t", connection: "t", tool: "send", silent: false }, { module: "t2", connection: "t", tool: "send_b", silent: false }] } }
-    : {}),
   // The `judge` tool's reviewer pays for its own call through `billedCall`, then waits at a latch before its step ends;
   // the `vet` tool gets the real reviewer against OPENROUTER_URL, with the same latch after it settles.
   async review(r) {

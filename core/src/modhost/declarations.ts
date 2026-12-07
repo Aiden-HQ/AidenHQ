@@ -3,13 +3,13 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { toolsOf, type AgentDecl, type Manifest } from "@aidenhq/core-sdk";
 import { isRefusal, minGapOf, parseSchedule, refusalText } from "./schedule.ts";
-import { Cron } from "croner";
 import { z } from "zod";
 import { AgentId, type WorkspaceId } from "../kinds/index.ts";
 import { applies, loadSkills, type SkillIndex } from "../loop/index.ts";
 import type { Tx } from "../store/index.ts";
 import { retractRoutineSubscriptions, Selector, syncRoutineSubscription } from "../work/index.ts";
 import type { LoadedModule } from "./module.ts";
+import { nextSlot, validCron, validZone } from "../schedule/index.ts";
 
 // The loader of a module's declarations (agents, grants, routines, recipes, skills, prompts, labels, points), the same
 // for every tier. [R:core.module-powers]
@@ -19,10 +19,7 @@ export type Subject =
   | { kind: "agent"; agent: AgentId; field: "name" | "models" | "enabled" | "handbook" | "max_parallel" }
   | { kind: "grant"; agent: AgentId; connection: string }
   | { kind: "schedule"; schedule: string; field: "cron" | "tz" | "paused" };
-/**
- * The loader's one way to write a manifest value. The default writes the home row; phase 5 binds `seedDefault`, which
- * keeps a value the owner saved, so a reload never overwrites a save.
- */
+/** The loader's one way to write a manifest value: settings' `seedDefault`, which keeps a value the owner saved. */
 export type Seed = (tx: Tx, ws: WorkspaceId, subject: Subject, value: unknown) => Promise<"written" | "kept">;
 export type DeclOpts = {
   seed: Seed;
@@ -43,23 +40,6 @@ export type Load = { tx: Tx; ws: WorkspaceId; all: ReadonlyMap<string, LoadedMod
 export class Refused extends Error {}
 const refuse = (why: string): never => {
   throw new Refused(why);
-};
-
-// Column names come from these maps only, never from input.
-const AGENT_COLUMN = { name: "name", models: "models", enabled: "enabled", handbook: "handbook", max_parallel: "max_parallel" } as const;
-const SCHEDULE_COLUMN = { cron: "cron", tz: "tz", paused: "paused" } as const;
-
-export const writeHome: Seed = async (tx, ws, s, value) => {
-  if (s.kind === "agent") {
-    await tx.query(`update core.agents set ${AGENT_COLUMN[s.field]} = $3 where workspace_id = $1 and id = $2`, [ws, s.agent, s.field === "models" ? JSON.stringify(value) : value]);
-  } else if (s.kind === "schedule") {
-    await tx.query(`update core.schedules set ${SCHEDULE_COLUMN[s.field]} = $3 where workspace_id = $1 and id = $2`, [ws, s.schedule, value]);
-  } else {
-    const tools = z.array(z.string()).parse(value);
-    await tx.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and not (tool = any($4))", [ws, s.agent, s.connection, tools]);
-    await tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, $3, t from unnest($4::text[]) t on conflict do nothing", [ws, s.agent, s.connection, tools]);
-  }
-  return "written";
 };
 
 // The web connection's search tool, which a recipe's `web_search: true` adds to its run's tools.
@@ -150,7 +130,7 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
       [ws, key, a.name, a.model ?? "role:default", a.effort ?? null, a.skills ?? [], m.name, a.description ?? ""],
     );
     const id = AgentId.parse(Row.parse(up.rows[0] ?? refuse(`agent ${key} belongs to another module`)).id);
-    const seeds: [keyof typeof AGENT_COLUMN, unknown][] = [
+    const seeds: [Extract<Subject, { kind: "agent" }>["field"], unknown][] = [
       ["name", a.name],
       ["models", a.models ?? {}],
       ["enabled", a.enabled ?? true],
@@ -191,9 +171,6 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
 
 // ---- Routines ----
 
-// Cron day fields match the way the schedule parser writes them: a day of the month AND a weekday both.
-const nextSlot = (cron: string | null, tz: string | null, after: Date): Date =>
-  cron && tz ? (new Cron(cron, { timezone: tz, paused: true, domAndDow: true }).nextRun(after) ?? new Date(8.64e15)) : new Date(8.64e15);
 
 // A recipe's `needs` name connections or the modules that declare them (`name?` drops while absent): the connections a
 // slot waits on.
@@ -224,11 +201,7 @@ function settingDefaults(man: Manifest, body: string): Record<string, unknown> |
 
 function zoneOf(tz: string | undefined, o: DeclOpts, at: string): string {
   const zone = tz === undefined || tz === "${settings.timezone}" ? o.timezone : tz;
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: zone });
-  } catch {
-    refuse(`${at}: ${zone} is not a time zone; use an IANA name such as Asia/Dubai`);
-  }
+  if (!validZone(zone)) refuse(`${at}: ${zone} is not a time zone; use an IANA name such as Asia/Dubai`);
   return zone;
 }
 
@@ -302,6 +275,25 @@ async function narrowOpen(c: Load, schedule: string, tools: string[]) {
   );
 }
 
+/**
+ * A new install timezone for one module's routines that run in it (no zone of their own, or `${settings.timezone}`):
+ * each of their schedule rows takes the zone through `seed` (an owner-saved zone stays) and, when it moved, runs from now.
+ * Nothing else of the module is written.
+ */
+export async function rezoneRoutines(tx: Tx, ws: WorkspaceId, m: LoadedModule, o: DeclOpts): Promise<void> {
+  for (const [rkey, r] of Object.entries(m.manifest.routines ?? {})) {
+    const lines = r.schedules ?? [];
+    if (!lines.length || !lines.every((s) => s.timezone === undefined || s.timezone === "${settings.timezone}")) continue;
+    const key = `${m.name}.${rkey}`;
+    const { rows } = await tx.query("select id, tz from core.schedules where workspace_id = $1 and module = $2 and (key = $3 or starts_with(key, $3 || '#'))", [ws, m.name, key]);
+    for (const row of rows.map((x) => z.object({ id: z.string(), tz: z.string().nullable() }).parse(x))) {
+      if ((await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "tz" }, o.timezone)) !== "written" || row.tz === o.timezone) continue;
+      const now = z.object({ cron: z.string().nullable(), tz: z.string().nullable() }).parse((await tx.query("select cron, tz from core.schedules where workspace_id = $1 and id = $2", [ws, row.id])).rows[0]);
+      await tx.query("update core.schedules set next_at = $3, last_slot = null where workspace_id = $1 and id = $2", [ws, row.id, nextSlot(now.cron, now.tz, o.now())]);
+    }
+  }
+}
+
 async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
   const { tx, ws } = c;
   const man = m.manifest;
@@ -319,17 +311,16 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     const tools = await recipeTools(c, man, agentId);
     const settings = settingDefaults(man, r.description);
     const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(r.model ? { model: r.model } : {}), ...(settings ? { settings } : {}), ...(r.concurrency ? { concurrency: r.concurrency } : {}) });
+    // A routine runs in the install's timezone or a named one, never both: a timezone change moves all its lines or none.
+    const inherited = (r.schedules ?? []).map((s) => s.timezone === undefined || s.timezone === "${settings.timezone}");
+    if (inherited.includes(true) && inherited.includes(false)) refuse(`${at}: its schedules mix the install's timezone with a named one; give a routine one zone`);
     const lines: { cron: string | null; tz: string | null }[] = [];
     for (const s of r.schedules ?? []) {
       const p = parseSchedule(s.schedule, "24h");
       if (isRefusal(p)) return refuse(`${at}: ${refusalText(p)}`);
       const tz = zoneOf(s.timezone, o, at);
       for (const cron of p.crons) {
-        try {
-          new Cron(cron, { timezone: tz, paused: true, domAndDow: true });
-        } catch (err) {
-          refuse(`${at}: the scheduler can't run ${cron}: ${err instanceof Error ? err.message : String(err)}`);
-        }
+        if (!validCron(cron)) refuse(`${at}: the scheduler can't run ${cron}`);
         lines.push({ cron, tz });
       }
     }
@@ -540,6 +531,8 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
       let list: string[];
       try {
         list = expand(c, g, have);
+        // The grant editor's own limit, so Reset and Undo can always restore the seeded list.
+        if (list.length > 500) throw new Refused(`${c} grants ${list.length} tools; a grant holds at most 500`);
       } catch (err) {
         if (mine) throw new Refused(`agent ${a.key}: ${err instanceof Error ? err.message : String(err)}`);
         continue;
@@ -570,9 +563,10 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
   );
   const before = new Map(seeded.map((s) => [`${s.agent_id}\0${s.connection}`, s.tools]));
   for (const [k, list] of desired) {
-    if (JSON.stringify(before.get(k)) === JSON.stringify(list)) continue;
+    // Seeded every load, so a default recorded before settings kept defaults is recorded now (seeding never bumps a revision).
     const [agent = "", connection = ""] = k.split("\0");
     await seed(tx, ws, { kind: "grant", agent: AgentId.parse(agent), connection }, list);
+    if (JSON.stringify(before.get(k)) === JSON.stringify(list)) continue;
     await tx.query("insert into core.grant_seeds (workspace_id, agent_id, connection, tools) values ($1, $2, $3, $4) on conflict (workspace_id, agent_id, connection) do update set tools = excluded.tools", [ws, agent, connection, list]);
   }
   for (const s of seeded) {

@@ -7,7 +7,6 @@ import {
   ModelError,
   type AgentModels,
   type CatalogModel,
-  type Classified,
   type Log,
   type ModelPick,
   type Picks,
@@ -107,8 +106,6 @@ type ModelsOptions = {
   active(): { provider: string; picks?: Partial<Picks> } | undefined;
   /** Why a provider can't take a call now (the Board's own reading of its connection); undefined when it can. */
   ready?(provider: string): Promise<string | undefined>;
-  /** The provider answered that its sign-in is no good (a revoked or expired login): record it so `ready` refuses the next call. */
-  authFailed?(provider: string, startedAt: number): Promise<void>;
   log: Log;
   streamIdleMs?: number;
   refreshMs?: number;
@@ -167,14 +164,7 @@ export function createModels(o: ModelsOptions): Models {
   const timer = setInterval(() => void refreshActive(), o.refreshMs ?? REFRESH_MS);
   timer.unref();
 
-  // A failed record never hides the call's own error.
-  const authError = async (id: string, startedAt: number, c: Classified) => {
-    if (c.kind === "auth") await o.authFailed?.(id, startedAt).catch((e: unknown) => o.log("recording a provider sign-in failure failed", { err: String(e instanceof Error ? e.message : e).slice(0, 200) }));
-    return new ModelError(c.kind, c.message, c.resetAt);
-  };
-
   async function turn(r: TurnRequest, x: TurnPorts): Promise<{ value: Turn; receipt: Receipt }> {
-    const startedAt = Date.now();
     const { p, prices } = current();
     const why = await o.ready?.(p.id);
     if (why) {
@@ -211,7 +201,8 @@ export function createModels(o: ModelsOptions): Models {
         const bodyGen = gen ? undefined : envelopeId(text);
         if (bodyGen) await x.stamp(bodyGen);
         if (!gen && !bodyGen) await x.release();
-        throw await authError(p.id, startedAt, p.classify(res.status, text));
+        const c = p.classify(res.status, text);
+        throw new ModelError(c.kind, c.message, c.resetAt);
       }
       if (!res.body) throw new ModelError("transient", "the model call answered without a body");
       let streamGen: string | undefined;
@@ -235,7 +226,8 @@ export function createModels(o: ModelsOptions): Models {
       if (idle.signal.aborted && !x.signal.aborted) throw new ModelError("transient", "the model's stream went quiet");
       if (x.signal.aborted) throw e;
       if (e instanceof StreamFailure) {
-        throw await authError(p.id, startedAt, p.classify(200, e.data));
+        const c = p.classify(200, e.data);
+        throw new ModelError(c.kind, c.message, c.resetAt);
       }
       if (e instanceof StreamCut) throw new ModelError("transient", e.message);
       throw new ModelError("transient", `the model call failed: ${String(e instanceof Error ? e.message : e).slice(0, 300)}`);

@@ -212,7 +212,7 @@ export async function publishModule(store: Store, ws: WorkspaceId, m: LoadedModu
 const BUILT_IN_CONNECTIONS = new Set(["core", "code"]);
 
 // Revisions of one workspace publish one at a time: each seeds every module agent's grants.
-const lockDeclarations = (tx: Tx, ws: WorkspaceId) => tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [ws]);
+export const lockDeclarations = (tx: Tx, ws: WorkspaceId) => tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [ws]);
 
 function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpts): Promise<{ ok: true } | Refused> {
   return store.tx(async (tx) => {

@@ -47,8 +47,7 @@ The Fleet page (Fleet sidebar, a module view the `ship` connection serves as `ui
   `generated.ci: <workflow file>` a workflow in the repo's own CI (e.g. `schema-generate.yml`) regenerates them: the box takes their
   base side and runs nothing, and ship merges a head its repair made that way only once that workflow's newest run on it succeeded,
   holding the PR after 30 minutes without it, including when the workflow never ran on that head) and returns the files, which github commits
-  as the App. A repair whose record stays unfinished, or a filing that never returns one, holds the PR for a person after five
-  minutes instead of waiting indefinitely. A leftover conflict or a failed generator wakes the
+  as the App. A leftover conflict or a failed generator wakes the
   Engineer once per head. A stacked PR waits on the PR it stands on, then github's `retarget` moves it to the default branch.
 - **Fixes.** The task is woken for red required checks (a failure that is red on the base too is a wait), unanswered review
   findings and members' unanswered review comments (never those of the repo's `ignore_authors`, its automation accounts), one wake at a time in the same session. A model fix touching a `protected`

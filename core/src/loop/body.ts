@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { recordNotice } from "../events/index.ts";
+import { append } from "../events/index.ts";
 import { WriteId } from "../kinds/index.ts";
 import { AgentModels, ModelError, modelCall, Turn, type Models, type TurnRequest } from "../models/index.ts";
 import { scopeOf, TASK_USD } from "../policy/index.ts";
@@ -14,7 +14,7 @@ import { parse, type ParseTurn } from "./parse.ts";
 import type { Item, ToolView } from "./render.ts";
 import type { CodeSession } from "../sandbox/index.ts";
 import type { StreamBus } from "./stream.ts";
-import { billingPorts, refOf, runCore, sideCall, type BilledCall, type Status, type ToolEnv } from "./tools.ts";
+import { billingPorts, loopTool, refOf, runCore, sideCall, type BilledCall, type Status, type ToolEnv } from "./tools.ts";
 
 // The loop body: the work item's persisted context, then model turns and their tool calls until a final. Every model
 // call is a step (`m<i>`, `fix<k>`), every tool call too (`t<i>.<j>`), so a rerun replays them and buys nothing twice;
@@ -187,12 +187,13 @@ export function createBody(d: BodyDeps): AttemptBody {
           // A plan or key limit: the owner hears once an hour per kind, and this same call runs again in 5 minutes.
           const hour = d.now().toISOString().slice(0, 13);
           await store.tx((tx) =>
-            recordNotice(tx, a.ws, {
+            append(tx, a.ws, {
               source: "core",
-              key: `quota:${out.paused}:${hour}`,
+              sourceId: `quota:${out.paused}:${hour}`,
+              kind: "notice.owner",
               actor: { kind: "agent", agent: a.agent, attempt: a.attempt },
-              task: a.task,
-              notice: { kind: "alert", text: `Model calls are paused (${out.message}). Runs pick up again by themselves every 5 minutes.` },
+              taskId: a.task,
+              body: { kind: "model_paused", reason: out.paused, text: `Model calls are paused (${out.message}). Runs pick up again by themselves every 5 minutes.` },
             }),
           );
           await a.sleepUntil(`pause:${label}:${n}`, new Date(d.now().getTime() + (d.pauseMs ?? PAUSE_MS)));
@@ -218,7 +219,7 @@ export function createBody(d: BodyDeps): AttemptBody {
               const name = `t${label.replace(/^m/, "")}.${j}`;
               let output: string;
               if (c.kind === "reject") output = `error: ${c.why}: ${c.detail}`;
-              else if (c.tool.connection === "core") {
+              else if (c.tool.connection === "core" && loopTool(c.tool.tool)) {
                 const r = await beating(a, d.heartbeatMs, d.log, () => runCore(env, name, c.tool.tool, c.args));
                 if (r.close) {
                   close = r.close;

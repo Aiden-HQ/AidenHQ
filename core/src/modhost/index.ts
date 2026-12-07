@@ -15,8 +15,8 @@ import { createMcp } from "./mcp.ts";
 import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
-import { pointEntries, writeHome, type Seed } from "./declarations.ts";
-import { codeRefused, KERNEL_DIGEST, loadModules, publishOrder, readNamed, refuseModule, publishModule, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
+import { pointEntries, rezoneRoutines, type Seed } from "./declarations.ts";
+import { codeRefused, KERNEL_DIGEST, loadModules, lockDeclarations, publishOrder, readNamed, refuseModule, publishModule, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type Instance, type Marketplace } from "./fetch.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
@@ -36,8 +36,7 @@ export { hostMatches, type Credentials } from "./host-api.ts";
 export { createMcp, type Mcp, type McpOutcome } from "./mcp.ts";
 export type { Vault } from "./moddb.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
-export { mountSetup } from "./setup.ts";
-export { ceilingOf, seedGrants, WEB_SEARCH, writeHome, type DeclOpts, type Seed, type Subject } from "./declarations.ts";
+export { ceilingOf, seedGrants, WEB_SEARCH, type DeclOpts, type Seed, type Subject } from "./declarations.ts";
 export { publishModule, treeDigest, type LoadedModule, type ModuleDirs, type PublishOpts, type Registry, type SettingsView } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
 export { KERNEL_DIGEST, loadModules, seedKernelModule, type PinnedDir } from "./registry.ts";
@@ -65,22 +64,21 @@ export type ModuleHostOpts = {
   board?: string;
   net?: NetPolicy;
   livenessMs?: number;
+  // Delivers an owner notice once it is recorded (Task 11 binds the owner's channels). `id` is its idempotency key: the
+  // same notice may be handed over again after a crash, and reaches the owner once.
+  deliver?(ws: WorkspaceId, n: OwnerNotice & { id: string; task: string }): Promise<void>;
   // The foreign-runtime adapters' client (Task 8); absent, adapter writes fail before anything is sent.
   adapter?: Executor & { account?(connection: string): Promise<string | undefined>; pair?: AdapterPairing };
-  // How the loader writes a manifest value the owner may change; default: the home row (phase 5 binds `seedDefault`).
-  seed?: Seed;
   // The instance's own rules per agent key (its `agents/<key>.md`), appended to that agent's handbook.
   instance?: { agentRules: Record<string, string> };
   // Where pinned modules are fetched to (`data/modules`) and how: each enabled module with a saved source loads from its
   // pin, or is refused, never from an unpinned folder of the same name. Absent, saved pins are not resolved here.
   pins?: { root: string; fetch: FetchOpts; instance?: Instance };
-  // The install's time zone for routines that name none; default UTC (phase 5 makes it a live setting).
-  timezone?: string;
   now?(): Date;
   // Where the kernel reaches a module's own service; default its container on the module's network (phase 7 joins it).
   serviceUrl?(module: string, service: string, port: number): string;
   // A module's setting as the install holds it now (a connection's `${settings.x}` address or header is read through it
-  // on every call); default: the manifest's declared default. Call `settingsChanged()` after a change.
+  // on every call); default: the manifest's declared default. `settingsChanged()` follows a change.
   settings?: SettingsView;
   // The instance repo read at a commit (the git cache), for the library's share export; absent, nothing is shared.
   repos?: RepoTrees;
@@ -106,8 +104,10 @@ export type ModuleHost = {
   executor: Executor;
   // Every connection's tool list into the catalog (tools/list and the workers' hook:tools), with the drift rule.
   refresh(): Promise<void>;
-  // A setting changed: sessions to the old address end and every tool list is asked for again.
+  // A module's setting changed: sessions to the old address end and every tool list is asked for again.
   settingsChanged(): Promise<void>;
+  // The install's timezone changed: the routines that run in it move to it.
+  timezoneChanged(): Promise<void>;
   credentials: CredentialStore;
   signin: Signin;
   // The owner's own connections (an MCP server or an HTTP API), served as one kernel-owned module.
@@ -220,7 +220,9 @@ function httpsBoard(board: string): URL {
   return u;
 }
 
-type HostWiring = { databaseUrl: string; admin(): Store; limits: LimitsOf; mint(worker: string, gen: number): string; verify(token: string): { worker: string; gen: number } | undefined };
+// `seed`: settings' `seedDefault`, the loader's one way to write a value the owner may change (a saved one is kept).
+// `timezone`: the install's saved timezone, read at start and again on each settings change.
+type HostWiring = { databaseUrl: string; admin(): Store; limits: LimitsOf; mint(worker: string, gen: number): string; verify(token: string): { worker: string; gen: number } | undefined; seed: Seed; timezone(): Promise<string> };
 
 export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiring): Promise<ModuleHost> {
   mkdirSync(o.runDir, { recursive: true, mode: 0o700 });
@@ -231,11 +233,14 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const { lib, sdk } = await buildLib(o.runDir);
   const db = modDb({ databaseUrl: o.databaseUrl, admin: o.admin, store, ws: o.ws, vault: o.vault });
   const apps = appsAccess({ store, admin: o.admin, ws: o.ws, vault: o.vault });
-  const decl = { seed: o.seed ?? writeHome, ...(o.instance ? { instance: o.instance } : {}), timezone: o.timezone ?? "UTC", now: o.now ?? (() => new Date()) };
-  // Until phase 5 holds live rows, a module's setting is its declared default.
+  // The install's timezone as saved now: routines that name none (or `${settings.timezone}`) run in it.
+  const decl = { seed: o.seed, ...(o.instance ? { instance: o.instance } : {}), timezone: await o.timezone(), now: o.now ?? (() => new Date()) };
+  // A module's own setting only: as saved (`o.settings`), else its declared default.
   const declared: SettingsView = {
     get(module, key) {
-      const v = modules?.get(module)?.manifest.settings?.[key]?.default;
+      const d = modules?.get(module)?.manifest.settings?.[key];
+      if (!d) return undefined;
+      const v = o.settings?.get(module, key) ?? d.default;
       return typeof v === "string" ? v : undefined;
     },
   };
@@ -271,7 +276,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   );
   if (addedTaken) console.error(`modhost: ${addedTaken}`);
   const registry = await loadModules(store, o.ws, await dirsNow(), {
-    settings: o.settings ?? declared,
+    settings: declared,
     bundles,
     sandbox,
     decl,
@@ -466,13 +471,14 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
 
   const notify = async (ref: AttemptRef, n: { key: string; notice: OwnerNotice; module: string }) => {
     // Recorded only while the attempt still holds its task, under the module's key on that task, so a retry records
-    // nothing new; the notice intake delivers it from the log.
+    // nothing new; handed to delivery after the commit, a retry included, so a crash between the two loses nothing.
     const recorded = await store.tx(async (tx) =>
       (await holds(tx, ref))
         ? recordNotice(tx, ref.ws, { source: n.module, key: `notice:${ref.task}:${n.key}`, actor: { kind: "agent", agent: ref.agent, attempt: ref.attempt }, task: ref.task, notice: n.notice })
         : undefined,
     );
     if (recorded === undefined) throw new HostRefused("this attempt no longer holds its task");
+    await o.deliver?.(ref.ws, { id: recorded.id, task: ref.task, ...recorded.notice });
   };
 
   const net = o.net ?? netPolicy();
@@ -646,6 +652,21 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       mcp.reset();
       await toolHost.refresh();
       await reconcileBindings();
+    },
+    timezoneChanged: () => {
+      // In turn with module publishes; the saved zone is read in turn too, so the last of two quick saves wins.
+      const run = publishing.then(async () => {
+        const tz = await o.timezone();
+        if (tz === decl.timezone) return;
+        await store.tx(async (tx) => {
+          await lockDeclarations(tx, o.ws);
+          for (const m of registry.modules.values()) await rezoneRoutines(tx, o.ws, m, { ...decl, timezone: tz });
+        });
+        // Only once committed: a failed rezone is tried again on the next change.
+        decl.timezone = tz;
+      });
+      publishing = run.catch(() => undefined);
+      return run;
     },
     credentials: creds,
     signin,

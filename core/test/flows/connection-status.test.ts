@@ -635,7 +635,7 @@ test("the list holds only connections a person can act on, each with its own nam
   // Internal connections (a module's own worker, a token the kernel holds) have no tile while they work.
   for (const internal of ["slack_live", "github_report_link", "github_official", "mcp_grafana", "monitoring", "security", "google_docs", "ci", "intake", "voice", "server_manager", "library_hub", "aria", "meetings"]) expect(names).not.toContain(internal);
   // A module's connection carries its own title.
-  expect(tiles.filter((t) => t.module === "slack").map((t) => t.title).sort()).toEqual(["Slack (Aiden's bot)", "Slack (app setup)", "Slack (your account)"]);
+  expect(tiles.filter((t) => t.module === "slack").map((t) => t.title).sort()).toEqual(["Slack (Aiden's bot)", "Slack (your account)"]);
   expect(new Set(tiles.map((t) => t.title)).size).toBe(tiles.length);
   for (const t of tiles) {
     expect({ name: t.name, why: t.view.why ? "set" : "missing", action: t.view.action ? "set" : "missing" }).toEqual({ name: t.name, why: "set", action: "set" });

@@ -1,4 +1,4 @@
-import { Cron } from "croner";
+import { MIN_GAP_MINUTES, minGapOf, nextSlot, validCron, validZone } from "../schedule/index.ts";
 import { z } from "zod";
 import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
@@ -134,32 +134,11 @@ const grant: SubjectKind = {
   },
 };
 
-const validCron = (c: string) => {
-  try {
-    new Cron(c, { paused: true });
-    return true;
-  } catch {
-    return false;
-  }
-};
-// A routine runs at most every 15 minutes, as a declared one does (schedule.ts).
-const MIN_GAP_MS = 15 * 60_000;
-const oftenEnough = (c: string) => {
-  // Thousands of upcoming runs cover month ends and midnights, where an irregular pattern bunches up.
-  const runs = new Cron(c, { paused: true }).nextRuns(3000);
-  return runs.every((r, i) => i === 0 || r.getTime() - (runs[i - 1]?.getTime() ?? 0) >= MIN_GAP_MS);
-};
-const validTz = (tz: string) => {
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: tz });
-    return true;
-  } catch {
-    return false;
-  }
-};
+// A routine runs at most every 15 minutes, read the way the loader and the scheduler read it (core/src/schedule).
+const oftenEnough = (c: string) => (minGapOf([c]) ?? 0) >= MIN_GAP_MINUTES;
 const SCHEDULE_SCHEMA = {
   cron: z.string().max(200).refine(validCron, "not a cron expression").refine((c) => !validCron(c) || oftenEnough(c), "runs more often than every 15 minutes"),
-  tz: z.string().max(64).refine(validTz, "not a time zone"),
+  tz: z.string().max(64).refine(validZone, "not a time zone"),
   paused: z.boolean(),
 };
 /** Why a cron or time zone can't be a schedule's (the rules a save of the schedule subject applies), or undefined. */
@@ -168,7 +147,8 @@ export const scheduleProblem = (field: "cron" | "tz", value: string): string | u
   return r.success ? undefined : r.error.issues.map((i) => i.message).join("; ");
 };
 const SCHEDULE_COLUMN: Record<keyof typeof SCHEDULE_SCHEMA, string> = { cron: "cron", tz: "tz", paused: "paused" };
-const ScheduleRow = z.object({ cron: z.string(), tz: z.string(), paused: z.boolean() });
+// A one-off routine has no cron and no zone: resuming it changes nothing about when it runs.
+const ScheduleRow = z.object({ cron: z.string().nullable(), tz: z.string().nullable(), paused: z.boolean() });
 
 const schedule: SubjectKind = {
   stored: "home",
@@ -187,12 +167,10 @@ const schedule: SubjectKind = {
   async effect(tx, ws, s, before, after, ctx) {
     if (s.kind !== "schedule" || (s.field === "paused" && !(before === true && after === false))) return;
     if (s.field === "paused") await resumeRoutineSubscriptions(tx, ws, s.schedule);
-    const row = await one(tx, "select cron, tz, paused from core.schedules where workspace_id = $1 and id = $2", [ws, s.schedule]);
-    // Resuming a routine with no cron line (an event routine, one-off runs) has no slot to move; any other edit of one
-    // still needs both a cron and a zone, and is refused here.
-    if (s.field === "paused" && row?.cron === null) return;
-    const r = ScheduleRow.parse(row);
-    const next = new Cron(r.cron, { timezone: r.tz, paused: true }).nextRun(ctx.now) ?? new Date(8.64e15);
+    const r = ScheduleRow.parse(await one(tx, "select cron, tz, paused from core.schedules where workspace_id = $1 and id = $2", [ws, s.schedule]));
+    // Resuming a routine with no cron line (an event routine, one-off runs) has no slot to move.
+    if (s.field === "paused" && r.cron === null) return;
+    const next = nextSlot(r.cron, r.tz, ctx.now);
     await tx.query("update core.schedules set next_at = $3, last_slot = null where workspace_id = $1 and id = $2", [ws, s.schedule, next]);
   },
 };

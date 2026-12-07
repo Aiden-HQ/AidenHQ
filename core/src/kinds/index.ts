@@ -80,6 +80,25 @@ export const serviceName = (module: string, service: string) => `aidenhq-${`${mo
  * The runtime a module's service gets on a host (owner decision, decisions.md 2026-12-06): a third-party service needs
  * gVisor (runsc) and stays off without it, with the fix; a trusted local one uses runsc when the host has it, else runc.
  */
+// The updater's settings contract (`PUT /config` and its answer), shared by the kernel and the standalone updater. The
+// kernel sends one revision's host values; the updater answers for exactly that revision.
+export const HostConfig = z.strictObject({
+  revision: z.string().min(1),
+  auto_update: z.enum(["on", "off"]).nullable(),
+  timezone: z.string().nullable(),
+  exposure: z.enum(["public", "tailscale", "cloudflare", "local", "gateway"]).nullable(),
+  domain: z.string().optional(),
+  board_hostname: z.string().optional(),
+  deadman_url: z.string().optional(),
+  // Official modules' foreign runtimes on (the release's `foreign`), by module name.
+  foreign_enabled: z.array(z.string()),
+  // Local and third-party modules' own containers, placed by the updater (phase 3b Task 10).
+  module_services: z.array(ModuleServiceSpec),
+});
+export type HostConfig = z.infer<typeof HostConfig>;
+export const HostResult = z.strictObject({ revision: z.string().min(1), state: z.enum(["applied", "failed"]), detail: z.string().optional() });
+export type HostResult = z.infer<typeof HostResult>;
+
 export function placement(spec: Pick<ModuleServiceSpec, "tier">, host: { runsc: boolean }): { runtime: "runsc" | "runc" } | { disabled: string } {
   if (host.runsc) return { runtime: "runsc" };
   if (spec.tier === "third-party") return { disabled: "install gVisor (runsc) to run this module's service; see the install guide" };

@@ -329,8 +329,9 @@ test("a credential goes only over https to the declared origin", async () => {
   expect(seen).toEqual([]);
 }, 30_000);
 
-test("a module's notice is recorded once under its key and becomes one owner notice", async () => {
-  h = await hostWorld();
+test("a module's notice is recorded once under its key and handed to delivery under one id", async () => {
+  const delivered: { id: string; kind: string; text: string }[] = [];
+  h = await hostWorld({ deliver: async (_ws, n) => void delivered.push({ id: n.id, kind: n.kind, text: n.text }) });
   const w = h;
   const agent = await w.agent("notifier");
   await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe', 'run')", [w.ws, agent]);
@@ -346,8 +347,7 @@ test("a module's notice is recorded once under its key and becomes one owner not
   await until("the probe's notices", async () => done, 15_000);
   const notices = await w.q("select source_id, body from events.log where kind = 'notice.owner' and task_id = $1 order by position", [task]);
   expect(notices.map((n) => n.body)).toEqual([{ kind: "info", text: "Disk is full." }, { kind: "info", text: "Fixed." }]);
-  // The notice intake takes each recorded notice once, under the id the recorder gave it.
-  await w.core.notices?.pass();
-  const owner = await w.q("select source, text from core.notices where workspace_id = $1 and task_id = $2 order by created_at", [w.ws, task]);
-  expect(owner).toEqual([{ source: `probe:notice:${task}:k1`, text: "Disk is full." }, { source: `probe:notice:${task}:k2`, text: "Fixed." }]);
+  expect(delivered.map((d) => d.text)).toEqual(["Disk is full.", "Disk is full.", "Fixed."]);
+  expect(delivered[0]?.id).toBe(delivered[1]?.id);
+  expect(delivered[0]?.id).not.toBe(delivered[2]?.id);
 }, 30_000);

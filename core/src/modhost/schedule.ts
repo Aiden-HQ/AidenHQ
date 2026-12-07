@@ -5,9 +5,9 @@
 //
 // The grammar has no "last day" and no every-other-week: those are refused with the reason, with two examples that work.
 
-import { Cron } from "croner";
+import { MIN_GAP_MINUTES, minGapOf, NEVER, nextSlot, validCron } from "../schedule/index.ts";
 
-export const MIN_GAP_MINUTES = 15;
+export { MIN_GAP_MINUTES, minGapOf };
 /** The time of day a day-only schedule ("every Monday") runs at when the owner names none, in minutes: 07:00. */
 export const DEFAULT_TIME = 7 * 60;
 
@@ -102,59 +102,6 @@ export function describeCron(cron: string, fmt: ClockFormat = "12h"): string {
 // ------------------------------------------------------------------ cron lines
 
 // The five-field pre-check: croner takes more syntax (seconds, `L`, `#`, `?`) than a routine's cron line may use.
-const RANGES = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 7]] as const;
-const NAMES: Record<string, number>[] = [{}, {}, {}, { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 }, { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 }];
-
-/** Whether a cron field is lists, ranges, steps, `*`, and names in month and weekday, inside its range. */
-function validField(field: string, i: number): boolean {
-  const [lo, hi] = RANGES[i]!;
-  return field.split(",").every((part) => {
-    const [span, step, extra] = part.split("/");
-    if (extra !== undefined || span === undefined || span === "") return false;
-    if (step !== undefined && !(/^\d+$/.test(step) && Number(step) > 0)) return false;
-    if (span === "*") return true;
-    const val = (s: string) => (/^\d+$/.test(s) ? Number(s) : NAMES[i]![s.toLowerCase()]);
-    const ends = span.split("-");
-    if (ends.length > 2) return false;
-    const a = val(ends[0]!);
-    const b = ends.length === 2 ? val(ends[1]!) : a;
-    return a !== undefined && b !== undefined && a >= lo && b <= hi && a <= b;
-  });
-}
-const validCron = (cron: string) => {
-  const f = cron.trim().split(/\s+/);
-  return f.length === 5 && f.every((x, i) => validField(x, i));
-};
-
-// Gaps are read in UTC from a fixed leap-year start, so they don't depend on today, over each line's next runs: thousands
-// reach month ends and midnights, where an irregular pattern bunches up. Between two lines, the rarer one's runs (its
-// sample reaches further) are each checked against the other's nearest runs, so a frequent line meets a yearly one.
-const SCAN_FROM = new Date("2028-01-01T00:00:00Z");
-const SCAN_RUNS = 3000;
-const DAY_MS = 86_400_000;
-const cronOf = (cron: string) => new Cron(cron, { timezone: "UTC", domAndDow: true, paused: true });
-
-/** The smallest gap, in minutes, between upcoming runs of a set of cron lines: 0 when two lines fire at the same moment (null when one isn't a valid cron line or none ever fires). */
-export function minGapOf(crons: string[]): number | null {
-  if (!crons.length || !crons.every(validCron)) return null;
-  const lines = crons.map(cronOf);
-  const runs = lines.map((l) => l.nextRuns(SCAN_RUNS, SCAN_FROM).map((d) => d.getTime()));
-  if (runs.every((r) => !r.length)) return null;
-  let gap = DAY_MS;
-  for (const r of runs) for (let i = 1; i < r.length; i++) gap = Math.min(gap, r[i]! - r[i - 1]!);
-  for (let i = 0; i < lines.length; i++)
-    for (let k = i + 1; k < lines.length; k++) {
-      const [rare, often] = (runs[i]!.at(-1) ?? Infinity) >= (runs[k]!.at(-1) ?? Infinity) ? [i, k] : [k, i];
-      for (const t of runs[rare]!) {
-        // The other line's first run after (t - gap) is within the gap of t when the two come closer than any pair so far.
-        for (let n = lines[often]!.nextRun(new Date(t - gap)); n && Math.abs(n.getTime() - t) < gap; n = lines[often]!.nextRun(new Date(t - gap)))
-          gap = Math.abs(n.getTime() - t);
-        if (gap === 0) return 0;
-      }
-    }
-  return gap / 60_000;
-}
-
 function measured(crons: string[], words: string): Parsed | Refusal {
   const minGapMinutes = minGapOf(crons);
   if (minGapMinutes === null) return refuse("that isn't a schedule a cron line can say");
@@ -247,7 +194,7 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h", opts: { de
   if (fields.length === 5 && /^[\d*,/-]+$/.test(fields[0]!) && /^[\d*,/-]+$/.test(fields[1]!) && fields.every((f) => /^[\w*,/-]+$/.test(f))) {
     const cron = fields.join(" ");
     if (!validCron(cron)) return refuse(`"${raw}" isn't a valid cron line (minute hour day month weekday)`);
-    if (!cronOf(cron).nextRun(SCAN_FROM)) return refuse(`"${raw}" never fires: that month has no such day`);
+    if (nextSlot(cron, "UTC", new Date("2028-01-01T00:00:00Z")) === NEVER) return refuse(`"${raw}" never fires: that month has no such day`);
     return measured([cron], describeCron(cron, fmt));
   }
 

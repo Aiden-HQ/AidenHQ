@@ -46,7 +46,6 @@ export const HOLD = {
   pushPartial: "Only part of Ship's fix for this PR went through, so the branch holds only part of it. A person finishes or reverts it.",
   pushRefused: (why: string) => `Ship's fix for this PR didn't go through (${why.replace(/[\r\n]+/g, " ")}). A person pushes the fix, or changes the rule that refused it.`,
   repair: "Ship couldn't repair this PR on its own. A person needs to resolve it.",
-  repairStalled: (minutes: number) => `Ship's repair made no progress for ${minutes} minutes and gave up. A person takes it from here.`,
   steps: "A step the repo asks Ship to run before merging didn't pass. A person needs to look at it.",
   ciRegen: (check: string) => `Ship resolved a conflict by taking the base side of generated files, and the repo's ${check.replace(/[\r\n`]+/g, " ")} workflow, which regenerates them, didn't pass on that commit. A person checks the generated files.`,
   failed: "Ship's merge or approval for the latest commit was refused or didn't go through. A person decides what happens next.",

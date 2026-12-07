@@ -12,8 +12,6 @@ const product = join(import.meta.dir, "../../..");
 const PORTED = ["channel-push", "channel-telegram", "clickhouse", "github", "glean", "google", "hubspot", "jira", "lightdash", "linear", "microsoft", "notion", "primer", "slack", "telegram", "whatsapp"];
 // Legacy tags that moved to another connection of the same module.
 const MOVED: Record<string, string> = { "slack_live.slack_post": "slack_bot.slack_post", "github.github_issue_link": "github_report_link.github_issue_link" };
-// Legacy tags raised on purpose: a Slack post reaches people, so the AI reviewer reads every one.
-const RAISED: Record<string, "destructive"> = { "slack_live.slack_post": "destructive" };
 
 const Fixture = z.object({ connection: z.string(), unverified: z.string().optional(), tools: z.array(z.object({ name: z.string(), inputSchema: z.object({ properties: z.record(z.string(), z.unknown()).optional() }).loose() })) });
 
@@ -44,7 +42,7 @@ describe("ported connection modules", () => {
             const [pc = "", pt = ""] = at.split(".");
             const row = ported.connections?.[pc] ? toolsOf(ported.connections[pc]).find((r) => r.tool === pt) : undefined;
             // The legacy `write` list held tools the kernel now treats as writes; a read stays a read.
-            expect(row?.access ?? `missing: ${c}.${t}`).toBe(RAISED[`${c}.${t}`] ?? access);
+            expect(row?.access ?? `missing: ${c}.${t}`).toBe(access);
             if (isMap(def.tools.signed) && typeof def.tools.signed[t] === "string") expect(row?.signs).toBe(def.tools.signed[t]);
             if (list(def.tools.named).includes(t)) expect(row?.named).toBe(true);
             if (list(def.tools.unreviewed).includes(t)) expect(row?.review).toBe("none");

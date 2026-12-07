@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { WorkspaceId } from "../kinds/index.ts";
+import { validZone } from "../schedule/index.ts";
 import type { Limits } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Catalog, ModuleFacts } from "./catalog.ts";
@@ -104,16 +105,6 @@ export async function limitsIn(tx: Tx, ws: WorkspaceId, catalog: Catalog): Promi
   const first = await tx.query("select s.value from core.workspaces w left join core.settings s on s.workspace_id = w.id and s.key = 'timezone' order by w.created_at, w.id limit 1");
   const tz = z.string().refine(validZone).optional().catch(undefined).parse(first.rows[0]?.value ?? undefined);
   return { dayUsd: r.day, monthUsd: r.month, taskUsd: r.task, ...(tz ? { timezone: tz } : {}) };
-}
-
-/** Whether `tz` is a time zone this runtime knows. */
-export function validZone(tz: string): boolean {
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: tz });
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /** The install's autonomy, read in the caller's transaction (write intent and the claim). */
