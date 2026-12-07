@@ -434,6 +434,18 @@ describe("module settings", () => {
     expect(sent.find((s) => s.method === "POST")!.body.changes[0].value).toEqual(["a, b"]);
   });
 
+  it("edits an existing list of text without asking for an agent per entry", async () => {
+    const list = { rows: [{ subject: { kind: "setting", key: "addresses" }, key: "setting:addresses", value: ["a@x.com"], rev: 2, overridden: false, active: true, decl: { title: "Addresses", type: "array", entry: "address", pattern: "^[^@]+@[^@]+$" } }], revisions: [] };
+    const sent = kernel((p, m) => (p.startsWith("/api/settings?") ? list : p === "/api/settings" && m === "POST" ? { revision: "rev-8", rev: {} } : undefined));
+    const el = await mount(createElement(ModuleSettings, { scope: "acme", onSignIn: () => {} }));
+    await settle();
+    await type(el, "b@x.com");
+    expect(button(el, "Save").disabled).toBe(false);
+    await act(async () => button(el, "Save").click());
+    await settle();
+    expect(sent.find((s) => s.method === "POST")!.body.changes[0].value).toEqual(["b@x.com"]);
+  });
+
   it("shows a host setting as applying, and waiting when no updater is running", async () => {
     kernel((p) => (p.startsWith("/api/settings?") ? { rows: [{ ...rows({ apply: "host" }).rows[0], host: "waiting_updater" }], revisions: [] } : undefined));
     const el = await mount(createElement(ModuleSettings, { scope: "acme", onSignIn: () => {} }));

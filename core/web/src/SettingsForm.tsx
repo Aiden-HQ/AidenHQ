@@ -130,8 +130,10 @@ function EntryListEditor({ r, agents, value, set, disabled }: { r: SettingRow; a
 /** Why the value can't be saved, in words that finish "Needs …", or null. Bounds are checked here, before Save. */
 function problemOf(r: SettingRow, o: RowOpts, next: unknown): string | null {
   const d = r.decl;
-  if (isEntryList(r)) return entryProblem(r, next);
-  if (holdsValue(r, o)) return null;
+  // A page's own control keeps the values as text or maps it makes itself: only the declared pattern is checked here.
+  if (isEntryList(r) && !o.control) return entryProblem(r, next);
+  if (holdsValue(r, o) && !o.control) return null;
+  if (o.control) return [next].flat().some((x) => d?.pattern && typeof x === "string" && x !== "" && !new RegExp(d.pattern).test(x)) ? `a value like ${d?.pattern}` : null;
   if (d?.type === "url") return next === null ? null : urlSettingProblem(next, d.host);
   if (isNumber(r)) return numberProblem(next, hasBounds(d) ? { min: d?.min, max: d?.max, whole: d?.whole, exclusiveMin: d?.exclusiveMin } : { min: 0 });
   const bad = [next].flat().find((x) => d?.pattern && typeof x === "string" && x !== "" && !new RegExp(d.pattern).test(x));
@@ -187,11 +189,10 @@ export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   // The revision each touched row had when the owner first touched it: what Save is checked against.
   const bases = useRef<Record<string, number>>({});
-  const latest = useRef(draft);
-  latest.current = draft;
   // The save, its receipt (Undo for 30 s) and a stale base's newer value are live-save's; `saved` keeps what the receipt says.
   const live = useLiveSave(reload, onSignIn);
-  const { busy } = live;
+  const [settling, setSettling] = useState(false);
+  const busy = live.busy || settling;
   const c = live.conflict;
   const stale = c?.subject ? { subject: c.subject, value: c.value, rev: c.rev ?? 0 } : null;
   const error = stale ? "" : live.error;
@@ -221,9 +222,13 @@ export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead
   async function save() {
     const lines = edits.map(({ r, next }) => line(r, next));
     const changes: Change[] = edits.map(({ r, next }) => ({ subject: r.subject, value: next, base: bases.current[r.key] ?? r.rev }));
-    const sent = { ...draft };
-    // The reload inside the save runs with the controls unlocked: only a draft still equal to what was sent is cleared.
-    if (await live.save(changes)) (drop(edits.filter(({ r }) => same(latest.current[r.key], sent[r.key])).map(({ r }) => r.key)), setSaved(lines));
+    // Locked until the reload inside the save has landed: an edit made meanwhile would be cleared with the saved draft.
+    setSettling(true);
+    try {
+      if (await live.save(changes)) (drop(edits.map(({ r }) => r.key)), setSaved(lines));
+    } finally {
+      setSettling(false);
+    }
   }
   const useTheirs = () => {
     if (!stale) return;
