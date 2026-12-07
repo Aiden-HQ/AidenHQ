@@ -167,6 +167,31 @@ test("a recipe run's core tools are its uses", async () => {
   expect(child?.tools).toEqual(["core.task_create", "slack.read"]);
 });
 
+test("task_create files under this task, or under another task of the agent's own named by `parent`, never someone else's", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("filer");
+  const other = await w.agent("other");
+  const numberOf = async (id: string) => Number((await w?.q("select number from core.tasks where id = $1", [id]))?.[0]?.number);
+  w.replyAs(agent, { events: answer("NO_REPLY") });
+  w.replyAs(other, { events: answer("NO_REPLY") });
+  const original = await w.task(agent, { title: "original" });
+  const theirs = await w.task(other, { title: "theirs" });
+  await w.settled(original);
+  await w.settled(theirs);
+  const make = (extra: Record<string, unknown>) => ({ title: "child", body: "Do it.", assignee: { agent: "other" }, ...extra });
+  w.replyAs(agent, { events: calls(call("c1", "core__task_create", make({ parent: await numberOf(original) }))) }, { events: answer("NO_REPLY") });
+  w.replyAs(other, { events: answer("NO_REPLY") });
+  const checkin = await w.task(agent, { title: "check-in" });
+  await w.settled(checkin);
+  expect((await childrenOf(w, original)).length).toBe(1);
+  expect(await childrenOf(w, checkin)).toEqual([]);
+  w.replyAs(agent, { events: calls(call("c1", "core__task_create", make({ parent: await numberOf(theirs) }))) }, { events: answer("NO_REPLY") });
+  const again = await w.task(agent, { title: "again" });
+  await w.settled(again);
+  expect(w.bodies().flatMap((b) => outputs(b))).toContain("error: parent_not_yours: parent must be this task or a task assigned to you");
+  expect(await childrenOf(w, theirs)).toEqual([]);
+});
+
 test("recipe scope reaches work on an existing task", async () => {
   w = await loopWorld();
   const agent = await w.agent("intake");
