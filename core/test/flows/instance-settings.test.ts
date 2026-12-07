@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { fileDeploySettled } from "../../src/events/index.ts";
-import { createUpdateLoop, updaterClient, type FullClient, type UpdateTarget } from "../../src/lifecycle/index.ts";
-import { PRODUCT_REPO, type Deployed } from "../../src/lifecycle/updater-client.ts";
+import { createUpdateLoop, PRODUCT_REPO, updaterClient, type Deployed, type FullClient, type UpdateTarget } from "../../src/lifecycle/index.ts";
 import { Refused, createApi, fileStore, type Available, type Config } from "../../src/updater/index.ts";
 import { settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 import { PREVIOUS, TARGET, h, memFs, state } from "../updater/world.ts";

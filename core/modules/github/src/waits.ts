@@ -1,6 +1,6 @@
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import { parseRef, ref, Refused, splitRepo } from "./client.ts";
-import { armDeployed, contains } from "./deploys.ts";
+import { armDeployed, contains, wakeFlipped } from "./deploys.ts";
 import { configOf } from "./source-op.ts";
 import { read, type Read } from "./tool.ts";
 
@@ -104,7 +104,10 @@ export async function onWait(input: unknown, ctx: HostApi): Promise<Effect[]> {
         const rows = (await q("delete from task_waits where repo = $1 and number = $2 and ($3::timestamptz is null or date_trunc('second', armed_at) <= $3) returning task", [repo, d.number, when])).rows;
         for (const r of rows) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: said(e.body.resource, d.number, { merged, reason: d.state_reason, pr }) });
         // A pull request waited on for its deploy: a merge makes the next settled deploy worth asking about (no comment: the deploy wakes it); a close without one ends it.
-        if (pr && merged) await q("update task_deploy_waits set ready = true where repo = $1 and ref = $2 and ($3::timestamptz is null or date_trunc('second', armed_at) <= $3)", [repo, `#${d.number}`, when]);
+        if (pr && merged) {
+          const flipped = (await q("update task_deploy_waits set ready = true where repo = $1 and ref = $2 and not ready and ($3::timestamptz is null or date_trunc('second', armed_at) <= $3) returning task, ref", [repo, `#${d.number}`, when])).rows;
+          effects.push(...(await wakeFlipped(q, e.position, e.body.resource, flipped.map((f) => ({ task: String(f.task), ref: String(f.ref) })))));
+        }
         else if (pr) {
           const gone = (await q("delete from task_deploy_waits where repo = $1 and ref = $2 and ($3::timestamptz is null or date_trunc('second', armed_at) <= $3) returning task", [repo, `#${d.number}`, when])).rows;
           for (const r of gone) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: `${said(e.body.resource, d.number, { merged, reason: d.state_reason, pr })} No deploy will carry it.` });
@@ -116,7 +119,8 @@ export async function onWait(input: unknown, ctx: HostApi): Promise<Effect[]> {
         const rows = (await q("delete from task_sha_waits w where repo = $1 and exists (select 1 from unnest($2::text[]) c where c like w.sha || '%') returning task, sha", [e.body.resource.toLowerCase(), brought])).rows;
         for (const r of rows) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: landed(e.body.resource, String(r.sha)) });
         // A commit waited on for its deploy is now on the default branch: the next settled deploy is worth asking about.
-        await q("update task_deploy_waits w set ready = true where repo = $1 and ref not like '#%' and exists (select 1 from unnest($2::text[]) c where c like w.ref || '%')", [e.body.resource.toLowerCase(), brought]);
+        const flipped = (await q("update task_deploy_waits w set ready = true where repo = $1 and not ready and ref not like '#%' and exists (select 1 from unnest($2::text[]) c where c like w.ref || '%') returning task, ref", [e.body.resource.toLowerCase(), brought])).rows;
+        effects.push(...(await wakeFlipped(q, e.position, e.body.resource, flipped.map((f) => ({ task: String(f.task), ref: String(f.ref) })))));
       }
       await q("insert into wait_deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(effects)]);
       out.push(...effects);

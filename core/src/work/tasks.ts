@@ -560,15 +560,16 @@ export function remind(
  * keeps the first (and its note). Answers whether this one was armed. The scheduler's `fireWakes` delivers it.
  */
 export async function wake(w: W, o: { agent: AgentId; task: TaskId; due: Date; note: string; key: string; sender: Actor; authority: Authority }): Promise<boolean> {
+  const same = await w.tx.query("select 1 from core.wakes where workspace_id = $1 and task_id = $2 and agent_id = $3 and (key = $4 or date_trunc('minute', due_at) = date_trunc('minute', $5::timestamptz))", [w.ws, o.task, o.agent, o.key, o.due]);
+  if (same.rowCount) return false;
   const tools = await scopeOfActor(w, o.sender);
-  const r = await w.tx.query(
+  await w.tx.query(
     `insert into core.wakes (workspace_id, key, agent_id, task_id, due_at, sender, authority, note, tools, chat)
-     select $1, $2, $3, $4, $5, $6, $7, $8, $9, exists (select 1 from core.agents where workspace_id = $1 and id = $3 and chat_task = $4)
-     where not exists (select 1 from core.wakes where workspace_id = $1 and task_id = $4 and agent_id = $3 and date_trunc('minute', due_at) = date_trunc('minute', $5::timestamptz))
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, exists (select 1 from core.agents where workspace_id = $1 and id = $3 and chat_task = $4))
      on conflict (workspace_id, key) do nothing`,
     [w.ws, o.key, o.agent, o.task, o.due, JSON.stringify(o.sender), o.authority, o.note, tools],
   );
-  return r.rowCount === 1;
+  return true;
 }
 
 const WakeRow = z.object({ key: z.string(), agent_id: AgentId, task_id: TaskId, sender: z.unknown(), authority: Authority, note: z.string(), tools: z.array(z.string()).nullable(), chat: z.boolean() });

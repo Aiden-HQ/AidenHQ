@@ -64,6 +64,17 @@ export async function armDeployed(t: Target, { gh, ctx }: Ctx, task: string): Pr
   return { armed: true, now: `${what} is not in the live deploy${live ? ` (release ${live.release}, product ${short(live.product)})` : ""}: this task runs again when a deploy settles after it ${sha ? "is on the default branch" : "merges"}, to ask whether that deploy carries it. End your turn.` };
 }
 
+type Query = (sql: string, params: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount: number }>;
+const wakeText = (release: string, product: string, repo: string, ref: string) => `GitHub: release ${release} (product ${short(product)}) is live on ${repo}. Ask github_wait again for ${ref} with until "deployed" to learn whether it carries it.`;
+
+/** Waits that just became ready (the feed delivered the push or merge after a deploy had settled): the deploy already live is the one to ask about, so they wake now rather than at the next release. */
+export async function wakeFlipped(q: Query, position: string, repo: string, flipped: { task: string; ref: string }[]): Promise<{ position: string; kind: "comment"; task: string; body: string }[]> {
+  const live = (await q("select repo, release, product from live_deploy where repo = $1", [repo.toLowerCase()])).rows[0];
+  if (!live || flipped.length === 0) return [];
+  await q("delete from task_deploy_waits w where repo = $1 and exists (select 1 from unnest($2::text[], $3::text[]) f(task, ref) where f.task = w.task and f.ref = w.ref)", [repo.toLowerCase(), flipped.map((f) => f.task), flipped.map((f) => f.ref)]);
+  return flipped.map((f) => ({ position, kind: "comment", task: f.task, body: wakeText(String(live.release), String(live.product), repo, f.ref) }));
+}
+
 const Effects = z.array(z.object({ position: z.string(), kind: z.literal("comment"), task: z.string(), body: z.string() }));
 type Effect = z.infer<typeof Effects>[number];
 const Deploy = z.object({
@@ -89,7 +100,7 @@ export async function onDeploy(input: unknown, ctx: HostApi): Promise<Effect[]> 
       const { release, product, repo } = e.body;
       await q("insert into live_deploy (repo, release, product) values ($1, $2, $3) on conflict (repo) do update set release = excluded.release, product = excluded.product, at = now()", [repo.toLowerCase(), release, product.toLowerCase()]);
       const rows = (await q("delete from task_deploy_waits where repo = $1 and ready returning task, ref", [repo.toLowerCase()])).rows;
-      const effects: Effect[] = rows.map((r) => ({ position: e.position, kind: "comment", task: String(r.task), body: `GitHub: release ${release} (product ${short(product)}) is live on ${repo}. Ask github_wait again for ${String(r.ref)} with until "deployed" to learn whether it carries it.` }));
+      const effects: Effect[] = rows.map((r) => ({ position: e.position, kind: "comment", task: String(r.task), body: wakeText(release, product, repo, String(r.ref)) }));
       await q("insert into wait_deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(effects)]);
       out.push(...effects);
     }
