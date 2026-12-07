@@ -12,8 +12,8 @@ export type BoardMountDeps = Omit<AuthDeps, "origin"> & {
   routes?: AnyRoute[];
 };
 
-// A task attachment: 25 MiB decoded, sent base64 inside JSON (4/3 of it, plus the fields).
-const UPLOADS = { path: /^\/api\/tasks\/[^/]+\/attachments$/, maxBytes: 34 * 1024 * 1024 };
+// A task attachment: 25 MiB decoded, sent base64 inside JSON (4/3 of it, plus the fields), by the Board or the owner MCP's attach_file.
+const UPLOADS = { path: /^(?:\/api\/tasks\/[^/]+\/attachments|\/mcp)$/, maxBytes: 34 * 1024 * 1024 };
 // Above their own deadlines: `ask` waits up to 50 s and a page's tool 60 s (through /mcp), a page's tool 200 s (the apps platform's
 // deploy waits up to its connection's 180 s for the app's health), a search's
 // query embedding 30 s, and the OIDC provider's discovery and code exchange openid-client's 30 s.

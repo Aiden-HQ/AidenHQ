@@ -267,11 +267,14 @@ function boardTools(): OwnerTool[] {
       access: "read",
       async run(c, a) {
         if (a.needs_from !== undefined) {
-          const page = await c.call("GET", "/api/home/needs", { input: { offset: String(a.needs_from), limit: "50" } });
-          if (fail(page)) return page;
-          const n = z.object({ total: z.number(), rows: z.array(Obj) }).parse(page);
-          const next = a.needs_from + n.rows.length;
-          return { text: `${n.rows.length} of ${n.total} need you, from ${a.needs_from}.`, data: { needs: n, next_offset: next < n.total && n.rows.length > 0 ? next : null } };
+          const pageOut = await c.call("GET", "/api/home/needs", { input: { offset: String(a.needs_from), limit: "50" } });
+          if (fail(pageOut)) return pageOut;
+          const n = z.object({ total: z.number(), rows: z.array(Obj) }).parse(pageOut);
+          // Long texts are cut to a preview and the rows share the reply's budget; the next offset is past the rows sent.
+          const cut: string[] = [];
+          const sent = page(n.rows.map((r, i) => cutLong(r, String(i), cut)), undefined, n.rows.length).items;
+          const next = a.needs_from + sent.length;
+          return { text: `${sent.length} of ${n.total} need you, from ${a.needs_from}.`, data: { needs: { total: n.total, rows: sent }, next_offset: next < n.total && sent.length > 0 ? next : null, ...(cut.length ? { cut } : {}) } };
         }
         const home = await c.call("GET", "/api/home");
         if (fail(home)) return home;
@@ -463,7 +466,7 @@ function boardTools(): OwnerTool[] {
         if (fail(id)) return id;
         const r = await c.call("POST", "/api/tasks/:id/attachments", { params: { id }, input: { name: a.name, mime: a.mime, data: a.data } });
         if (fail(r)) return r;
-        return { text: `Attached ${a.name} to ${a.id}.`, data: { task: id, file: z.object({ id: z.string() }).parse(r).id } };
+        return { text: `Attached a file to ${a.id}.`, data: { task: id, file: z.object({ id: z.string() }).parse(r).id } };
       },
     }),
     ownerTool({
@@ -735,6 +738,8 @@ function boardTools(): OwnerTool[] {
 }
 
 const isRoute = (r: AnyRoute): r is Route => !isRaw(r);
+// The body an MCP call may carry: attach_file's 25 MiB as base64 (the listener's own bound for /mcp, board/serve.ts UPLOADS).
+const MCP_BODY_MAX = 34 * 1024 * 1024;
 const SLUG = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 // Every Board route a tool calls: a missing one fails at start, not on the owner's first call.
 const NEEDS = [
@@ -866,7 +871,7 @@ export function ownerMcp(d: OwnerMcpDeps): { routes: RawRoute[]; registerOwnerTo
         if (!ctx.user) return Response.json({ code: "signed_out", why: "a valid bearer for this resource" }, { status: 401 });
         const s = server(ctx.ws, ctx.user);
         // No session id generator: stateless, one server per request.
-        const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
+        const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true, maxRequestBodySize: MCP_BODY_MAX });
         await s.connect(transport);
         try {
           return await transport.handleRequest(req);
