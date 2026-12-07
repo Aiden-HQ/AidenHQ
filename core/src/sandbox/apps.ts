@@ -32,9 +32,10 @@ export function launcherApps(o: { url: string; key: string }): AppPort {
     },
     async request(name, gen, request, { timeoutMs = 5 * 60_000 } = {}) {
       const body = JSON.stringify({ gen, request });
+      if (timeoutMs <= 0) throw new AppRequestRefused("the call's time ran out before it was sent");
       if (Buffer.byteLength(body) > APP_REQUEST_MAX) throw new AppRequestRefused(`the request is over ${APP_REQUEST_MAX} bytes`);
       // Ends with the caller's own call: the launcher sends nothing once this connection is gone.
-      const r = await fetch(`${o.url}/runs/${appRunId(name)}/request`, { method: "POST", body, headers: { authorization: `Bearer ${o.key}`, "content-type": "application/json" }, signal: AbortSignal.timeout(Math.max(1, timeoutMs)) });
+      const r = await fetch(`${o.url}/runs/${appRunId(name)}/request`, { method: "POST", body, headers: { authorization: `Bearer ${o.key}`, "content-type": "application/json" }, signal: AbortSignal.timeout(timeoutMs) });
       // Refused before sending (no such run, another generation, a bad request): the app never saw it.
       if ([400, 404, 409].includes(r.status)) throw new AppRequestRefused(`the launcher didn't send it (${r.status}): ${(await r.text()).slice(0, 500)}`);
       if (!r.ok) throw new Error(`the launcher's request to ${name} failed (${r.status}): ${(await r.text()).slice(0, 500)}`);
