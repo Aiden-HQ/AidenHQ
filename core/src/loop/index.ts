@@ -10,5 +10,5 @@ export { ACK, ACK_AFTER_MS, CONTINUE_TRIES, FAILED_REPLY, failedReply, PROMISE }
 export { MALFORMED_MAX, MAX_MODEL_CALLS, next, type LoopState } from "./decide.ts";
 export { leaksMarkup, NO_REPLY, parse, type Parsed, type ParseTurn, type Planned } from "./parse.ts";
 export { createStream, type StreamBus, type StreamEvent } from "./stream.ts";
-export { CHECK_AFTER_MS, coreTools, FANOUT_AT_ONCE, FANOUT_ITEMS, runCore, type BilledCall } from "./tools.ts";
+export { CHECK_AFTER_MS, coreTools, FANOUT_AT_ONCE, FANOUT_ITEMS, isLocalCore, runCore, type BilledCall } from "./tools.ts";
 export { createReviewer, MALICE_CODES, MODEL_CODES, type ReviewerDeps } from "./review.ts";

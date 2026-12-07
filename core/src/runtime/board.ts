@@ -12,11 +12,13 @@ import {
   mountBoard,
   ownerMcp,
   pageRoutes,
+  reachRoutes,
   PROVIDER_CONNECTIONS,
   sseRoutes,
   startHub,
   startSearchIndexer,
   type ConnectionDecl,
+  type AppSessionsPort,
   type McpPorts,
   type ModelsPort,
   type PageDecl,
@@ -77,6 +79,8 @@ type Parts = {
   secret(name: string): string;
   modules?: ModuleHost;
   sources?: Pick<SourcesPort, "resync">;
+  // The apps gate's app sessions, for the owner MCP's `app_session`.
+  appSessions?: AppSessionsPort;
 };
 
 // The model providers' connections belong to the kernel: their rows hang off a module row with no folder.
@@ -154,8 +158,9 @@ const ConnRow = z.object({ name: z.string(), module: z.string(), status: z.enum(
 
 // The owner MCP's modules and connections: the rows the loader and `reportStatus` keep, titled from the manifests, and the
 // saved marketplaces' modules to browse (the Library's listing).
-function mcpPorts(store: Store, m: ModuleHost | undefined, library: BoardOpts["library"]): McpPorts {
+function mcpPorts(store: Store, m: ModuleHost | undefined, library: BoardOpts["library"], appSessions?: AppSessionsPort): McpPorts {
   return {
+    ...(appSessions ? { appSessions } : {}),
     modules: {
       async list(ws) {
         const { rows } = await store.pool.query("select name, tier, enabled, state, why from core.modules where workspace_id = $1 and digest <> $2 order by name", [ws, KERNEL_DIGEST]);
@@ -202,8 +207,17 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
         read: async () => ({ kind: "refused", code: "not_wired", why: "no module host runs in this build" }),
       };
   const pageOf = (ws: WorkspaceId, id: string): PageDecl | undefined => pages.pages(ws).find((x) => x.id === id);
-  // A JSON-map secret has no writer in the module host yet: page secret maps refuse.
-  const secrets: SecretsPort = { keys: async () => [], put: async () => refuse("not_wired", "page secret maps aren't available on this install") };
+  // A module's JSON-map secret, in this workspace's vault; the page route has checked an entry before it is stored.
+  const secrets: SecretsPort = m
+    ? {
+        keys: async (ws, module, secret) => (ws === m.registry.ws ? m.secretMaps.keys(module, secret) : []),
+        put: async (ws, module, secret, key, entry) => {
+          if (ws !== m.registry.ws) return refuse("not_found", "no such workspace");
+          m.secretMaps.put(module, secret, key, entry);
+          return { ok: true };
+        },
+      }
+    : { keys: async () => [], put: async () => refuse("not_wired", "no module host runs in this build") };
   const routes = [
     ...boardRoutes({
       store,
@@ -232,6 +246,20 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     }),
     ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),
     ...pageRoutes({ store, pages, settings, modules: p.ports.modules, writes: p.writes, secrets }),
+    ...reachRoutes({
+      store,
+      pages,
+      settings,
+      secrets,
+      // A module that offers reach and whose channel connection is connected: its bot takes messages naming any teammate.
+      async bot(ws) {
+        if (!m || ws !== m.registry.ws) return false;
+        const { rows } = await store.pool.query("select distinct contributor from core.module_contributions where workspace_id = $1 and point = 'board.reach'", [ws]);
+        const channels = rows.flatMap((r) => Object.entries(m.registry.modules.get(String(r.contributor))?.manifest.connections ?? {}).flatMap(([name, c]) => (c.channel ? [name] : [])));
+        if (!channels.length) return false;
+        return (await store.pool.query("select 1 from core.connections where workspace_id = $1 and name = any($2::text[]) and status = 'connected'", [ws, channels])).rowCount !== 0;
+      },
+    }),
     ...connectionRoutes({
       store,
       settings,
@@ -244,7 +272,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws) }, fetch: o.library.fetch, root: o.library.root }) : []),
   ];
-  const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: mcpPorts(store, m, o.library) });
+  const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: mcpPorts(store, m, o.library, p.appSessions) });
   mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes], build: buildIdOf(o.listen.webDir) });
   return {
     async close() {

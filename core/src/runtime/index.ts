@@ -7,7 +7,7 @@ import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import { resultText, type HostPorts } from "../loop/index.ts";
 import { refuse, WorkspaceId, type Actor, type AttemptRef, type Refusal, type SandboxId } from "../kinds/index.ts";
-import { appSources, mountAppCalls, mountSetup, mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { appSources, appUrl, createGate, identityKeys, mountAppCalls, mountSetup, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, reviewWrapper, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
@@ -103,6 +103,9 @@ type CoreDeps = {
   // Module subscriber code and `calls` lists for a build without the module host (tests, with `sources`, whose workspace
   // they serve); absent, the host's.
   consumer?: Pick<ConsumerPorts, "subscribers" | "callsOf">;
+  // The apps gate (core/modules/apps-platform/gate), with the module host: `appOrigin` is AIDENHQ_APP_ORIGIN (each exposed
+  // app's door, `{app}` in an origin; absent, no doors) and `url` the gate's visitor door the app-session relay reaches.
+  appsGate?: { appOrigin?: string; url?: string };
   sandbox?: SandboxOpts;
   // Seconds.
   decisionExpiry?: number;
@@ -256,9 +259,14 @@ export async function startCore(
   const base = { now: deps.now ?? (() => new Date()), attests, ...(failedReply ? { failedReply } : {}), ...(origin ? { taskLink: (n: number) => `${origin}/#/t/${taskIdentifier(n)}` } : {}) };
   const sourceList = new Map<string, LoadedSource>();
   if (host) registerSourceOps(host);
-  if (host && deps.apps && deps.modules) {
+  // The apps gate's view of the install (its route table, who a visitor is): the deployed apps' keys and addresses come from it too.
+  const gateDeps: GateDeps | undefined = host && deps.modules
+    ? { store, ws: host.registry.ws, vault: deps.modules.vault, signin: () => deps.board?.origin ?? http?.url ?? "", ...(deps.appsGate?.appOrigin ? { appOrigin: deps.appsGate.appOrigin } : {}), setting: (k) => view.get(host.registry.ws, k), session: (c) => identity.session(c) }
+    : undefined;
+  if (host && deps.apps && gateDeps) {
     const db = String((await store.pool.query("select current_database() as db")).rows[0]?.db);
-    bindAppHostFns(host, { ...deps.apps, ws: host.registry.ws, store, vault: deps.modules.vault, database: db });
+    const g = gateDeps;
+    bindAppHostFns(host, { identityKeys: async () => identityKeys(g.vault), appUrl: (name) => appUrl(g, name), ...deps.apps, ws: host.registry.ws, store, vault: g.vault, database: db });
   }
   const srcCfg = deps.sources ?? (host && deps.modules ? { ws: host.registry.ws, vault: deps.modules.vault, calls: workerSourceCalls(host), loaded: [] } : undefined);
   const schemaDeps = srcCfg ? { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store, vault: srcCfg.vault } : undefined;
@@ -551,12 +559,18 @@ export async function startCore(
   }
   const listen = deps.board ? boardListen(deps.board.listen) : deps.http;
   const http = listen ? startHttp({ ...listen, ...(deps.reopen ? { held: () => !deps.reopen?.isOpen() } : {}) }) : undefined;
+  const gate = http && gateDeps ? createGate(gateDeps) : undefined;
+  if (http && gate) {
+    gate.mount(http);
+    gate.relay(http, deps.appsGate?.url ?? "http://gate:3130");
+  }
   if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session, ...(deps.probeKey ? { probeKey: deps.probeKey } : {}) });
   if (http && host) mountSetup(http, { ws: host.registry.ws, registry: host.registry, session: identity.session, ownerWrite: (ws, x) => w.ownerWrite(ws, x) });
-  if (http && host) {
+  if (http && host && gate) {
     const ws = host.registry.ws;
     mountAppCalls(http, {
       apps: host.apps,
+      fromGate: gate.isGate,
       ws,
       store,
       access: async (connection, tool) => {
@@ -579,7 +593,7 @@ export async function startCore(
     if (host) bindSourceHostFns(host, { ...sd, ws: runSources.ws, holder: listeners.holder, reader });
     if (http) mountWebhooks(http, { ...sd, ws: runSources.ws, vault: runSources.vault });
   }
-  const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(sd ? { sources: { resync: (ws, source, account, scope) => resync(sd, ws, source, account, scope) } } : {}) }, deps.board) : undefined;
+  const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(gate ? { appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) } } : {}), ...(sd ? { sources: { resync: (ws, source, account, scope) => resync(sd, ws, source, account, scope) } } : {}) }, deps.board) : undefined;
   if (http && sb && git && reconciler) {
     const routes = sandboxRoutes(store, {
       launcherKey: sb.launcher.key,

@@ -38,6 +38,21 @@ function useSubmit(run: () => Promise<void>) {
 }
 
 /**
+ * Where the gate sent a signed-out visitor to sign in (`#/sign-in?next=/auth/app-handoff?…`): that handoff on this origin, as the
+ * browser itself resolves it, else undefined. Nothing else is followed.
+ */
+export function appNext(hash: string, origin: string): string | undefined {
+  const m = /^#\/sign-in\?next=([^&]+)$/.exec(hash);
+  if (!m?.[1]) return undefined;
+  try {
+    const u = new URL(decodeURIComponent(m[1]), origin);
+    return u.origin === origin && u.pathname === "/auth/app-handoff" ? `${u.pathname}${u.search}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Signing in, enrolling an authenticator and claiming a link happen on the kernel's admin pages; /auth/start then has the
  * kernel hand this board its own session (and sends the browser to sign in there first when it isn't).
  */

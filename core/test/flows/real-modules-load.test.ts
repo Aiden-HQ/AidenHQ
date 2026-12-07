@@ -45,4 +45,6 @@ test("the default bundle boots on its own", async () => {
   const rows = await h.q("select name, state, why from core.modules where name = any($1) order by name", [bundle]);
   expect(rows.filter((r) => r.state !== "loaded").map((r) => `${String(r.name)}: ${String(r.why ?? r.state)}`)).toEqual([]);
   expect(rows.length).toBe(bundle.length);
+  // The Fleet Steward's `provides: [fleet_ops]` makes its agent the one settler.
+  expect(await h.q("select key from core.agents where settler and enabled")).toEqual([{ key: "fleet-steward" }]);
 }, 120_000);

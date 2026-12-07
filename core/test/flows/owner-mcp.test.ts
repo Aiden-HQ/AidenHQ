@@ -225,7 +225,7 @@ test("each ported tool matches its route", async () => {
 
   // The table covers every tool this phase registers, and the board tools are the model's.
   const listed = z.object({ result: z.object({ tools: z.array(z.object({ name: z.string(), _meta: z.unknown() }).loose()) }) }).parse(await (await x.rpc("tools/list", {})).json()).result.tools;
-  expect(listed.map((t) => t.name).sort()).toEqual(["approvals", "ask", "change_settings", "connect", "costs", "create_task", "decide", "finish_onboarding", "fleet", "get_task", "modules", "set_up_teammate", "status", "tasks", "teammates", "update", "update_task"]);
+  expect(listed.map((t) => t.name).sort()).toEqual(["app_session", "approvals", "ask", "change_settings", "connect", "costs", "create_task", "decide", "finish_onboarding", "fleet", "get_task", "modules", "set_up_teammate", "status", "tasks", "teammates", "update", "update_task"]);
   expect(listed.every((t) => JSON.stringify(t._meta) === JSON.stringify({ ui: { visibility: ["model"] } }))).toBe(true);
 });
 
@@ -497,4 +497,16 @@ test("module pages are MCP Apps, and later phases register reserved names only",
   expect(() => mcp.registerOwnerTool(def("apps"))).not.toThrow();
   expect(() => mcp.registerOwnerTool(def("apps"))).toThrow(/twice/);
   expect(OWNER_TOOLS).toContain("source_sample");
+});
+
+test("app_session hands the owner's Claude a session, its relay and its header, bare; without the gate it refuses", async () => {
+  const minted: unknown[] = [];
+  const token = `ahqs_${"a".repeat(43)}`;
+  const x = await setup({ ports: { appSessions: { mint: async (_ws, user, app, role) => (minted.push({ user, app, role }), { token, origin: `https://${app}.app-session.invalid`, expiresAt: "2026-12-07T10:00:00.000Z" }) } } });
+  const r = await x.tool("app_session", { app: "dash" });
+  expect(minted).toEqual([{ user: x.user, app: "dash", role: "admin" }]);
+  expect(r.structuredContent).toEqual({ token, app_origin: "https://dash.app-session.invalid", relay: `${x.base}/mcp/apps/dash`, header: "X-AidenHQ-App-Session", role: "admin", expiresAt: "2026-12-07T10:00:00.000Z" });
+  expect((await x.tool("app_session", { app: "dash", role: "blocked" })).isError).toBe(true);
+  const bare = await setup();
+  expect((await bare.tool("app_session", { app: "dash" })).structuredContent).toMatchObject({ code: "not_wired" });
 });
