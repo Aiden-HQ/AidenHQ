@@ -69,7 +69,7 @@ export async function settingsWorld(o: { modules?: ModuleFacts[]; review?: Revie
 }
 export type SettingsWorld = Awaited<ReturnType<typeof settingsWorld>>;
 
-export const ORGS: Organisation[] = [
+const ORGS: Organisation[] = [
   { id: "acme", name: "Acme", domains: [], clients: [{ module: "glean", secret: "glean_client_id", value: "acme-glean" }, { module: "jira", secret: "jira_client_id", value: "acme-jira" }] },
   { id: "beta", name: "Beta", domains: [], clients: [{ module: "glean", secret: "glean_client_id", value: "beta-glean" }] },
 ];
