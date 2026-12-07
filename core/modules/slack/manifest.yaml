@@ -210,6 +210,8 @@ connections:
       send: send_notice
   # The owner's App Configuration Token (pasted in the setup flow): only the owner's own setup action uses it.
   slack_config:
+    title: Slack (app setup)
+    why: Lets Aiden create Slack apps for you; paste your Slack app configuration token to turn it on.
     transport:
       kind: http
       base: https://slack.com/api
