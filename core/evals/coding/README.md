@@ -76,15 +76,16 @@ restart trials (3 kernel kills, 2 `systemctl restart docker`) are follow-ups. Ph
 
 ```sh
 bun evals/coding/build-set.ts --mirror <bare clone of the product repo, with +refs/pull/*/head fetched>
-# on the VM, as root, with the image built (`bun run image`) and Postgres on 54318 (`bun run db`):
-bash evals/coding/net.sh
+
+# On the VM (Docker with runsc, 16 vCPU or more), the image built (`bun run image`), Postgres on 54318 (`bun run db`):
+sudo bash evals/coding/net.sh                                   # as root: the egress rule
+# then as an unprivileged user in the docker group (the launcher runs boxes as its own uid; Claude Code refuses root):
 cat <eval key file> | bun evals/coding/run.ts --set set.json --split dev --mirror aidenhq.git --image <tag> --out out-dev
 cat <eval key file> | bun evals/coding/report.ts --set set.json --split dev --mirror aidenhq.git --out out-dev
 ```
 
-Run `run.ts` as an unprivileged user in the `docker` group (the launcher runs boxes as its own uid, and Claude Code refuses
-root), and `net.sh` as root. Boxes run under gVisor when `SANDBOX_RUNTIME=runsc` is set; the recorded run used `runc` on a
-throwaway VM, with `net.sh` as the only boundary.
+Boxes run under gVisor (`SANDBOX_RUNTIME=runsc`, the default here; `runc` only by setting it). The recorded run below used
+`runc` on a throwaway VM without gVisor, with `net.sh` as its only boundary.
 
 The key is read from stdin and held in memory; it is never written to disk or passed to a box (boxes hold only their
 sandbox token).

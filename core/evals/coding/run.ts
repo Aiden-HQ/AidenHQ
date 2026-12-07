@@ -64,7 +64,7 @@ export async function runArm(o: { arm: Arm; items: Item[]; mirror: string; image
   const [kernelPort, controlPort] = [await freePort(), await freePort()];
   const launcher = Bun.spawn(["bun", "launcher/main.ts"], {
     cwd: join(import.meta.dirname, "../.."),
-    env: { ...process.env, LAUNCHER_STATE: state, LAUNCHER_KEY_FILE: join(state, "key"), KERNEL_URL: `http://127.0.0.1:${kernelPort}`, LAUNCHER_LISTEN: `127.0.0.1:${controlPort}`, SANDBOX_RUNTIME: process.env.SANDBOX_RUNTIME ?? "runc" },
+    env: { ...process.env, LAUNCHER_STATE: state, LAUNCHER_KEY_FILE: join(state, "key"), KERNEL_URL: `http://127.0.0.1:${kernelPort}`, LAUNCHER_LISTEN: `127.0.0.1:${controlPort}`, SANDBOX_RUNTIME: process.env.SANDBOX_RUNTIME ?? "runsc" },
     stdout: "ignore",
     stderr: "inherit",
   });
