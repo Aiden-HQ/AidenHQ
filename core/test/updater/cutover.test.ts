@@ -3,7 +3,7 @@
 // so each test checks where the host ends, not only which calls ran.
 import { describe, expect, test } from "bun:test";
 import { tmpdir } from "node:os";
-import { DRAIN_MS, KEPT_UNITS, LEGACY_UNITS, Refused, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
+import { DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
 import { TARGET, h, memFs } from "./world.ts";
 
 const ROOT = "/home/owner/aidenhq";
@@ -78,7 +78,10 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     unitNames: () => call("legacy.unitNames", () => [...L.units.filter((u) => u.present).map((u) => u.name), ...L.extraUnits, ...KEPT_UNITS]),
     units: () => call("legacy.units", () => L.units.filter((u) => u.present).map(({ present: _p, ...u }) => u)),
     containers: () => call("legacy.containers", live),
-    sizes: () => call("legacy.sizes", () => ({ warehouse: 10e9, paperclip: 1e9, data: 5e9 })),
+    sizes: () => call("legacy.sizes", () => ({ warehouse: 10e9, paperclip: 1e9, data: 5e9, logs: 2e9 })),
+    mounts: async () => ({ root: ROOT, uid: 1000, gid: 1000, instance: null, logs: null }),
+    warehouseAccess: async () => ({ network: "app-warehouse", url: "postgres://u:p@wh:5432/d" }),
+    dumpAppSchemas: () => call("legacy.dumpAppSchemas", () => undefined),
     lockApply: () => call("legacy.lockApply", () => void (L.locked = true)),
     authSecret: () => call("legacy.authSecret", () => SECRET),
     freeze: (on) => call(`legacy.freeze ${on ? "on" : "off"}`, () => ((L.frozen = on), status())),
@@ -131,6 +134,11 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
   const C = w.core;
   const core: CoreSide = {
     dumps: "/var/lib/aidenhq/dumps",
+    cutoverPaths: cutoverPaths(Paths),
+    connections: () => call("core.connections", () => undefined),
+    stage: () => call("core.stage", () => undefined),
+    legacyVault: () => call("core.legacyVault", () => undefined),
+    unstage: () => call("core.unstage", () => undefined),
     disk: () => call("core.disk", () => ({ free: 500e9, total: 1000e9 })),
     installed: () => call("core.installed", () => C.installed),
     vaultRead: (n) => call(`core.vaultRead ${n}`, () => C.vault.get(n) ?? null),
@@ -146,7 +154,8 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
       C.started += 1;
       C.running.add("kernel");
     }),
-    kernel: (args) => call(`kernel ${args.filter((a) => !a.startsWith("/") && a !== "--from" && a !== "--pc-schema" && a !== "cutover_pc").join(" ")}`, () => {
+    // Paths and the flags that carry them are left out of the logged name.
+    kernel: (args) => call(`kernel ${args.filter((a, i) => !a.startsWith("/") && !args[i + 1]?.startsWith("/") && a !== "--pc-schema" && a !== "cutover_pc").join(" ")}`, () => {
       if (args.includes("tail")) w.tailSaw = { ro: L.warehouseRO, others: L.warehouseOthers, running: byId("c-wh")!.running };
       if (args[0] === "verify") w.verifySaw = { warehouseRunning: byId("c-wh")!.running };
       if (args[0] === "accounts") C.live = true;
@@ -202,7 +211,7 @@ const FAIL_IN: Record<(typeof PHASES_BEFORE)[number], string> = {
   precopied: "kernel import --stage pre --owner owner@example.com",
   frozen: "core.restorePaperclip",
   imported: "kernel import --stage final --owner owner@example.com",
-  ingress_stopped: "kernel import --stage tail --owner owner@example.com --legacy-vault",
+  ingress_stopped: "kernel import --stage tail --owner owner@example.com",
   verified: "core.prepared",
 };
 /** Legacy runs as `checked` found it. */
@@ -236,12 +245,26 @@ describe("cutover", () => {
       "kernel import --check --owner owner@example.com",
       "kernel import --stage pre --owner owner@example.com",
       "kernel import --stage final --owner owner@example.com",
-      "kernel import --stage tail --owner owner@example.com --legacy-vault",
+      "kernel import --stage tail --owner owner@example.com",
       "kernel verify",
       "kernel accounts --live",
       "kernel signin-check",
       "kernel import --report --post",
     ]);
+  });
+
+  test("each stage reads a fresh staged copy; the DDL comes before pre, legacy's vault before tail, and good drops the copies", async () => {
+    const t = setup();
+    await cutover(t.deps(), ROOT, { ...opts, connections: { slack: { source: "slack", account: "T1" } } });
+    const steps = t.w.log.filter((l) => /^(core\.(stage|legacyVault|unstage|connections)|legacy\.dumpAppSchemas|kernel import)/.test(l));
+    expect(steps).toEqual([
+      "core.connections", "kernel import --check --owner owner@example.com",
+      "core.connections", "legacy.dumpAppSchemas", "core.stage", "kernel import --stage pre --owner owner@example.com",
+      "core.connections", "core.stage", "kernel import --stage final --owner owner@example.com",
+      "core.connections", "core.stage", "core.legacyVault", "kernel import --stage tail --owner owner@example.com",
+      "core.unstage", "kernel import --report --post",
+    ]);
+    expect((await t.read()).connections).toEqual({ slack: { source: "slack", account: "T1" } });
   });
 
   test("accounts stay not live until legacy ingress is disabled", async () => {
@@ -543,7 +566,7 @@ describe("cutover", () => {
 
 describe("cutoverResume", () => {
   const base = (phase: CutoverState["phase"], o: Partial<CutoverState> = {}): CutoverState => ({
-    phase, legacyRoot: ROOT, owner: null, to: TARGET, manifestSha256: h("9"), attempt: "a", legacy: { units: [], containers: [] }, interrupted: [], coreLeft: "a", settled: false, last: null, why: null, at: "", ...o,
+    phase, legacyRoot: ROOT, owner: null, connections: {}, to: TARGET, manifestSha256: h("9"), attempt: "a", legacy: { units: [], containers: [] }, interrupted: [], coreLeft: "a", settled: false, last: null, why: null, at: "", ...o,
   });
   test("before reopen it continues, or rolls back on --rollback", () => {
     expect(cutoverResume(base("precopied"), { rollback: false })).toEqual({ run: base("precopied") });

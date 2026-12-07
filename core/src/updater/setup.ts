@@ -10,10 +10,15 @@ import { type Exec } from "./host.ts";
 import pins from "./host-pins.json" with { type: "json" };
 
 const PIN_KEYS = ["docker", "tailscale", "gvisor"] as const;
-const SEALED = "/etc/credstore.encrypted/aidenhq-vault";
-const RECOVERY = "/root/aidenhq-vault-recovery.txt";
+/** The new core's vault unit. Every name it writes is its own (`aidenhq-core-vault*`), never legacy's `aidenhq-vault*`: a cutover lays
+ * the new core out beside a running legacy install, whose vault unit, sealed password and Docker drop-in must stay as they are. */
+export const VAULT_SERVICE = "aidenhq-core-vault.service";
+/** Where the setup writes: `etc` for /etc, `home` for root's home, `run` for the tmpfs the vault's password passes through (tests
+ * point each at a temp dir). */
+export type Roots = { etc: string; home: string; run: string };
+const ROOTS: Roots = { etc: "/etc", home: "/root", run: "/run" };
 
-const VAULT_UNIT = (p: Paths) => `# AidenHQ secret vault: the plaintext view of the encrypted secrets (gocryptfs) at ${p.secrets}, owned by uid ${UID}.
+const VAULT_UNIT = (p: Paths, sealed: string) => `# AidenHQ secret vault: the plaintext view of the encrypted secrets (gocryptfs) at ${p.secrets}, owned by uid ${UID}.
 [Unit]
 Description=AidenHQ secret vault (gocryptfs view of ${p.secrets})
 After=local-fs.target
@@ -21,7 +26,7 @@ Before=docker.service
 
 [Service]
 Type=simple
-LoadCredentialEncrypted=vault-pass:${SEALED}
+LoadCredentialEncrypted=vault-pass:${sealed}
 ExecStart=/usr/bin/gocryptfs -fg -allow_other -force_owner ${UID}:${UID} -passfile \${CREDENTIALS_DIRECTORY}/vault-pass ${p.data}/vault.enc ${p.secrets}
 ExecStartPost=/usr/bin/timeout 30 /bin/sh -c 'until /usr/bin/mountpoint -q ${p.secrets}; do sleep 0.2; done'
 Restart=on-failure
@@ -30,11 +35,11 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 `;
-const DOCKER_NEEDS_VAULT = "# No container starts without its secrets.\n[Unit]\nRequires=aidenhq-vault.service\nAfter=aidenhq-vault.service\n";
+const DOCKER_NEEDS_VAULT = `# No container starts without its secrets.\n[Unit]\nRequires=${VAULT_SERVICE}\nAfter=${VAULT_SERVICE}\n`;
 const UPDATER_UNIT = (bin: string) => `# The host program that installs, verifies and updates AidenHQ.
 [Unit]
 Description=AidenHQ updater
-After=docker.service aidenhq-vault.service
+After=docker.service ${VAULT_SERVICE}
 Requires=docker.service
 
 [Service]
@@ -51,14 +56,24 @@ class SkipInit extends Error {}
 const releases: Record<string, { distro: string; apt: Record<string, string>; base?: Record<string, string> }> = pins.releases;
 export type Setup = ReturnType<typeof hostSetup>;
 
-export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void; tailscale?: boolean; mirror?: string }) {
+export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void; tailscale?: boolean; mirror?: string; roots?: Roots }) {
   const paths = o.paths ?? Paths;
+  const roots = o.roots ?? ROOTS;
+  const sealed = join(roots.etc, "credstore.encrypted", "aidenhq-core-vault");
+  const recovery = join(roots.home, "aidenhq-core-vault-recovery.txt");
+  const unitDir = join(roots.etc, "systemd", "system");
   const ok = async (argv: string[], what: string, x: { stdinFile?: string } = {}) => {
     const r = await o.run(argv, { timeoutMs: 15 * 60_000, ...x });
     if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 400)}`);
     return r;
   };
   const apt = (...args: string[]) => ok(["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-y", ...args], `apt-get ${args[0] ?? ""}`);
+  // Docker requires the vault: no container starts without its secrets.
+  const dockerNeedsVault = async () => {
+    mkdirSync(join(unitDir, "docker.service.d"), { recursive: true });
+    writeFileSync(join(unitDir, "docker.service.d", "aidenhq-core-vault.conf"), DOCKER_NEEDS_VAULT);
+    await ok(["systemctl", "daemon-reload"], "reloading systemd");
+  };
 
   async function codename(): Promise<{ codename: string; arch: string }> {
     const osr = readFileSync("/etc/os-release", "utf8");
@@ -129,7 +144,7 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
     },
 
     /** Docker's host-wide caps where daemon.json has none; reloaded, never restarted under running containers. */
-    async dockerCaps(file = "/etc/docker/daemon.json"): Promise<void> {
+    async dockerCaps(file = join(roots.etc, "docker", "daemon.json")): Promise<void> {
       mkdirSync(dirname(file), { recursive: true });
       const before = existsSync(file) ? readFileSync(file, "utf8") : "";
       const after = mergeCaps(before);
@@ -156,46 +171,50 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
 
     /** One time: the encrypted vault. Its password is sealed (TPM2 when present, else a host key) and never printed; the recovery key
      * goes only to a root-only file. A rerun on an initialised vault only makes sure the unit runs. */
-    async vault(): Promise<{ created: boolean; sealed: "tpm2" | "host" | null }> {
+    /** `docker: false` (a cutover, before its commit point) leaves Docker's unit alone: legacy's containers must not come to
+     * depend on the new vault; `dockerNeedsVault` adds that at reopen. */
+    async vault(v: { docker?: boolean } = {}): Promise<{ created: boolean; sealed: "tpm2" | "host" | null }> {
       const cipher = `${paths.data}/vault.enc`;
       // The one-time cipher initialisation is separate from the steps that finish and verify the mount, so a rerun after an interruption
       // (power lost between the two) converges without recreating the vault.
       const initialise = !existsSync(join(cipher, "gocryptfs.conf"));
       const tpm = initialise && (await o.run(["systemd-creds", "has-tpm2"])).out.split("\n")[0]?.trim() === "yes";
       const key = tpm ? "tpm2" : "host";
-      const tmp = "/run/aidenhq-vault-init";
+      const tmp = join(roots.run, "aidenhq-core-vault-init");
       if (initialise) mkdirSync(tmp, { recursive: true, mode: 0o700 });
       try {
         if (!initialise) throw new SkipInit();
         const pass = join(tmp, "pass");
         writeFileSync(pass, Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64"), { mode: 0o600 });
-        mkdirSync(dirname(SEALED), { recursive: true, mode: 0o700 });
-        await ok(["systemd-creds", "encrypt", `--with-key=${key}`, "--tpm2-pcrs=", "--name=vault-pass", pass, SEALED], "sealing the vault password");
-        chmodSync(SEALED, 0o600);
+        mkdirSync(dirname(sealed), { recursive: true, mode: 0o700 });
+        await ok(["systemd-creds", "encrypt", `--with-key=${key}`, "--tpm2-pcrs=", "--name=vault-pass", pass, sealed], "sealing the vault password");
+        chmodSync(sealed, 0o600);
         mkdirSync(cipher, { recursive: true, mode: 0o700 });
         await ok(["gocryptfs", "-init", "-q", "-passfile", pass, cipher], "creating the encrypted folder");
         // gocryptfs-xray reads the password from stdin; the recovery key goes only to a root-only file.
         const xray = await ok(["gocryptfs-xray", "-dumpmasterkey", join(cipher, "gocryptfs.conf")], "deriving the recovery key", { stdinFile: pass });
         if (xray.out.replace(/\s/g, "").length !== 64) throw new Error("the recovery key has an unexpected length");
-        writeFileSync(RECOVERY, xray.out, { mode: 0o600 });
+        writeFileSync(recovery, xray.out, { mode: 0o600 });
       } catch (e) {
         if (!(e instanceof SkipInit)) throw e;
       } finally {
         rmSync(tmp, { recursive: true, force: true });
       }
       mkdirSync(paths.secrets, { recursive: true, mode: 0o700 });
-      writeFileSync("/etc/systemd/system/aidenhq-vault.service", VAULT_UNIT(paths));
-      mkdirSync("/etc/systemd/system/docker.service.d", { recursive: true });
-      writeFileSync("/etc/systemd/system/docker.service.d/aidenhq-vault.conf", DOCKER_NEEDS_VAULT);
-      await ok(["systemctl", "daemon-reload"], "reloading systemd");
-      await ok(["systemctl", "enable", "--now", "aidenhq-vault.service"], "starting the vault");
+      mkdirSync(unitDir, { recursive: true });
+      writeFileSync(join(unitDir, VAULT_SERVICE), VAULT_UNIT(paths, sealed));
+      if (v.docker !== false) await dockerNeedsVault();
+      else await ok(["systemctl", "daemon-reload"], "reloading systemd");
+      await ok(["systemctl", "enable", "--now", VAULT_SERVICE], "starting the vault");
       if (!(await o.run(["mountpoint", "-q", paths.secrets])).code) return { created: initialise, sealed: initialise ? key : null };
       throw new Error(`the vault did not mount at ${paths.secrets}`);
     },
 
+    dockerNeedsVault,
+
     /** The updater's own unit: installed, enabled and started (it replaces this process on a rerun). */
     async unit(bin: string, start: boolean): Promise<void> {
-      writeFileSync("/etc/systemd/system/aidenhq-updater.service", UPDATER_UNIT(bin));
+      writeFileSync(join(unitDir, "aidenhq-updater.service"), UPDATER_UNIT(bin));
       await ok(["systemctl", "daemon-reload"], "reloading systemd");
       await ok(["systemctl", "enable", "aidenhq-updater.service"], "enabling the updater");
       // A restart, not `enable --now`: a running service keeps the binary it started from, and an install may have just replaced it.
@@ -204,7 +223,7 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
 
     async removeUnit(): Promise<void> {
       await o.run(["systemctl", "disable", "--now", "aidenhq-updater.service"]);
-      rmSync("/etc/systemd/system/aidenhq-updater.service", { force: true });
+      rmSync(join(unitDir, "aidenhq-updater.service"), { force: true });
       await o.run(["systemctl", "daemon-reload"]);
     },
   };
