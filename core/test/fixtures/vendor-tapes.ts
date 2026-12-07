@@ -110,14 +110,23 @@ export function outputSummary(o: Output): z.infer<typeof OutputSummary> {
   return { tables, events: { count: o.events.length, distinct: new Set(o.events).size, ids: digest(o.events) } };
 }
 
-// Every recorded HTTP tape of every source.
+// Every recorded HTTP tape of every source. A recording from before summaries (its `.json` holds no `summary`) can't be checked:
+// it is named and skipped, to be recorded again.
 export function httpTapes(): { tape: string; meta: HttpMeta }[] {
-  if (!TAPES || !existsSync(TAPES)) return [];
-  return readdirSync(TAPES).flatMap((d) =>
-    existsSync(join(TAPES, d)) && !d.startsWith(".")
-      ? readdirSync(join(TAPES, d))
-          .filter((f) => f.endsWith(".ndjson.gz") && !f.endsWith(".tools.ndjson.gz") && existsSync(join(TAPES, d, `${f}.json`)))
-          .map((f) => ({ tape: join(TAPES, d, f), meta: HttpMeta.parse(JSON.parse(readFileSync(join(TAPES, d, `${f}.json`), "utf8"))) }))
-      : [],
-  );
+  const root = TAPES;
+  if (!root || !existsSync(root)) return [];
+  return readdirSync(root, { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .flatMap((d) =>
+      readdirSync(join(root, d.name))
+        .filter((f) => f.endsWith(".ndjson.gz") && !f.endsWith(".tools.ndjson.gz") && existsSync(join(root, d.name, `${f}.json`)))
+        .flatMap((f) => {
+          const raw: unknown = JSON.parse(readFileSync(join(root, d.name, `${f}.json`), "utf8"));
+          if (typeof raw !== "object" || raw === null || !("summary" in raw)) {
+            console.warn(`vendor tapes: ${d.name}/${f} predates replay summaries; record it again`);
+            return [];
+          }
+          return [{ tape: join(root, d.name, f), meta: HttpMeta.parse(raw) }];
+        }),
+    );
 }

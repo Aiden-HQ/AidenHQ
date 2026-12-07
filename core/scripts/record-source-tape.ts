@@ -1,6 +1,6 @@
 // Records a vendor tape for a ported source (phase 4 Task 7): the module's own `fetch`, through the real module host, against
 // the live vendor, read-only by the host's own rules (a credentialed write is refused before it leaves) and by this script's
-// (only GET, and GraphQL queries, up to --max requests), into a scratch database. The tape stays outside every repo; it holds
+// (GETs only, up to --max requests), into a scratch database. The tape stays outside every repo; it holds
 // message text.
 //
 //   AIDENHQ_TAPE_AUTH="Bearer $(gh auth token)" bun scripts/record-source-tape.ts --module github --source github --account <a> \
@@ -54,12 +54,11 @@ for (const p of [out, `${out}.json`]) {
     process.exit(2);
   }
 }
-// Reads only, and at most `max` of them: a GET, or a GraphQL query (the host expands the module's declared documents).
+// Reads only, and at most `max` of them: GETs alone (a source that reads through POSTs, GraphQL included, is not recorded here).
 let sent = 0;
 const base = netPolicy();
 const vendor: NetPolicy["request"] = async (url, o) => {
-  const query = o.method === "POST" && url.pathname.endsWith("/graphql") && !/^\s*mutation\b/m.test(String(z.object({ query: z.string() }).safeParse(JSON.parse(o.body?.toString("utf8") ?? "{}")).data?.query ?? "mutation"));
-  if (o.method !== "GET" && !query) throw new Error(`record-source-tape: ${o.method} ${url.pathname} is not a read`);
+  if (o.method !== "GET") throw new Error(`record-source-tape: ${o.method} ${url.pathname} is not a GET`);
   if (++sent > max) throw new Error(`record-source-tape: the cap of ${max} requests is spent`);
   return base.request(url, o);
 };

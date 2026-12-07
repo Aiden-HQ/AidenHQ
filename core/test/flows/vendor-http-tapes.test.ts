@@ -12,6 +12,7 @@ for (const t of tapes) {
     const r = await runPorted({ dir: at(t.meta.module), requires: t.meta.requires.map(at), source: t.meta.source, account: t.meta.account, tape: { replay: t.tape }, now: new Date(t.meta.now), settings: t.meta.settings, passes: t.meta.passes, gapMs: t.meta.gapMs, timeoutMs: 120_000 });
     const s = outputSummary(r.output);
     expect(s.events.distinct).toBe(s.events.count);
+    expect(r.missed).toEqual([]);
     expect(r.unused).toEqual([]);
     expect(s).toEqual(t.meta.summary);
     if (Object.keys(t.meta.kinds).length) expect(r.kinds).toEqual(t.meta.kinds);
