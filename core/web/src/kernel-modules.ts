@@ -18,6 +18,8 @@ export const modulesApi = {
   /** A branch or tag of a source's repository (blank: its default branch) as the commit it names now, and that commit's date. Answers 422 `invalid` (a bad address) or `fetch_refused` (it couldn't be read). */
   resolveMarketplace: (url: string, ref?: string, name?: string) => kernel.post<Of<typeof C.MarketplaceResolved>>("/api/marketplaces/resolve", { url, ...(ref ? { ref } : {}), ...(name ? { name } : {}) } satisfies In<typeof C.MarketplaceResolve>),
   pages: () => kernel.get<Of<typeof C.PagesList>>("/api/pages"),
+  /** A teammate's "How to reach" rows: each way people get to it, with the module's own word on its state. */
+  reach: (agent: string) => kernel.get<Of<typeof C.TeammateReach>>(path`/api/teammates/${agent}/reach`),
   /** A module page's Contents: its connections, routines (with their revisions) and README. */
   contents: (name: string) => kernel.get<ModuleContents>(path`/api/modules/${name}/contents`),
   /** Installs a marketplace listing at its pin and turns it on: a settings revision, so Undo works. */

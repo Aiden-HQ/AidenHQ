@@ -5,7 +5,7 @@
     "": {
       "name": "github-mcp",
       "dependencies": {
-        "@aidenhq/sdk": "0.5.35",
+        "@aidenhq/sdk": "0.5.45",
         "@modelcontextprotocol/sdk": "1.32.2",
         "pg": "8.23.1",
         "pino": "10.4.0",
@@ -24,7 +24,7 @@
     "cross-spawn": "7.1.1",
   },
   "packages": {
-    "@aidenhq/sdk": ["@aidenhq/sdk@0.5.35", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-cLf7swSwTIyZ3vbcwJFxv77F7PnLH9yIDHpuDbP9BMacVOuJOLMkLKpowHRhMVrtM6fi8kEENzoqtt3tiaIHTA=="],
+    "@aidenhq/sdk": ["@aidenhq/sdk@0.5.45", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-owD+64L5krB137C11QmyXOFlyHwlKhWQz+cgJfRE2MDaNKzphJR/f+OnWD+iXXmnYb3hD2XrDdKEnMG4RpSbxA=="],
 
     "@hono/node-server": ["@hono/node-server@2.1.6", "", { "peerDependencies": { "hono": "^4 || ^5.0.0-0" } }, "sha512-p/KH9MnfNcsm3sR6x4lNgm5j+QN4Et8srKredl9DZfXiyZ1UQ3aQ2YVpFLbqktYN5JI+DB+VZFKM2PqE5hLKjQ=="],
 

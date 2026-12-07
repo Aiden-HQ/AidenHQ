@@ -20,7 +20,7 @@ const AGENT = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 const streamOf = (agent: string) => `app:${createHash("sha256").update(agent).digest("hex").slice(0, 16)}`;
 
 // The agents the setting lists, in order, once each.
-async function wantedAgents(ctx: HostApi): Promise<string[]> {
+export async function wantedAgents(ctx: HostApi): Promise<string[]> {
   const v = await readSetting(ctx, "slack_agent_apps");
   const list = Array.isArray(v) ? v : [];
   return [...new Set(list.map((e) => (typeof e === "string" ? e : isObj(e) ? str(e.agent) : undefined)).filter((a): a is string => a !== undefined && AGENT.test(a)))];
