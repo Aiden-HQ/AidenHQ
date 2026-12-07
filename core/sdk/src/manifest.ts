@@ -303,9 +303,12 @@ const SetupFlow = z.strictObject({
   steps: z.array(z.strictObject({ id: name, kind: z.enum(["paste", "choose", "action", "wait"]), secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional() })).min(1),
 });
 
+// `paused_by`: one of the module's own boolean settings; while it is true the kernel refuses the module's own writes, when they
+// are decided and again right before they are sent (a kill switch that holds work already filed).
 const Calls = z.record(z.string(), z.union([z.string(), z.array(z.string())])).superRefine((c, ctx) => {
   for (const [k, v] of Object.entries(c)) {
-    if (k === "as" ? typeof v !== "string" : !Array.isArray(v)) ctx.addIssue({ code: "custom", path: [k], message: k === "as" ? "calls.as is one agent key" : `calls.${k} is a list of tool names` });
+    const one = k === "as" || k === "paused_by";
+    if (one ? typeof v !== "string" : !Array.isArray(v)) ctx.addIssue({ code: "custom", path: [k], message: one ? `calls.${k} is one name` : `calls.${k} is a list of tool names` });
   }
 });
 

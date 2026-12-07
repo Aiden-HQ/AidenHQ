@@ -226,7 +226,9 @@ export const codehostWrites: Record<string, Write> = {
       if (d.do !== "merge") throw new Refused(`${d.do === "done" ? "done" : d.do}: ${owner}/${name}#${a.number} ${d.why}`);
       // The mark is how a lost answer is proved this task's merge, never another actor's. The recheck before sending keeps
       // the decided mark, whoever sends it (a chat's self-task resuming the owner's decision).
-      const mark = recheck && a.mark ? a.mark : markOf(ctx.call.ref?.task ?? "module", `${owner}/${name}`, a.number, a.head);
+      // A module's own merge has no task: its intent call's id makes each write's mark its own (a retry at the same head is
+      // another write, never proved by this one's merge); the stored mark is kept on recheck and replay.
+      const mark = recheck && a.mark ? a.mark : markOf(ctx.call.ref?.task ?? `module:${ctx.call.id}`, `${owner}/${name}`, a.number, a.head);
       return { ...a, repo: `${owner}/${name}`, method: d.method, mark };
     },
   ),
