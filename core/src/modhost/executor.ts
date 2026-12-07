@@ -281,8 +281,10 @@ export function createExecutor(d: Deps): Executor {
       let left = false;
       try {
         const res = await d.net.request(built.url, { method: "POST", headers: { ...built.headers, "content-length": String(built.body.length) }, body: built.body, timeoutMs: Math.min(d.timeoutOf(r.connection), budget), maxBytes: MAX_HTTP_REPLY, onConnect: () => (left = true) });
-        if (res.status >= 200 && res.status < 300) delivered++;
-        else if (res.status === 404 || res.status === 410) {
+        if (res.status >= 200 && res.status < 300) {
+          delivered++;
+          await d.store.pool.query("update core.push_subscriptions set last_ok = now() where workspace_id = $1 and id = $2", [d.ws, p.subscription]);
+        } else if (res.status === 404 || res.status === 410) {
           await d.store.pool.query("delete from core.push_subscriptions where workspace_id = $1 and id = $2", [d.ws, p.subscription]);
           why.push(`device ${p.subscription} is gone (${res.status}) and was removed`);
         } else if (PUSH_REFUSED.has(res.status)) why.push(`device ${p.subscription} answered ${res.status}`);
