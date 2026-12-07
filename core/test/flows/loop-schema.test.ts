@@ -39,6 +39,12 @@ test("prompt rev changes with content", () => {
   }
 });
 
+test("the shared rules carry the already-logged citation rule", () => {
+  const shipped = loadPrompts(PROMPTS_DIR);
+  expect(shipped.rules.text).toContain("When you say something is already logged or tracked, link the record that holds it");
+  expect(shipped.rules.text).toContain("if there is no record yet, log it in the same run");
+});
+
 async function loopDb() {
   const db = await withDb();
   const ws = randomUUID();
