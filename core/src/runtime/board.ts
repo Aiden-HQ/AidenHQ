@@ -45,6 +45,7 @@ import { whyNot, type WhyNot } from "../sources/index.ts";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
 import { ADDED_MODULE, KERNEL_DIGEST, KIT_KINDS, kitFiles, libraryListings, ownerAction, resolveRoute, savedMarketplaces, seedKernelModule, signinOrigin, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { APP_BOUNDS, MODULE_BOUNDS, ownRepo, proposalRefusal, type AppCode, type OwnerTickets } from "../sandbox/index.ts";
+import { publishAppCode } from "./app-publish.ts";
 import { EMBEDDING_MODEL, type Models } from "../models/index.ts";
 import type { Settings, SettingsPorts, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
@@ -256,7 +257,6 @@ function mcpPorts(store: Store, m: ModuleHost | undefined, library: BoardOpts["l
 }
 
 const Landed = z.object({ commit: z.string().regex(/^[0-9a-f]{40}$/) });
-const AppPublished = z.object({ branch: z.string().optional(), number: z.number().optional(), url: z.string().optional(), note: z.string().optional() });
 const TaskLineDecl = z.object({ id: z.string(), label: z.string(), connection: z.string(), tool: z.string() });
 // What a task line's read answers: its words and how they read, or null for nothing to say.
 const TaskLineAnswer = z.object({ text: z.string().max(500), tone: z.enum(["ok", "bad", "warn"]).optional() }).nullable();
@@ -423,47 +423,12 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     mcp.registerOwnerTool(t);
   // The build handover: the owner's Claude downloads a kit (or a local module's files), edits it and proposes it back as the owner's own
   // `code.propose_module` write. The kits are the library hub's, the local module's files the loaded folder.
-  // The owner's own writes, one action each: a refusal or failure is the owner's Claude's to read and fix.
-  const owned = async (ws: WorkspaceId, user: UserId, w: { connection: string; tool: string; args: unknown; key: string }): Promise<{ result: unknown } | Refusal> => {
-    const r = await p.writes.ownerWrite(ws, { ...w, user });
-    if (r.kind === "refused") return refuse(r.code, r.why);
-    if (r.kind === "failed") return refuse("tool_failed", r.error.slice(0, 300));
-    if (r.kind === "unknown") return refuse("delivery_unknown", `${w.connection} ${w.tool} may or may not have been done: propose again`);
-    return { result: r.result };
-  };
-  // An app's code (propose_module's `app/` folder) to the app's own repository: created when the app is new, then the change set as a pull request.
-  const publishAppCode = async (ws: WorkspaceId, user: UserId, prop: { name: string; base: string; files: Record<string, string>; plan: string }, sent: { base: string; files: Record<string, string> }) => {
-    const repo = ownRepo(prop.files["manifest.yaml"]);
-    if (!repo) return refuse("bad_proposal", "app/: the module's apps entry names the repository its code goes to (own_repo: <org>/<name>)");
-    if (!p.appCode || !p.appTickets) return refuse("no_app_code", "app code can't be proposed on this instance (no GitHub code host)");
-    // Where the code may go is settled before anything is made there.
-    const where = p.appCode.destination(repo);
-    if (where) return where;
-    const set = await p.appCode.changes(repo, sent.base, sent.files);
-    if ("kind" in set) return set;
-    const hash = createHash("sha256").update(JSON.stringify([prop.name, prop.base, prop.plan, Object.entries(prop.files).sort(([a], [b]) => (a < b ? -1 : 1)), sent.base, Object.entries(sent.files).sort(([a], [b]) => (a < b ? -1 : 1))])).digest("hex");
-    // A new app's repository: private, with a README, opted in to deleting merged branches (the fleet's own). One that exists is left as it is.
-    if (set.seed && !(await p.appCode.head(repo))) {
-      const made = await owned(ws, user, { connection: "github", tool: "repo_create", args: { repo }, key: `mcp:repo_create:${hash}` });
-      if ("kind" in made) return made;
-      // ignore: the branch sweep's opt-in is best effort; the repository stands without it
-      await owned(ws, user, { connection: "github", tool: "repo_settings", args: { repo }, key: `mcp:repo_settings:${hash}` });
-    }
-    const args = {
-      repo,
-      branch: `build/${hash.slice(0, 12)}`,
-      title: `feat: ${prop.name} app`,
-      body: `The app's code, proposed by the owner's own Claude (propose_module) with the module ${prop.name}.\n\n${prop.plan.slice(0, 6000)}`,
-      files: set.files.map(([path, text]) => ({ path, text })),
-      ...(set.delete.length ? { delete: set.delete } : {}),
-      ...(set.seed ? { seed: set.seed } : { base: sent.base }),
-    };
-    // Each attempt is its own write (every step of it can be asked again), so a lost answer never leaves a retry stuck on it.
-    p.appTickets.issue(args);
-    const done = await owned(ws, user, { connection: "code", tool: "publish_app", args, key: `mcp:publish_app:${hash}:${crypto.randomUUID()}` });
-    if ("kind" in done) return done;
-    const out = AppPublished.safeParse(done.result);
-    return out.success ? { repo, ...out.data } : { repo };
+  // A retry of a proposal whose module commit already landed (the answer was lost before the pin): the instance's main holds exactly these files.
+  const landedAlready = async (a: { name: string; files: Record<string, string> }): Promise<boolean> => {
+    const had = await p.instanceModule?.(a.name).catch(() => undefined);
+    if (!had || "kind" in had) return false;
+    const held = new Map(had.files.filter((f) => f.path !== "PLAN.md").map((f) => [f.path, f.data?.toString("utf8")]));
+    return held.size === Object.keys(a.files).length && Object.entries(a.files).every(([path, text]) => held.get(path) === text);
   };
   const kit = buildKit({
     kit: (kind, name) => {
@@ -481,9 +446,13 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       // The module is checked, and its base still the instance's main, before the app's code is sent anywhere.
       const bad = proposalRefusal(a);
       if (bad) return bad;
-      if (appCodeSent && (await p.instanceBase?.().catch(() => null)) !== a.base) return refuse("base_moved", `the instance's main is not ${a.base.slice(0, 12)}: download the kit again and propose on the new base`);
+      if (appCodeSent && (await p.instanceBase?.().catch(() => null)) !== a.base && !(await landedAlready(a))) return refuse("base_moved", `the instance's main is not ${a.base.slice(0, 12)}: download the kit again and propose on the new base`);
       // The app's code first: its repository exists and holds its pull request before the module that names it is pinned.
-      const app = appCodeSent ? await publishAppCode(ws, user, whole, appCodeSent) : undefined;
+      const app = appCodeSent
+        ? p.appCode && p.appTickets
+          ? await publishAppCode({ code: p.appCode, tickets: p.appTickets, write: (w) => p.writes.ownerWrite(ws, { ...w, user }) }, whole, appCodeSent)
+          : refuse("no_app_code", "app code can't be proposed on this instance (no GitHub code host)")
+        : undefined;
       if (app && "kind" in app) return app;
       const key = createHash("sha256").update(JSON.stringify([a.name, a.base, a.files, a.plan])).digest("hex");
       const r = await p.writes.ownerWrite(ws, { connection: "code", tool: "propose_module", args: a, user, key: `mcp:propose_module:${key}` });

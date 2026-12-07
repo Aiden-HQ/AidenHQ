@@ -458,7 +458,8 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       return repairMerge((args, o) => git(repo, args, undefined, o?.env ?? {}, o?.input), tmp, a);
     },
     async readFile(repo, sha, path) {
-      if (!SHA.test(sha) || path.startsWith("-")) return undefined;
+      // `<sha>:<path>` names the blob whatever the path starts with (a leading dash cannot read as an option).
+      if (!SHA.test(sha)) return undefined;
       const r = await git(repo, ["cat-file", "blob", `${sha}:${path}`]);
       return r.code === 0 ? r.out : undefined;
     },

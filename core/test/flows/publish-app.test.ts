@@ -118,19 +118,19 @@ test("a new app: the repository is seeded with the starter, the change set is a 
 
 test("an existing app: the repository's files are served, a change set lands on its head, and what was not served is kept", async () => {
   const r = await rig();
-  await r.create("tracker", { "README.md": "# app\n", "src/a.ts": "a\n", "src/b.ts": "b\n", ".env": "KEPT=1\n", "dist/out.js": "built\n" });
+  await r.create("tracker", { "README.md": "# app\n", "src/a.ts": "a\n", "src/b.ts": "b\n", "-cfg.json": "c\n", ".env": "KEPT=1\n", "dist/out.js": "built\n" });
   const start = await r.code.start("acme-agents/tracker");
   if ("kind" in start) throw new Error(start.why);
   // Never a file a folder does not carry: a credential file, build output.
-  expect(start.files.map((f) => f.path)).toEqual(["README.md", "src/a.ts", "src/b.ts"]);
-  const files = { "README.md": "# app\n", "src/a.ts": "a2\n" };
+  expect(start.files.map((f) => f.path)).toEqual(["-cfg.json", "README.md", "src/a.ts", "src/b.ts"]);
+  const files = { "-cfg.json": "c\n", "README.md": "# app\n", "src/a.ts": "a2\n" };
   const a = await r.prepare(await argsFor(r, "acme-agents/tracker", start.base, files));
   if ("kind" in a) throw new Error(a.why);
   expect(a.args.delete).toEqual(["src/b.ts"]);
   expect(a.args.base).toBe(start.base);
   expect(await r.publish.execute(a.args)).toMatchObject({ outcome: "delivered" });
   // The removed file goes; the .env and dist the download never served stay.
-  expect(await r.remoteFiles("acme-agents/tracker", "build/0123456789ab")).toBe(".env\nREADME.md\ndist/out.js\nsrc/a.ts");
+  expect(await r.remoteFiles("acme-agents/tracker", "build/0123456789ab")).toBe("-cfg.json\n.env\nREADME.md\ndist/out.js\nsrc/a.ts");
   // Nothing changed: nothing is pushed and no pull request opens.
   const none = await r.prepare({ ...(await argsFor(r, "acme-agents/tracker", start.base, Object.fromEntries(start.files.map((f) => [f.path, f.text])))), branch: "build/aaaaaaaaaaaa" });
   if ("kind" in none) throw new Error(none.why);
