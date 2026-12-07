@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { chatApi } from "../../kernel-chat";
 import { tasksApi } from "../../kernel-tasks";
 import { Composer, Conversation, type Mate } from "../../ChatPane";
 import { useQuery } from "../../queries";
@@ -45,10 +46,10 @@ const short = (sha?: string) => sha?.slice(0, 7);
 const DEPLOY_TONE: Record<string, StatusTone> = { healthy: "ok", failed: "failed", starting: "idle" };
 const DEPLOY_WORD: Record<string, string> = { healthy: "Healthy", failed: "Failed", starting: "Starting" };
 
-/** The self-hosted Primer door is at the board's own host name (on its own port), and lets the board frame it; any other Primer opens in its own tab. */
+/** The board's CSP frames only its own origin (`frame-src 'self'`): a Primer at that origin shows here; any other opens in its own tab. */
 const framable = (url: string) => {
   try {
-    return new URL(url).hostname === location.hostname && signsIn(url);
+    return new URL(url).origin === location.origin && signsIn(url);
   } catch {
     return false;
   }
@@ -243,7 +244,8 @@ function UseDesign({ build, pick, sent, onSent, sending, setSending, toast }: { 
     if (!pick) return;
     setSending(true);
     try {
-      await appsApi.comment(build.design_task!, `Use this design: ${pick}`);
+      // The designer records its task as an identifier (T-42); the comments route takes the task's id.
+      await appsApi.comment((await tasksApi.find(build.design_task!)).id, `Use this design: ${pick}`);
       onSent(pick);
       toast(`Sent: the UI designer hands “${pick}” to the engineer`);
     } catch (e) {
@@ -394,11 +396,17 @@ function Thread({ kind, name, title, task, onSignIn, mobile, mates, go, toast }:
     if (!request.id) return <div className="apps-skeleton" aria-busy="true" />;
     const id = request.id;
     // The thread is the request's own task: a follow-up is a comment on it, never a message to the builder's standing chat.
-    return <Conversation key={id} agent={builder ?? { key: BUILDER_KEYS[kind], name: KIND[kind].builder }} task={id} mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact intercept={async (text) => (await tasksApi.comment(id, text), true)} />;
+    return <Conversation key={id} agent={builder ?? { key: BUILDER_KEYS[kind], name: KIND[kind].builder }} task={id} mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact intercept={async (text, files) => {
+      // The attachments go to the request's task first, then the words, as the conversation itself would.
+      for (const f of files) await chatApi.attach(id, f);
+      if (text.trim()) await tasksApi.comment(id, text);
+      return true;
+    }} />;
   }
   if (!builder) return <p className="studio-thread-hint">No agent builds {KIND[kind].noun} here yet: hire the {KIND[kind].builder} under Agents to change this {KIND[kind].what}.</p>;
-  const send = async (text: string) => {
-    const { identifier } = await appsApi.newChat(`About the ${KIND[kind].what} “${title}” (${name}): ${text}`, builder.key);
+  const send = async (text: string, files: File[]) => {
+    const { identifier, task: made } = await appsApi.newChat(`About the ${KIND[kind].what} “${title}” (${name}): ${text}`, builder.key);
+    for (const f of files) await chatApi.attach(made, f);
     localStorage.setItem(kept, identifier);
     setStarted(identifier);
   };

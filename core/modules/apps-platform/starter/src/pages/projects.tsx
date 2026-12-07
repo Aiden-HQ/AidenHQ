@@ -69,7 +69,14 @@ export function ProjectsPage() {
   const lastUpdate = items.reduce((m, p) => (p.updated > m ? p.updated : m), "")
 
   const clearFilters = () => filter({ q: null, status: null, team: null })
+  // The sheet has no Radix trigger, so it returns focus itself: to the control that opened it, else to the first link of the list.
+  const opener = React.useRef<Element | null>(null)
+  const returnFocus = () => {
+    const el = opener.current instanceof HTMLElement && opener.current !== document.body && opener.current.isConnected ? opener.current : document.querySelector<HTMLElement>("table a")
+    el?.focus()
+  }
   const openItem = (id: string) => {
+    opener.current = document.activeElement
     pushed.current = true
     url.push({ item: id })
   }
@@ -286,7 +293,7 @@ export function ProjectsPage() {
         ) : null}
       </section>
 
-      <ProjectSheet project={open} onClose={closeItem} onStatus={changeStatus} />
+      <ProjectSheet project={open} onClose={closeItem} onStatus={changeStatus} onReturnFocus={returnFocus} />
     </Page>
   )
 }

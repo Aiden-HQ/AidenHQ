@@ -124,12 +124,11 @@ function buildRow(v: unknown): BuildRow | undefined {
   };
 }
 
-/** app_list's answer: the apps (one row each), with the build records beside them once the tool serves them. */
+/** app_list's answer: a row per app with its build record on `build`, and a row of its own (`build_only`) for a build with nothing deployed yet. */
 export function readApps(result: unknown): AppsData {
-  const apps = Array.isArray(result) ? result : isObj(result) && Array.isArray(result.apps) ? result.apps : undefined;
-  if (!apps) throw new Error("the apps platform answered no list of apps");
-  const builds = isObj(result) && Array.isArray(result.builds) ? result.builds : [];
-  return { apps: apps.flatMap((a) => appRow(a) ?? []), builds: builds.flatMap((b) => buildRow(b) ?? []) };
+  if (!Array.isArray(result)) throw new Error("the apps platform answered no list of apps");
+  const rows = result.filter(isObj);
+  return { apps: rows.flatMap((r) => (r.build_only === true ? [] : (appRow(r) ?? []))), builds: rows.flatMap((r) => buildRow(r.build) ?? []) };
 }
 
 /** app_status's deploys: newest first, each as the row the Deploys list shows (the kind of generation stands for who made it). */

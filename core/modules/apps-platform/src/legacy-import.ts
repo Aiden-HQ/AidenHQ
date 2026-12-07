@@ -23,8 +23,9 @@ type GateRow = z.infer<typeof Gate>[string];
 const str = (v: unknown) => String(v ?? "");
 
 type Role = { email: string; role: string };
-// The gate resolves a role the app no longer declares as blocked, and this op cannot read the app's manifest: only the core
-// roles carry, so a custom role or default is never more open than it was. Each one left behind is owed.
+// This op cannot read the app's manifest, so a custom role cannot be checked: a person holding one is imported as `blocked`
+// (legacy denied a role the app no longer declares, and a dropped row would fall back to the app's more open default) and a
+// custom default is not carried (the gate's default is then blocked). Each one is owed, to be set again on the Access page.
 const CORE = new Set(["blocked", "member", "admin"]);
 
 async function run(r: Parameters<Parameters<typeof legacyImport>[1]>[0], host: HostApi["host"]): Promise<LegacyResult> {
@@ -41,7 +42,7 @@ async function run(r: Parameters<Parameters<typeof legacyImport>[1]>[0], host: H
   const defaults = new Map(defaultRows.filter((x) => CORE.has(str(x.role))).map((x) => [str(x.app), str(x.role)]));
   const customRoles = [...roles].flatMap(([app, list]) => list.filter((x) => !CORE.has(x.role)).map((x) => ({ app, ...x })));
   const customDefaults = defaultRows.filter((x) => !CORE.has(str(x.role)));
-  for (const [app, list] of roles) roles.set(app, list.filter((x) => CORE.has(x.role)));
+  for (const [app, list] of roles) roles.set(app, list.map((x) => (CORE.has(x.role) ? x : { ...x, role: "blocked" })));
   const requests = rows(accounts, "app_requests", "select id, app, kind, status from app_requests order by at, id");
   const running = rows(platform, "running", "select app, sha from running order by app");
   const builds = rows(platform, "builds", "select name, stage from builds order by name");
@@ -90,7 +91,7 @@ async function run(r: Parameters<Parameters<typeof legacyImport>[1]>[0], host: H
 
   if (gone.size) dropped.push({ table: "apps", why: `${[...gone].sort().join(", ")}: no enabled app of a loaded module has this name now, so its roles, default, requests, incidents and running record are not carried` });
   if (refused) dropped.push({ table: "app_roles", why: `${refused} roles name an address or a role the gate does not accept` });
-  if (customRoles.length || customDefaults.length) dropped.push({ table: "app_roles (custom)", why: `${customRoles.length} roles and ${customDefaults.length} defaults name a role beyond blocked, member and admin; this op cannot check one against the app's manifest, and the gate treats a retired role as blocked, so none is carried open: each is owed to be set again on the app's Access page` });
+  if (customRoles.length || customDefaults.length) dropped.push({ table: "app_roles (custom)", why: `${customRoles.length} roles and ${customDefaults.length} defaults name a role beyond blocked, member and admin; this op cannot check one against the app's manifest, and the gate treats a retired role as blocked, so each person is imported as blocked and each default is not carried: each is owed to be set again on the app's Access page` });
   if (accounts?.has("app_roles")) dropped.push({ table: "app_roles (set_by, at)", why: "the gate keeps who gets which role, not who set it or when" });
   if (accounts?.has("app_access_log")) dropped.push({ table: "app_access_log", why: "the change log of role assignments: the new Access page keeps its own log from the cutover on" });
   if (settled) dropped.push({ table: "app_requests", why: `${settled} requests are answered, closed, or belong to an app no longer declared: only the open ones are owed` });

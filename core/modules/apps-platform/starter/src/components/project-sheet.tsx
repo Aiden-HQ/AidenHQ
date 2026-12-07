@@ -14,17 +14,26 @@ export function ProjectSheet({
   project,
   onClose,
   onStatus,
+  onReturnFocus,
 }: {
   project?: Project
   onClose: () => void
   onStatus: (p: Project, s: Status) => void
+  /** Puts focus back where the person was in the list; the sheet has no trigger for Radix to return it to. */
+  onReturnFocus: () => void
 }) {
   const last = React.useRef(project)
   if (project) last.current = project
   const p = project ?? last.current // keeps the content while the sheet animates closed
   return (
     <Sheet open={!!project} onOpenChange={(open) => !open && onClose()}>
-      <SheetContent className="w-full gap-0 sm:max-w-lg">
+      <SheetContent
+        className="w-full gap-0 sm:max-w-lg"
+        onCloseAutoFocus={(e) => {
+          e.preventDefault()
+          onReturnFocus()
+        }}
+      >
         {p && (
           <>
             <SheetHeader className="gap-1 px-6 pt-6 pb-4">

@@ -532,7 +532,7 @@ test("apps lists the apps and the builds through the apps page's app_list, as th
   expect(seen).toEqual([{ params: { id: "apps", tool: "app_list" }, input: { arguments: {} } }]);
   expect(r.content[0]?.text).toContain("1 apps, 0 builds under way.");
   expect(unfence(r.structuredContent)).toEqual({ apps, builds: [] });
-  const withBuilds = await setup({ routes: pageTools({ apps, builds: [{ name: "tracker" }] }), register: (m) => appsOwnerTools({ dir: () => APPS_DIR }).forEach((t) => m.registerOwnerTool(t)) });
+  const withBuilds = await setup({ routes: pageTools([...apps, { name: "tracker", status: null, last: null, build_only: true, build: { name: "tracker" } }]), register: (m) => appsOwnerTools({ dir: () => APPS_DIR }).forEach((t) => m.registerOwnerTool(t)) });
   expect(unfence((await withBuilds.tool("apps")).structuredContent)).toEqual({ apps, builds: [{ name: "tracker" }] });
   // An answer that is no list is a refusal, never an empty list.
   const odd = await setup({ routes: pageTools({ error: "x" }), register: (m) => appsOwnerTools({ dir: () => APPS_DIR }).forEach((t) => m.registerOwnerTool(t)) });

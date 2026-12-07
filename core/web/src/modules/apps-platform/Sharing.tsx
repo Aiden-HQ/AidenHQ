@@ -45,6 +45,7 @@ export function Sharing({ app, access, toast }: { app: string; access?: AppAcces
       setBusy(false);
     }
   }
+  // Without the stored row (still loading, or failed) the form would seed from a blank placeholder and Save would unshare the app.
   const open = () => {
     setHost(shown.host ?? "");
     setAud(shown.aud ?? "");
@@ -64,7 +65,7 @@ export function Sharing({ app, access, toast }: { app: string; access?: AppAcces
       />
       {error && <Banner tone="danger">{error}</Banner>}
       {!editing ? (
-        <p><button type="button" className="link-btn" onClick={open}>Change who can open it</button></p>
+        <p><button type="button" className="link-btn" onClick={open} disabled={!access}>Change who can open it</button></p>
       ) : (
         <form
           className="apps-share"
@@ -92,7 +93,7 @@ export function Sharing({ app, access, toast }: { app: string; access?: AppAcces
             <div key={r.email} className="apps-person">
               <span>{r.email}</span>
               <Select aria-label={`Role of ${r.email}`} value={r.role} options={PERSON_ROLES.some(([v]) => v === r.role) ? PERSON_ROLES : [...PERSON_ROLES, [r.role, r.role]]} disabled={busy} onChange={(v) => void write(() => appsApi.setRole(app, r.email, v), `${r.email} is now ${v}`)} />
-              <Button size="sm" variant="quiet" disabled={busy} onClick={() => void write(() => appsApi.setRole(app, r.email, null), `${r.email} removed`)} aria-label={`Remove ${r.email}`}>Remove</Button>
+              <Button size="sm" variant="quiet" disabled={busy} onClick={() => void write(() => appsApi.setRole(app, r.email, null), shown.default_role === "blocked" ? `${r.email} can no longer open it` : `${r.email}'s own role is cleared: they now get the default, ${shown.default_role}`)} aria-label={`Clear the role of ${r.email}`}>Clear role</Button>
             </div>
           ))}
           {editing && (

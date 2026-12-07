@@ -61,8 +61,8 @@ export interface Queryable {
   query(text: string, values?: unknown[]): Promise<{ rows: unknown[] }>
 }
 
-/** The SQL with its comments, quoted strings and dollar-quoted bodies blanked, so statement boundaries can be read. */
-const blank = (s: string) => s.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|\$([A-Za-z_][A-Za-z0-9_]*)?\$[\s\S]*?\$\1\$|'(?:[^']|'')*'|"(?:[^"]|"")*"/g, " ")
+/** The SQL with its comments, quoted strings and dollar-quoted bodies blanked (and a SQL-language function's `BEGIN ATOMIC … END` body), so statement boundaries can be read. */
+const blank = (s: string) => s.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|\$([A-Za-z_][A-Za-z0-9_]*)?\$[\s\S]*?\$\1\$|\bbegin\s+atomic\b[\s\S]*?;\s*end\b|'(?:[^']|'')*'|"(?:[^"]|"")*"/gi, " ")
 
 /**
  * Applies each `*.sql` file in `dir` that hasn't run yet, in file-name order (`001_create_items.sql`, `002_...`), each in its own
@@ -81,7 +81,7 @@ export async function migrate(c: Queryable, dir = "migrations"): Promise<string[
     for (const f of files) {
       if (done.has(f)) continue
       const body = await readFile(join(dir, f), "utf8")
-      if (/(^|;)\s*(begin|commit|rollback|end|start\s+transaction)\b/i.test(blank(body))) throw new Error(`migration ${f} controls transactions itself: the runner wraps each file in one`)
+      if (/(^|;)\s*(begin|commit|rollback|abort|end|start\s+transaction)\b/i.test(blank(body))) throw new Error(`migration ${f} controls transactions itself: the runner wraps each file in one`)
       await c.query("BEGIN")
       try {
         await c.query(body)

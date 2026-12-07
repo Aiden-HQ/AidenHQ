@@ -80,12 +80,12 @@ test("legacy state imports and re-imports idempotently", async () => {
   const tokens = () => h!.q("select app, hash, next from core.app_tokens where workspace_id = $1 order by app", [h!.ws]);
   const before = await tokens();
   const first = await run(h, mini.root, { "app-task:dash": number });
-  expect(first).toMatchObject({ ok: true, value: { counts: { app_roles: 2, app_defaults: 1, app_tasks: 1 } } });
+  expect(first).toMatchObject({ ok: true, value: { counts: { app_roles: 4, app_defaults: 1, app_tasks: 1 } } });
   const value = (first as { value: { obligations: { key: string; state: string; file: string }[]; dropped: { table: string; why: string }[] } }).value;
-  // Roles are live where the gate reads them: addresses lowercased, the bad address refused, custom roles left owed (the gate
-  // treats a role an app no longer declares as blocked, so none may arrive more open), the removed app's rows not written.
+  // Roles are live where the gate reads them: addresses lowercased, the bad address refused, custom roles imported as blocked and owed (legacy
+  // denied a role an app no longer declares; dropping the row would let the default admit them), the removed app's rows not written.
   expect(await live(h)).toEqual({
-    roles: ["dash ann@example.test member", "dash bob@example.test admin"],
+    roles: ["dash ann@example.test member", "dash bob@example.test admin", "dash eve@example.test blocked", "pad cy@example.test blocked"],
     access: [{ app: "dash", host: null, aud: null, default_role: "member" }],
     tasks: [{ name: "dash", task_id: task }],
   });
@@ -116,7 +116,7 @@ test("legacy state imports and re-imports idempotently", async () => {
   const again = await run(h, mini.root, { "app-task:dash": number });
   expect(again).toMatchObject({ ok: true, value: { counts: { app_roles: 0, app_defaults: 0, app_tasks: 0 } } });
   expect((again as { value: { obligations: unknown[] } }).value.obligations).toHaveLength(10);
-  expect((await live(h)).roles).toHaveLength(2);
+  expect((await live(h)).roles).toHaveLength(4);
 }, 60_000);
 
 test("a role the owner changed since a first import is never overwritten, and an unknown app task is left unlinked", async () => {

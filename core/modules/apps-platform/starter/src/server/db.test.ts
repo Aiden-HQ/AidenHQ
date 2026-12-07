@@ -77,5 +77,10 @@ test("a literal $1 inside a nested fragment stays literal; a migration that cont
   const fn = "-- BEGIN in a comment\nCREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $body1$\nBEGIN\n  RETURN 1;\nEND $body1$;"
   await migrate(fake, folder({ "001_f.sql": fn }))
   expect(sent).toContain(fn)
+  // A SQL-language function's BEGIN ATOMIC body is not a transaction command; ABORT is ROLLBACK's synonym.
+  const atomic = "CREATE FUNCTION g() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END;"
+  await migrate(fake, folder({ "001_g.sql": atomic }))
+  expect(sent).toContain(atomic)
+  await expect(migrate(fake, folder({ "001_a.sql": "CREATE TABLE u (id int); ABORT;" }))).rejects.toThrow(/controls transactions itself/)
   expect(view("github", "a_view_name_longer_than_thirty_one_characters").text).toContain("a_view_name_longer_than_thirty_one_characters")
 })

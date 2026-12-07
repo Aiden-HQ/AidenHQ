@@ -89,21 +89,25 @@ export function TrendChart({
   const known = points.filter((p) => p.value !== null) as { label: string; value: number }[]
   const last = known.at(-1)
   const W = 600, H = 160, PAD = 4
+  // The scale spans zero and every value, so negative readings stay inside the plot and zero is the baseline.
   const max = Math.max(1, ...known.map((p) => p.value))
+  const min = Math.min(0, ...known.map((p) => p.value))
   const x = (i: number) => (points.length < 2 ? W / 2 : PAD + (i * (W - 2 * PAD)) / (points.length - 1))
-  const y = (v: number) => H - PAD - (v / max) * (H - 2 * PAD)
+  const y = (v: number) => H - PAD - ((v - min) / (max - min)) * (H - 2 * PAD)
   // One smooth segment per run of known values, so a gap stays a gap; each gets the area beneath it.
   const runs: [number, number][][] = [[]]
   points.forEach((p, i) => (p.value === null ? runs.push([]) : runs.at(-1)!.push([x(i), y(p.value)])))
   const segments = runs
     .filter((r) => r.length)
     .map((r) => {
+      // A lone reading between gaps has no line to draw: it is a dot.
+      if (r.length === 1) return { line: `M${r[0][0].toFixed(1)},${r[0][1].toFixed(1)}`, area: "", dot: true }
       let line = `M${r[0][0].toFixed(1)},${r[0][1].toFixed(1)}`
       for (let i = 1; i < r.length; i++) {
         const [x0, y0] = r[i - 1], [x1, y1] = r[i], cx = ((x0 + x1) / 2).toFixed(1)
         line += ` C${cx},${y0.toFixed(1)} ${cx},${y1.toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)}`
       }
-      return { line, area: `${line} L${r.at(-1)![0].toFixed(1)},${y(0)} L${r[0][0].toFixed(1)},${y(0)} Z` }
+      return { line, area: `${line} L${r.at(-1)![0].toFixed(1)},${y(0)} L${r[0][0].toFixed(1)},${y(0)} Z`, dot: false }
     })
   const fill = React.useId().replace(/:/g, "")
 
@@ -120,7 +124,7 @@ export function TrendChart({
         <div aria-hidden className="flex flex-col gap-1">
           <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className={cn("h-40 w-full overflow-visible", color)}>
             {[0.25, 0.5, 0.75, 1].map((f) => (
-              <line key={f} x1={0} x2={W} y1={y(max * f)} y2={y(max * f)} className="stroke-border" strokeDasharray="2 4" vectorEffect="non-scaling-stroke" />
+              <line key={f} x1={0} x2={W} y1={y(min + (max - min) * f)} y2={y(min + (max - min) * f)} className="stroke-border" strokeDasharray="2 4" vectorEffect="non-scaling-stroke" />
             ))}
             <line x1={0} x2={W} y1={y(0)} y2={y(0)} className="stroke-line-strong" vectorEffect="non-scaling-stroke" />
             <defs>
@@ -131,8 +135,8 @@ export function TrendChart({
             </defs>
             {segments.map((s) => (
               <g key={s.line}>
-                <path d={s.area} fill={`url(#${fill})`} />
-                <path d={s.line} fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+                {!s.dot && <path d={s.area} fill={`url(#${fill})`} />}
+                <path d={s.dot ? `${s.line}h0` : s.line} fill="none" stroke="currentColor" strokeWidth={s.dot ? 7 : 2.5} strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
               </g>
             ))}
           </svg>
@@ -164,6 +168,8 @@ export type ScheduleRow = {
 }
 
 const DAY_MS = 86400000
+/** Today in the viewer's own calendar, the one the rows' dates are read in. */
+const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
 const dayOf = (iso: string) => new Date(`${iso}T00:00:00`).getTime()
 
 /**
@@ -177,7 +183,7 @@ export function ScheduleChart({
   takeaway,
   rows,
   legend = [],
-  today = new Date().toISOString().slice(0, 10),
+  today = localDay(),
   format = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { day: "numeric", month: "short" }),
 }: {
   title: string

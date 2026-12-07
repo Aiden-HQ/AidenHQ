@@ -40,9 +40,11 @@ describe("reading the platform's answers", () => {
     expect(() => readApps({ error: "x" })).toThrow(/no list of apps/);
   });
 
-  it("takes the build records beside the apps once the tool serves them, and drops a malformed one", () => {
+  it("takes the build records from the rows' `build` (a build-only row is no app), and drops a malformed one", () => {
     const build = { name: "tracker", title: "Tracker", task: "T-9", builder: "claude", stage: "design", updated_at: 5, designs: [{ name: "A", does: "Dense", image: "/x.png" }, { name: 1 }], checks: { code: true } };
-    const { builds } = readApps({ apps: [], builds: [build, { name: "bad", stage: "plan" }, { ...build, name: "hire", kind: "teammate" }] });
+    const rows = [{ name: "alpha", status: null, last: null, build }, { name: "bad", status: null, last: null, build_only: true, build: { name: "bad", stage: "plan" } }, { name: "hire", status: null, last: null, build_only: true, build: { ...build, name: "hire", kind: "teammate" } }];
+    const { apps, builds } = readApps(rows);
+    expect(apps.map((a) => a.name)).toEqual(["alpha"]);
     expect(builds.map((b) => [b.name, b.kind, b.stage])).toEqual([["tracker", "app", "design"], ["hire", "teammate", "design"]]);
     expect(builds[0]?.designs).toEqual([{ name: "A", does: "Dense", image: "/x.png" }]);
     expect(builds[0]?.checks).toEqual({ code: true, review: false, setup: false, live: false });
@@ -135,16 +137,24 @@ describe("the sharing controls", () => {
     await flush();
     expect(sent[0]).toEqual({ path: "/api/apps/alpha/access", body: { host: "alpha.team.example.com", default_role: "member" } });
     expect(toasts).toContain("Sharing saved");
-    // A person is added through the roles route and removed with null.
+    // A person is added through the roles route and cleared with null.
     await act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Change who can open it")!.click());
     await act(async () => set(el.querySelector<HTMLInputElement>('input[type="email"]')!, " Bo@Example.COM "));
     await act(async () => el.querySelectorAll("form")[1]!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     await flush();
-    await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label="Remove ana@example.com"]')!.click());
+    await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label="Clear the role of ana@example.com"]')!.click());
     await flush();
     expect(sent.slice(1)).toEqual([
       { path: "/api/apps/alpha/roles", body: { email: "Bo@Example.COM", role: "member" } },
       { path: "/api/apps/alpha/roles", body: { email: "ana@example.com", role: null } },
     ]);
+  });
+
+  it("keeps the share form closed until the stored access has loaded, so Save cannot unshare the app", async () => {
+    const el = document.createElement("div");
+    document.body.append(el);
+    root = createRoot(el);
+    await act(async () => root!.render(createElement(Sharing, { app: "alpha", toast: () => {} })));
+    expect(Array.from(el.querySelectorAll("button")).find((b) => b.textContent === "Change who can open it")?.disabled).toBe(true);
   });
 });

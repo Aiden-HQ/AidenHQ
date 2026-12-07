@@ -92,8 +92,12 @@ const tokens = (root: string): string[] => {
 };
 
 const Obj = z.record(z.string(), z.unknown());
-// app_list answers the app rows alone (today), or the rows with the build records beside them.
-const Listed = z.union([z.array(z.unknown()).transform((apps): { apps: unknown[]; builds: unknown[] } => ({ apps, builds: [] })), z.object({ apps: z.array(z.unknown()), builds: z.array(z.unknown()).default([]) })]);
+// app_list answers one row per app, with its build record on `build`; a build still under way with nothing deployed is a
+// row of its own (`build_only`). The Board's readApps reads the same shape.
+const Listed = z.array(z.unknown()).transform((rows): { apps: unknown[]; builds: unknown[] } => {
+  const obj = rows.filter((r): r is Record<string, unknown> => typeof r === "object" && r !== null && !Array.isArray(r));
+  return { apps: obj.filter((r) => r.build_only !== true), builds: obj.flatMap((r) => (r.build ? [r.build] : [])) };
+});
 const AppsAnswer = z.object({ result: z.unknown() });
 const Teammates = z.object({ rows: z.array(z.object({ name: z.string(), job: z.string(), onTeam: z.boolean() }).loose()).default([]) }).loose();
 const ConnRows = z.array(z.object({ connection: z.string(), tool: z.string(), access: z.string() }));
@@ -103,7 +107,7 @@ export function appsOwnerTools(d: AppsToolsDeps): OwnerTool[] {
     const dir = d.dir();
     return dir ? dirname(dir) : undefined;
   };
-  // The apps platform's app_list as the owner's page route answers it: the app rows (and the build records, once the tool serves them).
+  // The apps platform's app_list as the owner's page route answers it: the app rows (each with its build record, if any).
   const list = async (call: ToolCtx["call"]): Promise<z.infer<typeof Listed> | Refusal> => {
     const r = await call("POST", "/api/pages/:id/tools/:tool", { params: { id: "apps", tool: "app_list" }, input: { arguments: {} } });
     if (fail(r)) return r;

@@ -41,6 +41,8 @@ export async function call<T = unknown>(connection: string, tool: string, args: 
     throw new Error(`${connection}.${tool}: ${res.status} ${text.slice(0, 300)}${record ? ` (record ${record}: read status() for its outcome)` : ""}`)
   }
   if (res.headers.get("x-aidenhq-repeat")) return { repeat: true, status: JSON.parse(body.result?.content?.[0]?.text ?? "{}") as Status }
+  if (!res.ok && !body.error) throw new Error(`${connection}.${tool}: ${res.status} ${text.slice(0, 300)}${record ? ` (record ${record})` : ""}`)
+  if (!body.error && body.result === undefined) throw new Error(`${connection}.${tool}: the answer has no result`)
   if (body.error || body.result?.isError) throw new Error(`${connection}.${tool}: ${body.error?.message ?? body.result?.content?.map((c) => c.text).join("\n") ?? "failed"}${record ? ` (record ${record})` : ""}`)
   return body.result as T
 }
