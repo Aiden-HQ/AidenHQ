@@ -3,7 +3,7 @@ import type { UserId, WorkspaceId } from "../../kinds/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { StatusFacts } from "../ports.ts";
 import type { GetStarted, Home, NeedRow, Question, SinceItem, Today, Waiting } from "../contract.ts";
-import { roster } from "./agents.ts";
+import { recommended, roster } from "./agents.ts";
 import { decisionRows } from "./decisions.ts";
 import { Day, identifier, iso, Num } from "./common.ts";
 
@@ -145,18 +145,24 @@ async function since(tx: Tx, ws: WorkspaceId, user: UserId): Promise<Home["since
 }
 
 const Look = z.enum(["none", "running", "done", "failed"]);
-async function getStarted(tx: Tx, ws: WorkspaceId, user: UserId, f: StatusFacts): Promise<GetStarted> {
-  // The recommended teammate is the first enabled agent that holds a tool on a source the owner has connected. Its step is
-  // done once it has run; its first look is the latest run of the trial its setup filed (marker `run:trial:<routine>`).
-  const { rows } = await tx.query(
-    `select g.key, g.name, exists (select 1 from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id) as ran,
-       coalesce((select case a.state when 'running' then 'running' when 'done' then 'done' else 'failed' end from core.attempts a
-         join core.task_markers m on m.workspace_id = a.workspace_id and m.task_id = a.task_id and m.marker like 'run:trial:%'
-         where a.workspace_id = g.workspace_id and a.agent_id = g.id order by a.started_at desc limit 1), 'none') as look from core.agents g
-     where g.workspace_id = $1 and g.enabled and exists (select 1 from core.grants x where x.workspace_id = g.workspace_id and x.agent_id = g.id and x.connection = any($2)) order by g.key limit 1`,
-    [ws, f.connected],
+async function getStarted(tx: Tx, ws: WorkspaceId, user: UserId, f: StatusFacts, order: string[] | undefined): Promise<GetStarted> {
+  // The recommended teammate ranks by its module's `first`, then by key (the roster's own order); its step is done once it
+  // has run, and its first look is the latest run of the trial its setup filed (marker `run:trial:<routine>`).
+  const pick = await recommended(tx, ws, f.connected, order);
+  const t = z.object({ key: z.string(), name: z.string(), ran: z.boolean(), look: Look }).safeParse(
+    pick
+      ? (
+          await tx.query(
+            `select g.key, g.name, exists (select 1 from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id) as ran,
+               coalesce((select case a.state when 'running' then 'running' when 'done' then 'done' else 'failed' end from core.attempts a
+                 join core.task_markers m on m.workspace_id = a.workspace_id and m.task_id = a.task_id and m.marker like 'run:trial:%'
+                 where a.workspace_id = g.workspace_id and a.agent_id = g.id order by a.started_at desc limit 1), 'none') as look from core.agents g
+             where g.workspace_id = $1 and g.key = $2`,
+            [ws, pick.key],
+          )
+        ).rows[0]
+      : undefined,
   );
-  const t = z.object({ key: z.string(), name: z.string(), ran: z.boolean(), look: Look }).safeParse(rows[0]);
   const skipped = new Set(z.array(z.string()).catch([]).parse((await tx.query("select skipped from core.get_started where workspace_id = $1 and user_id = $2", [ws, user])).rows[0]?.skipped));
   const state = (done: boolean, id: string) => (done ? ("done" as const) : skipped.has(id) ? ("skipped" as const) : ("todo" as const));
   const steps = [
@@ -175,7 +181,7 @@ async function brief(tx: Tx, ws: WorkspaceId): Promise<Home["brief"]> {
   return r.success ? { task: r.data.id, identifier: identifier(r.data.number) } : undefined;
 }
 
-type HomeIn = { ws: WorkspaceId; user: UserId; now: Date; status?: StatusFacts | undefined; today?: Today | undefined };
+type HomeIn = { ws: WorkspaceId; user: UserId; now: Date; status?: StatusFacts | undefined; today?: Today | undefined; order?: string[] | undefined };
 export async function homeRead(tx: Tx, i: HomeIn): Promise<Home> {
   const n = await needs(tx, i.ws, i.user, i.now);
   const b = await brief(tx, i.ws);
@@ -188,7 +194,7 @@ export async function homeRead(tx: Tx, i: HomeIn): Promise<Home> {
     waiting: await waiting(tx, i.ws, i.user, i.now),
     since: await since(tx, i.ws, i.user),
     ...(i.today ? { today: i.today } : {}),
-    ...(i.status ? { getStarted: await getStarted(tx, i.ws, i.user, i.status) } : {}),
+    ...(i.status ? { getStarted: await getStarted(tx, i.ws, i.user, i.status, i.order) } : {}),
     team,
   };
 }

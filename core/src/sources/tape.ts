@@ -1,4 +1,4 @@
-import type { Json } from "@aidenhq/core-sdk";
+import { canonicalJson, type Json } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -311,5 +311,20 @@ export function withTape<O extends RequestOpts>(request: (url: URL, o: O) => Pro
       ),
     );
     return { status: res.status, headers: res.headers, body: Buffer.from(res.body, "utf8") };
+  };
+}
+
+// A module's read of its own connection's tool (`HostApi.tools.call`): the seam MCP-backed sources read through, which
+// `withTape` never sees. A call is named by its tool and a digest of its arguments as the tape writes them (masked), so a
+// replayed mapper that sends back a masked page token matches; a replay answers each call with the next one recorded under
+// its key and an unrecorded call fails, naming it.
+export type ToolRead = (connection: string, tool: string, args: unknown) => Promise<unknown>;
+export function withToolTape(read: ToolRead, tape: Tape): ToolRead {
+  return async (connection, tool, args) => {
+    const written = scrub(JsonValue.parse(args ?? null));
+    const digest = createHash("sha256").update(tape.subst(canonicalJson(written))).digest("hex").slice(0, 16);
+    // The recorder sees the arguments as sent, so a credential among them is tracked and masked where a vendor echoes it.
+    const answer = await tape.call(`tool ${connection}.${tool} args:${digest}`, { connection, tool, args: JsonValue.parse(args ?? null) }, async () => JsonValue.parse(await read(connection, tool, args)));
+    return answer;
   };
 }
