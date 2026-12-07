@@ -12,6 +12,9 @@ requires:
 worker:
   entry: src/main.ts
 migrations: true
+# The cutover carries which task opened each PR (src/legacy-import.ts).
+legacy_import:
+  files: [data/modules/github/cache/pr-tasks.json]
 # A job log's pre-signed download (fetched with no credential), the github source's REST reads, and GitHub's GraphQL
 # reads as the module's own documents.
 http:
