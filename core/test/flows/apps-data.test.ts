@@ -478,6 +478,41 @@ test("the Studio's build records merge, keep one builder and one active build pe
   expect(listed.find((x) => x.name === "scout")).toMatchObject({ build: { stage: "plan" } });
 }, 120_000);
 
+test("the owner's Claude reads the sources it builds on, and reports its build as the Claude builder", async () => {
+  const a = await dataWorld();
+  h = a;
+  await message(a, "C1", "1", "old backfill", true);
+  await message(a, "C1", "2", "first");
+  await message(a, "C2", "3", "x".repeat(500));
+  // The owner MCP's paths: the module host's owner read, and the owner's own action on the write record.
+  const look = async (args: Record<string, unknown>) => {
+    const r = await a.host.readOwner({ connection: "apps", tool: "source_sample", args });
+    if (r.kind !== "ok") throw new Error(`source_sample: ${r.kind === "refused" ? `${r.code}: ${r.why}` : JSON.stringify(r)}`);
+    return r.result;
+  };
+  let n = 0;
+  const upd = async (args: Record<string, unknown>) => {
+    const r = await a.core.writes.ownerWrite(a.ws, { user: a.ownerId, key: `b${n++}`, connection: "apps", tool: "app_build_update", args });
+    if (r.kind !== "ok") throw new Error(`app_build_update: ${JSON.stringify(r)}`);
+    return r.result as Record<string, unknown>;
+  };
+  // The sources and their views, a source's views with their columns, then a few of a view's newest rows, cut small.
+  expect(((await look({})) as { sources: { source: string; views: string[] }[] }).sources).toContainEqual({ source: "test", views: ["messages"] });
+  expect(await look({ source: "test" })).toMatchObject({ source: "src_test", views: [{ name: "messages", columns: expect.arrayContaining(["text text", "seq bigint"]) }] });
+  const sample = (await look({ source: "src_test", view: "messages", limit: 5 })) as { view: string; rows: { text: string }[]; truncated: boolean };
+  expect(sample.view).toBe("src_test.messages");
+  // Newest first, the backfill left out, a long field clipped.
+  expect(sample.rows.map((r) => r.text.slice(0, 3))).toEqual(["xxx", "fir"]);
+  expect(sample.rows[0]?.text.length).toBe(201);
+  expect(sample.truncated).toBe(true);
+  expect(await a.fails(() => look({ source: "test", view: "nope" }))).toContain("views of src_test: messages");
+  // The owner's build record: always the Claude builder, whatever the call says; the fleet's record of an app stays the fleet's.
+  expect(await upd({ name: "tracker-two", title: "Tracker two", task: "WOR-12", builder: "fleet" })).toMatchObject({ builder: "claude", stage: "plan" });
+  expect(await upd({ kind: "teammate", name: "scout", title: "Scout", task: "WOR-13" })).toMatchObject({ kind: "teammate", builder: "claude" });
+  await a.write("app_build_update", { name: "velocity", title: "Velocity", task: "WOR-14", builder: "fleet" }, a.as("app-maintainer", "apps-platform"));
+  expect(await upd({ name: "velocity", stage: "build" })).toMatchObject({ ok: false, error: expect.stringContaining("one builder per app") });
+}, 120_000);
+
 test("the librarian confirms or rejects only a proposed link whose email every source still shows", async () => {
   const a = await dataWorld();
   h = a;

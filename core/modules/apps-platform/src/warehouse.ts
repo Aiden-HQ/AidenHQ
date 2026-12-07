@@ -232,3 +232,56 @@ export async function sourceAck(input: unknown, ctx: HostApi): Promise<{ view: s
   );
   return { view: a.view, cursor: a.cursor };
 }
+
+// ---- The owner's Claude's look at the sources (the owner MCP's source_sample) ----
+
+// Small: the owner MCP fences every string of the reply on its own, which adds to its size (legacy apps-mcp sources.ts).
+const SAMPLE = { rows: 10, field: 200, bytes: 3000 };
+const SampleArgs = z.strictObject({ source: z.string().regex(/^(src_)?[a-z][a-z0-9_]{0,39}$/).optional(), view: z.string().regex(/^[a-z_][a-z0-9_]{0,59}$/).optional(), limit: z.number().int().min(1).max(SAMPLE.rows).optional() });
+
+/**
+ * What the owner's Claude builds against: with no source, the readable sources and their views; with a source, its views and
+ * their columns; with a view too, a few of its newest real rows, capped small (rows, field length, total bytes). Read as the
+ * agents' reader login, so it sees exactly what an app's agents see. Rows are untrusted data.
+ */
+export async function sourceSample(input: unknown, ctx: HostApi): Promise<unknown> {
+  const a = parse(SampleArgs, input, "source_sample");
+  if (!a.source) {
+    const rows = await read(ctx, `SELECT table_schema AS s, array_agg(DISTINCT table_name::text ORDER BY table_name::text) AS v FROM information_schema.columns WHERE table_schema LIKE 'src\\_%' AND table_schema <> 'src_meta' GROUP BY table_schema ORDER BY table_schema`);
+    return { sources: rows.map((r) => ({ source: String(r.s).replace(/^src_/, ""), views: z.array(z.string()).parse(r.v) })) };
+  }
+  const schema = a.source.startsWith("src_") ? a.source : `src_${a.source}`;
+  const cols = await read(ctx, `SELECT table_name AS v, array_agg(column_name::text || ' ' || data_type ORDER BY ordinal_position) AS c FROM information_schema.columns WHERE table_schema = $1 GROUP BY table_name ORDER BY table_name`, [schema]);
+  const views = new Map(cols.map((r) => [String(r.v), z.array(z.string()).parse(r.c)]));
+  if (!a.view) {
+    if (!views.size) throw new Error(`no readable source ${schema}: call source_sample with no source for the list`);
+    return { source: schema, views: [...views].map(([name, columns]) => ({ name, columns })) };
+  }
+  const columns = views.get(a.view);
+  if (!columns) throw new Error(`no readable view ${schema}.${a.view}; views of ${schema}: ${[...views.keys()].join(", ") || "none (no such source)"}`);
+  const has = (c: string) => columns.some((x) => x.startsWith(`${c} `));
+  // The newest first: by the view's commit order where it has one, else by its ingest time.
+  const order = has("seq") ? "seq" : ["ingested_at", "observed_at", "updated_at"].find(has);
+  const n = a.limit ?? 5;
+  const raw = await read(ctx, `SELECT row_number() OVER () AS n, ${rowText("v")} AS r FROM (SELECT * FROM ${ident(schema)}.${ident(a.view)}${has("baseline") ? " WHERE NOT baseline" : ""}${order ? ` ORDER BY ${ident(order)} DESC` : ""} LIMIT ${n}) v`);
+  let truncated = false;
+  // A structured value (a JSON column) is clipped as its text, so no field outgrows the budget.
+  const clip = (x: unknown) => {
+    const t = x !== null && typeof x === "object" ? JSON.stringify(x) : x;
+    return typeof t === "string" && t.length > SAMPLE.field ? ((truncated = true), `${t.slice(0, SAMPLE.field)}…`) : t;
+  };
+  const rows: Record<string, unknown>[] = [];
+  let bytes = 0;
+  for (const row of parseRows(raw).rows) {
+    const out = Object.fromEntries(Object.entries(row).map(([k, x]) => [k, clip(x)]));
+    const size = JSON.stringify(out).length;
+    // A row that doesn't fit is left out (a later, smaller one may).
+    if (bytes + size > SAMPLE.bytes) {
+      truncated = true;
+      continue;
+    }
+    bytes += size;
+    rows.push(out);
+  }
+  return { view: `${schema}.${a.view}`, rows, truncated };
+}

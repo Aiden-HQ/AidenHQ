@@ -373,7 +373,17 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
   ];
   const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: mcpPorts(store, m, o.library, p.appSessions, o.updates) });
   // The apps tools: their text is the apps platform's own files (its folder, wherever the loader found it), the base the instance's main.
-  for (const t of appsOwnerTools({ dir: () => m?.registry.modules.get("apps-platform")?.dir, ...(p.instanceBase ? { base: p.instanceBase } : {}) })) mcp.registerOwnerTool(t);
+  for (const t of appsOwnerTools({
+    dir: () => m?.registry.modules.get("apps-platform")?.dir,
+    ...(p.instanceBase ? { base: p.instanceBase } : {}),
+    ...(m
+      ? {
+          tool: async (ws, user, c) =>
+            ws !== m.registry.ws ? { kind: "refused" as const, code: "not_found", why: "no such workspace" } : c.key ? p.writes.ownerWrite(ws, { connection: "apps", tool: c.tool, args: c.args, user, key: c.key }) : m.readOwner({ connection: "apps", tool: c.tool, args: c.args }),
+        }
+      : {}),
+  }))
+    mcp.registerOwnerTool(t);
   mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), catalog: (ws) => settings.catalog(ws), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes], build: buildIdOf(o.listen.webDir) });
   return {
     async close() {
