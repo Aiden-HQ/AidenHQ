@@ -27,7 +27,7 @@ export function recordedRun(result: string, error?: string): { exit: number; out
 
 const SKILL_FILE = /\/skills\/([^/]+)\/(.+)$/;
 /** One read of skill files, as one simple command: `cat f…`, `sed -n 'a,bp' f…` or `head -n N f…` (redirects aside). */
-export function skillRead(cmd: string, skills: SkillIndex): string | undefined {
+function skillRead(cmd: string, skills: SkillIndex): string | undefined {
   const all = commands(cmd);
   const [head = "", ...rest] = all.length === 1 ? (all[0] ?? []) : [];
   let lines: [number, number] = [1, Number.POSITIVE_INFINITY];
