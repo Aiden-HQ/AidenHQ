@@ -1,5 +1,5 @@
 import { chmodSync, copyFileSync, existsSync, lchownSync, lstatSync, mkdirSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, type Stats } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { storeCensus } from "./census.ts";
 import { listed } from "./idmap.ts";
@@ -50,6 +50,9 @@ function keep(from: string, to: string): number {
 
 /** Each item the census archives, copied from the legacy root into `to` (the archive folder). A repeat replaces what an earlier one left. */
 export function archiveLegacy(from: string, to: string): Item[] {
+  // An archive in (or holding) the legacy root would replace what it copies: refuse before touching anything.
+  const inside = (a: string, b: string) => a === b || a.startsWith(b + sep);
+  if (inside(resolve(to), resolve(from)) || inside(resolve(from), resolve(to))) throw new Error(`the archive ${to} overlaps the legacy root ${from}`);
   const prior = process.umask(0o077);
   try {
     mkdirSync(to, { recursive: true, mode: 0o700 });
@@ -57,7 +60,8 @@ export function archiveLegacy(from: string, to: string): Item[] {
       const module = moduleOf(a.rel);
       const path = a.local && module ? join(LOCAL, module, "data") : a.rel.replace(/\/$/, "");
       const dest = join(to, path);
-      const src = join(from, a.rel);
+      // Without the folder's trailing `/`, so a module folder that is a link is copied as the link.
+      const src = join(from, a.rel.replace(/\/$/, ""));
       mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
       if (a.tables) {
         // A store the map names, with tables it does not: those tables alone, as a store of their own.

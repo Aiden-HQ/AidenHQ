@@ -1,9 +1,9 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { declares as covers, DRAINED, EVENT_RELEASES, importStop, JSON_STATE, moduleOwners, READER, REQUESTER_KINDS, STORE_PREFIXES, STORES, WAREHOUSE_IGNORED, WAREHOUSE_SCHEMAS } from "./map.ts";
+import { declares as covers, DRAINED, EVENT_RELEASES, importStop, JSON_STATE, moduleOwners, READER, REQUESTER_KINDS, STORE_PREFIXES, STORES } from "./map.ts";
 import { JOB_STATES } from "./runs.ts";
-import { openSqlite, readOnlyPg, jsonFiles, sqliteFiles, type LegacySources, type Sqlite } from "./legacy.ts";
+import { openSqlite, jsonFiles, sqliteFiles, type LegacySources, type Sqlite } from "./legacy.ts";
 
 /** What stops the cutover: a store handed to a module that does not import it, a value the import cannot map, an undelivered queue (`why`). */
 export type Unclassified = { store: string; table: string; why?: string };
@@ -16,7 +16,6 @@ export type Owed = { store: string; state: string; count: number };
 export type Census = { unclassified: Unclassified[]; archive: Archived[]; obligations: Owed[] };
 
 const Count = z.object({ n: z.number() });
-const Name = z.object({ name: z.string() });
 
 // Every owed state the plan's state table names, counted where it lives, so verification can compare the totals with
 // what the import stages carried.
@@ -113,7 +112,7 @@ const named = (rel: string) => fatesOf(rel) !== undefined || rel in JSON_STATE;
 // Every legacy path the map names, as written: a module folder none of them falls under is no official module's.
 const MAPPED = [...Object.keys(STORES), ...Object.keys(JSON_STATE), ...Object.keys(DRAINED), ...STORE_PREFIXES.map((p) => p.prefix)];
 /** Each `data/modules/<name>/` folder the map names nothing in (a local or third-party module's): archived whole, never walked. */
-function unownedModules(root: string): string[] {
+export function unownedModules(root: string): string[] {
   const dir = join(root, "data/modules");
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true })
@@ -193,33 +192,14 @@ export function owedIn(root: string): Owed[] {
   }
 }
 
-async function warehouseCensus(url: string): Promise<Unclassified[]> {
-  const wh = readOnlyPg(url);
-  try {
-    const schemas = await wh.rows(Name, "select nspname as name from pg_namespace where nspname not like 'pg\\_%' and nspname <> 'information_schema'");
-    const out: Unclassified[] = schemas
-      .filter((s) => !WAREHOUSE_SCHEMAS.test(s.name) && !WAREHOUSE_IGNORED.some((i) => i === s.name))
-      .map((s) => ({ store: "warehouse", table: `schema:${s.name}` }));
-    // The reconciliation is keyed by primary key, so a `src_*` table without one cannot be carried (an `app_*` one is
-    // copied whole).
-    const keyless = await wh.rows(
-      Name,
-      `select n.nspname || '.' || c.relname as name from pg_class c join pg_namespace n on n.oid = c.relnamespace
-       where c.relkind in ('r', 'p') and n.nspname ~ '^src_[a-z0-9_]+$' and not exists (select 1 from pg_constraint k where k.conrelid = c.oid and k.contype = 'p')`,
-    );
-    return [...out, ...keyless.map((k) => ({ store: "warehouse", table: `no-primary-key:${k.name}` }))];
-  } finally {
-    await wh.end();
-  }
-}
-
 /**
- * Lists every table of every legacy SQLite store, every event reader and release value, every record requester kind and
- * every warehouse schema, and diffs them against the map; and counts every owed state, for verification to compare.
+ * Lists every table of every legacy SQLite store, every event reader and release value and every record requester kind, and
+ * diffs them against the map; and counts every owed state, for verification to compare. The warehouse is not read here: what of
+ * it the import cannot carry (a schema neither `src_*` nor `app_*`, a keyless `src_*` table) is dumped whole into the archive by
+ * the cutover verb (updater legacy-host `archiveWarehouse`).
  */
 export async function census(src: LegacySources, o: { declares?(module: string): readonly string[] | undefined } = {}): Promise<Census> {
-  const stores = storeCensus(src.root, o);
-  return { ...stores, unclassified: [...stores.unclassified, ...(await warehouseCensus(src.warehouseUrl))] };
+  return storeCensus(src.root, o);
 }
 
 /** The census of the legacy root's files alone (every SQLite store and state file), without the warehouse. */

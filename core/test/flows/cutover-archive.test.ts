@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { archiveLegacy, postReport, runStage, storeCensus, type ControlDeps } from "../../src/cutover/index.ts";
+import { archiveLegacy, postReport, runStage, stageCopy, storeCensus, type ControlDeps } from "../../src/cutover/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { buildLegacyMini, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
 import { CONN, importedWorld, KERNEL, LEGACY_SHA, type Imported } from "../cutover-world.ts";
@@ -38,7 +38,8 @@ function withUnknowns(root: string) {
   mkdirSync(join(root, "data/modules/vendor/blobs"), { recursive: true });
   writeFileSync(join(root, "data/modules/vendor/blobs/a.bin"), "opaque");
   const k = new DatabaseSync(join(root, KERNEL));
-  k.exec("create table brand_new (id text, up text generated always as (upper(id)) virtual); insert into brand_new (id) values ('b1')");
+  // Rows with a gap in their rowids (one deleted), which the archive keeps.
+  k.exec("create table brand_new (id text, up text generated always as (upper(id)) virtual); insert into brand_new (id) values ('b0'), ('b1'); delete from brand_new where id = 'b0'");
   k.close();
   chmodSync(join(root, KERNEL), 0o600);
 }
@@ -67,12 +68,45 @@ describe("the legacy archive", () => {
     // Only the unknown table, in a store of its own with the legacy store's mode.
     const kept = new DatabaseSync(join(to, KERNEL), { readOnly: true });
     expect(kept.prepare("select name from sqlite_master where type = 'table'").all()).toEqual([{ name: "brand_new" }]);
-    expect(kept.prepare("select id, up from brand_new").all()).toEqual([{ id: "b1", up: "B1" }]);
+    expect(kept.prepare("select rowid, id, up from brand_new").all()).toEqual([{ rowid: 2, id: "b1", up: "B1" }]);
     kept.close();
     expect(statSync(join(to, KERNEL)).mode & 0o777).toBe(0o600);
     expect(items.every((i) => i.size > 0)).toBe(true);
     // A repeat converges on the same archive.
     expect(archiveLegacy(mini.root, to)).toEqual(items);
+    // An archive inside the legacy root (or holding it) is refused before anything is touched.
+    expect(() => archiveLegacy(mini!.root, join(mini!.root, "data/archive"))).toThrow("overlaps the legacy root");
+    expect(() => archiveLegacy(mini!.root, mini!.root)).toThrow("overlaps the legacy root");
+  });
+
+  test("a module folder that is a link is kept as the link, a .sqlite3 store is archived, and the stage copy never enters an unowned folder", async () => {
+    mini = buildLegacyMini({ stores: [KERNEL] });
+    const elsewhere = mkdtempSync(join(tmpdir(), "vendor-data-"));
+    writeFileSync(join(elsewhere, "x.json"), "{}");
+    mkdirSync(join(mini.root, "data/modules"), { recursive: true });
+    symlinkSync(elsewhere, join(mini.root, "data/modules/linked"));
+    mkdirSync(join(mini.root, "data/custom"), { recursive: true });
+    const db = new DatabaseSync(join(mini.root, "data/custom/history.sqlite3"));
+    db.exec("create table h (x)");
+    db.close();
+    // A folder legacy's user cannot read (a module service's own) does not stop the stage copy.
+    mkdirSync(join(mini.root, "data/modules/vendor/private"), { recursive: true });
+    writeFileSync(join(mini.root, "data/modules/vendor/private/v.db"), "");
+    chmodSync(join(mini.root, "data/modules/vendor/private"), 0o000);
+    try {
+      expect(storeCensus(mini.root).archive.map((a) => a.rel)).toEqual(["data/custom/history.sqlite3", "data/modules/linked/", "data/modules/vendor/"]);
+      const staged = mkdtempSync(join(tmpdir(), "staged-"));
+      await stageCopy({ from: mini.root, to: staged, now: new Date() });
+      expect(existsSync(join(staged, "data/modules/vendor"))).toBe(false);
+    } finally {
+      chmodSync(join(mini.root, "data/modules/vendor/private"), 0o700);
+    }
+    // The archive itself runs as root; here, as a user who can read the folder.
+    const to = mkdtempSync(join(tmpdir(), "legacy-archive-"));
+    archiveLegacy(mini.root, to);
+    expect(lstatSync(join(to, "data/modules/linked")).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(to, "data/custom/history.sqlite3"))).toBe(true);
+    expect(existsSync(join(to, "data/modules/vendor/private/v.db"))).toBe(true);
   });
 
   test("the tail lists each archived item, the report has a section of its own, and the chief of staff gets exactly one task", async () => {

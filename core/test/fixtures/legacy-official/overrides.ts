@@ -23,6 +23,8 @@ export const EXTRA_STORES: Record<string, { tables: string[]; why: string }> = {
   },
   "data/board/board.sqlite": { tables: ["approval_batches", "approvals", "grades", "grade_resubmits"], why: HISTORICAL },
   "data/apps-mcp/apps-mcp.sqlite": { tables: ["ports"], why: HISTORICAL },
+  // Made by the Grafana image itself in monitoring's `grafana` mount (modules/monitoring/module.yaml), never named in our source.
+  "data/modules/monitoring/grafana/grafana.db": { tables: ["dashboard"], why: "Grafana's own database, made by its image under the monitoring module's grafana mount" },
   "data/modules/grading/grades/grades.sqlite": { tables: ["grade_resubmits"], why: HISTORICAL },
   "data/modules/code-review/reviews/code-review.sqlite": { tables: ["judges"], why: HISTORICAL },
   "data/modules/chat-lane/lane/lane.sqlite": { tables: ["kv"], why: HISTORICAL },

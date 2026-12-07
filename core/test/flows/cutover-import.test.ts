@@ -61,15 +61,13 @@ describe("census", () => {
     }
   });
 
-  test("a warehouse schema outside src_/app_ or a keyless copied table fails the census", async () => {
+  // The cutover verb dumps them into the archive instead (warehouse-quiesce.test.ts).
+  test("a warehouse schema outside src_/app_ or a keyless copied table no longer stops the census", async () => {
     const mini = buildLegacyMini({ stores: [] });
     try {
       await wh.store.tx((tx) => tx.query("create schema odd; create table src_slack.keyless (seq bigint)"));
       const { unclassified } = await run(mini);
-      expect(unclassified).toEqual([
-        { store: "warehouse", table: "schema:odd" },
-        { store: "warehouse", table: "no-primary-key:src_slack.keyless" },
-      ]);
+      expect(unclassified).toEqual([]);
     } finally {
       await wh.store.tx((tx) => tx.query("drop schema odd; drop table src_slack.keyless"));
       mini.close();

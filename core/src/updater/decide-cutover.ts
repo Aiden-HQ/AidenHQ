@@ -31,6 +31,7 @@ export type AppsPlanOut = z.infer<typeof AppsPlanOut>;
 export const LEGACY_ARCHIVE = "legacy-archive";
 /** `import --archive`'s answer (the kernel's `ArchiveOut`): each item kept, by its path under the archive folder. */
 export const ArchiveOut = z.object({ archived: z.array(z.object({ path: z.string(), from: z.string(), size: z.number(), module: z.string().nullable(), tables: z.array(z.string()).optional() }).loose()) });
+export type ArchiveOut = z.infer<typeof ArchiveOut>;
 export const APP_HOST_ENV = "AIDENHQ_LEGACY_APP_HOST";
 
 /** What the host tells the importer about legacy's vault for the dry run's connections plan: its file paths (names only) and the address each

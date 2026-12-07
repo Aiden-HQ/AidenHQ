@@ -3,7 +3,7 @@
 // The two installs share the compose project `aidenhq`, so before reopen only `postgres` and `kernel` are ever named (never a bare
 // `up`, `stop` or `down`, never `--remove-orphans`), Docker's daemon.json is left alone (its runsc runtime is legacy's computers'),
 // and the vault is the new core's own (`aidenhq-core-vault*`) without Docker requiring it yet.
-import { chownSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeSync, statSync } from "node:fs";
+import { chownSync, closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type CoreManifest, type UpdaterState } from "./decide.ts";
 import { z } from "zod";
@@ -11,7 +11,7 @@ import { APP_HOST_ENV, type AppHostFacts, ArchiveOut, AppsPlanOut, LEGACY_ARCHIV
 import { adapterVolume, HEADER, PROJECT, type Paths, UID } from "./compose.ts";
 import { adapterLine, adapterPlans } from "./adapters-plan.ts";
 import { type Exec, writeWhole } from "./host.ts";
-import type { LegacyHost, LegacyMounts } from "./legacy-host.ts";
+import type { LegacyHost, LegacyMounts, LocalRepo } from "./legacy-host.ts";
 import type { Host } from "./run.ts";
 import type { StateStore } from "./state.ts";
 import { carryServices, servicePlans } from "./services-carry.ts";
@@ -35,6 +35,8 @@ export type CutoverPaths = {
   archive: string;
   /** The list of what `legacyArchive` kept, for the tail stage to report (`--archived`). */
   archived: string;
+  /** The core's archive of legacy data no official module owns (`legacy-archive/` in its data folder); never removed. */
+  kept: string;
 };
 /**
  * The new core as the cutover drives it. Until `reopening` nothing here may change a legacy unit, legacy's vault view or a
@@ -74,8 +76,12 @@ export interface CoreSide {
    * database and documents), into the release's volumes and the new vault. One line per module. */
   carryServices(release: CoreManifest, legacyData: string): Promise<string[]>;
   /** With legacy stopped: whatever of legacy's data no official module owns, copied untouched (owner, mode, times) into the core's
-   * `legacy-archive/` folder by `import --archive` as root, never deleted; its list written to `cutoverPaths.archived`. One line per item. */
-  legacyArchive(release: CoreManifest): Promise<string[]>;
+   * `legacy-archive/` folder by `import --archive` as root, never deleted; its list, with the warehouse dumps legacy's host made under
+   * `warehouse/` (`legacy.archiveWarehouse`), written to `cutoverPaths.archived`. One line per item. */
+  legacyArchive(release: CoreManifest, warehouse: { name: string; file: string; size: number }[]): Promise<string[]>;
+  /** With legacy stopped: each local code host repository copied whole (every ref and object) into the kernel's local repos, the kernel's
+   * uid's, replacing what the held kernel made there (its first start provisions an empty local instance repository). One line per repo. */
+  carryLocalRepos(repos: LocalRepo[]): Promise<string[]>;
   /** Each adapter's session and generated keys carried from legacy (stopped by now: one client per session) into the adapter's volume
    * and the vault, so it starts signed in; returns one line per adapter. Needs legacy's vault unpacked (`legacyVault`). `data` is legacy's data directory. */
   carryAdapters(release: CoreManifest, data: string): Promise<string[]>;
@@ -118,7 +124,7 @@ export interface CoreSide {
 
 export function cutoverPaths(paths: Paths): CutoverPaths {
   const dir = join(paths.data, "cutover");
-  return { dir, staged: join(dir, "legacy"), next: join(dir, "legacy.next"), logs: join(dir, "runner-logs"), ddl: join(dir, "warehouse-ddl"), connections: join(dir, "connections.json"), vault: join(paths.secrets, "cutover-legacy"), archive: join(paths.run, "cutover-vault.tar"), archived: join(dir, "archived.json") };
+  return { dir, staged: join(dir, "legacy"), next: join(dir, "legacy.next"), logs: join(dir, "runner-logs"), ddl: join(dir, "warehouse-ddl"), connections: join(dir, "connections.json"), vault: join(paths.secrets, "cutover-legacy"), archive: join(paths.run, "cutover-vault.tar"), archived: join(dir, "archived.json"), kept: join(paths.data, LEGACY_ARCHIVE) };
 }
 
 /** The file in the core's data directory that names the cutover attempt that laid it out. */
@@ -352,14 +358,31 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
     },
 
     // As root (legacy's modules' services wrote files under their own users), with no network and legacy read-only: only the archive is written.
-    async legacyArchive(release) {
-      const to = join(paths.data, LEGACY_ARCHIVE);
+    async legacyArchive(release, warehouse) {
+      const to = P.kept;
       mkdirSync(to, { recursive: true, mode: 0o700 });
       const out = await oneShot(release, ["import", "--archive", "--from", (await d.legacy.mounts()).root, "--to", to], { rw: [to], warehouse: false, root: true });
-      const { archived } = ArchiveOut.parse(JSON.parse(out));
+      const archived: ArchiveOut["archived"] = [...ArchiveOut.parse(JSON.parse(out)).archived, ...warehouse.map((w) => ({ path: `warehouse/${w.file}`, from: `warehouse:${w.name}`, size: w.size, module: null }))];
       mkdirSync(P.dir, { recursive: true, mode: 0o755 });
       writeWhole(P.archived, `${JSON.stringify({ archived })}\n`, 0o644);
       return archived.map((a) => `kept ${a.from}${a.tables ? ` (tables ${a.tables.join(", ")})` : ""} untouched in ${LEGACY_ARCHIVE}/${a.path} (${a.size} bytes${a.module ? `, module ${a.module}` : ""})`);
+    },
+
+    async carryLocalRepos(repos) {
+      // Where the kernel keeps org `local` (runtime/computers.ts `localRepos`: its data dir's codehost-local).
+      const to = join(paths.data, "kernel", "codehost-local");
+      mkdirSync(to, { recursive: true });
+      const lines: string[] = [];
+      for (const r of repos) {
+        const dest = join(to, `${r.name}.git`);
+        // Made again whole: the held kernel's own provisioning (an empty local instance repository) or an earlier attempt's copy goes.
+        rmSync(dest, { recursive: true, force: true });
+        cpSync(r.dir, dest, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
+        lines.push(`local repository local/${r.name}: carried whole`);
+      }
+      // The kernel's alone, as its own repos are (`-h`: a link copied in is changed itself).
+      if (repos.length) await owner(to, UID, UID);
+      return lines;
     },
 
     async carryServices(release, legacyData) {

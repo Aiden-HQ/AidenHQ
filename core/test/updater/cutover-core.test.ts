@@ -2,10 +2,11 @@
 // Exec and file roots in a temp dir: before the commit point it never touches what legacy owns (its units, its vault's paths,
 // Docker's daemon.json, its containers and compose services), and the warehouse password never reaches an argv.
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { cutover, cutoverCore, cutoverStore, dockerHost, fileStore, hostSetup, isLegacyUnit, seedFiles, type CutoverState, type Exec, type LegacyHost, type Paths } from "../../src/updater/index.ts";
+import { cutover, cutoverCore, cutoverStore, dockerHost, exec as realExec, fileStore, hostSetup, isLegacyUnit, legacyHost, seedFiles, type CutoverState, type Exec, type LegacyHost, type Paths } from "../../src/updater/index.ts";
+import { provisionInstanceRepo } from "../../src/runtime/index.ts";
 import { TARGET, h } from "./world.ts";
 
 // The release's own adapters, as `release-pins.json` names them, on images this test pins.
@@ -49,6 +50,8 @@ function legacyFake(): LegacyHost {
     retireServe: nothing,
     warehouseAccess: async () => ({ network: "app-warehouse", url: `postgres://postgres:${PASSWORD}@app-warehouse-postgres-1:5432/warehouse` }),
     dumpAppSchemas: nothing,
+    archiveWarehouse: async () => [{ name: "odd", file: "odd.dump", size: 2048 }],
+    localRepos: async () => [],
     exposureMode: async () => "tailscale",
     archiveVault: nothing,
     lockApply: nothing,
@@ -277,6 +280,68 @@ describe("the legacy archive", () => {
     const argv = t.calls[tail]!.argv;
     expect(argv[argv.indexOf("--archived") + 1]).toBe(t.core.cutoverPaths.archived);
   });
+
+  test("the warehouse's dumps join the list the tail reports", async () => {
+    const t = setup();
+    await t.core.legacyArchive(TARGET, [{ name: "odd", file: "odd.dump", size: 2048 }]);
+    expect(JSON.parse(readFileSync(t.core.cutoverPaths.archived, "utf8")).archived).toEqual([
+      { path: "data/modules/relay/relay.sqlite", from: "data/modules/relay/relay.sqlite", size: 4096, module: "relay" },
+      { path: "warehouse/odd.dump", from: "warehouse:odd", size: 2048, module: null },
+    ]);
+  });
+});
+
+describe("the local code host's repositories", () => {
+  // A bare repository with `n` commits, as legacy's local code host kept it.
+  async function bareWith(dir: string, n: number): Promise<string[]> {
+    const git = async (args: string[]) => {
+      const r = await realExec(["git", ...args], { env: { GIT_AUTHOR_NAME: "a", GIT_AUTHOR_EMAIL: "a@x", GIT_COMMITTER_NAME: "a", GIT_COMMITTER_EMAIL: "a@x", GIT_CONFIG_NOSYSTEM: "1" } });
+      if (r.code !== 0) throw new Error(r.err);
+      return r.out.trim();
+    };
+    const work = mkdtempSync(join(tmpdir(), "work-"));
+    await git(["init", "-q", "-b", "main", work]);
+    for (let i = 0; i < n; i++) {
+      writeFileSync(join(work, "f"), String(i));
+      await git(["-C", work, "add", "f"]);
+      await git(["-C", work, "commit", "-q", "-m", `c${i}`]);
+    }
+    await git(["-C", work, "branch", "side"]);
+    await git(["clone", "-q", "--bare", work, dir]);
+    return (await git(["--git-dir", dir, "log", "--all", "--format=%H"])).split("\n");
+  }
+  const log = async (dir: string) => (await realExec(["git", "--git-dir", dir, "log", "--all", "--format=%H"])).out.trim().split("\n");
+
+  test("each bare repository, the local instance repository kept elsewhere included, is carried whole over what the held kernel provisioned", async () => {
+    const t = setup();
+    // Real paths: legacy-host resolves its data folder (macOS's /var is a link).
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "legacy-root-")));
+    const org = join(root, "data/codehost/local");
+    mkdirSync(org, { recursive: true });
+    const tools = await bareWith(join(org, "tools.git"), 3);
+    const site = await bareWith(join(org, "site.git"), 2);
+    // Legacy's setup kept the instance repository outside the org folder.
+    const remote = join(mkdtempSync(join(tmpdir(), "instance-remote-")), "aidenhq-instance.git");
+    const instance = await bareWith(remote, 4);
+    writeFileSync(join(root, ".env"), `AIDENHQ_INSTANCE_REPO=local/aidenhq-instance\nAIDENHQ_INSTANCE_REMOTE=${remote}\n`);
+    // A link in the org folder is no repository of legacy's.
+    symlinkSync(join(org, "tools.git"), join(org, "linked.git"));
+    const repos = await legacyHost({ root, exec: realExec, sleep: async () => undefined }).localRepos();
+    expect(repos).toEqual([{ name: "aidenhq-instance", dir: remote }, { name: "site", dir: join(org, "site.git") }, { name: "tools", dir: join(org, "tools.git") }]);
+    // The held kernel's first start made an empty local instance repository: the carry replaces it.
+    const local = join(t.paths.data, "kernel", "codehost-local");
+    await provisionInstanceRepo(local, "local/aidenhq-instance");
+    expect((await log(join(local, "aidenhq-instance.git"))).length).toBe(1);
+    expect(await t.core.carryLocalRepos(repos)).toHaveLength(3);
+    expect(await log(join(local, "tools.git"))).toEqual(tools);
+    expect(await log(join(local, "site.git"))).toEqual(site);
+    expect(await log(join(local, "aidenhq-instance.git"))).toEqual(instance);
+    expect(tools).toHaveLength(3);
+    // Handed to the kernel's uid; a repeat converges.
+    expect(t.calls.some((c) => c.argv[0] === "chown" && c.argv.at(-1) === local && c.argv.includes("10001:10001"))).toBe(true);
+    await t.core.carryLocalRepos(repos);
+    expect(await log(join(local, "tools.git"))).toEqual(tools);
+  }, 60_000);
 });
 
 describe("the adapters' sessions", () => {

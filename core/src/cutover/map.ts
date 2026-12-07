@@ -191,10 +191,6 @@ export const JSON_STATE: Record<string, Fate> = {
   // (which the settings step carries); the rest is its bookkeeping.
   "data/codehost/churn.json": drop("the local code host's per-repo churn cursor: its first pass reads the recent commits again"),
   "data/fleet-paused.json": drop("a hand-run fleet pause's record of what it paused: the cutover drains the runners itself, and a routine's pause is Paperclip's"),
-  "data/modules/server-manager/state/status.json": drop("each machine's last readout, written again at its next check"),
-  "data/modules/server-manager/state/machines-seen.json": drop("when each machine was first listed: the new schedule keeps its own"),
-  "data/modules/server-manager/state/due-slots.json": drop("the upkeep slots done or started: the new schedule keeps its own"),
-  "data/modules/server-manager/state/reboot-consent.json": drop("a reboot approval that lapses after 12 hours: the plan asks again"),
   "data/updates/state.json": drop("the release checker's copies of instance.yaml's auto_update, timezone and time_format (carried from instance.yaml by the settings step) and its bookkeeping: current, running, differs, checkedAt, available, error, checkFailed, last, failed, ready, flight, events, asking, hopRetry, moved"),
 };
 
@@ -225,6 +221,11 @@ export const STORE_PREFIXES: { prefix: string; fate: Fate }[] = [
   { prefix: "data/kernel/local-images/", fate: drop("legacy apply's records of the service images it built: the new core builds none from them") },
   // Carried whole by the cutover verb into the adapter's own volume (updater/adapters-plan.ts), like Telegram's tdlib/ beside it.
   { prefix: "data/modules/whatsapp/whatsapp-live/wa/", fate: drop("the WhatsApp session: the cutover verb copies it into the adapter's volume") },
+  // Carried whole by the cutover verb: the server manager's state folder into its service's volume (release-pins.json
+  // `foreign.server-manager.legacy`: the owner's host key pins, readouts and upkeep slots), and the local code host's bare repos into
+  // the core's (updater/cutover-core.ts carryLocalRepos).
+  { prefix: "data/modules/server-manager/state/", fate: drop("the server manager's state, host key pins included: the cutover verb copies it into its service's volume") },
+  { prefix: "data/codehost/local/", fate: drop("the local code host's repositories: the cutover verb copies each bare repository whole into the core's") },
   { prefix: "data/modules/voice/whisper/", fate: drop("the speech model's download cache") },
   { prefix: "data/modules/security/cache/", fate: drop("the vulnerability database is fetched again; its outbox of events not yet logged is empty while legacy keeps up") },
 ];
@@ -252,9 +253,6 @@ export const EVENT_RELEASES = ["", "reoffer"] as const;
 /** Legacy event-log reader names: a module subscriber (`module:<m>:<selector>`) or an event routine (`routine:<key>`). */
 export const READER = /^(?:module:(?<module>[a-z0-9-]+):.+|routine:(?<routine>[a-z0-9_-]+))$/;
 
-/** Schemas of the legacy warehouse and who carries them (Task 4): `src_*` and `src_meta` by the reconciliation, `app_*` with their data. */
-export const WAREHOUSE_SCHEMAS = /^(?:src_[a-z0-9_]+|app_[a-z0-9_]+)$/;
-export const WAREHOUSE_IGNORED = ["public"] as const;
 
 /**
  * Legacy `connection.tool` names whose new manifests renamed them; a grant on a tool neither name finds is listed and

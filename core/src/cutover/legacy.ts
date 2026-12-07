@@ -73,7 +73,7 @@ export async function withSqlite<T>(root: string, rels: readonly string[], fn: (
   }
 }
 
-const STORE_FILE = /\.(db|sqlite)$/;
+const STORE_FILE = /\.(db|sqlite3?)$/;
 // A `.db` file without the SQLite header is not a store (some services keep other formats under that name). One this user cannot
 // read counts as one: the census then names it (an unnamed one is archived by the cutover, which reads it as root).
 function isSqlite(path: string): boolean {

@@ -6,6 +6,7 @@ import { APPS_REGISTRY, GATE_ACCOUNTS } from "./apps.ts";
 import { jsonFiles, readOnlySqlite, sqliteFiles, withSqlite } from "./legacy.ts";
 import { DRAINED, JSON_STATE, STORE_PREFIXES, STORES } from "./map.ts";
 import { RUN_DAYS } from "./runs.ts";
+import { unownedModules } from "./census.ts";
 import { ENV_REPO_SETTINGS, instanceDir, legacyEnv } from "./settings.ts";
 import { STORAGE } from "./tasks.ts";
 import { LEGACY_VAPID } from "./vault.ts";
@@ -97,7 +98,10 @@ async function copyStaged(o: CopyOpts): Promise<Staged> {
   for (const [a, b] of [[o.to, o.from], [o.from, o.to], ...(o.logsTo && o.logsFrom ? [[o.logsTo, o.logsFrom], [o.logsTo, o.from]] : [])] as const)
     if (inside(resolve(a), resolve(b))) throw new Error(`the copy's destination ${a} overlaps ${b}`);
   const out = { stores: 0, files: 0, logs: 0, notes: 0 };
-  for (const rel of sqliteFiles(o.from).filter(read)) {
+  // A module folder no official module owns is archived, never staged: its service may have written files legacy's user cannot read.
+  const unowned = unownedModules(o.from);
+  const skip = (d: string) => unowned.includes(d);
+  for (const rel of sqliteFiles(o.from, skip).filter(read)) {
     const to = join(o.to, rel);
     mkdirSync(dirname(to), { recursive: true });
     // A retried copy replaces what an interrupted one left (`vacuum into` refuses an existing file).
@@ -115,7 +119,7 @@ async function copyStaged(o: CopyOpts): Promise<Staged> {
   if (o.notesFrom && existsSync(join(o.to, MEETINGS_STORE))) out.notes = copyEditedNotes(join(o.to, MEETINGS_STORE), o.notesFrom, o.to);
   // The JSON state the map names (a module's own, or what an import step reads), and the event queues verification checks are
   // empty; the rest is dropped or copied by its own step.
-  for (const rel of [...jsonFiles(o.from).filter((f) => f in JSON_STATE || f in DRAINED), ...FILES]) {
+  for (const rel of [...jsonFiles(o.from, skip).filter((f) => f in JSON_STATE || f in DRAINED), ...FILES]) {
     if (!existsSync(join(o.from, rel))) continue;
     copy(join(o.from, rel), join(o.to, rel));
     out.files++;

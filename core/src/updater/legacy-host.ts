@@ -16,6 +16,9 @@ export type LegacyRecord = { units: LegacyUnit[]; containers: LegacyContainer[] 
  * store and file (the new core's uid cannot). `instance` is `AIDENHQ_INSTANCE_DIR` from legacy's `.env`; `logs` the runner's job logs;
  * `data` the target of a symlinked `<checkout>/data` (mounted at its own path, so the link resolves inside the container), else null;
  * `notes` the notes vault (`VAULT_DIR` in its `.env`), where the owner may have edited meeting notes by hand. */
+/** A legacy bare repository of org `local` and the folder it is in. */
+export type LocalRepo = { name: string; dir: string };
+const REPO_NAME = /^[A-Za-z0-9][\w.-]*$/;
 export type LegacyMounts = { root: string; uid: number; gid: number; instance: string | null; logs: string | null; data: string | null; notes: string | null };
 /** How the held kernel reaches legacy's warehouse: the Docker network it joins and the URL (it carries the password: env only). */
 export type WarehouseAccess = { network: string; url: string };
@@ -46,6 +49,9 @@ export interface LegacyHost {
   /** The DDL of every `app_*` schema of the warehouse, by the warehouse container's own pg_dump, into `<dir>/<schema>.sql` (the
    * release image has no pg_dump; the importer creates an app schema the new core lacks from it). */
   dumpAppSchemas(rec: LegacyRecord, dir: string): Promise<void>;
+  /** What of the warehouse the import cannot carry (a schema neither `src_*` nor `app_*`, a `src_*` table with no primary key), each
+   * dumped whole (custom format) into `dir` as `<name>.dump` by the warehouse's own pg_dump. Answers each file and its size. */
+  archiveWarehouse(rec: LegacyRecord, dir: string): Promise<{ name: string; file: string; size: number }[]>;
   /** Legacy's apply lock (`data/apply.lock`), taken without waiting and held for the life of this process. */
   lockApply(): Promise<void>;
   /** Legacy `auth.secret`, as it is. */
@@ -89,6 +95,9 @@ export interface LegacyHost {
   /** Legacy's vault for the dry run's connections plan: its file paths (names only) and where each OAuth token file was signed in
    * (a public address; a token is never read out). */
   connectionFacts(): Promise<ConnectionHostFacts>;
+  /** The local code host's bare repositories (org `local`), by name: `<data>/codehost/local/<name>.git`, and the local instance
+   * repository legacy kept elsewhere (`AIDENHQ_INSTANCE_REMOTE` for a `local/<name>` `AIDENHQ_INSTANCE_REPO`). */
+  localRepos(): Promise<LocalRepo[]>;
   /** `good`: the unit files and the containers go; `data/` stays as the read-only archive. */
   delete(rec: LegacyRecord): Promise<void>;
   /** Rollback: the units enabled and started, and the containers given back their restart policy and started, exactly as
@@ -357,6 +366,21 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       return { root, uid: st.uid, gid: st.gid, instance: instance && existsSync(instance) ? instance : null, logs: existsSync(logs) ? logs : null, // Legacy's data directory as aidenhq-freeze resolves it (`AIDENHQ_DATA_DIR`, a symlinked `data/` followed), when it is not `<root>/data`.
       data: data !== join(root, "data") ? data : null, notes };
     },
+    async localRepos() {
+      // A real bare repository only: a link is not followed out of legacy's data.
+      const bare = (dir: string) => existsSync(dir) && lstatSync(dir).isDirectory() && existsSync(join(dir, "HEAD"));
+      const org = join(data, "codehost", "local");
+      const found = new Map<string, string>();
+      if (existsSync(org))
+        for (const e of readdirSync(org, { withFileTypes: true })) {
+          const name = e.name.replace(/\.git$/, "");
+          if (e.isDirectory() && e.name.endsWith(".git") && REPO_NAME.test(name) && bare(join(org, e.name))) found.set(name, join(org, e.name));
+        }
+      const instance = /^local\/(.+)$/i.exec(envValue("AIDENHQ_INSTANCE_REPO") ?? "")?.[1];
+      const remote = envValue("AIDENHQ_INSTANCE_REMOTE");
+      if (instance && REPO_NAME.test(instance) && remote && isAbsolute(remote) && bare(remote)) found.set(instance, remote);
+      return [...found].map(([name, dir]) => ({ name, dir })).sort((a, b) => a.name.localeCompare(b.name));
+    },
     async exposureMode() {
       const file = join(root, "config", "exposure");
       return existsSync(file) ? readFileSync(file, "utf8").trim() || null : null;
@@ -430,6 +454,27 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         await ok(["docker", "exec", warehouse(rec).id, "sh", "-c", 'pg_dump --schema-only --no-owner --no-privileges --schema "$0" -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}"', schema], `dumping the DDL of ${schema}`, { stdoutFile: partial });
         renameSync(partial, join(dir, `${schema}.sql`));
       }
+    },
+    async archiveWarehouse(rec, dir) {
+      // Quoted as pg_dump's patterns take them: an identifier quoted is matched exactly, wildcards and case included.
+      const schemas = await inWarehouse(rec, "select quote_ident(nspname) from pg_namespace where nspname !~ '^(src|app)_[a-z0-9_]+$' and nspname !~ '^pg_' and nspname not in ('information_schema', 'public') order by 1", "listing the warehouse's other schemas");
+      const keyless = await inWarehouse(
+        rec,
+        "select quote_ident(n.nspname) || '.' || quote_ident(c.relname) from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p') and n.nspname ~ '^src_[a-z0-9_]+$' and not exists (select 1 from pg_constraint k where k.conrelid = c.oid and k.contype = 'p') order by 1",
+        "listing the warehouse's tables with no primary key",
+      );
+      const lines = (out: string) => out.split("\n").map((l) => l.trim()).filter(Boolean);
+      const out: { name: string; file: string; size: number }[] = [];
+      for (const [flag, name] of [...lines(schemas.out).map((n) => ["--schema", n] as const), ...lines(keyless.out).map((n) => ["--table", n] as const)]) {
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        const file = `${name.replace(/[^A-Za-z0-9_.-]/g, "_").replace(/^\./, "_")}.dump`;
+        const partial = join(dir, `${file}.partial`);
+        // The pattern goes in as the script's $0, never spliced into its text.
+        await ok(["docker", "exec", warehouse(rec).id, "sh", "-c", `pg_dump --format=custom ${flag} "$0" -U "\${POSTGRES_USER:-postgres}" -d "\${POSTGRES_DB:-\${POSTGRES_USER:-postgres}}"`, name], `dumping the warehouse's ${name}`, { stdoutFile: partial });
+        renameSync(partial, join(dir, file));
+        out.push({ name, file, size: statSync(join(dir, file)).size });
+      }
+      return out;
     },
     async lockApply() {
       // The lock is at the checkout's fixed path whatever the data dir (ops/apply-config.sh).
