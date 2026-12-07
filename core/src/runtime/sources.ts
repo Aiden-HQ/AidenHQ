@@ -60,13 +60,22 @@ export function workerSourceCalls(host: ModuleHost): SourceCalls {
 }
 
 // Every source a loaded module declares, read through its `decl` op (untrusted: `applySchema` validates it) and applied.
-// A source whose declaration fails is logged and left out; the rest load. `failed` collects the modules that had one fail, so the
-// caller can read them again (a worker's slow first start must not leave a source unloaded until the next restart).
-export async function hostSources(host: ModuleHost, schema: SchemaDeps, ws: WorkspaceId, only?: string[], failed?: Set<string>): Promise<LoadedSource[]> {
+type SourceEntry = Parameters<typeof loadedSource>[1];
+/** What reading declarations needs of the module host. */
+export type DeclHost = {
+  registry: { modules: ReadonlyMap<string, { name: string; manifest: { sources?: Record<string, SourceEntry> | undefined } }> };
+  workers: { invoke: ModuleHost["workers"]["invoke"] };
+};
+
+// A source whose declaration fails is logged and left out; the rest load. `failed` collects `<module>/<source>` of each, so the
+// caller can read just those again (a worker's slow first start must not leave a source unloaded until the next restart);
+// `only` names the sources to read, of the modules in `modules`.
+export async function hostSources(host: DeclHost, schema: SchemaDeps, ws: WorkspaceId, modules?: string[], failed?: Set<string>, only?: ReadonlySet<string>): Promise<LoadedSource[]> {
   const out: LoadedSource[] = [];
   for (const m of host.registry.modules.values()) {
-    if (only && !only.includes(m.name)) continue;
+    if (modules && !modules.includes(m.name)) continue;
     for (const [name, entry] of Object.entries(m.manifest.sources ?? {})) {
+      if (only && !only.has(`${m.name}/${name}`)) continue;
       try {
         const r = DeclResult.parse(ok(`source ${name}.decl`, await host.workers.invoke(m.name, `source:${name}.decl`, {}, DECL_MS)));
         // Checked before any schema exists, so a module gets one only for a source its manifest declares.
@@ -75,7 +84,7 @@ export async function hostSources(host: ModuleHost, schema: SchemaDeps, ws: Work
         out.push(loadedSource(m.name, entry, decl, r.listen));
       } catch (err) {
         console.error(`sources: module ${m.name} source ${name} not loaded`, errText(err));
-        failed?.add(m.name);
+        failed?.add(`${m.name}/${name}`);
       }
     }
   }
