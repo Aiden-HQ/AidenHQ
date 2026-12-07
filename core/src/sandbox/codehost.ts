@@ -19,7 +19,7 @@ export type CodeHost = {
 // The one way a caller asks for a credential: an access kind, mapped here to the installation token's `permissions` (the
 // local arm needs none). A new caller (the GitHub module's issue, PR and actions writes) adds its kind to this map; there
 // is no second token path. `workflows`: a push that changes `.github/workflows/` (GitHub refuses it with contents alone);
-// `pulls`: reading PRs; `pulls_write`: opening, labelling and closing them.
+// `pulls`: reading PRs; `pulls_write`: opening and closing them.
 export type OpenPull = { number: number; repo: string };
 export type Access = "read" | "write" | "workflows" | "pulls" | "pulls_write";
 const PERMISSIONS: Record<Access, Record<string, string>> = {
@@ -27,8 +27,8 @@ const PERMISSIONS: Record<Access, Record<string, string>> = {
   write: { contents: "write" },
   workflows: { contents: "write", workflows: "write" },
   pulls: { contents: "read", pull_requests: "read" },
-  // An app's pull request from the owner's Claude (publish-app.ts): opened, labelled and the earlier ones closed.
-  pulls_write: { contents: "read", pull_requests: "write", issues: "write" },
+  // An app's pull request from the owner's Claude (publish-app.ts): opened and the earlier ones closed.
+  pulls_write: { contents: "read", pull_requests: "write" },
 };
 
 // `owner/repo`, each part a name GitHub accepts: no `..`, no leading dash or dot.

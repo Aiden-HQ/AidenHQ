@@ -209,7 +209,7 @@ const CODE_TOOLS = [
     tool: "publish_app",
     access: "write",
     fenced: true,
-    description: "The owner's own Claude's app code: a change set as one commit on a new build/ branch of the app's own repository in the agents org, and a pull request carrying the ship label. The owner's alone; no agent calls it.",
+    description: "The owner's own Claude's app code: a change set as one commit on a new build/ branch of the app's own repository in the agents org, and a pull request. The owner's alone: only propose_module's own call is accepted.",
     schema: PUBLISH_SCHEMA,
   },
   {

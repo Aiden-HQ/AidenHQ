@@ -11,6 +11,7 @@ import type { Store } from "../../src/store/index.ts";
 import { appsOwnerTools, boardRoutes, buildKit, indexTask, isRaw, isRefusal, OWNER_TOOLS, ownerMcp, ownerTool, pushRoutes, refusalBody, statusOf, type BoardPorts, type McpPorts, type RawRoute, type Route } from "../../src/board/index.ts";
 import { refuse, TaskId, type UserId } from "../../src/kinds/index.ts";
 import { KIT_KINDS, kitFiles } from "../../src/modhost/index.ts";
+import { ownRepo } from "../../src/sandbox/index.ts";
 import { createTask, type AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
@@ -618,7 +619,6 @@ test("build_guide serves the product's files in pages, then the instance's facts
   const mate = await x.tool("build_guide", { kind: "teammate" });
   expect(mate.isError ?? false).toBe(false);
   const mateFirst = mate.content[0]?.text ?? "";
-  expect(mateFirst).toContain("## Teammate");
   let mateCursor = (unfence(mate.structuredContent) as { next_cursor: string | null }).next_cursor ?? undefined;
   const mateText: string[] = [mateFirst];
   for (let i = 0; i < 60 && mateCursor; i++) {
@@ -628,6 +628,7 @@ test("build_guide serves the product's files in pages, then the instance's facts
     mateCursor = (unfence(r.structuredContent) as { next_cursor: string | null }).next_cursor ?? undefined;
   }
   const joined = mateText.join("");
+  expect(joined).toContain("## Teammate");
   expect(joined).toContain("# Source: agent-anatomy.md");
   expect(joined).toContain("# Source: agent-builder/templates/README.md");
   // Without the apps platform the guide is not available.
@@ -639,13 +640,13 @@ test("build_guide serves the product's files in pages, then the instance's facts
 const BOUNDS = { files: 200, file: 400_000, total: 800_000, isText: (s: string) => !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(s) };
 const HUB = new URL("../../modules/library-hub", import.meta.url).pathname;
 type Proposed = { name: string; base: string; files: Record<string, string>; plan: string; app?: { base: string; files: Record<string, string> } };
-function kitTools(o: { existing?: Record<string, { path: string; data?: Buffer }[]>; owner?: () => boolean; proposed?: Proposed[]; propose?: () => ReturnType<typeof refuse> | undefined; notActivated?: string; appStart?: Parameters<typeof buildKit>[0]["appStart"] } = {}) {
+function kitTools(o: { existing?: Record<string, { path: string; data?: Buffer }[]>; owner?: () => boolean; proposed?: Proposed[]; propose?: () => ReturnType<typeof refuse> | undefined; notActivated?: string; appStart?: NonNullable<Parameters<typeof buildKit>[0]["app"]>["start"] } = {}) {
   const k = buildKit({
     kit: (kind, name) => {
       const known = KIT_KINDS.find((x) => x === kind);
       return known ? kitFiles(HUB, known, name, { org: "acme-agents" }) : { refused: "no such kit" };
     },
-    ...(o.appStart ? { appStart: o.appStart } : {}),
+    ...(o.appStart ? { app: { start: o.appStart, ownRepo, bounds: { files: 1000, total: 4_000_000 } } } : {}),
     kinds: KIT_KINDS,
     bounds: BOUNDS,
     existing: async (name) => {
@@ -797,9 +798,18 @@ test("build_kit hands an app's kit and starter down and proposes both, the app's
   const base = "a".repeat(40);
   // The folder holds app/, so its commit is named; and the other way round.
   expect((await x.tool("propose_module", { name: "tracker", base, upload: sent.upload, plan: "p" })).structuredContent?.code).toBe("bad_proposal");
-  expect((await x.tool("propose_module", { name: "tracker", base, upload: sent.upload, app_base: "f".repeat(40), plan: "p" })).isError ?? false).toBe(false);
-  expect(proposed.at(-1)?.app).toEqual({ base: "f".repeat(40), files: { "package.json": "{}", "src/index.ts": "export const x = 1;\n" } });
+  // The code is measured against what its own download named: another commit is refused for a fresh download.
+  expect((await x.tool("propose_module", { name: "tracker", base, upload: sent.upload, app_base: "f".repeat(40), plan: "p" })).structuredContent?.code).toBe("bad_proposal");
+  expect((await x.tool("propose_module", { name: "tracker", base, upload: sent.upload, app_base: "e".repeat(40), plan: "p" })).isError ?? false).toBe(false);
+  expect(proposed.at(-1)?.app).toEqual({ base: "e".repeat(40), files: { "package.json": "{}", "src/index.ts": "export const x = 1;\n" } });
   expect(Object.keys(proposed.at(-1)?.files ?? {})).not.toContain("package.json");
+  // An existing app's code is bound to its repository: the manifest may not be edited to send it to another.
+  const seenBy = await x.tool("build_kit", { kind: "app", name: "other" });
+  const f3 = mkdtempSync(join(tmpdir(), "ahq-kit-dl-"));
+  const c3 = commands(seenBy.content[0]?.text ?? "", f3);
+  await sh(c3.dl);
+  const up3 = JSON.parse((await sh(c3.up)).out);
+  expect((await x.tool("propose_module", { name: "other", base, upload: up3.upload, app_base: "e".repeat(40), plan: "p" })).isError ?? false).toBe(false);
   // A module with no app/ folder takes no app_base.
   const plain = await x.tool("build_kit", { kind: "recipe", name: "digest" });
   const f2 = mkdtempSync(join(tmpdir(), "ahq-kit-dl-"));
@@ -812,9 +822,20 @@ test("build_kit hands an app's kit and starter down and proposes both, the app's
 test("build_kit with a module that names an app repository hands the repository's code down too", async () => {
   const seen: (string | undefined)[] = [];
   const manifest = "protocol: 2\nname: mine\ntitle: M\ndescription: D.\napps:\n  - { name: mine, description: d, owner: bot, own_repo: acme-agents/mine }\n";
-  const x = await setup({ register: kitTools({ existing: { mine: [{ path: "manifest.yaml", data: Buffer.from(manifest) }] }, appStart: async (repo) => (seen.push(repo), { base: "9".repeat(40), files: [{ path: "a.txt", text: "a" }] }) }) });
+  const x = await setup({ register: kitTools({ existing: { mine: [{ path: "manifest.yaml", data: Buffer.from(manifest) }] }, appStart: async (repo?: string) => (seen.push(repo), { base: "9".repeat(40), files: [{ path: "a.txt", text: "a" }] }) }) });
   const r = await x.tool("build_kit", { module: "mine" });
   expect(r.isError ?? false).toBe(false);
   expect(seen).toEqual(["acme-agents/mine"]);
   expect(r.structuredContent).toMatchObject({ base: "c".repeat(40), app_base: "9".repeat(40), files: 2 });
+  // The folder is for this repository: a manifest edited to name another is refused, the same one proposed.
+  const folder = mkdtempSync(join(tmpdir(), "ahq-kit-dl-"));
+  const cmd = commands(r.content[0]?.text ?? "", folder);
+  expect((await sh(cmd.dl)).code).toBe(0);
+  const sent = JSON.parse((await sh(cmd.up)).out);
+  const base = "c".repeat(40);
+  expect((await x.tool("propose_module", { name: "mine", base, upload: sent.upload, app_base: "9".repeat(40), plan: "p" })).isError ?? false).toBe(false);
+  writeFileSync(join(folder, "module/manifest.yaml"), manifest.replace("acme-agents/mine", "acme-agents/other"));
+  const fresh = await x.tool("build_kit", { module: "mine" });
+  const moved = JSON.parse((await sh(commands(fresh.content[0]?.text ?? "", folder).up)).out);
+  expect((await x.tool("propose_module", { name: "mine", base, upload: moved.upload, app_base: "9".repeat(40), plan: "p" })).structuredContent?.code).toBe("bad_proposal");
 });

@@ -18,7 +18,7 @@ export { Receipt, resultHash, signReceipt, verifyReceipt, type Binding } from ".
 export { startPrebuilder } from "./prebuild.ts";
 export { MODULE_BOUNDS, proposalRefusal } from "./propose.ts";
 export { APP_BOUNDS, appCode, digestOf, ownRepo, type AppChanges, type AppCode } from "./app-code.ts";
-export { githubPulls, publishApp, publishRefusal, type PullApi } from "./publish-app.ts";
+export { githubPulls, ownerTickets, publishApp, publishRefusal, repoRefusal, type OwnerTickets, type PullApi } from "./publish-app.ts";
 export { applyLibrary, filesOf, LibraryArgs } from "./library.ts";
 export { codePush, openPrFacts, publishScopeRefusal, unverifiedFacts, type PublishFacts, type PushDeps, type PushScope } from "./push.ts";
 export { publishParts, type Branch, type Part, type Ship } from "./publish.ts";

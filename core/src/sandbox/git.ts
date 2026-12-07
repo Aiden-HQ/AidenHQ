@@ -403,15 +403,18 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         try {
           const index = { GIT_INDEX_FILE: join(d, "index") };
           await ok(repo, ["read-tree", base], undefined, index);
-          for (const [path, text] of Object.entries(edits).sort(([a], [b]) => (a < b ? -1 : 1))) {
-            if (text === null) {
-              await ok(repo, ["rm", "-q", "--cached", "--ignore-unmatch", "--", path], undefined, index);
-              continue;
-            }
+          const sorted = Object.entries(edits).sort(([a], [b]) => (a < b ? -1 : 1));
+          // Removals first, so a directory replaced by a file of its name (or the other way) never collides in the index.
+          for (const [path] of sorted.filter(([, text]) => text === null)) await ok(repo, ["rm", "-q", "--cached", "--ignore-unmatch", "--", path], undefined, index);
+          for (const [path, text] of sorted) {
+            if (text === null) continue;
+            // An existing file keeps its mode (an executable script stays one).
+            const had = await ok(repo, ["ls-files", "--stage", "--", path], undefined, index);
+            const mode = /^100755 /.test(had) ? "100755" : "100644";
             const f = join(d, "blob");
             writeFileSync(f, text);
             const oid = await ok(repo, ["hash-object", "-w", "--no-filters", f]);
-            await ok(repo, ["update-index", "--add", "--cacheinfo", `100644,${oid},${path}`], undefined, index);
+            await ok(repo, ["update-index", "--add", "--cacheinfo", `${mode},${oid},${path}`], undefined, index);
           }
           const tree = await ok(repo, ["write-tree"], undefined, index);
           const at = `${Number(await ok(repo, ["log", "-1", "--format=%ct", base])) + 1} +0000`;

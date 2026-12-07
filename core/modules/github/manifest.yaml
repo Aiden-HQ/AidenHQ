@@ -100,9 +100,6 @@ connections:
       write:
         - pr_open
         - pr_update
-        # A new app's repository from the owner's Claude (propose_module), and its opt-in to deleting merged branches: the owner's own.
-        - repo_create
-        - repo_settings
         # Onto the default branch, once the PR it was stacked on merged there: reversible.
         - pr_retarget
         # A commit status (code review's aidenhq/review): reversible, set again by the next verdict.
@@ -115,6 +112,10 @@ connections:
         # A review thread resolved by its root comment (Ship's, once the fix that answered it landed): reversible, no text.
         - pr_resolve_thread
       destructive:
+        # A new app's repository from the owner's Claude (propose_module), and its opt-in to deleting merged branches: the owner's
+        # own. Destructive only so no `github: write` grant reaches them; an explicit grant naming one does.
+        - repo_create
+        - repo_settings
         - pr_merge
         # Ship's conflict repair: one merge commit of the head and the base's tip with the repair check's generated files.
         - pr_apply_repair
@@ -165,6 +166,8 @@ connections:
       # before it goes. They stay destructive so only a grant that names one reaches it. A module's close is still bound by
       # its own check above. github_rerun_failed (any run URL) and release_graduate stay reviewed.
       review:
+        repo_create: none
+        repo_settings: none
         pr_close: none
         github_issue_comment: none
         github_issue_create: none

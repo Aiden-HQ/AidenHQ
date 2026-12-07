@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { refuse, type Refusal } from "../kinds/index.ts";
@@ -12,10 +13,11 @@ import type { GitCache } from "./git.ts";
 /** A file's bound in a proposal (the apps' own: `publish-app.ts` LIMITS.file). */
 export const FILE_MAX = 400_000;
 /** A credential file by its name (an env file, a key, a netrc, a secrets or credentials config), whatever its text looks like; source is judged by its text. */
-const SECRET_FILE = /(^|\/)(\.env[^/]*|[^/]*\.env|\.npmrc|\.netrc|\.git-credentials|[^/]*\.(pem|key|p12|pfx|jks)|id_(rsa|dsa|ecdsa|ed25519)|(secrets?|credentials)\.(json|ya?ml|toml|ini|txt))$/i;
+export const SECRET_FILE = /(^|\/)(\.env[^/]*|[^/]*\.env|\.npmrc|\.netrc|\.git-credentials|[^/]*\.(pem|key|p12|pfx|jks)|id_(rsa|dsa|ecdsa|ed25519)|(secrets?|credentials)\.(json|ya?ml|toml|ini|txt))$/i;
 /** What the upload command leaves out (build-kit.ts), so never served and never deleted for its absence. */
 const LEFT_OUT = /(^|\/)(node_modules|dist|\.git|\.aidenhq|test-results)(\/|$)/;
 /** The repository's own bound on a download: the files it serves, and the characters in them. */
+const TREE_BYTES = 16 * 1024 * 1024;
 export const APP_BOUNDS = { files: 1_000, total: 4_000_000 };
 
 export type AppFiles = Map<string, string>;
@@ -49,27 +51,27 @@ export const digestOf = (files: AppFiles): string => createHash("sha256").update
 
 const list = (m: AppFiles) => [...m].map(([path, text]) => ({ path, text })).sort((a, b) => (a.path < b.path ? -1 : 1));
 
+const Manifest = z.looseObject({ apps: z.array(z.looseObject({ own_repo: z.unknown() })).optional() }).nullable();
 /** The app's repository named by a module's manifest: its first app's `own_repo`. */
 export function ownRepo(manifest: string | undefined): string | undefined {
   if (manifest === undefined) return undefined;
   try {
-    const apps = (Bun.YAML.parse(manifest) as { apps?: unknown } | null)?.apps;
-    for (const a of Array.isArray(apps) ? apps : []) {
-      const r = (a as { own_repo?: unknown } | null)?.own_repo;
-      if (typeof r === "string") return r;
-    }
+    const parsed = Manifest.safeParse(Bun.YAML.parse(manifest));
+    for (const a of parsed.success ? (parsed.data?.apps ?? []) : []) if (typeof a.own_repo === "string") return a.own_repo;
   } catch {
     // A manifest that does not parse names no repository; the proposal's own check says so.
   }
   return undefined;
 }
 
-export type AppCodeDeps = {
+type AppCodeDeps = {
   git: GitCache;
   /** The folders a new app is seeded from, as the applied product holds them: the app starter and, with the ci module on, its template. */
   folders(): string[];
   /** The repository's default-branch head, or undefined when it does not exist (yet). */
   head(repo: string): Promise<string | undefined>;
+  /** Why an app's code may not go to this repository (where it is made and written), or nothing. */
+  destination(repo: string): Refusal | undefined;
 };
 
 export type AppChanges = { files: [string, string][]; delete: string[]; seed?: string };
@@ -82,31 +84,43 @@ export function appCode(d: AppCodeDeps) {
   /** The starter files and their digest, or why this install has none. */
   const starter = (): { seed: string; files: AppFiles } | Refusal => {
     const dirs = d.folders().filter((f) => existsSync(f));
-    if (!dirs.length || !existsSync(join(dirs[0] as string, "package.json"))) return refuse("no_app_starter", "this install has no app starter (the apps platform is off)");
+    const [first] = dirs;
+    if (first === undefined || !existsSync(join(first, "package.json"))) return refuse("no_app_starter", "this install has no app starter (the apps platform is off)");
     const files: AppFiles = new Map();
     for (const dir of dirs) {
       // Left out by the folder's own `.gitattributes` (plain paths marked export-ignore), as the starter's archive always was.
-      const ignored = existsSync(join(dir, ".gitattributes")) ? readFileSync(join(dir, ".gitattributes"), "utf8").split("\n").flatMap((l) => (/\sexport-ignore\b/.test(l) ? [l.trim().split(/\s+/)[0] as string] : [])) : [];
+      const ignored = existsSync(join(dir, ".gitattributes")) ? readFileSync(join(dir, ".gitattributes"), "utf8").split("\n").flatMap((l) => (/\sexport-ignore\b/.test(l) ? l.trim().split(/\s+/).slice(0, 1) : [])) : [];
       for (const [p, t] of served(dir)) if (!ignored.some((i) => p === i || p.startsWith(`${i}/`))) files.set(p, t);
     }
     return { seed: digestOf(files), files };
   };
-  /** The repository's files at `sha`, as a download serves them. */
-  const tree = async (repo: string, sha: string): Promise<AppFiles> => {
+  /** The repository's files at `sha`, as a download serves them: only the files it may carry are read, within a budget (a larger tree refuses). */
+  const tree = async (repo: string, sha: string): Promise<AppFiles | Refusal> => {
     const out: AppFiles = new Map();
-    for (const e of (await d.git.tree(repo, sha, "", 16 * 1024 * 1024)) ?? []) if (e.bytes && movable(e.path, e.bytes)) out.set(e.path, e.bytes.toString("utf8"));
+    let budget = TREE_BYTES;
+    // Listed without contents first, so what a download leaves out (build output, one large binary) never counts against the budget.
+    for (const e of (await d.git.tree(repo, sha, "", 0)) ?? []) {
+      if (e.mode !== "100644" && e.mode !== "100755") continue;
+      if (SECRET_FILE.test(e.path) || LEFT_OUT.test(e.path) || (e.size ?? 0) > FILE_MAX) continue;
+      budget -= e.size ?? 0;
+      if (budget < 0) return refuse("too_large", `${repo} holds more app code than a download carries (${TREE_BYTES >> 20} MiB): change it in its repository`);
+      const bytes = await d.git.readFile(repo, sha, e.path);
+      if (bytes && movable(e.path, bytes)) out.set(e.path, bytes.toString("utf8"));
+    }
     return out;
   };
   const diff = (had: AppFiles, files: Record<string, string>): AppChanges => ({ files: Object.entries(files).filter(([p, t]) => had.get(p) !== t), delete: [...had.keys()].filter((p) => !Object.hasOwn(files, p)) });
   return {
     starter,
     head: d.head,
+    destination: d.destination,
     /** The `app/` folder and the commit it came from (`base`): the repository at its head when it exists, else the starter at its digest. */
     async start(repo?: string): Promise<{ base: string; files: { path: string; text: string }[] } | Refusal> {
       const head = repo ? await d.head(repo) : undefined;
       if (repo && head) {
         await d.git.fetch(repo, head);
-        return { base: head, files: list(await tree(repo, head)) };
+        const had = await tree(repo, head);
+        return "kind" in had ? had : { base: head, files: list(had) };
       }
       const s = starter();
       return "kind" in s ? s : { base: s.seed, files: list(s.files) };
@@ -116,7 +130,8 @@ export function appCode(d: AppCodeDeps) {
       const head = await d.head(repo);
       if (head === base) {
         await d.git.fetch(repo, head);
-        return diff(await tree(repo, head), files);
+        const had = await tree(repo, head);
+        return "kind" in had ? had : diff(had, files);
       }
       const s = starter();
       if ("kind" in s) return s;

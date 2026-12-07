@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
 import { signedClean } from "../src/product.ts";
@@ -791,3 +793,13 @@ test("repo_create makes a private repository with a README in an allowed org, an
   expect(await callIn(g, "repo_create", () => ({ repo: "stranger/tracker" })).then((x) => x.result)).toMatchObject({ kind: "refused" });
   expect(sent(g).filter((r) => path(r) === "/orgs/stranger/repos" || path(r) === "/orgs/acme/repos")).toHaveLength(0);
 }, 60_000);
+
+test("no `github: write` grant reaches repo_create or repo_settings: only a grant that names one does", () => {
+  const manifest = z.object({ connections: z.object({ github: z.object({ tools: z.object({ write: z.array(z.string()), destructive: z.array(z.string()), review: z.record(z.string(), z.string()) }) }) }) }).parse(Bun.YAML.parse(readFileSync(join(import.meta.dir, "../manifest.yaml"), "utf8")));
+  const tools = manifest.connections.github.tools;
+  for (const t of ["repo_create", "repo_settings"]) {
+    expect(tools.write).not.toContain(t);
+    expect(tools.destructive).toContain(t);
+    expect(tools.review[t]).toBe("none");
+  }
+});

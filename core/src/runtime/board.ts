@@ -44,7 +44,7 @@ import { createStream } from "../loop/index.ts";
 import { whyNot, type WhyNot } from "../sources/index.ts";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
 import { ADDED_MODULE, KERNEL_DIGEST, KIT_KINDS, kitFiles, libraryListings, ownerAction, resolveRoute, savedMarketplaces, seedKernelModule, signinOrigin, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
-import { MODULE_BOUNDS, ownRepo, type AppCode } from "../sandbox/index.ts";
+import { APP_BOUNDS, MODULE_BOUNDS, ownRepo, proposalRefusal, type AppCode, type OwnerTickets } from "../sandbox/index.ts";
 import { EMBEDDING_MODEL, type Models } from "../models/index.ts";
 import type { Settings, SettingsPorts, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
@@ -107,6 +107,7 @@ type Parts = {
   pin?: (name: string, sha: string) => Promise<string | undefined>;
   // An app's code for the owner MCP's build handover: the app starter and an app's repository, and where the agents' repositories live.
   appCode?: AppCode;
+  appTickets?: OwnerTickets;
   agentsOrgs?: () => string[];
 };
 
@@ -434,17 +435,19 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
   const publishAppCode = async (ws: WorkspaceId, user: UserId, prop: { name: string; base: string; files: Record<string, string>; plan: string }, sent: { base: string; files: Record<string, string> }) => {
     const repo = ownRepo(prop.files["manifest.yaml"]);
     if (!repo) return refuse("bad_proposal", "app/: the module's apps entry names the repository its code goes to (own_repo: <org>/<name>)");
-    if (!p.appCode) return refuse("no_app_code", "app code can't be proposed on this instance (no GitHub code host)");
+    if (!p.appCode || !p.appTickets) return refuse("no_app_code", "app code can't be proposed on this instance (no GitHub code host)");
+    // Where the code may go is settled before anything is made there.
+    const where = p.appCode.destination(repo);
+    if (where) return where;
     const set = await p.appCode.changes(repo, sent.base, sent.files);
     if ("kind" in set) return set;
-    const hash = createHash("sha256").update(JSON.stringify([prop.name, prop.base, prop.files, prop.plan, sent.base, sent.files])).digest("hex");
-    const key = `mcp:publish_app:${hash}`;
+    const hash = createHash("sha256").update(JSON.stringify([prop.name, prop.base, prop.plan, Object.entries(prop.files).sort(([a], [b]) => (a < b ? -1 : 1)), sent.base, Object.entries(sent.files).sort(([a], [b]) => (a < b ? -1 : 1))])).digest("hex");
     // A new app's repository: private, with a README, opted in to deleting merged branches (the fleet's own). One that exists is left as it is.
     if (set.seed && !(await p.appCode.head(repo))) {
-      const made = await owned(ws, user, { connection: "github", tool: "repo_create", args: { repo }, key: `${key}:create` });
+      const made = await owned(ws, user, { connection: "github", tool: "repo_create", args: { repo }, key: `mcp:repo_create:${hash}` });
       if ("kind" in made) return made;
       // ignore: the branch sweep's opt-in is best effort; the repository stands without it
-      await owned(ws, user, { connection: "github", tool: "repo_settings", args: { repo }, key: `${key}:settings` });
+      await owned(ws, user, { connection: "github", tool: "repo_settings", args: { repo }, key: `mcp:repo_settings:${hash}` });
     }
     const args = {
       repo,
@@ -455,7 +458,9 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       ...(set.delete.length ? { delete: set.delete } : {}),
       ...(set.seed ? { seed: set.seed } : { base: sent.base }),
     };
-    const done = await owned(ws, user, { connection: "code", tool: "publish_app", args, key });
+    // Each attempt is its own write (every step of it can be asked again), so a lost answer never leaves a retry stuck on it.
+    p.appTickets.issue(args);
+    const done = await owned(ws, user, { connection: "code", tool: "publish_app", args, key: `mcp:publish_app:${hash}:${crypto.randomUUID()}` });
     if ("kind" in done) return done;
     const out = AppPublished.safeParse(done.result);
     return out.success ? { repo, ...out.data } : { repo };
@@ -464,14 +469,19 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     kit: (kind, name) => {
       const dir = m?.registry.modules.get("library-hub")?.dir;
       const k = KIT_KINDS.find((x) => x === kind);
-      return dir && k ? kitFiles(dir, k, name, { ...(p.agentsOrgs?.()[0] ? { org: p.agentsOrgs()[0] as string } : {}) }) : { refused: "this instance has no build kits (the library-hub module is off)" };
+      const org = p.agentsOrgs?.()[0];
+      return dir && k ? kitFiles(dir, k, name, org ? { org } : {}) : { refused: "this instance has no build kits (the library-hub module is off)" };
     },
-    ...(p.appCode ? { appStart: p.appCode.start } : {}),
+    ...(p.appCode ? { app: { start: p.appCode.start, ownRepo, bounds: APP_BOUNDS } } : {}),
     kinds: KIT_KINDS,
     bounds: MODULE_BOUNDS,
     existing: async (name) => (p.instanceModule ? p.instanceModule(name) : refuse("no_instance_repo", "this install has no instance repository")),
     propose: async (ws, user, whole) => {
       const { app: appCodeSent, ...a } = whole;
+      // The module is checked, and its base still the instance's main, before the app's code is sent anywhere.
+      const bad = proposalRefusal(a);
+      if (bad) return bad;
+      if (appCodeSent && (await p.instanceBase?.().catch(() => null)) !== a.base) return refuse("base_moved", `the instance's main is not ${a.base.slice(0, 12)}: download the kit again and propose on the new base`);
       // The app's code first: its repository exists and holds its pull request before the module that names it is pinned.
       const app = appCodeSent ? await publishAppCode(ws, user, whole, appCodeSent) : undefined;
       if (app && "kind" in app) return app;
