@@ -160,10 +160,27 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
   };
   const has = async (repo: string, rev: string) => (await git(repo, ["rev-parse", "--verify", "-q", `${rev}^{commit}`])).code === 0;
 
+  // The push refs this process holds (imported, not yet dropped), by repo. A ref a dead kernel left behind is in no set:
+  // the first fetch of a repo after a start deletes every push ref not held.
+  const held = new Map<string, Set<string>>();
+  const pruned = new Set<string>();
+  const prunePushRefs = async (repo: string) => {
+    if (pruned.has(repo)) return;
+    const listed = await git(repo, ["for-each-ref", "--format=%(refname)", "refs/aidenhq/push/"]);
+    if (listed.code !== 0) return;
+    let clean = true;
+    for (const ref of listed.out.toString("utf8").split("\n").filter(Boolean)) {
+      if (!held.get(repo)?.has(ref.slice("refs/aidenhq/push/".length)) && (await git(repo, ["update-ref", "-d", ref])).code !== 0) clean = false;
+    }
+    // A ref git could not delete is tried again on the next fetch.
+    if (clean) pruned.add(repo);
+  };
+
   const fetchRepo = (repo: string, want?: string) =>
     serial(repo, async () => {
       mkdirSync(pathOf(repo), { recursive: true, mode: 0o700 });
       await ok(repo, ["init", "-q", "--bare"]);
+      await prunePushRefs(repo);
       const defaultBranch = await codeHost.defaultBranch(repo);
       if (defaultBranch.startsWith("-") || (await git(repo, ["check-ref-format", `refs/heads/${defaultBranch}`])).code !== 0) throw new Error(`${repo}'s default branch has a name git refuses`);
       const { token } = await codeHost.token(repo, "read");
@@ -325,11 +342,13 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         const r = await git(repo, ["fetch", "-q", "--no-tags", file, `+HEAD:${ref}`]);
         if (r.code !== 0) return undefined;
         const sha = (await git(repo, ["rev-parse", "--verify", "-q", `${ref}^{commit}`])).out.toString("utf8").trim();
+        if (SHA.test(sha)) held.set(repo, (held.get(repo) ?? new Set()).add(id));
         return SHA.test(sha) ? sha : undefined;
       }),
     dropRef: (repo, id) =>
       serial(repo, async () => {
         if (/^[a-z0-9_-]{1,64}$/.test(id)) await git(repo, ["update-ref", "-d", `refs/aidenhq/push/${id}`]);
+        held.get(repo)?.delete(id);
       }),
     async descends(repo, base, head) {
       return SHA.test(base) && SHA.test(head) && (await git(repo, ["merge-base", "--is-ancestor", base, head])).code === 0;

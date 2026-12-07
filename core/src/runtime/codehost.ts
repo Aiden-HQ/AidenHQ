@@ -201,3 +201,21 @@ export function securityPrsKnown(host: ModuleHost | undefined, base: PushScope["
     return answer.data.repos.find((x) => x.repo === repo.toLowerCase())?.security_prs ?? (await base(repo));
   };
 }
+
+/**
+ * `codehost.create_check`: whether a repository may be created or shared under this name: never the instance repository's
+ * (it changes only through apply). The code host's alone; it reads the install's settings and writes nothing.
+ */
+export function bindCreateCheckFn(host: ModuleHost, instanceRepo: (() => string | undefined) | undefined): void {
+  host.registerHostFn(
+    "codehost.create_check",
+    z.strictObject({ repo: z.string().min(3).max(201) }),
+    async (_call, args) => {
+      const { repo } = z.strictObject({ repo: z.string() }).parse(args);
+      // Without the install's publish settings the instance repository isn't known: nothing is created or shared.
+      if (!instanceRepo) return refuse("no_publish_settings", "this install has no publish settings, so no repository can be created or shared to");
+      return instanceRepo()?.toLowerCase() === repo.toLowerCase() ? refuse("instance-repo", "the instance repo changes only through apply") : { ok: true };
+    },
+    (m) => m.manifest.provides?.includes("publish_facts") === true,
+  );
+}

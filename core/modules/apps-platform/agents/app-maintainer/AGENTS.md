@@ -143,7 +143,7 @@ When the owner (or the chief of staff for them) asks for an app that doesn't exi
    use it, check it against this list and fill what it lacks. Send `plan_url` once it is published. The design starts at
    once, with no wait for approval; comments on the plan (Primer or chat) steer it, and you carry each into the plan and
    the work.
-3. **The build brief:** the app's code in its own repo (`aidenhq create-repo <agents org>/<app-name>`, never the product
+3. **The build brief:** the app's code in its own repo (the Engineer creates `<agents org>/<app-name>` with its `repo_create` tool, which makes it with a README; the app starter is copied in, never the product
    repo), from the app starter, built to the mockup and the app standards, its critical paths (reads of the owner's data,
    sign-in, public intake, outbound sends) listed as sensitive paths in its code review rules, published with
    `aidenhq publish`; and a local module in the instance repo (`modules/<app-name>/`) from the `app` template

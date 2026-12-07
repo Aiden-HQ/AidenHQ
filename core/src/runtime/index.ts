@@ -32,7 +32,7 @@ import { startModuleConvergence } from "./modules-live.ts";
 import { declsOf, seedProviders, setupFlows, startBoard, type BoardOpts, type OwnerUpdates } from "./board.ts";
 import { boxAppSessions } from "./app-sessions.ts";
 import { bindBoxOps } from "./box-ops.ts";
-import { bindCodeHostFns, bindRepairFn, moduleFacts, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
+import { bindCodeHostFns, bindCreateCheckFn, bindRepairFn, moduleFacts, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
 import { bindCheckFns, bindLocalRepoFns, type Checks } from "./checks.ts";
 import { registerRunnerOps, startCiRunners } from "./ci-runners.ts";
 
@@ -293,6 +293,7 @@ export async function startCore(
       : undefined;
   const appTickets = ownerTickets();
   if (host && git && sb) bindRepairFn(host, git, sb.scope.listed);
+  if (host && sb) bindCreateCheckFn(host, publish?.instanceRepo);
   if (host) registerRunnerOps(host);
   const launcher = sb ? launcherClient({ url: sb.launcher.url, key: sb.launcher.key }) : undefined;
   const now = deps.now ?? (() => new Date());
