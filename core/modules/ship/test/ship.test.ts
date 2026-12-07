@@ -166,6 +166,17 @@ test("a repair that took the base side of files the repo's CI makes again waits 
   expect(calls(await feed(h, event("pull_request.synchronize", { number: 63 })), "pr_merge")).toEqual([]);
   await h.facts({ head: "h2", regenRun: "done" });
   expect(calls(await feed(h, event("check_run.completed", { head: "h2", prs: [63] })), "pr_merge")).toHaveLength(1);
+  // A repair commit GitHub refused owes no regeneration: the PR is held, and the next head is judged as usual.
+  await h.facts({ head: "h3", dirty: true });
+  await feed(h, event("pull_request.synchronize", { number: 63 }));
+  h.checks.view = { state: "exited", result: { result: JSON.stringify({ changed: 1, conflicts: 1 }) }, receipt: { check: "chk_2" } };
+  const ask = calls(await checkFinished(h), "pr_apply_repair");
+  expect(ask).toHaveLength(1);
+  const refused = await op(h, "subscriber:ship.on_ship", { events: [{ position: String(pos++), source: "ship", kind: "call.outcome", actor: { kind: "system" }, body: { position: "1", ref: `repair:${REPO}#63@h3`, connection: "github", tool: "pr_apply_repair", outcome: "failed", why: "the vendor refused the write: 422 Reference update failed" } }] }) as Out[];
+  expect(calls(refused, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused ship's repair commit") })]);
+  await h.facts({ head: "h4", regenRun: "none" });
+  await feed(h, event("pull_request.synchronize", { number: 63 }));
+  expect((await rows(h, "select regen from mod_ship.adoptions where number = 63"))[0]).toEqual({ regen: false });
 });
 
 test("a fix task that ended re-rounds its PR: nothing pushed holds it and assigns its author, a new head resumes it, and a merge tells open fix tasks", async () => {

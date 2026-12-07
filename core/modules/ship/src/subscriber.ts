@@ -259,9 +259,10 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   const at = { head: f.head, generation: r.generation };
   // A conflict gets Ship's own repair first (src/repair.ts): no agent and no review. The Engineer gets what it leaves.
   let leftover: string | undefined;
-  if (r.state === "active" && f.state === "open" && !cfg.paused && !r.fork && !f.draft && !f.labels.includes(s.stop_label) && s.fix.includes("conflicts")) {
+  // A stacked PR moves onto the default branch first: its conflicts are repaired against the base it ends on.
+  if (r.state === "active" && f.state === "open" && !cfg.paused && !r.fork && !f.draft && !f.retarget && !f.labels.includes(s.stop_label) && s.fix.includes("conflicts")) {
     const rep = await repairConflict(q, ctx, { repo: e.repo, number: n, head: f.head, generation: r.generation, dirty: f.dirty }, s);
-    if (rep.kind === "apply") return [...out, { position: e.position, kind: "call", ...rep.call }];
+    if (rep.kind === "apply") return [...out, { position: e.position, kind: "call", ...rep.call, ref: repairRef(e.repo, n, f.head) }];
     if (rep.kind === "hold") return hold(q, e, n, r, { kind: "hold", hold: "stall", why: rep.why }, out);
     if (rep.kind === "engineer") leftover = rep.why;
     // While the repair runs, a conflicting PR waits for it; once its words went to the Engineer, the round goes on as usual.
@@ -393,6 +394,9 @@ export async function again(q: Query, ctx: HostApi, position: string, pr: { repo
 
 const mergeRef = (repo: string, n: number, head: string) => `merge:${repo.toLowerCase()}#${n}@${head}`;
 const MergeRef = /^merge:([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
+/** Ship's repair commit at a head, so its outcome finds its repair row. */
+const repairRef = (repo: string, n: number, head: string) => `repair:${repo.toLowerCase()}#${n}@${head}`;
+const RepairRef = /^repair:([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
 const Outcome = z.object({
   position: z.string(),
   kind: z.literal("call.outcome"),
@@ -404,7 +408,18 @@ export async function onOutcome(q: Query, raw: unknown): Promise<Effect[]> {
   const o = Outcome.safeParse(raw);
   // GitHub's own answer to the merge request; a recheck that stopped it before sending is asked again on the next round.
   const refused = /^the vendor refused the write(?: \(-?\d+\))?: /;
-  if (!o.success || o.data.body.tool !== MERGE.tool || o.data.body.outcome !== "failed" || !refused.test(o.data.body.why)) return [];
+  if (!o.success) return [];
+  // A repair commit that wasn't made (refused, or failed) owes no regeneration: its row is done. GitHub's own no holds the PR.
+  const r = RepairRef.exec(o.data.body.ref);
+  if (r && (o.data.body.outcome === "failed" || o.data.body.outcome === "refused")) {
+    const [repo, n, head] = [r[1]!, Number(r[2]), r[3]!];
+    await q("update repairs set phase = 'done' where repo = $1 and number = $2 and head = $3 and phase = 'apply'", [repo, n, head]);
+    const row = await adoption(q, repo, n);
+    if (o.data.body.outcome !== "failed" || !refused.test(o.data.body.why) || row?.state !== "active" || row.head !== head) return [];
+    const e: Ev = { position: o.data.position, kind: "call.outcome", repo, author: "", text: "", bot: false, data: {} };
+    return hold(q, e, n, row, { kind: "hold", hold: "stall", why: `GitHub refused ship's repair commit: ${o.data.body.why.replace(refused, "").slice(0, 300)}` }, []);
+  }
+  if (o.data.body.tool !== MERGE.tool || o.data.body.outcome !== "failed" || !refused.test(o.data.body.why)) return [];
   const m = MergeRef.exec(o.data.body.ref);
   if (!m) return [];
   const [repo, n, head] = [m[1]!, Number(m[2]), m[3]!];
