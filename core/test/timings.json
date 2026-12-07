@@ -1,12 +1,12 @@
 {
  "version": 1,
  "files": {
-  "test/restart/gate.test.ts": 84420,
+  "test/restart/gate.test.ts": 86420,
   "test/restart/reopen.test.ts": 31281,
   "modules/jira/test/source.test.ts": 29865,
   "test/flows/sources-route.test.ts": 28191,
   "test/flows/sources-pass.test.ts": 27747,
-  "test/flows/board-auth.test.ts": 22723,
+  "test/flows/board-auth.test.ts": 25092,
   "modules/linear/test/source.test.ts": 22365,
   "test/restart/hung-worker.test.ts": 20655,
   "modules/hubspot/test/source.test.ts": 18098,
@@ -75,7 +75,7 @@
   "test/flows/message-to-task.test.ts": 1547,
   "test/flows/task-search.test.ts": 1524,
   "test/flows/lifecycle.test.ts": 1511,
-  "test/flows/settings-live.test.ts": 1464,
+  "test/flows/settings-live.test.ts": 3445,
   "test/flows/source-modules.test.ts": 1334,
   "test/flows/module-services.test.ts": 1316,
   "test/flows/board-compose.test.ts": 1220,
@@ -138,6 +138,7 @@
   "modules/telegram/adapter/test/format.test.ts": 3,
   "test/updater/route.test.ts": 3,
   "modules/telegram/adapter/test/rich.test.ts": 2,
-  "test/flows/migrations.test.ts": 1
+  "test/flows/migrations.test.ts": 1,
+  "test/flows/claude-argv.test.ts": 1
  }
 }

@@ -1,11 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
 import { boardHttp } from "../board-http.ts";
 import { createHash, randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { allowInsecureRequests } from "openid-client";
-import { authRoutes, DEVICE_HEADER, isRaw, sseRoutes, startHub, type AnyRoute, type RawRoute, type Route } from "../../src/board/index.ts";
+import { authRoutes, buildIdOf, DEVICE_HEADER, isRaw, sseRoutes, startHub, type AnyRoute, type RawRoute, type Route } from "../../src/board/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeIssuer } from "../fakes/oidc-issuer.ts";
@@ -664,4 +666,13 @@ test("sessions mark this browser, the session names its build, and a new passwor
   for (const old of [first, second]) expect((await b.at("/api/session", { headers: { cookie: old } })).status).toBe(401);
   const r = await b.at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, password: "a brand new password", backupCode: codes[1] }) });
   expect(r.status).toBe(200);
+});
+
+test("the build id is the web entry's hashed name", () => {
+  const dir = mkdtempSync(join(tmpdir(), "web-"));
+  writeFileSync(join(dir, "index.html"), '<!doctype html><script type="module" crossorigin src="/assets/index-abc123.js"></script>');
+  expect(buildIdOf(dir)).toBe("index-abc123.js");
+  expect(buildIdOf(join(dir, "missing"))).toBe("");
+  expect(buildIdOf(undefined)).toBe("");
+  rmSync(dir, { recursive: true });
 });
