@@ -169,7 +169,7 @@ async function closeFixes(q: Query, e: Ev, repo: string, n: number, how: string)
 async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise<Effect[]> {
   // A fleet task PR is the one the code host recorded a task opening (never the feed's footer-based author_kind).
   // So is a PR the kernel opened for the owner's own app code (its publication, recorded before the PR opened): the install's own, with no task.
-  const opening = e.kind === "pull_request.opened" || e.kind === "pull_request.reopened" ? await readFacts(ctx, e.repo, n) : undefined;
+  const opening = e.kind === "pull_request.opened" || e.kind === "pull_request.reopened" || (e.kind === "codehost.pr_changed" && e.data.change === "opened") ? await readFacts(ctx, e.repo, n) : undefined;
   const ours = opening !== undefined && (opening.task !== null || opening.published);
   const said = await watch(q, e, n, ours);
   // Paused, nothing is adopted and no round runs, but stops, drafts, closes and reopens still land, so a resume starts from the PR as it is.
@@ -189,7 +189,7 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise
   switch (e.kind) {
     case "pull_request.opened":
       if (!adopting) break;
-      if (ours) await adopt(q, e, n, "task", null);
+      if (ours && !row) await adopt(q, e, n, "task", null);
       else if (isDependabot(e) && s.dependabot !== "off") {
         await adopt(q, e, n, "dependabot", null);
         if (s.dependabot === "all") {
@@ -200,6 +200,10 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise
             out.push({ position: e.position, kind: "create_task", agent: ENGINEER, title: `Ship: take the Dependabot bump ${e.repo}#${n}`, body: `Dependabot opened ${url(e.repo, n)}. Follow your dependabot skill to get it green, publishing to its own branch with code_session.`, markers: [marker, `dependabot:${repo}/${n}`] });
         }
       } else if (s.handoff === "all" && !e.bot && e.data.fork !== true) await adopt(q, e, n, "label", e.author);
+      break;
+    case "codehost.pr_changed":
+      // The code host's word that the kernel opened this PR for the owner's app code: adopted now, whether or not the feed's own opening comes.
+      if (e.data.change === "opened" && adopting && ours && !row) await adopt(q, e, n, "task", null);
       break;
     case "pull_request.labeled": {
       const label = e.data.label ?? "";

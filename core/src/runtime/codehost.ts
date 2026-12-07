@@ -66,15 +66,18 @@ export function moduleFacts(host: ModuleHost, codeHost: CodeHost): PublishFacts 
 }
 
 /**
- * Tells the code host, before the kernel opens a pull request for the owner's own app code, the branch it opens it from (`codehost:published`,
- * to every module declaring `provides: [pr_origin]`), so the PR is known as the install's own the moment it exists. A module that errors
- * throws: the publication is asked again, never opened unrecorded. No such module loaded: nothing to tell.
+ * Tells the code host about the pull request the kernel opens for the owner's own app code (`codehost:published`, to every module declaring
+ * `provides: [pr_origin]`): the branch before it opens, so the PR is known as the install's own the moment it exists, and its number (and
+ * head) once GitHub confirmed it. A module that errors throws: the publication is asked again, never opened unrecorded. No such module
+ * loaded: nothing to tell.
  */
-export function publicationRecorder(host: ModuleHost): (repo: string, branch: string) => Promise<void> {
-  return async (repo, branch) => {
+export function publicationRecorder(host: ModuleHost): (repo: string, branch: string, opened?: { number: number; head?: string }) => Promise<void> {
+  return async (repo, branch, opened) => {
     for (const m of host.registry.modules.values()) {
       if (!m.manifest.provides?.includes("pr_origin")) continue;
-      const r = await host.workers.invoke(m.name, "codehost:published", { repo, branch }, FACTS_MS);
+      // The call speaks for the module's first connection, so the event it says (the PR opened) is the module's own like any it sends.
+      const connection = Object.keys(m.manifest.connections ?? {})[0];
+      const r = await host.workers.invoke(m.name, "codehost:published", { repo, branch, ...(opened ? { number: opened.number, ...(opened.head ? { head: opened.head } : {}) } : {}) }, FACTS_MS, connection ? { bound: { connection, account: "default" } } : {});
       if (!("ok" in r)) throw new Error(`${m.name} could not record the publication of ${repo} ${branch}: ${r.why}`);
     }
   };

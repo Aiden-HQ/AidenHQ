@@ -127,31 +127,46 @@ test("a PR opens from the task's own branch, signed, and records its task once; 
   expect((await g.h.db.owner.pool.query("select 1 from mod_github.pr_tasks")).rowCount).toBe(1);
 }, 90_000);
 
-test("a branch the kernel records for an app's code makes a PR from it the install's own, as a task's is, once and only in its own repository", async () => {
+test("a branch the kernel records for an app's code, then the PR GitHub confirmed, make that PR the install's own, said at once, and no other", async () => {
   g = await githubWorld({ publish: { instanceRepo: "acme/instance" } });
   const state = (o: { fork?: boolean } = {}) => {
     g!.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: mergeState(o) } : { status: 404 });
   };
-  const record = async (repo: string, branch: string) => {
-    const r = await g!.h.host.workers.invoke("github", "codehost:published", { repo, branch }, 10_000);
+  const record = async (repo: string, branch: string, opened?: { number: number; head?: string }) => {
+    const r = await g!.h.host.workers.invoke("github", "codehost:published", { repo, branch, ...opened }, 10_000, { bound: { connection: "github", account: "default" } });
     return "ok" in r ? r.value : r.why;
   };
-  // Nothing recorded: not published, and no task either.
+  const published = async (number: number, repo = "acme/api") => ((await g!.call("pr_state", { repo, number })) as { result: { published: boolean } }).result.published;
   state();
+  // Nothing recorded: not published, and no task either.
   expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { published: false, task: null } });
-  // Recorded before the PR exists, and again by a retry: one record, the repository's name in either case.
+  // The branch is recorded before the PR exists, and again by a retry: whatever PR is on it is the install's own until one is confirmed.
   expect(await record("ACME/api", "fix")).toEqual({});
   expect(await record("acme/api", "fix")).toEqual({});
-  expect((await g.h.db.owner.pool.query("select repo, branch from mod_github.pr_publications")).rows).toEqual([{ repo: "acme/api", branch: "fix" }]);
-  expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { published: true, task: null } });
+  expect((await g.h.db.owner.pool.query("select repo, branch, number from mod_github.pr_publications")).rows).toEqual([{ repo: "acme/api", branch: "fix", number: null }]);
+  expect(await published(7)).toBe(true);
   // A fork's PR from a branch of that name is another's, and so is another repository's.
   state({ fork: true });
-  expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { published: false } });
+  expect(await published(7)).toBe(false);
   state();
-  expect(await g.call("pr_state", { repo: "acme/web", number: 7 })).toMatchObject({ kind: "ok", result: { published: false } });
+  expect(await published(7, "acme/web")).toBe(false);
+  // Confirmed: PR 7 is the one, said at once as the code host's own change; a later PR from the same branch name is not.
+  const head = "a".repeat(40);
+  expect(await record("acme/api", "fix", { number: 7, head })).toEqual({});
+  expect(await record("acme/api", "fix", { number: 7, head })).toEqual({});
+  expect(await published(7)).toBe(true);
+  expect(await published(9)).toBe(false);
+  const said = (await g.h.db.owner.pool.query("select kind, body from events.log where kind = 'codehost.pr_changed'")).rows;
+  expect(said).toHaveLength(1);
+  expect(said[0]?.body).toMatchObject({ resource: "acme/api", data: { number: 7, change: "opened", head_ref: "fix", head, parent: null } });
+  // A retry that opens a new PR from the branch makes the branch pending again, then that PR the one.
+  expect(await record("acme/api", "fix")).toEqual({});
+  expect(await published(9)).toBe(true);
+  expect(await record("acme/api", "fix", { number: 9 })).toEqual({});
+  expect(await published(7)).toBe(false);
+  expect(await published(9)).toBe(true);
   // A record is a repository's owner/name and a branch, nothing else.
   expect(String(await record("not a repo", "fix"))).toContain("invalid");
-  expect((await g.h.db.owner.pool.query("select 1 from mod_github.pr_publications")).rowCount).toBe(1);
 }, 60_000);
 
 test("an open whose answer was lost is proved by the PR now open from its branch, and recorded as the task's", async () => {

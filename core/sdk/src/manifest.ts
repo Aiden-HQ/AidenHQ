@@ -647,7 +647,7 @@ const laterShape = { teammate: Later, subscribes: Later, summon: Later };
 // code host's merge rule reads; `security_prs` is the op `maintained:security_prs`; `fleet_ops` makes the module's one agent
 // the fleet's settler (the questions and failures nobody nearer answers, and the monitoring alerts); `ci_runners` is the op
 // `runners:plan`, the self-hosted CI runners each org asks for, which the kernel's runner reconciler reads; `pr_origin` is the op
-// `codehost:published`, told the branch of each pull request the kernel opens for the owner's own app code, so the code host records
+// `codehost:published` (the call speaks for the module's first connection), told the branch of each pull request the kernel opens for the owner's own app code, so the code host records
 // that a PR from it is the install's own (what Ship adopts).
 const Provides = z.array(z.enum(["publish_facts", "review_gate", "security_prs", "fleet_ops", "ci_runners", "pr_origin"])).min(1);
 // Who may publish where, enforced by the kernel over its own tables: work created or held (itself or an ancestor) by an

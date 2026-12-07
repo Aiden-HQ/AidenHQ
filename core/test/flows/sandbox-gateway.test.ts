@@ -345,7 +345,7 @@ test("local repos need no code host account", async () => {
   const base = await makeRepo(join(dir, "demo.git"), 2);
   let tokens = 0;
   const local = localCodeHost(dir);
-  const counting: CodeHost = { ...local, token: (r, a) => (tokens++, local.token(r, a)) };
+  const counting: CodeHost = { ...local, as: (r, a, o) => (tokens++, local.as(r, a, o)) };
   const w = await world({ spec: { repo: "local/demo", base: base[1] ?? "" }, codeHost: codeHostFor({ local: counting }), listed: (r) => r.startsWith("local/") });
   const r = await fetch(`${w.http.url}/sandbox/git/local/demo/bundle`, { headers: w.headers() });
   expect(r.status).toBe(200);

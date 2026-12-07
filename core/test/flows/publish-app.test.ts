@@ -22,7 +22,7 @@ const sh = async (cwd: string, ...cmd: string[]) => {
 
 const STARTER = { "package.json": '{ "name": "starter" }\n', "src/index.ts": "export {};\n", "catalog.html": "<p>catalog</p>\n", ".gitattributes": "catalog.html export-ignore\n.gitattributes export-ignore\n" };
 
-async function rig(o: { starter?: Record<string, string>; signed?: "refused" | "lost" | "other-tree" | true } = {}) {
+async function rig(o: { starter?: Record<string, string>; signed?: "refused" | "lost" | "other-tree" | "hidden" | true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "pubapp-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const remotes = join(dir, "remotes");
@@ -43,6 +43,12 @@ async function rig(o: { starter?: Record<string, string>; signed?: "refused" | "
     await sh(work, "git", "add", "-A");
     await sh(work, "git", "commit", "-q", "-m", "initial");
     await sh(dir, "git", "clone", "-q", "--bare", work, join(remotes, `${name}.git`));
+    // A rule nothing could read beforehand: GitHub refuses any commit not made by itself, in its own words.
+    if (o.signed === "hidden") {
+      const hook = join(remotes, `${name}.git`, "hooks", "pre-receive");
+      writeFileSync(hook, '#!/bin/sh\nwhile read old new ref; do [ "$ref" = refs/heads/main ] || continue; [ "$(git log -1 --format=%an $new)" = "GitHub" ] || { echo "remote: error: GH013: Repository rule violations found. Commits must have verified signatures." >&2; exit 1; }; done\n');
+      await sh(dir, "chmod", "+x", hook);
+    }
     repos.add(`acme-agents/${name}`);
   };
   const repos = new Set<string>();
@@ -68,7 +74,7 @@ async function rig(o: { starter?: Record<string, string>; signed?: "refused" | "
     async supersede(repo, keep) {
       for (const p of opened) if (p.repo === repo && p.number !== keep) p.closed = true;
     },
-    requiresSignatures: async () => o.signed !== undefined,
+    requiresSignatures: async () => o.signed !== undefined && o.signed !== "hidden",
     // GitHub's own commit: made by someone else, so its sha is not the one git built; `lost`: it landed and the answer did not come back.
     async commitOnBranch(repo, c) {
       commits.push(c.branch);
@@ -91,7 +97,7 @@ async function rig(o: { starter?: Record<string, string>; signed?: "refused" | "
   const code = appCode({ git, folders: () => [starterDir], head: async (r) => ((await codeHost.reach(r)) ? (await git.fetch(r)).head : undefined), destination: (r, existing) => repoRefusal(r, scope, { existing: existing === true }), validate: (a) => { const p = PublishArgs.safeParse(a); return p.success ? publishRefusal(p.data, scope) : undefined; } });
   const tickets = ownerTickets();
   const recorded: string[] = [];
-  const deps = { git, codeHost, pulls, ...scope, starter: code.starter, tickets, published: async (repo: string, branch: string) => void recorded.push(`${repo} ${branch}`) };
+  const deps = { git, codeHost, pulls, ...scope, starter: code.starter, tickets, published: async (repo: string, branch: string, opened?: { number: number; head?: string }) => void recorded.push(`${repo} ${branch}${opened ? ` #${opened.number}` : ""}`) };
   const publish = publishApp(deps);
   /** What the board does: a ticket for exactly these arguments, then the write's own check. */
   const prepare = (args: unknown) => (tickets.issue(args), publish.prepare(undefined, args));
@@ -353,27 +359,26 @@ test("an existing app's repository keeps its name whatever the rule for new ones
   expect(await r.prepare({ repo: "acme-agents/Bad_Name", branch: "build/0123456789ab", title: "t", body: "", files: [], seed: "4".repeat(40) })).toMatchObject({ kind: "refused", code: "new_repo_name" });
 });
 
-test("a new app's pull request is recorded as the install's own before it opens, and again when only its status is asked", async () => {
+test("a new app's pull request is recorded as the install's own before it opens, confirmed with its number, and again when only its status is asked", async () => {
   const r = await rig();
   await r.create("tracker");
   const fresh = await r.code.start(undefined);
   if ("kind" in fresh) throw new Error(fresh.why);
   const a = await r.prepare(await argsFor(r, "acme-agents/tracker", fresh.base, { ...Object.fromEntries(fresh.files.map((f) => [f.path, f.text])), "x.ts": "x\n" }));
   if ("kind" in a) throw new Error(a.why);
-  // The record comes first: the pull request does not exist yet when the code host is told its branch.
-  const opens = r.opened.length;
-  let seen = -1;
-  r.deps.published = async (repo, branch) => {
-    seen = r.opened.length;
-    r.recorded.push(`${repo} ${branch}`);
+  // The branch is told first: the pull request does not exist yet. Its number follows once GitHub confirmed the open.
+  const seen: number[] = [];
+  r.deps.published = async (repo, branch, opened) => {
+    seen.push(r.opened.length);
+    r.recorded.push(`${repo} ${branch}${opened ? ` #${opened.number} ${opened.head?.length}` : ""}`);
   };
   const out = await r.publish.execute(a.args);
   expect(out).toMatchObject({ outcome: "delivered" });
-  expect(seen).toBe(opens);
-  expect(r.recorded).toEqual(["acme-agents/tracker build/0123456789ab"]);
-  // A lost answer is proved by the open pull request, which is recorded too; a record that cannot be made leaves it unproved.
+  expect(seen).toEqual([0, 1]);
+  expect(r.recorded).toEqual(["acme-agents/tracker build/0123456789ab", "acme-agents/tracker build/0123456789ab #1 40"]);
+  // A lost answer is proved by the open pull request, whose number is recorded too; a record that cannot be made leaves it unproved.
   expect(await r.publish.status(a.args)).toMatchObject({ state: "delivered" });
-  expect(r.recorded).toHaveLength(2);
+  expect(r.recorded.at(-1)).toBe("acme-agents/tracker build/0123456789ab #1 undefined");
   r.deps.published = async () => {
     throw new Error("the code host is down");
   };
@@ -404,8 +409,8 @@ test("a repository whose default branch requires signed commits takes the starte
   expect(r.commits).toEqual(["main"]);
 });
 
-test("a signed seed GitHub refused, made with another tree, or answered for too late is told apart", async () => {
-  for (const [signed, want] of [["refused", { outcome: "failed", error: expect.stringContaining("Repository rule violations") }], ["other-tree", { outcome: "failed", error: expect.stringContaining("not the starter's") }], ["lost", { outcome: "delivered" }]] as const) {
+test("a signed seed GitHub refused, made with another tree, or answered for too late is told apart, and a rule nothing could read is met by the signed way", async () => {
+  for (const [signed, want] of [["hidden", { outcome: "delivered" }], ["refused", { outcome: "failed", error: expect.stringContaining("Repository rule violations") }], ["other-tree", { outcome: "failed", error: expect.stringContaining("not the starter's") }], ["lost", { outcome: "delivered" }]] as const) {
     const r = await rig({ signed });
     await r.create("tracker");
     const fresh = await r.code.start(undefined);

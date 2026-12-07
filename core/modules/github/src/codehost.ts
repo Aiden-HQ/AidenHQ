@@ -327,8 +327,8 @@ export const codehostReads: Record<string, Read> = {
       const decided = decide(state, pr.headRefOid, Date.now(), seen.review, path);
       // The task that opened it (the code host's own record, written only once GitHub confirmed the open): null for any other PR.
       const opened = (await ctx.db.query("select task_id::text as task from pr_tasks where repo = $1 and number = $2", [`${owner}/${name}`.toLowerCase(), a.number])).rows[0];
-      // Opened by the kernel for the owner's app code: a branch of this repository it recorded before opening (a fork's PR of that name is another's).
-      const published = !(pr.isCrossRepository ?? false) && pr.headRefName != null && (await ctx.db.query("select 1 from pr_publications where repo = $1 and branch = $2", [`${owner}/${name}`.toLowerCase(), pr.headRefName])).rows.length > 0;
+      // Opened by the kernel for the owner's app code: the PR GitHub confirmed (its number), or one from a branch recorded and not yet confirmed (a fork's PR of that name is another's).
+      const published = !(pr.isCrossRepository ?? false) && pr.headRefName != null && (await ctx.db.query("select 1 from pr_publications where repo = $1 and branch = $2 and (number = $3 or number is null)", [`${owner}/${name}`.toLowerCase(), pr.headRefName, a.number])).rows.length > 0;
       return {
         untrusted: UNTRUSTED,
         published,
@@ -649,10 +649,22 @@ export async function recordDelivered(tool: string, args: unknown, result: unkno
   await ctx.db.query("insert into pr_tasks (repo, number, branch, task_id) values ($1, $2, $3, $4) on conflict (repo, number) do nothing", [a.data.repo.toLowerCase(), pr.data.number, a.data.head, task]);
 }
 
-/** `codehost:published`: the branch the kernel is about to open an app's code PR from, recorded first so no event for the PR can come before its record. */
+/**
+ * `codehost:published`: the kernel is opening a pull request for the owner's app code from `branch`, and (with `number`) GitHub confirmed it.
+ * The branch is recorded first, so no event for the PR can come before its record; the number then makes that PR, and no later one from the
+ * branch, the install's own, and is said at once (`codehost.pr_changed`, `opened`) as the other changes of the install's own PRs are, so Ship
+ * takes it up whether or not the feed ever announces its opening (a repository first read after the PR opened only baselines it). Asked again, it records again.
+ */
 export async function recordPublication(input: unknown, ctx: HostApi): Promise<Record<string, never>> {
-  const a = z.object({ repo: z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/), branch: z.string().min(1).max(255) }).parse(input);
-  await ctx.db.query("insert into pr_publications (repo, branch) values ($1, $2) on conflict do nothing", [a.repo.toLowerCase(), a.branch]);
+  const a = z.object({ repo: z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/), branch: z.string().min(1).max(255), number: z.number().int().positive().optional(), head: z.string().regex(/^[0-9a-f]{40}$/).optional() }).parse(input);
+  const repo = a.repo.toLowerCase();
+  if (a.number === undefined) {
+    await ctx.db.query("insert into pr_publications (repo, branch) values ($1, $2) on conflict (repo, branch) do update set number = null, at = now()", [repo, a.branch]);
+    return {};
+  }
+  await ctx.db.query("insert into pr_publications (repo, branch, number) values ($1, $2, $3) on conflict (repo, branch) do update set number = excluded.number, at = now()", [repo, a.branch, a.number]);
+  const id = `${repo}#${a.number}:opened:${a.branch}`;
+  await ctx.events.append({ kind: PR_CHANGED, sourceId: id, body: { resource: repo, id, kind: PR_CHANGED, url: `https://github.com/${repo}/pull/${a.number}`, data: { number: a.number, subject: `pr:${repo}#${a.number}`, parent: null, change: "opened", head_ref: a.branch, ...(a.head ? { head: a.head } : {}) } } });
   return {};
 }
 

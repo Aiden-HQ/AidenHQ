@@ -36,10 +36,8 @@ test("the App's credential where it is installed; the owner's sign-in where it i
   expect(await h.as("acme/api", "write")).toEqual({ token: "app-token", as: "app" });
   expect(await h.as("acme/other", "write")).toEqual({ token: "owner-token", as: "owner" });
   expect(await h.as("acme/other", "pulls_write")).toEqual({ token: "owner-token", as: "owner" });
-  // An installation that has not accepted a permission does not cover it: the sign-in serves that request.
-  const narrow = host(github({ installed: { "acme/api": { contents: "read", metadata: "read" } } }), { owner: "owner-token" });
-  expect(await narrow.as("acme/api", "write")).toEqual({ token: "owner-token", as: "owner" });
-  expect(await narrow.as("acme/api", "read")).toMatchObject({ as: "app" });
+  // Installed, the App serves it: what its installation has not accepted is GitHub's refusal, never a quiet switch to the sign-in.
+  expect(await host(github({ installed: { "acme/api": { contents: "read", metadata: "read" } } }), { owner: "owner-token" }).as("acme/api", "read")).toMatchObject({ as: "app" });
   // GitHub not connected: a public repository is read with no credential, and nothing is written.
   const none = host(github({}));
   expect(await none.as("acme/other", "read")).toEqual({ token: "", as: "anonymous" });

@@ -17,7 +17,7 @@ export type CodeHost = {
   openPulls(repo: string, branch: string): Promise<OpenPull[]>;
   /**
    * The install's own credential for `access` on `repo`, for the kernel's git and API calls (legacy's `actorFor`): the App where it
-   * is installed and has accepted the permissions, else the owner's own GitHub sign-in, else, for a read, none (a public repository
+   * is installed, else the owner's own GitHub sign-in, else, for a read, none (a public repository
    * needs no credential). Never handed to a box: the box paths use `token`, the App's alone.
    */
   // `owner`: the owner's sign-in first, for a read the App's installation cannot make (a branch's classic protection needs administration).
@@ -192,12 +192,16 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
       const own = await signedIn();
       if (own) return { token: own, as: "owner" };
     }
-    const t = await app.token(repo, PERMISSIONS[access]);
+    // Installed on the repository: the App serves it, and what the installation has not accepted is GitHub's refusal, never a quiet switch to the owner.
+    const t = await mint(repo, PERMISSIONS[access]).catch((e: unknown) => {
+      if (e instanceof NotSetUp) return undefined;
+      throw e;
+    });
     if (t) return { token: t.token, as: "app" };
     const owner = await signedIn();
     if (owner) return { token: owner, as: "owner" };
     if (access === "read" || access === "pulls") return { token: "", as: "anonymous" };
-    throw new Error(`the GitHub App is not installed on ${repo} (or has not accepted ${Object.keys(PERMISSIONS[access]).join(" and ")}), and GitHub is not signed in`);
+    throw new Error(`the GitHub App is not installed on ${repo}, and GitHub is not signed in`);
   };
   return {
     app,

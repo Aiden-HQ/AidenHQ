@@ -139,6 +139,17 @@ test("a PR the kernel opened for the owner's app code is adopted when it opens, 
   expect(await feed(h, event("pull_request.opened", { number: 45, head: "h1" }, { author: "mudit" }))).toEqual([]);
   expect(await rows(h, "select number, state, via, handed_by, task from mod_ship.adoptions where number = 45")).toEqual([{ number: 45, state: "active", via: "task", handed_by: null, task: null }]);
   expect(await rows(h, "select number from mod_ship.watched where number = 45")).toEqual([]);
+  // The code host's word that it opened (the feed may only baseline a repository first read after the PR opened) adopts it, once: the feed's own opening then adds nothing.
+  await h.facts({ published: true, checks: { state: "pending", failing: 0 } });
+  const codehost = (number: number) => ({ ...event("codehost.pr_changed", { number, change: "opened", head: "h1" }, { author: "" }) });
+  expect(await feed(h, codehost(47))).toEqual([]);
+  expect(await rows(h, "select state, via, generation from mod_ship.adoptions where number = 47")).toEqual([{ state: "active", via: "task", generation: 1 }]);
+  expect(await feed(h, event("pull_request.opened", { number: 47, head: "h1" }, { author: "mudit" }))).toEqual([]);
+  expect(await rows(h, "select generation from mod_ship.adoptions where number = 47")).toEqual([{ generation: 1 }]);
+  // Not the install's own: the code host's word alone adopts nothing.
+  await h.facts({ published: false, checks: { state: "pending", failing: 0 } });
+  await feed(h, codehost(48));
+  expect(await rows(h, "select number from mod_ship.adoptions where number = 48")).toEqual([]);
   // The same person's ordinary PR is neither adopted nor spared from the quiet watch.
   await h.facts({ published: false, checks: { state: "pending", failing: 0 } });
   await feed(h, event("pull_request.opened", { number: 46, head: "h1" }, { author: "mudit" }));

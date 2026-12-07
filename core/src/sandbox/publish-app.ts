@@ -23,6 +23,7 @@ const APP_PATH = /^(?!.*(^|\/)\.{1,2}(\/|$))(?!\.git(\/|$))[\w.-]+(\/[\w.-]+)*$/
 const NEW_REPO_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const BRANCH = /^build\/[0-9a-f]{12}$/;
 const TEXT = /^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/;
+const SIGNATURE_RULE = /verified signatures|signed commits|required_signatures/i;
 const WORKFLOWS = /(^|\/)\.github\/workflows\//;
 const WHO = { name: "AidenHQ", email: "aidenhq@users.noreply.github.com" };
 const SEED_MESSAGE = "chore: start from the app starter\n\nWritten by the code host when it created this repository; no agent wrote it.\n";
@@ -63,8 +64,8 @@ export type PublishDeps = {
   agentsOrgs(): string[];
   productRepo(): string | undefined;
   instanceRepo(): string | undefined;
-  /** Told the branch before its pull request opens, so the code host knows a PR from it is the install's own (what Ship adopts); throws when it could not record it. */
-  published(repo: string, branch: string): Promise<void>;
+  /** Told the branch before its pull request opens, so the code host knows a PR from it is the install's own (what Ship adopts), and the PR's number (and head) once it is open; throws when it could not record it. */
+  published(repo: string, branch: string, opened?: { number: number; head?: string }): Promise<void>;
   /** The app starter and its digest, as the applied product holds them. */
   starter(): { seed: string; files: AppFiles } | Refusal;
 };
@@ -194,6 +195,8 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
     if (await d.pulls.requiresSignatures(a.repo, def)) return signedSeed(a, head, def, seed, s.files);
     const landed = await land(a.repo, seed, def, await tokenFor(a.repo, [...s.files.keys()]), head);
     if ("ok" in landed) return seed;
+    // A rule nothing could read beforehand (classic protection, without administration) is GitHub's own answer to the unsigned push: the signed way then.
+    if ("failed" in landed && SIGNATURE_RULE.test(landed.failed)) return signedSeed(a, head, def, seed, s.files);
     return "unknown" in landed ? landed : refuse("seed_failed", `the starter could not be pushed to ${a.repo}'s ${def}: ${landed.failed}`);
   }
 
@@ -243,20 +246,23 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
         // Recorded before the pull request exists: no event for it can reach Ship ahead of its record, and a retry records again.
         await d.published(a.repo, a.branch);
         const pr = await d.pulls.open(a.repo, { branch: a.branch, base: def, title: a.title, body: a.body });
+        // Confirmed: the number is what makes it the install's own, and Ship is told at once. A failure leaves the pull request open and the branch recorded: the retry confirms it.
+        await d.published(a.repo, a.branch, { number: pr.number, head: commit });
         // An earlier proposal's open pull request on this repository is superseded by this one; one that can't be closed doesn't undo it.
         await d.pulls.supersede(a.repo, pr.number).catch(() => undefined);
         return { outcome: "delivered", result: { repo: a.repo, branch: a.branch, commit, number: pr.number, url: pr.url } };
       } catch (e) {
-        // The branch stands; the owner's Claude proposes again and the pull request opens.
-        return { outcome: "unknown", why: `the branch ${a.branch} is pushed, but its pull request could not be opened: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}` };
+        // The branch stands; the owner's Claude proposes again and the pull request opens (or is recorded).
+        return { outcome: "unknown", why: `the branch ${a.branch} is pushed, but its pull request could not be opened and recorded: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}` };
       }
     },
     /** Delivered once a pull request into this repository is open from the branch. */
     async status(a: PublishArgs): Promise<{ state: "delivered"; result: unknown } | "unknown"> {
       const open = (await d.codeHost.openPulls(a.repo, a.branch).catch(() => [])).filter((p) => same(p.repo, a.repo));
       if (!open.length) return "unknown";
-      // An open pull request that was never recorded (a lost answer after it opened) is recorded now.
-      return (await d.published(a.repo, a.branch).then(() => true, () => false)) ? { state: "delivered", result: { repo: a.repo, branch: a.branch, number: open[0]?.number } } : "unknown";
+      // An open pull request whose number was never recorded (a lost answer after it opened) is recorded now.
+      const number = open[0]?.number;
+      return number !== undefined && (await d.published(a.repo, a.branch, { number }).then(() => true, () => false)) ? { state: "delivered", result: { repo: a.repo, branch: a.branch, number: open[0]?.number } } : "unknown";
     },
   };
 }
@@ -330,7 +336,8 @@ export function githubPulls(d: { codeHost: Pick<CodeHost, "as">; fetchImpl?: typ
       if (classic.status === 404 || planLimited(classic)) return false;
       const on = z.looseObject({ enabled: z.boolean() }).safeParse(classic.json);
       if (on.success) return on.data.enabled;
-      if (classic.status === 403) return false;
+      // A refusal for want of administration says nothing of the rule (GitHub's own answer to an unsigned push does); a rate limit says nothing at all.
+      if (classic.status === 403 && !/rate limit|abuse/i.test(Problem.safeParse(classic.json).data?.message ?? "")) return false;
       throw unsaid("branch protection", classic);
     },
     async commitOnBranch(repo, o) {
