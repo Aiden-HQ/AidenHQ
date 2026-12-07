@@ -16,6 +16,33 @@ export const STATUS_TOOL = "aidenhq_status";
 /** The reserved read tool that names the account the adapter is signed in as now: `{ account: string | null }`. */
 export const ACCOUNT_TOOL = "aidenhq_account";
 export const AccountAnswer = z.strictObject({ account: z.string().nullable() });
+// Pairing: how the owner links their own account to an adapter (a QR scanned in the vendor's app, a code typed there, a
+// two-step password). The adapter owns the vendor's session; the kernel only relays these calls, so a login code or
+// password goes to the adapter and nowhere else. They are reserved tool names, never in a manifest's tool lists, so no agent reaches them.
+export const PAIR_START_TOOL = "aidenhq_pair_start";
+export const PAIR_STATUS_TOOL = "aidenhq_pair_status";
+export const PAIR_SUBMIT_TOOL = "aidenhq_pair_submit";
+export const PAIR_CANCEL_TOOL = "aidenhq_pair_cancel";
+/** The adapter signs the account out at the vendor and forgets the session. */
+export const UNPAIR_TOOL = "aidenhq_unpair";
+/** What the owner is to do next: scan `value` as a QR code, type `value` in the vendor's app, or give the password. */
+export const PairStep = z.strictObject({ kind: z.enum(["qr", "code", "password_needed"]), value: z.string().max(4096).optional(), label: z.string().max(200).optional(), hint: z.string().max(200).optional() });
+export type PairStep = z.infer<typeof PairStep>;
+/** `phone`: link by a code typed in the vendor's app for this number, instead of a QR code. */
+export const PairStartArgs = z.strictObject({ phone: z.string().min(1).max(20).optional() });
+/** `expires_in` seconds the step stays good, `interval` seconds between status reads. */
+export const PairStarted = PairStep.extend({ expires_in: z.number().int().positive().optional(), interval: z.number().int().positive().optional() });
+export type PairStarted = z.infer<typeof PairStarted>;
+export const PairStatus = z.strictObject({
+  state: z.enum(["waiting", "linked", "failed"]),
+  /** While waiting: the current step (a QR code refreshes; after a wrong password the step asks again and `why` says so). */
+  step: PairStep.optional(),
+  /** Once linked: the same account `aidenhq_account` answers. */
+  account: z.string().optional(),
+  why: z.string().max(500).optional(),
+});
+export type PairStatus = z.infer<typeof PairStatus>;
+export const PairSubmitArgs = z.strictObject({ value: z.string().min(1).max(256) });
 /** How long an authorization stays valid, in milliseconds. */
 export const SEND_AUTH_TTL_MS = 300_000;
 // Room for every field at its limit, the signature in 4-byte characters, after base64url.
@@ -274,4 +301,34 @@ export function bearerOk(header: string | null | undefined, key: string): boolea
   if (!key || !header?.startsWith("Bearer ")) return false;
   const h = (s: string) => createHash("sha256").update(s).digest();
   return timingSafeEqual(h(header.slice(7)), h(key));
+}
+
+/** The queue's table, for the adapter's store to create (`db.exec(UPDATES_TABLE)`): one definition for every adapter. */
+export const UPDATES_TABLE = "create table if not exists updates (seq integer primary key autoincrement, body text not null)";
+
+/**
+ * The adapter's update queue for the module's source, in the adapter's own SQLite file: ingest `push`es normalized updates, the
+ * `<service>_updates` tool answers `page(after, limit)`. The cursor is the last seq a page ended at. A source passes it back only after
+ * the kernel committed it, so a read with `after` is also the acknowledgement and rows up to it go; a repeat read answers the same page.
+ * Seqs are never reused (AUTOINCREMENT), so a cursor never points at other rows; one ahead of anything the queue held (its file was
+ * replaced) answers `reset` and the source starts over.
+ */
+export function updateFeed(db: DatabaseSync) {
+  const q = {
+    add: db.prepare("insert into updates (body) values (?)"),
+    trim: db.prepare("delete from updates where seq <= ?"),
+    page: db.prepare("select seq, body from updates where seq > ? order by seq limit ?"),
+    head: db.prepare("select coalesce((select seq from sqlite_sequence where name = 'updates'), 0) as head"),
+  };
+  const Row = z.object({ seq: z.number(), body: z.string() });
+  return {
+    push: (update: unknown): void => void q.add.run(JSON.stringify(update)),
+    page(after: number, limit: number): { updates: unknown[]; next: string; reset?: true } {
+      const head = z.object({ head: z.number() }).parse(q.head.get()).head;
+      if (after > head) return { updates: [], next: String(head), reset: true };
+      q.trim.run(after);
+      const rows = z.array(Row).parse(q.page.all(after, limit));
+      return { updates: rows.map((r) => ({ seq: r.seq, ...z.record(z.string(), z.unknown()).parse(JSON.parse(r.body)) })), next: String(rows.at(-1)?.seq ?? after) };
+    },
+  };
 }

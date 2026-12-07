@@ -1,0 +1,213 @@
+import { z } from "@aidenhq/core-sdk";
+
+// The merge rule, ported from legacy merge-gate.ts `decide` (the merge queue's path) and aidenhq-sdk/checks.ts: whether a
+// PR merges now, from GitHub's view of it (graphql/merge_state.graphql). Pure: no I/O. A PR merges only when it is open on
+// the default branch, at the head the caller bound, every named check is green on that head (each name by its newest run,
+// as branch protection judges it), code review's verdict passes that head (its `review:gate`, through the kernel), and
+// GitHub can merge it.
+// Anything else waits or fails with the reason; nothing here updates, rebases or re-runs. Missing evidence (no checks, a
+// truncated page of checks, the aggregate gate not yet on the head) never counts as passing.
+
+/** Legacy code review's commit status: a mirror for people, never a check here (the verdict comes from `review:gate`). */
+const REVIEW_STATUS = "aidenhq/review";
+/** Code review's verdict on the head; `unchecked` judges only GitHub's side (it never makes a merge). */
+export type Review = { verdict: "pass" } | { verdict: "wait"; reasons: string[] } | "unchecked";
+/** What `decide` says of a PR that merges on GitHub's side when code review was not asked. */
+export const UNCHECKED = "code review's verdict was not asked";
+/** The aggregate check a repository's CI may end with (the product's `ci-required`). */
+const GATE_CHECK = "ci-required";
+/** The label that holds a PR from every automatic merge. */
+const HOLD_LABEL = "ship:stop";
+/** How long after the head's last check GitHub's BLOCKED may still be its merge state catching up. */
+const SETTLE_MS = 2 * 60_000;
+
+const Node = z.looseObject({
+  __typename: z.string().optional(),
+  databaseId: z.number().nullish(),
+  name: z.string().nullish(),
+  status: z.string().nullish(),
+  conclusion: z.string().nullish(),
+  startedAt: z.string().nullish(),
+  completedAt: z.string().nullish(),
+  context: z.string().nullish(),
+  state: z.string().nullish(),
+  description: z.string().nullish(),
+  createdAt: z.string().nullish(),
+});
+type Node = z.infer<typeof Node>;
+const Rollup = z.looseObject({ contexts: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(Node) }) }).nullish();
+type Rollup = z.infer<typeof Rollup>;
+
+export const MergeState = z.looseObject({
+  repository: z
+    .looseObject({
+      defaultBranchRef: z.looseObject({ name: z.string() }).nullish(),
+      squashMergeAllowed: z.boolean().optional(),
+      mergeCommitAllowed: z.boolean().optional(),
+      rebaseMergeAllowed: z.boolean().optional(),
+      pullRequest: z
+        .looseObject({
+          number: z.number(),
+          state: z.string(),
+          isDraft: z.boolean().optional(),
+          isCrossRepository: z.boolean().optional(),
+          headRefName: z.string().optional(),
+          headRefOid: z.string(),
+          baseRefName: z.string(),
+          mergeStateStatus: z.string().nullish(),
+          reviewDecision: z.string().nullish(),
+          mergeCommit: z.looseObject({ oid: z.string(), message: z.string() }).nullish(),
+          labels: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ name: z.string() })) }).nullish(),
+          latestOpinionatedReviews: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ state: z.string() })) }).nullish(),
+          files: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }), nodes: z.array(z.looseObject({ path: z.string(), changeType: z.string().nullish() })) }).nullish(),
+          commits: z.looseObject({ nodes: z.array(z.looseObject({ commit: z.looseObject({ statusCheckRollup: Rollup }) })) }).nullish(),
+          baseRef: z.looseObject({ target: z.looseObject({ statusCheckRollup: Rollup.optional() }).nullish() }).nullish(),
+        })
+        .nullish(),
+    })
+    .nullish(),
+});
+export type MergeState = z.infer<typeof MergeState>;
+type Pr = NonNullable<NonNullable<MergeState["repository"]>["pullRequest"]>;
+
+type Check = { name: string; status: string | null; kind: "run" | "status"; rank?: number; ok: boolean; success: boolean; pending: boolean; skipped: boolean; at?: string };
+
+const PASS = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
+const PENDING = new Set(["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"]);
+const kindOf = (n: Node): "run" | "status" => (n.__typename === "CheckRun" ? "run" : "status");
+const statusOf = (n: Node): string | null => (kindOf(n) === "run" ? (n.status === "COMPLETED" ? (n.conclusion ?? null) : "PENDING") : (n.state ?? null));
+const time = (v: string | null | undefined) => {
+  const t = Date.parse(v ?? "");
+  return Number.isNaN(t) ? undefined : t;
+};
+// A context's place in its name's history (higher is later): a run's id, else its start (never completion: a cancelled
+// run finishes after its replacement starts); a status's creation. Never the rollup's node order.
+const rankOf = (n: Node): number | undefined => (kindOf(n) === "status" ? time(n.createdAt) : (n.databaseId ?? time(n.startedAt) ?? time(n.completedAt)));
+
+const rollupOf = (pr: Pr): Rollup => pr.commits?.nodes[0]?.commit.statusCheckRollup;
+
+/** Every context in a rollup as a named check; `ok` counts neutral and skipped as passed, `success` only success. */
+function contextChecks(rollup: Rollup): Check[] {
+  return (rollup?.contexts.nodes ?? []).flatMap((n) => {
+    const name = n.name ?? n.context;
+    if (!name) return [];
+    const status = statusOf(n);
+    const rank = rankOf(n);
+    const at = n.completedAt ?? n.createdAt;
+    return [{ name, status, kind: kindOf(n), ...(rank === undefined ? {} : { rank }), ...(at ? { at } : {}), ok: status !== null && PASS.has(status), success: status === "SUCCESS", pending: status === null || PENDING.has(status), skipped: status === "SKIPPED" }];
+  });
+}
+
+/** One judgement per name and kind: each name's newest run and newest status (a tie, or one with no rank, all stay, so the worst counts). */
+function latestChecks(checks: Check[]): Check[] {
+  const out: Check[] = [];
+  const groups = new Map<string, { top: number; items: Check[] }>();
+  for (const c of checks) {
+    if (c.rank === undefined) {
+      out.push(c);
+      continue;
+    }
+    const key = `${c.kind}\u0000${c.name}`;
+    const g = groups.get(key);
+    if (!g) groups.set(key, { top: c.rank, items: [c] });
+    else if (c.rank > g.top) groups.set(key, { top: c.rank, items: [c] });
+    else if (c.rank === g.top) g.items.push(c);
+  }
+  for (const g of groups.values()) out.push(...g.items);
+  return out;
+}
+
+/** The aggregate gate reporting it judged nothing: skipped or cancelled. GitHub counts a skip as a pass; nothing here does. */
+const gateJudgedNothing = (c: Check) => c.name === GATE_CHECK && (c.status === "SKIPPED" || c.status === "CANCELLED");
+
+/** The runs that judged the head: a gate's skip or cancellation judged nothing, and a skip never replaces a real result of its name. */
+function judgedRuns(checks: Check[]): Check[] {
+  const real = new Set(checks.filter((c) => !c.skipped).map((c) => c.name));
+  return checks.filter((c) => !gateJudgedNothing(c) && !(c.skipped && real.has(c.name)));
+}
+
+function judgedCheck(checks: Check[], name: string): Check | undefined {
+  const judged = latestChecks(judgedRuns(checks.filter((c) => c.name === name)));
+  if (judged.length) return judged.find((c) => !c.ok && !c.pending) ?? judged.find((c) => c.pending) ?? judged[0];
+  return latestChecks(checks.filter((c) => c.name === name)).find((c) => c.pending);
+}
+
+const IMAGE_FILE = /(^|\/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$/i;
+/** `image-scan` skipped on a PR that changes an image definition, or whose file list was cut: nothing was scanned. */
+function skippedImageScan(pr: Pr): boolean {
+  const reports = contextChecks(rollupOf(pr)).filter((c) => c.name === "image-scan");
+  const real = reports.filter((c) => c.status === "SUCCESS");
+  if (!latestChecks(real.length ? real : reports).some((c) => c.skipped)) return false;
+  if (!pr.files || pr.files.pageInfo.hasNextPage) return true;
+  return pr.files.nodes.some((f) => IMAGE_FILE.test(f.path) && f.changeType !== "DELETED");
+}
+
+const names = (r: Rollup) => (r?.contexts.nodes ?? []).map((n) => n.name ?? n.context);
+
+/** The merge method: squash, then merge commit, then rebase, as the repository allows. */
+function mergeMethod(s: MergeState): "squash" | "merge" | "rebase" | undefined {
+  const r = s.repository;
+  if (r?.squashMergeAllowed) return "squash";
+  if (r?.mergeCommitAllowed) return "merge";
+  if (r?.rebaseMergeAllowed) return "rebase";
+  return undefined;
+}
+
+type Decision = { do: "merge"; method: "squash" | "merge" | "rebase" } | { do: "done" | "wait" | "fail"; why: string };
+
+/** The one readiness rule for a merge at `head`. `now` reads GitHub's BLOCKED as still settling just after the last check. */
+export function decide(s: MergeState, head: string, now: number, review: Review): Decision {
+  const pr = s.repository?.pullRequest;
+  if (!pr) return { do: "fail", why: "not found on GitHub" };
+  if (pr.state === "MERGED") return pr.headRefOid === head ? { do: "done", why: "already merged" } : { do: "fail", why: `merged by someone else at \`${pr.headRefOid.slice(0, 12)}\`, not the asked head` };
+  if (pr.state !== "OPEN") return { do: "fail", why: "closed" };
+  const def = s.repository?.defaultBranchRef?.name;
+  if (!def || pr.baseRefName !== def) return { do: "fail", why: `based on \`${pr.baseRefName}\`, not the default branch \`${def ?? "?"}\`: retarget it and ask for its merge again` };
+  if (pr.headRefOid !== head) return { do: "fail", why: `its head moved (now \`${pr.headRefOid.slice(0, 12)}\`): ask for its merge at the new head once its checks are green` };
+  if (pr.latestOpinionatedReviews?.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 reviews on it, so a change request can't be ruled out" };
+  if (pr.reviewDecision === "CHANGES_REQUESTED" || (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "CHANGES_REQUESTED")) return { do: "fail", why: "changes are requested on it" };
+  if (pr.isDraft) return { do: "fail", why: "it is a draft" };
+  if (pr.labels?.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 labels on it, so a hold can't be ruled out" };
+  if ((pr.labels?.nodes ?? []).some((l) => l.name === HOLD_LABEL)) return { do: "wait", why: `it carries the \`${HOLD_LABEL}\` label: merged once the label is removed` };
+  const rollup = rollupOf(pr);
+  if (rollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its head, so not all of them can be read" };
+  const all = contextChecks(rollup).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status"));
+  // The base is read only to tell whether an aggregate gate is still to come on a head that lacks it.
+  if (!all.some((c) => c.name === GATE_CHECK) && pr.baseRef?.target?.statusCheckRollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its base, so its aggregate gate can't be ruled out" };
+  // The base's rollup has the aggregate gate and the head's does not yet: its jobs are still running.
+  const gateComing = names(pr.baseRef?.target?.statusCheckRollup).includes(GATE_CHECK) && !all.some((c) => c.name === GATE_CHECK);
+  const named = latestChecks(judgedRuns(all));
+  if (!named.length) return { do: "wait", why: "no checks on its head yet" };
+  // Check names are set by whoever can push to the repo: counted, never quoted.
+  const red = named.filter((c) => !c.ok && !c.pending);
+  if (red.length) return { do: "fail", why: `${red.length} check(s) failed on its head` };
+  if (gateComing || named.some((c) => c.pending)) return { do: "wait", why: "checks are still running on its head" };
+  if (all.some((c) => c.name === GATE_CHECK) && !judgedCheck(all, GATE_CHECK)) return { do: "wait", why: "the aggregate that judged its head was superseded; waiting for the run that replaces it (`ci-required`)" };
+  if (skippedImageScan(pr)) return { do: "fail", why: "it changes an image but its image-scan check was skipped" };
+  if (review !== "unchecked" && review.verdict === "wait") return { do: "wait", why: `code review: ${review.reasons.join("; ").replace(/`/g, "'").slice(0, 400) || "its verdict on this head is not in yet"}` };
+  const method = mergeMethod(s);
+  if (!method) return { do: "fail", why: "the repository allows no merge method" };
+  switch (pr.mergeStateStatus) {
+    case "CLEAN":
+    case "HAS_HOOKS":
+    // Only an advisory context isn't green: every named one is, above.
+    case "UNSTABLE":
+      return review === "unchecked" ? { do: "wait", why: UNCHECKED } : { do: "merge", method };
+    case "DIRTY":
+      return { do: "fail", why: `it conflicts with \`${def}\`: merge \`${def}\` into it and ask for its merge again` };
+    case "BEHIND":
+      return { do: "fail", why: `it is behind \`${def}\`: merge \`${def}\` into it and ask for its merge again` };
+    case "BLOCKED": {
+      const landed = Math.max(0, ...(rollup?.contexts.nodes ?? []).map((c) => time(c.completedAt ?? c.createdAt) ?? 0));
+      if (now - landed < SETTLE_MS) return { do: "wait", why: "GitHub is still working out whether it can merge" };
+      return { do: "fail", why: "GitHub won't merge it (blocked by a branch rule)" };
+    }
+    default:
+      return { do: "wait", why: "GitHub is still working out whether it can merge" };
+  }
+}
+
+/** A PR head's checks by name as the merge rule judges them (each name's newest run that judged the head), as pr_state shows them. */
+export function checksOf(pr: Pr): { name: string; status: string | null }[] {
+  return latestChecks(judgedRuns(contextChecks(rollupOf(pr)).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status")))).map((c) => ({ name: c.name, status: c.status }));
+}

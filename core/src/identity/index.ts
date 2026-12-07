@@ -4,7 +4,7 @@ import { z } from "zod";
 import { refuse, UserId, WorkspaceId, type AttemptId, type Refusal, type SandboxId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { cookiesOf, makeAuth, makeOauth, type Oauth } from "./auth.ts";
-import { agentTokens, capTokens, sandboxTokens, type AgentTokenClaims, type CapClaims } from "./tokens.ts";
+import { agentTokens, capTokens, inviteTokens, sandboxTokens, type AgentTokenClaims, type CapClaims } from "./tokens.ts";
 
 export { capTokens };
 
@@ -13,6 +13,7 @@ export type Identity = ReturnType<typeof createIdentity>;
 type SignInBody = { email: string; password: string } & ({ totp: string } | { backupCode: string });
 
 const PAIR_MS = 10 * 60_000;
+const INVITE_MS = 72 * 3600_000;
 // Failed sign-ins and enrolments per email before further tries are refused unchecked, within the window.
 const TRIES = { max: 10, windowMs: 15 * 60_000 };
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -36,6 +37,7 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
   const tokens = agentTokens(secret("agent_token_key"));
   const caps = capTokens(secret("agent_token_key"));
   const boxes = sandboxTokens(secret("agent_token_key"));
+  const invites = inviteTokens(secret("agent_token_key"));
 
   const userRow = async (id: UserId) => {
     const { rows } = await store.pool.query(
@@ -188,6 +190,55 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
         if (err instanceof Error && "constraint" in err && err.constraint === "users_email_key") return refuse("email_taken", "that email already has an account");
         throw err;
       }
+    },
+
+    // The password step alone, limited like a sign-in: whether the password is right and whether the account already has a
+    // confirmed authenticator. No session is kept. First run uses it to resume a half-finished account.
+    checkPassword: (b: { email: string; password: string }): Promise<{ enrolled: boolean } | Refusal> => serial(b.email, bad(), async (key) => {
+      if (!(await begin(key, b.password))) return bad();
+      const p = await password(b.email, b.password);
+      if (!p) return bad();
+      await signOut(p.cookie);
+      fails.delete(key);
+      return { enrolled: p.enrolled };
+    }),
+
+    // An account's lost authenticator: its sessions end, its authenticator and backup codes go, and the sign-in lockout lifts. It
+    // cannot sign in until it enrols again (a setup link bound to its email does that).
+    /** Lifts an account's sign-in lockout in this process (a recovery link presented to the running kernel does it, since a CLI's own
+     * instance cannot reach this one's counters). */
+    liftLockout(email: string): void {
+      fails.delete(email.toLowerCase());
+    },
+
+    async resetAuthenticator(email: string): Promise<boolean> {
+      const key = email.toLowerCase();
+      const id = await store.tx(async (tx) => {
+        const { rows } = await tx.query("select id from core.users where email = $1 for update", [key]);
+        if (!rows[0]) return undefined;
+        const user = UserId.parse(rows[0].id);
+        await tx.query(`delete from auth.session where "userId" = $1`, [user]);
+        await tx.query(`delete from auth.two_factor where "userId" = $1`, [user]);
+        await tx.query("update core.users set two_factor_enabled = false, updated_at = now() where id = $1", [user]);
+        return user;
+      });
+      fails.delete(key);
+      return id !== undefined;
+    },
+
+    // A link for one address to become a member: its holder picks their own name and password, once, within three days.
+    invite(ws: WorkspaceId, email: string, now = Date.now()): { code: string; expires: string } | Refusal {
+      if (!z.email().safeParse(email).success) return refuse("invalid_email", "that is not an email address");
+      const until = now + INVITE_MS;
+      return { code: invites.mint({ workspace: ws, email: email.toLowerCase(), until }), expires: new Date(until).toISOString() };
+    },
+
+    async acceptInvite(ws: WorkspaceId, code: string, b: { name: string; password: string }, now = Date.now()): Promise<UserId | Refusal> {
+      const claim = invites.read(code);
+      if (!claim || claim.workspace !== ws || claim.until < now) return refuse("invalid_invite", "this invitation is wrong or has expired");
+      // A spent invitation is refused before any password hashing, and the hashing shares sign-in's bound.
+      if (await exists(claim.email)) return refuse("email_taken", "that email already has an account");
+      return bounded(async () => this.signUp(claim.workspace, { email: claim.email, ...b }, "member"));
     },
 
     // Starts enrolment; the first signIn with a code from this authenticator confirms it. Refused once one is confirmed.
@@ -361,6 +412,8 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     async pairDevice(code: string, name: string): Promise<{ deviceKey: string } | Refusal> {
       const deviceKey = `ahqd_${randomBytes(32).toString("base64url")}`;
       const paired = await store.tx(async (tx) => {
+        // The person's row first, as a disable takes it, so the two never wait on each other in opposite orders.
+        await tx.query("select 1 from core.users u join core.pair_codes p on u.workspace_id = p.workspace_id and u.id = p.user_id where p.code_hash = $1 for share of u", [sha256(code)]);
         const { rows } = await tx.query(
           `update core.pair_codes p set used_at = now() from core.users u
            where p.code_hash = $1 and p.used_at is null and p.expires_at > now() and u.workspace_id = p.workspace_id and u.id = p.user_id and u.disabled_at is null
@@ -382,6 +435,15 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
         [sha256(key)],
       );
       return rows[0] === undefined ? undefined : DeviceRow.parse(rows[0]);
+    },
+
+    /** Everything an account holds, ended inside the caller's transaction: its sessions, MCP tokens, devices and unused pairing codes. */
+    async revokeAll(tx: Tx, ws: WorkspaceId, user: UserId): Promise<void> {
+      await tx.query(`delete from auth.session where "userId" = $1`, [user]);
+      await tx.query(`delete from auth.oauth_access_token where "userId" = $1`, [user]);
+      await tx.query(`delete from auth.oauth_refresh_token where "userId" = $1`, [user]);
+      await tx.query("update core.devices set revoked_at = now() where workspace_id = $1 and user_id = $2 and revoked_at is null", [ws, user]);
+      await tx.query("delete from core.pair_codes where workspace_id = $1 and user_id = $2 and used_at is null", [ws, user]);
     },
 
     async revokeDevice(ws: WorkspaceId, id: string): Promise<void> {

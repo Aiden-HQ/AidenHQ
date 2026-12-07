@@ -12,15 +12,17 @@ requires:
 worker:
   entry: src/main.ts
 migrations: true
-# A job log's pre-signed download (fetched with no credential), and GitHub's GraphQL reads as the module's own documents.
+# A job log's pre-signed download (fetched with no credential), the github source's REST reads, and GitHub's GraphQL
+# reads as the module's own documents.
 http:
   hosts:
     - "*.actions.githubusercontent.com"
     - "*.blob.core.windows.net"
+    - api.github.com
   read_posts:
     - host: api.github.com
       path: /graphql
-      graphql: [project_read, project_meta, issue_closer, review_threads, issue_edited, comment_edits]
+      graphql: [project_read, project_meta, issue_closer, review_threads, boards, board_items, pr_window, pr_reviews, pr_timeline, pr_comments, pr_threads, pr_files, pr_checks, commits, releases, deployments, merge_state, branch_prs, issue_edited, comment_edits]
 connections:
   github:
     transport:
@@ -57,6 +59,7 @@ connections:
         - github_search_issues
         - github_job_log
         - github_pr_files
+        - pr_state
         - github_pr_threads
         - github_product_issue_status
         - github_maintained_repos
@@ -65,8 +68,15 @@ connections:
         - github_decision_comment
         - github_repo_tree
         - github_repo_file
-      write: []
+      write:
+        - pr_open
+        - pr_update
+        # A commit status (code review's aidenhq/review): reversible, set again by the next verdict.
+        - github_commit_status
       destructive:
+        - pr_merge
+        - pr_close
+        - branch_delete
         - github_issue_comment
         - github_issue_create
         - github_issue_update
@@ -90,7 +100,77 @@ connections:
         github_issue_label: none
         github_issue_state: none
         github_pr_thread_reply: none
+    # A merge GitHub refuses as not mergeable (405) or at another head (409) changed nothing.
+    no_effect:
+      - status: [405]
+        error: Pull Request is not mergeable
+        doc: https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request
+      - status: [409]
+        error: Head branch was modified
+        doc: https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request
+      # A PR GitHub won't create (no commits between the branches, or one already open) creates nothing.
+      - status: [422]
+        error: No commits between|A pull request already exists
+        doc: https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request
     sends:
+      pr_open:
+        recheck: true
+        signs: body
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/pulls
+          content: { arg: body, at: /body }
+          member:
+            - { arg: head, at: /head }
+            - { arg: base, at: /base }
+            - { arg: title, at: /title }
+          only: { body: [title, head, base, body, draft] }
+      pr_update:
+        recheck: true
+        signs: body
+        verify:
+          format: json
+          routes:
+            - PATCH /repos/[^/]+/[^/]+/pulls/\d+
+          content: { arg: body, at: /body }
+          member:
+            - { arg: title, at: /title }
+            - { arg: base, at: /base }
+          only: { body: [title, body, base] }
+      pr_merge:
+        recheck: true
+        none: merges a pull request at the head it names; its commit message is the write's own mark, no text
+        verify:
+          format: json
+          routes:
+            - PUT /repos/[^/]+/[^/]+/pulls/\d+/merge
+          member:
+            - { arg: head, at: /sha, required: true }
+            - { arg: method, at: /merge_method, required: true }
+            - { arg: mark, at: /commit_message, required: true }
+          only: { body: [sha, merge_method, commit_message] }
+          allowed:
+            /sha: ["[0-9a-f]{40}"]
+            /merge_method: [squash, merge, rebase]
+            /commit_message: ["AidenHQ-Merge: [0-9a-f-]{36}"]
+      pr_close:
+        recheck: true
+        none: closes a pull request; it carries no text
+        verify:
+          format: json
+          routes:
+            - PATCH /repos/[^/]+/[^/]+/pulls/\d+
+          only: { body: [state] }
+          fixed:
+            /state: closed
+      branch_delete:
+        recheck: true
+        none: deletes a branch; it carries no text
+        verify:
+          format: json
+          routes:
+            - DELETE /repos/[^/]+/[^/]+/git/refs/heads/.+
       github_issue_comment:
         signs: body
         verify:
@@ -153,6 +233,15 @@ connections:
           only: { body: [query, variables] }
           fixed:
             /query: "mutation($thread: ID!) { resolveReviewThread(input: { threadId: $thread }) { thread { id isResolved } } }"
+      github_commit_status:
+        none: sets a commit status (a state and a short description, no message to anyone)
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/statuses/[0-9a-f]{40}
+          only: { body: [state, context, description] }
+          allowed:
+            /state: [pending, success, failure, error]
       github_rerun_failed:
         none: re-runs a failed CI job; it carries no text
         verify:
@@ -244,6 +333,13 @@ connections:
         - search_users
       write: []
       destructive: []
+# Who owns a branch's open PRs (`codehost:facts`), which the kernel's push gate reads.
+provides: [publish_facts]
+sources:
+  github:
+    connection: github
+    reads:
+      - github_issue_read
 settings:
   # The Maintainer's repos, `{ repos: [ { repo, fixes, triage, features, trusted, … } ] }` (an entry may be a bare owner/name):
   # the Maintainer tools act on these repos only. The Maintainer page proposes changes.
@@ -266,6 +362,24 @@ settings:
     default: []
     writers:
       - owner
+  github_orgs:
+    title: Synced organizations and users
+    doc: "Organizations and users whose issues, pull requests and Projects boards are copied into the warehouse (bulk ingest)."
+    type: array
+    default: []
+    pattern: ^[A-Za-z0-9_.-]{1,100}$
+  github_warehouse_coverage:
+    title: Warehouse coverage
+    doc: "An organization or user (all its repositories but forks and archived ones) or owner/repo whose pull requests, reviews, checks and commits get delivery data. Empty: every repository of the synced organizations."
+    type: array
+    default: []
+    pattern: ^[A-Za-z0-9_.-]{1,100}(/[A-Za-z0-9_.-]{1,100})?$
+  github_repos:
+    title: Watched repositories
+    doc: "Repositories whose pull request, issue and check events the change feed reads, for code review, Ship and the Maintainer."
+    type: array
+    default: []
+    pattern: ^[\w.-]+/[\w.-]+$
   github_oauth_client_id:
     title: OAuth App client ID
     default: Ov23liJ0rnoi7nCmm4FZ

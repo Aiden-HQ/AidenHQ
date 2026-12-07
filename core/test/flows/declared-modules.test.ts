@@ -131,7 +131,7 @@ test("aiden and the researcher load with handbook, skills, prompts and grants", 
   expect(aidenGrants.some((t) => /^(paperclip_tasks|owner_channel|fleet_steward)\./.test(t))).toBe(false);
   expect(await grantsOf("assistant")).toContain("google_workspace.gmail_send");
   // Aiden's settings change is a grant on the core's own tools, held once they are installed.
-  await h.tx((w) => installCoreTools(w.tx, h.ws));
+  await h.tx((w) => installCoreTools(w.tx));
   const cos = h.host.registry.modules.get("chief-of-staff");
   if (!cos) throw new Error("chief-of-staff did not load");
   expect(await h.host.publish(cos)).toEqual({ ok: true });
@@ -151,6 +151,8 @@ test("aiden and the researcher load with handbook, skills, prompts and grants", 
 }, 60_000);
 
 test("daily brief files one task per slot", async () => {
+  // The routine is `skip_if_active`: an earlier test's onboarding brief must be done before a slot files.
+  await h.q("update core.tasks set status = 'done' where title = 'Prepare daily brief' and status <> 'done'");
   const before = (await h.q("select 1 from core.tasks where title = 'Prepare daily brief'")).length;
   const [s] = await h.q("select cron, tz from core.schedules where key = 'chief-of-staff.daily-brief'");
   expect(s).toEqual({ cron: "30 8 * * 1-5", tz: "UTC" });
@@ -158,6 +160,7 @@ test("daily brief files one task per slot", async () => {
   await h.core.pass();
   await h.core.pass();
   expect(await h.q("select 1 from core.tasks where title = 'Prepare daily brief'")).toHaveLength(before + 1);
+  await h.q("update core.tasks set status = 'done' where title = 'Prepare daily brief' and status <> 'done'");
   h.clock.offsetMs = await pastSlot("chief-of-staff.daily-brief");
   await h.core.pass();
   expect(await h.q("select 1 from core.tasks where title = 'Prepare daily brief'")).toHaveLength(before + 2);

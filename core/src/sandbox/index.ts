@@ -1,4 +1,5 @@
 export {
+  checkVerdict,
   CODE_STATUSES,
   codeStatus,
   desiredRun,
@@ -6,6 +7,7 @@ export {
   queuedExpiryMs,
   sandboxStep,
   stopGraceMs,
+  type CheckVerdict,
   type CodeStatus,
   type Completion,
   type DesiredRow,
@@ -19,7 +21,7 @@ export {
 } from "./decide.ts";
 
 export { verifySandboxToken, type SandboxCaller } from "./token.ts";
-export { codeHostFor, githubCodeHost, localCodeHost, repoScope, type CodeHost } from "./codehost.ts";
+export { codeHostFor, githubCodeHost, localCodeHost, repoScope, type CodeHost, type OpenPull } from "./codehost.ts";
 export { gitCache, type GitCache } from "./git.ts";
 export { type GatewayDeps } from "./gateway.ts";
 export { readTools, type ReadTool, type ReadTools } from "./tools.ts";
@@ -28,5 +30,9 @@ export { sandboxRoutes, type SandboxDeps, type SandboxRoute } from "./listener.t
 export { launcherClient, type LauncherClient } from "./client.ts";
 export { CODE, CodeResult, CodeSessionArgs, codeSession, installCodeTools, markUntrusted, openRouterHarness, sandboxIdOf, stopSandbox, type CodeSession, type SessionDeps, type SessionHarness } from "./session.ts";
 export { sandboxRetention, SESSION_LIMITS, startReconciler, type ReconcileDeps } from "./reconcile.ts";
-export { codePush, openPrFacts, type PublishFacts, type PushDeps, type PushScope } from "./push.ts";
+export { checkResult, CheckSpec, runCheck, type CheckRequest, type CheckView } from "./check.ts";
+export { Receipt, resultHash, signReceipt, verifyReceipt, type Binding } from "./receipts.ts";
+export { buildDockerfile, repoImageTag, startPrebuilder, type PrebuildDeps } from "./prebuild.ts";
+export { proposalRefusal, ProposeArgs } from "./propose.ts";
+export { codePush, openPrFacts, publishScopeRefusal, unverifiedFacts, type PublishFacts, type PushDeps, type PushScope } from "./push.ts";
 export { holdAdmits, publishParts, shipRefusal, type Branch, type Part, type PublishState, type Ship, type ShipHold } from "./publish.ts";

@@ -1,0 +1,192 @@
+# Ported from modules/code-review/module.yaml (phase 3b Task 6). The state service is gone: the subscriber below keeps each
+# watched PR's row, risk tier and queued runs in mod_code_review, a review is the `code-review` check (recipe/, copied as it
+# was) whose result the PR reviewer records with `code_review_record`, and the merge rubric (src/rubric.ts, answered by the op
+# `review:gate` and the read tool `code_review_gate`) judges a head from those rows. The repo-review catalog options (skills,
+# tools, deepsec, UI scan) and the board page are later work; the recipes for them are carried in recipe/.
+protocol: 2
+name: code-review
+title: Code review
+description: Reviews pull requests on your repositories, or a whole repository on request, and posts the findings on GitHub. Nothing runs by itself beyond the pull requests of the repositories you list.
+license: MIT
+requires:
+  - github
+connections:
+  code_review:
+    transport:
+      kind: worker
+    returns: untrusted
+    tools:
+      read:
+        - code_review_config
+        # The reviews the gate runs on a change, for an Engineer's self-review.
+        - code_review_combos
+        - code_review_findings
+        # Whether a PR head may merge: the verdict the merge rule and the aidenhq/review status read.
+        - code_review_gate
+      write:
+        # The review check's result, and the post's outcome (the PR reviewer's own work).
+        - code_review_record
+        - code_review_posted
+        # An agent's answer to an open finding (fixed, disputed, by design, won't fix, with a reason): closes it at once.
+        - code_review_resolve
+        # The owner's dismissal of an open finding; no agent is granted it.
+        - code_review_dismiss
+        # A repository audit: one run per lens over the whole tree at one commit.
+        - code_review_audit
+      destructive: []
+    sends:
+      code_review_record:
+        none: records a review in code review's own store; nothing leaves the workspace
+      code_review_posted:
+        none: records where a review was posted in code review's own store; nothing leaves the workspace
+      code_review_resolve:
+        none: records an answer in code review's own store; the reply on GitHub is a separate signed post
+      code_review_dismiss:
+        none: records the owner's dismissal in code review's own store; nothing leaves the workspace
+      code_review_audit:
+        none: queues audit runs in code review's own store; nothing leaves the workspace
+settings:
+  # repos: [{ repo: owner/name, preset: light|standard|thorough, repo_class: critical|standard|sandbox, rules: [{ when?, tier }]
+  # (omitted: the default rules), by_tier: { <skip|trivial|standard|sensitive>: { on_open: [combo], on_push: [combo], push_rounds } },
+  # drafts: false, forks: manual|auto, ignore: [globs], max_nits: 5 }]. Each PR head gets a risk tier from the rules (the first
+  # whose conditions all hold); its tier's combos review it (the preset's, with by_tier over them). A combo is { engine: codex |
+  # claude-code | codegenie | codex-native, model, effort, mandatory }. A mandatory combo's review gates the repo's merges: a PR
+  # merges only once its mandatory combos reviewed the head and none of their important findings is open (fixed, answered, or
+  # dismissed). push_rounds (null: every push) is how many pushes of a PR in a tier get an on_push review; later heads are gated
+  # by the opening review and the findings still open. Read by src/config.ts.
+  code_review:
+    title: Reviewed repos
+    type: object
+    writers:
+      - owner
+    default:
+      repos: []
+# The merge rule asks this module for the review gate (op review:gate), whichever module provides it.
+provides: [review_gate]
+migrations: true
+worker:
+  entry: src/worker.ts
+# The subscriber reads a PR's changed files and sets commit statuses as `review-status`, an agent no task is ever filed for: it
+# reads no untrusted text, so nothing a pull request says can reach its grant.
+calls:
+  as: review-status
+  github: [github_pr_files, github_commit_status]
+# The commit status is written only by this module's own subscriber (the `calls` grant above), never by an agent that reads
+# untrusted pull request text.
+# The module's own event: a head's verdict may have changed, so its aidenhq/review commit status is set again (src/status.ts).
+events:
+  kinds:
+    - code_review.head_changed
+subscribes:
+  code_review:
+    handler: on_head_changed
+    filter:
+      kind:
+        - code_review.head_changed
+  github:
+    handler: on_pull_request
+    filter:
+      kind:
+        - pull_request.opened
+        - pull_request.synchronize
+        - pull_request.ready_for_review
+        - pull_request.converted_to_draft
+        - pull_request.edited
+        - pull_request.closed
+        - pull_request.reopened
+# The PR's head, its tier and its review are one journey, correlated by subject (pr:<repo>#<n>) and head.
+journeys:
+  review:
+    label: Code review
+    start: review.started
+    end: review.ended
+checks:
+  code-review:
+    recipe: recipe
+    argv: [ node, /aidenhq-out/recipe/review.ts ]
+    timeout_min: 180
+    title: the code review
+    # target: pr, or tree (the whole repo at head); the spec carries the merge base, the repo's ignore globs and max_nits, and the
+    # PR's still-open findings (previous*) for a recheck. `result` is the Review JSON.
+    spec: { base: sha, run: text, incremental_from: sha, pr: text, target: text, option: text, lens: text, combo: json, focus: text, previous: json, previous_b: json, previous_c: json, previous_d: json, previous_e: json, previous_f: json, intent: text, threads: text, area: json, area_map: json, unseen: json }
+    model: true
+    result: true
+    keep: true
+  code-review-plan:
+    recipe: recipe
+    argv: [ node, /aidenhq-out/recipe/plan.ts ]
+    timeout_min: 20
+    title: the repo review's area plan
+    spec: { base: sha, run: text, model: text, stacks: json }
+    model: true
+    result: true
+    keep: true
+  code-review-tools:
+    recipe: recipe
+    argv: [ node, /aidenhq-out/recipe/tools.ts ]
+    timeout_min: 180
+    title: the code review tools
+    spec: { base: sha, options: json, run: text }
+    result: true
+  # Runs the repo's code, so it has no `model` line and no model token.
+  code-review-ui:
+    recipe: recipe
+    argv: [ node, /aidenhq-out/recipe/ui.ts ]
+    timeout_min: 60
+    title: the UI design scan
+    spec: { base: sha, run: text, option: text, model: text }
+    result: true
+    keep: true
+  # Reads the capture bundle and runs no repo code.
+  code-review-ui-review:
+    recipe: recipe
+    argv: [ node, /aidenhq-out/recipe/ui-review.ts ]
+    timeout_min: 20
+    title: the UI design review
+    spec: { base: sha, run: text, option: text, model: text, effort: text, ui: input }
+    model: true
+    result: true
+agents:
+  review-status:
+    name: Review status
+    title: Holds the module's own grants on pull request files and commit statuses; no task is ever filed for it.
+    description: The identity the code-review subscriber acts as to read a pull request's changed files and to set the aidenhq/review commit status. It runs no loop and reads no untrusted text.
+    reports_to: chief-of-staff
+    connections:
+      github:
+        - github_pr_files
+        - github_commit_status
+  reviewer-manager:
+    name: Max
+    title: Sets up code review when the owner asks, starts one-off reviews and answers questions on its reviews.
+    description: "Code review's agent: watches repos and sets which combos (engine, model, effort) review them when the owner asks the chief of staff (one reviewed settings change), runs a one-off review of a PR link or a whole repository, posts each review's findings and answers `aiden` questions on its reviews. It never reviews code itself: the review runs in the code-review check's box."
+    reports_to: chief-of-staff
+    teammate:
+      job: PR reviewer
+      sample: "PR #812: 2 findings, one real bug. Fix suggested."
+      face:
+        hair: spiky
+        accessory: glasses
+        body: none
+        skin: 3
+        hair_color: 3
+        palette: 3
+    skills:
+      - tasks.delegate-work
+    connections:
+      apps?:
+        - app_view
+      code_review:
+        - code_review_config
+        - code_review_findings
+        - code_review_gate
+        - code_review_record
+        - code_review_posted
+        - code_review_resolve
+        - code_review_audit
+      github:
+        - github_pr_files
+        - github_pr_threads
+        - github_pr_review
+        - github_issue_comment
+    effort: high

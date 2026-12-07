@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { Cron } from "croner";
 import { z } from "zod";
 import type { Engine } from "../engine/index.ts";
-import { append, lockHead } from "../events/index.ts";
+import { append, lockHead, recordNotice } from "../events/index.ts";
 import { Actor as ActorSchema, AgentId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { authorityOf, isOwnerPrincipal, scopeOf } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
@@ -248,6 +248,9 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
     case "retire_pending":
       await applyPending(w, { agent: fx.agent, task }, { kind: "retire" });
       return;
+    case "notice":
+      await recordNotice(w.tx, w.ws, { source: "core", key: `${task}:${fx.key}`, actor: actor ?? { kind: "system" }, task, notice: fx.notice });
+      return;
     case "event": {
       // A task's end and a reassignment name its number too, for subscribers that track tasks by the number people see;
       // a reassignment also names its new assignee (an agent's key, or the owner) and the task's markers.
@@ -275,6 +278,11 @@ const isWaitName = (w: string): w is `${string}:${string}` => w.includes(":");
 // A7: whether or not the run has started, it is cancelled with its open decisions and parked writes.
 async function supersede(w: W, run: string, why = "reassigned or closed") {
   await w.tx.query("update core.attempts set state = 'superseded', waiting = null, ended_at = $3, why = $4 where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, run, w.now(), why]);
+  await cancelRun(w, run);
+}
+
+/** Cancels a run's engine task, its pending decisions and its parked writes (a supersede, the owner's Stop). */
+export async function cancelRun(w: W, run: string) {
   await w.engine.cancel(w.tx, run);
   await w.tx.query(
     "update core.decisions d set state = 'cancelled' from core.writes x where d.workspace_id = $1 and x.workspace_id = $1 and x.id = d.write_id and x.attempt_id = $2 and d.state = 'pending' and x.wait_task is null",
@@ -340,6 +348,21 @@ async function scopeOfActor(w: W, by: Actor): Promise<string[] | null> {
   const { rows } = await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, by.attempt]);
   const item = z.string().optional().parse(rows[0]?.work_item);
   return item ? scopeOf(w.tx, w.ws, item) : null;
+}
+
+// An enabled agent's chat task, made the first time the owner writes to it: the Board's chat and a channel's both land
+// there. A disabled agent has none to write to.
+export async function chatTask(w: W, agent: AgentId, by: Actor): Promise<TaskId | undefined> {
+  // Only the first message locks the agent's row (to make one chat); later ones take only the task's lock, as runs do.
+  const row = (lock: string) => w.tx.query(`select name, chat_task from core.agents where workspace_id = $1 and id = $2 and enabled ${lock}`, [w.ws, agent]);
+  let { rows } = await row("");
+  if (rows[0] && !rows[0].chat_task) ({ rows } = await row("for update"));
+  if (!rows[0]) return undefined;
+  const current = TaskId.nullable().catch(null).parse(rows[0].chat_task ?? null);
+  if (current) return current;
+  const task = await createTask(w, { title: `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true });
+  await w.tx.query("update core.agents set chat_task = $3 where workspace_id = $1 and id = $2", [w.ws, agent, task]);
+  return task;
 }
 
 export async function createTask(

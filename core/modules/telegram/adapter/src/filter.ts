@@ -1,5 +1,6 @@
 // The chat helpers the read tools share: a chat's kind and notification scope, the mute rule, and a message's text with its entities.
 // (Which messages are stored or wake triage is the source's, not the adapter's.)
+import type { Me } from "./td.js";
 import type * as Td from "./tdlib-types.js";
 import { richFormatted } from "./rich.js";
 
@@ -31,4 +32,19 @@ export function formatted(content: Td.MessageContent): Td.formattedText | undefi
   if (content._ === "messageRichMessage") return richFormatted(content.message);
   const c = content as { text?: Td.formattedText; caption?: Td.formattedText }; // as: only the kinds that carry text or a caption are read
   return content._ === "messageText" ? c.text : c.caption;
+}
+
+// Telegram's service account: it sends login codes. A code read by an agent would let a second session sign in as the owner outside every gate.
+const SERVICE_NOTIFICATIONS = 777000;
+export const fromService = (m: Td.message): boolean => m.sender_id._ === "messageSenderUser" && m.sender_id.user_id === SERVICE_NOTIFICATIONS;
+
+/** The owner's own words: sent by them (TDLib's outgoing flag, or their user id: Saved Messages reports its messages as incoming) and not a forward, whose text is someone else's. */
+export const ownerAuthored = (m: Td.message, me: Me): boolean => !m.forward_info && (m.is_outgoing || (m.sender_id._ === "messageSenderUser" && m.sender_id.user_id === me.user_id));
+
+export function mentionsMe(m: Td.message, me: Me): boolean {
+  if (m.contains_unread_mention) return true;
+  const f = formatted(m.content);
+  if (!f) return false;
+  const names = new Set(me.usernames.map((u) => `@${u.toLowerCase()}`));
+  return f.entities.some((e) => (e.type._ === "textEntityTypeMentionName" && e.type.user_id === me.user_id) || (e.type._ === "textEntityTypeMention" && names.has(f.text.slice(e.offset, e.offset + e.length).toLowerCase())));
 }

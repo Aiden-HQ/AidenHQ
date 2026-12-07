@@ -1,4 +1,5 @@
 import type { Connection } from "@aidenhq/core-sdk";
+import type { PairStarted, PairStatus } from "@aidenhq/core-sdk/adapter";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { Handler, Http } from "../http/index.ts";
@@ -6,7 +7,9 @@ import type { Session } from "../identity/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
+import { ADDED_CALLBACK } from "./added.ts";
 import { ACCOUNT, connectionDir, type CredentialStore } from "./credentials.ts";
+import type { AdapterPairing } from "./adapter-client.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { authorize, deviceStart, devicePoll, discover, exchange, register, revoke, SignInError, type Client, type Pair, type StoredToken } from "./oauth.ts";
@@ -26,9 +29,14 @@ type OAuthDecl = Extract<Extract<Connection["transport"], { kind: "mcp" }>["auth
 type Target = { m: LoadedModule; decl: Decl; oauth: OAuthDecl; mcpUrl?: string; headers?: Record<string, string> };
 
 export type DeviceState = { state: "pending" | "ok" | "ended"; code?: string; verifyUrl?: string; why?: string };
-type StartResult = { url: string; route: Route } | { device: { code: string; verifyUrl: string } };
+type StartResult = { url: string; route: Route } | { device: { code: string; verifyUrl: string } } | { pair: PairStarted };
 export type Signin = {
-  start(connection: string, o: { host: string; account?: string; returnTo?: string; paste?: boolean; groups?: string[] }): Promise<StartResult | Refusal>;
+  // `phone`, for an adapter that links by a code typed in the vendor's app: the number to link.
+  start(connection: string, o: { host: string; account?: string; returnTo?: string; paste?: boolean; groups?: string[]; phone?: string }): Promise<StartResult | Refusal>;
+  // An adapter's pairing in progress: where it stands (recording the account once it is linked), the two-step password, and abandoning it.
+  pairStatus(connection: string): Promise<PairStatus | Refusal>;
+  submit(connection: string, value: string): Promise<{ ok: true } | Refusal>;
+  cancel(connection: string): Promise<{ ok: true } | Refusal>;
   // `connection`, when given (the paste way), must be the sign-in's own: a state for another is left unspent.
   callback(path: string, query: URLSearchParams, connection?: string): Promise<{ ok: true; connection: string; account: string; returnTo?: string } | Refusal>;
   check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }>;
@@ -48,7 +56,7 @@ const RETURN_TO = /^\/(?![/\\])[^\s\\]*$/;
 const StateRow = z.object({ connection: z.string(), account: z.string(), callback_path: z.string(), redirect_uri: z.string(), verifier: z.string(), client_id: z.string(), token_endpoint: z.string(), issuer: z.string(), binding: z.string(), return_to: z.string().nullable(), live: z.boolean() });
 const SavedClient = z.object({ client_id: z.string(), client_secret: z.string().optional(), redirect_uri: z.string(), issuer: z.string() });
 
-export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; registry: Registry; net: NetPolicy; creds: CredentialStore; board?: URL; probe(connection: string, tool: string, args: unknown): Promise<ToolResult>; deviceWaitMs?(interval: number): number }): Signin {
+export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; registry: Registry; net: NetPolicy; creds: CredentialStore; board?: URL; pair?: AdapterPairing; probe(connection: string, tool: string, args: unknown): Promise<ToolResult>; deviceWaitMs?(interval: number): number }): Signin {
   const net = { net: d.net };
   const devices = new Map<string, DeviceState & { cancel(): void }>();
 
@@ -59,7 +67,6 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     const decl = m.manifest.signins?.find((s) => s.connection === connection);
     const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
     if (auth === "none") return refuse("no_signin", `${connection} signs in to nothing`);
-    if ("pairing" in auth) return refuse("not_wired", `${connection} pairs through its adapter's own pairing tool (Task 8)`);
     if ("credential" in auth) return refuse("no_signin", `${connection} signs in through ${auth.credential}: connect that one`);
     if (!("oauth" in auth)) return refuse("paste", `${connection} connects with a pasted key, not a browser sign-in`);
     if (!decl) return refuse("no_signin", `module ${m.name} declares no sign-in for ${connection}`);
@@ -157,6 +164,15 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     const hosts = [...(t.mcpUrl ? [new URL(t.mcpUrl).host] : []), ...(t.m.manifest.connections?.[t.decl.connection]?.hosts ?? [])];
     return hosts.some((h) => hostMatches(h, u.hostname, u.port));
   };
+  // An adapter connection links by its adapter's pairing (`aidenhq_pair_*`): the kernel relays, the adapter holds the vendor's session.
+  const adapterPair = (connection: string): { decl: Decl; pair: AdapterPairing } | Refusal => {
+    const m = d.registry.ownerOf(connection);
+    if (m?.manifest.connections?.[connection]?.transport.kind !== "adapter") return refuse("no_pairing", `${connection} is not linked by pairing`);
+    const decl = m.manifest.signins?.find((s) => s.connection === connection);
+    if (!decl) return refuse("no_signin", `module ${m.name} declares no sign-in for ${connection}`);
+    return d.pair ? { decl, pair: d.pair } : refuse("not_wired", `${connection}'s adapter isn't placed on this install`);
+  };
+  const isAdapter = (connection: string) => d.registry.ownerOf(connection)?.manifest.connections?.[connection]?.transport.kind === "adapter";
   const setProblem = (connection: string, problem: string) => d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "problem", problem }));
 
   const startDevice = async (t: Target, account: string, groups?: string[]): Promise<StartResult | Refusal> => {
@@ -218,8 +234,31 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     return { device: { code: s.userCode, verifyUrl: s.verifyUrl } };
   };
 
+  const pairStatus: Signin["pairStatus"] = async (connection) => {
+    const a = adapterPair(connection);
+    if ("kind" in a) return a;
+    const r = await a.pair.status(connection);
+    // The account the adapter signs writes for is the one the connection records: a writes' account binding reads the same name.
+    if ("state" in r && r.state === "linked" && r.account) {
+      const account = r.account;
+      await d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "connected", account }));
+    }
+    return r;
+  };
+
   return {
     async start(connection, o) {
+      if (isAdapter(connection)) {
+        const a = adapterPair(connection);
+        if ("kind" in a) return a;
+        if (o.account !== undefined && o.account !== "default") return refuse("one_account", `${connection} holds one account`);
+        if (o.phone && !a.decl.phone) return refuse("no_phone", `${connection} links by QR code only`);
+        // A link finished after the Board stopped asking (a closed tab) is recorded now, not refused as "already signed in".
+        const now = await pairStatus(connection);
+        if ("state" in now && now.state === "linked") return refuse("already_linked", `${connection} is linked already${now.account ? ` as ${now.account}` : ""}`);
+        const r = await a.pair.start(connection, o.phone ? { phone: o.phone } : {});
+        return r.kind === "refused" ? r : { pair: r };
+      }
       const t = target(connection);
       if ("kind" in t) return t;
       const account = await accountFor(connection, o.account);
@@ -321,15 +360,27 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       return { ok: true, connection: row.connection, account: row.account, ...(row.return_to ? { returnTo: row.return_to } : {}) };
     },
 
+    pairStatus,
+
+    async submit(connection, value) {
+      const a = adapterPair(connection);
+      return "kind" in a ? a : a.pair.submit(connection, value);
+    },
+
+    async cancel(connection) {
+      const a = adapterPair(connection);
+      return "kind" in a ? a : a.pair.cancel(connection);
+    },
+
     async check(connection) {
       const m = d.registry.ownerOf(connection);
       const c = m?.manifest.connections?.[connection];
       if (!c) return { ok: false, problem: `no loaded module serves ${connection}`, fix: "install or enable the module that provides it" };
       const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
       // A pairing is the adapter's to prove: without its health read nothing here can say it is paired.
-      const pairs = c.transport.kind === "adapter" || (typeof auth === "object" && "pairing" in auth);
+      const pairs = c.transport.kind === "adapter";
       if (pairs && !c.health) return { ok: false, problem: `${connection}'s pairing can't be verified until its adapter attests it`, fix: "pair it from its setup page" };
-      if (auth !== "none" && !("pairing" in auth) && !(await d.creds.get(connection))) {
+      if (auth !== "none" && !(await d.creds.get(connection))) {
         await d.creds.setStatus(connection, "needs_connect");
         return { ok: false, problem: `${connection} is not connected`, fix: "connect it in Settings → Connections" };
       }
@@ -356,18 +407,29 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       const status = stored === "connected" && (await d.creds.unbound(connection)) ? "needs_connect" : stored;
       const t = target(connection);
       const accounts = await d.creds.accounts(connection);
+      // An adapter's pairing is read live and recorded nowhere here: only `pairStatus`, which the Board polls, records a link.
+      const pair = isAdapter(connection) && d.pair ? await d.pair.status(connection) : undefined;
       const signin = "kind" in t ? undefined : await (async () => {
         if (t.oauth.device) return { id: t.decl.id, device: true };
         const route = await routeFor(t, "default", host, false);
         return { id: t.decl.id, callback_path: pathOf(t.decl), via: route.via, why: route.why, ...(route.origin ? { redirect: route.origin + pathOf(t.decl) } : {}) };
       })();
       const devicesNow = [...devices].filter(([k]) => k.startsWith(`${connection}/`)).map(([k, v]) => ({ account: k.slice(connection.length + 1), state: v.state, ...(v.why ? { why: v.why } : {}) }));
-      return { status, problem: rows[0].problem, accounts, ...(signin ? { signin } : {}), ...(devicesNow.length ? { devices: devicesNow } : {}) };
+      return { status, problem: rows[0].problem, accounts, ...(pair && "state" in pair ? { pair } : {}), ...(signin ? { signin } : {}), ...(devicesNow.length ? { devices: devicesNow } : {}) };
     },
 
     async disconnect(connection, which) {
       const m = d.registry.ownerOf(connection);
       if (!m) return refuse("unknown_connection", `no loaded module serves ${connection}`);
+      if (isAdapter(connection)) {
+        const a = adapterPair(connection);
+        if ("kind" in a) return a;
+        // Signed out at the vendor first: a link the adapter could not end stays recorded, so the owner sees it and tries again.
+        const r = await a.pair.unpair(connection);
+        if ("kind" in r) return r;
+        await d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "needs_connect", account: null, forget: true }));
+        return { ok: true };
+      }
       const t = m.manifest.connections?.[connection]?.transport;
       if ((t?.kind === "mcp" || t?.kind === "http") && typeof t.auth === "object" && "credential" in t.auth) return refuse("no_signin", `${connection} signs in through ${t.auth.credential}: disconnect that one`);
       const account = await accountFor(connection, which);
@@ -382,7 +444,9 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       return { ok: true, ...(revoked === undefined ? {} : { revoked }) };
     },
 
-    callbackPaths: () => [...new Set([...d.registry.modules.values()].flatMap((m) => (m.manifest.signins ?? []).map(pathOf)))].sort(),
+    // The owner-added connections' one path is served from the start, so one added later finishes without a restart; an
+    // adapter's pairing returns to no address, so it has no callback to route.
+    callbackPaths: () => [...new Set([ADDED_CALLBACK, ...[...d.registry.modules.values()].flatMap((m) => (m.manifest.signins ?? []).filter((s) => m.manifest.connections?.[s.connection]?.transport.kind !== "adapter").map(pathOf))])].sort(),
     stop() {
       for (const r of devices.values()) r.cancel();
       devices.clear();

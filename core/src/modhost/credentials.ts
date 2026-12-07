@@ -1,12 +1,14 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { canonicalJson, type Connection } from "@aidenhq/core-sdk";
 import { z } from "zod";
+import { append } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Credentials } from "./host-api.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { refresh, StoredToken } from "./oauth.ts";
+import { tooShort } from "./redact.ts";
 import { hasSettingRef, type Registry } from "./registry.ts";
 import { reportStatus } from "./status.ts";
 
@@ -28,6 +30,9 @@ export type CredentialStore = Credentials & {
   // Deletes the account and returns the token it held, so the caller can revoke it at the vendor.
   remove(connection: string, account: string): Promise<StoredToken | undefined>;
   accounts(connection: string): Promise<{ account: string; isDefault: boolean }[]>;
+  // Whether the connection's calls carry a sign-in or key (its own or the one it borrows); false for `auth: none` and
+  // pairing, whose callers name no saved account.
+  signsIn(connection: string): boolean;
   // The destination a token for this connection is bound to; `put` stamps it on every token.
   binding(connection: string): Binding;
   setStatus(connection: string, status: "connected" | "needs_connect", tx?: Tx): Promise<void>;
@@ -58,6 +63,13 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   const borrowers = (connection: string): string[] => {
     const all = d.registry.ownerOf(connection)?.manifest.connections ?? {};
     return [connection, ...Object.keys(all).filter((n) => n !== connection && lender(n) === connection)];
+  };
+
+  // A sign-in saved or removed, logged for each connection that signs with it: the source runner connects or disconnects
+  // that account's sources from it (the status event fires only when the status changes, so a second account's
+  // sign-in, or removing one of several, would go unseen).
+  const accountEvent = async (tx: Tx, connection: string, account: string, signedIn: boolean) => {
+    for (const c of borrowers(connection)) await append(tx, d.ws, { source: "connections", sourceId: `${c}:account:${randomUUID()}`, kind: "connection.account", actor: { kind: "system" }, body: { connection: c, account, signedIn } });
   };
 
   const read = (connection: string, account: string): StoredToken | undefined => {
@@ -98,16 +110,21 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     return { endpoint: c.transport.url, ...(resource ? { resource } : {}), ...(tenant ? { tenant } : {}), ...(kind ? { auth: kind } : {}) };
   };
   // A token saved for another destination or auth kind reads as signed out: it never reaches an endpoint it wasn't
-  // issued for.
+  // issued for. So does a pasted key saved before keys had a floor: it could not be redacted from vendors' answers.
   const bound = (connection: string, t: StoredToken) => {
     const b = binding(connection);
+    const c = connOf(connection);
+    const auth = c ? authOf(c) : "none";
+    if (typeof auth === "object" && !("oauth" in auth) && tooShort(t.access_token)) return false;
     return t.endpoint === b.endpoint && t.resource === b.resource && t.tenant === b.tenant && t.auth === b.auth;
   };
 
-  // Every connection that signs with this one's credentials reports the same status.
+  // Every connection that signs with this one's credentials reports the same status. All their rows are locked first,
+  // in `reportModuleStatus`'s order, so no report holds one row while waiting on the event head for another.
   const setStatus = async (connection: string, status: "connected" | "needs_connect", tx?: Tx, o: { forget?: true } = {}) => {
     const report = async (t: Tx) => {
-      for (const c of [...borrowers(lender(connection))].sort()) await reportStatus(t, d.ws, c, { status, ...o });
+      const { rows } = await t.query(`select name from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [d.ws, borrowers(lender(connection))]);
+      for (const r of rows) await reportStatus(t, d.ws, z.string().parse(r.name), { status, ...o });
     };
     await (tx ? report(tx) : d.store.tx(report));
   };
@@ -176,7 +193,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     const c = connOf(connection);
     if (!c) return undefined;
     const auth = authOf(c);
-    if (auth === "none" || "pairing" in auth) return undefined;
+    if (auth === "none") return undefined;
     const name = await resolve(connection, account);
     if (!name) return undefined;
     let t = read(connection, name);
@@ -202,6 +219,10 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       if (cred.kind === "header" && typeof auth === "object" && "header" in auth) return { [auth.header]: `${auth.prefix ?? ""}${cred.value}` };
       return undefined;
     },
+    async pathToken(b) {
+      const cred = await get(b.connection, b.account);
+      return cred?.kind === "path_token" ? cred.value : undefined;
+    },
     async put(borrower, account, token, still) {
       const connection = lender(borrower);
       if (!ACCOUNT.test(account)) throw new Error(`bad account name ${account}`);
@@ -214,9 +235,10 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         const { rows } = await tx.query("select account, is_default from core.connection_accounts where workspace_id = $1 and connection = $2", [d.ws, connection]);
         const all = rows.map((r) => Row.parse(r));
         // A connection with one account holds exactly one: a new sign-in replaces it.
-        if (c.accounts === "one") for (const r of all) if (r.account !== account) {
-          await tx.query("delete from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, r.account]);
-          d.vault.remove(tokenPath(connection, r.account));
+        const replaced = c.accounts === "one" ? all.filter((r) => r.account !== account).map((r) => r.account) : [];
+        for (const r of replaced) {
+          await tx.query("delete from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, r]);
+          d.vault.remove(tokenPath(connection, r));
         }
         const isDefault = c.accounts === "one" || !all.some((r) => r.is_default && r.account !== account);
         await tx.query(
@@ -225,6 +247,9 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
           [d.ws, connection, account, isDefault],
         );
         await setStatus(connection, "connected", tx);
+        // After the status: the connection rows are locked before the event head, as `reportStatus` takes them.
+        for (const r of replaced) await accountEvent(tx, connection, r, false);
+        await accountEvent(tx, connection, account, true);
         // The file last, so a refused row leaves no token behind.
         d.vault.put(tokenPath(connection, account), JSON.stringify({ ...token, ...binding(connection) }));
         return true;
@@ -236,7 +261,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       // No loaded module serves it: nothing can use its tokens.
       if (!c) return true;
       const auth = authOf(c);
-      if (auth === "none" || "pairing" in auth) return false;
+      if (auth === "none") return false;
       const account = await resolve(connection);
       const t = account ? read(connection, account) : undefined;
       return !t || !bound(connection, t);
@@ -252,8 +277,15 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         const left = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2", [d.ws, connection]);
         // The owner disconnected the last account: the connection reads as never connected.
         if (!left.rowCount) await setStatus(connection, "needs_connect", tx, { forget: true });
+        await accountEvent(tx, connection, account, false);
         return held;
       });
+    },
+    signsIn(borrower) {
+      const c = connOf(lender(borrower));
+      if (!c) return false;
+      const auth = authOf(c);
+      return auth !== "none" && !(typeof auth === "object" && "pairing" in auth);
     },
     async accounts(borrower) {
       const connection = lender(borrower);

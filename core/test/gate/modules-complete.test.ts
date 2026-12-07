@@ -79,7 +79,7 @@ const INVENTORY: Record<string, Row> = {
   "models-openrouter": row("phase 2", "owned:2"),
   "models-chatgpt": row("phase 2", "owned:2"),
   "models-claude": row("phase 2", "owned:2"),
-  tasks: row("phase 2", "owned:2"),
+  tasks: row("phase 2", "owned:2", "3b"),
   "engine-codex": row("phase 6", "owned:6"),
   "engine-claude": row("phase 6", "owned:6"),
   dispatch: row("roadmap", "retired"),
@@ -98,6 +98,8 @@ const NEW_MODULES: Record<string, Row> = { "library-hub": row("Tasks 11 and 12",
 const LANDED = new Set<string>([
   // Task 3
   "intake",
+  // phase 2
+  "tasks",
   // Task 2
   "chief-of-staff",
   "open-loops",
@@ -124,6 +126,10 @@ const LANDED = new Set<string>([
   "weekly-review",
   // Task 4
   "aria",
+  "meetings",
+  // Task 6
+  "ai-reviewer",
+  "code-review",
   // Task 8
   "security",
   "ci",
@@ -228,7 +234,9 @@ describe("phase 3b completeness gate", () => {
   test("dev fleet is on by default and server-manager is not", () => {
     const parsed: unknown = JSON.parse(readFileSync(join(product, "core/modules/defaults.json"), "utf8"));
     const bundle = typeof parsed === "object" && parsed !== null && "bundle" in parsed && Array.isArray(parsed.bundle) ? parsed.bundle.map(String) : [];
-    for (const m of ["code-review", "ship", "maintainer", "grading", "security", "library-hub"]) expect(bundle).toContain(m);
+    // ship, maintainer and grading join the bundle in the PRs that port them.
+    for (const m of ["code-review", "security", "library-hub"]) expect(bundle).toContain(m);
+    for (const m of bundle) expect(existsSync(manifestOf(m))).toBe(true);
     expect(bundle).not.toContain("server-manager");
     for (const m of ["ci", "monitoring", "voice"]) expect(bundle).not.toContain(m);
     for (const m of bundle) {

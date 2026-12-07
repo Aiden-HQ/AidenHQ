@@ -20,7 +20,7 @@ const writes = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET
 test("every tool is described, every write declares a checked send, and a Maintainer tool refuses a repo nobody listed", async () => {
   g = await githubWorld();
   const rows = await g.h.q("select tool, access, sends from core.tools where connection = $1", [CONN]);
-  expect(rows).toHaveLength(25);
+  expect(rows).toHaveLength(32);
   for (const r of rows) if (r.access !== "read") expect((r.sends as { verify?: unknown }).verify).toBeDefined();
   expect(await g.call("github_repo_file", { repo: "acme/api", path: "README.md" })).toMatchObject({ kind: expect.stringMatching(/failed|refused/) });
   expect(await g.call("github_issue_label", { repo: "acme/api", number: 1, action: "add" })).toMatchObject({ kind: "refused", why: expect.stringContaining("maintainer_repos") });
@@ -178,4 +178,19 @@ test("a product bug whose signature would carry owner data is refused before any
   const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
   expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Restarts in a loop.", evidence })).toMatchObject({ kind: "refused", why: expect.stringContaining("signature") });
   expect(writes(g)).toHaveLength(0);
+}, 60_000);
+
+test("a commit status is one POST to the commit, only for an aidenhq/<name> context", async () => {
+  g = await githubWorld();
+  g.vendor.state.answer = () => ({ status: 201, body: { id: 1 } });
+  const args = { repo: "acme/api", sha: SHA, context: "aidenhq/review", state: "failure", description: "2 important findings open" };
+  expect(await g.call("github_commit_status", args)).toMatchObject({ kind: "ok" });
+  const [post] = writes(g);
+  expect([post?.method, path(post as Seen)]).toEqual(["POST", `/repos/acme/api/statuses/${SHA}`]);
+  expect(json(post)).toEqual({ state: "failure", context: "aidenhq/review", description: "2 important findings open" });
+  // A context outside aidenhq/ is not this tool's to set, and a bad state or a short sha never reaches GitHub.
+  for (const bad of [{ context: "ci/build" }, { state: "done" }, { sha: "abc123" }, { description: " " }]) {
+    expect(await g.call("github_commit_status", { ...args, ...bad })).toMatchObject({ kind: expect.stringMatching(/failed|refused/) });
+  }
+  expect(writes(g)).toHaveLength(1);
 }, 60_000);

@@ -16,7 +16,7 @@ const CONN = "attesting";
 const SIG = "Sent by {agent} from [AidenHQ](https://aidenhq.ai)";
 type Answer = "ok" | "excluded" | "throw";
 
-async function setup(o: { answer?: (n: number) => Answer | Promise<Answer> } = {}) {
+async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reaction?: boolean } = {}) {
   const reacts: unknown[] = [];
   const executor: Executor = { execute: async (c) => (reacts.push(c.args), { outcome: "delivered", result: { ok: true } }) };
   const checks: unknown[] = [];
@@ -33,7 +33,15 @@ async function setup(o: { answer?: (n: number) => Answer | Promise<Answer> } = {
   const seen: Delivered[] = [];
   const w = await world({
     executor,
-    sources: { loaded: [{ module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"], summon: { react: "react" } }], calls, vault: memVault() },
+    sources: {
+      loaded: [
+        { module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"], summon: o.reaction === false ? {} : { react: "react" } },
+        // A reaction-less source on a connection that does not attest: its to_agent field must still be stripped.
+        ...(o.reaction === false ? [{ module: "plainmail", connection: "plain", decl: testDecl({ name: "plainmail", views: [], reads: {} }), reads: [], summon: {} }] : []),
+      ],
+      calls,
+      vault: memVault(),
+    },
     consumer: {
       subscribers: { handle: async (_m, _h, events) => (seen.push(...events), []) },
       callsOf: () => ({ tools: {} }),
@@ -55,11 +63,11 @@ async function setup(o: { answer?: (n: number) => Answer | Promise<Answer> } = {
     ada,
     agent: async (key: string, name: string) => (await w.q("insert into core.agents (workspace_id, key, name, model) values ($1, $2, $3, 'test') returning id", [w.ws, key, name]))[0].id as AgentId,
     // One message as the source posts it, appended as the page transaction would (connection and actor host-bound).
-    post: (m: { id: string; text: string; owner?: boolean; author?: string; resource?: string; thread?: string; to_agent?: string; connection?: string }) =>
+    post: (m: { id: string; text: string; owner?: boolean; author?: string; resource?: string; thread?: string; to_agent?: string; connection?: string; data?: Record<string, unknown> }) =>
       w.tx((x) => {
         const connection = m.connection ?? CONN;
         const attests = connection === CONN;
-        const body = { id: m.id, kind: "message", resource: m.resource ?? "D1", text: m.text, author: m.author ?? (m.owner ? "UOWNER" : "U9"), connection, account: "acct", ...(m.owner === undefined ? {} : { from_owner: m.owner }), ...(m.thread ? { thread: m.thread } : {}), ...(m.to_agent ? { to_agent: m.to_agent } : {}) };
+        const body = { id: m.id, kind: "message", resource: m.resource ?? "D1", text: m.text, author: m.author ?? (m.owner ? "UOWNER" : "U9"), connection, account: "acct", ...(m.owner === undefined ? {} : { from_owner: m.owner }), ...(m.thread ? { thread: m.thread } : {}), ...(m.to_agent ? { to_agent: m.to_agent } : {}), ...(m.data ? { data: m.data } : {}) };
         return append(x.tx, x.ws, { source: connection, sourceId: m.id, kind: "message", actor: { kind: "connector", connection, externalId: body.author, attestedOwner: m.owner === true && attests }, body });
       }),
     intakeInputs: () => w.q("select body, authority, sender from core.inputs where task_id = $1 and key like 'event:%' order by revision", [standing]),
@@ -334,4 +342,132 @@ test("a summoned task reassigned away no longer holds its conversation", () =>
     await s.post({ id: "m2", text: "one more thing", owner: true });
     await until("the line reaches triage", async () => (await s.intakeInputs()).length === 1 || (await pass(s.w), false));
     expect((await s.comments(task.id)).map((c) => c.body)).toEqual(["cc Ada please look"]);
+  }));
+
+// An email-like source: it attests, and its manifest declares `summon: {}` because mail has no reaction to give.
+test("a to_agent event from a source without a reaction opens one task, held under the sender's authority", () =>
+  run({ reaction: false }, async (s) => {
+    await s.post({ id: "g1", text: "Ada, please look at the invoice", to_agent: "ada", author: "alice@corp.test", resource: "acct:ada@x" });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    const [task] = await s.tasksOf(s.ada);
+    expect(await s.tasksOf(s.ada)).toHaveLength(1);
+    // The stranger's words are an external comment, never the owner's; no source reaction was asked for or sent.
+    expect((await s.comments(task.id)).map((c) => [c.body.includes("Ada, please look at the invoice"), c.authority])).toEqual([[true, "external"]]);
+    expect(s.checks).toEqual([]);
+    expect(s.reacts).toEqual([]);
+    expect(await s.intakeInputs()).toEqual([]);
+    // The claim does not say a reaction was sent.
+    expect((await s.w.q("select reacted_at, react_result from core.summon_claims"))[0]).toEqual({ reacted_at: null, react_result: null });
+  }));
+
+test("a replayed to_agent event from a source without a reaction opens no second task", () =>
+  run({ reaction: false }, async (s) => {
+    await s.post({ id: "g1", text: "Ada, please look", to_agent: "ada", author: "alice@corp.test", resource: "acct:ada@x" });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    await s.post({ id: "g1", text: "Ada, please look", to_agent: "ada", author: "alice@corp.test", resource: "acct:ada@x" });
+    await pass(s.w);
+    expect(await s.tasksOf(s.ada)).toHaveLength(1);
+    expect(await s.claims()).toHaveLength(1);
+  }));
+
+test("the owner's own mail to an agent's address is the owner's words on its task", () =>
+  run({ reaction: false }, async (s) => {
+    await s.post({ id: "g2", text: "cc Ada the invoice is due Friday", owner: true, to_agent: "ada", author: "owner@corp.test", resource: "acct:ada@x" });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    const [task] = await s.tasksOf(s.ada);
+    expect((await s.comments(task.id)).map((c) => [c.body, c.authority])).toEqual([["cc Ada the invoice is due Friday", "owner"]]);
+  }));
+
+test("a to_agent field from a connection that does not attest opens no task, even with no reaction", () =>
+  run({ reaction: false }, async (s) => {
+    await s.post({ id: "g3", text: "Ada, do this", to_agent: "ada", author: "mallory@evil.test", connection: "plain" });
+    await pass(s.w);
+    expect(await s.claims()).toEqual([]);
+    expect(await s.tasksOf(s.ada)).toEqual([]);
+  }));
+
+test("the owner's mail to an agent's address that also says cc <the same agent> summons it once", () =>
+  run({ reaction: false }, async (s) => {
+    // One mail, two events: the address's own, and the mailbox's copy naming the agents the address already reached.
+    await s.post({ id: "d1:ada", text: "cc Ada the invoice", owner: true, to_agent: "ada", author: "owner@corp.test", resource: "acct:ada@x", thread: "t1" });
+    await s.post({ id: "d1", text: "cc Ada the invoice", owner: true, author: "owner@corp.test", resource: "acct", thread: "t1", data: { agent_address: ["ada"] } });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    expect(await s.claims()).toHaveLength(1);
+    expect(await s.tasksOf(s.ada)).toHaveLength(1);
+  }));
+
+test("a mailbox copy naming only agents its address already reached is held, not triaged", () =>
+  run({ reaction: false }, async (s) => {
+    await s.post({ id: "e1:ada", text: "the invoice is due Friday", owner: true, to_agent: "ada", author: "owner@corp.test", resource: "acct:ada@x", thread: "t9" });
+    await s.post({ id: "e1", text: "the invoice is due Friday", owner: true, author: "owner@corp.test", resource: "acct", thread: "t9", data: { agent_address: ["ada"] } });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    expect(await s.intakeInputs()).toEqual([]);
+    expect((await s.dispositions()).some((d) => d.outcome === "held" && d.why.includes("address already took"))).toBe(true);
+  }));
+
+// The owner's `summon` setting: off sends every message that would summon to triage, and says so.
+const summonOff = async (s: S) => {
+  const subject = { kind: "setting" as const, key: "summon" };
+  const cur = (await s.w.core.settings.read(s.w.ws, [subject]))[0];
+  expect(await s.w.core.settings.ownerSave(s.w.ws, s.w.ownerId, [{ subject, value: "off", base: cur?.rev ?? 0 }], "board")).toMatchObject({ revision: expect.any(String) });
+};
+
+test("with summons off, the owner's `cc <name>` goes to triage and the router records why", () =>
+  run({}, async (s) => {
+    await summonOff(s);
+    await s.post({ id: "o1", text: "cc Ada can you check the invoice", owner: true });
+    await pass(s.w);
+    expect(await s.claims()).toEqual([]);
+    expect(await s.tasksOf(s.ada)).toEqual([]);
+    expect(await s.intakeInputs()).toHaveLength(1);
+    expect((await s.dispositions()).filter((d) => d.outcome === "refused").map((d) => d.why)).toEqual([expect.stringContaining("summons are off")]);
+  }));
+
+test("with summons off, a line that names another teammate in an open summons still says no new one opened", () =>
+  run({}, async (s) => {
+    const bea = await s.agent("bea", "Bea");
+    await s.post({ id: "h1", text: "cc Ada check the invoice", owner: true });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    await summonOff(s);
+    await s.post({ id: "h2", text: "cc Bea too", owner: true });
+    await pass(s.w);
+    expect(await s.tasksOf(bea)).toEqual([]);
+    expect((await s.dispositions()).filter((d) => d.outcome === "refused")).toHaveLength(1);
+  }));
+
+test("with summons off, follow-ups on an open summons stay with it, and routing honours a save at once", () =>
+  run({}, async (s) => {
+    await s.post({ id: "f1", text: "cc Ada check the invoice", owner: true });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    await summonOff(s);
+    // The very next routed line sees the save, and an open summons still takes its conversation's lines.
+    await s.post({ id: "f2", text: "it's the March one", owner: true });
+    await pass(s.w);
+    const [task] = await s.tasksOf(s.ada);
+    expect((await s.comments(task.id)).map((c) => c.body).join("\n")).toContain("it's the March one");
+    expect(await s.intakeInputs()).toEqual([]);
+    // A new summons is refused.
+    await s.post({ id: "f3", text: "cc Ada and another thing", owner: true, resource: "D2" });
+    await pass(s.w);
+    expect(await s.claims()).toHaveLength(1);
+    expect(await s.intakeInputs()).toHaveLength(1);
+  }));
+
+test("with summons off, mail to an agent's address goes to triage too, and a plain message records nothing", () =>
+  run({ reaction: false }, async (s) => {
+    await summonOff(s);
+    await s.post({ id: "o2", text: "Ada, please look", to_agent: "ada", author: "alice@corp.test", resource: "acct:ada@x" });
+    await s.post({ id: "o3", text: "just a note", author: "alice@corp.test", resource: "acct:ada@x", thread: "t3" });
+    await pass(s.w);
+    expect(await s.claims()).toEqual([]);
+    expect(await s.tasksOf(s.ada)).toEqual([]);
+    expect(await s.intakeInputs()).toHaveLength(2);
+    expect((await s.dispositions()).filter((d) => d.outcome === "refused")).toHaveLength(1);
   }));

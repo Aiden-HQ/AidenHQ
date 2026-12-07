@@ -9,7 +9,19 @@ export type ModelPick = { model: string; effort: string };
 export type Picks = Record<"default" | "checker" | "advisor", ModelPick> & { chat?: ModelPick };
 
 /** A model a provider serves: prices in USD per million tokens (an estimate on a plan), `output` is its output ceiling. */
-export type CatalogModel = { id: string; in: number; cachedIn: number; out: number; output: number };
+export type CatalogModel = {
+  id: string;
+  in: number;
+  cachedIn: number;
+  out: number;
+  output: number;
+  /** What the provider's list adds for the role picker, where it carries it: display name, context window (tokens), release time (unix seconds), tool-call and reasoning support. */
+  name?: string;
+  context?: number;
+  created?: number;
+  tools?: boolean;
+  reasoning?: boolean;
+};
 
 export type Item = Record<string, unknown>;
 export type ToolSchema = { name: string; description: string; parameters: Record<string, unknown> };
@@ -65,6 +77,8 @@ export type Provider = {
   id: ProviderId;
   /** The data terms shown beside this choice in the provider selector. */
   terms: string;
+  /** Takes a pasted API key, read from this vault secret; absent, it signs in another way. */
+  key?: { secret: string };
   picks(): Picks;
   prices(): Promise<CatalogModel[]>;
   send(body: RequestBody, x: { signal: AbortSignal; affinity: string }): Promise<Response>;

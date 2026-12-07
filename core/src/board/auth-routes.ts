@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { createOidc, type Identity, type OidcSettings } from "../identity/index.ts";
-import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { refuse, UserId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { LoginPolicy } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Writes } from "../writes/index.ts";
@@ -12,10 +12,14 @@ import {
   DeviceDecision,
   Enrolled,
   EnrollInput,
+  Invite,
+  InviteAccept,
+  InviteCreate,
   PasswordChange,
   People,
   PersonAdd,
   PersonAdded,
+  PersonChange,
   McpClients,
   Sessions,
   SessionView,
@@ -47,13 +51,13 @@ const SESSION_S = 30 * 86_400;
 const OIDC_ONLY = { ...refuse("oidc_only", "this install signs in with its OIDC provider only"), status: 403 };
 // The routes `login: oidc` closes: every way in that needs a password, an authenticator or the first-run token
 // (first run, TOTP enrolment included, is phase 7's `/v1/firstrun/*`).
-const PASSWORD_DOORS = new Set(["POST /api/sign-in", "POST /api/sign-in/enroll", "POST /api/backup-codes", "POST /api/password"]);
+const PASSWORD_DOORS = new Set(["POST /api/sign-in", "POST /api/sign-in/enroll", "POST /api/backup-codes", "POST /api/password", "POST /api/invites/accept"]);
 // The provider returns here, or to a shared relay that forwards `code` and `state` here (docs/design/access.md).
 const OIDC_CALLBACK = "/auth/oidc/callback";
 const Str = z.string().min(1);
 
 // Cookie-header pairs from Better Auth as the browser keeps them; `Secure` is added by the gate over https.
-const setCookies = (pairs: string, maxAge = SESSION_S) =>
+export const setCookies = (pairs: string, maxAge = SESSION_S) =>
   pairs.split("; ").filter((p) => p.includes("=")).map((p) => `${p}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`);
 const cleared = (cookie: string) =>
   cookie.split(";").map((c) => c.trim().split("=")[0] ?? "").filter((n) => n.startsWith("better-auth.")).map((n) => `${n}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`);
@@ -158,7 +162,8 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         if (!b || !user) return bad();
         if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return answer(OIDC_ONLY.status, { code: OIDC_ONLY.code, why: OIDC_ONLY.why });
         const r = await d.identity.changePassword(req.headers.get("cookie") ?? "", user, b);
-        if ("kind" in r) return answer(r.code === "weak_password" ? 400 : 401, { code: r.code, why: r.why });
+        // A wrong current password is 422, not 401: the web reads every 401 as signed out.
+        if ("kind" in r) return r.code === "weak_password" ? answer(400, { code: r.code, why: r.why }) : answer(422, { error: "wrong_password", code: "wrong_password", why: r.why });
         return answer(200, { ok: true }, setCookies(r.cookie));
       },
     },
@@ -186,6 +191,57 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         // A member signs in with a password and an authenticator, which `login: oidc` closes.
         if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         const id = await d.identity.signUp(ws, input, "member");
+        return typeof id === "string" ? { id } : id;
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/people/:id",
+      auth: "session",
+      input: PersonChange,
+      output: Ok,
+      // Owner only. A disabled account holds no session, device or pairing; the workspace's one owner can't be disabled.
+      // (There is no role change: the workspace has exactly one owner, and handing that over needs its own design.)
+      handle: async ({ ws, user, params, input }) => {
+        if (!user) return refuse("not_owner", "sign in");
+        const id = z.uuid().safeParse(params.id);
+        if (!id.success) return refuse("not_found", "no such person");
+        return d.store.tx(async (tx) => {
+          // The gate checked the caller before this transaction: lock and check again.
+          if (!(await tx.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null for update", [ws, user])).rowCount) return refuse("not_owner", "sign in as the owner");
+          const { rows } = await tx.query("select role from core.users where workspace_id = $1 and id = $2 for update", [ws, id.data]);
+          if (!rows[0]) return refuse("not_found", "no such person");
+          if (rows[0].role === "owner") return refuse("forbidden", "the owner can't be disabled");
+          await tx.query("update core.users set disabled_at = case when $3 then coalesce(disabled_at, now()) end, updated_at = now() where workspace_id = $1 and id = $2", [ws, id.data, input.disabled]);
+          // Disabling ends what the account held, so re-enabling brings none of it back: a fresh sign-in or pairing.
+          if (input.disabled) await d.identity.revokeAll(tx, ws, UserId.parse(id.data));
+          return { ok: true as const };
+        });
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/invites",
+      auth: "session",
+      input: InviteCreate,
+      output: Invite,
+      handle: async ({ ws, user, input }) => {
+        if (!user) return refuse("not_owner", "sign in");
+        if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
+        const r = d.identity.invite(ws, input.email);
+        return "kind" in r ? r : { link: `${d.origin()}/#/invite/${r.code}`, expires: r.expires };
+      },
+    }),
+    route({
+      // The invited person's own page posts here, with no session: the signed code carries the workspace and the address.
+      method: "POST",
+      path: "/api/invites/accept",
+      auth: "none",
+      input: InviteAccept,
+      output: PersonAdded,
+      handle: async ({ ws, input }) => {
+        if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
+        const id = await d.identity.acceptInvite(ws, input.code, input);
         return typeof id === "string" ? { id } : id;
       },
     }),

@@ -1,0 +1,9 @@
+# The changed files of one pull request past the first page of pr_window, a hundred at a time (GitHub lists at most 3,000).
+query PrFiles($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      files(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { path additions deletions changeType } }
+    }
+  }
+  rateLimit { cost remaining }
+}

@@ -209,7 +209,7 @@ async function recipeNeeds({ admitted }: Load, man: Manifest): Promise<string[]>
   return out;
 }
 
-const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), model: z.string().optional(), settings: z.record(z.string(), z.unknown()).optional() });
+const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), model: z.string().optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional() });
 
 // Each of the module's own settings a routine's description names, with its declared default (the scheduler reads the
 // saved value). A key the module does not declare is never filled in: a routine reads only its own module's settings.
@@ -318,7 +318,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     const agentId = Row.parse(agent.rows[0]).id;
     const tools = await recipeTools(c, man, agentId);
     const settings = settingDefaults(man, r.description);
-    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(r.model ? { model: r.model } : {}), ...(settings ? { settings } : {}) });
+    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(r.model ? { model: r.model } : {}), ...(settings ? { settings } : {}), ...(r.concurrency ? { concurrency: r.concurrency } : {}) });
     const lines: { cron: string | null; tz: string | null }[] = [];
     for (const s of r.schedules ?? []) {
       const p = parseSchedule(s.schedule, "24h");
@@ -591,15 +591,19 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
 }
 
 // A skill names the tools its steps call (`tools:` in its frontmatter): an agent listing it must reach each one.
-async function checkSkillTools({ tx, ws }: Load, key: string, a: AgentDecl, skills: SkillIndex) {
+// A tool of an optional connection (`name?`) whose provider is in this load but not published yet is checked no sooner than
+// that provider could record it, so the order modules publish in (a hard cycle can force it) never refuses the agent.
+async function checkSkillTools({ tx, ws, all, admitted }: Load, key: string, a: AgentDecl, skills: SkillIndex) {
   if (!a.skills?.length) return;
   const { rows } = await tx.query("select g.connection || '.' || g.tool as t from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id where g.workspace_id = $1 and a.key = $2", [ws, key]);
   const reach = new Set(rows.map((r) => String(r.t)));
+  const awaited = (conn: string) =>
+    Object.hasOwn(a.connections ?? {}, `${conn}?`) && [...all.values()].some((x) => !admitted.has(x.name) && x.manifest.connections !== undefined && Object.hasOwn(x.manifest.connections, conn));
   for (const id of a.skills) {
     const file = skills.get(id)?.file;
     if (!file) continue;
     for (const t of skillTools(id, file)) {
-      if (t.startsWith("core.") || reach.has(t)) continue;
+      if (t.startsWith("core.") || reach.has(t) || awaited(t.split(".")[0] ?? "")) continue;
       refuse(`agent ${key} lists skill ${id}, which calls ${t}: grant ${key} that tool under connections, or drop the skill`);
     }
   }

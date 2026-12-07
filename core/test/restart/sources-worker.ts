@@ -37,8 +37,8 @@ const core = await startCore(loadConfig({ DATABASE_URL: env.DATABASE_URL }), {
     loaded: [{ module: "test", connection: "test", decl: testDecl({ historyDays: 0 }) }],
     calls: vendor.calls,
     vault: memVault(),
-    needs: { bulkIngest: async () => true, enabled: async () => ({ features: [], appSources: [] }) },
   },
+  sourceNeeds: { bulkIngest: async () => true, enabled: async () => ({ features: [], appSources: [] }) },
 });
 // Connected once: a restarted worker keeps the account (and its `live_since`) as it is.
 const connected = await pool.query("select 1 from core.source_accounts where workspace_id = $1", [ws]);

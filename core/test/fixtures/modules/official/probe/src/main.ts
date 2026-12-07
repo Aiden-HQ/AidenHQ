@@ -9,9 +9,17 @@ const finished = new Map<string, unknown[]>();
 async function run(input: unknown, ctx: HostApi) {
   const steps = isMap(input) && Array.isArray(input.steps) ? input.steps.filter(isMap) : [];
   const out: unknown[] = [];
+  const frames: unknown[] = [];
   for (const s of steps) {
     try {
-      if (typeof s.sleep === "number") await Bun.sleep(s.sleep);
+      if (isMap(s.stream)) await ctx.stream.open(s.stream as never, (f) => frames.push(f));
+      else if ("send" in s) await ctx.stream.send(s.send);
+      // Waits until `frames` frames have arrived, then records them all.
+      else if (typeof s.frames === "number") {
+        const until = Date.now() + 5_000;
+        while (frames.length < s.frames && Date.now() < until) await Bun.sleep(10);
+        out.push({ frames: frames.splice(0) });
+      } else if (typeof s.sleep === "number") await Bun.sleep(s.sleep);
       else if (typeof s.recall === "string") out.push({ recalled: finished.get(s.recall) ?? null });
       else if (Array.isArray(s.tx)) {
         const stmts = s.tx.filter(isMap);
@@ -32,4 +40,6 @@ async function run(input: unknown, ctx: HostApi) {
 export default defineModule({
   tools: { probe: { run, peek: (input) => ({ peeked: input }), hidden: () => "hidden", guarded: () => "guarded", forward: () => "forwarded" } },
   hooks: { args: run },
+  // A source invocation: the same host calls, run as the module's own source.
+  ops: { source: (_rest, input, ctx) => run(input, ctx) },
 });

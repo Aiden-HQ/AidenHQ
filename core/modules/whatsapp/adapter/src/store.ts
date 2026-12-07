@@ -1,6 +1,7 @@
 // The adapter's session store, /data/whatsapp.sqlite (WAL), beside whatsmeow's own (/data/wa/session.db). WhatsApp keeps no server-side
 // history, so this copy of the chats, messages and contacts the linked device has seen is what the read tools and the send checks use
-// (the last 30 days at link time, then everything live). The effect ledger (@aidenhq/core-sdk/adapter) is its own file.
+// (the last 30 days at link time, then everything live), and `updates` is the queue the module's source reads (created by `updateFeed`). The effect ledger (@aidenhq/core-sdk/adapter) is its own file.
+import { UPDATES_TABLE } from "@aidenhq/core-sdk/adapter";
 import { DatabaseSync } from "node:sqlite";
 
 export type Store = {
@@ -12,7 +13,7 @@ export type Store = {
 };
 
 /** Everything per account: another account linking next inherits none of it. */
-export const ACCOUNT_TABLES = ["kv", "alias", "message", "chat", "contact"] as const;
+export const ACCOUNT_TABLES = ["kv", "alias", "message", "chat", "contact", "updates"] as const;
 
 let savepoints = 0;
 
@@ -40,6 +41,7 @@ export function openStore(path: string): Store {
       archived INTEGER NOT NULL DEFAULT 0, member_count INTEGER);
     CREATE TABLE IF NOT EXISTS contact (jid TEXT PRIMARY KEY, name TEXT, push_name TEXT);
   `);
+  db.exec(UPDATES_TABLE);
   const get = db.prepare("SELECT v FROM kv WHERE k = ?");
   const set = db.prepare("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v");
   return {

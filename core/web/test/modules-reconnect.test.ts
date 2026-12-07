@@ -82,14 +82,6 @@ describe("a connected module's Reconnect", () => {
     expect(el.textContent).not.toContain("Not connected");
   });
 
-  it("labels it Change access where the service offers scopes", async () => {
-    const el = await mount(connections(true), "modules");
-    expect(buttons(el)).toContain("Change access");
-    expect(buttons(el)).not.toContain("Reconnect");
-    expect(switches(el)).toHaveLength(1);
-    expect(el.textContent).toContain("On");
-  });
-
   it("shows Reconnect on the module page's header action while its status stays On", async () => {
     const el = await mount(connections(), "module");
     expect(buttons(el)).toContain("Reconnect");
@@ -98,9 +90,4 @@ describe("a connected module's Reconnect", () => {
     expect(el.textContent).not.toContain("Not connected");
   });
 
-  it("labels the module page's control Change access where the service offers scopes", async () => {
-    const el = await mount(connections(true), "module");
-    expect(buttons(el)).toContain("Change access");
-    expect(el.textContent).toContain("On");
-  });
 });

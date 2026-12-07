@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { numberProblem, SettingDecl } from "../../sdk/src/manifest.ts";
-import { AgentId, MarketplacePin, refuse, type Refusal } from "../kinds/index.ts";
+import { AgentId, MarketplacePin, PIN_URL, refuse, type Refusal } from "../kinds/index.ts";
 
 // The pure half of settings: value rules, subjects, the authority table, the autonomy gate and undo planning. Setting
 // declarations are the SDK's `SettingDecl`, so a third-party manifest validates with no core import.
@@ -24,7 +24,7 @@ const hostMatches = (host: string, pattern: string) => {
 };
 
 /** Why `value` can't be this URL setting, or null (ported from kernel/sdk/src/url-setting.ts). Empty means not set. */
-function urlProblem(value: unknown, host?: string): string | null {
+export function urlProblem(value: unknown, host?: string): string | null {
   if (value === "" || value == null) return null;
   if (typeof value !== "string") return "a URL is text";
   if (value.length > 500) return "at most 500 characters";
@@ -211,7 +211,7 @@ const LocalPin = z.strictObject({
 /** A marketplace the owner saved: its repository and the commit its listings are read at; null removes it. */
 export const MarketplaceValue = z
   .strictObject({
-    url: z.string().max(300).regex(/^https:\/\/\S/, "an address starting https://").superRefine((u, c) => {
+    url: z.string().max(300).regex(/^https:\/\/\S/, "an address starting https://").regex(PIN_URL, "an address the Library can read: letters, digits and . _ - / ~ in its path").superRefine((u, c) => {
       const bad = urlProblem(u);
       if (bad) c.addIssue({ code: "custom", message: bad });
     }),
@@ -254,7 +254,7 @@ export function classify(c: ClassifyInput, actor: { owner: boolean }): Rating | 
       const writers = c.decl?.writers ?? [];
       const tools = writers.filter((w) => w !== "owner");
       if (tools.length) return refuse("writer_tool", `${s.key} changes only through ${tools.join(" or ")}`);
-      return writers.includes("owner") ? "owner_only" : "plain";
+      return writers.includes("owner") ? "owner_only" : c.decl?.authority ? "authority" : "plain";
     }
     case "agent":
       if (s.field === "enabled") return c.before === false && c.after === true ? "authority" : "plain";

@@ -7,3 +7,6 @@ export { reviewUpdate, type OwnerNotice, type Refusals, type UpdateReviewer, typ
 export { createUpdateLoop, socketCall, startUpdateLoop, UpdaterStatus, updaterClient, type FullClient, type UpdateLoopDeps } from "./updater-client.ts";
 export { createUpdateReviewer, githubDiff, type UpdateReviewerDeps } from "./update-reviewer.ts";
 export { ownerNotice, socketClient, startUpdates, updateRefusals, UPDATER_SOCKET } from "./updates.ts";
+export { runProvision } from "./provision.ts";
+export { adapterAt } from "./adapters.ts";
+export { runReset, runSetupLink } from "./links.ts";
