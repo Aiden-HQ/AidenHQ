@@ -7,11 +7,13 @@ import { label, readConfig, tierOf, type Combo, type TierCfg, type Entry, type M
 import { capped } from "./rubric.ts";
 import { readSetting } from "./settings.ts";
 import { isCall, statusCall, type CallEffect } from "./status.ts";
-import { reservedRounds, runId, tierKey, type Ref, type Tx } from "./state.ts";
+import { reservedRounds, runId, type Ref, type Tx } from "./state.ts";
 
 const AGENT = "reviewer-manager";
 /** The core's subject key for this module's setting, as `settings.changed` names it. */
 const SETTING = "setting:code_review";
+const HEAD_CHANGED = "code_review.head_changed";
+type Emit = { position: string; kind: "emit"; event: string; body: unknown };
 const OPENS = new Set(["pull_request.opened", "pull_request.ready_for_review", "pull_request.reopened"]);
 const KINDS = new Set([...OPENS, "pull_request.synchronize", "pull_request.edited", "pull_request.converted_to_draft", "pull_request.closed"]);
 
@@ -55,19 +57,18 @@ async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
 }
 
 async function classifyHead(ctx: HostApi, tx: Tx, entry: Entry, p: Pr): Promise<void> {
-  const key = tierKey(entry, p.base_ref);
-  const row = (await tx.query("select tier_head, tier_config from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
-  if (row?.tier_head === p.head && row.tier_config === key) return;
+  const row = (await tx.query("select tier_head, tier_config, tier_base from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
+  if (row?.tier_head === p.head && row.tier_config === entry.hash && row.tier_base === p.base_ref) return;
   const files = await filesOf(ctx, p);
   const c = files ? classify(factsOf(files, { author: authorKind(p.author, p.association, p.own, p.fork), base: p.base_ref, repo_class: entry.repo_class }), entry.rules) : tooMany(TOO_MANY_FILES + 1);
   // Only while the row still holds the head and base the files were read for: a newer push or retarget classifies itself.
-  await tx.query("update prs set tier = $3, tier_rule = $4, tier_why = $5, tier_head = $6, tier_config = $7 where repo = $1 and number = $2 and head = $6 and base_ref = $8", [p.repo, p.number, c.tier, c.rule, c.why.slice(0, 500), p.head, key, p.base_ref]);
+  await tx.query("update prs set tier = $3, tier_rule = $4, tier_why = $5, tier_head = $6, tier_config = $7, tier_base = $8 where repo = $1 and number = $2 and head = $6 and base_ref = $8", [p.repo, p.number, c.tier, c.rule, c.why.slice(0, 500), p.head, entry.hash, p.base_ref]);
 }
 
 /** The stored PR at `head` when its tier was read under other rules or another base: what a gate asks to have read again. */
 async function staleAt(tx: Tx, entry: Entry, at: Ref, head: string): Promise<Pr | undefined> {
   const r = (await tx.query("select * from prs where repo = $1 and number = $2", [at.repo, at.number])).rows[0];
-  if (!r || r.open !== true || r.head !== head || r.tier_head !== head || r.tier_config === tierKey(entry, text(r.base_ref))) return undefined;
+  if (!r || r.open !== true || r.head !== head || r.tier_head !== head || (r.tier_config === entry.hash && r.tier_base === r.base_ref)) return undefined;
   return { repo: at.repo, number: at.number, head, base_ref: text(r.base_ref), draft: r.draft === true, fork: r.fork === true, author: text(r.author), association: text(r.association), own: r.own === true, open: true, merged: false };
 }
 
@@ -170,25 +171,24 @@ export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effe
   });
 }
 
-/** A saved `code_review` setting (core `settings.changed`): every open PR head of a watched repo whose tier its rules no longer match is read again. */
-export async function onSettingsChanged(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect)[]> {
+/**
+ * A saved `code_review` setting (core `settings.changed`): every open head of a watched repo whose tier its rules no longer match
+ * is announced, one event each, so each is read again on its own delivery (a failing read holds only that head).
+ */
+export async function onSettingsChanged(input: unknown, ctx: HostApi): Promise<Emit[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
   const ours = events.filter((e) => e.kind === "settings.changed" && isMap(e.body) && Array.isArray(e.body.subjects) && e.body.subjects.includes(SETTING));
   if (!ours.length) return [];
   const cfg = readConfig(await readSetting(ctx, "code_review"));
   return ctx.db.tx(async (tx) => {
-    const out: (Effect | CallEffect)[] = [];
+    const open = (await tx.query("select repo, number, head from prs where open order by repo, number")).rows;
+    const out: Emit[] = [];
     for (const e of ours) {
-      out.push(...(await once(tx, e.position, async () => {
-        const mine: (Effect | CallEffect)[] = [];
-        const open = (await tx.query("select repo, number, head from prs where open order by repo, number")).rows;
-        for (const r of open) {
-          const at = { repo: text(r.repo), number: Number(r.number), head: text(r.head) };
-          const entry = cfg.repos.find((x) => x.repo === at.repo);
-          if (entry && (await staleAt(tx, entry, at, at.head))) mine.push(...(await refresh(ctx, tx, entry, at, e.position)));
-        }
-        return mine;
-      })));
+      for (const r of open) {
+        const at = { repo: text(r.repo), number: Number(r.number), head: text(r.head) };
+        const entry = cfg.repos.find((x) => x.repo === at.repo);
+        if (entry && (await staleAt(tx, entry, at, at.head))) out.push({ position: e.position, kind: "emit", event: HEAD_CHANGED, body: { resource: at.repo, data: at } });
+      }
     }
     return out;
   });
