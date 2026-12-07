@@ -105,7 +105,7 @@ describe("agent page", () => {
   });
 
   it("Flow's Overview shows a declared journey: how many are in progress or finished, how long they take, and the open ones first", async () => {
-    const lifecycles = [{ module: "github", name: "pull_request", label: "Pull request", open: 1, finished: 2, medianMs: 40 * 60_000, steps: [], idle: [], rows: [
+    const lifecycles = [{ module: "github", name: "pull_request", label: "Pull request", open: 1, waiting: 0, finished: 2, medianMs: 40 * 60_000, steps: [], idle: [], rows: [
       { id: "github\u0000\u0000acme/api#3", subject: "acme/api#3", title: "Fix the export", url: "https://github.com/acme/api/pull/3", startedAt: new Date(Date.now() - 3 * 3600_000).toISOString(), endedAt: null, author: null, steps: [], waits: [] },
       { id: "github\u0000\u0000acme/api#1", subject: "acme/api#1", title: null, url: null, startedAt: "2026-12-01T10:00:00Z", endedAt: "2026-12-01T11:00:00Z", author: null, steps: [], waits: [] },
     ] }];
@@ -122,7 +122,7 @@ describe("agent page", () => {
 
   it("Flow shows each pull request's step, author and what it waits on, and the Steps dialog draws its steps and waits", async () => {
     const t = (hoursAgo: number) => new Date(Date.now() - hoursAgo * 3600_000).toISOString();
-    const lifecycles = [{ module: "github", name: "pull_request", label: "Pull request", open: 2, finished: 0, medianMs: null,
+    const lifecycles = [{ module: "github", name: "pull_request", label: "Pull request", open: 2, waiting: 1, finished: 0, medianMs: null,
       steps: [{ name: "open", label: "Open", n: 1, medianMs: 3600_000 }, { name: "ai_review", label: "AI review", n: 1, medianMs: 2 * 3600_000 }],
       idle: [{ reason: "checks", label: "Waiting on checks", n: 2, medianMs: 3600_000 }],
       rows: [

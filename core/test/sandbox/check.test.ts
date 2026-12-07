@@ -159,9 +159,9 @@ test("a check sees only its snapshot and judge", async () => {
   expect(view.state).toBe("exited");
   expect(view.receipt).toMatchObject({ check: id, repo: "local/demo", head, run: "tests", hash: "recipe-hash", verdict: "pass", ran: true });
   expect(checks.verify(view.receipt, { repo: "local/demo", head, run: "tests", hash: "recipe-hash" })).toEqual({ ok: true });
-  // Flow places a check by what its events say of it: who ran what on which commit, from the first to the last.
-  expect((await x.events("check.started")).map((e) => e.body)).toEqual([expect.objectContaining({ sandbox: id, run: "tests", repo: "local/demo", sha: head, spec: {} })]);
-  expect((await x.events("check.finished")).map((e) => e.body)).toEqual([expect.objectContaining({ sandbox: id, verdict: "pass", run: "tests", repo: "local/demo", sha: head })]);
+  // Flow places a check by its start, which says who ran what on which commit; the finish (a module's subscription) stays the sandbox and its verdict.
+  expect((await x.events("check.started")).map((e) => e.body)).toEqual([{ sandbox: id, module: expect.any(String), run: "tests", repo: "local/demo", sha: head, spec: {} }]);
+  expect((await x.events("check.finished")).map((e) => e.body)).toEqual([{ sandbox: id, gen: expect.anything(), verdict: "pass" }]);
 }, 300_000);
 
 test("a check gets its spec and the trees it names (a branch read from the code host as the check is laid), and a model check's token opens only the model routes", async () => {

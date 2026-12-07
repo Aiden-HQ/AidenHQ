@@ -560,6 +560,8 @@ export const Lifecycle = z.object({
   name: z.string(),
   label: z.string(),
   open: z.number(),
+  /** Of the open ones, how many are waiting on something now (all of them, not only the rows below). */
+  waiting: z.number(),
   finished: z.number(),
   medianMs: z.number().nullable(),
   /** The declared steps that took place, each with how many finished and how long they typically took. */

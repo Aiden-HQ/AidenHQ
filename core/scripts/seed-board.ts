@@ -121,14 +121,14 @@ export async function seedBoard(w: World, state: State, post: Post, stop: AbortS
   await feed("github", "acme/api#409:opened", "pull_request.opened", 30, { author: "dana", url: url(409), text: "Retry the vendor token refresh", data: { number: 409, author_kind: "owner" } });
   await feed("github", "check:901", "check_run.completed", 29.5, { data: { head: "h1", prs: [409] } });
   await feed("github", "acme/api#409:head:g.1", "pull_request.synchronize", 28, { data: { number: 409 } });
-  await feed("core", "check.started:chk_409", "check.started", 27.9, { run: "code-review", repo: "acme/api", spec: { pr: "409" } });
-  await feed("core", "check.finished:chk_409:1", "check.finished", 27.2, { run: "code-review", repo: "acme/api", spec: { pr: "409" } });
+  await feed("core", "check.started:chk_409", "check.started", 27.9, { sandbox: "chk_409", run: "code-review", repo: "acme/api", spec: { pr: "409" } });
+  await feed("core", "check.finished:chk_409:1", "check.finished", 27.2, { sandbox: "chk_409", verdict: "pass" });
   await feed("github", "review:902", "pull_request_review.submitted", 26, { author: "alex", data: { number: 409, state: "APPROVED" } });
   await feed("github", "merge_group:m1", "merge_group.checks_requested", 25.5, { data: { head: "m1", prs: [{ number: 409, head: "h2" }] } });
   await feed("github", "acme/api#409:merged:abc", "pull_request.closed", 25, { data: { number: 409, merged: true } });
   await feed("github", "acme/api#412:opened", "pull_request.opened", 5, { author: "aiden-bot", url: url(412), text: "Fix the invoice export timeout", data: { number: 412, author_kind: "agent" } });
   await feed("github", "acme/api#412:head:g.2", "pull_request.synchronize", 4, { data: { number: 412 } });
-  await feed("core", "check.started:chk_412", "check.started", 3.9, { run: "code-review", repo: "acme/api", spec: { pr: "412" } });
+  await feed("core", "check.started:chk_412", "check.started", 3.9, { sandbox: "chk_412", run: "code-review", repo: "acme/api", spec: { pr: "412" } });
   await feed("github", "acme/api#415:opened", "pull_request.opened", 0.5, { author: "dependabot[bot]", bot: true, url: url(415), text: "Bump vite from 6.3.1 to 6.3.2", data: { number: 415, author_kind: "outside" } });
   // Setup is finished in the full state (no after-setup runner runs in the dev loop).
   await w.q("update core.workspaces set onboarded_at = now() where id = $1", [w.ws]);

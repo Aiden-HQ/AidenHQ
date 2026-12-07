@@ -73,11 +73,10 @@ function Lifecycles({ lifecycles }: { lifecycles: Lifecycle[] }) {
     <>
       {lifecycles.filter((l) => l.rows.length).map((l) => {
         const slow = [...l.steps].filter((x) => x.medianMs !== null).sort((a, b) => b.medianMs! - a.medianMs!)[0];
-        const idle = [...l.idle].filter((x) => x.medianMs !== null).sort((a, b) => b.medianMs! * b.n - a.medianMs! * a.n)[0];
-        const stuck = l.rows.filter((r) => waitingOn(r)).length;
+        const idle = [...l.idle].filter((x) => x.medianMs !== null).sort((a, b) => b.medianMs! - a.medianMs!)[0];
         return (
           <Section key={`${l.module}/${l.name}`} title={l.label} info="Counted from the events the module records: it starts at one kind of event and ends at another.">
-            <p className="flow-note">{l.open} in progress{stuck ? ` (${stuck} waiting)` : ""} · {l.finished} finished{l.medianMs !== null ? ` · typically ${dur(l.medianMs)} to finish` : ""}</p>
+            <p className="flow-note">{l.open} in progress{l.waiting ? ` (${l.waiting} waiting)` : ""} · {l.finished} finished{l.medianMs !== null ? ` · typically ${dur(l.medianMs)} to finish` : ""}</p>
             {(slow || idle) && (
               <p className="flow-note">
                 {slow && l.steps.length > 1 ? `Slowest step: ${slow.label}, typically ${dur(slow.medianMs!)}.` : ""}
