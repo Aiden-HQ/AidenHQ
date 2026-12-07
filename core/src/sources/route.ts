@@ -127,6 +127,12 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     await eventDisposition(tx, ws, e, "echo", "the agent's own message came back");
     return;
   }
+  // The address event took the ask: a mailbox copy that summons nobody else is held, never handed to triage a second time.
+  if (r.route === "deliver" && reached.length) {
+    await setRoute(tx, ws, e.position, "held");
+    await eventDisposition(tx, ws, e, "held", "held: the agent's address already took this mail", { agents: reached });
+    return;
+  }
   for (const id of r.close) await tx.query("update core.summon_claims set state = 'closed' where workspace_id = $1 and id = $2", [ws, id]);
   if (r.route === "deliver") return;
   // Each filed teammate's task gets the line as a comment: the owner's words as the owner's, anyone else's fenced.

@@ -399,3 +399,13 @@ test("the owner's mail to an agent's address that also says cc <the same agent> 
     expect(await s.claims()).toHaveLength(1);
     expect(await s.tasksOf(s.ada)).toHaveLength(1);
   }));
+
+test("a mailbox copy naming only agents its address already reached is held, not triaged", () =>
+  run({ reaction: false }, async (s) => {
+    await s.post({ id: "e1:ada", text: "the invoice is due Friday", owner: true, to_agent: "ada", author: "owner@corp.test", resource: "acct:ada@x", thread: "t9" });
+    await s.post({ id: "e1", text: "the invoice is due Friday", owner: true, author: "owner@corp.test", resource: "acct", thread: "t9", data: { agent_address: ["ada"] } });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    expect(await s.intakeInputs()).toEqual([]);
+    expect((await s.dispositions()).some((d) => d.outcome === "held" && d.why.includes("address already took"))).toBe(true);
+  }));
