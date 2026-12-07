@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { BuildResult, CheckResult, EvidenceName, RunView, SandboxKind, SessionResult } from "../../launcher/protocol.ts";
 
 // A sandbox's lifecycle as pure reducers. The reconciler loads the row, observes the launcher, applies one event and
@@ -8,7 +9,7 @@ export type RowState = "launching" | "running" | "stopping" | "exited" | "collec
 
 // A result the runner never wrote, built from the row and the latest checkpoint manifest.
 export type Synthesized =
-  | { exit: "lost"; why: "missing" | "no_result" | "no_computer" | "unobserved"; checkpoint: number | null }
+  | { exit: "lost"; why: "missing" | "no_result" | "no_computer" | "no_snapshot" | "unobserved"; checkpoint: number | null }
   | { exit: "harness_failed"; why: "oom"; checkpoint: number | null }
   | { exit: "stopped"; checkpoint: number | null };
 export type Completion = SessionResult | Synthesized | CheckResult | BuildResult;
@@ -88,13 +89,15 @@ function observed(s: SandboxState, view: RunView | undefined, result: Completion
   if (view?.state === "running") {
     return s.state === "launching" ? { state: { ...s, state: "running" }, effects: [{ kind: "event", event: "sandbox.running" }] } : none(s);
   }
-  // Never launched yet: ask for it (the shell gates capacity and the queue).
-  if (view === undefined && s.state === "launching") return { state: s, effects: [{ kind: "ensure", gen: s.gen }] };
+  // Never launched yet: ask for it (the shell gates capacity and the queue),
+  // unless this generation already ran and left its result (Docker removed the container before it was seen).
+  if (view === undefined && s.state === "launching") return s.kind === "session" && result && isSessionResult(result) ? exit(s, result) : { state: s, effects: [{ kind: "ensure", gen: s.gen }] };
   if (s.kind !== "session") {
     if (view?.state === "exited" && result) return exit(s, result);
     return exit(s, { exit: "lost", why: view === undefined ? "missing" : "no_result", checkpoint: null });
   }
-  if (view?.state === "exited" && result && isSessionResult(result)) return exit(s, result);
+  // The runner's result stands even when Docker removed its container (the launcher reads it from the folder).
+  if (result && isSessionResult(result)) return exit(s, result);
   if (view?.oom) return exit(s, { exit: "harness_failed", why: "oom", checkpoint });
   if (s.relaunches < MAX_RELAUNCHES) {
     const gen = s.gen + 1;
@@ -132,7 +135,8 @@ export function desiredRun(row: DesiredRow, owner: ItemOwner | null, now: Date):
   }
 }
 
-export type CodeStatus = "done" | "checks_failed" | "unverified" | "uncommitted" | "no_changes" | "timed_out" | "failed" | "stopped" | "lost";
+export const CODE_STATUSES = ["done", "checks_failed", "unverified", "uncommitted", "no_changes", "timed_out", "failed", "stopped", "lost"] as const;
+export type CodeStatus = (typeof CODE_STATUSES)[number];
 
 // Done means every declared check passed at the final head on a clean tree [R:core.evidence-bound].
 export function codeStatus(r: SessionResult | Synthesized, declared: EvidenceName[]): CodeStatus {
@@ -149,3 +153,33 @@ export function codeStatus(r: SessionResult | Synthesized, declared: EvidenceNam
   }
   return "done";
 }
+
+// What a check's own `verdict.json` may say. A recipe that writes none is judged by its exit alone; one that is there but
+// is not this (bad JSON, a link, too large) fails.
+const VerdictFile = z.object({ verdict: z.enum(["pass", "fail"]), ran: z.boolean().optional(), summary: z.string().optional() }).strict();
+export type CheckVerdict = { verdict: "pass" | "fail"; ran: boolean; summary: string };
+
+// A check's verdict from its out folder and its exit, never from what it printed. A non-zero exit or a timeout always
+// fails, whatever `verdict.json` says; `verdict.json` can fail a clean exit, or say it had nothing to run (`ran: false`).
+export function checkVerdict(r: CheckResult, run: string, timeoutMs: number): CheckVerdict {
+  const tail = r.log.trim().slice(-2000);
+  if (r.timedOut) return { verdict: "fail", ran: true, summary: `${run} ran past its ${Math.ceil(timeoutMs / 60_000)} min limit` };
+  if (r.exitCode !== 0) return { verdict: "fail", ran: true, summary: `${run} failed (exit ${String(r.exitCode)})${tail ? `: ${tail}` : ""}` };
+  if (r.result === "") return { verdict: "fail", ran: true, summary: `${run} wrote a result.json that is not readable text` };
+  if (r.result !== null && parseJson(r.result) === undefined) return { verdict: "fail", ran: true, summary: `${run} wrote a result.json that is not JSON` };
+  if (r.verdict === null) return { verdict: "pass", ran: true, summary: `${run} passed` };
+  const v = VerdictFile.safeParse(parseJson(r.verdict));
+  if (!v.success) return { verdict: "fail", ran: true, summary: `${run} wrote a verdict.json that is not a verdict` };
+  // Postgres keeps no NUL in text or JSON.
+  const summary = v.data.summary?.replaceAll("\0", "") || `${run} ${v.data.verdict === "pass" ? "passed" : "failed"}`;
+  return { verdict: v.data.verdict, ran: v.data.ran ?? true, summary };
+}
+
+const parseJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text.replace(/^\uFEFF/, "")); // a BOM is kept for the hash, ignored for the JSON
+  } catch {
+    // ignore: text that is not JSON parses to nothing, which the verdict schema refuses
+    return undefined;
+  }
+};

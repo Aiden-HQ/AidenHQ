@@ -208,6 +208,15 @@ test("a container that never started is not running, and the same generation rec
   expect(await view(id)).toMatchObject({ state: "missing", exitCode: null });
   expect(RunView.parse(await (await put(id, session(id, "result"))).json())).toMatchObject({ gen: 1 });
   expect(await exited(id)).toMatchObject({ exitCode: 0, hasResult: true });
+  // Docker removes the exited container behind the launcher's back: its generation's result still answers.
+  sh("docker", ["rm", "-f", `aidenhq-sbx-${id}-g1`]);
+  expect((await resultOf(id)).result).toBeNull();
+  expect(RunResult.parse(await (await api(`/runs/${id}/result?gen=1`)).json()).result).toMatchObject({ exit: "done" });
+  expect(RunResult.parse(await (await api(`/runs/${id}/result?gen=2`)).json()).result).toBeNull();
+  // A newer generation's container never answers for an older generation.
+  await put(id, session(id, "sleep=60", 2));
+  expect(RunResult.parse(await (await api(`/runs/${id}/result?gen=1`)).json()).result).toMatchObject({ exit: "done" });
+  await api(`/runs/${id}?gen=2&purge=1`, { method: "DELETE" });
 });
 
 test("launcher restart forgets nothing it needs", async () => {
@@ -341,18 +350,27 @@ test("a check writes its verdict", async () => {
   const ctx = mkdtempSync(join(tmpdir(), "ahq-ctx-"));
   mkdirSync(join(ctx, "ws"));
   writeFileSync(join(ctx, "ws", "verdict.in"), '{"pass":true}');
+  writeFileSync(join(ctx, "ws", "result.in"), '\uFEFF{"ok":true}');
   expect((await api(`/runs/${id}/context`, { method: "PUT", body: tarOf(ctx) })).status).toBe(200);
-  const script = "cp /workspace/verdict.in /aidenhq-out/verdict.json && ! touch /workspace/new";
+  const script = "cp /workspace/verdict.in /aidenhq-out/verdict.json && cp /workspace/result.in /aidenhq-out/result.json && ! touch /workspace/new";
   expect((await put(id, check(["sh", "-c", script], { readOnly: true }))).status).toBe(200);
   expect(await exited(id)).toMatchObject({ exitCode: 0, hasResult: true });
   const r = await resultOf(id);
-  expect(r.result).toMatchObject({ exitCode: 0, timedOut: false, verdict: { pass: true } });
+  expect(r.result).toMatchObject({ exitCode: 0, timedOut: false, verdict: '{"pass":true}', result: '\uFEFF{"ok":true}' });
   expect(await (await file(id, "verdict.json")).json()).toEqual({ pass: true });
   rmSync(ctx, { recursive: true, force: true });
 });
 
 test("a check past its time limit is killed, and a context with a link is refused", async () => {
   const id = `${RUN}k`;
+  // A check runs only on a snapshot it was sent: without one it is refused, never run on an empty tree.
+  const bare = await api(`/runs/${RUN}n`, { method: "PUT", body: JSON.stringify(check(["true"], { readOnly: true })) });
+  expect(bare.status).toBe(409);
+  // An empty snapshot here.
+  const snap = mkdtempSync(join(tmpdir(), "ahq-snap-"));
+  mkdirSync(join(snap, "ws"));
+  expect((await api(`/runs/${id}/context`, { method: "PUT", body: tarOf(snap) })).status).toBe(200);
+  rmSync(snap, { recursive: true, force: true });
   await put(id, check(["sleep", "600"], { readOnly: true, timeoutMs: 1000 }));
   await exited(id);
   expect((await resultOf(id)).result).toMatchObject({ timedOut: true, exitCode: null });

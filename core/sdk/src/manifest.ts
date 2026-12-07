@@ -10,6 +10,9 @@ export type Access = "read" | "write" | "destructive";
 export const DESTRUCTIVE_NAME = /delete|trash|remove|purge/i;
 
 const name = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/, "use lowercase letters, digits, - and _");
+/** The Board's own page names under its agent paths: an agent (teammate) key can't be one. */
+const RESERVED_AGENT_KEYS = new Set(["agents", "all", "library", "costs", "flow", "decisions", "hire", "modules", "m"]);
+
 const text = z.string().min(1);
 const reason = z.string().min(10, "give a reason of at least 10 characters");
 const secretName = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_-]*$/, "a plain secret name: letters, digits, _ and -");
@@ -61,13 +64,15 @@ const Auth = z.union([
       authorize_params: z.record(z.string(), z.string()).optional(),
       token_in: z.literal("authed_user").optional(),
       // Fixed endpoints for a vendor that publishes no discovery metadata (GitHub's device flow, Google over http);
-      // without them they are discovered from the MCP address (RFC 9728, then RFC 8414).
-      endpoints: z.strictObject({ authorize: z.url({ protocol: /^https$/ }), token: z.url({ protocol: /^https$/ }), device: z.url({ protocol: /^https$/ }).optional() }).optional(),
+      // without them they are discovered from the MCP address (RFC 9728, then RFC 8414). `revoke` is where disconnect
+      // revokes the grant for a vendor with no RFC 7009 metadata (Slack's auth.revoke); discovery reads the standard one.
+      endpoints: z.strictObject({ authorize: z.url({ protocol: /^https$/ }), token: z.url({ protocol: /^https$/ }), device: z.url({ protocol: /^https$/ }).optional(), revoke: z.url({ protocol: /^https$/ }).optional() }).optional(),
     }),
   }),
   z.strictObject({ header: text, secret: text, prefix: z.string().optional() }),
-  z.strictObject({ path_token: text }),
-  z.strictObject({ pairing: z.enum(["qr", "phone"]) }),
+  // `reads`: the methods module code may read with the token (`<base>/bot<token>/<method>`, e.g. getUpdates); every other
+  // call is a planned write, since a token API may act on a plain GET.
+  z.strictObject({ path_token: text, reads: z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/)).optional() }),
   // Signs in through another connection of the same module and sends its token (GitHub's REST and MCP connections).
   z.strictObject({ credential: name }),
 ]);
@@ -82,7 +87,11 @@ const Transport = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("worker") }),
 ]);
 
-const Pointer = z.strictObject({ arg: text, at: text });
+// `each`: the value at `at` is a list of objects, read as the list of each one's value at `each` (Graph's
+// `toRecipients: [{ emailAddress: { address } }]` against a list of addresses).
+// `route`: the pointer holds only on requests on this `METHOD /path` pattern (a plan that also posts other requests, such as
+// GitHub's issue then its project board); a given argument must reach at least one such request.
+const Pointer = z.strictObject({ arg: text, at: text, each: text.optional(), route: Regex.optional() });
 // `recipient` lists several pointers for a message with To, Cc and Bcc; `raw` names the JSON body field that carries a
 // `mime` message as base64url; `related` is a multipart/related upload ({ metadata, media } as base64); a `fixed` key
 // `?name` pins a query parameter.
@@ -238,6 +247,8 @@ const Signin = z.strictObject({
   missing: text,
   stopped: text,
   disconnect: z.boolean().optional(),
+  // An adapter's sign-in that can also link by a code typed in the vendor's app for the owner's number, instead of a QR code.
+  phone: z.boolean().optional(),
 }).superRefine((s, ctx) => {
   const first = (s.callback_path ?? `/${s.id}/callback`).split("/")[1] ?? "";
   if (RESERVED_SEGMENTS.has(first)) ctx.addIssue({ code: "custom", path: [s.callback_path ? "callback_path" : "id"], message: `a callback under /${first}/ would shadow the kernel's own routes: pick another path` });
@@ -268,7 +279,9 @@ const SourceEntry = z.strictObject({
       challenge: z.literal("slack-url-verification").optional(),
     })
     .optional(),
-  summon: z.strictObject({ react: text }).optional(),
+  // `react`: the write tool that adds the source's own acknowledgement of a summons (Slack's 👀). A source with no such thing
+  // (mail) declares `summon: {}`: its summonses are filed without a reaction.
+  summon: z.strictObject({ react: text.optional() }).optional(),
 });
 
 // A module's grant on one connection: `read` (its read tools), `write` (reads and writes) or a list of tools; named and
@@ -320,9 +333,11 @@ const Routine = z.strictObject({
   after_setup: z.boolean().optional(),
   trial: z.boolean().optional(),
   model: text.optional(),
-  // Keys a later phase owns: its concurrency policy, live vs scheduled wake, its run/not-run selector and legacy webhook.
+  // `skip_if_active` and `coalesce_if_active`: a scheduled slot files nothing while an earlier run of the routine is still
+  // running (every slot carries the same task, so coalescing it into the open run is skipping it); `always_enqueue` files it.
+  concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(),
+  // Keys a later phase owns: live vs scheduled wake, its run/not-run selector and legacy webhook.
   // Accepted typed-loose (the `Later` pattern) so every module ports; each owner replaces its entry with a strict schema.
-  concurrency: z.string().optional(),
   wake: z.string().optional(),
   when: z.record(z.string(), z.unknown()).optional(),
   webhook: z.union([z.boolean(), z.string()]).optional(),
@@ -453,6 +468,8 @@ export const Manifest = z.strictObject({
   events: z.strictObject({ kinds: z.array(text) }).optional(),
   calls: Calls.optional(),
   migrations: z.boolean().optional(),
+  // The cutover (phase 8): the legacy files this module's `legacy_import` op reads, relative to the legacy root.
+  legacy_import: z.strictObject({ files: z.array(text).min(1) }).optional(),
   worker: z.strictObject({ entry: text }).optional(),
   license: text.optional(),
   replaces: z.array(name).optional(),
@@ -487,7 +504,10 @@ export const Manifest = z.strictObject({
   } else {
     for (const k of ["needs", "uses", "web_search", "group", "sample"] as const) if (m[k] !== undefined) fail([k], `${k} is a recipe's (kind: recipe)`);
   }
-  for (const [key, a] of Object.entries(m.agents ?? {})) if (a.reports_to === key) fail(["agents", key, "reports_to"], "an agent does not report to itself");
+  for (const [key, a] of Object.entries(m.agents ?? {})) {
+    if (a.reports_to === key) fail(["agents", key, "reports_to"], "an agent does not report to itself");
+    if (RESERVED_AGENT_KEYS.has(key)) fail(["agents", key], `an agent key can't be one of the board's page names (${[...RESERVED_AGENT_KEYS].join(", ")})`);
+  }
   const once = (path: string, ids: (string | undefined)[]) => {
     const seen = new Set<string>();
     for (const id of ids) {
@@ -520,7 +540,16 @@ export const Manifest = z.strictObject({
     const c = m.connections?.[def.connection];
     if (!c) ctx.addIssue({ code: "custom", path: ["sources", s, "connection"], message: `source ${s} names connection ${def.connection}, which this module does not declare` });
     for (const t of def.reads) if (c && !c.tools.read.includes(t)) ctx.addIssue({ code: "custom", path: ["sources", s, "reads"], message: `${t} is not a read tool of connection ${def.connection}` });
+  }  // One summon policy per connection: the router resolves a message's reaction from its connection, so two sources on one
+  // connection may not declare it differently (a reaction-less one would shadow the other's check).
+  const summoners = new Map<string, string>();
+  for (const [s, def] of Object.entries(m.sources ?? {})) {
+    if (!def.summon) continue;
+    const first = summoners.get(def.connection);
+    if (first !== undefined) fail(["sources", s, "summon"], `sources ${first} and ${s} both declare summon on connection ${def.connection}: declare it on one`);
+    summoners.set(def.connection, s);
   }
+
 });
 export type Manifest = z.infer<typeof Manifest>;
 

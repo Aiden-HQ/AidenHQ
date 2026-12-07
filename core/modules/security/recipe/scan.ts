@@ -1,0 +1,89 @@
+// The security-scan recipe: match an SBOM batch against grype's vulnerability database and write one result file, which
+// the module's `security_record_scan` settles. It holds no credential and writes nothing but that file. The inventory
+// itself (syft over the host, each running image and each repo) is the step before it and fills SBOM_DIR.
+//   SBOM_DIR    the batch directory (targets.tsv and one SBOM per target), default /sbom/current
+//   OUT_FILE    where the result goes, default /aidenhq-out/result.json (the launcher collects results from there)
+import { execFile } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { promisify } from "node:util";
+import { readSbomBatch, type Batch } from "./batch.ts";
+import { mergeRow, parseGrype, type Finding } from "./grype.ts";
+import { fetchFeed, parseFeed, type Briefing } from "./zerowire.ts";
+
+const run = promisify(execFile);
+const GRYPE_MS = 45 * 60_000;
+// The check's own deadline is 180 minutes, counted from the process start (the database update and the feed count too): stop
+// starting targets after 150, and name the rest so they stay unverified. The last 10 minutes are for writing the result.
+const CUTOFF_MS = 150 * 60_000;
+const DEADLINE_MS = 170 * 60_000;
+
+type TargetResult = { target: string; error?: string; outOfScope?: string; commit?: string; findings?: Finding[] };
+export type Result = { finishedAt: string | null; imagesComplete: boolean; targets: TargetResult[]; zerowire: Briefing[] };
+export type Deps = { grype(file: string, timeoutMs: number): Promise<unknown>; now(): number };
+
+const message = (err: unknown): string => (err instanceof Error ? err.message : String(err)).slice(0, 300);
+
+/** One target's members (a target can list several SBOMs) reconciled as one inventory: a failed member leaves the target unverified. */
+async function scanTarget(members: Batch["targets"], d: Deps, left: () => number): Promise<TargetResult> {
+  const first = members[0];
+  if (!first) throw new Error("a target has at least one member");
+  const outOfScope = members.find((t) => t.outOfScope)?.outOfScope;
+  const commit = members.find((t) => t.commit)?.commit;
+  const base = { target: first.target, ...(commit ? { commit } : {}) };
+  if (outOfScope) return { ...base, outOfScope };
+  const byKey = new Map<string, Finding>();
+  for (const t of members) {
+    if (t.error || !t.file) return { ...base, error: `host could not inventory ${first.target}: ${t.error ?? "no SBOM"}` };
+    // The whole group must fit: a call started with too little left would be cut off and its members discarded.
+    if (left() < 1_000) return { ...base, error: `SBOM group for ${first.target} ran past the pass's deadline; it is retried whole next pass` };
+    try {
+      for (const f of parseGrype(first.target, await d.grype(t.file, Math.min(GRYPE_MS, left())))) {
+        const k = `${f.package}|${f.version}|${f.vuln_id}`;
+        const prev = byKey.get(k);
+        byKey.set(k, prev ? mergeRow(prev, f) : f);
+      }
+    } catch (err) {
+      return { ...base, error: `grype on ${first.target}: ${message(err)}` };
+    }
+  }
+  return { ...base, findings: [...byKey.values()] };
+}
+
+export async function scanBatch(batch: Batch, d: Deps, o: { briefings?: Briefing[]; startedAt?: number } = {}): Promise<Result> {
+  const briefings = o.briefings ?? [];
+  const start = o.startedAt ?? d.now();
+  const groups = new Map<string, Batch["targets"]>();
+  for (const t of batch.targets) groups.set(t.target, [...(groups.get(t.target) ?? []), t]);
+  const targets: TargetResult[] = [];
+  for (const [target, members] of groups) {
+    if (d.now() - start > CUTOFF_MS) {
+      targets.push({ target, error: `host could not inventory ${target}: not reached before the pass's deadline` });
+      continue;
+    }
+    targets.push(await scanTarget(members, d, () => DEADLINE_MS - (d.now() - start)));
+  }
+  return { finishedAt: batch.finishedAt ? batch.finishedAt.toISOString() : null, imagesComplete: batch.imagesComplete, targets, zerowire: briefings };
+}
+
+async function main(): Promise<void> {
+  const startedAt = Date.now();
+  const env = { ...process.env, GRYPE_DB_AUTO_UPDATE: "false", GRYPE_CHECK_FOR_APP_UPDATE: "false" };
+  await run("grype", ["db", "update"], { env, timeout: 20 * 60_000, maxBuffer: 16 * 1024 * 1024 });
+  const batch = readSbomBatch(process.env.SBOM_DIR ?? "/sbom/current");
+  try {
+    // The feed is its own pass: an outage there never fails the CVE scan.
+    const briefings = await fetchFeed().then(parseFeed).catch((err: unknown) => {
+      console.error(`zero wire pass failed: ${message(err)}`);
+      return [];
+    });
+    const grype = async (file: string, timeoutMs: number): Promise<unknown> => {
+      const { stdout } = await run("grype", [`sbom:${file}`, "-o", "json", "-q"], { env, timeout: timeoutMs, maxBuffer: 512 * 1024 * 1024 });
+      return JSON.parse(stdout);
+    };
+    writeFileSync(process.env.OUT_FILE ?? "/aidenhq-out/result.json", JSON.stringify(await scanBatch(batch, { grype, now: Date.now }, { briefings, startedAt })));
+  } finally {
+    batch.close?.();
+  }
+}
+
+if (import.meta.main) await main();

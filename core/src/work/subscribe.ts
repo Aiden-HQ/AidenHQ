@@ -6,12 +6,12 @@ import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 import { serialPass } from "./loop.ts";
 import { matches, Selector, type SelectedEvent } from "./selector.ts";
-import { applyPending, authorityFor, comment, createTask, emit, enqueue, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, authorityFor, chatTask, claimEffect, comment, createTask, emit, enqueue, recordEffect, stop, type W, type WorkDeps } from "./tasks.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
 // pending event (a summoned conversation's) is flagged for module subscribers, which still see it.
 // A module selector naming connection `core` reads the kernel's own events (`task.done`, `task.cancelled`, …).
-export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: Actor; body: unknown; taskId?: string; route?: "held" | "pending" };
+export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: Actor; body: unknown; at: string; taskId?: string; route?: "held" | "pending"; released?: true };
 
 // The ports runtime binds: module subscriber code in workers, a module's own write as its `calls.as` agent, the module's
 // `calls` list, and each source connection's designated read tools (absent: not a source connection).
@@ -42,8 +42,14 @@ export const Effect = z.discriminatedUnion("kind", [
   // The owner's own reply from a source (a Slack tap), authored as the event's attested owner: refused unless that event
   // carries owner authority. With `wait`, it answers only that wait while the task still waits on it; without, it never
   // answers a question the task is waiting on the owner for. Its outcome comes back to the module alone, as its own `reply.outcome`
-  // event (`{ position, task, outcome: "applied" | "refused", why? }`).
-  z.strictObject({ kind: z.literal("reply"), position, task: TaskId, wait: z.string().min(1).optional(), body: z.string().min(1).max(100_000) }),
+  // event (`{ position, task, outcome: "applied" | "refused", why? }`). With `agent` (a key) in place of `task`, it is the
+  // owner's chat message to that agent, on its chat task, as the Board's chat posts it. `passed` is someone else's text
+  // the owner passed on (a forward): it lands first, as its own comment from the connection, not the owner, so it is fenced.
+  z.strictObject({ kind: z.literal("reply"), position, task: TaskId.optional(), agent: z.string().min(1).optional(), wait: z.string().min(1).optional(), body: z.string().min(1).max(100_000), passed: z.string().min(1).max(100_000).optional() }),
+  // The owner's own `/stop` from a source: stops the live run on that agent's chat task (never another task), under the same
+  // owner attestation as `reply`. Its outcome comes back to the module alone, as its own `stop.outcome` event
+  // (`{ position, task, outcome: "stopped" | "idle" | "refused", why? }`).
+  z.strictObject({ kind: z.literal("stop"), position, agent: z.string().min(1) }),
   z.strictObject({ kind: z.literal("emit"), position, event: z.string().min(1).max(200), body: z.unknown() }),
   z.strictObject({ kind: z.literal("call"), position, connection: z.string().min(1), tool: z.string().min(1), args: z.unknown() }),
 ]);
@@ -80,9 +86,10 @@ const ModuleSub = z.object({
 const BATCH = 100;
 // The kernel events a subscriber may read: the task lifecycle, with its public body.
 const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.done", "task.cancelled"]);
-// A module's reply receipt reaches only that module's own subscriptions.
+// A module's reply and stop receipts reach only that module's own subscriptions.
 const RECEIPT = "reply.outcome";
-const receipt = (e: Pick<Logged, "kind" | "actor" | "sourceId">) => e.kind === RECEIPT && emitted(e);
+const STOP_RECEIPT = "stop.outcome";
+const receipt = (e: Pick<Logged, "kind" | "actor" | "sourceId">) => (e.kind === RECEIPT || e.kind === STOP_RECEIPT) && emitted(e);
 
 // An event routine runs only while its schedule row allows: not paused, its agent enabled, every connection it needs
 // connected. Its events batch to the earliest cron slot of its lines (none: as they arrive). `s` is the subscription.
@@ -168,15 +175,16 @@ async function routesOf(tx: Tx, ws: WorkspaceId, rows: Logged[]): Promise<Map<bi
 }
 
 // A released copy reaches a reader as its original's sender, with the authority that sender has.
-async function originalsOf(tx: Tx, ws: WorkspaceId, rows: Logged[]): Promise<Map<bigint, Actor>> {
+// It carries the original's time too: the message arrived then, not when its summons was released.
+async function originalsOf(tx: Tx, ws: WorkspaceId, rows: Logged[]): Promise<Map<bigint, { actor: Actor; at: Date }>> {
   const copies = rows.filter((e) => e.source.startsWith(RELEASE));
   if (!copies.length) return new Map();
   const { rows: r } = await tx.query(
-    `select r.copy_position, l.actor from core.summon_releases r join events.log l on l.workspace_id = r.workspace_id and l.position = r.original_position
+    `select r.copy_position, l.actor, l.at from core.summon_releases r join events.log l on l.workspace_id = r.workspace_id and l.position = r.original_position
      where r.workspace_id = $1 and r.copy_position = any($2::bigint[])`,
     [ws, copies.map((e) => e.position.toString())],
   );
-  return new Map(r.map((x) => [z.coerce.bigint().parse(x.copy_position), Actor.parse(x.actor)]));
+  return new Map(r.map((x) => [z.coerce.bigint().parse(x.copy_position), { actor: Actor.parse(x.actor), at: z.date().parse(x.at) }]));
 }
 
 export async function subscriptionDisposition(tx: Tx, ws: WorkspaceId, sub: string, d: { outcome: string; why: string; position?: bigint; sourceId?: string; detail?: Record<string, unknown> }) {
@@ -273,14 +281,14 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         if (!canRead.get(connection)) continue;
       }
       const copy = e.source.startsWith(RELEASE);
-      const sender: Actor = copy ? (originals.get(e.position) ?? { kind: "system" }) : e.actor;
+      const sender: Actor = copy ? (originals.get(e.position)?.actor ?? { kind: "system" }) : e.actor;
       const body = { kind: "event", position: e.position.toString(), source: connection ?? e.source, event: e.kind, body: strip(e.body, connection !== undefined && deps.attests(connection)), ...(copy ? { released: true } : {}) };
       out.push({ position: e.position, agent: s.agent_id, input: { sender, authority: await authorityFor(w, sender), body }, ...(s.due_at ? { due: s.due_at } : {}), ...(s.tools ? { tools: s.tools } : {}) });
     }
     return out;
   };
 
-  // What a module subscription is handed: its selector's events, held ones flagged, no hand-back copies.
+  // What a module subscription is handed: its selector's events, held ones flagged, and a released summons' hand-back.
   // Module code's read gate, [R:core.routed-before-delivered]: the owning module, or its own enabled `calls.as` agent.
   const owns = (module: string) => (connection: string) => ports.ownerOf?.(connection) === module;
   const moduleReads = async (tx: Tx, ws: WorkspaceId, module: string, connection: string): Promise<boolean> => {
@@ -292,11 +300,14 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
 
   const moduleEvents = async (tx: Tx, ws: WorkspaceId, s: { filter: Selector; module: string }, rows: Logged[]): Promise<Delivered[]> => {
     const routes = await routesOf(tx, ws, rows);
+    const originals = await originalsOf(tx, ws, rows);
     const events: Delivered[] = [];
     const canRead = new Map<string, boolean>();
     for (const e of rows) {
-      // Code readers saw the held original, flagged; its hand-back would be a second copy.
-      if (e.source.startsWith(RELEASE)) continue;
+      // A summons released without a task hands its held lines back once, as their original sender's: code readers get
+      // that copy like any other event of its connection, flagged `released`. Only the host's release row makes a copy.
+      const copy = e.source.startsWith(RELEASE);
+      if (copy && routes.get(e.position) !== "released") continue;
       if (receipt(e) && e.source !== s.module) continue;
       // Kernel events reach only a subscription that names `core`, and only the task lifecycle with its public body.
       const kernel = e.source === "core";
@@ -317,10 +328,12 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         source: e.source,
         connection,
         kind: e.kind,
-        actor: e.actor,
+        actor: copy ? (originals.get(e.position)?.actor ?? { kind: "system" }) : e.actor,
         body: kernel ? e.body : strip(e.body, source !== undefined && deps.attests(source)),
+        at: ((copy ? originals.get(e.position)?.at : undefined) ?? e.at).toISOString(),
         ...(e.taskId ? { taskId: e.taskId } : {}),
         ...(route === "held" || route === "pending" ? { route } : {}),
+        ...(copy ? { released: true as const } : {}),
       });
     }
     return events;
@@ -590,32 +603,64 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         // Only an attested owner's own message on a source speaks as the owner, and only through the module that owns
         // that connection (it already supplies those events' text and owner flag), so the effect adds no authority.
         const owner = ev.actor.kind === "connector" && owns(ev.actor.connection) && (await authorityFor(w, ev.actor)) === "owner";
-        const row = await w.tx.query("select assignee_agent_id, waiting_on from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, e.task]);
-        const waitingOn = z.object({ kind: z.string(), wait: z.string(), requester: z.object({ kind: z.string() }).optional() }).nullable().catch(null).parse(row.rows[0]?.waiting_on ?? null);
+        const chat = owner && e.task === undefined && e.agent !== undefined ? await w.tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [w.ws, e.agent]) : undefined;
+        const chatAgent = chat?.rows[0] ? AgentId.parse(chat.rows[0].id) : undefined;
+        const task = e.task ?? (chatAgent && e.wait === undefined ? await chatTask(w, chatAgent, ev.actor) : undefined);
+        const row = task ? await w.tx.query("select assignee_agent_id, waiting_on from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]) : undefined;
+        const waitingOn = z.object({ kind: z.string(), wait: z.string(), requester: z.object({ kind: z.string() }).optional() }).nullable().catch(null).parse(row?.rows[0]?.waiting_on ?? null);
         const why = !owner
           ? "its event does not carry the owner's authority"
-          : !row.rowCount
-            ? `no task ${e.task}`
-            : e.wait !== undefined && waitingOn?.wait !== e.wait
-              ? `task ${e.task} no longer waits on ${e.wait}`
-              : e.wait === undefined && waitingOn?.kind === "reply" && waitingOn.requester?.kind === "owner"
-                ? `task ${e.task} waits on the owner's answer to a question this reply does not name`
-                : undefined;
+          : (e.task === undefined) === (e.agent === undefined) || (e.agent !== undefined && e.wait !== undefined)
+            ? "a reply names one task, or one agent's chat without a wait"
+            : !task || !row?.rowCount || (e.agent !== undefined && row.rows[0]?.assignee_agent_id !== chatAgent)
+              ? e.agent !== undefined ? `agent ${e.agent} has no chat it is assigned` : `no task ${e.task}`
+              : e.wait !== undefined && waitingOn?.wait !== e.wait
+                ? `task ${task} no longer waits on ${e.wait}`
+                : e.task !== undefined && e.wait === undefined && waitingOn?.kind === "reply" && waitingOn.requester?.kind === "owner"
+                  ? `task ${task} waits on the owner's answer to a question this reply does not name`
+                  : undefined;
         // One reply per event and ordinal, whoever delivers it: a replay of an event whose reply already landed adds nothing.
         const rk = `sub:${s.id}:${e.position}:${n}:reply`;
         if ((await w.tx.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, rk])).rowCount) break;
         // The module hears how its reply ended (its own emitted event), so it can show it where the owner answered.
         const outcome = (o: { outcome: "applied" } | { outcome: "refused"; why: string }) =>
-          append(w.tx, w.ws, { source: s.module, sourceId: `${rk}:${o.outcome}`, kind: RECEIPT, actor: { kind: "system" }, body: { position: e.position, task: e.task, ...o } });
-        if (why) {
-          await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: reply refused: ${why}`, position: BigInt(e.position) });
-          await outcome({ outcome: "refused", why });
+          append(w.tx, w.ws, { source: s.module, sourceId: `${rk}:${o.outcome}`, kind: RECEIPT, actor: { kind: "system" }, body: { position: e.position, task: task ?? null, ...o } });
+        if (why || !task) {
+          const reason = why ?? "no task";
+          await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: reply refused: ${reason}`, position: BigInt(e.position) });
+          await outcome({ outcome: "refused", why: reason });
           break;
         }
-        const assignee = AgentId.nullable().parse(row.rows[0]?.assignee_agent_id ?? null);
-        if (assignee) targets.set(`${assignee}:${e.task}`, { agent: assignee, task: e.task });
-        await comment(w, e.task, { body: e.body, by: ev.actor, effect: { key: rk, item }, hold: true });
+        const assignee = AgentId.nullable().parse(row?.rows[0]?.assignee_agent_id ?? null);
+        if (assignee) targets.set(`${assignee}:${task}`, { agent: assignee, task });
+        if (e.passed !== undefined && ev.actor.kind === "connector") await comment(w, task, { body: e.passed, by: { ...ev.actor, attestedOwner: false }, effect: { key: `${rk}:passed`, item }, hold: true });
+        await comment(w, task, { body: e.body, by: ev.actor, effect: { key: rk, item }, hold: true });
         await outcome({ outcome: "applied" });
+        break;
+      }
+      case "stop": {
+        const owner = ev.actor.kind === "connector" && owns(ev.actor.connection) && (await authorityFor(w, ev.actor)) === "owner";
+        // One stop per event and ordinal: a replay of an event whose stop already ran stops nothing newer.
+        const sk = `sub:${s.id}:${e.position}:${n}:stop`;
+        if (!(await claimEffect(w, sk, item, "stop")).fresh) break;
+        const chat = owner ? await w.tx.query("select id, chat_task from core.agents where workspace_id = $1 and key = $2 and enabled", [w.ws, e.agent]) : undefined;
+        const agent = AgentId.nullable().catch(null).parse(chat?.rows[0]?.id ?? null);
+        const task = TaskId.nullable().catch(null).parse(chat?.rows[0]?.chat_task ?? null);
+        // Still that agent's chat (a chat task reassigned on the Board is not), read under the task's lock.
+        const mine = agent && task ? (await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 for no key update", [w.ws, task, agent])).rowCount === 1 : false;
+        // An earlier message in this batch whose run start was deferred starts first, so the stop sees it, as it would
+        // have in separate batches.
+        const deferred = agent && task ? targets.get(`${agent}:${task}`) : undefined;
+        if (mine && deferred) {
+          await applyPending(w, deferred, { kind: "due", now: w.now() });
+          targets.delete(`${agent}:${task}`);
+        }
+        const done = mine && task ? await stop(w, task, ev.actor) : undefined;
+        const why = !owner ? "its event does not carry the owner's authority" : !mine ? `agent ${e.agent} has no chat it is assigned` : typeof done === "object" ? done.why : undefined;
+        const outcome = why ? "refused" : done ? "stopped" : "idle";
+        if (why) await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: stop refused: ${why}`, position: BigInt(e.position) });
+        await recordEffect(w, sk, outcome);
+        await append(w.tx, w.ws, { source: s.module, sourceId: `${sk}:${outcome}`, kind: STOP_RECEIPT, actor: { kind: "system" }, body: { position: e.position, task, outcome, ...(why ? { why } : {}) } });
         break;
       }
       case "emit":

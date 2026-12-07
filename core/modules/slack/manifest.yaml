@@ -57,6 +57,7 @@ connections:
           endpoints:
             authorize: https://slack.com/oauth/v2_user/authorize
             token: https://slack.com/api/oauth.v2.user.access
+            revoke: https://slack.com/api/auth.revoke
           scope_separator: ","
           token_in: authed_user
     guide: "Slack directly: a full thread or channel history, exact messages and their timestamps, the newest messages Glean hasn't indexed yet, in every connected workspace (`workspace` picks one; searches name each result's). Search Glean first to find where to look."

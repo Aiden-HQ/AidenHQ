@@ -10,7 +10,7 @@ import { createLifecycle, drain, migrationsDir, mountLifecycle } from "../../src
 import { createLoop, createReviewer, createStream, loadPrompts, PROMPTS_DIR, type StreamBus } from "../../src/loop/index.ts";
 import { createModels, createOpenRouter } from "../../src/models/index.ts";
 import { openStore } from "../../src/store/index.ts";
-import { DEFAULT_SIGNATURE, type Executor, type ReviewHook, type ToolPorts } from "../../src/writes/index.ts";
+import type { Executor, ReviewHook, ToolPorts } from "../../src/writes/index.ts";
 import { inStep } from "./latch.ts";
 
 // A worker process for the restart gate, started only through `startCore`. The scripted body picks its script from the
@@ -55,7 +55,6 @@ const adapter = env.ADAPTER_URL
       ws: WorkspaceId.parse(env.WS),
       vault: fileVault(env.VAULT_DIR),
       locate: (c) => (c === "t" ? { service: "fake", url: env.ADAPTER_URL } : undefined),
-      signature: () => DEFAULT_SIGNATURE,
     })
   : undefined;
 const viaAdapter = (a: NonNullable<typeof adapter>): Executor => ({

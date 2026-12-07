@@ -1,0 +1,159 @@
+import { z } from "zod";
+import type { HostApi, Json, ModuleDef } from "./module.ts";
+import { JsonSchema, type FetchFrom, type FetchResult, type Page, type ScopeDecl, type SourceDecl, type StartResult, type Table } from "./source.ts";
+
+// What a module's source implements, and the one adapter that serves it as the `source` ops the kernel invokes. A
+// source maps vendor answers to items; the kernel owns cursors, history, the store and events.
+
+export type SourceScope = { account: string; scope: string };
+
+export type SourceImpl = {
+  decl: SourceDecl;
+  scopes(account: string, ctx: HostApi): Promise<ScopeDecl[]>;
+  start(at: SourceScope, since: Date | "now", ctx: HostApi): Promise<StartResult>;
+  fetch(at: SourceScope, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>, ctx: HostApi): Promise<Page>;
+};
+
+// Thrown by a `fetch`: the vendor no longer knows the cursor (S4), or asks the caller to wait.
+export class CursorInvalid extends Error {}
+export class RateLimited extends Error {
+  readonly retryAfterMs: number | undefined;
+  constructor(message: string, retryAfterMs?: number) {
+    super(message);
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+// A vendor answer that is not the shape the mapper reads: it fails the pass loudly, never skips.
+export class ShapeError extends Error {}
+
+const Account = z.strictObject({ account: z.string().min(1) });
+const Scoped = Account.extend({ scope: z.string().min(1) });
+const Start = Scoped.extend({ since: z.union([z.literal("now"), z.iso.datetime({ offset: true })]) });
+const From = z.union([
+  z.strictObject({ since: z.string(), until: z.string(), page: z.string().exactOptional() }),
+  z.strictObject({ since: z.string(), page: z.string().exactOptional() }),
+  z.strictObject({ token: z.string(), repair: z.strictObject({ since: z.string(), page: z.string().exactOptional() }) }),
+  z.strictObject({ token: z.string(), page: z.string().exactOptional() }),
+]);
+const Fetch = Scoped.extend({ from: From, mode: z.enum(["live", "history"]), state: z.record(z.string(), JsonSchema).default({}) });
+
+const REJECTED_TOKEN = /(invalid|expired|unknown|malformed|bad)[^.]{0,30}(cursor|page ?token|continuation)|(cursor|page ?token|continuation)[^.]{0,30}(invalid|expired|not (valid|recognized)|malformed)/i;
+
+const nameOf = (rest: string) => {
+  const dot = rest.indexOf(".");
+  return dot > 0 ? { source: rest.slice(0, dot), op: rest.slice(dot + 1) } : { source: rest, op: "" };
+};
+
+// The `source` op namespace of one module: `source:<name>.<op>` for the module's sources.
+export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<ModuleDef["ops"]>["source"] {
+  return async (rest, input, ctx) => {
+    const { source, op } = nameOf(rest);
+    const impl = Object.hasOwn(sources, source) ? sources[source] : undefined;
+    if (!impl) throw new Error(`no source ${source}`);
+    switch (op) {
+      case "decl":
+        return { decl: impl.decl, listen: false };
+      case "scopes":
+        return impl.scopes(Account.parse(input).account, ctx);
+      case "start": {
+        const a = Start.parse(input);
+        return impl.start(a, a.since === "now" ? "now" : new Date(a.since), ctx);
+      }
+      case "fetch": {
+        const a = Fetch.parse(input);
+        try {
+          return { page: await impl.fetch(a, a.from, a.mode, a.state, ctx) } satisfies FetchResult;
+        } catch (err) {
+          // A vendor that refuses the page token it handed out is a dead cursor, as the runner repairs it; any other failure retries.
+          if ("page" in a.from && a.from.page !== undefined && err instanceof Error && REJECTED_TOKEN.test(err.message)) return { cursorInvalid: true } satisfies FetchResult;
+          if (err instanceof CursorInvalid) return { cursorInvalid: true } satisfies FetchResult;
+          if (err instanceof RateLimited) return { rateLimited: err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs } } satisfies FetchResult;
+          throw err;
+        }
+      }
+      default:
+        throw new Error(`source ${source} has no op ${op}`);
+    }
+  };
+}
+
+// One read of the module's own connection as the source it runs in: the vendor's answer, or an error naming the tool.
+export async function readTool(ctx: HostApi, connection: string, tool: string, args: Record<string, unknown>): Promise<unknown> {
+  const r = z
+    .union([z.object({ kind: z.literal("ok"), result: z.unknown() }), z.object({ kind: z.literal("failed"), error: z.string() }), z.object({ kind: z.literal("refused"), why: z.string() })])
+    .parse(await ctx.tools.call(connection, tool, args));
+  if (r.kind === "ok") return r.result;
+  throw new Error(`${tool} failed: ${(r.kind === "failed" ? r.error : r.why).slice(0, 300)}`);
+}
+
+// A tool answer as an object: structured content, or text holding JSON (a bare list is `{ items }`).
+export function toolObject(tool: string, result: unknown): Record<string, unknown> {
+  const v = typeof result === "string" ? parseJson(result) : result;
+  if (Array.isArray(v)) return { items: v };
+  if (typeof v === "object" && v !== null) return Object.fromEntries(Object.entries(v));
+  throw new ShapeError(`${tool}: the answer isn't JSON (${String(result).slice(0, 120)})`);
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+// One of the module's own settings as the install holds it now (`settings.read`): its typed value, undefined while it has none.
+export async function readSetting(ctx: HostApi, key: string): Promise<unknown> {
+  const got = z.record(z.string(), z.object({ value: z.unknown() })).parse(await ctx.host("settings.read", { keys: [key] }));
+  return got[key]?.value;
+}
+
+// The rows of one of the source's own declared reads (`Source.reads`).
+export async function readOwn(ctx: HostApi, name: string, params: unknown[] = []): Promise<Record<string, unknown>[]> {
+  return z.object({ rows: z.array(z.record(z.string(), z.unknown())) }).parse(await ctx.host("sources.read", { name, params })).rows;
+}
+
+// People in a source, keyed by the source's own id: consumers resolve people by id, never by a model-read name.
+export const USERS: Table = { name: "users", key: ["user_id"], cols: { user_id: "text", handle: "text", display_name: "text", email: "text", is_bot: "boolean" }, tracked: [] };
+
+const TEXT_CAP = 4096;
+// Long text is cut to about 4 KB by default; a row keeps a `<field>_truncated` flag and its url for the rest.
+export function capText(s: string | null | undefined, cap = TEXT_CAP): { text: string | null; truncated: boolean } {
+  if (s == null) return { text: null, truncated: false };
+  const clean = s.replace(/\u0000/g, "");
+  const buf = Buffer.from(clean, "utf8");
+  if (buf.length <= cap) return { text: clean, truncated: false };
+  return { text: buf.subarray(0, cap).toString("utf8").replace(/\uFFFD+$/, ""), truncated: true };
+}
+
+// An adapter's update queue (`updateFeed` in `@aidenhq/core-sdk/adapter`) read as a token source: the page after `token`, and the token to commit.
+// `reset`: the adapter's queue was replaced, so the source's cursor is dead (the runner repairs it).
+export async function feedPage(ctx: HostApi, connection: string, tool: string, token: string, limit = 100): Promise<{ updates: unknown[]; next: string; full: boolean }> {
+  const r = z.object({ updates: z.array(z.unknown()), next: z.string(), reset: z.literal(true).optional() }).parse(toolObject(tool, await readTool(ctx, connection, tool, { after: token, limit })));
+  if (r.reset) throw new CursorInvalid(`${tool}: the adapter's queue no longer holds the cursor`);
+  return { updates: r.updates, next: r.next, full: r.updates.length >= limit };
+}
+
+// What the owner is to be told about an adapter's session (`<service>_notices`), each under its own stable key, so a repeat tells them once.
+export async function raiseNotices(ctx: HostApi, connection: string, tool: string): Promise<void> {
+  const r = z.object({ notices: z.array(z.object({ key: z.string(), kind: z.enum(["alert", "info"]), text: z.string() })) }).parse(toolObject(tool, await readTool(ctx, connection, tool, {})));
+  for (const n of r.notices) {
+    // A source invocation carries no attempt, which the host asks of a notice, so it can be refused. The notice is not lost: the adapter offers
+    // it again on every read until its session is healthy, so it goes out once the host takes it. Reading the feed never waits on it, but the refusal is loud.
+    await ctx.notify(n.text, { key: n.key, kind: n.kind }).catch((err: unknown) => console.error(`${tool}: the owner notice ${n.key} was not delivered, and is offered again on the next read:`, err instanceof Error ? err.message : err));
+  }
+}
+
+// The records of an adapter's feed that fit `schema`. One that doesn't is a permanent fault of that record (the adapter wrote it), so it is skipped and
+// reported loudly with its place in the feed, never left to block every record behind it; a failure to read or reach anything stays a thrown error
+// that retries.
+export function parseFeed<T>(records: unknown[], schema: z.ZodType<T>, tool: string): T[] {
+  return records.flatMap((r) => {
+    const p = schema.safeParse(r);
+    if (p.success) return [p.data];
+    const at = z.object({ seq: z.number() }).safeParse(r);
+    console.error(`${tool}: update ${at.success ? at.data.seq : "?"} was skipped, it is not the shape this source reads: ${p.error.issues.slice(0, 3).map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
+    return [];
+  });
+}

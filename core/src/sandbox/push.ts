@@ -1,0 +1,351 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import { SessionSpec } from "../../launcher/protocol.ts";
+import { append } from "../events/index.ts";
+import { refuse, SandboxId, TaskId, WorkspaceId, type AttemptRef, type Refusal } from "../kinds/index.ts";
+import type { Store, Tx } from "../store/index.ts";
+import { writeDigest } from "@aidenhq/core-sdk";
+import type { Executor, ToolCall } from "../writes/index.ts";
+import type { LauncherClient } from "./client.ts";
+import { repoScope, type CodeHost } from "./codehost.ts";
+import type { GitCache } from "./git.ts";
+import { proposeModule, ProposePrepared } from "./propose.ts";
+import { publishParts, type Branch, type Part, type Ship } from "./publish.ts";
+import { CODE, CodeResult } from "./session.ts";
+
+// `code.push`: a collected session's head onto its branch, through the write record [R:core.box-no-credentials]. The
+// box never held a credential: the kernel fetches the session's final state from the run folder, checks it, and pushes
+// it itself as a fast-forward of the tip it checked. `prepare` binds exactly what is pushed into the write's digest; `execute`
+// re-reads every fact right before sending and lands only on the tip it checked; `status` proves delivery only by the
+// remote branch standing at the head.
+
+// What a branch's open PRs say about who owns it: 3b's code host and Ship bind this from their records.
+export type PublishFacts = { facts(repo: string, branch: string, task: TaskId): Promise<{ handoff?: boolean; adopted?: boolean; ship?: Ship }> };
+// The install's repos: the agents orgs, the product and instance repos, the requester's platform role, and where
+// security fixes may open PRs (a Maintainer entry's `security_prs`; unset for a repo it does not list).
+export type PushScope = {
+  listed(repo: string): boolean;
+  agentsOrgs(): string[];
+  instanceRepo(): string | undefined;
+  productRepo(): string | undefined;
+  platform(agent: string): boolean;
+  securityPrs(repo: string): boolean | undefined;
+};
+export type PushDeps = { store: Store; git: GitCache; codeHost: CodeHost; launcher: LauncherClient; facts: PublishFacts; scope: PushScope };
+
+// Security work is a task created or held (itself or an ancestor) by the security module's agent: the one granted
+// `security.finding_verdict`, which the port gives Security Watch for legacy's `security-verdict` and
+// `kernel.security-fixes` roles alike.
+const SECURITY_TOOL = { connection: "security", tool: "finding_verdict" };
+const MAX_DEPTH = 25;
+const PushArgs = z.object({ session: SandboxId }).strict();
+// A reviewed push carries the diff it publishes, so the reviewer reads the code itself; `cut` marks one past DIFF_MAX.
+// `bases`: what the change was measured against (the default branch's merge base, null for the empty tree, and the
+// branch's tip), bound so a moved base re-decides rather than sends what nobody reviewed.
+const Prepared = z.object({ session: SandboxId, repo: z.string(), branch: z.string(), head: z.string(), remoteBefore: z.string().nullable(), bases: z.array(z.string().nullable()), workflows: z.boolean(), reviewed: z.boolean(), diff: z.string().optional() }).strict();
+const WriteRow = z.object({ task_id: z.string().nullable(), agent_id: z.string().nullable(), connection: z.string(), tool: z.string(), account: z.string().nullable(), args: z.unknown(), rendered: z.unknown().nullable(), digest: z.string() });
+const Row = z.object({ state: z.string(), task_id: z.string().nullable(), agent_id: z.string().nullable(), untrusted: z.boolean(), spec: z.unknown(), code_result: z.unknown().nullable(), result: z.unknown().nullable(), number: z.coerce.number() });
+const Checkpoint = z.object({ checkpoint: z.number().int().nonnegative() });
+const TaskRow = z.object({ parent_id: z.string().nullable(), created_by: z.unknown(), assignee_agent_id: z.string().nullable() });
+const WORKFLOWS = /(^|\/)\.github\/workflows\//;
+const BUNDLE_MAX = 2 * 1024 ** 3;
+// The most diff a reviewed push carries; a larger one is refused rather than reviewed in part.
+const DIFF_MAX = 150_000;
+// Everything before the send must finish in this, so with git's own ten-minute limit no push starts or runs past the
+// write record's fifteen-minute claim recovery.
+const PREFLIGHT_MS = 4 * 60_000;
+
+// Phase 6's default: an open PR on the branch has an owner nobody can verify until 3b binds the port, so any push onto it
+// is refused as legacy refuses it without Ship.
+export function openPrFacts(codeHost: CodeHost): PublishFacts {
+  return {
+    async facts(repo, branch) {
+      const open = await codeHost.openPulls(repo, branch);
+      const n = open[0];
+      return n === undefined ? {} : { ship: { number: n, generation: 0, expected: "", branch } };
+    },
+  };
+}
+
+// A push lands on the session's own repo and branch; one onto a PR whose head lives elsewhere is 3b's.
+function headElsewhere(facts: Awaited<ReturnType<PublishFacts["facts"]>>, repo: string, branch: string): Refusal | undefined {
+  const s = facts.ship;
+  if (!s || !((s.headRepo && s.headRepo.toLowerCase() !== repo.toLowerCase()) || (s.headRef !== undefined && s.headRef !== branch))) return undefined;
+  return refuse("ship_fork", `that PR's head is ${s.headRepo ?? repo} \`${s.headRef ?? branch}\`, not this session's branch: nothing was pushed`);
+}
+
+export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown } | Refusal>; executor: Executor } {
+  const { store, git } = d;
+
+  // The session as the attempt may push it: its own, collected, trusted, with commits.
+  async function session(tx: Tx, ws: WorkspaceId, id: string, ref: { task: string; agent: string }): Promise<{ spec: SessionSpec; code: CodeResult; checkpoint: number; number: number; task: TaskId } | Refusal> {
+    const { rows } = await tx.query(
+      `select s.state, s.task_id, s.agent_id, s.spec, s.code_result, s.result, t.number,
+              (s.untrusted or exists (select 1 from core.code_untrusted u where u.workspace_id = s.workspace_id and u.task_id = s.task_id)) as untrusted
+       from core.sandboxes s join core.tasks t on t.workspace_id = s.workspace_id and t.id = s.task_id
+       where s.workspace_id = $1 and s.id = $2 and s.kind = 'session'`,
+      [ws, id],
+    );
+    const row = rows[0] ? Row.parse(rows[0]) : undefined;
+    if (!row || row.state !== "collected" || row.task_id !== ref.task || row.agent_id !== ref.agent) return refuse("not_your_session", "push names a finished session of this task, by this agent");
+    if (row.untrusted) return refuse("untrusted_session", "untrusted session: its code ran from outside the repository and is never pushed");
+    const code = CodeResult.parse(row.code_result);
+    const cp = Checkpoint.safeParse(row.result);
+    if (code.commits === 0 || !code.head || !cp.success) return refuse("nothing_to_push", "the session made no commits");
+    return { spec: SessionSpec.parse(row.spec), code, checkpoint: cp.data.checkpoint, number: row.number, task: TaskId.parse(row.task_id) };
+  }
+
+  // The session's final state, from its run folder into the kernel's cache (`refs/aidenhq/push/<id>`, which the caller
+  // drops): the head it reported, descending from the session's base.
+  async function fetchHead(id: string, repo: string, base: string, checkpoint: number, head: string): Promise<Refusal | undefined> {
+    const dir = mkdtempSync(join(tmpdir(), "ahq-push-"));
+    try {
+      const file = join(dir, "state.bundle");
+      if (!(await d.launcher.save(id, `checkpoint/${checkpoint}/state.bundle`, BUNDLE_MAX, file))) return refuse("state_missing", "the session's final state is gone from its computer");
+      await git.fetch(repo, base);
+      if ((await git.importBundle(repo, file, id)) !== head) return refuse("state_mismatch", "the session's final state does not hold the head it reported");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    return (await git.descends(repo, base, head)) ? undefined : refuse("not_descendant", "the session's head does not descend from its base");
+  }
+
+  // Everything the push decision reads, fresh: the repo still in scope, the session's head, the branch's tip, and the
+  // publish rules over what the push changes, against the default branch (legacy's publish base) and the branch's tip.
+  // `rules`: the same rules over fresh ownership facts, for the last look inside the push queue.
+  type Plan = { remoteBefore: string | null; bases: (string | null)[]; files: string[]; diff: string; cut: boolean; parts: Part[]; rules(facts: Awaited<ReturnType<PublishFacts["facts"]>>): Part[] };
+  async function plan(id: string, s: { spec: SessionSpec; checkpoint: number; number: number; task: TaskId }, head: string, agent: string): Promise<Plan | Refusal> {
+    const { repo, branch, base } = s.spec;
+    if (!(await repoScope(repo, { codeHost: d.codeHost, listed: d.scope.listed }))) return refuse("repo_out_of_scope", `${repo} is no longer in this install's repositories`);
+    const bad = await fetchHead(id, repo, base, s.checkpoint, head);
+    if (bad) return bad;
+    const remoteBefore = (await git.resolve(repo, `refs/heads/${branch}`)) ?? null;
+    if (remoteBefore && !(await git.descends(repo, remoteBefore, head))) return refuse("branch_moved", `${branch} moved to ${remoteBefore.slice(0, 12)}, which the session's head does not contain: continue the session from the remote head`);
+    const facts = await d.facts.facts(repo, branch, s.task);
+    const fork = headElsewhere(facts, repo, branch);
+    if (fork) return fork;
+    const defaultBranch = await d.codeHost.defaultBranch(repo);
+    const mb = await git.mergeBase(repo, head, defaultBranch);
+    const bases = [mb, ...(remoteBefore && remoteBefore !== mb ? [remoteBefore] : [])];
+    const [changes, defaultTip] = await Promise.all([git.publishes(repo, head, bases, DIFF_MAX), git.resolve(repo, `refs/heads/${defaultBranch}`)]);
+    const instanceRepo = d.scope.instanceRepo(), productRepo = d.scope.productRepo();
+    const state = {
+      agentsOrgs: d.scope.agentsOrgs(),
+      ...(instanceRepo ? { instanceRepo } : {}),
+      ...(productRepo ? { productRepo } : {}),
+      requester: { platform: d.scope.platform(agent) },
+      namespace: String(s.number),
+    };
+    const rules = (f: typeof facts): Part[] => publishParts({ repo, branch, files: changes.files, defaultBranch, empty: defaultTip === undefined, ...f }, state);
+    return { remoteBefore, bases, ...changes, parts: rules(facts), rules };
+  }
+
+  // The session as it may be pushed now, and the security rule over its task: read again at the send boundary.
+  const standing = (ws: WorkspaceId, id: string, owner: { task: string; agent: string }) =>
+    store.tx(async (tx) => {
+      const got = await session(tx, ws, id, owner);
+      if ("kind" in got) return got;
+      return (await securityRefusal(tx, ws, got.task, got.spec.repo)) ?? got;
+    });
+
+  const pushed = (ws: WorkspaceId, effectKey: string, task: string, body: object) =>
+    store.tx((tx) => append(tx, ws, { source: "core", sourceId: `code.pushed:${effectKey}`, kind: "code.pushed", actor: { kind: "system" }, taskId: TaskId.parse(task), body }));
+
+  // Security work publishes only where the owner said security fixes open PRs (legacy security-prs.ts), whatever the
+  // publish facts say: read from core tables, so it holds with no module bound.
+  async function securityRefusal(tx: Tx, ws: WorkspaceId, task: TaskId, repo: string): Promise<Refusal | undefined> {
+    const listed = d.scope.securityPrs(repo);
+    const open = listed ?? d.scope.agentsOrgs().some((o) => o.toLowerCase() === repo.split("/")[0]?.toLowerCase());
+    if (open) return undefined;
+    const holders = new Set(
+      (await tx.query("select agent_id from core.grants where workspace_id = $1 and connection = $2 and tool = $3", [ws, SECURITY_TOOL.connection, SECURITY_TOOL.tool])).rows.map((r) => String(r.agent_id)),
+    );
+    if (!holders.size) return undefined;
+    const seen = new Set<string>();
+    for (let id: string | null = task; id; ) {
+      if (seen.has(id) || seen.size >= MAX_DEPTH) return refuse("security_prs_off", `task ${task}'s parent chain is over ${MAX_DEPTH} deep or loops: nothing was pushed`);
+      seen.add(id);
+      const found: { rows: unknown[] } = await tx.query("select parent_id, created_by, assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [ws, id]);
+      const t: z.infer<typeof TaskRow> | undefined = TaskRow.safeParse(found.rows[0]).data;
+      if (!t) break;
+      const creator = z.object({ kind: z.literal("agent"), agent: z.string() }).safeParse(t.created_by).data?.agent;
+      if ((creator && holders.has(creator)) || (t.assignee_agent_id && holders.has(t.assignee_agent_id))) {
+        return refuse("security_prs_off", `Security fix PRs are off for ${repo} (its Maintainer setting "Security fixes open PRs" is off, or it isn't a maintained repo). Report the verified finding to the owner privately instead, with no branch or PR`);
+      }
+      id = t.parent_id;
+    }
+    return undefined;
+  }
+
+  const propose = proposeModule({ store, git, codeHost: d.codeHost, instanceRepo: d.scope.instanceRepo });
+
+  // The stored request as authorized, by its id or its effect key: undefined when it is gone or no longer hashes to its
+  // digest (a changed row is never sent and proves nothing).
+  async function stored(ws: WorkspaceId, by: { writeId: string } | { effectKey: string }): Promise<z.infer<typeof WriteRow> | undefined> {
+    const [col, v] = "writeId" in by ? ["id", by.writeId] : ["effect_key", by.effectKey];
+    const { rows } = await store.pool.query(`select task_id, agent_id, connection, tool, account, args, rendered, digest from core.writes where workspace_id = $1 and ${col} = $2 and connection = $3`, [ws, v, CODE]);
+    const row = WriteRow.safeParse(rows[0]);
+    return row.success && writeDigest(row.data) === row.data.digest ? row.data : undefined;
+  }
+
+  // A task whose code ran from outside the repository publishes nothing, a proposal included [R:core.box-no-credentials].
+  async function untrustedTask(ws: WorkspaceId, task: string): Promise<Refusal | undefined> {
+    const { rowCount } = await store.pool.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [ws, task]);
+    return rowCount ? refuse("untrusted_session", "this task ran code from outside the repository: it publishes nothing") : undefined;
+  }
+
+  // An agent's proposal follows its task's rules: a trusted task, and the security rule on the instance repo.
+  async function agentProposalRefusal(ws: WorkspaceId, task: string): Promise<Refusal | undefined> {
+    const untrusted = await untrustedTask(ws, task);
+    if (untrusted) return untrusted;
+    const repo = d.scope.instanceRepo();
+    return repo ? store.tx((tx) => securityRefusal(tx, ws, TaskId.parse(task), repo)) : undefined;
+  }
+
+  async function prepare(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown } | Refusal> {
+    // A module proposal is the owner's (its owner tool, no task) or an agent's; an agent's task must be trusted.
+    if (c.tool === "propose_module") return (ref && (await agentProposalRefusal(c.ws, ref.task))) ?? propose.prepare(c.ws, c.args);
+    if (!ref) return refuse("not_allowed", "a push is an agent's, from its own session");
+    if (c.tool !== "push" && c.tool !== "push_reviewed") return refuse("unknown_tool", `no code tool ${c.tool}`);
+    const args = PushArgs.safeParse(c.args);
+    if (!args.success) return refuse("bad_args", "pass { session }");
+    const id = args.data.session;
+    const s = await standing(c.ws, id, ref);
+    if ("kind" in s) return s;
+    const { repo, branch } = s.spec;
+    const head = s.code.head ?? "";
+    let p: Plan | Refusal;
+    try {
+      p = await plan(id, s, head, ref.agent);
+    } catch (e) {
+      return refuse("push_unavailable", `the push could not be checked, so nothing was pushed: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);
+    } finally {
+      await git.dropRef(repo, id).catch(() => undefined);
+    }
+    if ("kind" in p) return p;
+    const refused = p.parts.find((x) => x.reject);
+    if (refused) return refuse(refused.rule, refused.reason);
+    const tier1 = p.parts.filter((x) => x.tier === 1);
+    const reviewed = tier1.length > 0;
+    if (reviewed && c.tool === "push") return refuse("needs_review", `this push needs review (${tier1.map((x) => x.reason).join("; ")}): call code.push_reviewed`);
+    if (!reviewed && c.tool === "push_reviewed") return refuse("no_review_needed", "nothing in this push needs review: call code.push");
+    if (reviewed && p.cut) return refuse("too_large_to_review", `this push's diff is over ${DIFF_MAX} characters, more than its review reads whole: push smaller sessions`);
+    // The reviewer reads text: a binary file's encoded patch is not content it can judge.
+    if (reviewed && /^GIT binary patch$/m.test(p.diff)) return refuse("binary_in_review", "this push needs review and changes a binary file, which the review can't read: push the binary change separately, outside .github/ and the default branch");
+    const workflows = p.files.some((f) => WORKFLOWS.test(f));
+    return { args: Prepared.parse({ session: id, repo, branch, head, remoteBefore: p.remoteBefore, bases: p.bases, workflows, reviewed, ...(reviewed ? { diff: p.diff } : {}) }) };
+  }
+
+  // A proposal's one commit, sent only while the instance's main is at its base, never past the preflight window.
+  async function sendProposal(w: Parameters<Executor["execute"]>[0], p: ProposePrepared, task: string | null): ReturnType<Executor["execute"]> {
+    const notAfter = Date.now() + PREFLIGHT_MS;
+    let token: string;
+    try {
+      const bad = task ? await agentProposalRefusal(w.ws, task) : undefined;
+      if (bad) return { outcome: "failed", error: bad.why };
+      const r = await propose.ready(w.ws, p);
+      if ("kind" in r) return { outcome: "failed", error: r.why };
+      if (r.already) return { outcome: "delivered", result: { repo: p.repo, branch: p.branch, commit: p.expected } };
+      ({ token } = await d.codeHost.token(p.repo, "write"));
+    } catch (e) {
+      return { outcome: "failed", error: `nothing was written: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}` };
+    }
+    const gate = async () => (task ? (await agentProposalRefusal(w.ws, task))?.why : undefined);
+    const out = await git.push(p.repo, p.expected, p.branch, token, p.base, notAfter, gate);
+    if (out !== "pushed") {
+      if ("refused" in out) return { outcome: "failed", error: out.refused };
+      if ("rejected" in out) return { outcome: "failed", error: `the instance repository refused the commit, so nothing landed (${out.rejected.slice(0, 200)}): if its main moved, propose again on the new base` };
+      if (!(await propose.landed(p).catch(() => false))) return { outcome: "unknown", why: "the commit's answer was lost" };
+    }
+    return { outcome: "delivered", result: { repo: p.repo, branch: p.branch, commit: p.expected } };
+  }
+
+  const executor: Executor = {
+    async execute(w) {
+      if (w.tool === "propose_module") {
+        const r = await stored(w.ws, { writeId: w.writeId }).catch(() => undefined);
+        const p = r && r.tool === w.tool ? ProposePrepared.safeParse(r.args) : undefined;
+        return p?.success && r ? sendProposal(w, p.data, r.task_id) : { outcome: "failed", error: "the stored request no longer matches what was authorized" };
+      }
+      const notAfter = Date.now() + PREFLIGHT_MS;
+      // Until git.push runs nothing can have reached the remote, so any refusal or error before it is a definite failure.
+      let ready: { p: z.infer<typeof Prepared>; task: string; token: string; owner: { task: string; agent: string }; rules: Plan["rules"] };
+      try {
+        // The stored request, as authorized: its tool and digest, then its own arguments (never the caller's copy).
+        const r = await stored(w.ws, { writeId: w.writeId });
+        if (!r || r.connection !== w.connection || r.tool !== w.tool || !r.task_id || !r.agent_id) return { outcome: "failed", error: "the stored request no longer matches what was authorized" };
+        const p = Prepared.safeParse(r.args);
+        if (!p.success) return { outcome: "failed", error: "the write's arguments are not a prepared push" };
+        const { session: id, repo, branch, head, remoteBefore } = p.data;
+        const owner = { task: r.task_id, agent: r.agent_id };
+        let rules: Plan["rules"] | undefined;
+        try {
+          const s = await standing(w.ws, id, owner);
+          if ("kind" in s) return { outcome: "failed", error: s.why };
+          if (s.spec.repo !== repo || s.spec.branch !== branch || s.code.head !== head) return { outcome: "failed", error: "the session no longer matches the reviewed push" };
+          // Immediately before sending, the whole decision again: scope, head, tip, ownership facts, bases and tier.
+          const again = await plan(id, s, head, r.agent_id);
+          if ("kind" in again) return { outcome: "failed", error: again.why };
+          const refused = again.parts.find((x) => x.reject);
+          if (refused) return { outcome: "failed", error: `the push is no longer allowed: ${refused.reason}` };
+          if (again.parts.some((x) => x.tier === 1) !== p.data.reviewed) return { outcome: "failed", error: "the push's review tier changed since it was prepared: push again" };
+          if (again.remoteBefore !== remoteBefore) return { outcome: "failed", error: `branch moved: ${branch} is at ${again.remoteBefore ?? "nothing"}, not ${remoteBefore ?? "nothing"}: continue the session from the remote head` };
+          if (JSON.stringify(again.bases) !== JSON.stringify(p.data.bases)) return { outcome: "failed", error: "what the push changes moved since it was prepared (the default branch moved): push again" };
+          rules = again.rules;
+        } finally {
+          await git.dropRef(repo, id).catch(() => undefined);
+        }
+        const { token } = await d.codeHost.token(repo, p.data.workflows ? "workflows" : "write");
+        if (Date.now() > notAfter) return { outcome: "failed", error: "the checks before sending took too long, so nothing was pushed: push again" };
+        if (!rules) return { outcome: "failed", error: "the push was not checked, so nothing was pushed" };
+        ready = { p: p.data, task: owner.task, token, owner, rules };
+      } catch (e) {
+        return { outcome: "failed", error: `nothing was pushed: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}` };
+      }
+      const { session: id, repo, branch, head, remoteBefore } = ready.p;
+      // Lands only while the remote still holds the tip checked above, never starts past the preflight window, and
+      // reads the task's provenance and the security rule once more inside the repo's queue, just before git runs.
+      const gate = async () => {
+        const s = await standing(w.ws, id, ready.owner);
+        if ("kind" in s) return s.why;
+        // Who owns the branch's open PRs, read again: a PR opened while the push waited is never pushed onto unverified.
+        const fresh = await d.facts.facts(repo, branch, TaskId.parse(ready.task));
+        const fork = headElsewhere(fresh, repo, branch);
+        if (fork) return fork.why;
+        const parts = ready.rules(fresh);
+        const refused = parts.find((x) => x.reject);
+        if (refused) return `the push is no longer allowed: ${refused.reason}`;
+        return parts.some((x) => x.tier === 1) !== ready.p.reviewed ? "the push's review tier changed since it was prepared: push again" : undefined;
+      };
+      const out = await git.push(repo, head, branch, ready.token, remoteBefore, notAfter, gate);
+      if (out !== "pushed") {
+        if ("refused" in out) return { outcome: "failed", error: out.refused };
+        if ("rejected" in out) return { outcome: "failed", error: `the push was refused, so nothing landed: continue the session from the remote head or push again` };
+        const proven = await git.remoteTip(repo, branch).catch(() => undefined);
+        if (proven !== head) return { outcome: "unknown", why: "the push's answer was lost" };
+      }
+      await pushed(w.ws, w.effectKey, ready.task, { repo, branch, head, session: id });
+      return { outcome: "delivered", result: { repo, branch, head } };
+    },
+    // Only the remote branch at the pushed head proves delivery: a tip still where it was cannot show the push never
+    // landed (it may have landed and been reset), so anything else is unknown. A proved push gets its event too.
+    // A proposal is delivered once its expected commit is in the instance's history.
+    async status(w) {
+      const row = await stored(w.ws, { effectKey: w.effectKey });
+      if (!row) return "unknown";
+      if (row.tool === "propose_module") {
+        const q = ProposePrepared.safeParse(row.args);
+        return q.success && (await propose.landed(q.data).catch(() => false)) ? { state: "delivered", result: { repo: q.data.repo, branch: q.data.branch, commit: q.data.expected } } : "unknown";
+      }
+      const p = Prepared.safeParse(row.args);
+      if (!p.success || !row.task_id) return "unknown";
+      const tip = await git.remoteTip(p.data.repo, p.data.branch).catch(() => undefined);
+      if (tip !== p.data.head) return "unknown";
+      await pushed(w.ws, w.effectKey, row.task_id, { repo: p.data.repo, branch: p.data.branch, head: p.data.head, session: p.data.session });
+      return { state: "delivered", result: { repo: p.data.repo, branch: p.data.branch, head: p.data.head } };
+    },
+  };
+  return { prepare, executor };
+}

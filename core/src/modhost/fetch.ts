@@ -6,9 +6,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix, relative } from "node:path";
 import { z } from "zod";
-import type { WorkspaceId } from "../kinds/index.ts";
+import { MarketplacePin, PIN_URL, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
-import type { PinnedDir } from "./registry.ts";
+import { treeDigest, type PinnedDir } from "./registry.ts";
 
 /** A git repository (https URL or, for the owner's own, a local absolute path), a folder in it, a commit. `owned`: the owner's settings name this repository, so the credential helper and local paths are allowed. */
 export type Where = { url: string; path: string; sha: string; owned?: boolean };
@@ -22,7 +22,7 @@ export const SHA = /^[0-9a-f]{40}$/;
 const NAME = /^[a-z][a-z0-9-]{0,62}$/;
 // A marketplace's name as `core.marketplaces` allows it.
 const MARKET = /^[a-z0-9][a-z0-9_-]{0,62}$/;
-const AGENT_KEY = /^[a-z0-9][a-z0-9-]{0,62}$/;
+export const AGENT_KEY = /^[a-z0-9][a-z0-9-]{0,62}$/;
 /** Hosts a marketplace may point a module at: https only, never a local path, never the host's credentials. */
 export const THIRD_PARTY_HOSTS: readonly string[] = ["github.com"];
 const NET_MS = 120_000;
@@ -75,7 +75,7 @@ function remoteOf(src: unknown, where: string, sha?: unknown): Where {
   if (!SHA.test(at)) throw new Error(`${where}: a remote source needs a 40-character sha (a ref alone is refused)`);
   const url = (u: unknown) => {
     const s = typeof u === "string" ? u : "";
-    if (!/^https:\/\/[\w.-]+(:\d+)?\/[\w./~-]+$/.test(s) && !/^\/[\w./-]+$/.test(s)) throw new Error(`${where}: url must be https://… or an absolute local path`);
+    if (!PIN_URL.test(s)) throw new Error(`${where}: url must be https://… or an absolute local path`);
     return s;
   };
   if (src.source === "github") {
@@ -140,15 +140,20 @@ export function marketplaceEntries(json: unknown, where: string): { name: string
 
 const cacheRepo = (url: string, f: FetchOpts) => join(f.cacheDir, "git", `${short(url)}.git`);
 
-/** The bare cache repository of `w.url`, holding `w.sha` (fetched by sha, else every branch) and checked to be that commit. */
-async function repoAt(w: Where, f: FetchOpts, deadline?: number): Promise<string> {
-  if (!SHA.test(w.sha)) throw new Error(`${w.url}: ${JSON.stringify(w.sha)} is not a 40-character sha (a ref is refused)`);
-  const repo = cacheRepo(w.url, f);
-  // A repository cut off mid-init has no HEAD: it is initialised again.
+// The bare cache repository of `url`; one cut off mid-init has no HEAD and is initialised again.
+async function bareRepo(url: string, f: FetchOpts): Promise<string> {
+  const repo = cacheRepo(url, f);
   if (!existsSync(join(repo, "HEAD"))) {
     mkdirSync(repo, { recursive: true });
     await (f.run ?? spawnRun)(["git", "init", "-q", "--bare", repo], { timeoutMs: 30_000, env: gitEnv() });
   }
+  return repo;
+}
+
+/** The bare cache repository of `w.url`, holding `w.sha` (fetched by sha, else every branch) and checked to be that commit. */
+async function repoAt(w: Where, f: FetchOpts, deadline?: number): Promise<string> {
+  if (!SHA.test(w.sha)) throw new Error(`${w.url}: ${JSON.stringify(w.sha)} is not a 40-character sha (a ref is refused)`);
+  const repo = await bareRepo(w.url, f);
   if (!(await has(f, repo, w.sha))) {
     const net = () => ({ owned: w.owned === true, timeoutMs: netMs(deadline) });
     try {
@@ -159,6 +164,25 @@ async function repoAt(w: Where, f: FetchOpts, deadline?: number): Promise<string
   }
   if (!(await has(f, repo, w.sha)) || (await git(f, repo, ["rev-parse", "--verify", `${w.sha}^{commit}`])).toString().trim() !== w.sha) throw new Error(`${w.url} has no commit ${w.sha}`);
   return repo;
+}
+
+/** A branch, tag or sha of the owner's repository as the commit it names now and that commit's date: what a marketplace is pinned at. Only the owner's own address comes here (their credential helper applies). */
+export async function resolveRef(f: FetchOpts, url: string, ref: string): Promise<{ sha: string; date: string } | Refused> {
+  try {
+    const repo = await bareRepo(url, f);
+    // Into a ref of its own: FETCH_HEAD is shared by every fetch into this cache.
+    const tmp = `refs/resolve/${randomBytes(8).toString("hex")}`;
+    try {
+      await git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", url, `${ref}:${tmp}`], { owned: true, timeoutMs: NET_MS });
+      const sha = (await git(f, repo, ["rev-parse", "--verify", `${tmp}^{commit}`])).toString().trim();
+      const date = (await git(f, repo, ["log", "-1", "--format=%cI", sha])).toString().trim();
+      return { sha, date: new Date(date).toISOString() };
+    } finally {
+      await git(f, repo, ["update-ref", "-d", tmp]).catch(() => undefined);
+    }
+  } catch (e) {
+    return { refused: message(e) };
+  }
 }
 
 /** Extracts the tree at `w` into the new folder `into`. Symlinks, submodules and any path that leaves the folder are refused before a byte is written. */
@@ -235,11 +259,14 @@ const named = (dir: string, name: string): string | undefined => {
   return m.name === name ? undefined : `its manifest names ${typeof m.name === "string" ? plainText(m.name, 63) : "no module"}, not ${name}`;
 };
 
-/** A third-party module at its pin, in `<root>/third-party/<name>/<sha>/`, its manifest naming it `name`. */
+// A third-party module's folder: one per repository, folder and commit, so a pin never reads another source's tree.
+const thirdPartyDir = (root: string, name: string, w: Where) => join(root, "third-party", name, `${w.sha}-${short(`${w.url}\0${w.path}`)}`);
+
+/** A third-party module at its pin, in `<root>/third-party/<name>/<sha>-<source>/`, its manifest naming it `name`. */
 export async function fetchThirdParty(f: FetchOpts, root: string, name: string, w: Where): Promise<{ dir: string } | Refused> {
   if (!NAME.test(name)) return { refused: `${JSON.stringify(name)} is not a module name` };
   if (!SHA.test(w.sha)) return { refused: `${name}: ${JSON.stringify(w.sha)} is not a 40-character sha (a ref is refused)` };
-  const dir = join(root, "third-party", name, w.sha);
+  const dir = thirdPartyDir(root, name, w);
   try {
     if (!existsSync(dir))
       await staged(dir, async (tmp) => {
@@ -313,20 +340,21 @@ export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Se
   return { listings, problems };
 }
 
-// A folder's identity: every file's relative path and bytes, in order; a link or special file anywhere refuses it.
+// A folder's identity (registry.ts `treeDigest`): every file's relative path and bytes; a link or special file anywhere
+// refuses it. The share export digests a local module's pinned files the same way (share.ts `pinDigest`).
 function digestOf(dir: string): string {
-  const h = createHash("sha256");
+  const files: { path: string; bytes: () => Buffer }[] = [];
   const walk = (d: string) => {
-    for (const name of readdirSync(d).sort()) {
+    for (const name of readdirSync(d)) {
       const p = join(d, name);
       const st = lstatSync(p);
       if (st.isDirectory()) walk(p);
-      else if (st.isFile()) h.update(relative(dir, p)).update("\0").update(readFileSync(p)).update("\0");
+      else if (st.isFile()) files.push({ path: relative(dir, p), bytes: () => readFileSync(p) });
       else throw new Error(`${relative(dir, p)} is not a plain file`);
     }
   };
   walk(dir);
-  return `sha256:${h.digest("hex")}`;
+  return `sha256:${treeDigest(files)}`;
 }
 
 /** The instance repository the local modules come from: the owner's own, so the credential helper applies. */
@@ -369,7 +397,7 @@ export async function fetchLocal(f: FetchOpts, root: string, instance: Instance,
 }
 
 const Source = z.union([
-  z.object({ marketplace: z.string(), sha: z.string().regex(SHA) }),
+  z.object({ marketplace: z.string(), url: z.string(), path: z.string(), sha: z.string().regex(SHA) }),
   z.object({ repo: z.string(), path: z.string(), sha: z.string().regex(SHA), digest: z.string().regex(/^sha256:[0-9a-f]{64}$/) }),
 ]);
 const PinRow = z.object({ name: z.string().regex(NAME), tier: z.enum(["official", "local", "third-party"]), source: Source });
@@ -405,13 +433,20 @@ export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: stri
         return { name, tier: "local", dir: join(at, "module") };
       }
       if (tier !== "third-party") return { refused: `${name} is ${tier}: a marketplace pin is a third-party module's` };
-      let dir = join(o.root, "third-party", name, s.sha);
+      // Exactly the repository, folder and commit the owner approved, never where the marketplace lists the module now.
+      let dir = thirdPartyDir(o.root, name, { url: s.url, path: s.path, sha: s.sha });
       if (!existsSync(dir)) {
+        // The marketplace only says whether that repository is the owner's own (its credentials and local paths); without
+        // it, the pin recovers as any public source does.
         const m = o.marketplaces.find((x) => x.name === s.marketplace);
-        if (!m) return { refused: `${name}: no marketplace ${s.marketplace}` };
-        const listed = await listedAt(o.fetch, m, name);
-        if ("refused" in listed) return listed;
-        const fetched = await fetchThirdParty(o.fetch, o.root, name, { ...listed, sha: s.sha });
+        let w: Where;
+        try {
+          const path = s.path === "" ? "" : relPath(s.path, name);
+          w = m?.at.owned && s.url === m.at.url ? { url: s.url, path, sha: s.sha, owned: true } : { ...sourceOf({ source: "url", url: s.url, sha: s.sha }, name), path };
+        } catch (e) {
+          return { refused: message(e) };
+        }
+        const fetched = await fetchThirdParty(o.fetch, o.root, name, w);
         if ("refused" in fetched) return fetched;
         dir = fetched.dir;
       }
@@ -428,7 +463,7 @@ export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: stri
  * (third-party) until the owner's save turns it on and the host loads it. A name another tier holds is refused, and a
  * failed fetch writes nothing (an installed module keeps running at its pin).
  */
-export async function fetchListed(store: Store, ws: WorkspaceId, o: { root: string; fetch: FetchOpts; marketplaces: Marketplace[] }, marketplace: string, name: string): Promise<{ sha: string } | Refused> {
+export async function fetchListed(store: Store, ws: WorkspaceId, o: { root: string; fetch: FetchOpts; marketplaces: Marketplace[] }, marketplace: string, name: string): Promise<MarketplacePin | Refused> {
   const m = o.marketplaces.find((x) => x.name === marketplace);
   if (!m) return { refused: `there is no marketplace ${marketplace}` };
   const held = await store.pool.query("select tier from core.modules where workspace_id = $1 and name = $2", [ws, name]);
@@ -436,6 +471,9 @@ export async function fetchListed(store: Store, ws: WorkspaceId, o: { root: stri
   if (tier !== undefined && tier !== "third-party") return { refused: `a ${String(tier)} module is already named ${name}` };
   const listed = await listedAt(o.fetch, m, name);
   if ("refused" in listed) return listed;
+  // Checked before anything is fetched or recorded: a pin the settings can't hold must leave no module row behind.
+  const pin = { marketplace, url: listed.url, path: listed.path, sha: listed.sha };
+  if (!MarketplacePin.safeParse(pin).success) return { refused: `${name}: the marketplace lists it at a repository or folder too long to pin` };
   const fetched = await fetchThirdParty(o.fetch, o.root, name, listed);
   if ("refused" in fetched) return fetched;
   await store.pool.query(
@@ -443,5 +481,5 @@ export async function fetchListed(store: Store, ws: WorkspaceId, o: { root: stri
      on conflict (workspace_id, name) do nothing`,
     [ws, name, `git:${listed.sha}`],
   );
-  return { sha: listed.sha };
+  return pin;
 }

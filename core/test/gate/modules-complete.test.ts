@@ -79,7 +79,7 @@ const INVENTORY: Record<string, Row> = {
   "models-openrouter": row("phase 2", "owned:2"),
   "models-chatgpt": row("phase 2", "owned:2"),
   "models-claude": row("phase 2", "owned:2"),
-  tasks: row("phase 2", "owned:2"),
+  tasks: row("phase 2", "owned:2", "3b"),
   "engine-codex": row("phase 6", "owned:6"),
   "engine-claude": row("phase 6", "owned:6"),
   dispatch: row("roadmap", "retired"),
@@ -92,10 +92,14 @@ const INVENTORY: Record<string, Row> = {
 };
 
 /** Modules with no legacy folder: new official modules the plan adds. */
-const NEW_MODULES: Record<string, Row> = { "library-hub": row("Tasks 11 and 12", "3b") };
+const NEW_MODULES: Record<string, Row> = { "library-hub": row("Tasks 11 and 12", "3b"), "doc-summaries": row("Task 11", "owned:3a") };
 
 /** The 3b rows whose port has landed: each is checked for a manifest that loads. A port adds its module here in the PR that adds its manifest; at phase 3b's exit every 3b row is here. */
 const LANDED = new Set<string>([
+  // Task 3
+  "intake",
+  // phase 2
+  "tasks",
   // Task 2
   "chief-of-staff",
   "open-loops",
@@ -120,6 +124,14 @@ const LANDED = new Set<string>([
   "standup-draft",
   "topic-watch",
   "weekly-review",
+  // Task 4
+  "aria",
+  "meetings",
+  // Task 8
+  "security",
+  "ci",
+  "monitoring",
+  "server-manager",
   // Task 10
   "voice",
   // Task 11

@@ -1,13 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createIdentity } from "../../src/identity/index.ts";
-import { netPolicy, resolveRoute, SIGNIN_LOOPBACK, type RouteInput } from "../../src/modhost/index.ts";
+import { netPolicy, reportStatus, resolveRoute, SIGNIN_LOOPBACK, type RouteInput } from "../../src/modhost/index.ts";
 import { oauthServer } from "../fakes/oauth-server.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
+import { z } from "zod";
 import { until } from "../until.ts";
 
 let h: HostWorld | undefined;
@@ -53,12 +54,15 @@ settings:
   return root;
 }
 
-async function setup(o: { expiresIn?: number; openid?: boolean; nested?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean } = {}) {
+const PROBE = "probe-key-0123456789-0123456789-0123456789";
+
+async function setup(o: { probeKey?: string; expiresIn?: number; openid?: boolean; nested?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean } = {}) {
   vendor = oauthServer(o);
   const v = vendor;
   h = await hostWorld({
     dirs: { official: signinModule(v.base) },
     http: true,
+    ...(o.probeKey ? { probeKey: o.probeKey } : {}),
     net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true, lookup: async () => [{ address: "127.0.0.1", family: 4 }] }),
   });
   const w = h;
@@ -71,7 +75,7 @@ async function setup(o: { expiresIn?: number; openid?: boolean; nested?: boolean
   const id = createIdentity(w.core.store, () => "test-secret-0123456789-0123456789-0123456789");
   await w.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [w.ownerId]));
   const owner = { email: "owner@example.com", name: "Owner", password: "correct horse battery" };
-  const user = await id.signUpOwner(w.ws, owner);
+  const user = await id.signUp(w.ws, owner);
   if (typeof user !== "string") throw new Error(user.why);
   const enrolled = await id.enrollTotp(owner);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
@@ -117,6 +121,21 @@ test("fresh connect and reconnect", async () => {
   // The registered client is reused while its redirect stands.
   expect(s.v.stats.register).toBe(1);
   expect(await (await s.post("/c/sgn-dyn/auth/check", {})).json()).toEqual({ ok: true });
+});
+
+test("disconnect revokes the grant at the vendor; a vendor that refuses still disconnects", async () => {
+  const s = await setup();
+  await s.connect("sgn-dyn", { account: "a" });
+  await s.connect("sgn-dyn", { account: "b" });
+  const held = z.object({ access_token: z.string(), refresh_token: z.string() }).parse(JSON.parse(readFileSync(tokenFile(s.w, "sgn-dyn", "a"), "utf8")));
+  expect(await (await s.post("/c/sgn-dyn/auth/disconnect", { account: "a" })).json()).toEqual({ ok: true, revoked: true });
+  // The refresh token and the access token both went to the vendor's revocation endpoint.
+  expect([...s.v.stats.revoked].sort()).toEqual([held.refresh_token, held.access_token].sort());
+  expect(await s.w.host.credentials.get("sgn-dyn", "a")).toBeUndefined();
+  s.v.cfg.revokeStatus = 503;
+  expect(await (await s.post("/c/sgn-dyn/auth/disconnect", { account: "b" })).json()).toEqual({ ok: true, revoked: false });
+  expect(await s.w.host.credentials.get("sgn-dyn", "b")).toBeUndefined();
+  expect(await s.status("sgn-dyn")).toEqual({ status: "needs_connect", problem: null });
 });
 
 test("refresh happens once under concurrency", async () => {
@@ -222,13 +241,30 @@ test("account routing never crosses accounts", async () => {
   // With the default disconnected, nothing stands in for it.
   // Disconnecting the default spends its open sign-ins too, and nothing stands in for it.
   const open = await s.authorize("sgn-dyn", { account: "a" });
-  expect(await (await s.post("/c/sgn-dyn/auth/disconnect", { account: "a" })).json()).toEqual({ ok: true });
+  expect(await (await s.post("/c/sgn-dyn/auth/disconnect", { account: "a" })).json()).toEqual({ ok: true, revoked: true });
   expect((await s.land(open.back)).status).toBe(400);
   expect(await s.w.host.credentials.get("sgn-dyn")).toBeUndefined();
   // Calls naming no account now get nothing, and status says so while b stays connected.
   const st: unknown = await (await fetch(`${s.http.url}/c/sgn-dyn/auth/status`, { headers: { cookie: s.cookie } })).json();
   expect(st).toMatchObject({ status: "needs_connect", accounts: [{ account: "b", isDefault: false }] });
   expect((await s.w.host.credentials.get("sgn-dyn", "b"))?.value).toBe(b?.value);
+});
+
+test("the callback paths are listed for the updater alone, by its probe key, and a callback with no state answers 400", async () => {
+  const s = await setup({ probeKey: PROBE });
+  const ask = (headers: Record<string, string> = {}) => fetch(`${s.http.url}/v1/signin/routes`, { headers });
+  const r = await ask({ "x-aidenhq-probe": PROBE });
+  expect(r.status).toBe(200);
+  const { callbacks } = (await r.json()) as { callbacks: string[] };
+  expect(callbacks).toContain("/callback");
+  for (const path of callbacks) expect((await fetch(`${s.http.url}${path}?probe=1`)).status).toBe(400);
+  // Nobody else learns which sign-ins this install has: no key, a wrong key, or a loopback Host with no key.
+  for (const headers of [{}, { "x-aidenhq-probe": "x".repeat(PROBE.length) }, { "x-aidenhq-probe": "short" }, { host: "localhost:3121" }]) expect((await ask(headers)).status).toBe(404);
+});
+
+test("without a probe key the inventory route answers nothing", async () => {
+  const s = await setup();
+  expect((await fetch(`${s.http.url}/v1/signin/routes`, { headers: { "x-aidenhq-probe": PROBE } })).status).toBe(404);
 });
 
 test("callback state is single use", async () => {
@@ -287,9 +323,37 @@ test("a shipped public client signs in by device, and a sibling connection sends
   expect((await s.w.host.credentials.get("sgn-borrow"))?.value).toBe(own?.value);
   expect(await s.w.host.credentials.headers({ connection: "sgn-borrow", account: "default" })).toEqual({ authorization: `Bearer ${own?.value}` });
   // Signing out of the lender signs the borrower out with it.
-  expect(await (await s.post("/c/sgn-public/auth/disconnect", { account: "default" })).json()).toEqual({ ok: true });
+  expect(await (await s.post("/c/sgn-public/auth/disconnect", { account: "default" })).json()).toEqual({ ok: true, revoked: true });
   expect(await s.status("sgn-borrow")).toEqual({ status: "needs_connect", problem: null });
   expect(await s.w.host.credentials.get("sgn-borrow")).toBeUndefined();
+});
+
+test("a shared sign-in's status waits for a row another report holds instead of deadlocking on the event head", async () => {
+  const s = await setup();
+  const ws = s.w.ws;
+  let release = () => {};
+  const released = new Promise<void>((r) => (release = r));
+  let locked = (_pid: number) => {};
+  const isLocked = new Promise<number>((r) => (locked = r));
+  // Another report holds the lender's row (after the borrower in name order), then appends its own event.
+  const other = s.w.core.store.tx(async (tx) => {
+    const { rows } = await tx.query("select pg_backend_pid() as pid from core.connections where workspace_id = $1 and name = 'sgn-public' for update", [ws]);
+    locked(Number(rows[0]?.pid));
+    await released;
+    await reportStatus(tx, ws, "sgn-public", { status: "problem", problem: "a racing check" });
+  });
+  const holder = await isLocked;
+  let shared: Promise<void> | undefined;
+  try {
+    shared = s.w.host.credentials.setStatus("sgn-public", "connected");
+    // Once the shared report waits on the lender's row, it must not hold the event head while it waits.
+    await until("the shared report waits on the lender's row", async () => (await s.w.q("select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid))", [holder])).length > 0);
+  } finally {
+    release();
+  }
+  await Promise.all([other, shared]);
+  expect(await s.status("sgn-borrow")).toEqual({ status: "connected", problem: null });
+  expect(await s.status("sgn-public")).toEqual({ status: "connected", problem: null });
 });
 
 test("a device endpoint found only in OpenID metadata, past a catch-all page, signs in", async () => {

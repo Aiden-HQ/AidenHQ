@@ -1,6 +1,7 @@
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { FirstRun } from "./FirstRun";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { preloadBoot } from "./queries";
 // Tokens, then the components, then the older page styles (which may refine a component in place).
@@ -39,9 +40,9 @@ function Root() {
   );
 }
 
-preloadBoot();
+// First run opens at /setup?token=: it needs no session, so it renders before the app and its boot queries.
+const setup = location.pathname === "/setup" ? new URLSearchParams(location.search).get("token") : null;
+if (!setup) preloadBoot();
 createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <Root />
-  </StrictMode>,
+  <StrictMode>{setup ? <FirstRun token={setup} /> : <Root />}</StrictMode>,
 );

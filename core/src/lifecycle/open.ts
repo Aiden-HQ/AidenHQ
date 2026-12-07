@@ -79,18 +79,20 @@ export async function recordOpen(owner: Store, release: string): Promise<void> {
   });
 }
 
-/** The highest migration id in the image's migrations directory: no database (`aidenhq schema --packaged`). */
+/** How many migrations the image packages: no database (`aidenhq schema --packaged`). A count, not the highest id: migrations
+ * apply out of number order, so "all applied" is the applied count reaching this one. */
 export function packagedSchema(dir: URL): number {
-  return Math.max(0, ...readdirSync(dir).filter((f) => /^\d{4}_.+\.sql$/.test(f)).map((f) => Number(f.slice(0, 4))));
+  return readdirSync(dir).filter((f) => /^\d{4}_.+\.sql$/.test(f)).length;
 }
 
-/** `GET /live` for the process, `GET /ready` for the gate: 200 `aidenhq-ready <release>` only when open; held answers 503
+/** `GET /live` for the process, `GET /ready` for the gate: 200 `aidenhq-ready <release> <install id>` only when open (the install id tells
+ * this install from another AidenHQ a name might point at); held answers 503
  * (`aidenhq-held prepared` once the held kernel passed its checks, so `aidenhq prepared` can tell the two apart). */
-export function mountLifecycle(http: Http, lc: Lifecycle): void {
+export function mountLifecycle(http: Http, lc: Lifecycle, o: { install?: string } = {}): void {
   http.route("GET", "/live", () => new Response("ok"));
   http.route("GET", "/ready", () =>
     lc.isOpen() && lc.isPrepared()
-      ? new Response(`aidenhq-ready ${lc.release}`)
+      ? new Response(`aidenhq-ready ${lc.release}${o.install ? ` ${o.install}` : ""}`)
       : new Response(lc.isPrepared() ? "aidenhq-held prepared" : "aidenhq-held", { status: 503 }),
   );
 }

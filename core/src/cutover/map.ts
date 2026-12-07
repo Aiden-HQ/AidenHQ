@@ -63,11 +63,12 @@ export const STORES: Record<string, Record<string, Fate>> = {
     facts: imp("tasks"),
     fleet_pauses: imp("settings"),
     event_scopes: imp("cursors"),
-    ...allOf(["summons", "summon_events", "summon_lines"], imp("routing")),
+    ...allOf(["summons", "summon_lines"], imp("routing")),
+    summon_events: drop("which events a summons consumed: its claim carries the positions it holds"),
     ...allOf(["records", "write_objects"], imp("writes")),
     ...allOf(["wakes", "jobs", "wait_parks", "wait_holds", "owner_notify"], imp("obligations")),
   },
-  "data/kernel/events.db": { events: imp("events"), meta: imp("events"), readers: imp("cursors"), ranges: imp("cursors"), dispatches: HISTORY, seen: CACHE },
+  "data/kernel/events.db": { events: imp("events"), meta: imp("events"), readers: imp("cursors"), ranges: drop("a reader redelivers from its acked position; a range only says how far a run had read"), dispatches: HISTORY, seen: CACHE },
   "data/kernel/auth/auth.db": {
     ...allOf(["user", "account", "twoFactor"], imp("identity")),
     // No legacy session reaches the new core (Review Focus 8): the owner signs in once with the same password and TOTP.
@@ -137,7 +138,7 @@ export const REQUESTER_KINDS = ["run", "module", "runner", "kernel", "app"] as c
 export const EVENT_RELEASES = ["", "reoffer"] as const;
 
 /** Legacy event-log reader names: a module subscriber (`module:<m>:<selector>`) or an event routine (`routine:<key>`). */
-export const READER = /^(?:module:(?<module>[a-z0-9-]+):.+|routine:(?<routine>[a-z0-9-]+))$/;
+export const READER = /^(?:module:(?<module>[a-z0-9-]+):.+|routine:(?<routine>[a-z0-9_-]+))$/;
 
 /** Schemas of the legacy warehouse and who carries them (Task 4): `src_*` and `src_meta` by the reconciliation, `app_*` with their data. */
 export const WAREHOUSE_SCHEMAS = /^(?:src_[a-z0-9_]+|app_[a-z0-9_]+)$/;
@@ -148,3 +149,18 @@ export const WAREHOUSE_IGNORED = ["public"] as const;
  * dropped (Task 4, "imported grants never widen").
  */
 export const TOOL_RENAMES: Record<string, string> = {};
+
+/** The modules a legacy store's tables go to: per module the tables it owns, or `all` for a store a module owns whole. */
+export function moduleOwners(store: string): { module: string; tables: string[] | "all" }[] {
+  const tables = STORES[store];
+  if (tables) {
+    const by = new Map<string, string[]>();
+    for (const [table, fate] of Object.entries(tables)) if (fate.fate === "module") by.set(fate.module, [...(by.get(fate.module) ?? []), table]);
+    return [...by].map(([module, t]) => ({ module, tables: t }));
+  }
+  const whole = STORE_PREFIXES.find((p) => store.startsWith(p.prefix))?.fate;
+  return whole?.fate === "module" ? [{ module: whole.module, tables: "all" }] : [];
+}
+
+/** Whether a module's declared legacy files cover a store: the exact path, or a directory entry (`dir/`) for stores named by the install. */
+export const declares = (files: readonly string[] | undefined, store: string): boolean => (files ?? []).some((f) => f === store || (f.endsWith("/") && store.startsWith(f)));

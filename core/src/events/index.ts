@@ -3,7 +3,8 @@ import { Actor, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 
 export { Actor };
-type NewEvent = { source: string; sourceId: string; kind: string; actor: Actor; taskId?: TaskId; body: unknown };
+// `at`: a time the event happened before it was logged (the legacy importer keeps each event's own time).
+type NewEvent = { source: string; sourceId: string; kind: string; actor: Actor; taskId?: TaskId; body: unknown; at?: Date };
 
 const LoggedRow = z.object({
   position: z.coerce.bigint(),
@@ -18,6 +19,22 @@ const LoggedRow = z.object({
 export type Logged = z.infer<typeof LoggedRow>;
 const Head = z.object({ position: z.coerce.bigint(), pruned_through: z.coerce.bigint() });
 
+/** What an agent or a module tells the owner: `alert` for something that needs them now, `info` otherwise. */
+export const OwnerNotice = z.strictObject({ kind: z.enum(["alert", "info"]), text: z.string().min(1).max(4_000) });
+export type OwnerNotice = z.infer<typeof OwnerNotice>;
+
+/**
+ * Records an owner notice under its producer's stable key: a retry records nothing new. Returns the notice's id, the
+ * idempotency key its delivery uses, and the notice as recorded, both the same on a retry.
+ */
+export async function recordNotice(tx: Tx, ws: WorkspaceId, n: { source: string; key: string; actor: Actor; task?: TaskId; notice: OwnerNotice }): Promise<{ id: string; notice: OwnerNotice }> {
+  const r = await append(tx, ws, { source: n.source, sourceId: n.key, kind: "notice.owner", actor: n.actor, ...(n.task ? { taskId: n.task } : {}), body: OwnerNotice.parse(n.notice) });
+  const id = `${n.source}:${n.key}`;
+  if (!("duplicate" in r)) return { id, notice: n.notice };
+  const { rows } = await tx.query("select body from events.log where workspace_id = $1 and source = $2 and source_id = $3", [ws, n.source, n.key]);
+  return { id, notice: OwnerNotice.parse(rows[0]?.body) };
+}
+
 // Locking the head serialises appends per workspace, so positions follow commit order with no gaps a reader could skip.
 export async function lockHead(tx: Tx, ws: WorkspaceId) {
   await tx.query("insert into events.heads (workspace_id) values ($1) on conflict do nothing", [ws]);
@@ -31,8 +48,8 @@ export async function append(tx: Tx, ws: WorkspaceId, e: NewEvent): Promise<{ po
   if (dup.rowCount) return { duplicate: true };
   const position = head.position + 1n;
   await tx.query(
-    "insert into events.log (workspace_id, position, source, source_id, kind, actor, task_id, body) values ($1, $2, $3, $4, $5, $6, $7, $8)",
-    [ws, position.toString(), e.source, e.sourceId, e.kind, JSON.stringify(e.actor), e.taskId ?? null, JSON.stringify(e.body ?? null)],
+    "insert into events.log (workspace_id, position, source, source_id, kind, actor, task_id, body, at) values ($1, $2, $3, $4, $5, $6, $7, $8, coalesce($9, now()))",
+    [ws, position.toString(), e.source, e.sourceId, e.kind, JSON.stringify(e.actor), e.taskId ?? null, JSON.stringify(e.body ?? null), e.at ?? null],
   );
   await tx.query("update events.heads set position = $2 where workspace_id = $1", [ws, position.toString()]);
   await tx.query("select pg_notify('events', $1)", [ws]);

@@ -486,11 +486,17 @@ test("task mutations: create, comment, close, reopen, attach, retry, chat; only 
   await until("failed work", async () => (await x.pending(broken, failed))?.failed_rev !== null && (await x.pending(broken, failed))?.live_run === null);
   expect((await x.call("POST", "/api/tasks/:id/retry", { params: { id: failed } })).status).toBe(200);
 
-  // Chat: the owner's comment on the agent's chat task; none yet means a clear refusal.
-  expect((await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "hi" } })).body).toMatchObject({ code: "no_chat" });
-  await x.q("update core.agents set chat_task = $2 where id = $1", [agent, id.id]);
-  expect((await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "hi" } })).status).toBe(200);
-  expect((await x.call("GET", "/api/agents/:key/chats", { params: { key: "helper" } })).body).toMatchObject({ current: id.id, earlier: [] });
+  // Chat: the owner's comment on the agent's chat task, made by the first message and the same one after.
+  const first = await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "hi" } });
+  expect(first.status).toBe(200);
+  const chat = z.object({ task: z.string() }).parse(first.body).task;
+  expect((await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "again" } })).body).toMatchObject({ task: chat });
+  expect((await x.call("GET", "/api/agents/:key/chats", { params: { key: "helper" } })).body).toMatchObject({ current: chat, earlier: [] });
+  // A turned-off teammate gets no chat.
+  const off = await x.agent("napping");
+  await x.q("update core.agents set enabled = false where id = $1", [off]);
+  expect((await x.call("POST", "/api/agents/:key/chat", { params: { key: "napping" }, input: { body: "hi" } })).body).toMatchObject({ code: "agent_off" });
+  expect(await x.q("select chat_task from core.agents where id = $1", [off])).toEqual([{ chat_task: null }]);
 
   // Every mutation is the owner's.
   const member = (await x.q("insert into core.users (workspace_id, email, name, role) values ($1, 'm@x.test', 'M', 'member') returning id", [x.ws]))[0].id;
@@ -510,6 +516,7 @@ test("every route's output parses with its contract", async () => {
   const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
   await x.q("insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256) values ($1, $2, 'f', 'text/plain', 'x', 'h')", [x.ws, task]);
 
+  await x.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'probe', 'official', 'd', 'loaded')", [x.ws]);
   // Every GET route, with its seed; the guard below fails when a GET route has no row here.
   const table: [string, { input?: unknown; params?: Record<string, string> }][] = [
     ["/api/home", {}],
@@ -518,6 +525,10 @@ test("every route's output parses with its contract", async () => {
     ["/api/agents", {}],
     ["/api/agents/:key", { params: { key: "mailer" } }],
     ["/api/agents/:key/chats", { params: { key: "mailer" } }],
+    ["/api/agents/:key/memory", { params: { key: "mailer" } }],
+    ["/api/agents/:key/scorecard", { params: { key: "mailer" } }],
+    ["/api/teammates", {}],
+    ["/api/modules/:name/contents", { params: { name: "probe" } }],
     ["/api/writes", {}],
     ["/api/writes/:id", { params: { id: write } }],
     ["/api/costs", {}],
@@ -527,13 +538,16 @@ test("every route's output parses with its contract", async () => {
     ["/api/settings", { input: { scope: "core" } }],
     ["/api/settings/revisions", {}],
     ["/api/search", { input: { q: "note" } }],
+    ["/api/home/needs", { input: {} }],
+    ["/api/models", {}],
+    ["/api/marketplaces", {}],
   ];
   const gets = x.json.filter((r) => r.method === "GET").map((r) => r.path);
   expect(new Set(table.map(([p]) => p))).toEqual(new Set(gets));
   for (const [path, c] of table) {
     const r = await x.call("GET", path, c);
-    // `/api/why` is not wired in this world: it answers its refusal, which is still the route's shape.
-    expect([path, r.status]).toEqual([path, path === "/api/why" ? 422 : 200]);
+    // `/api/why` and `/api/models` are not wired in this world: each answers its refusal, which is still the route's shape.
+    expect([path, r.status]).toEqual([path, path === "/api/why" || path === "/api/models" ? 422 : 200]);
   }
   const costs = await x.call("GET", "/api/costs");
   expect(costs.body).toMatchObject({ totals: { usd: 0.25, calls: 1, input: 10, cached: 2, output: 5 }, models: [{ model: "m/one" }], agents: [{ name: "mailer" }] });

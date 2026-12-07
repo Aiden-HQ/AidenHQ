@@ -1,11 +1,40 @@
-import { boardRoutes, connectionRoutes, connectionStatusPort, moduleRoutes, mountBoard, PROVIDER_CONNECTIONS, sseRoutes, startHub, startSearchIndexer, type ConnectionDecl, type ProviderInfo, type ProviderSignin, type SearchPorts, type SourcesPort, type StreamBus } from "../board/index.ts";
+import { z } from "zod";
+import {
+  allowedKeysOf,
+  declaredPages,
+  type AnyRoute,
+  boardRoutes,
+  buildIdOf,
+  connectionRoutes,
+  connectionStatusPort,
+  moduleRoutes,
+  mountBoard,
+  ownerMcp,
+  pageRoutes,
+  PROVIDER_CONNECTIONS,
+  sseRoutes,
+  startHub,
+  startSearchIndexer,
+  type ConnectionDecl,
+  type McpPorts,
+  type ModelsPort,
+  type PageDecl,
+  type PagesPort,
+  type ProviderInfo,
+  type ProviderSignin,
+  type SearchPorts,
+  type SecretsPort,
+  type SetupPort,
+  type SourcesPort,
+  type StreamBus,
+} from "../board/index.ts";
 import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
-import type { WorkspaceId } from "../kinds/index.ts";
+import { refuse, type WorkspaceId } from "../kinds/index.ts";
 import { createStream } from "../loop/index.ts";
-import { resolveRoute, savedMarketplaces, seedKernelModule, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
+import { ADDED_MODULE, KERNEL_DIGEST, libraryListings, resolveRoute, savedMarketplaces, seedKernelModule, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { EMBEDDING_MODEL } from "../models/index.ts";
-import type { Settings, SettingsView } from "../settings/index.ts";
+import type { Settings, SettingsPorts, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import { runAfterSetup, type WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
@@ -21,12 +50,17 @@ export type BoardOpts = {
   stream?: StreamBus;
   // The model providers' labels and terms, in the order shown, and their plan sign-in.
   providers?: ProviderInfo[];
-  provider?: ProviderSignin;
+  // Built on the kernel's store once it opens.
+  provider?: (store: Store) => ProviderSignin;
   // Agents › Modules and the Library: where fetched modules land and how git fetches them.
   library?: { root: string; fetch: FetchOpts };
   // Task search's embeddings (`models.embed`); absent, search is keyword-only.
   search?: { model?: string; embed?: SearchPorts["embed"] };
+  // The models' catalog (`models.catalog`) for the role picker; absent, its route refuses `not_wired`.
+  models?: ModelsPort;
   pingMs?: number;
+  // More routes on the Board's gate (first run, today), beside sign-in's and the live streams.
+  routes?: (p: Parts & { ws: WorkspaceId }) => AnyRoute[];
 };
 
 type Parts = {
@@ -37,6 +71,7 @@ type Parts = {
   writes: Writes;
   billing: SearchPorts["billing"];
   work: WorkDeps;
+  ports: SettingsPorts;
   secret(name: string): string;
   modules?: ModuleHost;
   sources?: Pick<SourcesPort, "resync">;
@@ -53,18 +88,79 @@ function declsOf(registry: Registry, board: URL | undefined): ConnectionDecl[] {
   return [...registry.modules.values()].flatMap((m) =>
     Object.entries(m.manifest.connections ?? {}).map(([name, c]): ConnectionDecl => {
       const s = (m.manifest.signins ?? []).find((x) => x.connection === name);
-      if (!s) return { name, module: m.name, title: m.manifest.title, kind: "connection" };
+      const many = { ...(c.accounts === "many" ? { many: true } : {}), ...(m.name === ADDED_MODULE ? { added: true } : {}) };
+      if (!s) return { name, module: m.name, title: m.manifest.title, kind: "connection", ...many };
       const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
+      const adapter = c.transport.kind === "adapter";
       const oauth = typeof auth === "object" && "oauth" in auth ? auth.oauth : undefined;
       const redirect = s.route.https_only ? "https" : s.route.loopback_only ? "loopback" : oauth?.register === "dynamic" ? "register" : "preregistered";
       const route = resolveRoute({ redirect, ...(s.route.named_host ? { namedHost: true } : {}), ...(board ? { board } : {}), host: board?.host ?? "", signedBefore: false, ...(s.route.also_loopback ? { alsoLoopback: true } : {}) });
-      const mode = typeof auth === "object" && "pairing" in auth ? "qr" : oauth?.device ? "device" : oauth ? "redirect" : "none";
-      return { name, module: m.name, title: m.manifest.title, kind: "connection", why: s.missing, signin: { id: s.id, label: s.label, callbackPath: s.callback_path ?? `/${s.id}/callback`, mode, route } };
+      const mode = adapter ? "qr" : oauth?.device ? "device" : oauth ? "redirect" : "none";
+      const groups = Object.keys(oauth?.scopes.optional ?? {});
+      return { name, module: m.name, title: m.manifest.title, kind: "connection", ...many, why: s.missing, signin: { id: s.id, label: s.label, callbackPath: s.callback_path ?? `/${s.id}/callback`, mode, ...(s.phone ? { phone: true } : {}), ...(groups.length ? { groups } : {}), route } };
     }),
   );
 }
 
-/** The Board on the kernel's listener: its routes, sign-in, sessions, the owner MCP's OAuth server, the live streams, Connections and Modules. */
+// A module's setup flows (its manifest's `setup_flows`): a step that names an op runs it in the module's worker; a paste
+// step without one stores its secret, checked as any pasted secret is.
+const SETUP_MS = 30_000;
+function setupPort(m: ModuleHost, settings: Settings): SetupPort {
+  const flowsOf = (module: string) => m.registry.modules.get(module)?.manifest.setup_flows;
+  return {
+    flows(_ws, module) {
+      return flowsOf(module)?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.secret ? { secret: s.secret } : {}), ...(s.values ? { values: s.values } : {}) })) }));
+    },
+    async run(ws, module, flow, step, input) {
+      const s = flowsOf(module)?.find((f) => f.id === flow)?.steps.find((x) => x.id === step);
+      if (!s) return refuse("not_found", `${module} has no setup step ${flow}.${step}`);
+      // A pasted value is the kernel's alone: it never reaches module code, whatever the step declares.
+      if (s.kind !== "paste") {
+        if (!s.op) return refuse("invalid", `${flow}.${step} has nothing to run here`);
+        const r = await m.workers.invoke(module, s.op, input, SETUP_MS);
+        return "ok" in r ? { ok: true, value: r.value } : refuse(r.error === "no_handler" ? "not_found" : "refused", r.why);
+      }
+      if (!s.secret) return refuse("invalid", `${flow}.${step} names no secret to store`);
+      const value = typeof input.value === "string" ? input.value : "";
+      if (!value) return refuse("invalid", `paste the ${s.secret} as value`);
+      const bad = await settings.checkSecret(ws, { module, name: s.secret, op: "set", value });
+      if (bad) return bad;
+      const saved = await m.saveSecret(module, s.secret, value);
+      return "kind" in saved ? saved : { ok: true, value: { saved: s.secret } };
+    },
+  };
+}
+
+const ModRow = z.object({ name: z.string(), tier: z.enum(["official", "local", "third-party"]), enabled: z.boolean(), state: z.enum(["loaded", "refused"]), why: z.string().nullable() });
+const ConnRow = z.object({ name: z.string(), module: z.string(), status: z.enum(["connected", "needs_connect", "problem", "disabled"]), problem: z.string().nullable() });
+
+// The owner MCP's modules and connections: the rows the loader and `reportStatus` keep, titled from the manifests, and the
+// saved marketplaces' modules to browse (the Library's listing).
+function mcpPorts(store: Store, m: ModuleHost | undefined, library: BoardOpts["library"]): McpPorts {
+  return {
+    modules: {
+      async list(ws) {
+        const { rows } = await store.pool.query("select name, tier, enabled, state, why from core.modules where workspace_id = $1 and digest <> $2 order by name", [ws, KERNEL_DIGEST]);
+        return rows.map((raw) => {
+          const r = ModRow.parse(raw);
+          return { name: r.name, description: m?.registry.modules.get(r.name)?.manifest.description ?? "", tier: r.tier === "third-party" ? "third_party" : r.tier, enabled: r.enabled, state: r.enabled ? r.state : "off", ...(r.why ? { why: r.why } : {}) };
+        });
+      },
+      ...(library ? { browse: async (ws: WorkspaceId) => (await libraryListings(store, ws, library.fetch)).listings } : {}),
+    },
+    connect: {
+      async tiles(ws) {
+        const { rows } = await store.pool.query("select name, module, status, problem from core.connections where workspace_id = $1 order by name", [ws]);
+        return rows.map((raw) => {
+          const r = ConnRow.parse(raw);
+          return { module: r.module, connection: r.name, title: m?.registry.modules.get(r.module)?.manifest.title ?? r.name, status: r.status, ...(r.problem ? { problem: r.problem } : {}) };
+        });
+      },
+    },
+  };
+}
+
+/** The Board on the kernel's listener: its routes, sign-in, sessions, the owner MCP's OAuth server, the live streams, Connections, Modules, module pages and the owner MCP. */
 export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ close(): Promise<void> }> {
   const { store, settings } = p;
   const origin = o.origin ?? http.url;
@@ -73,6 +169,22 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
   const search: SearchPorts = { model: o.search?.model ?? EMBEDDING_MODEL, ...(o.search?.embed ? { embed: o.search.embed } : {}), billing: p.billing };
   const indexer = startSearchIndexer(store, search);
   const m = p.modules;
+  // The pages of the modules running now: a module turned off leaves the registry, and its pages with it.
+  const pages: PagesPort = m
+    ? {
+        pages: () => declaredPages(m.registry.modules.values()),
+        invoke: (module, op, input, ms) => m.workers.invoke(module, op, input, ms),
+        read: (connection, tool, args) => m.readOwner({ connection, tool, args }),
+        registerOpNamespace: (prefix, schema) => m.registerOpNamespace(prefix, schema),
+      }
+    : {
+        pages: () => [],
+        invoke: async () => ({ error: "refused", why: "no module host runs in this build" }),
+        read: async () => ({ kind: "refused", code: "not_wired", why: "no module host runs in this build" }),
+      };
+  const pageOf = (ws: WorkspaceId, id: string): PageDecl | undefined => pages.pages(ws).find((x) => x.id === id);
+  // A JSON-map secret has no writer in the module host yet: page secret maps refuse.
+  const secrets: SecretsPort = { keys: async () => [], put: async () => refuse("not_wired", "page secret maps aren't available on this install") };
   const routes = [
     ...boardRoutes({
       store,
@@ -81,27 +193,40 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       work: p.work,
       ports: {
         search,
-        status: connectionStatusPort(store),
+        // Reach is set by a connected owner channel: a loaded module's connection that declares `channel`.
+        status: connectionStatusPort(store, settings, { reach: () => (m ? [...m.registry.modules.values()].flatMap((x) => Object.entries(x.manifest.connections ?? {}).flatMap(([n, c]) => (c.channel ? [n] : []))) : []) }),
         afterSetup: {
           async runAfterSetup(tx, ws) {
             await runAfterSetup({ ...p.work, tx, ws });
           },
         },
+        pages: {
+          keysOf(ws, id) {
+            const page = pageOf(ws, id);
+            return page ? allowedKeysOf(page, settings.catalog(ws), p.ports.modules(ws)) : undefined;
+          },
+        },
         ...(p.sources ? { sources: { resync: p.sources.resync } } : {}),
+        ...(m ? { modules: { registry: (ws: WorkspaceId) => (ws === m.registry.ws ? m.registry : undefined) } } : {}),
+        ...(o.models ? { models: o.models } : {}),
       },
     }),
     ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),
+    ...pageRoutes({ store, pages, settings, modules: p.ports.modules, writes: p.writes, secrets }),
     ...connectionRoutes({
       store,
       settings,
-      ...(m ? { signin: m.signin } : {}),
+      ...(m ? { signin: m.signin, pairing: m.pairing } : {}),
       connections: { decls: () => (m ? declsOf(m.registry, https) : []) },
       providers: o.providers ?? [],
-      ...(o.provider ? { provider: o.provider } : {}),
+      ...(o.provider ? { provider: o.provider(store) } : {}),
+      ...(m ? { added: m.added, setup: setupPort(m, settings), secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value), share: (_ws, set, unset) => m.shareSecrets(set, unset) } } : {}),
     }),
+    ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws) }, fetch: o.library.fetch, root: o.library.root }) : []),
   ];
-  mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes });
+  const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: mcpPorts(store, m, o.library) });
+  mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes], build: buildIdOf(o.listen.webDir) });
   return {
     async close() {
       await hub.close();
