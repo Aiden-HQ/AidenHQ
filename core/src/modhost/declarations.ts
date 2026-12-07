@@ -8,7 +8,7 @@ import { AgentId, type WorkspaceId } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
 import { applies, loadSkills, type SkillIndex } from "../loop/index.ts";
 import type { Tx } from "../store/index.ts";
-import { readTeams, retractRoutineSubscriptions, Selector, syncRoutineSubscription } from "../work/index.ts";
+import { readTeams, retractRoutineSubscriptions, type TeamMember, Selector, syncRoutineSubscription } from "../work/index.ts";
 import type { LoadedModule } from "./module.ts";
 import { nextSlot, validCron, validZone } from "../schedule/index.ts";
 
@@ -173,8 +173,6 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   // (6) Every module agent's grants, (7) the skills this module's agents list can reach their tools, (8) routines, whose
   // recipe tools resolve against their agent's grants.
   await seedGrants(c, o.seed, m);
-  // Team members copied from this module's agents (the `teams` setting), with the grants those agents now hold.
-  await syncTeams(tx, ws, o.seed, m.name);
   for (const [key, a] of agents) await checkSkillTools(c, key, a, skills);
   await writeRoutines(c, m, o);
   await refreshRecipes(c, m);
@@ -593,6 +591,8 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
     const above = held.filter((t) => !allowed.has(t));
     if (above.length) await tx.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection || '.' || tool = any($3)", [ws, a.id, above]);
   }
+  // Team members (the `teams` setting) copy their templates as every grant pass leaves them.
+  await syncTeams(tx, ws, seed);
 }
 
 // A skill names the tools its steps call (`tools:` in its frontmatter): an agent listing it must reach each one.
@@ -644,13 +644,12 @@ const TeamTemplate = z.object({
   reports_to: AgentId.nullable(),
 });
 
-/** Writes every team's members (those whose template's module is `module`, when given); a member no longer listed stops. */
-export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed, module?: string): Promise<void> {
+/** Writes every team's members; a member no longer listed stops. */
+export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<void> {
   const teams = await readTeams(tx, ws);
   const listed = new Map<string, string[]>();
   for (const team of Object.values(teams)) {
     const [mod = "", key = ""] = team.template.split(".");
-    if (module !== undefined && mod !== module) continue;
     const got = (await tx.query("select id, key, module, model, effort, skills, description, handbook, models, max_parallel, enabled, reports_to from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [ws, key, mod])).rows[0];
     // The template's module isn't loaded: its members wait for its publish.
     if (!got) continue;
@@ -660,7 +659,9 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed, module?: st
       z.object({ connection: z.string(), tools: z.array(z.string()) }).parse(r),
     );
     for (const [k, m] of Object.entries(team.members)) {
-      const own = { ...team.defaults, ...m };
+      // A null field is one left out: it inherits like an absent one.
+      const set = (o: object | null | undefined) => Object.fromEntries(Object.entries(o ?? {}).filter(([, v]) => v !== null && v !== undefined));
+      const own: TeamMember = { ...set(team.defaults), ...set(m) };
       // A member key the install already had as a plain agent (an earlier import) is adopted; another module's never.
       const up = await tx.query(
         `insert into core.agents (workspace_id, key, name, model, effort, skills, module, description, template) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -691,7 +692,7 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed, module?: st
     }
   }
   // A member of a team that no longer lists it, or of a team that is gone, stops (it keeps its key and history).
-  const { rows } = await tx.query("select id, key, module, template from core.agents where workspace_id = $1 and template is not null and enabled and ($2::text is null or module = $2)", [ws, module ?? null]);
+  const { rows } = await tx.query("select id, key, module, template from core.agents where workspace_id = $1 and template is not null and enabled", [ws]);
   for (const r of rows.map((x) => z.object({ id: AgentId, key: z.string(), module: z.string(), template: z.string() }).parse(x))) {
     if (listed.get(`${r.module}.${r.template}`)?.includes(r.key)) continue;
     await seed(tx, ws, { kind: "agent", agent: r.id, field: "enabled" }, false);

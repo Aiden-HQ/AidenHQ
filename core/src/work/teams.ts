@@ -31,7 +31,7 @@ function memberProblems(where: string, m: unknown, named: boolean): string[] {
   if (!named && m.name != null) out.push(`${where}: unknown field name`);
   if (named && (typeof m.name !== "string" || !NAME.test(m.name))) out.push(`${where}.name: a short name (letters, spaces, . ' -; at most 30)`);
   if (m.repos != null && (!Array.isArray(m.repos) || m.repos.length > REPOS_MAX || m.repos.some((r) => typeof r !== "string" || !PATTERN.test(r)))) out.push(`${where}.repos: a list of at most ${REPOS_MAX} owner/name patterns (either part may be *)`);
-  if (m.model != null && (typeof m.model !== "string" || !m.model.trim())) out.push(`${where}.model: a model id`);
+  if (m.model != null && (typeof m.model !== "string" || !m.model.replace(/^openrouter\//, "").trim())) out.push(`${where}.model: a model id`);
   if (m.reasoning_effort != null && (typeof m.reasoning_effort !== "string" || !/^[a-z]{1,20}$/.test(m.reasoning_effort))) out.push(`${where}.reasoning_effort: an effort level`);
   if (m.max_parallel != null && !(typeof m.max_parallel === "number" && Number.isInteger(m.max_parallel) && m.max_parallel >= 1 && m.max_parallel <= 10)) out.push(`${where}.max_parallel: 1 to 10`);
   if (m.handbook != null && (typeof m.handbook !== "string" || !m.handbook.trim() || m.handbook.length > 300 || /[\r\n]/.test(m.handbook))) out.push(`${where}.handbook: one line, at most 300 characters`);
@@ -71,6 +71,7 @@ const Team = z.strictObject({
   routing: z.strictObject({ weights: z.strictObject({ repo: z.number().nullish(), continuity: z.number().nullish(), load: z.number().nullish() }).nullish() }).nullish(),
 });
 type Team = z.infer<typeof Team>;
+export type TeamMember = z.infer<typeof Member>;
 
 /** Every problem of a whole `teams` value: each team's, then the one shape the router reads (no nulls), then member keys used twice. */
 export function teamsProblems(v: unknown): string[] {
