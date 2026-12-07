@@ -146,7 +146,8 @@ export async function runArm(o: { run: string; arm: Arm; items: Item[]; mirror: 
     const body = (item: Item): Parameters<typeof x.bodies.set>[1] => async (ctx) => {
       const code = x.core.sandbox?.code;
       if (!code) throw new Error("no sandbox wired");
-      if (!loop) calledAt.set(item.id, Date.now());
+      // A body replays from the top after its wait: the call time is the first run's.
+      if (!loop && !calledAt.has(item.id)) calledAt.set(item.id, Date.now());
       got.set(item.id, await code.run(ctx, "s1", { repo: names.get(item.id) ?? "", branch: `eval/${item.id.toLowerCase()}`, prompt: loop ? "(the loop drives this session)" : item.brief, timeoutMin: o.timeoutMin }));
       return {};
     };

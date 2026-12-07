@@ -50,7 +50,31 @@ now" the same day. The shell, pi and loop-as-Engineer spikes are deferred. This 
 
 A runsc box idles at 44 MB host PSS (debian slim), and at 55 MB after a find and grep pass.
 
-CODEX_TIMING
+A runsc computer-image box idles at 43 MB.
+
+### Codex in gVisor as an agent's whole runtime (`evals/coding/runtime-timing.ts`)
+
+10 runs per task, concurrency 4, timed from the `code_session` call. Pre-booted is derived by subtracting pickup, container
+and repo sync; setup is not subtracted.
+
+| Task | Condition | Box up | Harness ready | First model call | First tool call |
+| --- | --- | --- | --- | --- | --- |
+| trivial (tiny repo) | cold | 1.2 / 5.1 s | 2.1 / 5.7 s | 2.3 / 5.9 s | 4.7 / 8.9 s |
+| trivial | pre-booted | 0 / 0.1 s | 0.6 / 0.6 s | 0.8 / 0.8 s | 3.5 / 3.8 s |
+| recorded Fleet Steward job (product repo) | cold | 4.3 / 5.1 s | 19.4 / 20.6 s | 19.7 / 20.9 s | 21.6 / 23.6 s |
+| Fleet Steward | pre-booted | 3.3 / 3.3 s | 10.9 / 11.8 s | 11.4 / 12.1 s | 13.3 / 15.7 s |
+
+Parts, Steward medians:
+
+- admit (the kernel's launch step) 3.3 s
+- pickup 0.5 s
+- runsc start 0.6 s
+- repo bundle 7.0 s
+- setup 7.2 s
+- Codex boot 0.75 s
+- pre-call 0.3 s
+
+The trivial task's parts are 0.04, 0.8, 0.6, 0.16, 0.01, 0.5 and 0.2 s.
 
 ## Not done
 
