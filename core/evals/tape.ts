@@ -235,6 +235,14 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   const owner = openStore(loadConfig({ DATABASE_URL: db.url }), { role: "owner" });
   await owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws]));
   const user = UserId.parse((await owner.pool.query("insert into core.users (workspace_id, email, name, role) values ($1, 'owner@eval.test', $2, 'owner') returning id", [ws, o.ownerName])).rows[0].id);
+  // A timed wake the agent sets is an outcome, never run: the render clock is the recorded moment while the engine's is
+  // now, so a wake "in 30 minutes" would fire at once and the agent would loop on its own reminders.
+  await owner.pool.query(`
+    create table public.eval_wakes (like core.wakes);
+    grant select on public.eval_wakes to aidenhq_app;
+    create function public.eval_hold_wake() returns trigger language plpgsql security definer set search_path = pg_catalog as $$
+      begin insert into public.eval_wakes select (new).*; return null; end $$;
+    create trigger eval_hold_wake before insert on core.wakes for each row execute function public.eval_hold_wake();`);
   await owner.close();
   // The case being replayed: its tape serves reads, and its writes are recorded against it.
   // A recorded call serves once, in tape order: a repeated read gets the next recording, then is a miss.
@@ -580,10 +588,12 @@ export async function replayAiden(d: ReplayDeps, c: EvalCase): Promise<AidenRepl
       [task, w.agent],
     );
     const told = await w.q("select body->>'kind' as kind, body->>'text' as text from events.log where kind = 'notice.owner' and actor->>'agent' = $1 order by position", [w.agent]);
+    const reminders = await w.q("select due_at, note from public.eval_wakes order by due_at");
     const closed = (await w.q("select status from core.tasks where id = $1", [task]))[0]?.status;
     const effects = [
       ...filed.map((r) => action(`filed a task for ${String(r.assignee)} (${String(r.status)})`, String(r.title))),
       ...told.map((r) => action(`told the owner (${String(r.kind)})`, String(r.text ?? ""))),
+      ...reminders.map((r) => action(`set a reminder for ${new Date(String(r.due_at)).toISOString()}`, String(r.note))),
       ...(closed === "done" || closed === "cancelled" ? [`closed this task as ${String(closed)}`] : []),
     ];
     return { ...run, delegated, effects };

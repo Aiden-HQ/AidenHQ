@@ -439,15 +439,18 @@ test("an Intake batch is read inline, a state read is served from the store, and
   }
 }, 120_000);
 
-test("the agent's module grants its core tools in the replay", async () => {
-  const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 ? { events: calls(call("a", "core__fleet_status", {})) } : { events: answer("Looked.") }) });
+test("the agent's module grants its core tools in the replay, and a reminder it sets is an outcome, never run", async () => {
+  // The reminder is due half an hour after the recorded moment: long past on the engine's clock, so run it would fire at once.
+  const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 ? { events: calls(call("a", "core__fleet_status", {}), call("b", "core__remind_at", { at: "2020-01-01T11:30:00Z", note: "Check the venue again." })) } : { events: answer("Looked.") }) });
   const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "grants");
   try {
-    const r = await replayAiden({ ...replayDeps(m), core: ["fleet_status"] }, syntheticCase());
+    const r = await replayAiden({ ...replayDeps(m), core: ["fleet_status"] }, { ...syntheticCase(), at: T("2020-01-01", 11) });
     expect(r.failed).toBeUndefined();
     const first = text(or.requests.filter((q) => q.path === "/responses").at(0)?.body ?? {});
     expect(first).toContain("core__fleet_status");
     expect(text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {})).not.toContain("unknown_tool");
+    expect(r.effects).toContain("set a reminder for 2020-01-01T11:30:00.000Z Check the venue again.");
+    expect(or.requests.filter((q) => q.path === "/responses")).toHaveLength(2);
   } finally {
     m.close();
     await or.stop();
