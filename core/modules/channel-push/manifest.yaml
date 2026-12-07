@@ -24,8 +24,6 @@ setup_flows:
         kind: wait
 worker:
   entry: src/main.ts
-legacy_import:
-  files: [data/modules/channel-push/push/push.sqlite]
 connections:
   push:
     # Each push goes to the subscription's own endpoint; the base is never used.
