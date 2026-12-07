@@ -22,7 +22,7 @@ contributes:
   board.setup_flows:
     - order: 40
       title: Google
-      why: "Aiden reads your calendar, Drive and Gmail; agents can change your calendar, send email, mark threads read at once, restore a thread to the Inbox at once, and archive or delete them after review."
+      why: "Aiden reads your calendar, Drive and Gmail; agents can edit them, send email, mark threads read or restore them at once, and archive or delete after review."
       effort: "about 5 minutes, in the Google Cloud console"
       secrets: [google_client_id, google_client_secret]
       connect_url: /google/connect
