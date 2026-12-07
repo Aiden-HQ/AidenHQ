@@ -41,6 +41,7 @@ calls:
 agents:
   maintainer:
     name: Mia
+    heartbeat: true
     title: Validates issues labelled for a fix on the maintained repos, hands the fixes over, sees each through to its merge and what follows, and waits on a decision for behaviour changes.
     description: Validates issues labelled for a fix on the maintained repositories, hands the fixes to Engineers, follows each through its merge, labels behaviour changes needs-decision and carries out a trusted collaborator's decision.
     reports_to: chief-of-staff

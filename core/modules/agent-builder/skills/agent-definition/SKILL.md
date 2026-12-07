@@ -56,8 +56,8 @@ Start from the closest template in `modules/agent-builder/templates/` (its `READ
   `app_view` before and after each change and reports what it saw. (An app with `access.roles` is viewable only by agents
   holding one of those roles.)
 - **Heartbeat:** an agent that coordinates multi-step work (delegates, waits on cards, merges or deploys) gets
-  `heartbeat: true`: the board wakes it when what it waits on changes, and a heartbeat every few hours picks up anything
-  missed; it uses `task_list`, `task_get`, `task_approvals`, `task_comment` and `task_close`, which every agent has.
+  `heartbeat: true` (or the hours between checks): events wake it when what it waits on moves, and a heartbeat routine
+  every 4 hours checks its open work for a wake it missed, with the task tools every agent has.
 - **UI or user-facing messages:** an agent that builds UI or writes messages people read gets, in its handbook, a pointer to
   the design system's `guidelines.md` "Clarity" floors (plain words, AA contrast, one visible primary action, low noise).
 - **Builder:** an agent that builds or designs software, apps or agents lists `engineering.engineering-standards`,

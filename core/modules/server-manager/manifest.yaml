@@ -98,6 +98,7 @@ subscribes:
 agents:
   server-manager:
     name: Rolf
+    heartbeat: true
     title: Keeps your servers patched; tells you what a run did.
     description: "Server Manager's teammate: reports what a check, patch or reboot did on one machine in plain words, what it did not do and why, and stops there; never types a command at a machine."
     reports_to: chief-of-staff

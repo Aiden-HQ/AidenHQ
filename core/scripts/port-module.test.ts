@@ -248,7 +248,7 @@ contributes:
     expect(get(m, "services", "engine")).toEqual({ image: expect.stringContaining(PORT_TODO), port: expect.stringContaining(PORT_TODO), limits: expect.stringContaining(PORT_TODO) });
     expect(get(m, "services", "demo-svc")).toBeUndefined();
     expect(get(m, "migrations")).toBe(true);
-    expect(get(m, "agents", "bot")).toEqual({ name: "Bot", effort: "high", connections: { vendor: "read" } });
+    expect(get(m, "agents", "bot")).toEqual({ name: "Bot", effort: "high", heartbeat: true, connections: { vendor: "read" } });
     expect(get(m, "routines", "daily", "concurrency")).toBe("skip_if_active");
     expect(get(m, "routines", "hook", "webhook")).toContain(PORT_TODO);
     expect(get(m, "prompts", 0)).toEqual({ id: "p1", file: "prompts/p1.md", when: { tools: [expect.stringContaining(PORT_TODO)] } });
@@ -263,7 +263,7 @@ contributes:
     const files = Object.keys(tree(join(root, "core/modules/demo"))).map((f) => f.slice(join(root, "core/modules/demo/").length));
     expect(files.sort()).toEqual(["agents/bot/AGENTS.md", "checks/gate.sh", "manifest.yaml", "prompts/p1.md"]);
     const notes = r.findings.filter((f) => f.level === "note").map((f) => f.path);
-    for (const p of ["roles.requests", "facts", "stages", "writes", "agents.bot.timeout_sec", "agents.bot.heartbeat", "agents.bot.roles", "prompts[0].lane", "checks[0]", "contributes.warehouse.sources"]) expect(notes).toContain(p);
+    for (const p of ["roles.requests", "facts", "stages", "writes", "agents.bot.timeout_sec", "agents.bot.roles", "prompts[0].lane", "checks[0]", "contributes.warehouse.sources"]) expect(notes).toContain(p);
     expect(exitCode([r])).toBe(2);
   });
 

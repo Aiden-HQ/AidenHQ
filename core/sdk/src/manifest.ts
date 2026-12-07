@@ -409,6 +409,9 @@ const Agent = z.strictObject({
   connections: Grants.optional(),
   max_parallel: z.number().int().min(1).max(10).optional(),
   enabled: z.boolean().optional(),
+  // The backstop for a wake the agent missed: `true` checks its open work every 4 hours, a number every that many hours
+  // (`<key>-heartbeat`, a routine like any other: see `heartbeatRoutines`).
+  heartbeat: z.union([z.literal(true), z.number().int().min(1).max(24)]).optional(),
   // Phase 5's teammate card.
   teammate: z.record(z.string(), z.unknown()).optional(),
 });
@@ -916,6 +919,25 @@ function unfinished(v: unknown, path: string[], out: string[], seen: WeakSet<obj
   else for (const [k, x] of Object.entries(v)) unfinished(x, [...path, k], out, seen);
 }
 
+const HEARTBEAT = `Check your open work, in case a wake that should have reached it was missed (a comment while you were busy, a restart). This task only inspects; the work itself happens in each task's own run.
+
+1. \`task_list\` with \`mine: true\`: your open tasks and chats. For each, read what it waits on (sub-tasks, cards, pull requests and checks, reminders) and its live state, not its update time.
+2. Where something moved and the task was not woken, or a watched item has nothing armed to wake its task, comment on that task what changed: your comment wakes it, and its run continues the work already authorized.
+3. A missed wake or a stuck item (a sub-task done that nobody heard of, a job far past its usual time): one note on the "Fleet issues" task, \`key: <task> · <kind> · <id>\`, with expected and observed; skip a key already there. Waiting on a person is not a fault.
+4. Close this task with one line: what you nudged, or "nothing to catch up".`;
+
+/** An agent's `heartbeat` as its routine: every N hours (4 for `true`), at a minute its key picks so agents don't fire together. */
+export function heartbeatRoutines(m: Pick<Manifest, "agents" | "routines">): Record<string, z.infer<typeof Routine>> {
+  const out: Record<string, z.infer<typeof Routine>> = {};
+  for (const [key, a] of Object.entries(m.agents ?? {})) {
+    if (a.heartbeat === undefined || m.routines?.[`${key}-heartbeat`]) continue;
+    const hours = a.heartbeat === true ? 4 : a.heartbeat;
+    const minute = [...key].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 60, 7);
+    out[`${key}-heartbeat`] = { title: `Heartbeat: ${a.name}`, agent: key, description: HEARTBEAT, concurrency: "skip_if_active", schedules: [{ schedule: `${minute} */${hours} * * *`, timezone: "${settings.timezone}", label: `every ${hours} hours` }] };
+  }
+  return out;
+}
+
 export type ParsedManifest = { ok: true; manifest: Manifest; later: Record<string, unknown> } | { ok: false; errors: string[] };
 
 export function parseManifest(raw: unknown, tier: Tier): ParsedManifest {
@@ -927,6 +949,8 @@ export function parseManifest(raw: unknown, tier: Tier): ParsedManifest {
   const manifest = parsed.data;
   const errors = tierErrors(manifest, tier);
   if (errors.length) return { ok: false, errors };
+  const beats = heartbeatRoutines(manifest);
+  if (Object.keys(beats).length) manifest.routines = { ...beats, ...manifest.routines };
   const all: Record<string, unknown> = manifest;
   const later = Object.fromEntries(LATER_KEYS.filter((k) => all[k] !== undefined).map((k) => [k, all[k]]));
   return { ok: true, manifest, later };

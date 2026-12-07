@@ -58,6 +58,7 @@ events:
 agents:
   app-maintainer:
     name: Iris
+    heartbeat: true
     title: Deploys and runs apps; fixes outages.
     description: "Builds and runs the fleet's apps: new apps (a mockup from the UI/UX Designer, the code from an Engineer, then created and deployed here), deploys, restarts, rollbacks, outages, one-off commands and shared-source ingest health."
     reports_to: chief-of-staff

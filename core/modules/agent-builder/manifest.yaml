@@ -8,6 +8,7 @@ requires:
 agents:
   architect:
     name: Archie
+    heartbeat: true
     title: Designs, builds and improves agents.
     description: Designs new agents from a one-line wish (definition, handbook, grants, schedules) and onboards each on its first work until it runs on its own.
     reports_to: chief-of-staff
