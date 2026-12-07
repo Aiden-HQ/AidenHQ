@@ -258,7 +258,9 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   });
   // Any agent may look at an app it was granted a viewing tool for (the kernel checked that grant); an app's own call only
   // at itself. The app must be enabled and routed. Answers the caller's key.
-  const viewer = async (call: LiveCall, name: string) => {
+  // `gen`: a candidate generation the launcher runs but the gate does not route yet (a deploy's checks run before the route): it is
+  // reached directly at the address the launcher reports, and only while it is the generation running now.
+  const viewer = async (call: LiveCall, name: string, gen?: number) => {
     const who = await callerOf(call);
     if (who.app !== undefined && who.app !== name) throw new HostRefused(`app ${who.app} looks only at itself, not at app ${name}`);
     const { rows } = await d.store.pool.query(
@@ -267,13 +269,19 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
       [d.ws, name],
     );
     if (!rows[0]) throw new HostRefused(`no enabled app ${name}: app_list names them`);
-    return { key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional(), checks: z.object({ render: z.array(z.string()).optional(), agent: z.array(z.string()).optional() }).optional() }).parse(rows[0].decl), address: z.string().nullable().parse(rows[0].address) };
+    const candidate = gen === undefined ? undefined : await d.port.status(name);
+    const mine = candidate && candidate.gen === gen && candidate.state === "running" ? candidate : undefined;
+    const address = gen === undefined ? z.string().nullable().parse(rows[0].address) : (mine?.address ?? null);
+    return { status: gen === undefined ? undefined : (mine ?? null), key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional(), checks: z.object({ render: z.array(z.string()).optional(), agent: z.array(z.string()).optional() }).optional() }).parse(rows[0].decl), address };
   };
   // What a page check plans from: whether the app runs healthy, where its health answers, whether people open it, its agent API's paths.
-  add("apps.facts", App, async (call, a) => {
-    const v = await viewer(call, a.name);
-    const s = await d.port.status(a.name);
-    return { name: a.name, agent_declared: v.decl.checks?.agent !== undefined, renders: d.jobs !== undefined && d.renderImage !== undefined, running: v.address !== null, healthy: s?.healthy === true, state: s?.state ?? null, health_path: v.decl.health?.url ? healthOf(v.decl).health : null, expose: v.decl.expose === true, api_paths: v.decl.api?.paths ?? [], render_paths: v.decl.checks?.render ?? null };
+  add("apps.facts", z.strictObject({ name: NAME, gen: z.number().int().positive().optional() }), async (call, a) => {
+    const v = await viewer(call, a.name, a.gen);
+    // One read of the generation: for a candidate, the same status says whether it runs and whether it is healthy.
+    const s = v.status !== undefined ? v.status : await d.port.status(a.name);
+    // An app the owner gave a shared hostname is opened by people as an exposed one is: the gate serves it from core.app_access.
+    const shared = (await d.store.pool.query("select 1 from core.app_access where workspace_id = $1 and app = $2 and host is not null", [d.ws, a.name])).rows.length > 0;
+    return { name: a.name, agent_declared: v.decl.checks?.agent !== undefined, renders: d.jobs !== undefined && d.renderImage !== undefined, running: v.address !== null, healthy: s?.healthy === true, state: s?.state ?? null, health_path: v.decl.health?.url ? healthOf(v.decl).health : null, expose: v.decl.expose === true || shared, api_paths: v.decl.api?.paths ?? [], render_paths: v.decl.checks?.render ?? null };
   });
   // One page render (or page probe) in the computer image: the module's script on the app's own network, signed in as a
   // member that may only read, or on the boxes network for a public web page. The kernel decides the network and the
@@ -323,7 +331,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     input: z.record(z.string(), z.unknown()),
     timeout_s: z.number().int().min(5).max(120),
     wait_until: z.number().int().positive().optional(),
-    target: z.union([z.strictObject({ app: NAME, path: z.string().max(2000) }), z.strictObject({ url: z.string() })]),
+    target: z.union([z.strictObject({ app: NAME, path: z.string().max(2000), gen: z.number().int().positive().optional() }), z.strictObject({ url: z.string() })]),
   });
   add("apps.render", Render, async (call, a) => {
     if (!d.jobs || !d.renderImage) throw new HostRefused("this install renders no pages: it has no computer image");
@@ -336,7 +344,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
           throw new HostRefused(e instanceof Error ? e.message : String(e));
         }
       })();
-      const v = await viewer(call, a.target.app);
+      const v = await viewer(call, a.target.app, a.target.gen);
       if (!v.address) throw new HostRefused(`app ${a.target.app} isn't running: deploy or restart it first`);
       const origin = `http://${v.address}`;
       at = { url: `${origin}${path}`, origin, network: { app: a.target.app }, as: { app: a.target.app, key: v.key } };
