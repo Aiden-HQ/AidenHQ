@@ -1,11 +1,12 @@
 // The module's three subscribers. One event is handled once, by its position (`deliveries`): the rows it changes and the effects
 // it owes commit together, so a re-delivery returns exactly what the first one did.
-//   on_github  the GitHub change feed: a PR's pushes, reviews, retargets and merge groups judge it again; `github.resync` repairs.
-//   on_core    the kernel's: a judge check that finished, and a settings change that enables a repo or changes its mode or model.
+//   on_github  the GitHub change feed: a PR's pushes, reviews, retargets and merge groups judge it again; `github.resync` repairs;
+//              and any event first notices a repo newly enabled or switched (the kernel gives a module no settings events).
+//   on_core    the kernel's: a judge check that finished.
 //   on_own     this module's events: a dismissal a person or Ship asked for, and a verdict a verify read found out of date.
 import { text, z, type HostApi } from "@aidenhq/core-sdk";
-import { call, openPrs, type CallEffect } from "./checker.ts";
-import { evaluate, groupClosed, groupRequested, outcome, resync, settle } from "./evaluate.ts";
+import { call, openPrs, pr as livePr, reviews as liveReviews, type CallEffect } from "./checker.ts";
+import { bindingOf, changedRepos, evaluate, groupClosed, groupRequested, outcome, resync, settle } from "./evaluate.ts";
 import { allRepos, readSetting, repoSetting } from "./settings.ts";
 
 const Event = z.object({ position: z.string(), kind: z.string(), body: z.object({ resource: z.string().default(""), author: z.string().optional(), data: z.record(z.string(), z.unknown()).optional(), sandbox: z.string().optional() }).loose() });
@@ -37,43 +38,39 @@ const num = (e: Ev) => z.number().int().safeParse(e.body.data?.number).data;
 const PR_KINDS = new Set(["pull_request.opened", "pull_request.synchronize", "pull_request.reopened", "pull_request.edited", "pull_request_review.submitted", "pull_request_review.dismissed"]);
 const Group = z.object({ head: z.string(), base_ref: z.string().default(""), prs: z.array(z.object({ number: z.number(), head: z.string() })).default([]) });
 
+/** A repo newly enabled, or whose mode or model changed, judges its open PRs once (the kernel hands a module no settings events, so the next feed event notices). */
+async function settingsPass(ctx: HostApi, position: string): Promise<CallEffect[]> {
+  const out: CallEffect[] = [];
+  for (const repo of await changedRepos(ctx)) for (const p of await openPrs(ctx, repo)) out.push(...(await evaluate(ctx, repo, p.number, position)));
+  return out;
+}
+
 export const onGithub = (input: unknown, ctx: HostApi) =>
   each(input, ctx, async (e) => {
     const repo = e.body.resource.toLowerCase();
-    if (e.kind === "github.resync") return resync(ctx, repo, e.position);
-    if (e.kind === "merge_group.closed") {
-      await groupClosed(ctx, text(e.body.data?.head));
-      return [];
-    }
-    if (e.kind === "merge_group.checks_requested") {
-      const g = Group.safeParse(e.body.data);
-      return g.success ? groupRequested(ctx, repo, g.data, e.position) : [];
-    }
-    const n = num(e);
-    // A title edit changes no binding; only a retarget does.
-    if (!PR_KINDS.has(e.kind) || n === undefined || e.body.data?.changed === "title") return [];
-    if (e.kind === "pull_request_review.submitted") await outcome(ctx, repo, n, text(e.body.author), text(e.body.data?.state));
-    return evaluate(ctx, repo, n, e.position);
+    const settings = await settingsPass(ctx, e.position);
+    return [...settings, ...(await github(ctx, e, repo))];
   });
 
-/** A repo newly enabled, or whose mode or model changed, evaluates its open PRs once, so switching on never leaves a PR waiting at "Expected". */
-async function onSettings(ctx: HostApi, position: string): Promise<CallEffect[]> {
-  const repos = allRepos((await readSetting(ctx)).value);
-  const prior = new Map((await ctx.db.query("select repo, enabled, mode, model from repo_state")).rows.map((r) => [text(r.repo), r]));
-  const out: CallEffect[] = [];
-  for (const [repo, s] of Object.entries(repos)) {
-    const p = prior.get(repo);
-    const changed = s.enabled && (!p || p.enabled !== true || p.mode !== s.mode || p.model !== s.model);
-    await ctx.db.query("insert into repo_state (repo, enabled, mode, model) values ($1, $2, $3, $4) on conflict (repo) do update set enabled = excluded.enabled, mode = excluded.mode, model = excluded.model", [repo, s.enabled, s.mode, s.model]);
-    if (changed) for (const pr of await openPrs(ctx, repo)) out.push(...(await evaluate(ctx, repo, pr.number, position)));
+async function github(ctx: HostApi, e: Ev, repo: string): Promise<CallEffect[]> {
+  if (e.kind === "github.resync") return resync(ctx, repo, e.position);
+  if (e.kind === "merge_group.closed") {
+    await groupClosed(ctx, text(e.body.data?.head));
+    return [];
   }
-  await ctx.db.query("delete from repo_state where not (repo = any($1))", [Object.keys(repos)]);
-  return out;
+  if (e.kind === "merge_group.checks_requested") {
+    const g = Group.safeParse(e.body.data);
+    return g.success ? groupRequested(ctx, repo, g.data, e.position) : [];
+  }
+  const n = num(e);
+  // A title edit changes no binding; only a retarget does.
+  if (!PR_KINDS.has(e.kind) || n === undefined || e.body.data?.changed === "title") return [];
+  if (e.kind === "pull_request_review.submitted") await outcome(ctx, repo, n, text(e.body.author), text(e.body.data?.state));
+  return evaluate(ctx, repo, n, e.position);
 }
 
 export const onCore = (input: unknown, ctx: HostApi) =>
   each(input, ctx, async (e) => {
-    if (e.kind === "settings.changed") return onSettings(ctx, e.position);
     if (e.kind === "check.finished" && e.body.sandbox) return settle(ctx, e.body.sandbox, e.position);
     return [];
   });
@@ -88,7 +85,12 @@ async function dismiss(ctx: HostApi, e: Ev): Promise<CallEffect[]> {
   const { repo, number, head } = d.data;
   const set = repoSetting((await readSetting(ctx)).value, repo);
   if (set?.enabled !== true || set.mode !== "enforce") return [];
-  const v = (await ctx.db.query("select conclusion, uncovered from verdicts where repo = $1 and number = $2 and head = $3 and mode = 'enforce' order by at desc limit 1", [repo, number, head])).rows[0];
+  // The failure must still be the PR's current verdict: bound to its live head, reviews, target and settings.
+  const setting = await readSetting(ctx);
+  const pr = await livePr(ctx, repo, number);
+  if (pr.state !== "OPEN" || pr.head !== head) return [];
+  const { binding } = await bindingOf(ctx, pr, repo, number, await liveReviews(ctx, repo, number), setting.rev);
+  const v = (await ctx.db.query("select conclusion, uncovered from verdicts where repo = $1 and number = $2 and binding = $3 and mode = 'enforce'", [repo, number, binding])).rows[0];
   if (v?.conclusion !== "failure") return [];
   const uncovered = new Set(z.array(z.coerce.number()).parse(v.uncovered));
   const ids = d.data.review_ids.filter((id) => uncovered.has(id));

@@ -7,7 +7,7 @@ import { text, z, type HostApi } from "@aidenhq/core-sdk";
 import { checkRun, compare, type CallEffect, type PrFacts, type ReviewFacts } from "./checker.ts";
 import * as gh from "./checker.ts";
 import { bindingKey, fromBox, fromPre, groupVerdict, opinions, pre, verdict, type Baseline, type BoxResult, type Cover, type Verdict } from "./decide.ts";
-import { readSetting, repoSetting, type RepoSetting } from "./settings.ts";
+import { allRepos, readSetting, repoSetting, type RepoSetting } from "./settings.ts";
 
 const CHECK = "approval-carry-judge";
 // A run claimed but never given its check (the worker stopped between the two) is failed after this long, and the next pass claims again.
@@ -88,10 +88,11 @@ async function rate(ctx: HostApi, pr: PrFacts, b: Bind, rerun: boolean): Promise
 // The kernel keeps an uploaded input to 2 MiB (as JSON text, which escapes), so the PR's words are cut to fit, loudest first: the
 // description and each thread comment to a share of the room, never the commit list or the first lines of anything.
 const CONTEXT_MAX = 1_900_000;
+const bytes = (s: string) => Buffer.byteLength(s, "utf8");
 type Context = { number: number; title: string; body: string; commits: { sha: string; message: string }[]; threads: unknown[] };
 export function contextFile(c: Context): string {
   let out = JSON.stringify(c);
-  for (let keep = 200_000; out.length > CONTEXT_MAX && keep >= 500; keep = Math.floor(keep / 2)) {
+  for (let keep = 200_000; bytes(out) > CONTEXT_MAX && keep >= 500; keep = Math.floor(keep / 2)) {
     const cut = (t: string) => (t.length > keep ? `${t.slice(0, keep)}\n[cut: ${t.length - keep} more characters]` : t);
     out = JSON.stringify({ ...c, body: cut(c.body), commits: c.commits.map((x) => ({ ...x, message: cut(x.message) })), threads: c.threads.map((t) => (typeof t === "object" && t !== null && "body" in t && typeof t.body === "string" ? { ...t, body: cut(t.body) } : t)) });
   }
@@ -141,7 +142,7 @@ export async function settle(ctx: HostApi, check: string, position: string): Pro
 /** The binding a verdict is stored and verified under: everything its answer depends on. */
 export async function bindingOf(ctx: HostApi, pr: PrFacts, repo: string, number: number, reviews: ReviewFacts, settingsRev: number): Promise<{ binding: string; baseMerged: string }> {
   const baseMerged = (await compare(ctx, repo, pr.base_ref, pr.head)).merge_base;
-  return { baseMerged, binding: sha256(bindingKey({ repo, number, head: pr.head, baseRef: pr.base_ref, baseMerged, settingsRev, reviews: reviews.map((r) => ({ id: r.id, state: r.state })) })) };
+  return { baseMerged, binding: sha256(bindingKey({ repo, number, head: pr.head, baseRef: pr.base_ref, baseMerged, settingsRev, reviews: reviews.map((r) => ({ id: r.id, state: r.writer ? r.state : `${r.state}:no-write-access` })) })) };
 }
 
 const short = (s: string) => s.slice(0, 12);
@@ -211,11 +212,14 @@ async function groupCheck(ctx: HostApi, g: { group_sha: string; repo: string; pr
   if (!set?.enabled) return [];
   const members = z.array(z.object({ number: z.number(), head: z.string() })).parse(g.prs);
   const states = [];
+  const setting = await readSetting(ctx);
   for (const m of members) {
-    const row = (await ctx.db.query("select reason from verdicts where repo = $1 and number = $2 and head = $3 order by at desc limit 1", [g.repo, m.number, m.head])).rows[0];
-    // A pass counts only while the PR's live head is still the queued one.
-    const live = row ? (await gh.pr(ctx, g.repo, m.number)).head === m.head : false;
-    states.push({ number: m.number, head: m.head, pass: live && row?.reason === "ok", pending: live && row?.reason === "pending" });
+    // A member counts only while it still stands as the verdict says: live head, reviews, target and settings.
+    const pr = await gh.pr(ctx, g.repo, m.number);
+    const live = pr.state === "OPEN" && pr.head === m.head;
+    const { binding } = live ? await bindingOf(ctx, pr, g.repo, m.number, await gh.reviews(ctx, g.repo, m.number), setting.rev) : { binding: "" };
+    const row = live ? (await ctx.db.query("select reason from verdicts where repo = $1 and number = $2 and binding = $3", [g.repo, m.number, binding])).rows[0] : undefined;
+    states.push({ number: m.number, head: m.head, pass: row?.reason === "ok", pending: row?.reason === "pending" });
   }
   return [checkRun(position, set.mode, g.repo, g.group_sha, groupVerdict(set.mode, states))];
 }
@@ -237,11 +241,8 @@ export async function groupRequested(ctx: HostApi, repo: string, d: { head: stri
     [d.head, repo, d.base_ref, JSON.stringify(d.prs)],
   );
   const out: CallEffect[] = [];
-  // A member the module has not judged at its queued head is judged first, so the group is not left waiting on an event that already passed.
-  for (const m of d.prs) {
-    const seen = (await ctx.db.query("select 1 from verdicts where repo = $1 and number = $2 and head = $3", [repo, m.number, m.head])).rowCount;
-    if (!seen) out.push(...(await evaluate(ctx, repo, m.number, position)));
-  }
+  // Each member is judged from live facts first (a verdict stored earlier may no longer match the PR), then the group follows.
+  for (const m of d.prs) out.push(...(await evaluate(ctx, repo, m.number, position, false)));
   out.push(...(await groupCheck(ctx, { group_sha: d.head, repo, prs: d.prs }, position)));
   return out;
 }
@@ -255,7 +256,7 @@ export async function outcome(ctx: HostApi, repo: string, number: number, review
   const next = state === "APPROVED" ? "re-approved" : state === "CHANGES_REQUESTED" ? "changes_requested" : "";
   if (!next) return;
   await ctx.db.query(
-    `insert into outcomes (rating_id, next_state, by) select r.id, $4, lower($3) from ratings r where r.repo = $1 and r.number = $2 and r.state = 'done'
+    `insert into outcomes (rating_id, next_state, by) select r.id, $4, lower($3) from ratings r where r.repo = $1 and r.number = $2 and r.state in ('running', 'done')
        and exists (select 1 from baseline b where b.repo = r.repo and b.number = r.number and b.commit = r.approved and lower(b.reviewer) = lower($3))
      on conflict do nothing`,
     [repo, number, reviewer, next],
@@ -267,9 +268,27 @@ export async function resync(ctx: HostApi, repo: string, position: string): Prom
   if (!repoSetting((await readSetting(ctx)).value, repo)?.enabled) return [];
   await ctx.db.query(`update ratings set state = 'failed', result = '{"kind":"error","why":"the judge run was never started"}' where repo = $1 and state = 'running' and check_id is null and at < now() - interval '${STRANDED}'`, [repo]);
   const out: CallEffect[] = [];
-  for (const r of (await ctx.db.query("select check_id from ratings where repo = $1 and state = 'running' and check_id is not null", [repo])).rows) out.push(...(await settle(ctx, text(r.check_id), position)));
+  for (const r of (await ctx.db.query("select check_id from ratings where repo = $1 and state = 'running' and check_id is not null", [repo])).rows) {
+    // A check still launching or running has no receipt yet: its own `check.finished` settles it.
+    const view = z.object({ state: z.string() }).safeParse(await ctx.host("checks.result", { id: text(r.check_id) }));
+    if (view.success && view.data.state === "exited") out.push(...(await settle(ctx, text(r.check_id), position)));
+  }
   const open = await ctx.db.query("select distinct on (number) number, reason from verdicts where repo = $1 order by number, at desc", [repo]);
   for (const r of open.rows.filter((x) => x.reason === "pending" || x.reason === "outage")) out.push(...(await evaluate(ctx, repo, Number(r.number), position)));
   return out;
 }
 
+
+/** Repos whose setting is newly enabled, or whose mode or model changed since last seen (recorded as seen): their open PRs are judged once, so switching on never leaves a PR waiting at "Expected". */
+export async function changedRepos(ctx: HostApi): Promise<string[]> {
+  const repos = allRepos((await readSetting(ctx)).value);
+  const prior = new Map((await ctx.db.query("select repo, enabled, mode, model from repo_state")).rows.map((r) => [text(r.repo), r]));
+  const out: string[] = [];
+  for (const [repo, s] of Object.entries(repos)) {
+    const p = prior.get(repo);
+    if (s.enabled && (!p || p.enabled !== true || p.mode !== s.mode || p.model !== s.model)) out.push(repo);
+    await ctx.db.query("insert into repo_state (repo, enabled, mode, model) values ($1, $2, $3, $4) on conflict (repo) do update set enabled = excluded.enabled, mode = excluded.mode, model = excluded.model", [repo, s.enabled, s.mode, s.model]);
+  }
+  await ctx.db.query("delete from repo_state where not (repo = any($1))", [Object.keys(repos)]);
+  return out;
+}

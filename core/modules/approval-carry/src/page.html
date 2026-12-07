@@ -74,7 +74,7 @@
     no.addEventListener("click", () => { ask.hidden = true; open.hidden = false; open.focus(); });
     go.addEventListener("click", async () => {
       go.disabled = true;
-      try { await tool("approval_carry_dismiss", { repo, number: pr.number, head: pr.head }); say("Dismissed. The reviewers are asked again.", false); await load(); } catch (e) { say(e.message, true); go.disabled = false; }
+      try { await tool("approval_carry_dismiss", { repo, number: pr.number, head: pr.head }); say("Dismissal requested: the approvals are dismissed and the reviewers asked again within moments.", false); await load(); } catch (e) { say(e.message, true); go.disabled = false; }
     });
     return [open, ask];
   }

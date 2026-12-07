@@ -87,13 +87,12 @@ subscribes:
         - merge_group.closed
         - github.resync
       resource: "*"
-  # A judge check ended (its result is read from the kernel, verified and recorded), and a settings change that may enable a repo.
+  # A judge check ended (its result is read from the kernel, verified and recorded).
   core:
     handler: on_core
     filter:
       kind:
         - check.finished
-        - settings.changed
   # The module's own events, appended by its tools: a dismissal asked for, and a verdict found out of date.
   approval_carry:
     handler: on_own
@@ -120,6 +119,9 @@ agents:
     description: The identity the approval carry-forward subscriber acts as to read pull requests, post the aidenhq/approval-holds check and dismiss approvals the check could not carry. It runs no loop and reads no untrusted text.
     reports_to: chief-of-staff
     connections:
+      # The github source's designated read: the kernel hands this module the feed's events only while its agent holds it.
+      github:
+        - github_issue_read
       # Optional (`?`): the github module's App-only connection is granted while it is loaded.
       github_checker?:
         - checker_pr

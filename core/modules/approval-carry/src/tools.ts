@@ -2,13 +2,16 @@
 // `approval_carry_dismiss` is the module's one action: it records the request, and the module's own subscriber dismisses.
 import { text, z, type HostApi } from "@aidenhq/core-sdk";
 import * as gh from "./checker.ts";
-import { bindingOf } from "./evaluate.ts";
+import { bindingOf, changedRepos } from "./evaluate.ts";
 import { allRepos, DEFAULT_MODEL, readSetting, repoSetting, validate } from "./settings.ts";
 
 const Pr = z.strictObject({ repo: z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/), number: z.number().int().positive() });
 const Head = Pr.extend({ head: z.string().regex(/^[0-9a-f]{40}$/) });
 const Report = z.strictObject({ repo: z.string().optional() });
 const own = (repo: string) => repo.toLowerCase();
+
+const again = (ctx: HostApi, repo: string, number: number, why: string) =>
+  ctx.events.append({ kind: "approval_carry.reevaluate_requested", sourceId: `reevaluate:${repo}#${number}:${why}`, body: { resource: repo, data: { repo, number } } });
 
 /** The current verdict of a PR (the newest stored) and each approval's cover. */
 async function status(input: unknown, ctx: HostApi) {
@@ -34,7 +37,7 @@ async function verify(input: unknown, ctx: HostApi) {
   const stored = (await ctx.db.query("select binding, conclusion, reason, title from verdicts where repo = $1 and number = $2 and head = $3 order by at desc limit 1", [repo, a.number, a.head])).rows[0];
   if (stored && stored.binding === binding) return stored.conclusion === "success" ? { pass: true, why: "ok" } : { pass: false, why: text(stored.title) };
   // The check at GitHub no longer matches the PR (a retarget, a review, a setting changed under it): judged again, and nothing passes meanwhile.
-  await ctx.events.append({ kind: "approval_carry.reevaluate_requested", sourceId: `reevaluate:${repo}#${a.number}:${binding}`, body: { resource: repo, data: { repo, number: a.number } } });
+  await again(ctx, repo, a.number, binding);
   return { pass: false, why: "the approval check does not match the pull request as it stands now; it is being judged again" };
 }
 
@@ -70,6 +73,10 @@ async function report(input: unknown, ctx: HostApi) {
 /** The board page's view: each enabled repo with its mode and model, and its open PRs with the verdict now stored for them. */
 async function overview(_input: unknown, ctx: HostApi) {
   const setting = await readSetting(ctx);
+  // Opening the page is also a prompt: a repo just enabled or switched, and a PR left in an outage, are judged again (as events the subscriber handles).
+  const switched = await changedRepos(ctx);
+  for (const repo of switched) for (const p of await gh.openPrs(ctx, repo)) await again(ctx, repo, p.number, `settings:${setting.rev}`);
+  for (const r of (await ctx.db.query("select distinct on (repo, number) repo, number, reason from verdicts order by repo, number, at desc")).rows.filter((x) => x.reason === "outage")) await again(ctx, text(r.repo), Number(r.number), `outage:${Date.now()}`);
   const repos = [];
   for (const [repo, s] of Object.entries(allRepos(setting.value))) {
     if (!s.enabled) continue;

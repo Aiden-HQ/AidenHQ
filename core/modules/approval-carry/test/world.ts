@@ -16,7 +16,14 @@ export const sha = (c: string) => c.repeat(40).slice(0, 40);
 const STUBS: Record<string, { manifest: string; main?: string; agent?: string; migration?: string }> = {
   "chief-of-staff": { manifest: "agents:\n  chief-of-staff: { name: Aiden }", agent: "chief-of-staff" },
   github: {
-    manifest: `connections:
+    manifest: `sources:
+  github:
+    connection: github
+    reads: [github_issue_read]
+connections:
+  github:
+    transport: { kind: worker }
+    tools: { read: [github_issue_read], write: [], destructive: [] }
   github_checker:
     transport: { kind: worker }
     tools:
@@ -32,13 +39,13 @@ migrations: true
 worker: { entry: src/main.ts }`,
     migration: "create table answers (k text primary key, v jsonb not null);",
     main: `const answer = async (ctx, k) => { const r = (await ctx.db.query("select v from answers where k = $1", [k])).rows[0]; if (!r) throw new Error("the stand-in has no answer for " + k); return r.v; };
-export default { tools: { github_checker: {
+export default { tools: { github: { github_issue_read: () => ({}) }, github_checker: {
   checker_pr: (a, ctx) => answer(ctx, "pr:" + a.number),
   checker_reviews: async (a, ctx) => ({ reviews: await answer(ctx, "reviews:" + a.number) }),
   checker_commits: async (a, ctx) => ({ commits: await answer(ctx, "commits:" + a.number).catch(() => []) }),
   checker_threads: async (a, ctx) => ({ comments: await answer(ctx, "threads:" + a.number).catch(() => []) }),
   checker_base_at: async (a, ctx) => ({ base_ref: await answer(ctx, "base_at") }),
-  checker_open_prs: async (a, ctx) => ({ prs: await answer(ctx, "open_prs") }),
+  checker_open_prs: async (a, ctx) => ({ prs: await answer(ctx, "open_prs").catch(() => []) }),
   checker_compare: (a, ctx) => answer(ctx, "compare:" + a.base + ">" + a.head),
   checker_check_run: () => ({ id: 1 }), checker_request_reviewers: () => ({}), checker_dismiss_review: () => ({}),
 } } };`,

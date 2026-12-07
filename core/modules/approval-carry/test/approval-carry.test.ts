@@ -154,11 +154,11 @@ test("a replayed event returns the same effects", async () => {
 test("enabling a repo, or switching it to enforce, judges its open PRs at once", async () => {
   const x = await open("observe", A);
   await x.openPrs([{ number: 7, head: A }]);
-  expect(await x.deliver("on_core", "settings.changed", { revision: 1, subjects: ["approval_carry"] })).toEqual([check("neutral", A, { name: OBSERVE })]);
+  expect(await x.github("github.resync", {})).toEqual([check("neutral", A, { name: OBSERVE })]);
   // Nothing changed: no second pass.
-  expect(await x.deliver("on_core", "settings.changed", { revision: 2, subjects: ["approval_carry"] })).toEqual([]);
+  expect(await x.github("github.resync", {})).toEqual([]);
   await x.setting("approval_carry", { repos: { [REPO]: { enabled: true, mode: "enforce", model: MODEL } } });
-  expect(await x.deliver("on_core", "settings.changed", { revision: 3, subjects: ["approval_carry"] })).toEqual([check("success", A, { name: CONTEXT })]);
+  expect(await x.github("github.resync", {})).toEqual([check("success", A, { name: CONTEXT })]);
 });
 
 test("the base moving under an unchanged head leaves the verdict, and no new run", async () => {
