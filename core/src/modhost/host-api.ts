@@ -156,7 +156,7 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
 
 export function hostFns(d: HostDeps): Map<string, HostFn> {
   const txs = new Map<string, { call: LiveCall; client: pg.PoolClient }>();
-  const streams = new Map<LiveCall, { close(): void }>();
+  const streams = new Map<LiveCall, { close(): void; send?(text: string): void }>();
   const fns = new Map<string, HostFn>();
   const add = <S extends z.ZodType>(name: string, args: S, declared: (m: LoadedModule) => boolean, run: (call: LiveCall, a: z.infer<S>) => Promise<unknown>) =>
     fns.set(name, { args, declared, run: (call, a) => run(call, args.parse(a)) });
@@ -241,19 +241,22 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
 
   // A long-lived SSE GET held by the kernel under the same host, network and credential rules. It opens only once the
   // vendor answered 2xx; its events go back on the call that opened it, which must be renewable; when the stream ends,
-  // a `{ closed }` frame says why and the call may open another.
+  // a `{ closed }` frame says why and the call may open another. A websocket (`kind: "websocket"`, a ws or wss url) is the
+  // same stream with frames going both ways: text frames arrive as strings, `stream.send` writes one (a string as it is,
+  // anything else as JSON). The host never reconnects: a vendor's socket address is often single-use, so the worker opens
+  // a fresh one (asking the vendor for its address again) when it hears `{ closed }`.
   add("stream.open", Fetch.extend({ kind: z.enum(["sse", "websocket"]) }), hasHttp, async (call, a) => {
     if (!call.renewable) refuse("only a renewable call may open a stream");
     if (streams.has(call)) refuse("this call already holds a stream");
-    if (a.kind === "websocket") refuse("websocket streams land with their first port (phase 4's Socket Mode source)");
-    const { kind: _kind, ...req } = a;
+    const { kind, ...req } = a;
     // The slot is taken before anything is awaited, so a second open on this call is refused, never doubled.
-    const slot: { close(): void } = { close: () => undefined };
+    const slot: { close(): void; send?(text: string): void } = { close: () => undefined };
     streams.set(call, slot);
     let r: Awaited<ReturnType<typeof prepared>>;
     let e: ReturnType<typeof ending>;
     try {
-      r = await prepared(d, call, { ...req, method: "GET" });
+      // The checks are the http ones: a ws url is its http twin.
+      r = await prepared(d, call, { ...req, url: kind === "websocket" ? req.url.replace(/^ws(s?):/i, "http$1:") : req.url, method: "GET" });
       e = ending(call);
     } catch (err) {
       streams.delete(call);
@@ -265,6 +268,32 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       if (streams.get(call) === slot) streams.delete(call);
       e.done();
     };
+    if (kind === "websocket") {
+      // Settled by the first of: the socket opening, or it ending before it did (then the open is refused with why).
+      return new Promise<null>((resolve, reject) => {
+        let open = false;
+        const sock = d.net.websocket(r.url, {
+          headers: r.headers,
+          maxBytes: MAX_EVENT,
+          onOpen: () => {
+            open = true;
+            resolve(null);
+          },
+          onMessage: (text) => {
+            if (!call.ended && !ctrl.signal.aborted) call.data(text);
+          },
+          onClose: (why) => {
+            release();
+            if (open) {
+              if (!call.ended) call.data({ closed: why });
+            } else reject(new HostRefused(`the websocket did not open: ${why}`));
+          },
+        });
+        slot.close = () => sock.close();
+        slot.send = (text) => sock.send(text);
+        ctrl.signal.addEventListener("abort", () => sock.close(), { once: true });
+      });
+    }
     // The cap is on one event: the parser counts what it holds since the last blank line, so keepalives never add up.
     const parser = createParser({
       maxBufferSize: MAX_EVENT,
@@ -302,9 +331,17 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     }
     return null;
   });
-  add("stream.send", z.strictObject({ frame: z.unknown() }), hasHttp, async (call) => {
-    if (!streams.has(call)) refuse("this call holds no stream");
-    return refuse("an SSE stream takes no frames back");
+  add("stream.send", z.strictObject({ frame: z.unknown() }), hasHttp, async (call, a) => {
+    const slot = streams.get(call) ?? refuse("this call holds no stream");
+    if (!slot.send) return refuse("an SSE stream takes no frames back");
+    const text = typeof a.frame === "string" ? a.frame : JSON.stringify(a.frame);
+    if (text === undefined || text.length > MAX_EVENT) refuse("a frame is text or JSON, up to 1 MiB");
+    try {
+      slot.send(text);
+    } catch (err) {
+      refuse(`the websocket is not open: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    return null;
   });
 
   add("secret.header", z.strictObject({ name: z.string() }), (m) => Boolean(m.manifest.secrets), async (call, a) => {

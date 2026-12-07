@@ -3,6 +3,7 @@ import http from "node:http";
 import https from "node:https";
 import { BlockList, isIP } from "node:net";
 import { networkInterfaces } from "node:os";
+import WebSocket from "ws";
 
 // Ported from services/remote-mcp/src/policy.ts. Module HTTP may reach the wider world, never this host, private or
 // link-local networks or metadata addresses. The check runs on the resolved address as the socket opens, so a second
@@ -15,6 +16,9 @@ export type NetPolicy = {
   // `timeoutMs` bounds the whole exchange, not just a quiet socket; `signal` ends it early. With `onData` the body
   // streams to it (an SSE stream) instead of being collected, and `onResponse` hears the status first.
   request(url: URL, o: { method: string; headers: Record<string, string>; body?: Buffer; timeoutMs: number; maxBytes: number; onData?(chunk: string): void; onResponse?(status: number, headers: Record<string, string>): void; onConnect?(): void; signal?: AbortSignal }): Promise<{ status: number; headers: Record<string, string>; body: Buffer }>;
+  // A websocket held open to a url (ws/wss, or http/https as `request` takes): the same address check is its socket's lookup.
+  // Text frames reach `onMessage`; `onClose` is told once why the socket ended, however it ended.
+  websocket(url: URL, o: { headers: Record<string, string>; maxBytes: number; onOpen(): void; onMessage(text: string): void; onClose(why: string): void }): { send(text: string): void; close(): void };
 };
 
 // The address a socket would really reach: an IPv4-mapped IPv6 address (in any spelling) checks as its IPv4 address.
@@ -62,9 +66,45 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
     if (!addrs.length || addrs.some((a) => blocked(a.address, port))) throw new Error(`refused ${host}: it is a private, local or metadata address`);
     return addrs;
   }
+  const pinned = (port: number) => (host: string, opts: { all?: boolean | undefined }, cb: (err: Error | null, address: string | LookupAddress[], family?: number) => void) =>
+    resolve(host, port).then(
+      (a) => (opts.all ? cb(null, a) : cb(null, a[0]?.address ?? "", a[0]?.family)),
+      (err: unknown) => cb(err instanceof Error ? err : new Error(String(err)), ""),
+    );
   return {
     allowHttp: o.allowHttp ?? false,
     resolve,
+    websocket(url, r) {
+      const port = Number(url.port || (url.protocol === "https:" || url.protocol === "wss:" ? 443 : 80));
+      const literal = url.hostname.replace(/^\[|\]$/g, "");
+      let closed = false;
+      const end = (why: string) => {
+        if (closed) return;
+        closed = true;
+        r.onClose(why);
+      };
+      // An address literal never goes through `lookup`, so it is checked here.
+      if (isIP(literal) && blocked(literal, port)) {
+        queueMicrotask(() => end(`refused ${literal}: it is a private, local or metadata address`));
+        return { send: () => undefined, close: () => undefined };
+      }
+      const sock = new WebSocket(url, { headers: r.headers, lookup: pinned(port), maxPayload: r.maxBytes, followRedirects: false, handshakeTimeout: 30_000 });
+      sock.on("open", r.onOpen);
+      sock.on("message", (data, isBinary) => {
+        if (isBinary) return sock.close(1003, "text frames only");
+        r.onMessage(data.toString("utf8"));
+      });
+      sock.on("error", (err) => end(err.message));
+      sock.on("unexpected-response", (_req, res) => {
+        end(`the server answered ${res.statusCode ?? 0} to the upgrade`);
+        res.destroy();
+      });
+      sock.on("close", (code, reason) => end(`closed with code ${code}${reason.length ? `: ${reason.toString("utf8")}` : ""}`));
+      return {
+        send: (text) => sock.send(text),
+        close: () => sock.close(1000),
+      };
+    },
     request(url, r) {
       const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
       const lib = url.protocol === "https:" ? https : http;
@@ -79,11 +119,7 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
             method: r.method,
             // Some vendors refuse a request with no User-Agent (GitHub does); a module's own read may name its own.
             headers: Object.keys(r.headers).some((k) => k.toLowerCase() === "user-agent") ? r.headers : { ...r.headers, "user-agent": "AidenHQ" },
-            lookup: (host: string, opts: { all?: boolean | undefined }, cb: (err: Error | null, address: string | LookupAddress[], family?: number) => void) =>
-              resolve(host, port).then(
-                (a) => (opts.all ? cb(null, a) : cb(null, a[0]?.address ?? "", a[0]?.family)),
-                (err: unknown) => cb(err instanceof Error ? err : new Error(String(err)), ""),
-              ),
+            lookup: pinned(port),
           },
           (res) => {
             response = res;
