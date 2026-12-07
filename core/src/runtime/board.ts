@@ -98,7 +98,7 @@ type Parts = {
   instanceBase?: () => Promise<string | null>;
   // A local module's files at the instance repository's main, with that commit; and the module put at a commit that landed
   // (its pinned source). Absent without an instance repository.
-  instanceModule?: (name: string) => Promise<{ base: string; files: { path: string; data: Buffer }[] } | Refusal>;
+  instanceModule?: (name: string) => Promise<{ base: string; files: { path: string; data?: Buffer }[] } | Refusal>;
   pin?: (name: string, sha: string) => Promise<string | undefined>;
 };
 
@@ -400,7 +400,9 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       const landed = Landed.safeParse(r.result);
       if (!landed.success) return refuse("tool_failed", "the proposal landed but the write named no commit");
       // The module runs once pinned at the commit that landed: the owner's own save, as a settings change of the module's source.
-      const notActivated = p.pin ? await p.pin(a.name, landed.data.commit).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed")) : "this install pins no local modules";
+      // At the branch's tip now, never an older commit: a pin that ran late must not roll the module back.
+      const tip = await p.instanceBase?.().catch(() => null);
+      const notActivated = p.pin ? await p.pin(a.name, tip ?? landed.data.commit).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed")) : "this install pins no local modules";
       return { commit: landed.data.commit, ...(notActivated ? { notActivated } : {}) };
     },
     stillOwner: async (ws, user) => (await store.pool.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [ws, user])).rowCount === 1,

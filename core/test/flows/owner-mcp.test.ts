@@ -616,7 +616,7 @@ test("build_guide serves the product's files in pages, then the instance's facts
 // build_kit: the kit as files over one-time addresses, the built folder back, and propose_module on what was sent.
 const HUB = new URL("../../modules/library-hub", import.meta.url).pathname;
 type Proposed = { name: string; base: string; files: Record<string, string>; plan: string };
-function kitTools(o: { existing?: Record<string, { path: string; data: Buffer }[]>; owner?: () => boolean; proposed?: Proposed[]; propose?: () => ReturnType<typeof refuse> | undefined; notActivated?: string } = {}) {
+function kitTools(o: { existing?: Record<string, { path: string; data?: Buffer }[]>; owner?: () => boolean; proposed?: Proposed[]; propose?: () => ReturnType<typeof refuse> | undefined; notActivated?: string } = {}) {
   const k = buildKit({
     kit: (kind, name) => {
       const known = KIT_KINDS.find((x) => x === kind);
@@ -658,7 +658,7 @@ test("build_kit hands a new module's kit down, takes the edited folder back and 
   const cmd = commands(r.content[0]?.text ?? "", folder);
   expect((await sh(cmd.dl)).code).toBe(0);
   expect(tree(folder)).toContain("module/manifest.yaml");
-  expect(readFileSync(join(folder, "module/manifest.yaml"), "utf8")).toContain("name: my-notes");
+  expect(z.object({ name: z.string() }).loose().parse(Bun.YAML.parse(readFileSync(join(folder, "module/manifest.yaml"), "utf8"))).name).toBe("my-notes");
   expect(tree(folder)).toContain("module/skills/my-notes-howto/SKILL.md");
   // A download is once only.
   expect((await fetch(String(sc.download))).status).toBe(404);
@@ -724,7 +724,10 @@ test("build_kit refuses what has no kit, and an address serves no browser page, 
 
 test("build_kit with a module hands down the instance's files at its commit, leaving out the plan, secrets and build output", async () => {
   const files = Object.entries({ "manifest.yaml": "protocol: 2\nname: mine\ntitle: M\ndescription: D.\n", "PLAN.md": "plan", ".env": "SECRET=1", "src/main.ts": "x", "node_modules/a/index.js": "y", "agents/bot/AGENTS.md": "bot" }).map(([path, text]) => ({ path, data: Buffer.from(text) }));
-  const x = await setup({ register: kitTools({ existing: { mine: files }, notActivated: "pinning is off" }) });
+  const x = await setup({ register: kitTools({ existing: { mine: files, huge: [{ path: "manifest.yaml" }, { path: "dist/app.js" }], bundled: [{ path: "dist/app.js" }, { path: "manifest.yaml", data: Buffer.from("m") }] }, notActivated: "pinning is off" }) });
+  // A file that was too large to read is refused unless the download leaves it out anyway (build output).
+  expect((await x.tool("build_kit", { module: "huge" })).structuredContent?.code).toBe("too_large");
+  expect((await x.tool("build_kit", { module: "bundled" })).structuredContent?.files).toBe(1);
   const r = await x.tool("build_kit", { module: "mine" });
   expect(r.isError ?? false).toBe(false);
   expect(r.structuredContent?.files).toBe(3);

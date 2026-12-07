@@ -92,11 +92,13 @@ function createTransfers(now: () => number = Date.now) {
 }
 
 /** An existing module's files as `module/<path>` entries: its plan, a link or a file that may hold a secret left out; past the bounds it is refused. */
-function downloadable(files: { path: string; data: Buffer }[]): Entry[] | Refusal {
+function downloadable(files: { path: string; data?: Buffer }[]): Entry[] | Refusal {
   let bytes = 0;
   const out: Entry[] = [];
   for (const f of [...files].sort((x, y) => (x.path < y.path ? -1 : 1))) {
     if (SKIP.test(f.path) || f.path === PLAN_FILE) continue;
+    // A file the instance repository's listing did not read (too large) is no part of a folder that moves whole.
+    if (!f.data) return refuse("too_large", `${f.path.slice(0, 120)} is more than a build folder moves`);
     bytes += f.data.length;
     if (out.length >= UPLOAD_LIMITS.files || bytes > UPLOAD_LIMITS.bytes) return refuse("too_large", "this module is larger than a build folder moves");
     out.push({ path: `module/${f.path}`, data: f.data });
@@ -109,7 +111,7 @@ export type BuildKitDeps = {
   kit(kind: string, name: string): { files: { path: string; text: string }[] } | { refused: string };
   kinds: readonly [string, ...string[]];
   /** A local module's files as the instance repository's main holds them, and that commit (the `base` its proposal names), or why not. */
-  existing(name: string): Promise<{ base: string; files: { path: string; data: Buffer }[] } | Refusal>;
+  existing(name: string): Promise<{ base: string; files: { path: string; data?: Buffer }[] } | Refusal>;
   /** The owner's own proposal of a module onto the instance repository (`code.propose_module`), then the module put at that commit; `notActivated` says why it was not. */
   propose(ws: WorkspaceId, user: UserId, p: { name: string; base: string; files: Record<string, string>; plan: string }): Promise<{ commit: string; notActivated?: string } | Refusal>;
   /** Whether `user` is the owner, asked again when an address is redeemed. */
@@ -179,7 +181,7 @@ export function buildKit(d: BuildKitDeps): { tools: OwnerTool[]; routes: RawRout
         }
         const r = await d.propose(c.ws, c.user, { name: a.name, base: a.base, files, plan: a.plan });
         if ("kind" in r) return r;
-        const text = r.notActivated ? `Landed ${a.name} on the instance repository, but it is not running yet: ${r.notActivated}` : `Proposed ${a.name}: it is on the instance repository and running.`;
+        const text = r.notActivated ? `Landed ${a.name} on the instance repository, but it is not running yet: ${r.notActivated}` : `Proposed ${a.name}: it is on the instance repository and pinned there; it loads on the instance's next pass.`;
         return { text, data: { name: a.name, files: held.length, commit: r.commit, ...(r.notActivated ? { not_activated: r.notActivated } : {}) } };
       },
     }),
