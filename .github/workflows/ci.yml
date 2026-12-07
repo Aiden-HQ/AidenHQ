@@ -132,12 +132,19 @@ jobs:
           key: go-${{ runner.os }}-${{ hashFiles('modules/whatsapp/connections/whatsapp-live/wa/go.sum', 'modules/whatsapp/connections/whatsapp-live/wa/go.mod', 'core/modules/whatsapp/adapter/wa/go.sum', 'core/modules/whatsapp/adapter/wa/go.mod') }}
 
   # core's flow tests on real Postgres 18 (core/compose.dev.yaml, the one image pin), only when the plan selected the `core`
-  # suite. Runs PR code with no token or secret, like `suites`.
+  # suite. Runs PR code with no token or secret, like `suites`. One matrix leg per slice, each with its own Postgres: the
+  # suite split in four by core/test/timings.json (per-file durations, so the legs take about the same time; refresh it with
+  # `cd core && bun run test --update-timings --timings test/timings.json`), plus the restart tests and the bench. The
+  # aggregate waits on every leg: a failed or cancelled leg fails the job.
   core-pg:
     needs: checks
     if: contains(needs.checks.outputs.suites, '"name":"core"')
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [shard-1, shard-2, shard-3, shard-4, restart, bench]
     permissions:
       contents: read
     steps:
@@ -155,10 +162,17 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends bubblewrap
           printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap
           sudo apparmor_parser -r /etc/apparmor.d/bwrap
-      - run: cd core && bun install --frozen-lockfile --ignore-scripts && bun run test && bun run test:restart && bun run bench
+      - run: |
+          cd core && bun install --frozen-lockfile --ignore-scripts
+          case "$LEG" in
+            shard-*) bun run test --timings test/timings.json --update-timings --shard="${LEG#shard-}/4"; cat test/timings.json ;; # TEMP measure
+            restart) bun run test:restart ;;
+            bench) bun run bench ;;
+          esac
         env:
+          LEG: ${{ matrix.leg }}
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:54318/postgres
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outputs.cache-hit != 'true'
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 'shard-1' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
