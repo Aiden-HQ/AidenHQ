@@ -107,6 +107,8 @@ type RoutingDeps = {
   /** The control plane as the owner (task status and completion time only). */
   owner: Api;
   /** The owner's timezone: a routing change is filed once a day of theirs. */ timezone?: () => unknown;
+  /** Whether `commit` is on the instance's main (apply.ts's `contains`): the one check a lost land answer can't fool. */
+  contains?: (sha: string, commit: string) => Promise<boolean>;
   now?: () => number; log?: (msg: string, f?: Record<string, unknown>) => void;
 };
 
@@ -141,31 +143,57 @@ export function createRouting(d: RoutingDeps) {
 
   /** Experiment states from their apply records: applied once done, closed when not approved or not run. A crash mid-filing: found again or abandoned. */
   let filing: string | undefined;
-  function sync() {
-    for (const r of q(`SELECT * FROM routing_experiments WHERE state IN ('filing', 'filed', 'reverting')`).all() as Row[]) {
-      if (r.state === "filing") {
-        if (r.id === filing) continue;
-        const who = JSON.parse(r.requester) as Requester;
-        const found = r.sha ? d.records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 50, { task: r.task, kinds: ["kernel.apply"] }).find((x) => x.requester.agent === who.agent && (x.args as { sha?: string }).sha === r.sha) : undefined;
-        if (found) q("UPDATE routing_experiments SET state = 'filed', record = ? WHERE id = ?").run(found.id, r.id);
-        else q("UPDATE routing_experiments SET state = 'abandoned' WHERE id = ?").run(r.id);
-        continue;
+  /**
+   * How a closed apply leaves its experiment: a rejection holds the day; one whose commit is on the instance's main holds it too
+   * (a later apply may still deploy it, and a land whose answer was lost is only known by main); one whose commit is not is
+   * `not_applied` and frees it. Losing the read fails closed, as does a host that can't say.
+   */
+  async function closedState(rec: Rec, mainBase: () => Promise<string>): Promise<string> {
+    if (rec.state === "rejected") return "rejected";
+    if (!NEVER_APPLIED.includes(rec.state)) return "unknown";
+    if (q("SELECT 1 FROM applies WHERE record = ? AND landed IS NOT NULL").get(rec.id)) return "unknown";
+    if (!d.contains) return "unknown";
+    // as: a record's args are the JSON its filing stored, read here for the commit the apply lands
+    const sha = (rec.args as { sha?: unknown } | null)?.sha;
+    if (typeof sha !== "string") return "unknown";
+    try { return (await d.contains(sha, await mainBase())) ? "unknown" : "not_applied"; } catch { return "unknown"; }
+  }
+  // Main's head once per sync, fetched here: an ancestor check against a stale checkout's main is no answer.
+  const mainHead = () => { let base: Promise<string> | undefined; return () => (base ??= d.main([]).then((r) => r.base)); };
+  function sync(): Promise<void> {
+    const mainBase = mainHead();
+    const update = async (r: Row, rec: Rec) => {
+      const state = await closedState(rec, mainBase);
+      q("UPDATE routing_experiments SET state = ?, verdict = ?, rejected_at = ? WHERE id = ?").run(state, `its apply ${rec.id} ended ${rec.state}${state === "unknown" && rec.state !== "rejected" ? ", and its commit could not be shown off the instance's main" : ""}`, state === "rejected" ? Date.parse(rec.updated_at) || now() : null, r.id);
+    };
+    const work = (async () => {
+      // An older version folded every closed apply into `rejected`; one it folded has no rejected_at (a real rejection sets it).
+      // as: routing_experiments rows, read by the columns the DDL above declares
+      for (const r of q("SELECT * FROM routing_experiments WHERE state = 'rejected' AND rejected_at IS NULL AND record IS NOT NULL").all() as Row[]) {
+        const rec = d.records.get(String(r.record));
+        if (rec && rec.state !== "rejected" && CLOSED_RECORD.includes(rec.state)) await update(r, rec);
       }
-      const rec = d.records.get(String(r.state === "filed" ? r.record : r.rollback));
-      if (!rec) continue;
-      if (r.state === "filed" && rec.state === "done") q("UPDATE routing_experiments SET state = 'applied', applied_at = ? WHERE id = ?").run(Date.parse(rec.updated_at) || now(), r.id);
-      else if (r.state === "filed" && CLOSED_RECORD.includes(rec.state)) {
-        // A rejected apply was turned down and holds the day. failed, stale or cancelled frees it only when the commit never landed on the
-        // instance's main (`landed` is written with the land itself, so NULL means it did not); one that landed may still be deployed by a
-        // later apply, like `unknown`, so it keeps the day.
-        // as: `landed` is the one column of the query's row, NULL or the landed commit
-        const landed = Boolean((q("SELECT landed FROM applies WHERE record = ?").get(rec.id) as { landed: string | null } | undefined)?.landed);
-        const state = rec.state === "rejected" ? "rejected" : landed ? "unknown" : NEVER_APPLIED.includes(rec.state) ? "not_applied" : "unknown";
-        q("UPDATE routing_experiments SET state = ?, verdict = ?, rejected_at = ? WHERE id = ?").run(state, `its apply ${rec.id} ended ${rec.state}${landed ? ", after landing on the instance's main" : ""}`, rec.state === "rejected" ? Date.parse(rec.updated_at) || now() : null, r.id);
+      // as: routing_experiments rows, read by the columns the DDL above declares
+      for (const r of q(`SELECT * FROM routing_experiments WHERE state IN ('filing', 'filed', 'reverting')`).all() as Row[]) {
+        if (r.state === "filing") {
+          if (r.id === filing) continue;
+          // as: the requester's JSON, written by tune() from its Requester
+          const who = JSON.parse(r.requester) as Requester;
+          // as: a kernel.apply record's args are the JSON its filing stored; `sha` is the commit it lands
+          const found = r.sha ? d.records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 50, { task: r.task, kinds: ["kernel.apply"] }).find((x) => x.requester.agent === who.agent && (x.args as { sha?: string }).sha === r.sha) : undefined;
+          if (found) q("UPDATE routing_experiments SET state = 'filed', record = ? WHERE id = ?").run(found.id, r.id);
+          else q("UPDATE routing_experiments SET state = 'abandoned' WHERE id = ?").run(r.id);
+          continue;
+        }
+        const rec = d.records.get(String(r.state === "filed" ? r.record : r.rollback));
+        if (!rec) continue;
+        if (r.state === "filed" && rec.state === "done") q("UPDATE routing_experiments SET state = 'applied', applied_at = ? WHERE id = ?").run(Date.parse(rec.updated_at) || now(), r.id);
+        else if (r.state === "filed" && CLOSED_RECORD.includes(rec.state)) await update(r, rec);
+        else if (r.state === "reverting" && rec.state === "done") q("UPDATE routing_experiments SET state = 'reverted' WHERE id = ?").run(r.id);
+        else if (r.state === "reverting" && CLOSED_RECORD.includes(rec.state)) q("UPDATE routing_experiments SET state = 'kept', verdict = ? WHERE id = ?").run(`${r.verdict ?? ""}; its rollback ${rec.id} ended ${rec.state}, so the change stays`.slice(0, 1000), r.id);
       }
-      else if (r.state === "reverting" && rec.state === "done") q("UPDATE routing_experiments SET state = 'reverted' WHERE id = ?").run(r.id);
-      else if (r.state === "reverting" && CLOSED_RECORD.includes(rec.state)) q("UPDATE routing_experiments SET state = 'kept', verdict = ? WHERE id = ?").run(`${r.verdict ?? ""}; its rollback ${rec.id} ended ${rec.state}, so the change stays`.slice(0, 1000), r.id);
-    }
+    })();
+    return work;
   }
   const open = () => q(`SELECT * FROM routing_experiments WHERE state IN (${OPEN.map(() => "?").join(",")})`).get(...OPEN) as Row | undefined;
   /** Whether a proposal already holds the owner's day: any row today that the one-a-day index covers. */
@@ -228,7 +256,7 @@ export function createRouting(d: RoutingDeps) {
   return {
     /** The decisions of [since, until) (default: the previous owner's day; `days` back from today, up to 7) with their outcomes. */
     async evidence(b: Dict) {
-      sync();
+      await sync();
       const days = b.days == null ? 1 : Number(b.days);
       if (!Number.isInteger(days) || days < 1 || days > 7) refuse("days: 1 to 7");
       const tz = d.timezone?.(), today = dayStart(day(now()), tz), since = dayStart(addDays(day(now()), -days), tz);
@@ -254,7 +282,7 @@ export function createRouting(d: RoutingDeps) {
     /** routing.tune: one typed change as one kernel.apply, filed as the Steward on its own task. */
     tune(requester: Requester, task: string, b: Dict) {
       return serial(async () => {
-        sync();
+        await sync();
         if (!isMap(b) || Object.keys(b).some((k) => !["base_sha", "team", "weights", "repos", "decisions", "hypothesis", "revert"].includes(k))) refuse("send { base_sha, team, weights?, repos?, decisions, hypothesis, revert }");
         const team = String(b.team ?? "");
         const ch = typedChange(team, b);
@@ -306,7 +334,7 @@ export function createRouting(d: RoutingDeps) {
           const rec = await d.file({ repo, branch: `settings/routing-${id}`, sha }, task, requester);
           q("UPDATE routing_experiments SET state = 'filed', record = ? WHERE id = ?").run(rec.id, id);
           d.log?.("routing change filed", { experiment: id, team, record: rec.id, tier: rec.tier });
-          sync();
+          await sync();
           return { experiment: id, record: rec.id, tier: rec.tier, state: rec.state, sha, replay: r };
         } catch (e) {
           q("DELETE FROM routing_experiments WHERE id = ? AND record IS NULL").run(id);
@@ -320,7 +348,7 @@ export function createRouting(d: RoutingDeps) {
     /** The open experiment against its criterion: still measuring, kept, inconclusive, or rolled back through a reviewed apply. */
     judge(requester: Requester, task: string) {
       return serial(async () => {
-        sync();
+        await sync();
         const x = open();
         if (!x) return { open: null };
         if (x.state !== "applied") return { open: view(x), note: x.state === "filed" ? "its apply is still waiting for review or to land" : "its rollback is still waiting for review or to land" };
@@ -353,7 +381,7 @@ export function createRouting(d: RoutingDeps) {
         q("UPDATE routing_experiments SET rollback_sha = ? WHERE id = ?").run(sha, x.id);
         const rec = await d.file({ repo, branch: `settings/routing-${x.id}-revert`, sha }, task, requester);
         q("UPDATE routing_experiments SET state = 'reverting', rollback = ? WHERE id = ?").run(rec.id, x.id);
-        sync();
+        await sync();
         return { open: view(open()), measured: m, rollback: { record: rec.id, tier: rec.tier, state: rec.state } };
       });
     },

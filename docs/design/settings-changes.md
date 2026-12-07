@@ -184,10 +184,13 @@ never from the request.
 - **Limits** (kernel.db `routing_experiments`, held by unique indexes): one open experiment per instance, one proposal per UTC
   day. An apply that failed, went stale or was cancelled without its commit landing on the instance's main (its experiment
   is `not_applied`) does not hold the day, so the same change can be filed again on the current main with a fresh approval.
-  A rejection holds it; so does `unknown` (`apply.ts`: the unit could not be read) and a failure after the commit landed
-  (a later apply can still deploy it). No minimum sample or wait before the next change (owner, 2026-11-19: active
-  discovery). After the review or the owner turns a team's proposal down, that team gets no other for 3 days, whatever its
-  values, and the same change can't be filed again unchanged.
+  Landing is read from main itself (`git merge-base --is-ancestor`), never from the apply's recorded answer: a land whose
+  answer was lost is still on main. A rejection holds it; so does `unknown` (`apply.ts`: the unit could not be read), a
+  failure after the commit landed (a later apply can still deploy it), and any case where main can't be read (fails closed).
+  An experiment an older version folded into `rejected` without a rejection is reclassified from its apply when the kernel
+  starts reading the loop. No minimum sample or wait before the next change (owner, 2026-11-19: active discovery). After the
+  review or the owner turns a team's proposal down, that team gets no other for 3 days, whatever its values, and the same
+  change can't be filed again unchanged.
 - **Revert** (`routing_judge`): the criterion is a finite schema (`metric`: `reopen_rate`, `cycle_hours` or `blocked_rate`;
   `min_sample` 1 to 200; `threshold`; `deadline_days` 1 to 30). Past the threshold the kernel files a rollback of only the
   experiment's own leaves still at the values it applied, through the same reviewed apply, so a later owner change stays. A

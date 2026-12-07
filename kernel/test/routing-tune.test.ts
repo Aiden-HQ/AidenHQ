@@ -49,8 +49,10 @@ function world({ autonomy = "full", reviewer = "approve", applyFails = false, ap
   git(src, "add", "-A");
   git(src, "commit", "-qm", "init");
   const bare = join(dir, "inst.git");
-  git(dir, "clone", "-q", "--bare", src, bare);
   const checkout = join(dir, "checkout");
+  // The instance main's ancestry, as hostApply's contains reads it.
+  const contains = (sha, commit) => { try { git(bare, "merge-base", "--is-ancestor", sha, commit); return true; } catch { return false; } };
+  git(dir, "clone", "-q", "--bare", src, bare);
   git(dir, "clone", "-q", bare, checkout);
   const host = localApply({ bare, instanceRepo: REPO });
   const g = structuredClone(grants);
@@ -91,7 +93,7 @@ function world({ autonomy = "full", reviewer = "approve", applyFails = false, ap
     onTask: { open: async () => true, notify: async () => {} }, replay: async () => ({ ok: false, text: "" }),
     native: { "kernel.apply": applies.execute }, planners: { "kernel.apply": planner }, resume: ["kernel.apply"], autonomy: () => autonomy,
   });
-  routing = createRouting({ db, records, instanceRepo: () => REPO, main: checkoutMain(checkout), write: (w) => host.write(w), owner, grants: () => g, file: (args, task, requester) => writes.fileKernel("kernel.apply", { args, task, requester }) });
+  routing = createRouting({ db, records, instanceRepo: () => REPO, main: checkoutMain(checkout), write: (w) => host.write(w), owner, grants: () => g, contains: (sha, commit) => contains(sha, commit), file: (args, task, requester) => writes.fileKernel("kernel.apply", { args, task, requester }) });
   // A decision the router recorded (wakes.ts): the task named acme/api; kai (no repos) won over mina (acme/web) on the key.
   let n = 0;
   const decide = ({ at = Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`) - 3_600_000, blocked = false, status = "done" } = {}) => {
@@ -149,6 +151,34 @@ test("a never-applied apply frees the day for a re-filing on the new main; a rej
   const again = await w.routing.tune(STEWARD, "t-steward", { ...change(t), base_sha: moved });
   assert.notEqual(again.experiment, r.experiment);
   assert.notEqual(again.sha, r.sha);
+
+  // A land whose answer was lost: the commit is on main while the apply row's `landed` is still NULL, so it holds the day too.
+  const lost = world({ applyFails: true });
+  const lt0 = lost.decide();
+  const lb0 = await lost.routing.evidence({});
+  const orphan = await lost.routing.tune(STEWARD, "t-steward", { ...change(lt0), base_sha: lb0.base_sha });
+  lost.moveMain(); // main moves while the card waits, so the land is refused
+  await lost.writes.review(orphan.record, { verdict: { decision: "approve", code: "clean", reason: "fine", model: "~acme/reviewer" }, request: {} });
+  await until(() => lost.records.get(orphan.record)?.state === "failed");
+  assert.equal(lost.db.prepare("SELECT landed FROM applies WHERE record = ?").get(orphan.record).landed, null, "no landed answer");
+  // The commit reaches main by a merge while the land's own answer was lost: on main, and `landed` still NULL.
+  const lm = git(lost.bare, "rev-parse", "refs/heads/main");
+  const merged = git(lost.bare, "commit-tree", `${lm}^{tree}`, "-p", lm, "-p", orphan.sha, "-m", "the lost land");
+  git(lost.bare, "update-ref", "refs/heads/main", merged);
+  assert.equal((await lost.routing.evidence({})).may_propose_today, false, "a commit on main holds the day");
+  assert.equal(lost.db.prepare("SELECT state FROM routing_experiments WHERE id = ?").get(orphan.experiment).state, "unknown");
+
+  // An experiment an older version folded into `rejected` without a rejection (no rejected_at) is reclassified on upgrade.
+  const up = world({ applyFails: true });
+  const ut = up.decide();
+  const ub = await up.routing.evidence({});
+  const old = await up.routing.tune(STEWARD, "t-steward", { ...change(ut), base_sha: ub.base_sha });
+  up.moveMain();
+  await up.writes.review(old.record, { verdict: { decision: "approve", code: "clean", reason: "fine", model: "~acme/reviewer" }, request: {} });
+  await until(() => up.records.get(old.record)?.state === "failed");
+  up.db.prepare("UPDATE routing_experiments SET state = 'rejected', rejected_at = NULL WHERE id = ?").run(old.experiment);
+  assert.equal((await up.routing.evidence({})).may_propose_today, true, "the upgrade frees the day");
+  assert.equal(up.db.prepare("SELECT state FROM routing_experiments WHERE id = ?").get(old.experiment).state, "not_applied");
 
   // A failure AFTER the commit landed is no never-applied: it holds the day (the commit may be deployed by a later apply).
   const l = world({ applyFailsAfterLand: true });
