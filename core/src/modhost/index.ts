@@ -477,7 +477,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     if (ownSourceRead(registry, call, c) && call.bound) {
       return toolHost.readFor(undefined, { ...c, account: call.bound.account, uncapped: true }, call);
     }
-    if (localComputeRead(registry, call, c)) return toolHost.readFor(undefined, { ...c, account: "default", uncapped: true }, call);
+    // On the tool's own timeout, not the listening call's current deadline (a lease renewal doesn't reach a child read).
+    if (localComputeRead(registry, call, c)) return toolHost.readFor(undefined, { ...c, account: "default", uncapped: true });
     const as = call.module.manifest.calls?.as;
     if (typeof as !== "string") return { kind: "refused", code: "no_identity", why: `module ${call.module.name} declares no calls.as agent for calls outside an attempt` };
     return readAs({ module: call.module.name, agent: as }, c, "external", call);

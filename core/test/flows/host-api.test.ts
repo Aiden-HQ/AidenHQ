@@ -165,7 +165,7 @@ connections:
     transport: { kind: http, base: "https://vendor.test", auth: { path_token: tok_token, reads: [getFile]${files ? ", files: true" : ""} } }
     tools: { read: [get] }
 `);
-    writeFileSync(join(local, name, "src", "main.ts"), `export default { tools: { ${name}_c: { get: async (a, ctx) => { try { return { ok: await ctx.http.fetch({ url: a.url, credential: true, answer: a.answer }) }; } catch (e) { return { error: String(e?.message ?? e) }; } } } } };`);
+    writeFileSync(join(local, name, "src", "main.ts"), `export default { tools: { ${name}_c: { get: async (a, ctx) => { try { return { ok: await ctx.http.fetch({ url: a.url, credential: true, answer: a.answer, ...(a.range ? { headers: { range: "bytes=0-1" } } : {}) }) }; } catch (e) { return { error: String(e?.message ?? e) }; } } } } };`);
   };
   make("tokf", true);
   make("tokn", false);
@@ -191,6 +191,9 @@ connections:
   expect(await get("tokf", at("/file/bot<token>/a%2Fb"))).toEqual({ error: expect.stringContaining("not a plain file path") });
   expect(await get("tokf", at("/x/bot<token>/getFile"))).toEqual({ error: expect.stringContaining("declares no read") });
   expect(await get("tokf", at("/bot<token>/getFile?file_id=1"), "base64")).toEqual({ error: expect.stringContaining("only a file download answers in bytes") });
+  // Part of an answer could carry part of the token: a token request is answered whole.
+  const ranged = await (h as HostWorld).host.workers.invoke("tokf", "tool:tokf_c.get", { url: at("/file/bot<token>/photos/photo.jpg"), answer: "base64", range: true }, 10_000, { bound: { connection: "tokf_c", account: "default" } });
+  expect("ok" in ranged ? ranged.value : ranged).toEqual({ error: expect.stringContaining("asks for the whole answer") });
   expect(seen.length).toBe(before);
 }, 30_000);
 
@@ -209,8 +212,8 @@ export default { tools: { hearer: { look: () => "looked" } }, ops: { source: asy
   for (const s of (isMap(input) && Array.isArray(input.steps) ? input.steps : [])) { try { out.push({ ok: await ctx.host(s.fn, s.args) }); } catch (e) { out.push({ error: String(e?.message ?? e) }); } }
   return out;
 } } };`);
-  mod("calc", "connections:\n  calc:\n    transport: { kind: worker }\n    tools: { read: [add, other] }\n", `export default { tools: { calc: { add: (a) => ({ sum: a.x + a.y }), other: () => "other" } } };`);
-  mod("leaky", "http:\n  hosts: [vendor.test]\nconnections:\n  leaky:\n    transport: { kind: worker }\n    tools: { read: [peek] }\n", `export default { tools: { leaky: { peek: () => "peeked" } } };`);
+  mod("calc", "connections:\n  calc:\n    transport: { kind: worker }\n    compute: true\n    tools: { read: [add, other] }\n", `export default { tools: { calc: { add: (a) => ({ sum: a.x + a.y }), other: () => "other" } } };`);
+  mod("leaky", "connections:\n  leaky:\n    transport: { kind: worker }\n    tools: { read: [peek] }\n", `export default { tools: { leaky: { peek: () => "peeked" } } };`);
   h = await hostWorld({ dirs: { local }, net: net() });
   const steps = (list: { fn: string; args: unknown }[], bound = true) =>
     results((h as HostWorld).host.workers.invoke("hearer", "source:heard.fetch", { steps: list }, 10_000, bound ? { bound: { connection: "hearer", account: "default" } } : {}));
@@ -218,7 +221,7 @@ export default { tools: { hearer: { look: () => "looked" } }, ops: { source: asy
   const r = await steps([call("calc", "add", { x: 2, y: 3 }), call("calc", "other"), call("leaky", "peek"), call("gone", "any")]);
   // A tool its calls list, on a module that only computes here: read as the module itself.
   expect(r[0]).toEqual({ ok: { kind: "ok", result: { sum: 5 } } });
-  // A tool its calls don't list, or a module that reaches the network: refused.
+  // A tool its calls don't list, or a connection that doesn't declare it only computes: refused.
   expect(r[1]).toEqual({ error: expect.stringContaining("a source reads only the connection its invocation is bound to") });
   expect(r[2]).toEqual({ error: expect.stringContaining("a source reads only the connection its invocation is bound to") });
   // A module that isn't loaded (Voice notes off): nothing to read, said so.

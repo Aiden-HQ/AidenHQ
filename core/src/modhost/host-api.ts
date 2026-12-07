@@ -59,19 +59,17 @@ export function ownSourceRead(registry: Registry, call: LiveCall, c: { connectio
   const owner = registry.ownerOf(c.connection);
   return owner?.name === call.module.name && owner.manifest.connections?.[c.connection]?.tools.read.includes(c.tool) === true;
 }
-// The one read a source run may make outside its own connection: a tool the module lists in `calls` on a module that only
-// computes on this server (official, every connection a worker's own, no http hosts, no secrets, no calls of its own),
-// so what the source hands it (a voice note's audio) stays here. Both modules are official or the owner's local ones.
-// Undefined when the target connection is not loaded (the caller hears "unavailable"), false when the read is not allowed.
+// The one read a source run may make outside its own connection: a read tool its `calls` list, on a connection that
+// declares `compute` (its tools only compute on their input, here, and keep nothing: a voice note's audio becomes text).
+// Neither module is third-party. Undefined when the target connection is not loaded (the caller hears "unavailable").
 export function localComputeRead(registry: Registry, call: LiveCall, c: { connection: string; tool: string }): boolean | undefined {
   if (call.ref || opParts(call.op)?.ns !== "source" || !call.bound || call.module.tier === "third-party") return false;
   const listed = call.module.manifest.calls && c.connection !== "as" && Object.hasOwn(call.module.manifest.calls, c.connection) ? call.module.manifest.calls[c.connection] : undefined;
   if (!Array.isArray(listed) || !listed.includes(c.tool)) return false;
   const target = registry.ownerOf(c.connection);
   if (!target) return undefined;
-  const conns = Object.values(target.manifest.connections ?? {});
-  const local = target.name !== call.module.name && target.tier !== "third-party" && !target.manifest.http && !Object.keys(target.manifest.secrets ?? {}).length && !target.manifest.calls && conns.every((x) => x.transport.kind === "worker");
-  return local && target.manifest.connections?.[c.connection]?.tools.read.includes(c.tool) === true;
+  const conn = target.manifest.connections?.[c.connection];
+  return target.name !== call.module.name && target.tier !== "third-party" && conn?.compute === true && conn.tools.read.includes(c.tool);
 }
 const remaining = (c: LiveCall) => Math.max(1, c.deadline - Date.now());
 
@@ -166,6 +164,8 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
         refuse(`${bound.connection} declares no read ${after ?? ""}: a token call that is not a declared read is a planned write`);
       }
       if ((a.method !== undefined && a.method !== "GET") || a.graphql || a.body !== undefined || a.body_base64 !== undefined) refuse(`a read on ${bound.connection} is a GET`);
+      // A part of an answer could carry part of the token past the redaction: a token request is answered whole.
+      if (Object.keys(a.headers ?? {}).some((h) => h.toLowerCase() === "range")) refuse(`a read on ${bound.connection} asks for the whole answer`);
       // A third-party module's own word that a token call only reads isn't enough to send it with the token.
       if (call.module.tier === "third-party") refuse(`a third-party module's token calls are planned, so the kernel sends them`);
       token = (await d.credentials.pathToken?.(bound)) ?? missing();
@@ -295,6 +295,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       const res = await d.net.request(r.url, { method: r.method, headers: r.headers, ...(r.body ? { body: r.body } : {}), timeoutMs: remaining(call), maxBytes: bytes ? FILE_MAX : MAX_BODY, signal: e.ctrl.signal }).catch((err: unknown) => {
         throw new Error(clean(err instanceof Error ? err.message : String(err)));
       });
+      if (token && res.status === 206) refuse("a token request is answered whole");
       // Bytes can't be redacted: a file answer that carries the token is refused whole.
       if (bytes && res.status >= 200 && res.status < 300 && token && (res.body.includes(token) || res.body.includes(encodeURIComponent(token)))) refuse("the file answer carries the connection's token");
       if (bytes && res.status >= 200 && res.status < 300) return { status: res.status, headers: token ? Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, clean(v)])) : res.headers, body: "", body_base64: res.body.toString("base64") };

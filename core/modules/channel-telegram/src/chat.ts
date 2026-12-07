@@ -13,6 +13,17 @@ type Effect =
   | { kind: "say"; position: string; text: string };
 
 const AIDEN = "chief-of-staff";
+const ECHO_MAX = 3_900;
+// At most ECHO_MAX UTF-16 units, never splitting a character.
+function clip(t: string): string {
+  if (t.length <= ECHO_MAX) return t;
+  let out = "";
+  for (const ch of t) {
+    if (out.length + ch.length > ECHO_MAX) break;
+    out += ch;
+  }
+  return `${out}…`;
+}
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string" && typeof v.kind === "string";
 
@@ -26,7 +37,8 @@ export function chat(events: Delivered[]): Effect[] {
     const keys = files.map((f) => String(f.key));
     const heard = typeof data.heard === "string" ? data.heard.trim() : "";
     if (typeof data.say === "string" && data.say) out.push({ kind: "say", position: e.position, text: data.say });
-    if (heard) out.push({ kind: "say", position: e.position, text: `🎙 Heard: "${heard}"` });
+    // The echo fits one notice; the transcript itself reaches the task whole.
+    if (heard) out.push({ kind: "say", position: e.position, text: `🎙 Heard: "${clip(heard)}"` });
     // The words, then the files named, as the Board's chat posts a message with files.
     const named = files.length ? `${caption ? `${caption}\n\n` : ""}${files.map((f) => `Attached: \`${String(f.name)}\``).join("\n")}` : caption;
     const text = heard ? `${named ? `${named}\n\n` : ""}(voice note, transcribed) ${heard}` : named;

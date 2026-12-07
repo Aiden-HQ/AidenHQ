@@ -648,14 +648,15 @@ test("a reply attaches the files its module staged for it, once; a say is a repl
     await drained(s, sub);
     expect(await s.w.q("select name, convert_from(bytes, 'UTF8') as text from core.attachments where task_id = $1", [task])).toEqual([{ name: "message:1:0.jpg", text: "mine" }]);
     expect(await s.w.q("select module from core.staged_files")).toEqual([{ module: "other" }]);
-    expect((await s.w.q("select body->>'text' as text, body->>'via' as via from events.log where kind = 'notice.owner'")).map((r) => r.text)).toEqual(["heard one"]);
+    // The other module's key isn't this module's file: the owner hears that a file didn't come through.
+    expect((await s.w.q("select body->>'text' as text from events.log where kind = 'notice.owner' order by position")).map((r) => r.text)).toEqual(["heard one", expect.stringContaining("expired before it reached its task")]);
     // Replayed, the event attaches nothing twice and says nothing twice.
     expect(await s.w.core.subscriptions.replay(s.w.ws, sub, await s.position("p1"), s.w.owner)).toBeUndefined();
     expect((await s.w.q("select 1 from core.attachments where task_id = $1", [task])).length).toBe(1);
-    expect((await s.w.q("select 1 from events.log where kind = 'notice.owner'")).length).toBe(1);
+    expect((await s.w.q("select 1 from events.log where kind = 'notice.owner'")).length).toBe(2);
     // Someone else's message gets no say.
     await s.post({ id: "n1", text: "two" });
     await drained(s, sub);
-    expect((await s.w.q("select 1 from events.log where kind = 'notice.owner'")).length).toBe(1);
+    expect((await s.w.q("select 1 from events.log where kind = 'notice.owner'")).length).toBe(2);
     expect((await s.w.q("select why from core.dispositions where outcome = 'refused' and why like '%say refused%'")).length).toBe(1);
   }));

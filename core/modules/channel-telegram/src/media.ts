@@ -47,7 +47,7 @@ async function download(ctx: MediaHost, fileId: string, type: string): Promise<{
     if (listed) return { say: listed };
     const res = await ctx.http.fetch({ url: `https://api.telegram.org/file/bot<token>/${str(result.file_path)}`, credential: true, answer: "base64" });
     const data = res.body_base64 ?? "";
-    const size = Math.floor((data.length * 3) / 4);
+    const size = Buffer.from(data, "base64").length;
     if (res.status !== 200 || !data) return { say: FILE_FAILED };
     return tooBig(type, size) ? { say: tooBig(type, size) ?? FILE_FAILED } : { data };
   } catch {
@@ -79,7 +79,8 @@ export async function mediaOf(ctx: MediaHost, msg: Record<string, unknown>, upda
     return "heard" in r ? { heard: r.heard } : { say: r.say };
   }
   const a = attachmentOf(msg, updateId);
-  if (!a) return undefined;
+  // A video or audio file brings only its caption, as a video or audio message does.
+  if (!a || /^(video|audio)\//i.test(a.type)) return undefined;
   if (isImage(a.type) && !VIEWABLE_IMAGE.has(a.type.toLowerCase())) return { say: IMAGE_FORMAT };
   const known = tooBig(a.type, a.size);
   if (known) return { say: known };

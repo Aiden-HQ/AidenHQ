@@ -287,3 +287,13 @@ test("the owner's photo lands on Aiden's chat with its caption and the file; a v
   expect(await x.q("select 1 from core.staged_files")).toEqual([]);
   expect((await x.q("select body->>'text' as text from events.log where kind = 'notice.owner' order by position")).map((r) => r.text)).toEqual(['🎙 Heard: "call Dana at five"', VOICE_OFF]);
 }, 60_000);
+
+test("a long transcript is echoed clipped to one notice and delivered whole", () => {
+  const heard = "word ".repeat(1_200).trim();
+  const out = chat([{ position: "1", kind: "message", actor: { kind: "connector", attestedOwner: true }, body: { text: "", data: { heard } } }]);
+  expect(out.map((e) => e.kind)).toEqual(["say", "reply"]);
+  const echo = out[0];
+  expect(echo?.kind === "say" ? echo.text.length : 0).toBeLessThanOrEqual(4_000);
+  const reply = out[1];
+  expect(reply?.kind === "reply" ? reply.body : "").toBe(`(voice note, transcribed) ${heard}`);
+});
