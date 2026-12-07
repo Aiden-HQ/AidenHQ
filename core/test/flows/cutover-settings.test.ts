@@ -301,3 +301,9 @@ test("a My apps host that isn't a DNS name is refused and listed, never saved", 
   expect(await x.w.value("my_apps")).toBeNull();
   expect(report.listed.find((l) => l.ref === "my_apps")?.why).toContain("my_apps must be");
 });
+
+test("a My apps host with a null audience (legacy's password mode) is carried without one", async () => {
+  const x = await open({ instance: "settings:\n  edge:\n    my_apps: { host: apps.example.test, aud: null }\n" });
+  await x.run();
+  expect(await x.w.value("my_apps")).toEqual({ host: "apps.example.test" });
+});

@@ -2,7 +2,7 @@
 // verified here (Cloudflare Access RS256, or a front door's ES256 header JWT), and the app gets one short-lived EdDSA token per
 // request in X-AidenHQ-Identity, byte-compatible with the legacy gate's, so every deployed app's verifier keeps working.
 import { createHash, createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
-import { createLocalJWKSet, errors, jwtVerify, SignJWT, type JSONWebKeySet, type JWTVerifyGetKey } from "jose";
+import { createLocalJWKSet, errors, jwtVerify, SignJWT, type JWTVerifyGetKey } from "jose";
 import { z } from "zod";
 
 export const IDENTITY_HEADER = "x-aidenhq-identity";
@@ -37,6 +37,7 @@ export function mint(s: Signer, app: string, p: Person, now = Date.now()): Promi
 /** Thrown when no signing keys can be trusted right now (the JWKS is unreachable): the request gets a 503, never a pass. */
 export class KeysUnavailable extends Error {}
 
+const JwksBody = z.object({ keys: z.array(z.looseObject({ kty: z.string() })) });
 const KEYS_MAX_AGE_MS = 3_600_000;
 // As legacy: a key set that can't be refreshed stays trusted for one more hour (twice the age), then no key is.
 const KEYS_HARD_MAX_MS = 2 * KEYS_MAX_AGE_MS;
@@ -50,13 +51,15 @@ const KEYS_REFETCH_MS = 30_000;
  */
 export function keySet(url: string, o: { fetch?: typeof fetch; now?: () => number } = {}): JWTVerifyGetKey {
   const f = o.fetch ?? fetch;
-  const now = o.now ?? Date.now;
+  // A monotonic clock: a wall clock stepped back must not stretch the two hours.
+  const now = o.now ?? (() => performance.now());
   let local: JWTVerifyGetKey | undefined, at = 0, tried = -Infinity, inflight: Promise<void> | undefined;
   const load = async () => {
     tried = now();
-    const r = await f(url, { signal: AbortSignal.timeout(5000) });
+    // A redirect is a failed refresh: the keys come from the https URL named, never from wherever it points.
+    const r = await f(url, { signal: AbortSignal.timeout(5000), redirect: "error" });
     if (!r.ok) throw new Error(`jwks ${r.status}`);
-    local = createLocalJWKSet((await r.json()) as JSONWebKeySet);
+    local = createLocalJWKSet(JwksBody.parse(await r.json()));
     at = now();
   };
   const refresh = async () => {
@@ -65,7 +68,8 @@ export function keySet(url: string, o: { fetch?: typeof fetch; now?: () => numbe
   };
   const usable = () => (local && now() - at <= KEYS_HARD_MAX_MS ? local : undefined);
   return async (header, token) => {
-    if ((!local || now() - at > KEYS_MAX_AGE_MS) && now() - tried > KEYS_REFETCH_MS) await refresh();
+    // A refresh already under way is joined (a cold gate's first requests all wait for the one load); a new one is rate limited.
+    if (inflight || ((!local || now() - at > KEYS_MAX_AGE_MS) && now() - tried > KEYS_REFETCH_MS)) await refresh();
     let keys = usable();
     if (!keys) throw new KeysUnavailable(`no fresh signing keys from ${url}`);
     try {

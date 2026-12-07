@@ -49,8 +49,8 @@ export function legacyConnections(root: string, legacy: z.infer<typeof GrantsJso
 const EDGE_SETTINGS: Record<string, [string, (v: unknown) => unknown]> = {
   identity: ["app_identity", (v) => v],
   team_domain: ["access_team", (v) => v],
-  // { host, aud? } in both: the host the gate lists My apps on.
-  my_apps: ["my_apps", (v) => v],
+  // { host, aud? } in both (legacy's password mode allowed a null aud: none): the host the gate lists My apps on.
+  my_apps: ["my_apps", (v) => (v && typeof v === "object" && !Array.isArray(v) && "aud" in v && v.aud == null ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "aud")) : v)],
   // { address, port } in legacy, `<address>:<port>` in the new core (a value that isn't legacy's shape is refused as it is).
   front: ["app_front", (v) => { const f = z.object({ address: z.string(), port: z.number() }).safeParse(v); return f.success ? `${f.data.address}:${f.data.port}` : v; }],
 };

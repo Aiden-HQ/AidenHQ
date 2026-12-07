@@ -112,7 +112,8 @@ export async function gateTable(d: GateDeps): Promise<GateTable> {
     if (r.host || !r.expose || !d.appOrigin) continue;
     const origin = d.appOrigin.replace("{app}", r.name);
     const host = new URL(origin).hostname;
-    if (!Object.hasOwn(hosts, host)) hosts[host] = { app: r.name, origin, door: true };
+    // Nor the My apps host: an app's own page must never run on the origin that lists every app and role.
+    if (!Object.hasOwn(hosts, host) && host !== mine?.host) hosts[host] = { app: r.name, origin, door: true };
   }
   return {
     login,

@@ -53,3 +53,27 @@ test("a token under an unknown kid is refused (after one refetch), not passed", 
   const forged = await new SignJWT({ email: "a@x.test" }).setProtectedHeader({ alg: "ES256", kid: "nope" }).setIssuer(f.issuer).setAudience("aud").setExpirationTime("1h").sign(other.privateKey);
   await expect(verifyFront(forged, "aud", f, r.keys)).rejects.not.toBeInstanceOf(KeysUnavailable);
 });
+
+test("a request that arrives while the first load is under way waits for it", async () => {
+  const jwks = { keys: [{ ...(await exportJWK(pair.publicKey)), kid: "k1", alg: "ES256" }] };
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const fetchImpl = (async () => {
+    await gate;
+    return Response.json(jwks);
+  }) as unknown as typeof fetch;
+  const keys = keySet(f.jwksUrl, { fetch: fetchImpl, now: () => 1 });
+  const all = Promise.all([0, 1, 2].map(async () => verifyFront(await token(), "aud", f, keys)));
+  release();
+  expect(await all).toEqual(["a@x.test", "a@x.test", "a@x.test"]);
+});
+
+test("the key server's redirect is a failed refresh, never a source of keys", async () => {
+  let init: RequestInit | undefined;
+  const fetchImpl = (async (_u: unknown, i?: RequestInit) => {
+    init = i;
+    throw new TypeError("redirect mode is set to error");
+  }) as unknown as typeof fetch;
+  await expect(verifyFront(await token(), "aud", f, keySet(f.jwksUrl, { fetch: fetchImpl }))).rejects.toBeInstanceOf(KeysUnavailable);
+  expect(init?.redirect).toBe("error");
+});

@@ -132,6 +132,12 @@ test("My apps: the setting names the host; the list is every shared app the visi
   await g.q(`update core.apps set decl = decl || '{"expose": true}' where workspace_id = $1 and name = 'beta'`, [g.ws]);
   expect((await gateTable(g.deps)).hosts["beta.apps.example.com"]?.door).toBe(true);
   expect((await mine("apps.team.example.com", { email: "o@x.test" })).body.apps).toEqual([{ host: "alpha.team.example.com", app: "alpha", role: "admin" }]);
+  // An app's door never takes the My apps host: it stays the catalogue's.
+  g.settings.my_apps = { host: "beta.apps.example.com" };
+  const reserved = await gateTable(g.deps);
+  expect(reserved.hosts["beta.apps.example.com"]).toBeUndefined();
+  expect(reserved.my_apps).toEqual({ host: "beta.apps.example.com" });
+  g.settings.my_apps = { host: "apps.team.example.com", aud: "aud-apps" };
   // An app shared at the My apps host's name keeps it.
   g.settings.my_apps = { host: "alpha.team.example.com" };
   expect((await gateTable(g.deps)).my_apps).toBeUndefined();
