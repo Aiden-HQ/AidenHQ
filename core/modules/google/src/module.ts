@@ -49,6 +49,9 @@ export function google(api: Api): ModuleDef {
     docs: docsSource({ now: callNow, api }),
   });
   return defineModule({
+    // The Google setup's first choice (`setup:google.way`): where the OAuth client comes from. The choice writes nothing: every
+    // way ends in the same two pasted values, and the answer names the way so the Board shows its own guidance.
+    setup: { google: { way: (input) => ({ way: z.object({ value: z.enum(["organisation", "colleague", "create", "personal"]) }).parse(input).value }) } },
     ops: { source: sources },
     tools: {
       [CONNECTION]: Object.fromEntries(Object.entries(reads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(t.input.parse(input), ctxOf(ctx)))])),
