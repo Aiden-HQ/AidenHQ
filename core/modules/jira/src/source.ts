@@ -392,8 +392,10 @@ export function jira(o: JiraOptions = {}): SourceImpl {
       // One-time backfill of quiet projects' history (the live scope only reaches back 30 days): its history walk runs once and the scope never runs again.
       return [...base, ...(await projectsOf(ctx)).map((p): ScopeDecl => ({ scope: `history:${p}`, retire: "keep", historyDays: HISTORY_DAYS, everyMs: 0 }))];
     },
-    async start(_at, since) {
-      return { kind: "time", high: (since === "now" ? now() : since).toISOString() };
+    async start(at, since) {
+      // The kernel's `now` (the scope's `live_since`), not this worker's later clock: an item landing between the two is
+      // news, and a later baseline would put it behind the cursor and drop its event.
+      return { kind: "time", high: (since === "now" ? (at.now ?? now()) : since).toISOString() };
     },
     async fetch({ scope }, from, mode, state, raw): Promise<Page> {
       // Nothing to read, so no call: the live walk of a history scope, and a history walk of a scope that has none.

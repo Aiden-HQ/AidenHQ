@@ -24,6 +24,9 @@ async function loaded(repos: string[]) {
   const net: NetPolicy = {
     allowHttp: false,
     resolve: async () => [],
+    websocket: () => {
+      throw new Error("no websockets in this test");
+    },
     request: async (url, o) => {
       const r = await gh.http({ url: url.href, method: o.method, headers: o.headers });
       return { status: r.status, headers: r.headers, body: Buffer.from(r.body) };
@@ -63,6 +66,9 @@ test("the github module loads, declares its source and fetches through the host"
   const net: NetPolicy = {
     allowHttp: false,
     resolve: async () => [],
+    websocket: () => {
+      throw new Error("no websockets in this test");
+    },
     request: async (url, o) => {
       seen.push(o.headers);
       const r = await gh.http({ url: url.href, method: o.method, headers: o.headers });

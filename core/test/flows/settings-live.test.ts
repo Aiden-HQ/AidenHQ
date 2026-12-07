@@ -146,7 +146,7 @@ test("a failed host apply undoes itself", async () => {
     { id: expect.any(String), state: "applied", undoes: r1 },
   ]);
   expect(await x.q("select * from core.settings where key = 'exposure'")).toEqual([]);
-  expect((await x.events("notice.owner")).map((e) => e.body)).toEqual([{ revision: r1, detail: "no certificate", undone: true }]);
+  expect((await x.events("notice.owner")).map((e) => e.body)).toEqual([{ kind: "alert", text: "A settings change failed on the server: no certificate. It was undone." }]);
 });
 
 test("a failed rollback is never rolled back again", async () => {
@@ -158,8 +158,8 @@ test("a failed rollback is never rolled back again", async () => {
   expect(s.map((r) => r.state)).toEqual(["failed", "failed"]);
   expect(s[1]?.undoes).toBe(r1);
   expect((await x.events("notice.owner")).map((e) => e.body)).toEqual([
-    { revision: r1, detail: "host is broken", undone: true },
-    { revision: s[1]?.id, detail: "host is broken", undone: false, rollback: true },
+    { kind: "alert", text: "A settings change failed on the server: host is broken. It was undone." },
+    { kind: "alert", text: "Undoing a settings change failed on the server: host is broken." },
   ]);
 });
 
@@ -179,6 +179,39 @@ test("a failed apply rolls back to what the host last ran, never a skipped value
   expect(s[2]).toMatchObject({ undoes: r2, state: "applied" });
   expect(await x.q("select * from core.settings where key = 'exposure'")).toEqual([]);
   expect(u.pushes.map((p) => p.exposure)).toEqual(["public", null]);
+});
+
+test("a failed foreign switch is never pushed again inside an unrelated revision", async () => {
+  const x = (w = await settingsWorld());
+  await x.addModule(moduleFacts("ext", { foreign: true }), false);
+  const u = fakeUpdater();
+  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000 });
+  cleanups.push(() => host.close());
+  u.box.down = true;
+  const on = await x.s.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "module", module: "ext" }, value: { on: true }, base: await x.rev("module:ext") }], "board");
+  const off = await x.s.ownerSave(x.ws, x.ownerId, [set("auto_update", "off", await x.rev("setting:auto_update"))], "board");
+  if ("kind" in on || "kind" in off) throw new Error("save refused");
+  u.box.answer = async (b) => ({ revision: b.revision, state: b.foreign_enabled.includes("ext") ? "failed" : "applied" });
+  u.box.down = false;
+  await host.kick();
+  // The switch fails and rolls back; the unrelated revision is pushed with the module off, then the rollback.
+  expect(u.pushes.map((p) => [p.revision, p.foreign_enabled])).toEqual([[on.revision, ["ext"]], [off.revision, []], [expect.any(String), []]]);
+  expect((await x.q("select host_state from core.revisions order by seq")).map((r) => r.host_state)).toEqual(["failed", "applied", "applied"]);
+});
+
+test("an unrelated revision keeps a running foreign module on", async () => {
+  const x = (w = await settingsWorld());
+  await x.addModule(moduleFacts("ext", { foreign: true }), true);
+  const u = fakeUpdater();
+  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000 });
+  cleanups.push(() => host.close());
+  u.box.down = true;
+  const tz = await x.s.ownerSave(x.ws, x.ownerId, [set("auto_update", "off", await x.rev("setting:auto_update"))], "board");
+  const off = await x.s.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "module", module: "ext" }, value: { on: false }, base: await x.rev("module:ext") }], "board");
+  if ("kind" in tz || "kind" in off) throw new Error("save refused");
+  u.box.down = false;
+  await host.kick();
+  expect(u.pushes.map((p) => [p.revision, p.foreign_enabled])).toEqual([[tz.revision, ["ext"]], [off.revision, []]]);
 });
 
 test("an updater that returns alone is caught up", async () => {
@@ -229,7 +262,7 @@ test("a stale failure never undoes a newer save", async () => {
     { id: r2, state: "applied", undoes: null },
   ]);
   expect(await x.value("exposure")).toBe("cloudflare");
-  expect((await x.events("notice.owner"))[0]?.body).toMatchObject({ revision: r1, undone: false });
+  expect((await x.events("notice.owner"))[0]?.body).toMatchObject({ kind: "alert" });
 });
 
 test("host apply settles after a restart", async () => {

@@ -1,5 +1,5 @@
 import type { AgentId } from "../src/kinds/index.ts";
-import { installCoreTools, type ModuleFacts, type SettingsPorts, type UpdaterClient } from "../src/settings/index.ts";
+import { type ModuleFacts, type SettingsPorts, type UpdaterClient } from "../src/settings/index.ts";
 import type { Executor, ReviewHook, SendGate } from "../src/writes/index.ts";
 import { world } from "./fixture.ts";
 
@@ -22,7 +22,7 @@ export const moduleFacts = (name: string, o: Partial<ModuleFacts> = {}): ModuleF
 /**
  * A running core with a stand-in for the registry's settings view: modules are `ModuleFacts` the test edits (rows in
  * `core.modules`), ceilings are per agent, and the module's own check is a
- * function the test sets. The core tools are installed.
+ * function the test sets. The runtime installed the core tools at start.
  */
 export async function settingsWorld(o: { modules?: ModuleFacts[]; review?: ReviewHook; executor?: Executor; updater?: UpdaterClient; attempts?: number; gate?: SendGate } = {}) {
   const facts: ModuleFacts[] = [...(o.modules ?? [])];
@@ -38,7 +38,6 @@ export async function settingsWorld(o: { modules?: ModuleFacts[]; review?: Revie
     validate: async (ws, module, input) => (validateCalls.push({ module, input }), validator(ws, module, input)),
   };
   const w = await world({ settings: ports, ...(o.review ? { review: o.review } : {}), ...(o.executor ? { executor: o.executor } : {}), ...(o.updater ? { updater: o.updater } : {}), ...(o.attempts ? { attempts: o.attempts } : {}), ...(o.gate ? { gate: o.gate } : {}) });
-  await w.core.store.tx((tx) => installCoreTools(tx, w.ws));
   const s = w.core.settings;
   return {
     ...w,
