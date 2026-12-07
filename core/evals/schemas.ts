@@ -106,6 +106,19 @@ export function shippedPrompts(modulesDir: string): { module: string; id: string
   );
 }
 
+/** What each shipped connection's `guide` tells its agents, by connection name: the module host's `guides()` for official modules. */
+export function shippedGuides(modulesDir: string): Map<string, { text: string; fenced: false }> {
+  return new Map(
+    manifests(modulesDir).flatMap((m) =>
+      Object.entries(m.manifest.connections ?? {}).flatMap(([name, c]) => {
+        const guide = z.object({ guide: z.string() }).safeParse(c);
+        const text = guide.success ? guide.data.guide.trim() : "";
+        return text ? [[name, { text, fenced: false as const }] as const] : [];
+      }),
+    ),
+  );
+}
+
 /**
  * The tools (`<connection>.<tool>`) the modules' `default_grants` give an agent with these fields (every loop agent's
  * `profile` is `crew`): the loader grants them beside the agent's own module's. A grant with any other selector is left out.

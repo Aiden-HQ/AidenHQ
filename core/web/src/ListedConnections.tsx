@@ -59,6 +59,7 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
   useEffect(() => void loadAccess().catch(fail), [name]);
 
   const was = grantsOf(seen ?? []);
+  const guideTooLong = guide.trim().length > GUIDE_MAX;
   const dirty = edited(origin) || (seen !== null && !same(grants, was));
   const choices = (seen ?? []).map((a) => a.agent);
   // The destructive tools any agent may be given by name: those the kernel lists on this connection.
@@ -155,8 +156,9 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
       </section>
       <section className="lc-step">
         <h3>What agents know about it</h3>
-        <textarea className="ui-input lc-docs" rows={6} value={guide} disabled={busy !== ""} maxLength={GUIDE_MAX} aria-label="What agents know about it" onChange={(e) => setGuide(e.target.value)} />
+        <textarea className="ui-input lc-docs" rows={6} value={guide} disabled={busy !== ""} aria-label="What agents know about it" onChange={(e) => setGuide(e.target.value)} />
         <p className="lc-muted">Your notes on what it is for and how to use it. Agents with access read the first 3,000 characters.</p>
+        {guideTooLong && <Banner tone="danger">The notes are over {GUIDE_MAX.toLocaleString("en-US")} characters: shorten them to save.</Banner>}
       </section>
       {def.kind === "http" && (
         <label className="lc-switch">
@@ -165,7 +167,7 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
         </label>
       )}
       <div className="lc-row">
-        <Button variant={primary && dirty ? "primary" : undefined} disabled={!dirty || busy !== "" || seen === null} onClick={() => void save()}>{busy === "save" ? "Saving…" : "Save changes"}</Button>
+        <Button variant={primary && dirty ? "primary" : undefined} disabled={!dirty || guideTooLong || busy !== "" || seen === null} onClick={() => void save()}>{busy === "save" ? "Saving…" : "Save changes"}</Button>
         {confirm ? (
           <>
             <Button variant="danger" disabled={busy !== ""} onClick={() => void remove()}>Remove {tile.title}</Button>

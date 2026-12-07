@@ -242,10 +242,7 @@ async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<
       handbook: [agent.handbook.trim(), agent.rules?.trim()].filter(Boolean).join("\n\n"),
       fields,
       modules: d.modules(),
-      guides: [...new Set(tools.map((x) => x.connection))].flatMap((connection) => {
-        const g = d.guides().get(connection);
-        return g ? [{ connection, ...g }] : [];
-      }),
+      guides: guidesOf(d.guides(), tools),
       modulePrompts,
       skills,
       tools,
@@ -258,6 +255,13 @@ async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<
     },
   };
 }
+
+/** The guides of the connections whose tools are offered, from one snapshot of the loaded modules'. */
+const guidesOf = (all: ReturnType<ContextDeps["guides"]>, tools: readonly ToolView[]) =>
+  [...new Set(tools.map((t) => t.connection))].flatMap((connection) => {
+    const g = all.get(connection);
+    return g ? [{ connection, ...g }] : [];
+  });
 
 /** A tool as offered under its model-facing name; a name the model cannot carry is refused, naming the tool. */
 export function toolView(connection: string, tool: string, o: Pick<ToolView, "description" | "parameters" | "access" | "fenced">): ToolView {

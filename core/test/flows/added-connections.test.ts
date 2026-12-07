@@ -72,6 +72,8 @@ test("an owner-added MCP server: try, save its tools, serve them, refresh, and r
   const tools = [{ name: "search", class: "read", on: true }, { name: "create_note", class: "write", on: true }, { name: "delete_note", class: "destructive", on: false }];
   const saved = await call("POST", "/api/connections/added", { input: { name: "notes", label: "Notes", kind: "mcp", url: vendor.url, auth: { mode: "none" }, tools, guide: "Search first." } });
   expect(saved).toEqual({ status: 200, body: { revision: 1 } });
+  // The owner's notes reach the loop as untrusted text, whoever else wrote a guide.
+  expect(w.host.guides().get("notes")).toEqual({ text: "Search first.", fenced: true });
   // Only the tools it offers are rows, classed as the owner said; a write declares it carries no signature.
   expect(await w.q("select tool, access, sends from core.tools where connection = 'notes' order by tool")).toEqual([
     { tool: "create_note", access: "write", sends: { none: "a tool the owner added: no field is known to carry a signature" } },
@@ -105,6 +107,7 @@ test("an owner-added MCP server: try, save its tools, serve them, refresh, and r
   expect((await call("POST", "/api/connections/added/:name/remove", { params: { name: "notes" }, input: { revision: 1 } })).body).toMatchObject({ code: "changed_since" });
   expect((await call("POST", "/api/connections/added/:name/remove", { params: { name: "notes" }, input: { revision: 2 } })).body).toEqual({ ok: true });
   expect(await w.q("select 1 from core.connections where name = 'notes'")).toEqual([]);
+  expect(w.host.guides().get("notes")).toBeUndefined();
   expect(await w.q("select 1 from core.tools where connection = 'notes'")).toEqual([]);
   expect(await w.q("select 1 from core.grants where connection = 'notes'")).toEqual([]);
   expect(await w.host.tools.read(ref, { connection: "notes", tool: "search", args: {} })).toMatchObject({ kind: "refused" });
