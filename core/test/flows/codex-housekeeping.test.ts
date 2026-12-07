@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
-import { agentVolume, codeHostFor, launcherClient, localCodeHost, reclaimVolumes } from "../../src/sandbox/index.ts";
+import { agentVolume, codeHostFor, launcherClient, localCodeHost, reclaimVolumes, sandboxRetention } from "../../src/sandbox/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
@@ -20,10 +20,11 @@ afterEach(async () => {
 
 const DAY = 86_400_000;
 
-// `inUse`: volumes Docker refuses to remove; `latencyMs`: how long a result read takes (a launcher call's cost).
-function stubLauncher(o: { latencyMs?: number } = {}) {
+// `inUse`: volumes Docker refuses to remove; `hold`: when set, a tracked row's result read waits for it (a slow launcher call).
+function stubLauncher() {
   const calls: { at: number; call: string }[] = [];
   const inUse = new Set<string>();
+  const gate: { hold?: Promise<void> } = {};
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
@@ -31,7 +32,7 @@ function stubLauncher(o: { latencyMs?: number } = {}) {
       calls.push({ at: performance.now(), call: `${req.method} ${u.pathname}${u.search}` });
       if (u.pathname === "/runs") return Response.json([]);
       if (u.pathname.endsWith("/result")) {
-        if (o.latencyMs) await Bun.sleep(o.latencyMs);
+        if (gate.hold && u.pathname.startsWith("/runs/bld-")) await gate.hold;
         return Response.json({ result: null, checkpoint: null });
       }
       const v = /^\/volumes\/(.+)$/.exec(u.pathname);
@@ -40,7 +41,7 @@ function stubLauncher(o: { latencyMs?: number } = {}) {
     },
   });
   cleanup.push(() => void server.stop(true));
-  return { url: `http://127.0.0.1:${server.port}`, calls, inUse };
+  return { url: `http://127.0.0.1:${server.port}`, calls, inUse, gate };
 }
 
 async function setup(launcher: ReturnType<typeof stubLauncher>) {
@@ -106,56 +107,74 @@ test("an agent volume is reclaimed on legacy's schedule and never while a box us
   expect(removed).not.toContain(resumed);
 });
 
-// The cost of one pass over many tracked rows, and when the new box is first looked at within it.
-test("a box that has just committed is reached before the rows already tracked", async () => {
-  const launcher = stubLauncher({ latencyMs: 40 });
-  const x = await setup(launcher);
+const tracked = async (x: World, n: number) => {
   const a: AgentId = await x.agent("eng");
   const task: TaskId = await x.task(a, { title: "t" });
   await x.settled(task);
-  // Twenty running rows the launcher knows nothing of: each pass reads one result per row (40 ms), in `queued_at` order.
+  // Running rows the launcher knows nothing of: a pass reads one result per row, in `queued_at` order.
   const old = new Date(Date.now() - 3600_000);
   await x.db.owner.tx(async (t) => {
-    for (let i = 0; i < 20; i++) await t.query("insert into core.sandboxes (workspace_id, id, kind, state, spec, queued_at, started_at, deadline_at) values ($1, $2, 'build', 'running', '{}', $3, $3, now() + interval '1 hour')", [x.ws, `bld-${String(i).padStart(2, "0")}`, old]);
-  });
-  const item = "wi-new";
-  await x.db.owner.tx((t) => t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'open')", [x.ws, item, a, task]));
-  launcher.calls.length = 0;
-  const t0 = performance.now();
-  await x.db.owner.tx(async (t) => {
-    await t.query("insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec) values ($1, 'sbx-new', 'session', $2, $3, $4, 'launching', '{}')", [x.ws, item, a, task]);
-    await t.query("select pg_notify('sandbox', 'sbx-new')");
-  });
-  const first = await until("the new box is looked at", async () => launcher.calls.find((c) => c.call.startsWith("GET /runs/sbx-new")));
-  const pickupMs = Math.round(first.at - t0);
-  const before = launcher.calls.filter((c) => c.at < first.at && c.call.startsWith("GET /runs/bld-")).length;
-  console.log(`pickup ${pickupMs} ms, ${before} tracked rows read first`);
-  expect(before).toBe(0);
-  expect(pickupMs).toBeLessThan(400);
-});
-
-test("a pass in flight gives way to a box that commits during it", async () => {
-  const launcher = stubLauncher({ latencyMs: 40 });
-  const x = await setup(launcher);
-  const a: AgentId = await x.agent("eng");
-  const task: TaskId = await x.task(a, { title: "t" });
-  await x.settled(task);
-  const old = new Date(Date.now() - 3600_000);
-  await x.db.owner.tx(async (t) => {
-    for (let i = 0; i < 20; i++) await t.query("insert into core.sandboxes (workspace_id, id, kind, state, spec, queued_at, started_at, deadline_at) values ($1, $2, 'build', 'running', '{}', $3, $3, now() + interval '1 hour')", [x.ws, `bld-${String(i).padStart(2, "0")}`, old]);
+    for (let i = 0; i < n; i++) await t.query("insert into core.sandboxes (workspace_id, id, kind, state, spec, queued_at, started_at, deadline_at) values ($1, $2, 'build', 'running', '{}', $3, $3, now() + interval '1 hour')", [x.ws, `bld-${String(i).padStart(2, "0")}`, old]);
     await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, 'wi-new', $2, $3, 0, 1, 'wi-new', 'open')", [x.ws, a, task]);
   });
+  return async () => {
+    await x.db.owner.tx(async (t) => {
+      await t.query("insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec) values ($1, 'sbx-new', 'session', 'wi-new', $2, $3, 'launching', '{}')", [x.ws, a, task]);
+      await t.query("select pg_notify('sandbox', 'sbx-new')");
+    });
+  };
+};
+test("retention keeps a box's record until its volume is reclaimed", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const a: AgentId = await x.agent("eng");
+  const task: TaskId = await x.task(a, { title: "t" });
+  await x.settled(task);
+  const old = new Date(Date.now() - 63 * DAY);
+  const volume = agentVolume(x.ws, a, task);
+  await x.db.owner.tx(async (t) => {
+    await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state, ended_at) values ($1, 'wi-old', $2, $3, 0, 1, 'wi-old', 'done', $4)", [x.ws, a, task, old]);
+    await t.query("insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, volume, gen) values ($1, 'sbx-old', 'session', 'wi-old', $2, $3, 'collected', '{}', $4, $5, 1)", [x.ws, a, task, old, volume]);
+  });
+  const client = launcherClient({ url: launcher.url, key: () => "k" });
+  await sandboxRetention(x.core.store, client, new Date());
+  expect((await x.q("select id from core.sandboxes where id = 'sbx-old'")).length).toBe(1);
+  await reclaimVolumes(x.core.store, client, new Date());
+  await sandboxRetention(x.core.store, client, new Date());
+  expect((await x.q("select id from core.sandboxes where id = 'sbx-old'")).length).toBe(0);
+  expect(launcher.calls.filter((c) => c.call.startsWith("DELETE /volumes/")).map((c) => c.call)).toEqual([`DELETE /volumes/${volume}`]);
+});
+
+// The tracked rows the launcher was asked about before the new box was first looked at.
+const readsBefore = (launcher: ReturnType<typeof stubLauncher>) => {
+  const at = launcher.calls.findIndex((c) => c.call.startsWith("GET /runs/sbx-new"));
+  return at < 0 ? undefined : launcher.calls.slice(0, at).filter((c) => c.call.startsWith("GET /runs/bld-")).length;
+};
+
+test("a box that has just committed is reached before the rows already tracked", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const commit = await tracked(x, 20);
+  launcher.calls.length = 0;
+  await commit();
+  await until("the new box is looked at", async () => readsBefore(launcher) !== undefined);
+  expect(readsBefore(launcher)).toBe(0);
+});
+
+test("a pass in flight takes a box that commits during it before its next tracked row", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const commit = await tracked(x, 20);
+  // The pass is held on its first tracked row while the box commits.
+  const release = Promise.withResolvers<void>();
+  launcher.gate.hold = release.promise;
   launcher.calls.length = 0;
   x.core.sandbox?.wake();
   await until("the pass reads its first tracked row", async () => launcher.calls.some((c) => c.call.startsWith("GET /runs/bld-")));
-  const t0 = performance.now();
-  await x.db.owner.tx(async (t) => {
-    await t.query("insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec) values ($1, 'sbx-new', 'session', 'wi-new', $2, $3, 'launching', '{}')", [x.ws, a, task]);
-    await t.query("select pg_notify('sandbox', 'sbx-new')");
-  });
-  const first = await until("the new box is looked at", async () => launcher.calls.find((c) => c.call.startsWith("GET /runs/sbx-new")));
-  const pickupMs = Math.round(first.at - t0);
-  const read = launcher.calls.filter((c) => c.at < first.at && c.call.startsWith("GET /runs/bld-")).length;
-  console.log(`in-flight pickup ${pickupMs} ms, ${read} tracked rows read before it`);
-  expect(pickupMs).toBeLessThan(300);
+  await commit();
+  release.resolve();
+  await until("the new box is looked at", async () => readsBefore(launcher) !== undefined);
+  // Only the row the pass was already on came first; the other nineteen wait behind the new box, and are still reconciled.
+  expect(readsBefore(launcher)).toBe(1);
+  await until("every tracked row is read", async () => new Set(launcher.calls.filter((c) => c.call.startsWith("GET /runs/bld-")).map((c) => c.call)).size === 20);
 });
