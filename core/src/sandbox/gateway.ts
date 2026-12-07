@@ -143,8 +143,9 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
   return { body, usd: (Math.ceil(Buffer.byteLength(raw) / 3) * p.in + out * p.out) / 1e6 };
 }
 
-// `env` is the session's envelope and `models` its allowed list, both from the sandbox's own record.
-export async function forwardModel(call: { env: SpendRef; models: readonly string[]; route: ModelRoute; req: Request }, d: GatewayDeps): Promise<Response> {
+// `env` is the session's envelope and `models` its allowed list, both from the sandbox's own record; null (a model check):
+// any model the install's list prices.
+export async function forwardModel(call: { env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request }, d: GatewayDeps): Promise<Response> {
   const { env, models, route, req } = call;
   const raw = await req.text();
   let parsed: unknown;
@@ -156,7 +157,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   const head = Body.safeParse(parsed);
   if (!head.success || !isMap(parsed)) return error(400, "bad_request", "the body names no model");
   const model = head.data.model;
-  if (!models.includes(model)) return error(400, "model_not_allowed", `this session may not call ${model}`);
+  if (models && !models.includes(model)) return error(400, "model_not_allowed", `this session may not call ${model}`);
   const listed = d.price(model);
   if (listed === "unlisted") return error(400, "model_not_allowed", `OpenRouter lists no model ${model}`);
   // Before the list loads there is no known output ceiling to send: the harness retries shortly.

@@ -59,7 +59,7 @@ description: "Sets how code is changed in any repository: starting the branch, P
   changed branch (the same commits stay rejected).
   - When a second rejection names nothing still wrong at the current head, stop publishing, whatever the notice's tail
     says. Red checks don't count.
-  - `task_wait` with `for` the delegator (the owner when none) and a `question` holding both rejection ids, what the
+  - `ask` (it goes to the delegator, the owner when none) with a question holding both rejection ids, what the
     notes said, what you would change and what the change must do. Your final reply repeats the ids and question.
   - Publish again once a reply says what the change must do; meet any other reply with the same question.
 - **Code-review findings:** the merge waits on each important one (the wait reason, `code_review_findings`, or

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { inputValidator, refuse, TOOL_RESULT_MAX, toolUnavailable, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
+import { appAccount, planNeed, type AppMint } from "./app-account.ts";
 import type { CredentialStore } from "./credentials.ts";
 import type { Credentials } from "./host-api.ts";
 import type { Mcp } from "./mcp.ts";
@@ -42,7 +43,7 @@ type ToolHost = {
   refresh(o?: { live: boolean; module?: string; connection?: string }): Promise<void>;
   stop(): Promise<void>;
 };
-type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; timeoutOf(connection: string): number; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }> };
+type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; app?: AppMint; timeoutOf(connection: string): number; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }> };
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const sizeOf = (v: unknown) => Buffer.byteLength(typeof v === "string" ? v : JSON.stringify(v ?? null));
@@ -334,7 +335,7 @@ export function createToolHost(d: Deps): ToolHost {
   // An http connection's write, after phase 1 has signed it: the worker's `plan:` turns the signed logical args into
   // requests, and the kernel checks them against the signed args and the tool's declared `verify` before they are
   // stored, so what is reviewed, hashed and sent is what was signed. Other transports send the signed args themselves.
-  const render = async (ref: AttemptRef | undefined, c: ToolCall & { account?: string }): Promise<{ rendered: Rendered | undefined } | Refusal> => {
+  const render = async (ref: AttemptRef | undefined, c: ToolCall & { account?: string }): Promise<{ rendered: Rendered | undefined; account?: string } | Refusal> => {
     const o = owner(c.connection);
     if (!o || o.c.transport.kind !== "http") return { rendered: undefined };
     const { rows } = await d.store.pool.query("select signs, sends from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, c.connection, c.tool]);
@@ -356,7 +357,20 @@ export function createToolHost(d: Deps): ToolHost {
     const { signs, sends } = tool.data;
     const bad = await checkPlan(o.c, { tool: { ...(signs ? { signs } : {}), ...(sends?.verify ? { verify: sends.verify } : {}) }, plan: plan.data, args: c.args, allowHttp: d.net.allowHttp });
     if (bad) return refuse("render_mismatch", `${c.connection}.${c.tool} rendered something other than what was signed: ${bad}`);
-    if ("requests" in plan.data) return { rendered: { requests: plan.data.requests.map((q) => bindRequest(o.c, q)) } };
+    if ("requests" in plan.data) {
+      const requests = plan.data.requests.map((q) => bindRequest(o.c, q));
+      // Who sends it is decided now and hashed with it: the App where it covers the target with every permission the
+      // plan needs, else the account prepare fixed. A broken App refuses the write; it is never sent as the owner instead.
+      const need = o.c.app && d.app ? planNeed(o.c, requests) : undefined;
+      if (!need || !d.app) return { rendered: { requests } };
+      let minted: { app: string } | undefined;
+      try {
+        minted = await d.app.token(need.target, need.permissions, { fresh: true });
+      } catch (err) {
+        return refuse("app_broken", `${c.connection}'s App can't be used, so nothing was filed (it is never sent as the owner instead): ${err instanceof Error ? err.message : String(err)}`);
+      }
+      return { rendered: { requests }, ...(minted ? { account: appAccount(minted.app) } : {}) };
+    }
     // The push is encrypted when it is sent; here it only has to name a subscription the kernel holds. `all` is the
     // owner's every device, fixed now so the stored write names exactly the devices it reaches.
     const push = plan.data.webpush;

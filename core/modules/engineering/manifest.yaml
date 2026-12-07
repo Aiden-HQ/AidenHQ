@@ -45,6 +45,12 @@ agents:
         - pr_open
         - pr_update
         - pr_state
+      # Repos of org `local` (no GitHub): its own change requests, merged once their check passed (the merge is AI-reviewed).
+      codehost_local?:
+        - repo_create
+        - change_open
+        - change_state
+        - change_merge
       # Logs, metrics and traces when Grafana Cloud is connected (legacy: the runner's grafana-read job capability).
       grafana?: read
       code_review?:

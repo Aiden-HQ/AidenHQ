@@ -114,13 +114,13 @@ the before|after pairs and each fix's diff with `ui-review put --run <run> <file
 `design_evidence_put` itself, 8 MB per call, a recording alone), then `design_run_finish { run, report }`. All three write
 only into the design module's own store.
 
-Then one comment on your task (`task_comment`, then `task_finish`): the blockers first (each by its floor's name with its
+Then one comment on your task (`task_comment`, then `task_close`): the blockers first (each by its floor's name with its
 screenshot), then the improvements ranked, each with where, what is weak,
 the change, why, what the best product does and, for a fixed one, its before|after image attached with `task_file_upload`
 (`base64 -w0 <file>` as `data`, `type: "image/png"`) and the diff in words; then the bugs the checks confirmed (each with its
 capture and the fix); then a short list of cold-page notes for a PR. For a PR on GitHub also post one PR comment with the headline
 findings (`github_issue_comment`; GitHub takes no images from you); a repo on the local code host reports on its task only. A request to land a fix goes to an Engineer with
-`task_delegate`: the repo, the PR, each fix's diff and how you will check it.
+`task_create`: the repo, the PR, each fix's diff and how you will check it.
 If an upload fails, say so and describe what the image shows; one try is enough.
 
 ## A UI testing pass

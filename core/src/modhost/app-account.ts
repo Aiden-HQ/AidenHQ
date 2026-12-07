@@ -1,0 +1,45 @@
+import type { Connection } from "@aidenhq/core-sdk";
+
+// A connection's account `app` (its manifest's `app:` block): the install's code-host App, minted per target by the
+// kernel. A write is bound to it when it is filed; a read goes as it where the App covers the read's target.
+
+// A write filed as the App names which App (`app:<id>`): a replaced App never sends what another was approved for. A saved
+// account's name can't hold a colon, so no sign-in is ever read as the App.
+const APP_PREFIX = "app:";
+export const appAccount = (app: string) => `${APP_PREFIX}${app}`;
+export const appOf = (account: string | null | undefined): string | undefined => (account?.startsWith(APP_PREFIX) ? account.slice(APP_PREFIX.length) : undefined);
+type Level = "read" | "write";
+/** The kernel's App: a token for one target and these permissions with the App's id, undefined where it doesn't cover them, a throw when it is set up but unusable. */
+// `fresh`: a cached "not covered" is read again (a write about to be filed as the owner).
+export type AppMint = { token(target: string, permissions: Record<string, Level>, o?: { fresh?: boolean }): Promise<{ token: string; app: string } | undefined>; forget(target: string): void };
+type AppNeed = { target: string; permissions: Record<string, Level> };
+
+const TARGET = /^(?!\.\.?\/)[A-Za-z0-9_.-]{1,100}\/(?!\.\.?$)[A-Za-z0-9_.-]{1,100}$/;
+const whole = (source: string) => new RegExp(`^(?:${source})$`);
+
+/** The target and permission one request needs from the App, or undefined when it names none (it goes as the owner). */
+export function appNeed(c: Connection, method: string, url: URL): AppNeed | undefined {
+  if (!c.app || c.transport.kind !== "http") return undefined;
+  const base = new URL(c.transport.base);
+  const prefix = base.pathname.replace(/\/+$/, "");
+  if (url.origin !== base.origin || !url.pathname.startsWith(`${prefix}/`)) return undefined;
+  const path = url.pathname.slice(prefix.length);
+  const target = whole(c.app.target).exec(path)?.[1];
+  const route = c.app.routes.find((r) => whole(r.path).test(path));
+  if (!target || !route || !TARGET.test(target)) return undefined;
+  return { target, permissions: { [route.permission]: method === "GET" || method === "HEAD" ? "read" : "write" } };
+}
+
+/** What a whole plan needs: every request on one target with a route, their permissions merged (write wins); else undefined. */
+export function planNeed(c: Connection, requests: readonly unknown[]): AppNeed | undefined {
+  let need: AppNeed | undefined;
+  for (const q of requests) {
+    if (typeof q !== "object" || q === null || !("method" in q) || !("path" in q) || typeof q.method !== "string" || typeof q.path !== "string" || !URL.canParse(q.path)) return undefined;
+    const one = appNeed(c, q.method, new URL(q.path));
+    if (!one || (need && need.target.toLowerCase() !== one.target.toLowerCase())) return undefined;
+    const permissions: Record<string, Level> = { ...need?.permissions };
+    for (const [p, l] of Object.entries(one.permissions)) if (permissions[p] !== "write") permissions[p] = l;
+    need = { target: one.target, permissions };
+  }
+  return need;
+}

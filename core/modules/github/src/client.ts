@@ -1,9 +1,10 @@
-import { z, type HostApi, type PlanRequest } from "@aidenhq/core-sdk";
+import { z, type HostApi, type HttpResponse, type PlanRequest } from "@aidenhq/core-sdk";
 import { readAgain } from "./api.ts";
+import { watched } from "./needs.ts";
 
 // GitHub as module code reaches it: reads through the kernel's `http.fetch` with the connection's credential (the kernel
-// picks the token: today the owner's sign-in, later the instance's GitHub App where it is installed), GraphQL reads as the
-// module's declared documents, and writes as planned requests the kernel checks and sends itself.
+// picks the token: the install's GitHub App where it covers a repository read, else the owner's sign-in), GraphQL reads as
+// the module's declared documents, and writes as planned requests the kernel checks and sends itself.
 
 /** Where GitHub lives. Production uses api.github.com; a test points it at its fake vendor. */
 export type Api = { rest: string };
@@ -68,7 +69,7 @@ export type GitHub = {
   /** A REST read as the connection; `path` is from the API root. */
   get<T = unknown>(path: string, query?: Record<string, string | number>): Promise<T>;
   /** A REST read's raw answer (status and headers too), for a redirect such as a job log's. */
-  raw(path: string): Promise<{ status: number; headers: Record<string, string>; body: string }>;
+  raw(path: string): Promise<HttpResponse>;
   /** One of the module's GraphQL documents (`graphql/<name>.graphql`). */
   graphql<T = unknown>(document: string, variables: Record<string, unknown>): Promise<T>;
   /** A link outside api.github.com (a log download), fetched with no credential. */
@@ -79,10 +80,11 @@ const GraphqlAnswer = z.object({ data: z.unknown().optional(), errors: z.array(z
 const HEADERS = { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" };
 
 export function client(ctx: HostApi, api: Api): GitHub {
+  const fetch = watched(ctx);
   const raw = async (path: string, query: Record<string, string | number> = {}) => {
     const url = new URL(`${api.rest}${path}`);
     for (const [k, v] of Object.entries(query)) url.searchParams.set(k, String(v));
-    return readAgain(() => ctx.http.fetch({ url: url.toString(), credential: true, headers: HEADERS }));
+    return readAgain(() => fetch({ url: url.toString(), credential: true, headers: HEADERS }));
   };
   return {
     api,
@@ -96,7 +98,7 @@ export function client(ctx: HostApi, api: Api): GitHub {
     raw: (path) => raw(path),
     async graphql(document, variables) {
       // Every document is a query (writes are plans the kernel sends), so a request-level 5xx is read again.
-      const r = await readAgain(() => ctx.http.fetch({ url: `${api.rest}/graphql`, method: "POST", credential: true, headers: HEADERS, graphql: { document, variables } }));
+      const r = await readAgain(() => fetch({ url: `${api.rest}/graphql`, method: "POST", credential: true, headers: HEADERS, graphql: { document, variables } }));
       const body = GraphqlAnswer.safeParse(parse(r.body));
       const data = body.success ? body.data.data : undefined;
       const errors = body.success ? (body.data.errors ?? []) : [];
@@ -110,7 +112,7 @@ export function client(ctx: HostApi, api: Api): GitHub {
   };
 }
 
-const parse = (s: string): unknown => {
+export const parse = (s: string): unknown => {
   if (!s) return undefined;
   try {
     return JSON.parse(s);
