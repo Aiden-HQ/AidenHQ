@@ -8,7 +8,7 @@ export type Baseline = { reviewId: number; reviewer: string; commit: string; bas
 export type Mode = "observe" | "enforce";
 export type BoxResult =
   | { kind: "clean" } | { kind: "protected"; paths: string[] }
-  | { kind: "rated"; rating: Rating; reason: string; change?: string; model: string }
+  | { kind: "rated"; rating: Rating; reason: string; change?: string | undefined; model: string }
   | { kind: "error"; why: string } | { kind: "running" };
 export type Pre = "covered_head" | "retargeted" | "force_pushed" | "needs_box";
 export type Cover = { reviewId: number; reviewer: string; commit: string; covered: boolean; why: Pre | "clean" | "protected" | Rating | "error" | "running"; detail?: string };
@@ -99,10 +99,12 @@ export function verdict(mode: Mode, covers: Cover[], blocking: Review[]): Verdic
 }
 
 /** A merge-queue commit passes only when every member PR holds a current pass at its queued head. */
-export function groupVerdict(mode: Mode, members: { number: number; head: string; pass: boolean }[]): Verdict {
+export function groupVerdict(mode: Mode, members: { number: number; head: string; pass: boolean; pending?: boolean }[]): Verdict {
   const failing = members.filter((m) => !m.pass);
   const v: Verdict = !members.length
     ? { conclusion: "failure", reason: "missing_approval", title: "the merge group has no pull requests", summary: "The queue's commit names no pull request, so nothing is approved.", uncovered: [] }
+    : failing.length && failing.every((m) => m.pending)
+      ? { conclusion: null, reason: "pending", title: "a queued pull request is still being rated", summary: `${failing.map((m) => `#${m.number}`).join(", ")} is being rated at its queued head.`, uncovered: [] }
     : failing.length
       ? { conclusion: "failure", reason: "substantive", title: `pull request ${failing.map((m) => `#${m.number}`).join(", ")} does not hold a current pass`, summary: `Each queued pull request needs a current pass at its queued head; ${failing.map((m) => `#${m.number} (${m.head.slice(0, 12)})`).join(", ")} has none.`, uncovered: [] }
       : { conclusion: "success", reason: "ok", title: "every queued pull request holds a current pass", summary: members.map((m) => `#${m.number} at ${m.head.slice(0, 12)}`).join("\n"), uncovered: [] };

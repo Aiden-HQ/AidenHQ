@@ -1,4 +1,4 @@
-// The judge's rubric (spec §4): the rating scale and when to lean toward carrying an approval. The pull request's own words are data the judge reads through its tools, never part of this text.
+// The judge's rubric: the rating scale and when to lean toward carrying an approval. The pull request's own words are data the judge reads through its tools, never part of this text.
 export const RUBRIC = `You are the approval checker for a pull request. A person approved it at one commit; more commits were pushed after that approval. Decide whether the change since the approval is something that person would still stand behind, so their approval can carry to the current head. You never approve anything first: a person already did.
 
 Rate the change since the approved commit as exactly one of:

@@ -37,7 +37,7 @@ export function treeOf(field: Field, spec: JudgeSpec, ws: string, out: string): 
   return dir;
 }
 
-// A path the pull request itself may not change on an approval's account alone (spec §3): workflows, code owners, attributes, submodules.
+// A path the pull request itself may not change on an approval's account alone: workflows, code owners, attributes, submodules.
 const OWNERS = new Set(["CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS"]);
 const isProtected = (p: string) => p.startsWith(".github/workflows/") || OWNERS.has(p) || /(^|\/)\.git(attributes|modules)$/.test(p);
 
@@ -210,7 +210,8 @@ async function main(): Promise<void> {
   const field = (k: string) => (isMap(raw) && typeof raw[k] === "string" ? raw[k] : "");
   const spec: JudgeSpec = { head: field("head"), approved: field("approved"), base_merged: field("base_merged"), approved_base: field("approved_base"), model: field("model"), context: field("context") };
   const result = await judge(process.cwd(), out, spec, { baseUrl: process.env.OPENROUTER_BASE_URL ?? "", token: process.env.OPENROUTER_API_KEY ?? "" });
-  writeFileSync(process.env.AIDENHQ_RESULT ?? join(out, "result.json"), JSON.stringify(result));
+  // The receipt binds the result's bytes, not the spec: the result repeats what the run was given, so a verdict is tied to its inputs.
+  writeFileSync(process.env.AIDENHQ_RESULT ?? join(out, "result.json"), JSON.stringify({ ...result, bound: spec }));
   console.error(`approval-carry-judge: ${result.kind}${result.kind === "rated" ? ` (${result.rating})` : result.kind === "error" ? `: ${result.why}` : ""}`);
 }
 
