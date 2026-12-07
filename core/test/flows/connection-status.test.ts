@@ -1,5 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { afterEach, describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseManifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import {
   boardEventOf,
@@ -19,6 +22,7 @@ import {
   type Route,
   type StatusPort,
 } from "../../src/board/index.ts";
+import { declsOf } from "../../src/runtime/board.ts";
 import { refuse, type UserId } from "../../src/kinds/index.ts";
 import { reportStatus, type Signin } from "../../src/modhost/index.ts";
 import { createChatGPT, createClaude, createModels, createOpenRouter, type Provider } from "../../src/models/index.ts";
@@ -490,4 +494,23 @@ describe("model provider sign-in", () => {
     expect(p.codex.requests.filter((r) => r.path === "/responses")).toHaveLength(before + 1);
     expect(or.requests.filter((r) => r.path === "/chat/completions" || r.path === "/responses")).toHaveLength(0);
   });
+});
+
+test("the list holds only connections a person can act on, each with its own name, a reason and an action", async () => {
+  const dir = new URL("../../modules/", import.meta.url).pathname;
+  const modules = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).flatMap(({ name }) => {
+    const parsed = parseManifest(Bun.YAML.parse(readFileSync(join(dir, name, "manifest.yaml"), "utf8")), "official");
+    return parsed.ok ? [{ name, manifest: parsed.manifest }] : [];
+  });
+  const c = await setup(declsOf(modules, undefined));
+  const { tiles } = await listed_(c);
+  const names = tiles.map((t) => t.name);
+  // Internal connections (a module's own worker, a token the kernel holds) have no tile.
+  for (const internal of ["slack_live", "github_report_link", "github_official", "mcp_grafana", "monitoring", "security", "google_docs", "ci", "intake", "voice", "server_manager", "library_hub", "aria", "meetings"]) expect(names).not.toContain(internal);
+  // The Slack connections that need the owner each carry their own title.
+  expect(tiles.filter((t) => t.module === "slack").map((t) => t.title).sort()).toEqual(["Slack (Aiden's bot)", "Slack (your account)"]);
+  expect(new Set(tiles.map((t) => t.title)).size).toBe(tiles.length);
+  for (const t of tiles) {
+    expect({ name: t.name, why: t.view.why ? "set" : "missing", action: t.view.action ? "set" : "missing" }).toEqual({ name: t.name, why: "set", action: "set" });
+  }
 });

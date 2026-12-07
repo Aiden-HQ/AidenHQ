@@ -29,6 +29,7 @@ import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import { refuse, type WorkspaceId } from "../kinds/index.ts";
 import { createStream } from "../loop/index.ts";
+import type { Connection, Manifest } from "@aidenhq/core-sdk";
 import { KERNEL_DIGEST, libraryListings, resolveRoute, savedMarketplaces, seedKernelModule, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { EMBEDDING_MODEL } from "../models/index.ts";
 import type { Settings, SettingsPorts, SettingsView } from "../settings/index.ts";
@@ -76,20 +77,35 @@ const PROVIDERS_MODULE = "models";
 /** Reserves the providers' module and connection names; runs before any module loads, so none can take them. */
 export const seedProviders = (store: Store, ws: WorkspaceId) => seedKernelModule(store, ws, PROVIDERS_MODULE, PROVIDER_CONNECTIONS);
 
-// What each module's manifest says of its connections and sign-ins. The route is the one for the board's own address;
-// 3a's sign-in decides each attempt's own route from the request it starts with.
-function declsOf(registry: Registry, board: URL | undefined): ConnectionDecl[] {
-  return [...registry.modules.values()].flatMap((m) =>
+// The secret names an owner pastes for a connection: a header or path token, the credential the setup flow asks for.
+const pastedSecret = (c: Connection): string | undefined => {
+  const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : undefined;
+  return typeof auth !== "object" ? undefined : "secret" in auth ? auth.secret : "path_token" in auth ? auth.path_token : undefined;
+};
+
+/**
+ * What each module's manifest says of its connections and sign-ins. The route is the one for the board's own address;
+ * 3a's sign-in decides each attempt's own route from the request it starts with. A connection needs a person when it has a
+ * sign-in or a setup flow that pastes its credential; every other one (a module's own worker, a token the kernel holds)
+ * is `internal` and has no tile, its health shows through its module.
+ */
+export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>, board: URL | undefined): ConnectionDecl[] {
+  return [...modules].flatMap((m) =>
     Object.entries(m.manifest.connections ?? {}).map(([name, c]): ConnectionDecl => {
+      const base = { name, module: m.name, title: c.title ?? m.manifest.title, kind: "connection" as const };
       const s = (m.manifest.signins ?? []).find((x) => x.connection === name);
-      if (!s) return { name, module: m.name, title: m.manifest.title, kind: "connection" };
+      if (!s) {
+        const secret = pastedSecret(c);
+        const flow = secret ? (m.manifest.setup_flows ?? []).find((f) => f.steps.some((x) => x.kind === "paste" && x.secret === secret)) : undefined;
+        return flow ? { ...base, ...(c.why ? { why: c.why } : {}), setup: { flow: flow.id, done: false } } : { ...base, internal: true };
+      }
       const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
       const adapter = c.transport.kind === "adapter";
       const oauth = typeof auth === "object" && "oauth" in auth ? auth.oauth : undefined;
       const redirect = s.route.https_only ? "https" : s.route.loopback_only ? "loopback" : oauth?.register === "dynamic" ? "register" : "preregistered";
       const route = resolveRoute({ redirect, ...(s.route.named_host ? { namedHost: true } : {}), ...(board ? { board } : {}), host: board?.host ?? "", signedBefore: false, ...(s.route.also_loopback ? { alsoLoopback: true } : {}) });
       const mode = adapter ? "qr" : oauth?.device ? "device" : oauth ? "redirect" : "none";
-      return { name, module: m.name, title: m.manifest.title, kind: "connection", why: s.missing, signin: { id: s.id, label: s.label, callbackPath: s.callback_path ?? `/${s.id}/callback`, mode, ...(s.phone ? { phone: true } : {}), route } };
+      return { ...base, why: s.missing, signin: { id: s.id, label: s.label, callbackPath: s.callback_path ?? `/${s.id}/callback`, mode, ...(s.phone ? { phone: true } : {}), route } };
     }),
   );
 }
@@ -116,7 +132,7 @@ function mcpPorts(store: Store, m: ModuleHost | undefined, library: BoardOpts["l
         const { rows } = await store.pool.query("select name, module, status, problem from core.connections where workspace_id = $1 order by name", [ws]);
         return rows.map((raw) => {
           const r = ConnRow.parse(raw);
-          return { module: r.module, connection: r.name, title: m?.registry.modules.get(r.module)?.manifest.title ?? r.name, status: r.status, ...(r.problem ? { problem: r.problem } : {}) };
+          return { module: r.module, connection: r.name, title: m?.registry.modules.get(r.module)?.manifest.connections?.[r.name]?.title ?? m?.registry.modules.get(r.module)?.manifest.title ?? r.name, status: r.status, ...(r.problem ? { problem: r.problem } : {}) };
         });
       },
     },
@@ -179,7 +195,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       store,
       settings,
       ...(m ? { signin: m.signin, pairing: m.pairing } : {}),
-      connections: { decls: () => (m ? declsOf(m.registry, https) : []) },
+      connections: { decls: () => (m ? declsOf(m.registry.modules.values(), https) : []) },
       providers: o.providers ?? [],
       ...(o.provider ? { provider: o.provider } : {}),
     }),

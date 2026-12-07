@@ -31,6 +31,8 @@ export type ConnectionDecl = {
   /** What the owner should know while it isn't connected. */
   why?: string;
   builtin?: boolean;
+  /** Needs nothing from a person (no sign-in, no pasted credential): the module's own worker or a token the kernel holds. It gets no tile. */
+  internal?: boolean;
   signin?: SigninDecl;
   setup?: { flow: string; done: boolean };
 };
@@ -181,7 +183,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     async handle(ctx) {
       const ds = decls(ctx.ws);
       const rows = await store.tx((tx) => joined(tx, ctx.ws, ds));
-      const mine = rows.filter((j) => !isProvider(j.name));
+      const mine = rows.filter((j) => !isProvider(j.name) && j.decl && !j.decl.internal);
       const active = z.string().catch("openrouter").parse((await d.settings.read(ctx.ws, [{ kind: "setting", key: "model_provider" }]))[0]?.value);
       return {
         tiles: mine.filter((j) => !j.decl?.added).map(tile),
