@@ -67,7 +67,9 @@ const Obj = z.record(z.string(), z.unknown());
 
 // `vendor`: the name an outage's message uses (the connection's title, the module's title, else its name).
 // `wait`: how a retry waits (tests pass a no-wait).
-type OAuthNet = { net: NetPolicy; vendor?: string; wait?: (ms: number) => Promise<void> };
+// `retry` (default true): false makes one attempt. A proactive refresh of a token that has not run out keeps serving on an
+// outage instead of waiting out the retry budget a caller's deadline may not have.
+type OAuthNet = { net: NetPolicy; vendor?: string; wait?: (ms: number) => Promise<void>; retry?: boolean };
 
 // An endpoint a credential may go to: https, or plain http where the net policy allows it (a test's fake vendor).
 const secureUrl = (net: NetPolicy, u: string): boolean => {
@@ -300,18 +302,21 @@ export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_use
   // `tried`: how many attempts may have reached the vendor. A refusal after an ambiguous one (a 502, 504 or timeout
   // may have been acted on, and a single-use refresh token may have rotated) is not proof the grant is dead.
   const answered = async (): Promise<{ status: number; body: Record<string, unknown> | undefined; tried: number }> => {
-    const deadline = Date.now() + REFRESH_BUDGET_MS;
+    // A token that has not run out is refreshed proactively: one attempt, so a still-serving token is not held past the
+    // caller's deadline by an outage. Only a token that has run out waits out the retry sequence.
+    const waits = d.retry === false ? [] : REFRESH_RETRY_MS;
+    const deadline = Date.now() + (waits.length ? REFRESH_BUDGET_MS : TIMEOUT_MS);
     const unanswered = (tried: number) => new SignInUnavailable(`${vendor} is unavailable: its token endpoint did not answer after ${tried} tries`);
     for (let tries = 1; ; tries++) {
       // One budget for the whole sequence: each attempt may use what is left after the waits still owed, so a slow but
       // live answer is kept while a hanging endpoint ends in ~15 s rather than 15 s per try.
-      const future = REFRESH_RETRY_MS.length - tries;
-      const waitsLeft = REFRESH_RETRY_MS.slice(tries - 1).reduce((sum, ms) => sum + ms, 0);
+      const future = waits.length - tries;
+      const waitsLeft = waits.slice(tries - 1).reduce((sum, ms) => sum + ms, 0);
       const left = Math.floor(deadline - Date.now() - waitsLeft - REFRESH_ATTEMPT_MIN_MS * future);
       if (left <= 0) throw unanswered(tries - 1);
       const r = await tokenRequest(d, t.token_endpoint, form, Math.max(1, Math.min(TIMEOUT_MS, left))).catch(() => undefined);
       if (r && r.status !== 0 && !UNAVAILABLE.has(r.status)) return { ...r, tried: tries };
-      const delay = REFRESH_RETRY_MS[tries - 1];
+      const delay = waits[tries - 1];
       if (delay === undefined) throw new SignInUnavailable(`${vendor} is unavailable: its token endpoint ${r && r.status !== 0 ? `answered ${r.status}` : "did not answer"} after ${tries} tries`);
       await wait(Math.min(delay, Math.max(0, deadline - Date.now())));
     }

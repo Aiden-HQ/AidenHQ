@@ -60,6 +60,41 @@ test("a token endpoint that never answers reads did not answer", async () => {
   expect((got as Error).message).toBe("Example is unavailable: its token endpoint did not answer after 3 tries");
 });
 
+// A first attempt that uses its whole timeout must leave the next attempt a usable one: the budget keeps a floor for
+// every try after the current one, so a hanging endpoint still gets retried inside the ~18 s sequence. A fake clock keeps
+// this fast (no real waits).
+test("a first attempt that times out leaves the next attempt a usable timeout", async () => {
+  const { v, token } = setup();
+  const upstream = netOf(v);
+  let now = 1_000_000;
+  const realNow = Date.now;
+  const timeouts: number[] = [];
+  let calls = 0;
+  const hanging: NetPolicy = {
+    ...upstream,
+    request: (url, o) => {
+      calls += 1;
+      timeouts.push(o.timeoutMs);
+      if (calls === 1) {
+        now += o.timeoutMs;
+        return Promise.reject(new Error("the request ran past the call's deadline"));
+      }
+      return upstream.request(url, o);
+    },
+  };
+  Date.now = () => now;
+  try {
+    const got = await refresh({ net: hanging, vendor: "Example", wait: noWait }, token).catch((err: unknown) => err);
+    expect(got).not.toBeInstanceOf(Error);
+    expect(got).toMatchObject({ access_token: expect.stringContaining("at-") });
+    expect(calls).toBe(2);
+    // The second try kept the floor, so its own timeout is a real chance to answer rather than the leftover milliseconds.
+    expect(timeouts[1]).toBeGreaterThanOrEqual(1_500);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
 test("a 429 answers one attempt with the current SignInError", async () => {
   const { v, attempt } = setup();
   v.cfg.rateLimit = true;
@@ -111,10 +146,11 @@ test("a refusal after an ambiguous 502 is not a dead grant: it throws, and the s
   expect("refused" in (got200 as object)).toBe(false);
   expect(got200).toBeInstanceOf(SignInUnavailable);
   expect(at200.stats.refresh).toBe(2);
-  // Not yet run out: the ambiguous refusal leaves the stored token serving, and nothing lapses it.
+  // Not yet run out: the ambiguous refusal leaves the stored token serving, and nothing lapses it. (The proactive refresh
+  // is one attempt on an unexpired token, so the store's own count is one, not the two above.)
   store_token(Date.now() + 30_000);
   expect(await creds.get("lightdash")).toMatchObject({ value: issued.access_token });
-  expect(vendor.stats.refresh).toBe(2);
+  expect(vendor.stats.refresh).toBe(1);
   vendor.stop();
 });
 
@@ -135,6 +171,26 @@ test("the credential store names the connection's vendor and surfaces the outage
   const got = await creds.get("lightdash").catch((err: unknown) => err);
   expect((got as Error).message).toBe("Lightdash Cloud is unavailable: its token endpoint answered 502 after 3 tries");
   expect(v.stats.refresh).toBe(3);
+});
+
+// A token still inside the 60 s refresh-ahead window but not yet run out keeps serving through an outage: one attempt,
+// then the stored token, so a caller's deadline is not spent on retries the token does not need.
+test("a proactive refresh of an unexpired token makes one attempt, then keeps serving it", async () => {
+  const { v, net } = setup();
+  v.cfg.failRefresh = 99;
+  const ws = WorkspaceId.parse(randomUUID());
+  const vault = fileVault(mkdtempSync(join(tmpdir(), "ahq-oauth-vault-")));
+  const issued = v.seed();
+  const decl = { title: "Lightdash Cloud", transport: { kind: "mcp", url: `${v.base}/mcp`, auth: { oauth: {} } } };
+  const ownerOf = () => ({ name: "lightdash", manifest: { title: "Lightdash", connections: { lightdash: decl } } });
+  // 30 s left: inside the refresh-ahead window, not yet run out.
+  vault.put(`connections/${ws}/lightdash/default.json`, JSON.stringify({ access_token: issued.access_token, refresh_token: issued.refresh_token, client_id: "client-test", token_endpoint: `${v.base}/token`, expires_at: Date.now() + 30_000, endpoint: decl.transport.url, resource: decl.transport.url, auth: "oauth" }));
+  const query = async () => ({ rows: [{ account: "default", is_default: true }] }) as never;
+  const store = { query, tx: async (fn: (tx: unknown) => Promise<unknown>) => fn({ query }), pool: { query } };
+  const creds = credentialStore({ store: store as never, ws, vault, registry: { ownerOf, modules: new Map() } as unknown as Registry, net, wait: noWait });
+  expect(await creds.get("lightdash")).toMatchObject({ value: issued.access_token });
+  // One attempt, not three: the token did not need the retry sequence.
+  expect(v.stats.refresh).toBe(1);
 });
 
 function netOf(v: ReturnType<typeof oauthServer>): NetPolicy {

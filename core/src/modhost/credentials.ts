@@ -187,7 +187,10 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         try {
           const decl = connOf(connection)?.transport;
           const oauth = decl && (decl.kind === "mcp" || decl.kind === "http") && typeof decl.auth === "object" && "oauth" in decl.auth ? decl.auth.oauth : undefined;
-          next = await refresh({ net: d.net, vendor: vendorOf(connection), ...(d.wait ? { wait: d.wait } : {}) }, t, oauth?.token_in);
+          // A token that has not run out keeps serving through an outage: one attempt, so its ~15 s does not turn into the
+          // whole retry sequence under a caller's deadline. Only a token that has run out waits out the retries.
+          const retry = t.expires_at <= Date.now();
+          next = await refresh({ net: d.net, vendor: vendorOf(connection), ...(d.wait ? { wait: d.wait } : {}), retry }, t, oauth?.token_in);
         } catch (err) {
           // A vendor outage leaves the sign-in alone and is passed on; a token not yet expired is used meanwhile.
           if (!(err instanceof SignInUnavailable)) console.error(`credentials: refreshing ${connection}/${account} failed: ${err instanceof Error ? err.message : String(err)}`);

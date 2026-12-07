@@ -42,9 +42,10 @@ bot is never shared (a bot token is the app's one install in a workspace), so ad
    MCP, read-only (every tool outside the module's read list is refused in
    `modules/github/connections/github-mcp/src/official.ts`), and the code host's: code reaches GitHub only through its
    reviewed push, PR and merge records, as the owner and labelled as AidenHQ (trailer and footer).
-7. **An outage is not a sign-out.** A token refresh the vendor can't answer (502, 503, 504 or a timeout) is retried three
-   times within one ~15 s budget, then reads "<vendor> is unavailable": a 429 and a 4xx refusal are not retried, and an
-   outage never marks the sign-in expired.
+7. **An outage is not a sign-out.** A token refresh that has run out and that the vendor can't answer (502, 503, 504 or a
+   timeout) is retried three times within one ~18 s budget, then reads "<vendor> is unavailable"; a token not yet run out is
+   refreshed with one attempt, then keeps serving, so a caller's deadline isn't spent. A 429 and a 4xx refusal are not
+   retried, and an outage never marks the sign-in expired.
 
 A fresh install shows each vendor with its honest path: "Sign in" where possible, else "Create a small app" with the
 manifest link, with the organisation pre-selected from the email domain when listed. Nothing is required to reach Aiden.

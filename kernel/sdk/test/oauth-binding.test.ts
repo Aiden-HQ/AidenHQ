@@ -11,10 +11,11 @@ const MCP = "https://mcp.acme.example/mcp";
 const REDIRECT = "http://localhost:3121/acme/callback";
 
 /** A vendor whose metadata a test may bend: PRM at the MCP origin, AS metadata and a token endpoint on auth.acme.example.
- *  `failFirst` makes the next N token calls answer 502 before a token; `alwaysDown` answers every token call 502; `failThenRefuse` makes the first 502 and then invalid_grant; `rateLimit` answers 429. */
-function vendor(bend: { issuer?: string | null; authorize?: string; resource?: string; refresh?: Record<string, unknown>; begin?: { failFirst?: number; alwaysDown?: boolean; failThenRefuse?: boolean; rateLimit?: boolean } } = {}) {
+ *  `failFirst` makes the next N token calls answer 502 before a token; `alwaysDown` answers every token call 502; `failThenRefuse` makes the first 502 and then invalid_grant; `rateLimit` answers 429; `stallBody` makes the next N token calls answer 200 whose body read fails (a stalled body ends in the attempt's timeout). */
+function vendor(bend: { issuer?: string | null; authorize?: string; resource?: string; refresh?: Record<string, unknown>; begin?: { failFirst?: number; alwaysDown?: boolean; failThenRefuse?: boolean; rateLimit?: boolean; stallBody?: number } } = {}) {
   let failing = bend.begin?.failFirst ?? 0;
   let refuse = bend.begin?.failThenRefuse ?? false;
+  let stall = bend.begin?.stallBody ?? 0;
   return (async (url: string) => {
     if (url === MCP) return new Response("", { status: 401 });
     if (url.startsWith("https://mcp.acme.example/.well-known/oauth-protected-resource")) return Response.json({ resource: bend.resource ?? MCP, authorization_servers: ["https://auth.acme.example"] });
@@ -24,6 +25,11 @@ function vendor(bend: { issuer?: string | null; authorize?: string; resource?: s
     if (url === "https://auth.acme.example/token") {
       if (bend.begin?.rateLimit) return new Response("slow down", { status: 429 });
       if (bend.begin?.alwaysDown) return new Response("bad gateway", { status: 502 });
+      if (stall > 0) {
+        stall -= 1;
+        // Headers arrive, the JSON body never does: reading it fails, as a stalled body's timeout does.
+        return new Response(new ReadableStream({ start: (c) => c.error(new Error("the body read ran past the deadline")) }), { status: 200, headers: { "content-type": "application/json" } });
+      }
       if (refuse) {
         refuse = false;
         return new Response("bad gateway", { status: 502 });
@@ -55,6 +61,44 @@ describe("oauth binding", () => {
     const unavailable = oauth({ name: "Acme", mcpUrl: MCP, stateDir: down, fetchImpl: vendor({ begin: { alwaysDown: true } }), wait: async () => {} });
     await expect(unavailable.headers()).rejects.toThrow("Acme is unavailable: its token endpoint answered 502 after 3 tries");
     expect(unavailable.status().state).not.toBe("expired");
+  });
+
+  it("a 200 whose body stalls is retried like a 502, then reads '<vendor> is unavailable'", async () => {
+    // The body read is inside the attempt: a stalled first body is an attempt that did not answer, so it retries and succeeds.
+    const waits: number[] = [];
+    const dir = tmp();
+    writeFileSync(join(dir, "token.json"), JSON.stringify({ access_token: "old", refresh_token: "rt-1", expires_at: Date.now() - 1, client_id: "c-1", token_endpoint: "https://auth.acme.example/token", endpoint: MCP, resource: MCP }));
+    let calls = 0;
+    const onceStalled = vendor({ begin: { stallBody: 1 } });
+    const counting = ((url: string, init?: RequestInit) => {
+      if (url === "https://auth.acme.example/token") calls += 1;
+      return onceStalled(url as never, init as never);
+    }) as unknown as typeof fetch;
+    const up = oauth({ name: "Acme", mcpUrl: MCP, stateDir: dir, fetchImpl: counting, wait: async (ms) => void waits.push(ms) });
+    expect(await up.headers()).toMatchObject({ authorization: "Bearer at-1" });
+    expect([calls, waits]).toEqual([2, [300]]);
+    // Every body stalls: the call ends with the vendor's sentence, and the sign-in is not marked expired.
+    const down = tmp();
+    writeFileSync(join(down, "token.json"), JSON.stringify({ access_token: "old", refresh_token: "rt-2", expires_at: Date.now() - 1, client_id: "c-1", token_endpoint: "https://auth.acme.example/token", endpoint: MCP, resource: MCP }));
+    const unavailable = oauth({ name: "Acme", mcpUrl: MCP, stateDir: down, fetchImpl: vendor({ begin: { stallBody: 3 } }), wait: async () => {} });
+    await expect(unavailable.headers()).rejects.toThrow("Acme is unavailable: its token endpoint did not answer after 3 tries");
+    expect(unavailable.status().state).not.toBe("expired");
+  });
+
+  it("an unexpired token inside the refresh-ahead window is refreshed with one attempt, then keeps serving", async () => {
+    // 30 s left: inside the 2-minute proactive window, not yet run out. An outage takes one attempt, not the whole budget.
+    const dir = tmp();
+    writeFileSync(join(dir, "token.json"), JSON.stringify({ access_token: "old", refresh_token: "rt-1", expires_at: Date.now() + 30_000, client_id: "c-1", token_endpoint: "https://auth.acme.example/token", endpoint: MCP, resource: MCP }));
+    const waits: number[] = [];
+    let calls = 0;
+    const down = vendor({ begin: { alwaysDown: true } });
+    const counting = ((url: string, init?: RequestInit) => {
+      if (url === "https://auth.acme.example/token") calls += 1;
+      return down(url as never, init as never);
+    }) as unknown as typeof fetch;
+    const a = oauth({ name: "Acme", mcpUrl: MCP, stateDir: dir, fetchImpl: counting, wait: async (ms) => void waits.push(ms) });
+    expect(await a.headers()).toMatchObject({ authorization: "Bearer old" });
+    expect([calls, waits]).toEqual([1, []]);
   });
 
   it("a 429 is one attempt and never marks the sign-in expired", async () => {

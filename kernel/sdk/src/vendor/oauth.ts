@@ -322,7 +322,9 @@ export function oauth(o: OAuthOptions): Auth {
   };
   const token = () => current();
 
-  async function doRefresh(): Promise<StoredToken> {
+  // `retry`: whether an outage is retried. A token that has not run out is refreshed proactively with one attempt, so a
+  // still-serving token is not held past the caller's deadline; only a token that has run out waits out the retries.
+  async function doRefresh(retry = true): Promise<StoredToken> {
     const t = load();
     const endpoint = t.token_endpoint ?? o.endpoints?.token;
     const clientId = t.client_id ?? o.client?.()?.id;
@@ -342,24 +344,40 @@ export function oauth(o: OAuthOptions): Auth {
     // budget bounds the whole sequence, so a hung endpoint costs one timeout and the caller still gets our sentence.
     // `tried`: an answer after an ambiguous attempt (a 502, 504 or timeout may have been acted on) is not proof a
     // refusal of the grant is final.
-    const { res, tried } = await (async (): Promise<{ res: Response; tried: number }> => {
-      const deadline = Date.now() + RETRY_BUDGET_MS;
+    const waits = retry ? RETRY_WAITS : [];
+    const { res, answer, tried } = await (async (): Promise<{ res: Response; answer: Record<string, unknown>; tried: number }> => {
+      const deadline = Date.now() + (waits.length ? RETRY_BUDGET_MS : 15_000);
       const unanswered = (n: number) => new AuthError(`${o.name} is unavailable: its token endpoint did not answer after ${n} tries`);
       for (let tries = 1; ; tries++) {
         // One budget for the whole sequence: each attempt may use what is left after the waits still owed, so a slow
         // but live answer is kept while a hung endpoint ends in ~15 s rather than 15 s per try.
-        const future = RETRY_WAITS.length - tries;
-        const waitsLeft = RETRY_WAITS.slice(tries - 1).reduce((sum, ms) => sum + ms, 0);
+        const future = waits.length - tries;
+        const waitsLeft = waits.slice(tries - 1).reduce((sum, ms) => sum + ms, 0);
         const left = Math.floor(deadline - Date.now() - waitsLeft - RETRY_ATTEMPT_MIN_MS * future);
         if (left <= 0) throw unanswered(tries - 1);
-        const r = await fetchImpl(endpoint, { method: "POST", body, redirect: "error", headers: { accept: "application/json" }, signal: AbortSignal.timeout(Math.max(1, left)) }).catch(() => undefined);
-        if (r && !VENDOR_DOWN.has(r.status)) return { res: r, tried: tries };
-        const delay = RETRY_WAITS[tries - 1];
-        if (delay === undefined) throw new AuthError(`${o.name} is unavailable: its token endpoint ${r ? `answered ${r.status}` : "did not answer"} after ${tries} tries`);
+        const signal = AbortSignal.timeout(Math.max(1, left));
+        const r = await fetchImpl(endpoint, { method: "POST", body, redirect: "error", headers: { accept: "application/json" }, signal }).catch(() => undefined);
+        // The body read is part of the attempt: a 200 whose body stalls is an endpoint that did not answer (the timeout
+        // aborts the read too), not a refusal. A body that ends and fails to parse is still an answer.
+        let answer: Record<string, unknown> | undefined;
+        let hung = false;
+        if (r && !VENDOR_DOWN.has(r.status)) {
+          try {
+            const raw = (await r.json()) as unknown;
+            answer = raw !== null && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+          } catch (err) {
+            // A body that ended but is not JSON is an answer (it fails to parse); any other read failure, the abort
+            // included, is the endpoint not answering.
+            hung = !(err instanceof SyntaxError);
+            if (!hung) answer = {};
+          }
+        }
+        if (r && !hung && answer) return { res: r, answer, tried: tries };
+        const delay = waits[tries - 1];
+        if (delay === undefined) throw new AuthError(`${o.name} is unavailable: its token endpoint ${r && !hung ? `answered ${r.status}` : "did not answer"} after ${tries} tries`);
         await wait(Math.min(delay, Math.max(0, deadline - Date.now())));
       }
     })();
-    const answer = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     // A reconnect saved a newer grant while this refresh was in flight: its answer, good or bad, is stale.
     if (token() !== t) return token()!;
     let next;
@@ -385,7 +403,7 @@ export function oauth(o: OAuthOptions): Auth {
     return token()!;
   }
 
-  const refresh = (): Promise<StoredToken> => (refreshing ??= doRefresh().finally(() => (refreshing = undefined)));
+  const refresh = (retry = true): Promise<StoredToken> => (refreshing ??= doRefresh(retry).finally(() => (refreshing = undefined)));
 
   /** The vendor's endpoints and scopes: the 401 names its resource metadata (the MCP way), else the well-known paths. */
   async function discover(): Promise<Endpoints> {
@@ -587,7 +605,8 @@ export function oauth(o: OAuthOptions): Auth {
       let access = t.access_token;
       if (t.expires_at && t.expires_at - 120_000 <= Date.now()) {
         try {
-          access = (await refresh()).access_token;
+          // A token that has not run out yet is refreshed proactively: one attempt, so an outage keeps it serving.
+          access = (await refresh(t.expires_at <= Date.now())).access_token;
         } catch (err) {
           // A refused refresh is no reason to drop a token that has not run out and still answers.
           if (status.state === "expired" || t.expires_at <= Date.now()) throw err;
