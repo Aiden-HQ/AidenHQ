@@ -53,7 +53,7 @@ export function PhoneApp({ owner, onSignIn }: { owner: boolean; onSignIn: () => 
   const test = () => {
     setBusy(true);
     setNote("");
-    api.notifyTest("channel-push").then((r) => setNote(r.sent ? "Sent to the devices above. It should arrive on at least one in a moment." : r.reason ?? "Nothing was sent to the devices above: turn notifications on first."), fail).finally(() => setBusy(false));
+    api.notifyTest("channel-push").then((r) => (void reload(), setNote(r.sent ? "Sent to the devices above. It should arrive on at least one in a moment." : r.reason ?? "Nothing was sent to the devices above: turn notifications on first.")), fail).finally(() => setBusy(false));
   };
 
   const here = hereId();

@@ -695,7 +695,7 @@ function boardTools(): OwnerTool[] {
         const r = await c.call("POST", "/api/notify/test", { input: { transport: a.transport } });
         if (fail(r)) return r;
         const t = NotifyTestOut.parse(r);
-        return { text: t.sent ? `Sent through ${a.transport}.` : `Not sent through ${a.transport}: ${t.off ? "not set up yet" : (t.reason ?? "it wasn't delivered")}.`, data: t };
+        return { text: t.sent ? `Sent through ${a.transport}.` : `Not sent through ${a.transport}${t.off ? ": not set up yet" : ""}. The channel's answer is in the data.`, data: t };
       },
     }),
     ownerTool({

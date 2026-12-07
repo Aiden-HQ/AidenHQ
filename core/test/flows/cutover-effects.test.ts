@@ -264,7 +264,7 @@ describe("cutover effects", () => {
   test("messages still queued in the owner channel become owner notices, once", async () => {
     const s = await setup();
     s.mini.insert(KERNEL, "channel_outbox", { id: 7, channel: "slack", from_channel: "telegram", text: "from the other channel", at: "x" });
-    s.mini.insert(NOTIFY, "waiting", { id: 3, msg: JSON.stringify({ kind: "alert", text: "the build is red" }) });
+    s.mini.insert(NOTIFY, "waiting", { id: 3, msg: JSON.stringify({ m: { kind: "alert", text: "the build is red" }, to: "slack", at: 1 }) });
     s.mini.insert(NOTIFY, "waiting", { id: 4, msg: "plain words, not an envelope" });
     for (let i = 0; i < 2; i++) expect(await importObligations(s.ctx)).toMatchObject({ legacy: 3, imported: 3 });
     const told = (await s.w.q("select source_id, body->>'kind' kind, body->>'text' text from events.log where kind = 'notice.owner' order by source_id")).map((r) => [r.source_id, r.kind, r.text]);

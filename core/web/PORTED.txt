@@ -19,8 +19,10 @@ src/markdown.tsx
 src/ModelProvider.tsx
 src/ModuleView.tsx
 src/needs.ts
+src/PhoneApp.tsx
 src/Scheduled.tsx
 src/search.ts
+src/settings.css
 src/SettingsAgents.tsx
 src/SettingsConnections.tsx
 src/SetupFlow.tsx

@@ -11,7 +11,8 @@ const Name = z.object({ name: z.string() });
 
 // Every owed state the plan's state table names, counted where it lives, so verification can compare the totals with
 // what the import stages carried.
-const OWED: { store: string; state: string; sql: string }[] = [
+// `table`: the one an install may never have made (a count of it is then none).
+const OWED: { store: string; state: string; sql: string; table?: string }[] = [
   ...["review", "owner", "approved", "claimed", "unknown"].map((s) => ({ store: "data/kernel/kernel.db", state: `records.${s}`, sql: `select count(*) n from records where state = '${s}'` })),
   { store: "data/kernel/kernel.db", state: "wakes.open", sql: "select count(*) n from wakes where state = 'open'" },
   { store: "data/kernel/kernel.db", state: "wakes.claimed", sql: "select count(*) n from wakes where state = 'claimed'" },
@@ -19,7 +20,7 @@ const OWED: { store: string; state: string; sql: string }[] = [
   { store: "data/kernel/kernel.db", state: "wait_holds", sql: "select count(*) n from wait_holds" },
   { store: "data/kernel/kernel.db", state: "owner_notify.unsent", sql: "select count(*) n from owner_notify where taken is null or taken < (cast(strftime('%s', 'now') as integer) * 1000 - 120000)" },
   // The owner channel's queues: a message still in either is owed to the owner (a sent one is deleted).
-  { store: "data/kernel/kernel.db", state: "channel_outbox", sql: "select count(*) n from channel_outbox" },
+  { store: "data/kernel/kernel.db", state: "channel_outbox", table: "channel_outbox", sql: "select count(*) n from channel_outbox" },
   { store: "data/modules/owner-channel/notify/notify.sqlite", state: "waiting", sql: "select count(*) n from waiting" },
   { store: "data/kernel/kernel.db", state: "summons.claimed", sql: "select count(*) n from summons where state = 'claimed'" },
   { store: "data/kernel/kernel.db", state: "summon_lines.pending", sql: "select count(*) n from summon_lines where state = 'pending'" },
@@ -96,7 +97,9 @@ function jsonCensus(root: string, declares?: (module: string) => readonly string
 function owedCounts(dbs: Map<string, Sqlite>): Owed[] {
   return OWED.flatMap((o) => {
     const db = dbs.get(o.store);
-    return db ? [{ store: o.store, state: o.state, count: db.rows(Count, o.sql)[0]?.n ?? 0 }] : [];
+    if (!db) return [];
+    const absent = o.table !== undefined && !db.tables().includes(o.table);
+    return [{ store: o.store, state: o.state, count: absent ? 0 : (db.rows(Count, o.sql)[0]?.n ?? 0) }];
   });
 }
 
