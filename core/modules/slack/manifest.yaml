@@ -380,6 +380,8 @@ http:
 sources:
   slack:
     connection: slack
+    # Each thread the owner writes to the agent in is its own chat, and the answer goes back in that thread.
+    chats: true
     reads:
       - slack_read_channel
       - slack_read_thread

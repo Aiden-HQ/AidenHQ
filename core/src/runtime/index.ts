@@ -104,7 +104,7 @@ type CoreDeps = {
   apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl" | "jobs" | "renderImage" | "lookup" | "agentsOrgs">;
   sources?: {
     ws: WorkspaceId;
-    loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: { react?: string | undefined; by_entry?: Record<string, string> | undefined } }[];
+    loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: { react?: string | undefined; by_entry?: Record<string, string> | undefined }; chats?: boolean }[];
     calls: SourceCalls;
     vault: Vault;
   };

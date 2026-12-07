@@ -42,7 +42,7 @@ async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reac
     executor,
     sources: {
       loaded: [
-        { module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"], summon: o.reaction === false ? {} : { react: "react", by_entry: { "bot:entry": "other.react_bot" } } },
+        { module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"], ...(o.reaction === false ? {} : { chats: true }), summon: o.reaction === false ? {} : { react: "react", by_entry: { "bot:entry": "other.react_bot" } } },
         // A reaction-less source on a connection that does not attest: its to_agent field must still be stripped.
         ...(o.reaction === false ? [{ module: "plainmail", connection: "plain", decl: testDecl({ name: "plainmail", views: [], reads: {} }), reads: [], summon: {} }] : []),
       ],
@@ -167,6 +167,44 @@ test("the owner's thread is its own chat, the DM's its channel chat, and a later
     expect(await held(`${CONN}|acct|C0TEAM|100.1`)).toEqual(["cc Ada look at this", "again in the first thread"]);
     expect(await held(`${CONN}|acct|C0TEAM|200.2`)).toEqual(["cc Ada and this one"]);
     expect(await held(null)).toEqual(["cc Ada in the DM"]);
+  }));
+
+test("a source that does not declare chats keeps its thread an ordinary task", () =>
+  run({ reaction: false }, async (s) => {
+    // Mail attests the owner and names a thread, but binds no chat to it: the filed entry is the ordinary task.
+    await s.post({ id: "g9", text: "cc Ada please look", owner: true, author: "owner@corp.test", resource: "acct:ada@x", thread: "t9" });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    expect(await s.chats(s.ada)).toEqual([]);
+    expect(await s.tasksOf(s.ada)).toHaveLength(1);
+  }));
+
+test("a colleague's mention on a chat source is an ordinary task, not a chat", () =>
+  run({}, async (s) => {
+    await s.post({ id: "C0TEAM:1", text: "Ada look at this", owner: false, author: "U9", resource: "C0TEAM", thread: "1", to_agent: "ada" });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    expect(await s.chats(s.ada)).toEqual([]);
+    expect(await s.tasksOf(s.ada)).toHaveLength(1);
+  }));
+
+test("the owner's reply in a DM thread opens that thread's chat, apart from the DM's own", () =>
+  run({}, async (s) => {
+    // The DM's top-level line opens the DM's channel chat; the owner's reply inside that message's thread opens the thread's.
+    await s.post({ id: "D1:1", text: "cc Ada start here", owner: true, resource: "D1" });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    // The DM's timeline is the agent's channel chat: the one `agents.chat_task` names, with no conversation of its own.
+    expect(await s.chats(s.ada)).toEqual([{ id: expect.any(String), conversation: null, conversation_channel: null, conversation_thread: null, conversation_url: null }]);
+    await s.post({ id: "D1:2", text: "and in this thread", owner: true, resource: "D1", thread: "1" });
+    await pass(s.w);
+    await until("the follow-up lands", async () => (await s.chats(s.ada)).length === 2 && true, 15_000);
+    const chats = await s.chats(s.ada);
+    expect(chats.map((c) => c.conversation_thread)).toEqual([null, "1"]);
+    expect(chats[1]).toMatchObject({ conversation: `${CONN}|acct|D1|1` });
+    const held = async (thread: string | null) => (await s.w.q("select c.body from core.comments c join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id where t.chat_agent = $1 and t.conversation_thread is not distinct from $2::text order by c.at", [s.ada, thread])).map((r) => String(r.body));
+    expect(await held(null)).toEqual(["cc Ada start here"]);
+    expect(await held("1")).toEqual(["and in this thread"]);
   }));
 
 test("a stranger in a summoned conversation is external", () =>

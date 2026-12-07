@@ -393,6 +393,9 @@ const SourceEntry = z.strictObject({
   // `by_entry`: the reaction for conversations that came in through a named entry point (Slack's `slack:bot`: the instance's bot
   // received it, so only the bot can react), in place of `react`.
   summon: z.strictObject({ react: text.optional(), by_entry: z.record(text, text).optional() }).optional(),
+  // `chats`: a conversation's messages are one chat with the agent, so each source thread (a Slack thread) opens its own chat
+  // and the answer goes back there. A source without it (mail) files an ordinary task, whatever thread its `resource` names.
+  chats: z.boolean().optional(),
 });
 
 // A module's grant on one connection: `read` (its read tools), `write` (reads and writes) or a list of tools; named and

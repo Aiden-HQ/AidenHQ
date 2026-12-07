@@ -4,7 +4,7 @@ import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/i
 import { append, read, type Logged } from "../events/index.ts";
 import { AgentId, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { authorityFor, chatTask, comment, conversationChat, createTask, eventConversation, type W, type WorkDeps } from "../work/index.ts";
+import { authorityFor, comment, conversationChat, createTask, eventConversation, type W, type WorkDeps } from "../work/index.ts";
 import { echoSigned, type ToolResult } from "../writes/index.ts";
 import { route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
 import { reactFor, reactTarget, type LoadedSource, type SourceCalls } from "./pass.ts";
@@ -140,12 +140,17 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   // follows from the claims already open: a held or pending line stays with them, any other goes to triage).
   if ("declined" in r && r.declined) await eventDisposition(tx, ws, e, "refused", "summons are off (the setting `summon`): this message opened no summons", { connection });
   if (r.route === "deliver") return;
-  // Each filed teammate's task gets the line as a comment: the owner's words as the owner's, anyone else's fenced.
+  // Each filed teammate's task gets the line as a comment: the owner's words as the owner's, anyone else's fenced. The
+  // owner's own reply in a thread under a claim opened on its timeline (a DM's top-level message) is that thread's chat, so
+  // it lands there and its answer goes back in the thread rather than onto the timeline the claim was opened on.
   const tasks: TaskId[] = [];
+  const chatty = d.summonOf(connection)?.src.chats === true;
   for (const id of r.filed) {
-    const task = claims.find((c) => c.id === id)?.task;
-    if (!task) continue;
-    const t = TaskId.parse(task);
+    const claim = claims.find((c) => c.id === id);
+    const task = claim?.task;
+    if (!task || !claim) continue;
+    const where = chatty && owner && f.thread !== undefined ? eventConversation(connection, e.body) : undefined;
+    const t = (where ? await conversationChat(w, AgentId.parse(claim.agent), e.actor, where) : undefined) ?? TaskId.parse(task);
     await comment(w, t, { body: lineOf(f, owner), by: e.actor });
     // The filed claim holds the line too, so no other claim's release hands it to triage.
     await tx.query("update core.summon_claims set events = array_append(events, $3::bigint) where workspace_id = $1 and id = $2", [ws, id, e.position.toString()]);
@@ -345,8 +350,12 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
   const events = await eventsAt(tx, ws, c.events);
   const first = events[0];
   const by: Actor = first?.actor ?? { kind: "system" };
-  // The owner's own line opens their chat with the agent; a colleague's mention in a shared channel is an ordinary task.
-  const opened = first?.actor.kind === "connector" && first.actor.attestedOwner === true ? eventConversation(c.connection, first.body) : undefined;
+  // The owner's own line opens their chat with the agent when the source declares chats (Slack): a channel thread is its own
+  // chat, and the DM's main timeline is the agent's channel chat. A colleague's mention, or a source without chats (mail),
+  // is an ordinary task. The chat comes from the event's own body, so a reply threaded under the DM's top-level message opens
+  // that thread's chat even though the claim's conversation stays the DM's.
+  const sum = d.summonOf(c.connection);
+  const opened = sum?.src.chats && first?.actor.kind === "connector" && first.actor.attestedOwner === true ? eventConversation(c.connection, first.body) : undefined;
   const reuse = await tx.query(
     `select t.id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
      where m.workspace_id = $1 and m.marker = $2 and t.assignee_agent_id = $3 and t.status in ('open', 'waiting_owner') limit 1`,

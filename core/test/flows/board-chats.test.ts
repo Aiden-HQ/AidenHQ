@@ -82,6 +82,21 @@ test("chats are listed a page at a time, and a reassigned chat follows its agent
   expect((await x.q("select chat_agent from core.tasks where id = $1", [made[0]]))[0]?.chat_agent).toBe(other);
 });
 
+test("a thread chat does not move to an agent that already has that thread's chat", async () => {
+  const x = (w = await boardWorld());
+  const helper = await x.agent("helper");
+  const other = await x.agent("other");
+  const a = await newChat(x, "helper", "one");
+  const b = await newChat(x, "other", "two");
+  const thread = (id: string, key: string) =>
+    x.q("update core.tasks set chat_agent = $2, conversation = $4, conversation_channel = 'C0TEAM', conversation_thread = $3 where id = $1", [id, key, "1712345678.123456", "slack|acct|C0TEAM|1712345678.123456"]);
+  await thread(a, helper);
+  await thread(b, other);
+  // The unique index keeps one chat per conversation per agent: the move is refused, and neither chat changed.
+  expect((await x.call("POST", "/api/tasks/:id/assign", { params: { id: a }, input: { to: other } })).body).toMatchObject({ code: "chat_taken" });
+  expect((await x.q("select id, chat_agent from core.tasks where id = any($1::uuid[]) order by id", [[a, b]])).map((r) => r.chat_agent).sort()).toEqual([helper, other].sort());
+});
+
 test("starting a chat is once per request, and an open chat is no idle work", async () => {
   const x = (w = await boardWorld());
   await x.agent("helper");
