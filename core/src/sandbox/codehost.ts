@@ -40,6 +40,13 @@ const API = "https://api.github.com";
 const LOOKUP_MS = 10 * 60_000;
 // A cached installation token is used until this long before GitHub expires it.
 const TOKEN_SLACK_MS = 5 * 60_000;
+/** A private key whose line breaks a single-line paste box took out (`-----BEGIN … KEY----- MIIE… -----END … KEY-----` on one line) put back in PEM's 64-character lines. */
+function wholePem(key: string): string {
+  const m = /-----BEGIN ([A-Z ]+)-----([\s\S]*?)-----END \1-----/.exec(key);
+  const body = m?.[2]?.replace(/\s+/g, "");
+  if (!m || !body || !/^[A-Za-z0-9+/]+=*$/.test(body)) return key;
+  return `-----BEGIN ${m[1]}-----\n${body.match(/.{1,64}/g)?.join("\n") ?? body}\n-----END ${m[1]}-----\n`;
+}
 const b64url = (v: unknown) => Buffer.from(typeof v === "string" ? v : JSON.stringify(v)).toString("base64url");
 
 /** RS256 App JWT: issued 60 s in the past (clock drift), valid 9 minutes (GitHub's cap is 10). */
@@ -84,7 +91,7 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     const key = secret(names.key);
     if (!id && !key) throw new NotSetUp(`the ${names.label} is not set up: its id or key is missing`);
     if (!id || !/^[0-9]{1,12}$/.test(id) || !key?.includes("PRIVATE KEY")) throw new Error(`the ${names.label}'s id or key in the vault is not usable`);
-    return { id, key };
+    return { id, key: wholePem(key) };
   };
   const call = async (method: string, path: string, auth: string, body?: unknown) => {
     const res = await fetchImpl(`${api}${path}`, {
