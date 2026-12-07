@@ -62,6 +62,8 @@ export const tasksApi = {
   reopen: (id: string) => kernel.post(path`/api/tasks/${id}/reopen`),
   /** Answers what it replaced: Undo is one more plan with `undo`. */
   plan: (id: string, p: TaskPlan) => kernel.post<Planned>(path`/api/tasks/${id}/plan`, p),
+  /** The owner's tasks of one bucket, in the order they rank: first on top. */
+  order: (ids: string[]) => kernel.post(path`/api/board/order`, { ids } satisfies In<typeof C.TaskOrder>),
   merge: (id: string, into: string) => kernel.post(path`/api/tasks/${id}/merge`, { into }),
   read: (id: string) => kernel.post(path`/api/tasks/${id}/read`),
   retry: (id: string) => kernel.post(path`/api/tasks/${id}/retry`),

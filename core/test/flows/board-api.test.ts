@@ -647,6 +647,7 @@ test("every route's output parses with its contract", async () => {
     ["/api/writes", {}],
     ["/api/writes/:id", { params: { id: write } }],
     ["/api/costs", {}],
+    ["/api/costs/top", { input: { model: "m/one" } }],
     ["/api/flow", {}],
     ["/api/attempts/:id", { params: { id: attempt } }],
     ["/api/why", { input: { q: "x" } }],
@@ -672,6 +673,24 @@ test("every route's output parses with its contract", async () => {
   expect((await x.call("GET", "/api/attempts/:id", { params: { id: attempt } })).body).toMatchObject({ agent: { key: "mailer" }, usd: 0.25, writes: [{ connection: "chat", tool: "send" }] });
   expect((await x.call("GET", "/api/flow")).body).toMatchObject({ journeys: [{ task: { id: task }, attempts: 1 }] });
   expect((await x.call("GET", "/api/agents/:key", { params: { key: "mailer" } })).body).toMatchObject({ profile: { key: "mailer", state: "waiting" }, grants: expect.arrayContaining([expect.objectContaining({ id: "chat", tools: [expect.objectContaining({ name: "send", granted: true })] })]) });
+});
+
+test("order ranks the owner's tasks of one bucket, and the board reads them in that order", async () => {
+  const x = await open();
+  const made = async (title: string, bucket = "today") => z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title, assignee: "me", bucket } })).body).id;
+  const [a, b, c] = [await made("First"), await made("Second"), await made("Third")];
+  const inToday = async () => z.object({ buckets: z.object({ today: z.array(z.object({ id: z.string() })) }) }).parse((await x.call("GET", "/api/board")).body).buckets.today.map((t) => t.id);
+  expect((await x.call("POST", "/api/board/order", { input: { ids: [c, a, b] } })).status).toBe(200);
+  expect(await inToday()).toEqual([c, a, b]);
+  expect((await x.call("POST", "/api/board/order", { input: { ids: [b, c, a] } })).status).toBe(200);
+  expect(await inToday()).toEqual([b, c, a]);
+  expect(await x.q("select count(*)::int as n from events.log where kind = 'task.planned' and task_id = $1", [a])).toEqual([{ n: 3 }]);
+  // One bucket, the owner's tasks, each listed once.
+  const other = await made("Elsewhere", "later");
+  expect((await x.call("POST", "/api/board/order", { input: { ids: [a, other] } })).body).toMatchObject({ code: "bad_order" });
+  expect((await x.call("POST", "/api/board/order", { input: { ids: [a, a] } })).body).toMatchObject({ code: "bad_order" });
+  expect((await x.call("POST", "/api/board/order", { input: { ids: [a, randomUUID()] } })).body).toMatchObject({ code: "not_found" });
+  expect(await inToday()).toEqual([b, c, a]);
 });
 
 test("plan, merge, read, snooze, seen and search from the Board", async () => {

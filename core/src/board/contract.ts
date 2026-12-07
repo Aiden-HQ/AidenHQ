@@ -78,6 +78,8 @@ export const TaskEdit = z.object({
   // `provider`: the model provider the pick belongs to; on another provider the task runs on its agent's own pick.
   executor: z.object({ model: z.string().min(1).max(200).optional(), effort: z.string().regex(/^[a-z]{1,20}$/).optional(), provider: z.enum(["openrouter", "chatgpt", "claude"]).optional() }).nullable().optional(),
 });
+/** The owner's tasks of one bucket in the order they are to rank, first on top. */
+export const TaskOrder = z.object({ ids: z.array(z.uuid()).min(1).max(1000) });
 export const TaskMerge = z.object({ into: z.uuid() });
 
 // --- Home (Task 7) ---
@@ -520,6 +522,10 @@ export const LedgerPeriod = z.object({ usd: z.number(), calls: z.number(), prev:
 export const CostLedger = z.object({
   from: At,
   to: At,
+  /** How `series` is cut: by the hour (`YYYY-MM-DDTHH`) or the day (`YYYY-MM-DD`), in the owner's zone. */
+  bucket: z.enum(["hour", "day"]),
+  /** The first and last slot the window touches, cut like `series`: the chart draws every slot between them. */
+  span: z.object({ from: z.string(), to: z.string() }),
   overview: z.object({
     today: LedgerPeriod,
     week: LedgerPeriod,
@@ -536,6 +542,17 @@ export const CostLedger = z.object({
   series: z.array(z.object({ t: z.string(), model: z.string(), usd: z.number(), calls: z.number() })),
 });
 export type CostLedger = z.infer<typeof CostLedger>;
+/** The window of a Costs read: the last `days`, or `from` to `to` (a custom range, at most as long as spend is kept). */
+export const CostsWindow = z.object({ days: z.coerce.number().int().min(1).optional(), from: z.iso.datetime().optional(), to: z.iso.datetime().optional(), bucket: z.enum(["hour", "day"]).optional() });
+/** Where one agent's or model's spend went: split by model (an agent) or by agent (a model), its costliest tasks and runs, and the part no task claims. */
+export const CostTop = z.object({
+  total: LedgerMetrics,
+  split: z.array(LedgerMetrics.extend({ name: z.string() })),
+  tasks: z.array(z.object({ task: TaskRef, agent: z.string().nullable(), usd: z.number(), calls: z.number() })),
+  runs: z.array(z.object({ run: Id, agent: z.string().nullable(), first: At, usd: z.number(), calls: z.number() })),
+  noTask: z.number(),
+});
+export type CostTop = z.infer<typeof CostTop>;
 
 // --- Flow (journeys only) ---
 export const Journey = z.object({

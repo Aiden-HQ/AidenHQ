@@ -75,9 +75,9 @@ function TaskFilters({ filters, onChange, board }: { filters: Filters; onChange:
   );
 }
 
-const TaskKeys = ({ columns, later }: { columns: readonly string[]; later: boolean }) => (
+const TaskKeys = ({ columns, later, ranks }: { columns: readonly string[]; later: boolean; ranks: boolean }) => (
   <span className="tk-keys" aria-label="Keys">
-    {hintOf(columns, later).map(([k, what]) => <span key={k}>{k.split(" ").map((x) => <Kbd key={x}>{x}</Kbd>)} {what}</span>)}
+    {hintOf(columns, later, ranks).map(([k, what]) => <span key={k}>{k.split(" ").map((x) => <Kbd key={x}>{x}</Kbd>)} {what}</span>)}
   </span>
 );
 
@@ -275,11 +275,20 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
   const columns = tab === "mine" ? SECTIONS.map((s) => s.name) : tab === "all" ? BUCKETS.map((b) => BUCKET_NAMES[b]) : [];
   const owned = (c: Card) => c.assignee === "me";
 
-  const act = (action: Exclude<TaskAction, "down" | "up">, id: string, anchor: HTMLElement | null) => {
+  const act = (action: Exclude<TaskAction, "down" | "up" | "left" | "right">, id: string, anchor: HTMLElement | null) => {
+    if (action === "showDone") return void (tab === "all" && setShowDone((x) => !x));
     const c = cardOf(id);
     if (!c) return;
     if (action === "open") return (setAt(id), setOpen(id));
+    if (action === "page") return void (location.hash = `#/t/${c.identifier}`);
     if (!assignable(c)) return;
+    if (action === "rankUp" || action === "rankDown") return nudge(c, action === "rankUp" ? -1 : 1);
+    if (action === "merge" && owned(c)) {
+      // The merge picker lives in the task's drawer: open it there.
+      setAt(id);
+      setOpen(id);
+      return void requestAnimationFrame(() => requestAnimationFrame(() => [...document.querySelectorAll<HTMLButtonElement>(".tasks-drawer button[aria-haspopup=menu]")].find((b) => b.textContent?.startsWith("Merge"))?.click()));
+    }
     if (action === "done") return void t.actions.done(c);
     if (action === "dismiss") return void t.actions.dismiss(c);
     const chip = open ? document.querySelector<HTMLElement>(".tasks-drawer .ap-trigger, .tasks-drawer .tk-acts") : anchor?.querySelector<HTMLElement>(".ap-trigger, .ap-assign, .ap-plus");
@@ -292,12 +301,21 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
     const into = tab === "mine" ? SECTIONS.find((s) => s.name === col)?.into : BUCKETS.find((b) => BUCKET_NAMES[b] === col);
     if (into && (tab === "all" ? !board.buckets[into].some((x) => x.id === id) : SECTIONS.find((s) => s.name === col)?.id !== sectionOf(board.buckets, id))) void t.actions.move(c, into);
   };
+  /** The row in the next column over, at about the same height: the first column that has any. Left and right never wrap. */
+  const hop = (id: string, dir: -1 | 1): string | null => {
+    const cols = blocks.filter((b) => (mode === "board" ? !phoneBoard || b.id === onCol : !collapsed.has(b.id))).map(shown);
+    const from = cols.findIndex((c) => c.some((x) => x.id === id));
+    if (from < 0) return null;
+    const row = cols[from]!.findIndex((x) => x.id === id);
+    for (let i = from + dir; i >= 0 && i < cols.length; i += dir) if (cols[i]!.length) return cols[i]![Math.min(row, cols[i]!.length - 1)]!.id;
+    return null;
+  };
   const setAtKey = (id: string) => {
     setAt(id);
     if (open) setOpen(id);
     if (phoneBoard) setPhoneCol(blocks.find((b) => cardsIn(b).some((c) => c.id === id))?.id ?? onCol);
   };
-  useTaskKeys({ rows: rows.map((c) => c.id), at, setAt: setAtKey, act, columns, toColumn, drawer: !!open }, !creating);
+  useTaskKeys({ rows: rows.map((c) => c.id), at, setAt: setAtKey, act, columns, toColumn, hop: mode === "board" ? hop : undefined, drawer: !!open }, !creating);
   // The page's own keys: / searches, C or N starts a new task.
   useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -405,16 +423,41 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
     </div>
   );
 
-  // A card dropped on a column plans it there; Mine's Upcoming asks for the day.
-  const drop = (id: string, to: string, header: HTMLElement) => {
+  // The bucket a column's cards keep an order in, when they have one: All's buckets, and Mine's New, Today and Later (Upcoming
+  // mixes buckets, so it has no order of its own).
+  const bucketOfColumn = (col: string): Bucket | undefined => (tab === "all" ? BUCKETS.find((b) => b === col) : tab === "mine" && col !== "upcoming" ? SECTIONS.find((s) => s.id === col)?.into : undefined);
+  /** Every task the column ranks, as the board holds them (a filter hides some, which keep their places). */
+  const rankedIn = (col: string): Card[] => (tab === "mine" ? cardsOf(board.buckets, col as Section) : board.buckets[col as Bucket]);
+  /** The ranked list with `id` taken out and put before `before` (last when null or not in the list, after the last card on screen). */
+  const placed = (col: string, id: string, before: string | null): string[] => {
+    const rest = rankedIn(col).map((x) => x.id).filter((x) => x !== id);
+    const seen = blocks.find((b) => b.id === col);
+    const lastShown = seen ? shown(seen).filter((x) => x.id !== id).at(-1)?.id : undefined;
+    const i = before ? rest.indexOf(before) : lastShown ? rest.indexOf(lastShown) + 1 : rest.length;
+    rest.splice(i < 0 ? rest.length : i, 0, id);
+    return rest;
+  };
+  /** Ranks `c` one place up or down among the cards on screen in its column. */
+  const nudge = (c: Card, by: -1 | 1) => {
+    const b = blocks.find((x) => cardsIn(x).some((k) => k.id === c.id));
+    const into = b && bucketOfColumn(b.id);
+    if (!b || !into || !owned(c)) return;
+    const on = shown(b);
+    const peer = on[on.findIndex((k) => k.id === c.id) + by];
+    if (peer) void t.actions.place(c, into, placed(b.id, c.id, by < 0 ? peer.id : on[on.indexOf(peer) + 1]?.id ?? null));
+  };
+  // A card dropped on a column plans it there, between the cards where it lands; Mine's Upcoming asks for the day.
+  const drop = (id: string, to: string, header: HTMLElement, before: string | null | undefined) => {
     const c = BUCKETS.flatMap((b) => board.buckets[b]).find((x) => x.id === id);
     if (!c) return;
-    if (tab === "mine") {
-      if (to === sectionOf(board.buckets, id)) return;
-      if (to === "upcoming") return setLater({ card: c, anchor: header, noSomeday: true });
-      const into = SECTIONS.find((s) => s.id === to)?.into;
-      if (into) void t.actions.move(c, into);
-    } else if (BUCKETS.includes(to as Bucket) && !board.buckets[to as Bucket].some((x) => x.id === id)) void t.actions.move(c, to as Bucket);
+    const into = bucketOfColumn(to);
+    // Among other cards the drop ranks; into an empty column, or a column with no order, it is only a move.
+    const ranked = into !== undefined && before !== undefined && rankedIn(to).some((x) => x.id !== id);
+    const here = tab === "mine" ? to === sectionOf(board.buckets, id) : !!into && board.buckets[into].some((x) => x.id === id);
+    if (here) return ranked && into ? void t.actions.place(c, into, placed(to, id, before)) : undefined;
+    if (tab === "mine" && to === "upcoming") return setLater({ card: c, anchor: header, noSomeday: true });
+    if (!into) return;
+    void (ranked ? t.actions.place(c, into, placed(to, id, before)) : t.actions.move(c, into));
   };
   const carried = board.buckets.today.filter((c) => c.carried);
   const boardView = (
@@ -433,6 +476,7 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
       onFlip={flip}
       limit={BOARD_ROWS}
       onDrop={tab === "delegated" ? undefined : drop}
+      ranks={(col) => !!bucketOfColumn(col)}
       card={(c) =>
         tab === "delegated" ? (
           <BoardCard key={c.id} c={c as WorkCard} board={board} active={at === c.id} onOpen={() => (setAt(c.id), setOpen(c.id))} onAssign={onAssign} assigning={assigning?.card.id} onRetry={() => void t.actions.retry(c)} />
@@ -469,7 +513,7 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
           {mobile && search}
           <TaskFilters filters={filters} onChange={setFilters} board={board} />
           <span className="spacer" />
-          {!mobile && <TaskKeys columns={columns} later={tab !== "delegated"} />}
+          {!mobile && <TaskKeys columns={columns} later={tab !== "delegated"} ranks={tab !== "delegated"} />}
         </div>
         {found.note && <p className="search-note">{NOTE_TEXT[found.note]}</p>}
       </header>

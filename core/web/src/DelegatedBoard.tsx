@@ -1,7 +1,7 @@
 // The Board layout of Tasks (Tasks.tsx): a view's sections as columns, one card per task. Delegated's cards sit in the kernel's
 // lane; Mine's and All's are the owner's own, dragged between columns. A card shows the one line its state needs, and a click
 // opens the same drawer as a list row. The assignee on a card is the control that hands the task on (AssignPicker.tsx).
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { AssignTrigger } from "./AssignTrigger";
 import type { Board, Card, WorkCard } from "./kernel-tasks";
 import { assignable, filerOf, personOf, progressOf, shortName, sourceOf, waitingOf } from "./own-tasks";
@@ -116,8 +116,18 @@ export function MineCard({ c, board, active, onOpen, onAssign, assigning, onDone
 
 export type Column<C> = { id: string; name: string; cards: C[]; hint?: string; /** Quick add, under the header. */ add?: React.ReactNode; /** Above the cards (Today's carried-over bar). */ note?: React.ReactNode };
 
-/** A view's sections as columns, in the list's order (one at a time on a phone, picked from the tabs). `onDrop` lets cards be dragged between them. */
-export function BoardColumns<C extends Card>({ columns, phone, onPhone, narrowed, expanded, onFlip, limit, card, onDrop }: {
+/** Where a dragged card would land among a column's cards: before the card whose id is `before`, or last (null). */
+const placeIn = (e: React.DragEvent<HTMLElement>): string | null => {
+  const over = (e.target as HTMLElement).closest<HTMLElement>("[data-row]");
+  if (!over) return null;
+  const r = over.getBoundingClientRect();
+  if (e.clientY < r.top + r.height / 2) return over.dataset.row ?? null;
+  return (over.nextElementSibling as HTMLElement | null)?.closest<HTMLElement>("[data-row]")?.dataset.row ?? null;
+};
+
+/** A view's sections as columns, in the list's order (one at a time on a phone, picked from the tabs). `onDrop` lets cards be dragged between them
+ * and, in a column `ranks` names, to a place among its cards. */
+export function BoardColumns<C extends Card>({ columns, phone, onPhone, narrowed, expanded, onFlip, limit, card, onDrop, ranks }: {
   columns: Column<C>[];
   /** The column a phone shows now (tasks.css, one at a time below 861px), owned by the page so J/K can move it with the
    * selection and the keys never act on a card in a hidden column. */
@@ -128,11 +138,15 @@ export function BoardColumns<C extends Card>({ columns, phone, onPhone, narrowed
   onFlip: (id: string) => void;
   limit: number;
   card: (c: C) => React.ReactNode;
-  /** A dragged card's id landed on this column; `at` is the column's header, where a follow-up question can open. */
-  onDrop?: (card: string, to: string, at: HTMLElement) => void;
+  /** A dragged card's id landed on this column; `at` is the column's header, where a follow-up question can open. `before`: the card it was dropped above (null: last), only in a ranked column. */
+  onDrop?: (card: string, to: string, at: HTMLElement, before: string | null | undefined) => void;
+  /** Whether cards in this column keep an order the owner sets by dropping between them. */
+  ranks?: (column: string) => boolean;
 }) {
   const on = columns.some((c) => c.id === phone) ? phone : columns[0]?.id;
   const [over, setOver] = useState<string | null>(null);
+  // The gap a drag is over in a ranked column: before this card, or at the end (null).
+  const [gap, setGap] = useState<string | null | undefined>(undefined);
   return (
     <>
       <nav className="aw-phone-tabs" role="tablist" aria-label="Columns">
@@ -151,9 +165,9 @@ export function BoardColumns<C extends Card>({ columns, phone, onPhone, narrowed
               key={id}
               className={`aw-lane l-${id}${id === on ? " on" : ""}${over === id ? " over" : ""}`}
               aria-label={name}
-              onDragOver={onDrop && ((e) => (e.preventDefault(), setOver(id)))}
-              onDragLeave={onDrop && ((e) => !e.currentTarget.contains(e.relatedTarget as Node) && setOver(null))}
-              onDrop={onDrop && ((e) => (e.preventDefault(), setOver(null), onDrop(e.dataTransfer.getData("text/plain"), id, e.currentTarget.querySelector<HTMLElement>(".aw-lane-h")!)))}
+              onDragOver={onDrop && ((e) => (e.preventDefault(), setOver(id), setGap(ranks?.(id) ? placeIn(e) : undefined)))}
+              onDragLeave={onDrop && ((e) => !e.currentTarget.contains(e.relatedTarget as Node) && (setOver(null), setGap(undefined)))}
+              onDrop={onDrop && ((e) => (e.preventDefault(), setOver(null), setGap(undefined), onDrop(e.dataTransfer.getData("text/plain"), id, e.currentTarget.querySelector<HTMLElement>(".aw-lane-h")!, ranks?.(id) ? placeIn(e) : undefined)))}
             >
               <header className="aw-lane-h">
                 <h2>{name}</h2>
@@ -163,7 +177,19 @@ export function BoardColumns<C extends Card>({ columns, phone, onPhone, narrowed
               {add}
               {note}
               <div className="aw-cards">
-                {cards.length ? (cut ? cards.slice(0, limit) : cards).map(card) : <p className="aw-empty-lane">{narrowed ? "No matches." : "Nothing here."}</p>}
+                {cards.length ? (
+                  <>
+                    {(cut ? cards.slice(0, limit) : cards).map((c) => (
+                      <Fragment key={c.id}>
+                        {over === id && gap === c.id && <div className="aw-gap" aria-hidden />}
+                        {card(c)}
+                      </Fragment>
+                    ))}
+                    {over === id && gap === null && <div className="aw-gap" aria-hidden />}
+                  </>
+                ) : (
+                  <p className="aw-empty-lane">{narrowed ? "No matches." : "Nothing here."}</p>
+                )}
               </div>
               {cut && <button type="button" className="aw-more" onClick={() => onFlip(id)}>Show all {cards.length}</button>}
               {expanded.has(id) && !narrowed && cards.length > limit && <button type="button" className="aw-more" onClick={() => onFlip(id)}>Show fewer</button>}

@@ -1,23 +1,52 @@
 // Agents › Costs (#/agents/costs): what the model calls cost, from the kernel's spend ledger. Overview (today, 7 and 30 days against the
-// period before, the install's spend limits), spend over time by model, and by agent. The range is `?days=` in the address.
+// period before, the install's spend limits), spend over time by model (by the hour or the day), by model and by agent; picking a model
+// or an agent shows where its money went (its costliest tasks and runs). The range (24 hours to a custom From and To), the grouping and
+// the pick are in the address: `?range=7d&bucket=hour&agent=<id>`.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { SignInRequired } from "./kernel";
-import { agentsApi, type CostLedger } from "./kernel-agents";
+import { agentsApi, type CostLedger, type CostsQuery, type CostTop } from "./kernel-agents";
 import { Segmented } from "./ui";
 import { usdTotal as usd } from "./format";
 
 type Period = CostLedger["overview"]["today"];
-const RANGES = [["7", "7 days"], ["14", "14 days"], ["30", "30 days"]] as const;
+const RANGES = [["24h", "24 hours"], ["7d", "7 days"], ["14d", "14 days"], ["30d", "30 days"], ["custom", "Custom"]] as const;
 type Range = (typeof RANGES)[number][0];
+const DAYS: Record<Exclude<Range, "custom">, number> = { "24h": 1, "7d": 7, "14d": 14, "30d": 30 };
+const DAY = 86_400_000;
+const ymd = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+/** What the address holds: the range, a custom range's UTC days (both inclusive), the series' grouping and the one agent or model picked. */
+interface View { range: Range; from: string; to: string; bucket: "hour" | "day" | null; agent: string | null; model: string | null }
 const compact = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k` : String(Math.round(n)));
 const pct = (x: number) => (x > 0 && x < 0.005 ? "<1%" : `${Math.round(x * 100)}%`);
 const short = (model: string) => model.replace(/^openrouter\//, "").split("/").pop()!.replace(/^~/, "");
 
-const rangeOf = (): Range => {
-  const d = new URLSearchParams(location.hash.split("?")[1] ?? "").get("days");
-  return RANGES.find(([k]) => k === d)?.[0] ?? "7";
+function readHash(): View {
+  const q = new URLSearchParams(location.hash.split("?")[1] ?? "");
+  // `days=7` is how an older link names a range.
+  const range = RANGES.find(([k]) => k === q.get("range"))?.[0] ?? RANGES.find(([k]) => k !== "custom" && DAYS[k] === Number(q.get("days")))?.[0] ?? "7d";
+  const b = q.get("bucket");
+  return { range, from: q.get("from") ?? ymd(Date.now() - 6 * DAY), to: q.get("to") ?? ymd(Date.now()), bucket: b === "hour" || b === "day" ? b : null, agent: q.get("agent"), model: q.get("model") };
+}
+function writeHash(v: View) {
+  const q = new URLSearchParams({ range: v.range });
+  if (v.range === "custom") (q.set("from", v.from), q.set("to", v.to));
+  if (v.bucket) q.set("bucket", v.bucket);
+  if (v.agent) q.set("agent", v.agent);
+  else if (v.model) q.set("model", v.model);
+  history.replaceState(null, "", `#/agents/costs?${q}`);
+}
+/** The window the kernel is asked for; a custom range is whole UTC days, its end cut to now by the kernel. */
+const queryOf = (v: View): CostsQuery => {
+  const bucket = v.bucket ? { bucket: v.bucket } : {};
+  if (v.range !== "custom") return { days: DAYS[v.range], ...bucket };
+  const from = Date.parse(`${v.from}T00:00:00Z`);
+  const to = Date.parse(`${v.to}T00:00:00Z`) + DAY;
+  return Number.isFinite(from) && Number.isFinite(to) && to > from ? { from: new Date(from).toISOString(), to: new Date(to).toISOString(), ...bucket } : { days: 7 };
 };
+/** The span an hourly series can cover, and the longest a range reaches back (the days spend is kept). */
+const HOURLY_MAX = 7 * DAY;
+const KEPT_DAYS = 62;
 
 /** Up or down against the period before, as words: costs going up are worth a look, not an alarm. */
 function Delta({ cur, prev, vs }: { cur: number; prev: number | null; vs: string }) {
@@ -38,10 +67,19 @@ const colourOf = (order: string[]) => (model: string) => (order.indexOf(model) >
 const seriesKey = (order: string[], model: string) => (order.indexOf(model) >= 0 && order.indexOf(model) < SLOTS ? model : "Other");
 
 export function CostsView({ onSignIn }: { onSignIn: () => void }) {
-  const [range, setRange] = useState<Range>(rangeOf);
-  // The ledger with the range it was read for: a range whose read failed or is under way never shows another range's figures.
-  const [got, setGot] = useState<{ range: Range; d: CostLedger } | null>(null);
-  const d = got?.range === range ? got.d : null;
+  const [view, setView] = useState<View>(readHash);
+  const set = (patch: Partial<View>) => setView((v) => { const next = { ...v, ...patch }; writeHash(next); return next; });
+  // Back from a run page (or a pasted link) lands here with the state in the address.
+  useEffect(() => {
+    const on = () => location.hash.startsWith("#/agents/costs") && setView(readHash());
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
+  const query = queryOf(view);
+  const key = JSON.stringify(query);
+  // The ledger with the window it was read for: a window whose read failed or is under way never shows another's figures.
+  const [got, setGot] = useState<{ key: string; d: CostLedger } | null>(null);
+  const d = got?.key === key ? got.d : null;
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const latest = useRef(0);
@@ -49,8 +87,8 @@ export function CostsView({ onSignIn }: { onSignIn: () => void }) {
     const n = ++latest.current;
     setLoading(true);
     try {
-      const r = await agentsApi.costs(Number(range));
-      if (n === latest.current) (setGot({ range, d: r }), setError(""));
+      const r = await agentsApi.costs(JSON.parse(key) as CostsQuery);
+      if (n === latest.current) (setGot({ key, d: r }), setError(""));
     } catch (e) {
       if (n !== latest.current) return;
       if (e instanceof SignInRequired) onSignIn();
@@ -58,18 +96,33 @@ export function CostsView({ onSignIn }: { onSignIn: () => void }) {
     } finally {
       if (n === latest.current) setLoading(false);
     }
-  }, [range, onSignIn]);
+  }, [key, onSignIn]);
   useEffect(() => void load(), [load]);
-  const pick = (r: Range) => (setRange(r), history.replaceState(null, "", `#/agents/costs?days=${r}`));
+  const span = d ? Date.parse(d.to) - Date.parse(d.from) : 0;
+  const drill = useRef<HTMLElement>(null);
+  const focus = view.agent ? { agent: view.agent } : view.model ? { model: view.model } : null;
+  const open = (patch: { agent?: string; model?: string }) => {
+    set({ agent: patch.agent ?? null, model: patch.model ?? null });
+    requestAnimationFrame(() => drill.current?.scrollIntoView?.({ behavior: matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }));
+  };
+  const subtitle = (view.range === "custom" ? "UTC days, both inclusive. " : "") + "What each model call cost, from the ledger of every call your agents made.";
   return (
     <main className="page wide costs-page">
       <header className="page-head cost-head-bar">
         <div className="cost-title">
           <h1>Costs</h1>
-          <p className="page-sub">What each model call cost, from the ledger of every call your agents made.</p>
+          <p className="page-sub">{subtitle}</p>
         </div>
         <div className="cost-controls">
-          <Segmented label="Range" value={range} onChange={pick} options={RANGES} />
+          <Segmented label="Range" value={view.range} onChange={(range) => set({ range, bucket: null })} options={RANGES} />
+          {view.range === "custom" && (
+            <div className="cost-dates">
+              <input aria-label="From (UTC)" type="date" value={view.from} max={view.to} min={ymd(Date.now() - (KEPT_DAYS - 1) * DAY)} onChange={(e) => e.target.value && set({ from: e.target.value })} />
+              <span aria-hidden>to</span>
+              <input aria-label="To (UTC, inclusive)" type="date" value={view.to} min={view.from} max={ymd(Date.now())} onChange={(e) => e.target.value && set({ to: e.target.value })} />
+            </div>
+          )}
+          <Segmented label="Group by" value={d?.bucket ?? "day"} onChange={(bucket) => set({ bucket })} options={[["hour", "By hour"], ["day", "By day"]]} disabled={span > HOURLY_MAX} />
           <button className="btn" onClick={() => void load()} disabled={loading}>{loading ? "Refreshing…" : "Refresh"}</button>
         </div>
       </header>
@@ -84,10 +137,14 @@ export function CostsView({ onSignIn }: { onSignIn: () => void }) {
               <h2 id="cost-time">Spend over time, by model</h2>
               <p className="cost-range-total"><strong>{usd(d.totals.usd)}</strong> in this range · {compact(d.totals.calls)} calls</p>
             </div>
-            <TimeChart d={d} days={Number(range)} />
+            <TimeChart d={d} />
+            <ModelTable d={d} focus={view.model} onOpen={(model) => open({ model })} />
           </section>
-          <AgentTable d={d} />
+          <AgentTable d={d} focus={view.agent} onOpen={(agent) => open({ agent })} />
           <TaskTable d={d} />
+          <section ref={drill} className="cost-drill-anchor">
+            {focus && <Drill key={JSON.stringify(focus)} query={query} focus={focus} label={view.agent ? (d.agents.find((a) => a.agentId === view.agent)?.name ?? "This agent") : short(view.model!)} onClose={() => set({ agent: null, model: null })} onSignIn={onSignIn} />}
+          </section>
         </div>
       )}
     </main>
@@ -143,17 +200,15 @@ function Meter({ label, used, cap }: { label: string; used: number; cap: number 
   );
 }
 
-/** The days the ledger covers, as YYYY-MM-DD keys (the series cuts days in the owner's timezone). */
-const daysOf = (d: CostLedger, days: number) => {
-  const seen = [...new Set(d.series.map((s) => s.t))].sort();
-  if (!seen.length) return seen;
-  // Every calendar day of the range, idle days at zero, so the bars keep their spacing. It ends at the ledger's end (or a later
-  // day with spend: the series cuts days in the owner's timezone, which can be ahead of UTC).
-  const last = Math.max(Date.parse(`${seen[seen.length - 1]}T00:00:00Z`), Date.parse(`${d.to.slice(0, 10)}T00:00:00Z`) || 0);
-  const first = Math.min(Date.parse(`${seen[0]}T00:00:00Z`), last - (days - 1) * 86_400_000);
-  return Array.from({ length: Math.round((last - first) / 86_400_000) + 1 }, (_, i) => new Date(first + i * 86_400_000).toISOString().slice(0, 10));
+/** Every slot of the window as the series keys it (`YYYY-MM-DD`, or `YYYY-MM-DDTHH` by the hour), idle ones too, so the bars keep their spacing. */
+const slotsOf = (d: CostLedger): string[] => {
+  const hour = d.bucket === "hour";
+  const at = (k: string) => Date.parse(hour ? `${k}:00:00Z` : `${k}T00:00:00Z`);
+  const step = hour ? 3_600_000 : DAY;
+  const last = Math.max(at(d.span.to), ...d.series.map((s) => at(s.t)));
+  return Array.from({ length: Math.max(1, Math.round((last - at(d.span.from)) / step) + 1) }, (_, i) => new Date(at(d.span.from) + i * step).toISOString().slice(0, hour ? 13 : 10));
 };
-const fmtDay = (t: string) => new Date(`${t}T12:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
+const fmtDay = (t: string) => (t.length > 10 ? new Date(`${t}:00:00Z`).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", timeZone: "UTC" }) : new Date(`${t}T12:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" }));
 /** The hover card: the day, its total and each model's share, newest series on top. */
 function Tip({ active, label, payload }: { active?: boolean; label?: string; payload?: { dataKey: string; value: number; color: string }[] }) {
   if (!active || !payload?.length) return null;
@@ -173,15 +228,15 @@ function Tip({ active, label, payload }: { active?: boolean; label?: string; pay
   );
 }
 
-function TimeChart({ d, days }: { d: CostLedger; days: number }) {
+function TimeChart({ d }: { d: CostLedger }) {
   if (!d.series.length) return <p className="cost-empty">No billed calls in this range.</p>;
   const order = d.models.map((m) => m.model);
   const colour = colourOf(order);
   const fill = (k: string) => (k === "Other" ? "var(--cost-other)" : colour(k));
   const present = new Set(d.series.map((s) => seriesKey(order, s.model)));
   const keys = [...order.slice(0, SLOTS), "Other"].filter((k) => present.has(k));
-  // One row per calendar day (idle days at zero, so the bars keep their spacing), one column per model.
-  const rows = daysOf(d, days).map((t) => ({ t, ...Object.fromEntries(keys.map((k) => [k, 0])) }) as { t: string } & Record<string, number>);
+  // One row per slot (idle ones at zero, so the bars keep their spacing), one column per model.
+  const rows = slotsOf(d).map((t) => ({ t, ...Object.fromEntries(keys.map((k) => [k, 0])) }) as { t: string } & Record<string, number>);
   const at = new Map(rows.map((r) => [r.t, r]));
   for (const s of d.series) {
     const r = at.get(s.t);
@@ -196,7 +251,7 @@ function TimeChart({ d, days }: { d: CostLedger; days: number }) {
       </ul>
       <div>
         <ResponsiveContainer width="100%" height={220} minWidth={280}>
-          <BarChart data={rows} margin={{ top: 8, right: 8, bottom: 0, left: 0 }} title="Spend by day and model">
+          <BarChart data={rows} margin={{ top: 8, right: 8, bottom: 0, left: 0 }} title={`Spend by ${d.bucket} and model`}>
             <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="2 3" />
             <XAxis dataKey="t" tickFormatter={fmtDay} tickLine={false} axisLine={{ stroke: "var(--border-strong)" }} minTickGap={24} tick={{ className: "cost-tick" }} />
             <YAxis tickFormatter={tick} tickLine={false} axisLine={false} width={52} tick={{ className: "cost-tick" }} />
@@ -240,13 +295,51 @@ function TaskTable({ d }: { d: CostLedger }) {
   );
 }
 
-function AgentTable({ d }: { d: CostLedger }) {
+const cacheHit = (m: { input: number; cached: number }) => (m.input + m.cached ? m.cached / (m.input + m.cached) : null);
+
+/** Each model's spend in the window, in the colour the chart gives it; picking one shows where its money went. */
+function ModelTable({ d, focus, onOpen }: { d: CostLedger; focus: string | null; onOpen: (model: string) => void }) {
+  const order = d.models.map((m) => m.model);
+  const colour = colourOf(order);
+  const total = d.totals.usd;
+  return (
+    <div className="ct ct-models" role="table" aria-label="Spend by model">
+      <div className="ct-row ct-head" role="row">
+        <span role="columnheader" className="ct-name">Model</span>
+        <span role="columnheader" className="ct-usd">Spend</span>
+        <span role="columnheader">Share</span>
+        <span role="columnheader">Calls</span>
+        <span role="columnheader" className="ct-wide" title="Uncached input tokens">Input</span>
+        <span role="columnheader" className="ct-wide" title="Input tokens read from the cache">Cached</span>
+        <span role="columnheader" className="ct-wide" title="Output tokens, reasoning included">Output</span>
+        <span role="columnheader" title="Cached input over all input">Cache hit</span>
+      </div>
+      {d.models.map((r) => {
+        const hit = cacheHit(r);
+        return (
+          <button key={r.model} type="button" role="row" className={`ct-row ct-click${focus === r.model ? " on" : ""}`} onClick={() => onOpen(r.model)} aria-label={`${short(r.model)}: ${usd(r.usd)}; show where it went`}>
+            <span role="cell" className="ct-name"><span className="cost-swatch" style={{ background: colour(r.model) }} /><span className="ct-strong" title={r.model}>{short(r.model)}</span></span>
+            <span role="cell" className="ct-usd">{usd(r.usd)}</span>
+            <span role="cell">{total ? pct(r.usd / total) : "—"}</span>
+            <span role="cell">{compact(r.calls)}</span>
+            <span role="cell" className="ct-wide">{compact(r.input)}</span>
+            <span role="cell" className="ct-wide">{compact(r.cached)}</span>
+            <span role="cell" className="ct-wide">{compact(r.output)}</span>
+            <span role="cell">{hit == null ? "—" : pct(hit)}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function AgentTable({ d, focus, onOpen }: { d: CostLedger; focus: string | null; onOpen: (agent: string) => void }) {
   const rows = [...d.agents].sort((a, b) => b.usd - a.usd);
   return (
     <section className="cost-card" aria-labelledby="cost-agents">
       <div className="cost-card-head">
         <h2 id="cost-agents">By agent</h2>
-        <p className="muted">Each agent's spend with its main model.</p>
+        <p className="muted">Each agent's spend with its main model. Pick one for its top runs and tasks.</p>
       </div>
       <div className="ct ct-agents" role="table" aria-label="Spend by agent">
         <div className="ct-row ct-head" role="row">
@@ -258,15 +351,91 @@ function AgentTable({ d }: { d: CostLedger }) {
         </div>
         {!rows.length && <p className="cost-empty">No agent calls in this range.</p>}
         {rows.map((r) => (
-          <div key={r.agentId} role="row" className="ct-row">
+          <button key={r.agentId} type="button" role="row" className={`ct-row ct-click${focus === r.agentId ? " on" : ""}`} onClick={() => onOpen(r.agentId)} aria-label={`${r.name}: ${usd(r.usd)}; show its top runs and tasks`}>
             <span role="cell" className="ct-name"><span className="ct-stack"><span className="ct-strong">{r.name}</span>{r.model && <span className="ct-sub">{short(r.model)}</span>}</span></span>
             <span role="cell" className="ct-usd">{usd(r.usd)}</span>
             <span role="cell">{compact(r.calls)}</span>
             <span role="cell" className="ct-wide">{r.calls ? `$${(r.usd / r.calls).toPrecision(2)}` : "—"}</span>
             <span role="cell" className="ct-usd">{usd(r.today)}</span>
-          </div>
+          </button>
         ))}
       </div>
     </section>
+  );
+}
+
+const when = (iso: string) => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+/** Where one agent's or one model's money went in the window: split by model or agent, its costliest tasks and runs. */
+function Drill({ query, focus, label, onClose, onSignIn }: { query: CostsQuery; focus: { agent: string } | { model: string }; label: string; onClose: () => void; onSignIn: () => void }) {
+  const [top, setTop] = useState<CostTop | null>(null);
+  const [error, setError] = useState("");
+  const key = JSON.stringify([query, focus]);
+  useEffect(() => {
+    let live = true;
+    setError("");
+    agentsApi.costsTop(query, focus).then(
+      (r) => live && setTop(r),
+      (e: unknown) => live && (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e))),
+    );
+    return () => void (live = false);
+  }, [key]);
+  const byModel = "model" in focus;
+  const tokens = top ? top.total.input + top.total.cached + top.total.output : 0;
+  const hit = top ? cacheHit(top.total) : null;
+  return (
+    <div className="cost-card cost-drill">
+      <div className="cost-card-head">
+        <h2>{label}: where the money went</h2>
+        {top && <p className="muted">{usd(top.total.usd)} over {compact(top.total.calls)} calls · {compact(tokens)} tokens{hit != null && ` · ${pct(hit)} cache hit`}</p>}
+        <button type="button" className="btn cost-close" onClick={onClose}>Close</button>
+      </div>
+      {error && <p className="ct-bad">Couldn't load: {error}</p>}
+      {!top ? (
+        !error && <p className="cost-empty" role="status">Loading…</p>
+      ) : (
+        <div className="cost-drill-grid">
+          <div>
+            <h3>{byModel ? "By agent" : "By model"}</h3>
+            <ul className="cost-kinds">
+              {top.split.map((s) => (
+                <li key={s.name}>
+                  <div className="cost-kind-text">
+                    <span className="ct-strong">{byModel ? s.name : short(s.name)}</span>
+                    <span><strong>{usd(s.usd)}</strong> <span className="muted">· {compact(s.calls)} calls</span></span>
+                  </div>
+                  <div className="cost-kind-bar" aria-hidden><span style={{ width: `${top.total.usd ? (s.usd / top.total.usd) * 100 : 0}%` }} /></div>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div>
+            <h3>Top tasks</h3>
+            <ol className="cost-top">
+              {top.tasks.map((t) => (
+                <li key={t.task.id}>
+                  <a href={`#/t/${encodeURIComponent(t.task.identifier)}`} className="cost-top-name"><span className="cost-top-id">{t.task.identifier}</span>{t.task.title}</a>
+                  <span className="cost-top-meta"><strong>{usd(t.usd)}</strong> · {compact(t.calls)} calls{byModel && t.agent ? ` · ${t.agent}` : ""}</span>
+                </li>
+              ))}
+              {!top.tasks.length && <li className="muted">No calls tied to a task.</li>}
+            </ol>
+            {top.noTask >= 0.01 && <p className="cost-foot">{usd(top.noTask)} of it came from calls that name no task.</p>}
+          </div>
+          <div>
+            <h3>Top runs</h3>
+            <ol className="cost-top">
+              {top.runs.map((r) => (
+                <li key={r.run}>
+                  <a href={`#/r/${r.run}`} className="cost-top-name">Run on {when(r.first)}{byModel && r.agent ? ` · ${r.agent}` : ""}</a>
+                  <span className="cost-top-meta"><strong>{usd(r.usd)}</strong> · {compact(r.calls)} calls</span>
+                </li>
+              ))}
+              {!top.runs.length && <li className="muted">No calls tied to a run.</li>}
+            </ol>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

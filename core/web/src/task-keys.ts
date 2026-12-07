@@ -1,11 +1,13 @@
-// Tasks' one key map: Mine, Delegated and All bind every key to the same action. J/K move, Enter opens, E done, X dismiss
-// (close as cancelled), A assign, L later; a number key moves the task to that column of the view, counted left to right
-// (a view whose columns are the kernel's lanes, Delegated, has none to move to). Each view supplies its rows and actions.
+// Tasks' one key map: Mine, Delegated and All bind every key to the same action. J/K move, Enter opens the drawer, O the page, E done, X dismiss
+// (close as cancelled), A assign, L later, M merges into another task, the left and right arrows hop to the next column, D shows the Done column;
+// Shift+J or Shift+K ranks the task one place down or up its column; a number key moves the task to that column of the view,
+// counted left to right (a view whose columns are the kernel's lanes, Delegated, has none to move to). Each view supplies its rows and actions.
 import { useEffect, useRef } from "react";
 
-export type TaskAction = "down" | "up" | "open" | "done" | "dismiss" | "assign" | "later";
+export type TaskAction = "down" | "up" | "open" | "done" | "dismiss" | "assign" | "later" | "page" | "merge" | "rankDown" | "rankUp" | "left" | "right" | "showDone";
 
-export const KEYS: Readonly<Record<string, TaskAction>> = { j: "down", ArrowDown: "down", k: "up", ArrowUp: "up", Enter: "open", e: "done", x: "dismiss", a: "assign", l: "later" };
+// L is Later, so the columns hop on the arrow keys.
+export const KEYS: Readonly<Record<string, TaskAction>> = { j: "down", ArrowDown: "down", k: "up", ArrowUp: "up", J: "rankDown", K: "rankUp", Enter: "open", o: "page", e: "done", x: "dismiss", a: "assign", l: "later", m: "merge", ArrowLeft: "left", ArrowRight: "right", d: "showDone" };
 
 /** What a key press means: an action, a column number (1-based), or nothing. */
 export function keyOf(key: string): { action: TaskAction } | { column: number } | null {
@@ -25,10 +27,12 @@ interface TaskKeysView {
   at: string | null;
   setAt: (id: string) => void;
   /** Runs an action on a row; `anchor` is the row's element, for a menu or picker to open under. */
-  act: (action: Exclude<TaskAction, "down" | "up">, id: string, anchor: HTMLElement | null) => void;
+  act: (action: Exclude<TaskAction, "down" | "up" | "left" | "right">, id: string, anchor: HTMLElement | null) => void;
   /** The view's columns, left to right; a number key moves the row there. */
   columns: readonly string[];
   toColumn?: (id: string, column: string) => void;
+  /** The row in the next column over (`dir` -1 left, 1 right) at about the same height, when there is one. */
+  hop?: (id: string, dir: -1 | 1) => string | null;
   /** The drawer is open: J and K step it, Enter does nothing more. */
   drawer?: boolean;
 }
@@ -68,6 +72,23 @@ export function useTaskKeys(view: TaskKeysView, on = true) {
         });
         return;
       }
+      if ("action" in k && k.action === "showDone") {
+        e.preventDefault();
+        return v.act("showDone", cur ?? "", null);
+      }
+      if ("action" in k && (k.action === "left" || k.action === "right")) {
+        if (el.closest("[role=tablist], [role=menu], [role=listbox]")) return;
+        const next = v.hop && (cur ? v.hop(cur, k.action === "left" ? -1 : 1) : v.rows[0] ?? null);
+        if (!next) return;
+        e.preventDefault();
+        v.setAt(next);
+        requestAnimationFrame(() => {
+          const row = rowEl(next);
+          row?.scrollIntoView?.({ block: "nearest" });
+          if (!v.drawer) row?.querySelector<HTMLElement>(OPEN)?.focus({ preventScroll: true });
+        });
+        return;
+      }
       if (!cur) return;
       if ("column" in k) {
         const col = v.columns[k.column - 1];
@@ -77,7 +98,7 @@ export function useTaskKeys(view: TaskKeysView, on = true) {
       }
       if (k.action === "open" && (v.drawer || (el.closest("button, a") && !el.matches(OPEN)))) return;
       e.preventDefault();
-      v.act(k.action as Exclude<TaskAction, "down" | "up">, cur, rowEl(cur));
+      v.act(k.action as Exclude<TaskAction, "down" | "up" | "left" | "right">, cur, rowEl(cur));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -85,8 +106,9 @@ export function useTaskKeys(view: TaskKeysView, on = true) {
 }
 
 /** The key hint beside the filters: the shared keys (Later only where the rows are the owner's), then this view's columns as number keys. */
-export const hintOf = (columns: readonly string[], later = true): [string, string][] => [
+export const hintOf = (columns: readonly string[], later = true, ranks = false): [string, string][] => [
   ["J K", "move"],
+  ...(ranks ? [["⇧J ⇧K", "rank"] as [string, string]] : []),
   ["E", "done"],
   ["X", "dismiss"],
   ["A", "assign"],

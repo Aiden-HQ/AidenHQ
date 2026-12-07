@@ -10,13 +10,20 @@ import { addDays, dayDate, todayIn } from "./util";
 export type Toast = (text: string, action?: { label: string; run: () => void }) => void;
 
 /** A write's change shown before the board says so: a task gone from its list, or moved to another bucket. */
-type Local = { gone: ReadonlySet<string>; moved: ReadonlyMap<string, Bucket> };
-const NONE: Local = { gone: new Set(), moved: new Map() };
+type Local = { gone: ReadonlySet<string>; moved: ReadonlyMap<string, Bucket>; /** A bucket's cards in the order just chosen. */ ranked: ReadonlyMap<Bucket, readonly string[]> };
+const NONE: Local = { gone: new Set(), moved: new Map(), ranked: new Map() };
+
+/** `cards` with the ones `ids` names first, in that order; the rest keep their place after them. */
+const rankedBy = <C extends { id: string }>(cards: C[], ids: readonly string[] | undefined): C[] => {
+  if (!ids) return cards;
+  const at = (c: C) => (ids.includes(c.id) ? ids.indexOf(c.id) : ids.length);
+  return [...cards].sort((a, b) => at(a) - at(b));
+};
 
 function applyLocal(b: Board, l: Local): Board {
-  if (!l.gone.size && !l.moved.size) return b;
+  if (!l.gone.size && !l.moved.size && !l.ranked.size) return b;
   const all = BUCKETS.flatMap((k) => b.buckets[k]);
-  const buckets = Object.fromEntries(BUCKETS.map((k) => [k, all.filter((c) => !l.gone.has(c.id) && (l.moved.get(c.id) ?? BUCKETS.find((x) => b.buckets[x].includes(c))) === k)])) as Board["buckets"];
+  const buckets = Object.fromEntries(BUCKETS.map((k) => [k, rankedBy(all.filter((c) => !l.gone.has(c.id) && (l.moved.get(c.id) ?? BUCKETS.find((x) => b.buckets[x].includes(c))) === k), l.ranked.get(k))])) as Board["buckets"];
   return { ...b, buckets, work: b.work.filter((c) => !l.gone.has(c.id)) };
 }
 
@@ -38,7 +45,7 @@ export function useTasks(toast: Toast, onSignIn: () => void) {
   /** Shows `l` now, runs the write, reads the board back and drops `l`; a failure says so and puts the task back. */
   const write = useCallback(async <T,>(l: Partial<Local>, run: () => Promise<T>, what: string): Promise<T | undefined> => {
     flying.current++;
-    setLocal((cur) => ({ gone: new Set([...cur.gone, ...(l.gone ?? [])]), moved: new Map([...cur.moved, ...(l.moved ?? [])]) }));
+    setLocal((cur) => ({ gone: new Set([...cur.gone, ...(l.gone ?? [])]), moved: new Map([...cur.moved, ...(l.moved ?? [])]), ranked: new Map([...cur.ranked, ...(l.ranked ?? [])]) }));
     try {
       return await run();
     } catch (e) {
@@ -66,6 +73,19 @@ export function useTasks(toast: Toast, onSignIn: () => void) {
     later: (c: Card, date: string) => {
       const at = parkOf(today(), date);
       return at === "today" ? actions.move(c, "today") : planned(c, { bucket: at, planOn: date }, at, `Later · back on ${dayDate(date)}`);
+    },
+    /** Puts `c` in `bucket` at `place` (the cards it ranks among, itself last or in the middle as the owner chose): moved there first when it is elsewhere. Undo puts back the old order. */
+    place: async (c: Card, bucket: Bucket, ids: string[]) => {
+      const was = (boardRef.current?.buckets[bucket] ?? []).map((x) => x.id);
+      const from = BUCKETS.find((b) => boardRef.current?.buckets[b].some((x) => x.id === c.id));
+      if (from !== bucket) {
+        await actions.move(c, bucket);
+        await write({ ranked: new Map([[bucket, ids]]) }, () => tasksApi.order(ids), "rank");
+        return;
+      }
+      if (ids.length === was.length && ids.every((id, i) => id === was[i])) return;
+      const r = await write({ ranked: new Map([[bucket, ids]]) }, () => tasksApi.order(ids).then(() => true), "rank");
+      if (r) toast(`${c.title} · ranked`, undo("rank", () => tasksApi.order(was)));
     },
     someday: (c: Card) => planned(c, { bucket: "backlog", planOn: null }, "backlog", "Moved to Later, no date"),
     /** Hands a task over (the previous holder's run stops); Undo hands it back, and to the owner into the bucket it left. */

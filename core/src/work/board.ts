@@ -77,6 +77,26 @@ export async function plan(w: W, task: TaskId, b: Plan, by: Actor): Promise<{ un
   return { undo: before };
 }
 
+/** Puts the owner's tasks in `ids` in that order within their bucket: rank 0, 1, 2… in the list's order. Every task is the owner's and in one bucket; a task whose rank changed records its own `task.planned`. */
+export async function order(w: W, ids: TaskId[], by: Actor): Promise<{ ok: true } | Refusal> {
+  if (new Set(ids).size !== ids.length) return refuse("bad_order", "a task is listed once");
+  const rows = await lockTasks(w, ids);
+  if (rows.length !== ids.length) return refuse("not_found", "no such task");
+  const bucket = rows[0]?.bucket ?? null;
+  if (bucket === null || rows.some((r) => r.bucket !== bucket || r.assignee_user_id === null || r.merged_into !== null)) return refuse("bad_order", "only tasks the owner holds in one planning bucket can be ranked together");
+  const was = new Map(rows.map((r) => [r.id, r]));
+  await w.tx.query(
+    `update core.tasks t set bucket_rank = o.pos - 1, updated_at = now() from unnest($2::uuid[]) with ordinality as o(id, pos)
+     where t.workspace_id = $1 and t.id = o.id and t.bucket_rank is distinct from (o.pos - 1)`,
+    [w.ws, ids],
+  );
+  for (const [i, id] of ids.entries()) {
+    const r = was.get(id);
+    if (r && r.bucket_rank !== i) await emit(w, "task.planned", { actor: by, task: id, body: { from: { bucket: r.bucket, planOn: r.plan_on, rank: r.bucket_rank, labels: r.labels, priority: r.priority, since: r.bucket_since } } });
+  }
+  return { ok: true };
+}
+
 /** A task's own words, project and model: `title`, `body`, `project` (a project's name; null clears it) and `executor` (the model and effort this task runs on instead of its agent's; null clears it) as given, the rest kept. */
 export async function edit(w: W, task: TaskId, b: { title?: string; body?: string; project?: string | null; executor?: { model?: string | undefined; effort?: string | undefined; provider?: string | undefined } | null }, by: Actor): Promise<{ ok: true } | Refusal> {
   const [t] = await lockTasks(w, [task]);

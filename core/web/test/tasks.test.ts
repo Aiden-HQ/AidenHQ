@@ -135,6 +135,80 @@ describe("Tasks › Mine", () => {
   });
 });
 
+describe("Tasks › ranking", () => {
+  // Today holds three tasks, so a card can go up, down and between.
+  const ranked = () => {
+    const b = board();
+    b.buckets.today = [card(2, "Write the plan"), card(7, "Pay rent"), card(8, "Book the venue")];
+    return b;
+  };
+  const orders = (sent: Sent[]) => sent.filter((s) => s.path === "/api/board/order").map((s) => (s.body as { ids: string[] }).ids);
+  const route = (path: string) => (path === "/api/board" ? answer(ranked()) : undefined);
+  const dropOn = async (target: Element, id: string, y: number) => {
+    const over = new Event("dragover", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown; clientY: number };
+    Object.defineProperty(over, "clientY", { value: y });
+    const drop = new Event("drop", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown; clientY: number };
+    Object.defineProperty(drop, "dataTransfer", { value: { getData: () => id } });
+    Object.defineProperty(drop, "clientY", { value: y });
+    await act(async () => void (target.dispatchEvent(over), target.dispatchEvent(drop)));
+    await settle();
+  };
+
+  it("Shift+J and Shift+K rank the selected task one place down or up its column, and Undo puts the order back", async () => {
+    localStorage.setItem("aidenhq.tasks.mine", "list");
+    const { sent, actions } = await mount("mine", route);
+    await key("j");
+    await key("j");
+    expect(document.querySelector(".ui-digest-open:focus")?.textContent).toBe("Write the plan");
+    await key("J");
+    expect(orders(sent)).toEqual([[uuid(7), uuid(2), uuid(8)]]);
+    await act(async () => actions.at(-1)!.run());
+    await settle();
+    expect(orders(sent).at(-1)).toEqual([uuid(2), uuid(7), uuid(8)]);
+    // The top task cannot go higher: nothing is sent.
+    await key("K");
+    expect(orders(sent).length).toBe(2);
+  });
+
+  it("a card dropped between two cards of its column ranks there; dropped below the last one it goes last", async () => {
+    localStorage.setItem("aidenhq.tasks.all", "board");
+    const { el, sent } = await mount("all", route);
+    const cards = [...section(el, "Today").querySelectorAll<HTMLElement>("[data-row]")];
+    cards.forEach((c, i) => (c.getBoundingClientRect = () => ({ top: i * 100, height: 80, bottom: i * 100 + 80 }) as DOMRect));
+    // Top half of "Pay rent": before it. Task 8 moves above task 7.
+    await dropOn(cards[1]!, uuid(8), 110);
+    expect(orders(sent)).toEqual([[uuid(2), uuid(8), uuid(7)]]);
+    // Bottom half of the last card: last.
+    await dropOn(cards[2]!, uuid(2), 290);
+    expect(orders(sent).at(-1)).toEqual([uuid(7), uuid(8), uuid(2)]);
+  });
+
+  it("a card from another column is moved there, then ranked among its cards", async () => {
+    localStorage.setItem("aidenhq.tasks.all", "board");
+    const { el, sent } = await mount("all", route);
+    const cards = [...section(el, "Today").querySelectorAll<HTMLElement>("[data-row]")];
+    cards.forEach((c, i) => (c.getBoundingClientRect = () => ({ top: i * 100, height: 80, bottom: i * 100 + 80 }) as DOMRect));
+    await dropOn(cards[0]!, uuid(1), 10);
+    expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "today", planOn: null } });
+    expect(orders(sent)).toEqual([[uuid(1), uuid(2), uuid(7), uuid(8)]]);
+  });
+
+  it("the arrow keys hop to the next column's task, O opens its page, D shows Done", async () => {
+    localStorage.setItem("aidenhq.tasks.all", "board");
+    await mount("all", route);
+    await key("j");
+    expect(document.querySelector("[data-row]:focus-within, .active")?.getAttribute("data-row")).toBe(uuid(1));
+    await key("ArrowRight");
+    expect(document.querySelector(".aw-card.active")?.getAttribute("data-row")).toBe(uuid(2));
+    await key("ArrowLeft");
+    expect(document.querySelector(".aw-card.active")?.getAttribute("data-row")).toBe(uuid(1));
+    await key("d");
+    expect([...document.querySelectorAll(".aw-lane-h h2")].map((h) => h.textContent)).toContain("Done");
+    await key("o");
+    expect(location.hash).toBe("#/t/WOR-1");
+  });
+});
+
 describe("Tasks › source", () => {
   it("says nothing for a board task and names any other source", async () => {
     const b = board();
@@ -261,7 +335,7 @@ describe("review fixes", () => {
 
 describe("the one key map", () => {
   it("binds each key to one action", () => {
-    expect(KEYS).toEqual({ j: "down", ArrowDown: "down", k: "up", ArrowUp: "up", Enter: "open", e: "done", x: "dismiss", a: "assign", l: "later" });
+    expect(KEYS).toEqual({ j: "down", ArrowDown: "down", k: "up", ArrowUp: "up", J: "rankDown", K: "rankUp", Enter: "open", o: "page", e: "done", x: "dismiss", a: "assign", l: "later", m: "merge", ArrowLeft: "left", ArrowRight: "right", d: "showDone" });
     expect(keyOf("3")).toEqual({ column: 3 });
   });
 
