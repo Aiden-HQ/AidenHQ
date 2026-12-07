@@ -69,7 +69,7 @@ function cachedProvider(p: Provider, dir: string, ns: string): Provider {
   return {
     ...p,
     async send(body, x) {
-      const key = createHash("sha256").update(ns).update("\0").update(JSON.stringify(body)).digest("hex");
+      const key = createHash("sha256").update(ns).update("\0").update(JSON.stringify(body)).update("\0").update(x.affinity).digest("hex");
       const file = join(dir, key.slice(0, 2), `${key}.sse`);
       if (existsSync(file)) return new Response(readFileSync(file), { headers: { "content-type": "text/event-stream" } });
       const res = await p.send(body, x);

@@ -4,11 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildCases, createdBy, parsePrompt, profileOf, readStore, tapeTasks, taskAt, taskRefs, vocabulary, type EvalCase } from "../../evals/cases.ts";
 import { textFree } from "../../evals/report.ts";
-import { answers, callSubjects, latestObject, recordedRead, shellSubjects } from "../../evals/github.ts";
+import { answers, callSubjects, latestObject, latestSearch, recordedRead, shellSubjects } from "../../evals/github.ts";
 import { agentGrants, checkIns, defaultGrants, moduleTools } from "../../evals/schemas.ts";
 import { evalModels, offered, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
-import { deployOf, evalDatabases, operatorMarked, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
+import { deployOf, evalDatabases, latestWarehouse, tablesOf, operatorMarked, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
 import { action, coverage, effectful, SAME_ANSWER, sideEffect, toolMap } from "../../evals/tool-map.ts";
 import { OPENROUTER_PICKS } from "../../src/models/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "../fake-openrouter.ts";
@@ -790,4 +790,73 @@ test("a recorded legacy generation read answers the core's deploy, even cut shor
   expect(deployOf('{"unchanged":true,"since":"2026-12-04T16:11:58.980Z"}')).toBeUndefined();
   expect(operatorMarked("Hold fleet work there.\n\n(Sent by Claude, Mudit's operator, on his behalf.)")).toEndWith("<!-- aidenhq-from:operator -->");
   expect(operatorMarked("Hold fleet work there.")).toBe("Hold fleet work there.");
+});
+
+const stored = (at: number, tool: string, args: unknown, result: string) => ({ at, read: recordedRead({ tool, args })!, result });
+
+test("a search is answered by the nearest earlier recording of the repo whose words overlap, or its list of pulls", () => {
+  const list = [
+    stored(1_000, "github.github_search_issues", { query: "repo:o/r flaky ci timeout is:issue" }, "old flaky"),
+    stored(2_000, "github.github_search_issues", { query: "repo:o/r flaky ci timeout is:pr state:open" }, "new flaky"),
+    stored(2_500, "github.github_search_issues", { query: "repo:o/r deploy rollback" }, "deploy"),
+    stored(3_000, "github_official.list_pull_requests", { owner: "o", repo: "r" }, "synthetic list"),
+    stored(9_000, "github.github_search_issues", { query: "repo:o/r flaky ci" }, "after the case"),
+    stored(2_000, "github.github_search_issues", { query: "repo:x/y flaky ci" }, "other repo"),
+  ];
+  const ask = (q: string, at = 5_000) => latestSearch(list, at, 10_000, { query: q });
+  expect(ask("repo:o/r flaky ci timeout is:open sort:updated")).toBe("new flaky");
+  expect(ask("flaky ci repo:o/r")).toBe("new flaky");
+  expect(ask("repo:o/r something else entirely")).toBe("synthetic list");
+  expect(ask("repo:o/r flaky ci", 1_500)).toBe("old flaky");
+  expect(latestSearch(list, 5_000, 1_000, { query: "repo:o/r flaky ci" })).toBeUndefined();
+  expect(ask("flaky ci")).toBeUndefined();
+});
+
+test("a warehouse SQL is answered by the newest recording that reads the same tables", () => {
+  expect(tablesOf('SELECT a FROM src_github.Issues i JOIN "src_github"."pulls" p ON 1=1 WHERE x')).toEqual(["src_github.issues", "src_github.pulls"]);
+  const rec = (at: number, sql: string, result: string) => ({ at, args: JSON.stringify({ sql }), result });
+  const list = [rec(1_000, "select 1 from src_a.t", "older"), rec(2_000, "SELECT count(*) FROM SRC_A.T where n > 3", "newer"), rec(3_000, "select * from src_a.u", "other table"), rec(9_000, "select 2 from src_a.t", "later")];
+  expect(latestWarehouse(list, 5_000, { sql: "select id from src_a.t limit 5" })).toBe("newer");
+  expect(latestWarehouse(list, 5_000, { sql: "select id from src_a.t join src_a.u on true" })).toBeUndefined();
+  expect(latestWarehouse(list, 5_000 + 90 * 60_000, { sql: "select id from src_a.t" })).toBeUndefined();
+});
+
+test("a wait the tape lacks is armed as the module answers, and a deployed one is live when a recorded generation carries it", async () => {
+  const gens = '{"pin":"abcdef1","generations":[{"n":7,"at":"2030-01-01T08:00:00.000Z","product":"abcdef1234567","health":"good","reason":null,"log":null}]}';
+  const c: EvalCase = { ...syntheticCase(), id: "syn-wait", inputs: [{ kind: "owner", text: "Wait for things." }], refs: [], tape: [] };
+  const or = fakeServer({
+    models,
+    route: (_h, body) =>
+      outputs(body) === 0
+        ? { events: calls(call("a", "github__github_wait", { repo: "o/r", number: 3 }), call("b", "github__github_wait", { repo: "o/r", sha: "abcdef1" }), call("c", "github__github_wait", { repo: "o/r", sha: "abcdef1234567", until: "deployed" }), call("d", "github__github_wait", { repo: "o/r", sha: "0000000", until: "deployed" })) }
+        : { events: answer("Armed.") },
+  });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "wait");
+  try {
+    const tools = new Map<string, unknown[]>([["github.github_wait", [{ repo: "o/r", number: 1 }]]]);
+    const reads = new Map([["fleet_steward.fleet_generation_status", [{ at: c.at - 1_000, args: "{}", result: gens }]]]);
+    const r = await replayAiden({ ...replayDeps(m), tools, reads }, c);
+    expect(r.failed).toBeUndefined();
+    expect(r.misses).toEqual([]);
+    const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
+    for (const seen of ["o/r#3 is open: this task runs again when it closes or merges. End your turn.", "o/r@abcdef1 is not on the default branch yet: this task runs again when it lands on the default branch.", "abcdef1 is live: release generation 7 carries it.", "o/r@0000000 is not live yet: this task runs again when it is live."]) expect(second).toContain(seen);
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
+test("a cached model output is keyed by its routing affinity", async () => {
+  const or = fakeServer({ models, route: () => ({ events: answer("hello") }) });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: mkdtempSync(join(tmpdir(), "evals-aff-")) }, "aff");
+  try {
+    const turn = (affinity: string) => m.turn({ model: "~deepseek/deepseek-flash-latest", effort: "high", instructions: "", input: [{ role: "user", content: "hi" }], tools: [], affinity, maxOutput: 4096 }, { signal: new AbortController().signal, effectKey: affinity, stamp: async () => undefined, release: async () => undefined });
+    await turn("one");
+    await turn("one");
+    await turn("two");
+    expect(or.requests.filter((q) => q.path === "/responses").length).toBe(2);
+  } finally {
+    m.close();
+    await or.stop();
+  }
 });
