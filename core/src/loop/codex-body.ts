@@ -127,8 +127,6 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           await a.notice(`refused:${turn}`, said);
           return {};
         }
-        // What the turn read of the comments that arrived while it ran is answered by this run: no second run starts for them.
-        if (end.exit === "done") await a.step(`codex:${turn}:read`, () => d.inbox.settle({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, item: a.item, authority: a.authority }, sandboxIdOf(a.item, `codex:${turn}`)));
         const state = RunState.parse(end.runState ?? {});
         // A chat answer that only promises the answer goes back once or twice on the same thread, unless the work was filed.
         if (chat && end.exit === "done" && PROMISE.test(end.final) && state.created === 0 && turn <= CONTINUE_TRIES) {
@@ -140,6 +138,9 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           }
         }
         const out = codexOutcome(end, state);
+        // What the turns read of the comments that arrived while they ran is answered by this run, once the run finished: no second
+        // run starts for them. A run that failed leaves them owed.
+        if (end.exit === "done" && !out.failed) for (let t = 1; t <= turn; t++) await a.step(`codex:${t}:read`, () => d.inbox.settle({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, item: a.item, authority: a.authority }, sandboxIdOf(a.item, `codex:${t}`)));
         // A chat is told how its run failed where it asked (legacy's failure reply); a task gets the notice.
         if (chat && out.failed && out.notice) return { reply: out.notice, ...(out.close ? { close: out.close } : {}) };
         if (out.notice) await a.notice(`outcome:${turn}`, out.notice);

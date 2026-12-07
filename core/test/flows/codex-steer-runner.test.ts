@@ -6,6 +6,7 @@ import { AgentSessionSpec, SessionResult } from "../../launcher/protocol.ts";
 import { kernelInbox, runAgent } from "../../image/runner/agent.ts";
 import { codex } from "../../image/runner/harness-codex.ts";
 import type { Harness, Inbox } from "../../image/runner/harness.ts";
+import { withArg } from "../../image/runner/steps.ts";
 
 // ADR 0024: a comment that arrives while the turn runs is sent into it with `turn/steer` and counted read once Codex has taken it
 // in (legacy engine-codex). The real harness runs against a stand-in `codex app-server`; the runner's agent path runs a stand-in
@@ -150,4 +151,16 @@ test("the run records what the turn read, across reconnects, and polls the kerne
   } finally {
     void kernel.stop(true);
   }
+});
+
+test("a tool call's step names what it is about, and two calls differing in any argument are two steps", () => {
+  expect(withArg("aidenhq · gh_read", { q: "pr 7" })).toBe("aidenhq · gh_read: pr 7");
+  expect(withArg("aidenhq · gh_read")).toBe("aidenhq · gh_read");
+  // The page differs, so the read is not a repeat; the same call twice is, whatever order its keys come in.
+  const page = (cursor: string) => withArg("aidenhq · project_read", { query: "is:open", cursor });
+  expect(page("a")).not.toBe(page("b"));
+  expect(page("a")).toBe(withArg("aidenhq · project_read", { cursor: "a", query: "is:open" }));
+  expect(page("a")).toStartWith("aidenhq · project_read: is:open #");
+  // No argument names it: a digest of them all.
+  expect(withArg("x · y", { n: 1 })).toMatch(/^x · y: [0-9a-f]{8}$/);
 });

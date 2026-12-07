@@ -19,14 +19,17 @@ const canonical = (v: unknown): string => {
   return JSON.stringify(v) ?? "null";
 };
 
-/** A tool call's label with the argument it is about, or a digest of its arguments: two different reads never look alike. */
+/**
+ * A tool call's label with the argument it is about, and a digest of all its arguments when there are more than that one: two
+ * calls that differ in any argument (a cursor, a page) never look alike, and a genuine repeat still repeats.
+ */
 export function withArg(label: string, args?: unknown): string {
   if (!args || typeof args !== "object") return label;
   const o: Record<string, unknown> = Object.fromEntries(Object.entries(args));
+  const digest = () => createHash("sha256").update(canonical(o)).digest("hex").slice(0, 8);
   for (const k of ARG_KEYS) {
     const v = o[k];
-    if (typeof v === "string" && v) return `${label}: ${clip(v, 120)}`;
+    if (typeof v === "string" && v) return Object.keys(o).length > 1 ? `${label}: ${clip(v, 120)} #${digest()}` : `${label}: ${clip(v, 120)}`;
   }
-  if (!Object.keys(o).length) return label;
-  return `${label}: ${createHash("sha256").update(canonical(o)).digest("hex").slice(0, 8)}`;
+  return Object.keys(o).length ? `${label}: ${digest()}` : label;
 }

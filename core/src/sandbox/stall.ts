@@ -19,7 +19,9 @@ const RUNNER = /^(?:(?:node|bun|bunx|npx|npm|pnpm|yarn|deno|python3?|pytest|vite
 const POLL = /^(?:gh\s+(?:(?:-[A-Za-z]+\s+\S+|--\S+(?:=\S+)?)\s+)*(?:run\s+(?:view|list)|pr\s+(?:view|checks?|status|list)|issue\s+(?:view|list)|workflow\s+(?:view|list)|api(?:\s|$))|aidenhq(?:-wait)?\s+(?:ship|task|tasks|fleet|apply|review|merge|publish)(?:\s|$))/;
 const WAIT = /\bsleep\s+\d|--watch\b|\baidenhq[- ]wait\b|\bgh\s+event\s+listen\b|\bgh\s+run\s+watch\b/;
 
-const WRAPPERS = new Set(["timeout", "time", "sudo", "env", "nohup", "nice", "xargs", "exec", "uv", "poetry", "pipenv", "bash", "sh", "command", "unbuffer", "stdbuf"]);
+const WRAPPERS = new Set(["timeout", "time", "sudo", "env", "nohup", "nice", "xargs", "exec", "uv", "poetry", "pipenv", "bash", "sh", "zsh", "dash", "command", "unbuffer", "stdbuf"]);
+// Codex runs a command as `/bin/bash -lc "<command>"`: the shell by its path, and `-c` joined to other flags.
+const SHELLS = new Set(["bash", "sh", "zsh", "dash"]);
 /** The flags of a wrapper that consume the next word, so a wrapper's own argument is not mistaken for its command. */
 const VALUE_FLAGS: Record<string, Set<string>> = {
   sudo: new Set(["-u", "-g", "-p", "-U", "-C", "-r", "-t", "-T", "-h", "-D", "-R", "-a"]),
@@ -75,8 +77,9 @@ function executed(segment: string): string {
     if (!m || !word) return "";
     rest = (m[2] ?? "").trim();
     if (/^[A-Za-z_]\w*=/.test(word)) continue; // FOO=1 node x
-    if (!WRAPPERS.has(word)) return rest ? `${word} ${rest}` : word;
-    const valueFlags = VALUE_FLAGS[word] ?? new Set<string>();
+    const name = word.replace(/^.*\//, "");
+    if (!WRAPPERS.has(name)) return rest ? `${word} ${rest}` : word;
+    const valueFlags = VALUE_FLAGS[name] ?? new Set<string>();
     let skipValue = false;
     for (;;) {
       const n = WORD.exec(rest);
@@ -92,7 +95,7 @@ function executed(segment: string): string {
         rest = after; // uv run pytest
         break;
       }
-      if (arg === "-c") return unquote(after); // bash -c "npm test": a program of its own
+      if (arg === "-c" || (SHELLS.has(name) && /^-[A-Za-z]*c$/.test(arg))) return unquote(after); // bash -lc "npm test": a program of its own
       if (arg.startsWith("-")) {
         rest = after;
         if (valueFlags.has(arg)) skipValue = true;
