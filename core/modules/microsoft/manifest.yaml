@@ -23,6 +23,7 @@ connections:
           client:
             id_secret: microsoft_client_id
           resource: false
+          client_bound: true
           endpoints:
             authorize: https://login.microsoftonline.com/common/oauth2/v2.0/authorize
             token: https://login.microsoftonline.com/common/oauth2/v2.0/token
@@ -32,11 +33,21 @@ connections:
               - offline_access
               - Files.Read
             optional:
+              mail_read:
+                - Mail.Read
               mail:
                 - Mail.ReadWrite
                 - Mail.Send
+              calendar_read:
+                - Calendars.Read
               calendar:
                 - Calendars.ReadWrite
+            labels:
+              mail_read: Read your Outlook mail
+              mail: Read, draft and send your Outlook mail
+              calendar_read: Read your Outlook calendar
+              calendar: Read and change your Outlook calendar
+            recommended: [mail, calendar]
     # Graph's refusal of a change made against an older version (`if-match`): nothing was applied, so the agent rereads.
     no_effect:
       - status: [412]
@@ -168,7 +179,7 @@ setup_flows:
           Your Microsoft 365 admin may need to let you register an app, and to approve mail and calendar access once.
 
           1. {#client} Open [App registrations](https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade) and press **New registration**. Name it `AidenHQ`. Under **Supported account types** pick **Accounts in any organizational directory and personal Microsoft accounts**. Under **Redirect URI (optional)** pick the platform **Public client/native (mobile & desktop)** and enter this address: `{redirect_url}`. Press **Register**.
-          2. {#permissions} In the app, open **API permissions**, press **Add a permission**, **Microsoft Graph**, **Delegated permissions**, and add `User.Read`, `Mail.ReadWrite`, `Mail.Send`, `Calendars.ReadWrite` and `Files.Read`. If you are an admin of your Microsoft 365, press **Grant admin consent** there.
+          2. {#permissions} In the app, open **API permissions**, press **Add a permission**, **Microsoft Graph**, **Delegated permissions**, and add `User.Read`, `Files.Read` and the mail and calendar permissions you will allow when you press Connect: `Mail.Read` or `Mail.ReadWrite` with `Mail.Send`, `Calendars.Read` or `Calendars.ReadWrite`. If you are an admin of your Microsoft 365, press **Grant admin consent** there.
           3. {#id} Open the app's **Overview**, copy the **Application (client) ID** and paste it below.
       - id: connect
         kind: wait

@@ -310,6 +310,17 @@ export function createExecutor(d: Deps): Executor {
     return unsure ? { outcome: "unknown", why: unsure } : failed(why.join("; ") || "no device to push to");
   }
 
+  // The lists a read-back looks in: the one at `at`, or the one at `each` in every item of the array at `at`; undefined when the answer has none.
+  const readBack = (answer: unknown, e: { at: string; each?: string | undefined; omitted?: "empty" | undefined }): unknown[][] | undefined => {
+    const at = pointerGet(answer, e.at);
+    const item = (x: unknown) => {
+      const v = pointerGet(x, e.each ?? "");
+      return v === undefined && e.omitted === "empty" && isMap(x) && Object.keys(x).length > 0 ? [] : v;
+    };
+    const lists = e.each === undefined ? [at] : Array.isArray(at) ? at.map(item) : [undefined];
+    return lists.every(Array.isArray) && lists.length > 0 ? lists : undefined;
+  };
+
   // The `http` arm: the stored requests, in order, with the credential, to the connection's own hosts. No worker runs
   // here, so what is sent is exactly what was reviewed. Nothing sent yet and a documented no-effect rejection of the first
   // request are `failed`; once any request has left, every other trouble is `unknown` and nothing is sent again.
@@ -433,16 +444,28 @@ export function createExecutor(d: Deps): Executor {
       }
       // A success status is proof only when the body says so, for a vendor that declares how it does.
       if (c.delivered && !new RegExp(c.delivered).test(text)) return { outcome: "unknown", why: `the vendor's answer to request ${i} does not say it acted: ${redact(text).slice(0, 300)}`, sent };
+      let answer: unknown;
       try {
-        answers.push(JSON.parse(text));
+        answer = JSON.parse(text);
       } catch {
-        answers.push(text);
+        answer = text;
+      }
+      answers.push(answer);
+      // A read-back after the write: a list that does not hold what the write should have left proves the vendor answered success and
+      // changed nothing, so the write failed (never delivered) and may be asked again; an answer with no such list proves nothing,
+      // and the write stays unknown, as any trouble after a request left.
+      if (req.expect) {
+        const lists = readBack(answer, req.expect);
+        if (lists === undefined) return { outcome: "unknown", why: redact(`the read-back after request ${i} did not answer as expected: ${req.expect.why}`), sent };
+        if (!lists.some((l) => l.includes(req.expect?.includes))) return failed(redact(req.expect.why));
       }
     }
     // A tool that declares `keep` stores only those fields of the answer (an app's new secrets are never recorded).
     const { rows: kept } = await d.store.pool.query("select sends->'keep' as keep from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, r.connection, r.tool]);
     const keep = z.array(z.string()).safeParse(kept[0]?.keep);
-    const last = answers.at(-1) ?? null;
+    // A read-back's answer is proof for the verdict, not the write's result: the result is the last request that wrote.
+    const wrote = requests.findLastIndex((q) => q.expect === undefined);
+    const last = answers[wrote] ?? null;
     const answer = keep.success ? Object.fromEntries(keep.data.flatMap((k) => (isMap(last) && Object.hasOwn(last, k) ? [[k, last[k]]] : []))) : last;
     return { outcome: "delivered", result: redactValue(capped(answer, r), secrets) };
   }

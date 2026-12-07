@@ -362,3 +362,69 @@ describe("Connect dialog", () => {
     expect(document.body.textContent).toContain("linear");
   });
 });
+
+describe("Connect asks what the product may do", () => {
+  const groups = [
+    { id: "mail", label: "Read, draft and send your Outlook mail", scopes: ["Mail.ReadWrite", "Mail.Send"], on: true },
+    { id: "calendar_read", label: "Read your Outlook calendar", scopes: ["Calendars.Read"], on: false },
+  ];
+  const outlook = (extra: object = {}) => ({ id: "outlook", label: "Outlook", signin: { id: "outlook", mode: "redirect" as const, offer: true, phone: false, groups, granted: {}, readOnly: false, many: false, ...extra } });
+  const routes = { "POST /api/connections/outlook/connect": () => ({ url: "https://login.example/authorize" }) };
+
+  it("shows the groups (the recommended ones ticked), opens no tab until Continue, and sends exactly the ticked groups", async () => {
+    const opened: string[] = [];
+    stubGlobal("open", (url: string) => (opened.push(url), { opener: null, location: { href: "" }, close() {} }));
+    const { el, calls } = await mount(createElement(ConnectButton, { c: outlook() }), routes);
+    await act(async () => button(el, "Connect").click());
+    await settle();
+    const boxes = [...document.querySelectorAll<HTMLInputElement>("input[name=scope-group]")];
+    expect(boxes.map((b) => [b.value, b.checked])).toEqual([["mail", true], ["calendar_read", false]]);
+    expect(document.body.textContent).toContain("Read your Outlook calendar");
+    expect(opened).toEqual([]);
+    expect(calls.some((c) => c.path.endsWith("/connect"))).toBe(false);
+    await act(async () => boxes[1]!.click());
+    await act(async () => button(document.body, "Continue").click());
+    await settle();
+    expect(opened).toEqual(["about:blank"]);
+    expect(calls.find((c) => c.path === "/api/connections/outlook/connect")?.body).toMatchObject({ groups: ["mail", "calendar_read"] });
+  });
+
+  it("unticking everything sends an empty pick, never the recommended set", async () => {
+    stubGlobal("open", () => ({ opener: null, location: { href: "" }, close() {} }));
+    const { el, calls } = await mount(createElement(ConnectButton, { c: outlook() }), routes);
+    await act(async () => button(el, "Connect").click());
+    await settle();
+    await act(async () => document.querySelector<HTMLInputElement>("input[name=scope-group][value=mail]")!.click());
+    expect(document.body.textContent).toContain("Nothing extra ticked.");
+    await act(async () => button(document.body, "Continue").click());
+    await settle();
+    expect(calls.find((c) => c.path === "/api/connections/outlook/connect")?.body).toMatchObject({ groups: [] });
+  });
+
+  it("reconnecting one account starts from that account's own grant, not the tile's start", async () => {
+    stubGlobal("open", () => ({ opener: null, location: { href: "" }, close() {} }));
+    const { el } = await mount(createElement(ConnectButton, { c: { ...outlook({ granted: { work: ["calendar_read"] } }), account: "work" } }), routes);
+    await act(async () => button(el, "Connect").click());
+    await settle();
+    expect([...document.querySelectorAll<HTMLInputElement>("input[name=scope-group]")].map((b) => [b.value, b.checked])).toEqual([["mail", false], ["calendar_read", true]]);
+  });
+
+  it("Cancel starts nothing", async () => {
+    stubGlobal("open", () => ({ opener: null, location: { href: "" }, close() {} }));
+    const { el, calls } = await mount(createElement(ConnectButton, { c: outlook() }), routes);
+    await act(async () => button(el, "Connect").click());
+    await act(async () => button(document.body, "Cancel").click());
+    await settle();
+    expect(document.querySelector("input[name=scope-group]")).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it("an organisation's read-only app asks nothing: Connect starts at once with no groups", async () => {
+    stubGlobal("open", () => ({ opener: null, location: { href: "" }, close() {} }));
+    const { el, calls } = await mount(createElement(ConnectButton, { c: outlook({ readOnly: true }) }), routes);
+    await act(async () => button(el, "Connect").click());
+    await settle();
+    expect(document.querySelector("input[name=scope-group]")).toBeNull();
+    expect(calls.find((c) => c.path === "/api/connections/outlook/connect")?.body).not.toHaveProperty("groups");
+  });
+});
