@@ -4,7 +4,7 @@
 /** The shortest credential the kernel holds. A shorter value would match ordinary text (and an MCP answer's own field
  *  names), so redacting it would garble answers and keeping it would leave it unredacted: a shorter key is refused where
  *  it is configured, and one stored earlier is not sent. */
-export const MIN_CREDENTIAL = 8;
+const MIN_CREDENTIAL = 8;
 
 /** The values worth hiding among the headers a call was signed with: each whole value and its last word (the token in
  *  `Bearer <token>`; a declared header prefix ends with a space), every one at least MIN_CREDENTIAL long. */
