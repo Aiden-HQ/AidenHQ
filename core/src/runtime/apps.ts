@@ -23,6 +23,8 @@ export type AppsHost = {
   // The gate's identity public keys (its JWK set) every app verifies `X-AidenHQ-Identity` with, and an app's public origin.
   identityKeys?: () => Promise<string>;
   appUrl?: (name: string) => Promise<string | undefined>;
+  // Every app's address, from one route table (a list asks once, not per app).
+  appUrls?: () => Promise<Map<string, string>>;
 };
 
 const NAME = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
@@ -112,24 +114,23 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
       [d.ws],
     );
     const shown = rows.filter((r) => mayAct(call, who, { name: String(r.name), owner: String(r.owner) }));
-    return Promise.all(
-      shown.map(async (r) => {
-        const decl = Listed.safeParse(r.decl);
-        const x = decl.success ? decl.data : {};
-        const url = await d.appUrl?.(String(r.name));
-        return {
-          name: String(r.name),
-          module: String(r.module),
-          owner: String(r.owner),
-          title: x.title ?? String(r.name),
-          description: x.description ?? "",
-          ...(x.sources?.length ? { sources: x.sources } : {}),
-          ...(x.calls && Object.keys(x.calls).length ? { calls: x.calls } : {}),
-          ...(x.actions?.length ? { actions: x.actions } : {}),
-          ...(url ? { url } : {}),
-        };
-      }),
-    );
+    const urls = await d.appUrls?.();
+    return shown.map((r) => {
+      const decl = Listed.safeParse(r.decl);
+      const x = decl.success ? decl.data : {};
+      const url = urls?.get(String(r.name));
+      return {
+        name: String(r.name),
+        module: String(r.module),
+        owner: String(r.owner),
+        title: x.title ?? String(r.name),
+        description: x.description ?? "",
+        ...(x.sources?.length ? { sources: x.sources } : {}),
+        ...(x.calls && Object.keys(x.calls).length ? { calls: x.calls } : {}),
+        ...(x.actions?.length ? { actions: x.actions } : {}),
+        ...(url ? { url } : {}),
+      };
+    });
   });
   add("apps.status", App, async (call, a) => (await live(call, a.name), d.port.status(a.name)));
   add("apps.logs", App, async (call, a) => (await live(call, a.name), { log: await d.port.logs(a.name) }));

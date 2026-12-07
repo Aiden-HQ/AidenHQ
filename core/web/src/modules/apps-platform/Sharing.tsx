@@ -16,6 +16,8 @@ const DEFAULT_WORD: Record<string, string> = { blocked: "No one else", member: "
  */
 export function Sharing({ app, access, toast }: { app: string; access?: AppAccess; toast: (t: string) => void }) {
   const { reload } = useQuery(QUERIES.appAccess);
+  // The app list carries each app's address: a new host changes it.
+  const { reload: reloadApps } = useQuery(QUERIES.apps);
   const [editing, setEditing] = useState(false);
   const shown: AppAccess = access ?? { app, host: null, aud: null, default_role: "blocked", roles: [] };
   const [host, setHost] = useState("");
@@ -32,7 +34,7 @@ export function Sharing({ app, access, toast }: { app: string; access?: AppAcces
     setError("");
     try {
       await run();
-      await reload();
+      await Promise.all([reload(), reloadApps()]);
       toast(said);
       return true;
     } catch (e) {
@@ -67,7 +69,11 @@ export function Sharing({ app, access, toast }: { app: string; access?: AppAcces
           className="apps-share"
           onSubmit={(e) => {
             e.preventDefault();
-            void write(() => api.setAppAccess(app, { host: host.trim() || null, aud: aud.trim() || null, default_role: role }), "Sharing saved").then((ok) => ok && setEditing(false));
+            // An audience tag belongs to its host: a new host with the tag left as it was names none, and the Board drops the old one's.
+            const next = host.trim() || null;
+            const tag = aud.trim() || null;
+            const moved = next !== shown.host && tag === shown.aud;
+            void write(() => api.setAppAccess(app, { host: next, ...(moved ? {} : { aud: tag }), default_role: role }), "Sharing saved").then((ok) => ok && setEditing(false));
           }}
         >
           <Field label="Address" help="The host people open it at, like tracker.example.com. Leave empty to share with no one.">{(id, note) => <Input id={id} aria-describedby={note} value={host} onChange={(e) => setHost(e.target.value)} placeholder="tracker.example.com" inputMode="url" autoCapitalize="none" spellCheck={false} />}</Field>

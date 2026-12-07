@@ -115,6 +115,7 @@ describe("the sharing controls", () => {
     stubGlobal(
       "fetch",
       vi.fn(async (path: string, init?: { method?: string; body?: string }) => {
+        if (path.startsWith("/api/pages/")) return ok({ result: [] });
         if (init?.method === "POST") sent.push({ path, body: JSON.parse(init.body ?? "{}") });
         return ok(path === "/api/app-access" ? { apps: [state] } : state);
       }),
@@ -135,7 +136,7 @@ describe("the sharing controls", () => {
     await act(async () => set(el.querySelectorAll<HTMLSelectElement>("select")[0]!, "member"));
     await act(async () => el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     await flush();
-    expect(sent[0]).toEqual({ path: "/api/apps/alpha/access", body: { host: "alpha.team.example.com", aud: null, default_role: "member" } });
+    expect(sent[0]).toEqual({ path: "/api/apps/alpha/access", body: { host: "alpha.team.example.com", default_role: "member" } });
     expect(toasts).toContain("Sharing saved");
     // A person is added through the roles route and removed with null.
     await act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Change who can open it")!.click());

@@ -119,7 +119,14 @@ export async function gateTable(d: GateDeps): Promise<GateTable> {
 
 /** Where people open an app (AIDENHQ_APP_URL): its shared host, else its door; undefined when it has neither. */
 export async function appUrl(d: GateDeps, app: string): Promise<string | undefined> {
-  return Object.values((await gateTable(d)).hosts).find((h) => h.app === app)?.origin;
+  return (await appUrls(d)).get(app);
+}
+
+/** Every app's address from one route table, for a list. */
+export async function appUrls(d: GateDeps): Promise<Map<string, string>> {
+  const urls = new Map<string, string>();
+  for (const h of Object.values((await gateTable(d)).hosts)) if (!urls.has(h.app)) urls.set(h.app, h.origin);
+  return urls;
 }
 
 // ---- Who a visitor is ----
