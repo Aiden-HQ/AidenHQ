@@ -503,7 +503,9 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   await emit(w, "comment.added", { actor: b.by, task, body: { comment: id }, sourceId: `comment:${id}` });
   const fromTask = b.by.kind === "agent" ? await attemptTask(w, b.by.attempt) : undefined;
   const starts = b.by.kind !== "agent" || (await startsWork(w, task, b.by.agent));
-  await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), ...(fromTask && fromTask !== task ? { elsewhere: true } : {}), authority, ownerPrincipal, body, ...(starts ? {} : { starts: false }) }, b.by, b.due, b.hold);
+  // Only a routine's run (a check-in) wakes its own agent's other tasks: a run a comment woke never does, so nothing loops.
+  const scheduled = fromTask && fromTask !== task ? (await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and created_by->>'kind' = 'schedule'", [w.ws, fromTask])).rowCount === 1 : false;
+  await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), ...(scheduled ? { fromRoutine: true } : {}), authority, ownerPrincipal, body, ...(starts ? {} : { starts: false }) }, b.by, b.due, b.hold);
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
 }

@@ -23,8 +23,8 @@ describe("who starts work (reducer)", () => {
     expect(taskStep({ ...open, status: "done" }, say(B, false)).effects).toEqual([]);
     expect(taskStep({ ...open, status: "done" }, say(B, true)).effects.map((e) => e.kind)).toContain("enqueue");
   });
-  test("the assignee's words from another of its tasks (its heartbeat) are new input there", () => {
-    expect(taskStep(open, { ...say(A), elsewhere: true }).effects.map((e) => e.kind)).toEqual(["enqueue"]);
+  test("the assignee's words from a routine's run (its check-in) are new input there", () => {
+    expect(taskStep(open, { ...say(A), fromRoutine: true }).effects.map((e) => e.kind)).toEqual(["enqueue"]);
   });
 });
 
@@ -33,6 +33,30 @@ describe("dispatch rules (shells)", () => {
   afterEach(async () => w?.close());
   const comments = (task: TaskId) => w.q("select body, kind from core.comments where task_id = $1 order by at, id", [task]);
   const runs = (task: TaskId) => w.q("select 1 from core.attempts where task_id = $1", [task]);
+
+  test("a check-in's comment wakes its agent's other task; that task's comment back wakes nothing, so it cannot loop", async () => {
+    w = await world();
+    const a = await w.agent("a");
+    const inputs = async (task: TaskId) => (await w.q("select 1 from core.inputs where task_id = $1", [task])).length;
+    const run = async (task: TaskId) => {
+      const id = randomUUID();
+      const item = `work:${a}:${task}:${id}`;
+      await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [w.ws, item, a, task]);
+      await w.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, fence) values ($1, $2, $3, $4, $2, $5, 'owner', 'done', 1)", [w.ws, id, a, task, item]);
+      return { kind: "agent" as const, agent: a, attempt: AttemptId.parse(id) };
+    };
+    const quiet = { title: "t", assignee: { agent: a }, authority: "owner" as const, hold: true };
+    const checkIn = await w.tx((x) => createTask(x, { ...quiet, title: "check-in", by: { kind: "schedule", schedule: "s1" } }));
+    const [b, c] = [await w.tx((x) => createTask(x, { ...quiet, by: w.owner })), await w.tx((x) => createTask(x, { ...quiet, by: w.owner }))];
+    const [atB, atC, atCheckIn] = [await inputs(b), await inputs(c), await inputs(checkIn)];
+    await w.tx(async (x) => comment(x, b, { body: "#2972 merged: carry on", by: await run(checkIn) }));
+    expect(await inputs(b)).toBe(atB + 1);
+    // B's own run writing to its sibling, or back to the check-in, wakes neither.
+    const fromB = await run(b);
+    await w.tx((x) => comment(x, c, { body: "see B", by: fromB }));
+    await w.tx((x) => comment(x, checkIn, { body: "done", by: fromB }));
+    expect([await inputs(c), await inputs(checkIn)]).toEqual([atC, atCheckIn]);
+  });
 
   test("an owner's task with no request is greeted once and starts nothing; the owner's first comment starts it", async () => {
     w = await world();
