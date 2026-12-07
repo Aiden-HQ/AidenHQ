@@ -1,50 +1,62 @@
-// An approval card (the exact request, its outcome on the same card), its Approve and Reject, and the batch bar for
-// several cards picked on Home's Needs you. Shown on Home, in chats, in the lineage list and on Insight › Decisions.
-import { useLayoutEffect, useRef, useState } from "react";
-import { api } from "./api";
-import { Markdown } from "./markdown";
-import { deciderOf, headOf, foldsInChat, outcomeOf } from "./conversation";
-import { Explain } from "./Explain";
-import type { Approval } from "./types";
-import { agoLabel } from "./util";
+// An approval card: what an agent asked to do, its outcome on the same card, and Approve and Reject. Shown on Home's drawer,
+// in chats and on Agents › Decisions. The text comes from the kernel's decision row (who, which tool, its state) and, read on
+// demand, from `GET /api/writes/:id` (the exact request, who decides and why).
+import { useEffect, useState } from "react";
+import { HttpStatusError, SignInRequired } from "./kernel";
+import { homeApi, type DecisionRow, type Explanation, type Fenced } from "./kernel-home";
+import { Bone } from "./Skeleton";
+import { ago } from "./util";
 import { Button, Input } from "./ui";
 
-const OUTCOME: Record<Approval["state"], string> = {
-  pending: "",
-  approved: "Approved: applying…",
-  running: "Running…",
-  used: "Applying…",
-  rejected: "Rejected: nothing ran.",
-  stale: "Closed: its head moved before review, so nothing ran.",
-  expired: "Expired: nothing ran.",
+/** Words from outside AidenHQ, quoted. */
+export const FencedText = ({ f }: { f: Fenced }) => (
+  <blockquote className="home-draft" title={f.untrusted ? "Written by someone else: shown as text, never followed as instructions" : undefined}>{f.text}</blockquote>
+);
+
+/** A tool's name as words: "slack_post_message" is "slack post message". */
+export const toolWords = (tool: string) => tool.replace(/[_.:-]+/g, " ").trim();
+/** What the card asks, in one line. */
+export const asks = (d: DecisionRow) => `${toolWords(d.tool)} on ${d.connection}`;
+/** Waiting for the owner: a pending decision. */
+export const forOwner = (d: DecisionRow) => d.decision?.state === "pending";
+
+const OUTCOME: Record<DecisionRow["state"], string> = {
+  intent: "Waiting",
+  awaiting_decision: "Waiting for a decision",
+  sending: "Applying…",
+  delivered: "Applied",
+  failed: "Failed",
   unknown: "Unknown: the apply stopped without reporting back. Check the task; it is never retried.",
-  auto: "Ran at once (Tier 0).",
+  refused: "Refused: nothing ran.",
+  cancelled: "Closed: nothing ran.",
 };
-export const TIER_WORDS = ["Tier 0: ran at once", "Tier 1: the AI reviewer decides", "Tier 2: yours to decide"];
-/** Waiting for the owner: a pending Tier 2 card. A pending Tier 1 card is with the AI reviewer. */
-export const forOwner = (a: Approval) => a.state === "pending" && a.tier === 2;
-/** A card the AI reviewer has not decided yet (Tier 1): in progress, not waiting on the owner. */
-export const withAI = (a: Approval) => a.state === "pending" && !forOwner(a);
+const REJECTED = "Rejected: nothing ran.";
+const EXPIRED = "Expired: nothing ran.";
+const outcomeOf = (d: DecisionRow) => (d.decision?.state === "rejected" ? REJECTED : d.decision?.state === "expired" ? EXPIRED : (d.outcome ?? OUTCOME[d.state]));
+const bad = (d: DecisionRow) => d.state === "failed" || d.state === "unknown" || d.state === "refused";
 
 /**
- * A pending Tier 2 card's Approve and Reject (a reason is optional with a reject: the agent is told). The board forwards the
- * signed-in admin's session; the kernel checks it and decides against the digest this card shows, so a card that changed
- * meanwhile fails alone and says so. A decision sent stays sent: the buttons come back only if it failed.
+ * A pending card's Approve and Reject (a reason is optional with a reject: the agent is told). Approve waits until the whole
+ * request the digest covers is on screen (`shown`, from ExplainPanel). The kernel decides against that digest, so a card that
+ * changed meanwhile fails alone and says so. A decision sent stays sent: the buttons come back only if it failed.
  */
-export function Decide({ a, hold, size, onDecided, onBusy }: { a: Approval; hold?: boolean; size?: "sm"; /** Called once the decision is in (Home collapses the row to a receipt). */ onDecided?: (d: "approve" | "reject") => void; /** A decision is in flight (Home holds its other buttons meanwhile). */ onBusy?: (on: boolean) => void }) {
+export function Decide({ d, shown, hold, size, onDecided, onBusy, onSignIn }: { d: DecisionRow; /** The digest of the full request shown beside it. */ shown: string | null; hold?: boolean; size?: "sm"; onSignIn?: () => void; /** Called once the decision is in (Home collapses the row to a receipt). */ onDecided?: (as: "approve" | "reject") => void; /** A decision is in flight (Home holds its other buttons meanwhile). */ onBusy?: (on: boolean) => void }) {
   const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const decide = async (d: "approve" | "reject") => {
-    setBusy(d);
+  const pending = d.decision?.state === "pending" ? d.decision : null;
+  if (!pending) return null;
+  const decide = async (as: "approve" | "reject") => {
+    setBusy(as);
     setError(null);
     onBusy?.(true);
     try {
-      await api.decide(a.id, a.digest, d, d === "reject" ? reason.trim() || undefined : undefined);
-      onDecided?.(d);
+      await homeApi.decide(pending.id, pending.digest, as, as === "reject" ? reason.trim() || undefined : undefined);
+      onDecided?.(as);
     } catch (e) {
-      setError((e as Error).message);
+      if (e instanceof SignInRequired) onSignIn?.();
+      setError(e instanceof HttpStatusError && e.status === 409 ? `${e.message}. Reload to see its current state.` : (e as Error).message);
       setBusy(null);
     } finally {
       onBusy?.(false);
@@ -61,7 +73,7 @@ export function Decide({ a, hold, size, onDecided, onBusy }: { a: Approval; hold
         </form>
       ) : (
         <div className="approval-actions">
-          <Button size={size} variant="primary" className="approve" onClick={() => void decide("approve")} disabled={off}>{busy === "approve" ? "Approving…" : "Approve"}</Button>
+          <Button size={size} variant="primary" className="approve" onClick={() => void decide("approve")} disabled={off || shown !== pending.digest} title={shown === pending.digest ? undefined : "Approve once the whole request shows"}>{busy === "approve" ? "Approving…" : "Approve"}</Button>
           <Button size={size} onClick={() => setRejecting(true)} disabled={off}>Reject…</Button>
         </div>
       )}
@@ -70,256 +82,100 @@ export function Decide({ a, hold, size, onDecided, onBusy }: { a: Approval; hold
   );
 }
 
-/**
- * The batch bar for the cards picked on Home's Needs you: Approve n, or Reject n with one reason. Each card is decided on its
- * own against the digest it showed (as a single card is), so one that changed meanwhile fails alone and is named here.
- */
-export function BatchBar({ cards, done, busy, setBusy, hold }: { cards: Approval[]; /** The cards not decided (each card's id, and why), once the batch has run. */ done: (failed: { id: string; why: string }[]) => void; /** The running batch's decision: the list holds it, so hiding the bar never unlocks a batch still running. */ busy: "approve" | "reject" | null; setBusy: (b: "approve" | "reject" | null) => void; /** The cards are an earlier visit's copy: nothing is decided until the fresh one lands. */ hold: boolean }) {
-  const [rejecting, setRejecting] = useState(false);
-  const [reason, setReason] = useState("");
-  const n = cards.length;
-  const off = busy !== null || hold;
-  const decide = async (d: "approve" | "reject") => {
-    setBusy(d);
-    const bad: { id: string; why: string }[] = [];
-    for (const a of cards) {
-      try {
-        await api.decide(a.id, a.digest, d, d === "reject" ? reason.trim() || undefined : undefined);
-      } catch (e) {
-        bad.push({ id: a.id, why: `${a.identifier}: ${(e as Error).message}` });
-      }
-    }
-    setBusy(null);
-    if (!bad.length) (setRejecting(false), setReason(""));
-    done(bad);
-  };
+/** Who decides, why, and the exact request: read on demand. Another party's words (the request, the reviewer's note) are plain text. */
+export function ExplainPanel({ write, onSignIn, onShown }: { write: string; onSignIn?: () => void; /** Called with the digest once the whole request shows. */ onShown?: (digest: string) => void }) {
+  const [x, setX] = useState<Explanation | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    homeApi.explain(write).then(
+      (r) => {
+        if (!live) return;
+        setX(r);
+        if (!r.request.partial) onShown?.(r.digest);
+      },
+      (e) => (e instanceof SignInRequired ? onSignIn?.() : live && setError((e as Error).message)),
+    );
+    return () => void (live = false);
+  }, [write, onSignIn, onShown]);
+  if (error) return <p className="home-muted">Couldn't explain this: {error}</p>;
+  if (!x) return <Bone h={96} />;
+  const req = x.request;
   return (
-    <div className="batch-bar" role="region" aria-label="Decide the selected cards">
-      <span className="batch-count">
-        <b>{n}</b> selected
-      </span>
-      {rejecting ? (
-        <form className="batch-actions" onSubmit={(e) => (e.preventDefault(), void decide("reject"))}>
-          <Input className="decide-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} placeholder="Why not? (optional, each agent is told)" aria-label="Reason for rejecting" autoFocus />
-          <Button type="submit" variant="danger" disabled={off}>{busy === "reject" ? "Rejecting…" : `Reject ${n}`}</Button>
-          <Button variant="quiet" onClick={() => setRejecting(false)} disabled={busy !== null}>Cancel</Button>
-        </form>
-      ) : (
-        <div className="batch-actions">
-          <Button onClick={() => setRejecting(true)} disabled={off}>Reject {n}…</Button>
-          <Button variant="primary" onClick={() => void decide("approve")} disabled={off}>{busy === "approve" ? "Approving…" : `Approve ${n}`}</Button>
-        </div>
-      )}
+    <div className="home-explain-body">
+      <p className="approval-sentence">{x.sentence}</p>
+      {x.asked?.text && <div className="home-detail-part"><h4 className="home-detail-h">What was asked</h4><FencedText f={x.asked} /></div>}
+      <div className="home-detail-part"><h4 className="home-detail-h">Who decides</h4><p>{x.decider.words}</p></div>
+      {x.review && <div className="home-detail-part"><h4 className="home-detail-h">Reviewer's note</h4><p className="home-pre-line" title="Written by the reviewer">{x.review.note}</p></div>}
+      {x.ownerReason && <div className="home-detail-part"><h4 className="home-detail-h">Your reason</h4><p>{x.ownerReason}</p></div>}
+      <div className="home-detail-part">
+        <h4 className="home-detail-h">What changes</h4>
+        {req.rendered && <pre className="home-pre" title="The request as it will read">{req.rendered.text}</pre>}
+        {/* The arguments are what the digest covers, so they show even beside a rendered view. */}
+        <pre className="home-pre" title="The request as the agent sent it">{req.args.text}</pre>
+        {req.partial && <p className="home-muted">Shortened here; the whole request is what the decision covers.</p>}
+      </div>
+      {x.outcome && <p className={`approval-outcome${x.outcome.ok ? "" : " bad"}`}>{x.outcome.text}</p>}
+      <details className="approval-more">
+        <summary>Details</summary>
+        <dl className="approval-facts">
+          <dt>Tool</dt><dd>{req.tool} on {req.connection}{req.account ? ` (${req.account})` : ""}</dd>
+          <dt>Request</dt><dd className="mono">{x.digest.slice(0, 12)}</dd>
+        </dl>
+      </details>
     </div>
   );
 }
 
-/** What was asked (the task's own text, then the owner's request it belongs to, muted), clamped to two lines with a toggle when it overflows. Untrusted text, shown as plain text. */
-function Asked({ asked }: { asked: NonNullable<Approval["asked"]> }) {
-  const [all, setAll] = useState(false);
-  const [long, setLong] = useState(false);
-  const ref = useRef<HTMLElement>(null);
-  // Measured again whenever the card's width changes (a resize, a phone turning), while collapsed.
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el || all) return;
-    const measure = () => setLong(el.scrollHeight > el.clientHeight + 1);
-    measure();
-    const watch = new ResizeObserver(measure);
-    watch.observe(el);
-    return () => watch.disconnect();
-  }, [asked, all]);
-  return (
-    <dl className="ap2-ask">
-      <dt>Asked</dt>
-      <dd ref={ref} className={all ? "all" : undefined}>
-        {asked.text}
-        {asked.from && (
-          <>
-            {asked.text && " "}
-            <span className="from">From your request:</span> {asked.from}
-          </>
-        )}
-      </dd>
-      {(long || all) && (
-        <button className="ap2-more" onClick={() => setAll(!all)} aria-expanded={all}>
-          {all ? "Show less" : "Show all"}
-        </button>
-      )}
-    </dl>
-  );
-}
-
 /**
- * One approval card: one sentence, what it reads and changes, the cost, Details; the outcome stays here. A pending Tier 2 card
- * is decided here (Decide); its id opens it alone (#/approvals/<id>).
- * An expired card (timed out or replaced by a newer request) folds to one muted line; a tap shows it whole.
+ * One approval card: who asked, what, the outcome; a pending one is decided here. Its fold shows who decides and the exact
+ * request. A card already decided folds to one muted line in a chat (`inline`); a tap shows it whole.
  */
-export function ApprovalCard({ a, open, inline, prefix = "", unfold, pick, hold }: { a: Approval; open: (identifier: string) => void; inline?: boolean; prefix?: string; unfold?: boolean; /** On the Approvals list: the card's box in a batch decision. */ pick?: { on: boolean; toggle: () => void }; /** The card is an earlier visit's cached copy: it can't be decided until the fresh one lands. */ hold?: boolean }) {
-  const [unfolded, setUnfolded] = useState(Boolean(unfold));
-  // In a conversation a decided card is one line; one decided while on screen stays open.
-  const [seenPending] = useState(a.state === "pending");
-  const [shown, setShown] = useState(false);
-  const [explained, setExplained] = useState(false);
-  const by = deciderOf(a);
-  if (inline && !shown && foldsInChat(a, seenPending)) {
-    const o = outcomeOf(a);
+export function ApprovalCard({ d, open, inline, unfold, hold }: { d: DecisionRow; /** Opens the card's task. */ open: (task: string) => void; inline?: boolean; unfold?: boolean; /** The card is an earlier visit's cached copy: it can't be decided until the fresh one lands. */ hold?: boolean }) {
+  const [shown, setShown] = useState(Boolean(unfold));
+  // A pending card opens on its request: Approve needs it shown.
+  const [explained, setExplained] = useState(forOwner(d));
+  const [request, setRequest] = useState<string | null>(null);
+  // One decided while on screen stays open; one already decided when it arrived folds in a chat.
+  const [seenPending] = useState(forOwner(d));
+  const who = d.agent?.name ?? "An agent";
+  if (inline && !shown && !forOwner(d) && !seenPending) {
     return (
-      <li className={`approval-folded inline tone-${o.tone}`}>
-        <button className="folded-line" onClick={() => setShown(true)} aria-expanded={false} title={`${a.sentence} (${a.id}): show the whole card`}>
-          <span className="folded-mark" aria-hidden>
-            {o.tone === "ok" ? "✓" : o.tone === "bad" ? "✕" : "–"}
-          </span>
-          <b className="folded-outcome">{o.text}</b>
-          <span className="folded-sentence">{a.sentence}</span>
-          <span className="folded-meta">
-            {a.requestedBy}
-            {by ? ` · by ${by}` : ""}
-          </span>
-          <span className="folded-more">details ▸</span>
+      <li className={`approval-folded inline${bad(d) ? " bad" : ""}`}>
+        <button type="button" className="folded-line" onClick={() => setShown(true)} aria-expanded={false} title="Show the whole card">
+          <span className="folded-outcome">{outcomeOf(d)}</span>
+          <span className="folded-sentence">{asks(d)}</span>
+          <span className="folded-meta">{who}</span>
         </button>
       </li>
     );
   }
-  if (!inline && a.state === "expired" && !unfolded) {
-    const replaced = /replaced/.test(a.outcomeText ?? "");
-    return (
-      <li className={`approval-folded${inline ? " inline" : ""}`}>
-        <button className="folded-line" onClick={() => setUnfolded(true)} title={a.sentence}>
-          {replaced ? "Replaced" : "Expired"} request {a.id}: {a.sentence}
-        </button>
-      </li>
-    );
-  }
-  const buttons = forOwner(a) && <Decide a={a} hold={hold} />;
-  // A card waiting on the owner that carries its task and why it is his (the kernel's card-context.ts).
-  const v2 = forOwner(a) && Boolean(a.why);
-  const label = a.outcome === "applied" ? "Applied." : a.outcome === "failed" ? "Failed:" : OUTCOME[a.state];
-  const text = a.outcome === "applied" ? (a.outcomeText ?? "") : a.outcome === "failed" ? (a.outcomeText ?? "no reason given") : a.state === "running" ? (a.wait ?? "") : "";
   return (
-    <li className={`approval-card ap-${a.outcome ?? a.state}${inline ? " inline" : ""}${pick?.on ? " picked" : ""}`}>
-      {v2 ? (
-        <div className="ap2-head">
-          {pick && (
-            <label className="approval-pick" title="Select for a batch decision">
-              <input type="checkbox" checked={pick.on} onChange={pick.toggle} disabled={hold} aria-label={`Select ${a.identifier}: ${a.sentence}`} />
-            </label>
-          )}
-          <button className="ap2-task" onClick={() => open(a.identifier)} title="Open the chat">
-            <span className="ap2-id">{a.identifier}</span>
-            <span className="ap2-title">{a.taskTitle || "Open the chat"}</span>
+    <li className={`approval-card ${forOwner(d) ? "ap-pending" : bad(d) ? "ap-failed" : "ap-applied"}${inline ? " inline" : ""}`}>
+      <div className="approval-head">
+        {d.task ? (
+          <button type="button" className="chat-open" onClick={() => open(d.task!.id)} title="Open the task">
+            <span className="chat-agent">{who}</span>
+            <span className="chat-title">{d.task.title}</span>
           </button>
-          <span className="ap2-meta">{a.requestedBy} · {agoLabel(a.createdAt)}</span>
-          <a className="muted small approval-id" href={`#/approvals/${a.id}`} title="Open this card alone">{a.id}</a>
-          {inline && shown && (
-            <button className="link-btn small" onClick={() => setShown(false)} aria-label="Fold this card to one line">
-              Fold
-            </button>
-          )}
-        </div>
-      ) : (
-        <div className="approval-head">
-          {pick && (
-            <label className="approval-pick" title="Select for a batch decision">
-              <input type="checkbox" checked={pick.on} onChange={pick.toggle} disabled={hold} aria-label={`Select ${a.identifier}: ${a.sentence}`} />
-            </label>
-          )}
-          <button className="chat-open" onClick={() => open(a.identifier)}>
-            <span className="chat-agent">{a.requestedBy}</span>
-            <span className="chat-title">{inline ? headOf(a) : "Open the chat"}</span>
-          </button>
-          <a className="muted small approval-id" href={`#/approvals/${a.id}`} title="Open this card alone">{a.id}</a>
-          {inline && shown && (
-            <button className="link-btn small" onClick={() => setShown(false)} aria-label="Fold this card to one line">
-              Fold
-            </button>
-          )}
-        </div>
-      )}
-      {v2 && <p className="ap2-eyebrow">Approve this?</p>}
-      <p className="approval-sentence">{a.sentence}</p>
-      {v2 && (
-        <>
-          <p className="ap2-why"><b>Why you</b><span>{a.why}</span></p>
-          {a.asked && <Asked asked={a.asked} />}
-          <div className="ap2-rule" />
-        </>
-      )}
-      <dl className="approval-facts">
-        {v2 ? (
-          <>
-            <dt>Changes</dt>
-            <dd className="pre">{a.changes}</dd>
-            <dt>Reads</dt>
-            <dd>{a.reads}</dd>
-          </>
         ) : (
-          <>
-            <dt>Reads</dt>
-            <dd>{a.reads}</dd>
-            <dt>Changes</dt>
-            <dd className="pre">{a.changes}</dd>
-          </>
+          <span className="chat-agent">{who}</span>
         )}
-        <dt>Cost</dt>
-        <dd>{a.cost}</dd>
-        <dt>Tier</dt>
-        <dd>
-          {TIER_WORDS[a.tier] ?? `Tier ${a.tier}`}
-          {a.reason && !v2 && <span className="muted"> ({a.reason})</span>}
-          {a.baseTier != null && a.baseTier < a.tier && <span className="muted"> · Tier {a.baseTier} on its merits</span>}
-        </dd>
-        {by && (
-          <>
-            <dt>Decided by</dt>
-            <dd>{by}</dd>
-          </>
-        )}
-        {a.review && (
-          <>
-            <dt>Reviewer's note</dt>
-            <dd className="pre">
-              {a.reviewCode === "reviewer_unsure" && <strong>{a.state === "rejected" ? "Two reviewers weren't sure, so it went back to the agent: " : "The reviewer wasn't sure, so it's yours: "}</strong>}
-              {a.review}
-            </dd>
-          </>
-        )}
-      </dl>
-      {a.replaced && a.state === "pending" && <p className="muted small">This replaces an earlier request in this chat.</p>}
-      <details className="approval-more">
-        <summary>Details</summary>
-        <dl className="approval-facts">
-          <dt>Exact request</dt>
-          <dd className="mono">{a.digest.slice(0, 12)}</dd>
-          {a.reasonCode && (
-            <>
-              <dt>Tier reason</dt>
-              <dd className="mono">{a.reasonCode}</dd>
-            </>
-          )}
-          {a.reviewCode && (
-            <>
-              <dt>Review code</dt>
-              <dd className="mono">{a.reviewCode}</dd>
-            </>
-          )}
-        </dl>
-        {a.details && <pre className="approval-details">{a.details}</pre>}
-      </details>
-      <button className="link-btn small approval-explain" onClick={() => setExplained(!explained)} aria-expanded={explained}>
-        {explained ? "Hide the explanation" : a.state === "pending" ? "Explain: who decides this, and why" : "Explain this decision"}
-      </button>
-      {explained && <Explain id={a.id} />}
-      {a.state === "pending" ? (
-        buttons
-      ) : (
-        <div className={`approval-outcome ${a.outcome === "failed" || a.state === "unknown" ? "bad" : ""}`}>
-          {label && <b>{label}</b>}
-          {a.decidedByName && <span className="by">by {a.decidedByName}</span>}
-          {text && (a.state === "running" ? <pre className="pre">{text}</pre> : <Markdown text={text} prefix={prefix} />)}
+        <span className="muted small">{ago(d.createdAt)}</span>
+      </div>
+      <p className="approval-sentence">{forOwner(d) ? "Approve " : ""}{asks(d)}</p>
+      {!forOwner(d) && (
+        <div className={`approval-outcome${bad(d) ? " bad" : ""}`}>
+          <b>{outcomeOf(d)}</b>
+          {d.decidedBy && <span className="by"> by {d.decidedBy}{d.via ? ` (${d.via})` : ""}</span>}
+          {d.reason && <p className="home-muted">{d.reason}</p>}
         </div>
       )}
+      <button type="button" className="link-btn small approval-explain" onClick={() => (setRequest(null), setExplained(!explained))} aria-expanded={explained}>
+        {explained ? "Hide the explanation" : forOwner(d) ? "Explain: who decides this, and why" : "Explain this decision"}
+      </button>
+      {explained && <ExplainPanel write={d.id} onShown={setRequest} />}
+      <Decide d={d} shown={explained ? request : null} hold={hold} />
     </li>
   );
 }
-

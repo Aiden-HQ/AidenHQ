@@ -1,40 +1,56 @@
-// OpenRouter's text models for the model picker (the kernel's gateway holds the list). Kept for ten minutes; a picker asks again
+// The active provider's priced models for the model picker (GET /api/models). Kept for ten minutes per provider; a picker asks again
 // when it opens (`refresh`), which re-reads a stale list, or retries a failed one at most once a minute. null while the first read
-// is under way; [] when it can't be read (the picker then offers its recommended models only); a failed refresh keeps the last list.
-import { useCallback, useEffect, useState } from "react";
-import { api } from "./api";
+// is under way (or the active provider isn't known yet); [] when it can't be read (the picker then offers its recommended models only);
+// a failed refresh keeps the last list. The kernel answers for its active provider only, so a list is offered only to a caller
+// whose active provider it is: after a provider switch the old provider's models are never shown.
+import { useCallback, useEffect, useRef, useState } from "react";
+import { providerApi } from "./kernel-provider";
 import type { CatalogModel } from "./shared/model-catalog";
 
 const FRESH_MS = 600_000, RETRY_MS = 60_000;
-let kept: { models: CatalogModel[]; at: number; provider?: string } | undefined;
-let loading: Promise<CatalogModel[]> | undefined;
-let failedAt = 0;
+const kept = new Map<string, { models: CatalogModel[]; at: number }>();
+const loading = new Map<string, Promise<CatalogModel[]>>();
+const failedAt = new Map<string, number>();
+let latest: string | undefined;
 
-function load(provider?: string): Promise<CatalogModel[]> {
-  // A list read for another provider is not this one's.
-  if (kept && provider && kept.provider && kept.provider !== provider) kept = undefined;
-  if (kept && Date.now() - kept.at < FRESH_MS) return Promise.resolve(kept.models);
-  if (Date.now() - failedAt < RETRY_MS) return Promise.resolve(kept?.models ?? []);
-  return (loading ??= api.modelCatalog(provider).then((r) => {
-    // An empty list is a gateway still loading: asked again.
-    if (!r.models.length) throw new Error("empty");
-    kept = { models: r.models, at: Date.now(), ...(r.provider ? { provider: r.provider } : {}) };
-    return r.models;
-  }).catch(() => ((failedAt = Date.now()), kept?.models ?? [])).finally(() => (loading = undefined)));
+function load(provider: string): Promise<CatalogModel[]> {
+  const have = kept.get(provider);
+  if (have && Date.now() - have.at < FRESH_MS) return Promise.resolve(have.models);
+  if (Date.now() - (failedAt.get(provider) ?? 0) < RETRY_MS) return Promise.resolve(have?.models ?? []);
+  let p = loading.get(provider);
+  if (!p) {
+    p = providerApi.models().then((r) => {
+      // An empty list is a gateway still loading: asked again.
+      if (!r.models.length) throw new Error("empty");
+      kept.set(r.provider, { models: r.models, at: Date.now() });
+      latest = r.provider;
+      // The answer is the kernel's active provider's: a caller on another one (the switch hasn't reached it yet) gets no list.
+      return r.provider === provider ? r.models : [];
+    }).catch(() => ((failedAt.set(provider, Date.now())), have?.models ?? [])).finally(() => void loading.delete(provider));
+    loading.set(provider, p);
+  }
+  return p;
 }
 
-/** The provider whose list that is (a picker names it where a saved model isn't on the list: dormant on it); undefined until the list is read. */
-export const catalogProvider = () => kept?.provider;
+/** The provider whose list was read last (a picker names it where a saved model isn't on the list: dormant on it); undefined until a list is read. */
+export const catalogProvider = () => latest;
 
-export function useModelCatalog(provider?: string): [CatalogModel[] | null, () => void] {
-  const [catalog, setCatalog] = useState<CatalogModel[] | null>(kept?.models ?? null);
-  const refresh = useCallback(() => void load(provider).then(setCatalog), [provider]);
+/** For tests: forget every kept list. */
+export function resetModelCatalogForTest() {
+  kept.clear(); loading.clear(); failedAt.clear(); latest = undefined;
+}
+
+export function useModelCatalog(provider: string | null): [CatalogModel[] | null, () => void] {
+  const [seen, setSeen] = useState<{ provider: string | null; models: CatalogModel[] | null }>({ provider, models: provider ? kept.get(provider)?.models ?? null : null });
+  // A read that lands after the provider switched is dropped: only the current provider's answer is kept.
+  const current = useRef(provider);
+  current.current = provider;
+  const refresh = useCallback(() => void (provider && load(provider).then((models) => current.current === provider && setSeen({ provider, models }))), [provider]);
   useEffect(() => {
     let live = true;
-    // The active provider changed under a list read before: none is shown until its own arrives.
-    if (kept && provider && kept.provider && kept.provider !== provider) setCatalog(null);
-    void load(provider).then((m) => live && setCatalog(m));
+    if (provider) void load(provider).then((models) => live && setSeen({ provider, models }));
     return () => { live = false; };
   }, [provider]);
-  return [catalog, refresh];
+  // A list read for another provider is never offered.
+  return [seen.provider === provider ? seen.models : null, refresh];
 }

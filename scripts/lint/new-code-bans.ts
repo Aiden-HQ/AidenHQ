@@ -19,7 +19,7 @@ const git = (...args: string[]) => {
 };
 // oxlint's own rules carry no id in their text.
 const RULE_OF: Record<string, string> = { "typescript(no-explicit-any)": "code.no-any", "typescript(ban-ts-comment)": "code.no-suppressions" };
-// core/web is the Board web copied once from services/board/web (core/web/PORTED.txt): it has its own lint config and is exempt here
+// core/web is the Board web, ported from services/board/web: it has its own lint config and is exempt here
 // until phase 5 ports it onto the Board contract (its last PR removes this line).
 const source = (f: string) => /\.tsx?$/.test(f) && !/(^|\/)(node_modules|vendor|dist)\//.test(f) && !f.startsWith("core/web/");
 // A skill script the port codemod copied byte for byte from the legacy module (core/modules/<m>/skills/... and

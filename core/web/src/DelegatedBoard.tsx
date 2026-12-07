@@ -1,22 +1,18 @@
-// The Board layout of Tasks (Tasks.tsx): a tab's list sections as columns, one card per task. Delegated's cards are read-only and sit
-// where `delegatedOf` puts them; Mine's are the owner's own, draggable between its sections. Both read the list's own data (so list,
-// board and tab count agree); a card shows the one line its state needs, linked to what it names, and a click opens the same drawer
-// as a list row. The assignee on a card is the control that hands the task to someone else (AssignPicker.tsx).
+// The Board layout of Tasks (Tasks.tsx): a view's sections as columns, one card per task. Delegated's cards sit in the kernel's
+// lane; Mine's and All's are the owner's own, dragged between columns. A card shows the one line its state needs, and a click
+// opens the same drawer as a list row. The assignee on a card is the control that hands the task on (AssignPicker.tsx).
 import { useState } from "react";
-import { AssignTrigger, assignable } from "./AssignTrigger";
-import { laneOf } from "./filters";
-import { sourceOf, waitingOf } from "./own-tasks";
-import type { Assignee, Board, Card, ShownState, WorkCard } from "./types";
+import { AssignTrigger } from "./AssignTrigger";
+import type { Board, Card, WorkCard } from "./kernel-tasks";
+import { assignable, filerOf, personOf, progressOf, shortName, sourceOf, waitingOf } from "./own-tasks";
 import { Button, Monogram, Segmented } from "./ui";
 import { hueClass } from "./ui/hue";
-import { stateWords } from "./ui/TaskState";
-import { ago, elapsed, shortName } from "./util";
 import { Icon } from "./ui/icons";
-import { cap } from "./format";
+import { ago } from "./util";
 
 export type LayoutMode = "list" | "board";
 
-/** A tab's List | Board choice, kept per browser under its own key; `fallback` until picked. */
+/** A view's List | Board choice, kept per browser under its own key; `fallback` until picked. */
 export function useLayoutMode(key: string, fallback: LayoutMode): [LayoutMode, (m: LayoutMode) => void] {
   const [mode, set] = useState<LayoutMode>(() => {
     try {
@@ -34,137 +30,95 @@ export const LayoutSwitch = ({ mode, onChange }: { mode: LayoutMode; onChange: (
   <Segmented label="Layout" value={mode} onChange={onChange} options={[["list", "List"], ["board", "Board"]] as const} />
 );
 
-const STUCK: Record<string, string> = { stalled_wait: "Stalled", unpolled: "No dispatcher", orphaned: "Nothing will wake it", unknown: "Stuck", history_expired: "History expired" };
 const stop = (e: React.SyntheticEvent) => e.stopPropagation();
-const jobOf = (ref: string | undefined) => (ref?.startsWith("job:") ? ref.slice(4) : undefined);
-const taskOf = (ref: string | undefined) => (ref?.startsWith("task:") ? ref.slice(5) : undefined);
-
-const holderName = (c: WorkCard, crew: Assignee[]) => (!c.assignee ? "Unassigned" : c.assignee === "me" ? "You" : (crew.find((a) => a.key === c.assignee)?.name ?? "Removed agent"));
-
-/** The amber or red callout: what the card waits on, linked to it. */
-function Callout({ tone, head, body, href }: { tone: "needs" | "bad"; head: string; body?: string; href: string }) {
-  return (
-    <a className={`aw-callout ${tone}`} href={href} onClick={stop}>
-      <b>{head}</b>
-      {body && <q>{body}</q>}
-    </a>
-  );
-}
-
-function Status({ tone, text, live }: { tone: "working" | "wait" | "idle" | "done"; text: string; live?: boolean }) {
-  return (
-    <div className={`aw-status ${tone}`}>
-      <i className={live ? "live" : undefined} aria-hidden />
-      <span>{text}</span>
-    </div>
-  );
-}
-
-/** The one line a card's kernel lane needs, read from its attention entries and refs. */
-function LaneLine({ c, s }: { c: WorkCard; s: ShownState | null }) {
-  const lane = laneOf(c);
-  const self = `#/t/${c.identifier}`;
-  const named = (ref: string) => s?.refs?.[ref];
-  if (!s) return <Status tone="idle" text="No reported state" />;
-  if (lane === "needs_you") {
-    const a = s.attention.find((x) => x.who === "owner")!;
-    if (a.why === "card") return <Callout tone="needs" head="Needs you" body={`Your approval: ${named(a.ref) ?? "a card waits"}`} href={`#/approvals/${a.ref.replace(/^record:/, "")}`} />;
-    if (a.why === "handback") return <Callout tone="needs" head="Needs you" body="Handed back to you" href={self} />;
-    return <Callout tone="needs" head="Needs you" body={s.question ?? "Your answer"} href={self} />;
-  }
-  if (lane === "working") return <Status tone="working" text={s.stage ?? "Working"} live />;
-  if (lane === "blocked") {
-    const failed = s.attention.find((x) => x.why === "failed");
-    if (failed?.ref === "no_reply") return <Callout tone="bad" head="Failed" body="Run ended without a reply" href={self} />;
-    if (failed) return <Callout tone="bad" head="Failed" body={named(failed.ref) ? cap(named(failed.ref)!) : "The run failed"} href={jobOf(failed.ref) ? `#/r/${jobOf(failed.ref)}` : self} />;
-    if (s.blocker) {
-      const ident = named(s.blocker);
-      return <Callout tone="bad" head={`Blocked by ${ident ?? "another task"}`} body={s.note} href={`#/t/${ident ?? taskOf(s.blocker)}`} />;
-    }
-    const stuck = s.attention.find((x) => x.who === "agent" && STUCK[x.why]);
-    return <Callout tone="bad" head={stuck ? STUCK[stuck.why]! : "Blocked"} body={cap(stateWords(s).detail)} href={self} />;
-  }
-  if (lane === "done") return <Status tone="done" text={s.reason === "cancelled" ? "Stopped" : "Done"} />;
-  return <Status tone={lane === "waiting" ? "wait" : "idle"} text={cap(stateWords(s).detail) || (lane === "waiting" ? "Waiting" : "Idle")} />;
-}
 
 /** What opens the assign picker from a card or row: the chip's own anchor. */
 export type AssignOpen = (card: Card, anchor: HTMLElement) => void;
 
-export function BoardCard({ c, board, active, onOpen, onAssign, assigning }: { c: WorkCard; board: Board; active: boolean; onOpen: () => void; onAssign: AssignOpen; assigning?: string }) {
-  const lane = laneOf(c);
-  const who = board.assignees.find((a) => a.key === c.assignee);
-  const project = c.projectId ? board.projects?.find((p) => p.id === c.projectId)?.name : undefined;
-  const age = lane === "working" && c.state ? elapsed(c.state.since) : ago(c.closedAt ?? c.activityAt);
+const Project = ({ board, c }: { board: Board; c: Card }) => {
+  const name = c.projectId ? board.projects.find((p) => p.id === c.projectId)?.name : undefined;
+  return name ? <span className={`aw-proj ${hueClass(name)}`}>{name}</span> : null;
+};
+
+/** An agent's task: its lane's words (a failed one offers Try again), who holds it, and how long. */
+export function BoardCard({ c, board, active, onOpen, onAssign, assigning, onRetry }: { c: WorkCard; board: Board; active: boolean; onOpen: () => void; onAssign: AssignOpen; assigning?: string; onRetry: () => void }) {
+  const who = personOf(board.assignees, c.assignee, c.assigneeName);
+  const done = c.lane === "done_today";
+  const tone = done ? "done" : c.failed || c.lane === "blocked" ? "bad" : c.lane === "working" ? "working" : c.lane === "needs_you" ? "wait" : "idle";
   return (
-    <article className={`aw-card p-${c.priority}${lane === "done" ? " done" : ""}${active ? " active" : ""}`} data-row={c.id} onClick={onOpen}>
-      <div className="aw-top">
-        <span className="aw-id">{c.identifier}</span>
-        {project && <span className={`aw-proj ${hueClass(project)}`}>{project}</span>}
-      </div>
-      <button type="button" className="aw-title" onClick={(e) => (stop(e), onOpen())}>
+    <article className={`aw-card p-${c.priority}${done ? " done" : ""}${active ? " active" : ""}`} data-row={c.id} title={c.identifier} onClick={onOpen}>
+      {c.projectId && <div className="aw-top"><Project board={board} c={c} /></div>}
+      <button type="button" className="aw-title" data-open onClick={(e) => (stop(e), onOpen())}>
         {c.title}
       </button>
-      {c.parent && (
-        <a className="aw-parent" href={`#/t/${c.parent}`} onClick={stop}>
-          part of {c.parent}
-        </a>
-      )}
-      <LaneLine c={c} s={c.state} />
+      <div className={`aw-status ${tone}`}>
+        <i className={c.lane === "working" ? "live" : undefined} aria-hidden />
+        <span>{progressOf(c)}</span>
+        {c.failed && <Button size="sm" className="aw-retry" onClick={(e) => (stop(e), onRetry())}>Try again</Button>}
+      </div>
       <div className="aw-foot">
-        {who && assignable(c) ? <AssignTrigger who={who} open={assigning === c.id} label={`Reassign ${c.identifier}, now ${shortName(who)}`} onOpen={(a) => onAssign(c, a)} /> : <><Monogram name={holderName(c, board.assignees)} size={18} /><span className="aw-who">{holderName(c, board.assignees)}</span></>}
-        {c.crewIds.length > 0 && <span className="aw-crew" title={c.crewIds.map((id) => board.assignees.find((a) => a.key === id)?.name ?? "Agent").join(", ")}>+{c.crewIds.length}</span>}
+        {who && assignable(c) ? <AssignTrigger who={who} open={assigning === c.id} label={`Reassign ${c.title}, now ${shortName(who)}`} onOpen={(a) => onAssign(c, a)} /> : who && <><Monogram name={who.name} size={18} /><span className="aw-who">{shortName(who)}</span></>}
         <span className="aw-sp" />
-        <span className="aw-age" title={lane === "working" ? "Running for" : lane === "done" ? "Closed" : "Last activity"}>{age}</span>
+        <span className="aw-age" title={c.lane === "working" ? "Running for" : done ? "Closed" : "Last activity"}>{ago(c.working?.since ?? c.closedAt ?? c.activityAt)}</span>
       </div>
     </article>
   );
 }
 
 /** One of the owner's own tasks as a card: what it waits on or where it came from, who filed it, and the Assign control. */
-export function MineCard({ c, board, active, onOpen, onAssign, assigning, onDone, onDragStart }: { c: Card; board: Board; active: boolean; onOpen: () => void; onAssign: AssignOpen; assigning?: string; onDone: () => void; onDragStart: (e: React.DragEvent) => void }) {
-  const project = c.projectId ? board.projects?.find((p) => p.id === c.projectId)?.name : undefined;
+export function MineCard({ c, board, active, onOpen, onAssign, assigning, onDone }: { c: Card; board: Board; active: boolean; onOpen: () => void; onAssign: AssignOpen; assigning?: string; onDone: () => void }) {
   const wait = waitingOf(c);
-  const from = board.assignees.find((a) => a.key === c.filedBy);
+  const from = filerOf(board.assignees, c.filedBy);
   // A finished task (a search's Done column) is read-only: no drag, no Done, nothing to hand over.
   const open = assignable(c);
   return (
-    <article className={`aw-card mine p-${c.priority}${open ? "" : " done"}${active ? " active" : ""}`} data-row={c.id} draggable={open} onDragStart={onDragStart} onClick={onOpen}>
-      <div className="aw-top">
-        <span className="aw-id">{c.identifier}</span>
-        {project && <span className={`aw-proj ${hueClass(project)}`}>{project}</span>}
-        {open && (
-          <Button className="aw-hov" size="sm" onClick={(e) => (stop(e), onDone())}>
-            <Icon name="check" size={14} /> Done
-          </Button>
-        )}
-      </div>
-      <button type="button" className="aw-title" onClick={(e) => (stop(e), onOpen())}>
+    <article
+      className={`aw-card mine p-${c.priority}${open ? "" : " done"}${active ? " active" : ""}`}
+      data-row={c.id}
+      title={c.identifier}
+      draggable={open}
+      onDragStart={(e) => (e.dataTransfer.setData("text/plain", c.id), (e.dataTransfer.effectAllowed = "move"))}
+      onClick={onOpen}
+    >
+      {(c.projectId || c.carried) && (
+        <div className="aw-top">
+          <Project board={board} c={c} />
+          {c.carried ? <span className="aw-carried">Carried {c.carried}d</span> : null}
+        </div>
+      )}
+      <button type="button" className="aw-title" data-open onClick={(e) => (stop(e), onOpen())}>
         {c.title}
       </button>
-      <div className={`aw-status${wait ? " wait" : ""}`}>
-        <i aria-hidden />
-        <span>{wait ?? sourceOf(c).name}</span>
-      </div>
+      {(wait ?? sourceOf(c).name) && (
+        <div className={`aw-status${wait ? " wait" : ""}`}>
+          <i aria-hidden />
+          <span>{wait ?? sourceOf(c).name}</span>
+        </div>
+      )}
       <div className="aw-foot">
         {open && (
-          <button type="button" className="ap-assign" aria-haspopup="dialog" aria-expanded={assigning === c.id} aria-label={`Assign ${c.identifier}`} onClick={(e) => (stop(e), onAssign(c, e.currentTarget))} onPointerDown={stop}>
+          <button type="button" className="ap-assign" aria-haspopup="dialog" aria-expanded={assigning === c.id} aria-label={`Assign ${c.title}`} onClick={(e) => (stop(e), onAssign(c, e.currentTarget))} onPointerDown={stop}>
             <Icon name="plus" size={12} /> Assign
           </button>
         )}
         {from && <span className="aw-from">from {shortName(from)}</span>}
         <span className="aw-sp" />
+        {open && (
+          <Button className="aw-hov" size="sm" onClick={(e) => (stop(e), onDone())}>
+            <Icon name="check" size={14} /> Done
+          </Button>
+        )}
         <span className="aw-age">{ago(c.createdAt)}</span>
       </div>
     </article>
   );
 }
 
-/** A tab's sections as columns, in the list's order (one at a time on a phone, picked from the tabs). `onDrop` lets cards be dragged between them. */
-export function BoardColumns<Id extends string, C extends Card>({ columns, start, phone, onPhone, narrowed, expanded, onFlip, limit, moreDone, card, onDrop }: {
-  columns: { id: Id; name: string; cards: C[] }[];
-  /** The column a phone starts on. */
-  start: Id;
+export type Column<C> = { id: string; name: string; cards: C[]; hint?: string; /** Quick add, under the header. */ add?: React.ReactNode; /** Above the cards (Today's carried-over bar). */ note?: React.ReactNode };
+
+/** A view's sections as columns, in the list's order (one at a time on a phone, picked from the tabs). `onDrop` lets cards be dragged between them. */
+export function BoardColumns<C extends Card>({ columns, phone, onPhone, narrowed, expanded, onFlip, limit, card, onDrop }: {
+  columns: Column<C>[];
   /** The column a phone shows now (tasks.css, one at a time below 861px), owned by the page so J/K can move it with the
    * selection and the keys never act on a card in a hidden column. */
   phone: string;
@@ -174,14 +128,11 @@ export function BoardColumns<Id extends string, C extends Card>({ columns, start
   onFlip: (id: string) => void;
   limit: number;
   card: (c: C) => React.ReactNode;
-  /** A search has more closed matches to read: the Done column offers them. */
-  moreDone?: () => void;
   /** A dragged card's id landed on this column; `at` is the column's header, where a follow-up question can open. */
-  onDrop?: (card: string, to: Id, at: HTMLElement) => void;
+  onDrop?: (card: string, to: string, at: HTMLElement) => void;
 }) {
-  // The column picked may not be a column here (the other tab's, or a Done column a search closed).
-  const on = columns.some((c) => c.id === phone) ? phone : start;
-  const [over, setOver] = useState<Id | null>(null);
+  const on = columns.some((c) => c.id === phone) ? phone : columns[0]?.id;
+  const [over, setOver] = useState<string | null>(null);
   return (
     <>
       <nav className="aw-phone-tabs" role="tablist" aria-label="Columns">
@@ -193,7 +144,7 @@ export function BoardColumns<Id extends string, C extends Card>({ columns, start
         ))}
       </nav>
       <div className="aw-lanes">
-        {columns.map(({ id, name, cards }) => {
+        {columns.map(({ id, name, cards, hint, add, note }) => {
           const cut = !expanded.has(id) && !narrowed && cards.length > limit;
           return (
             <section
@@ -207,11 +158,13 @@ export function BoardColumns<Id extends string, C extends Card>({ columns, start
               <header className="aw-lane-h">
                 <h2>{name}</h2>
                 <span className="aw-n">{cards.length}</span>
+                {hint && <span className="aw-hint">{hint}</span>}
               </header>
+              {add}
+              {note}
               <div className="aw-cards">
                 {cards.length ? (cut ? cards.slice(0, limit) : cards).map(card) : <p className="aw-empty-lane">{narrowed ? "No matches." : "Nothing here."}</p>}
               </div>
-              {id === "done" && moreDone && <button type="button" className="aw-more" onClick={moreDone}>Show more</button>}
               {cut && <button type="button" className="aw-more" onClick={() => onFlip(id)}>Show all {cards.length}</button>}
               {expanded.has(id) && !narrowed && cards.length > limit && <button type="button" className="aw-more" onClick={() => onFlip(id)}>Show fewer</button>}
             </section>
