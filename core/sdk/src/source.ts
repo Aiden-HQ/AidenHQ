@@ -142,13 +142,25 @@ export type FetchFrom =
   | { token: string; repair: { since: string; page?: string } }
   | { since: string; until: string; page?: string };
 
-// What a fetch answers across the worker boundary: a page, or one of the two signals the kernel acts on.
+// An authorization refusal only the owner can clear (a sign-in that expired or was revoked, an org's SAML SSO, an OAuth app an
+// org restricts, a GitHub App not installed). `message` is the provider's own words and `url` where the owner fixes it (the
+// SSO or grant page, or the board's connect page). A transient refusal (a timeout, a 5xx, a rate limit) is never this.
+export const AuthNeed = z.strictObject({
+  cause: z.enum(["expired", "forbidden", "sso", "restricted", "app_not_installed"]),
+  message: z.string().min(1).max(1000),
+  url: z.string().min(1).max(1000).optional(),
+});
+export type AuthNeed = z.infer<typeof AuthNeed>;
+
+// What a fetch answers across the worker boundary: a page, or one of the signals the kernel acts on. `needsAuthorization`: the
+// vendor refused for authorization only, so the kernel counts it and backs the scope off instead of retrying every pass.
 export const FetchResult = z.union([
   z.strictObject({ page: Page }),
   z.strictObject({ cursorInvalid: z.literal(true) }),
   z.strictObject({ rateLimited: z.strictObject({ retryAfterMs: z.number().int().min(0).optional() }) }),
+  z.strictObject({ needsAuthorization: AuthNeed }),
 ]);
-export type FetchResult = { page: Page } | { cursorInvalid: true } | { rateLimited: { retryAfterMs?: number } };
+export type FetchResult = { page: Page } | { cursorInvalid: true } | { rateLimited: { retryAfterMs?: number } } | { needsAuthorization: AuthNeed };
 
 export const StartResult = z.union([Cursor, WindowExpired]);
 export type StartResult = Cursor | WindowExpired;

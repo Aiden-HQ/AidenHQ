@@ -1,5 +1,5 @@
 import { isoZ, type FetchFrom, type FetchResult, type Json, type ScopeDecl, type StartResult } from "@aidenhq/core-sdk";
-import { client, CursorRejected, RateLimited, type Deps, type Gh, type Read, type Tuning } from "./api.ts";
+import { client, CursorRejected, NeedsAuthorization, RateLimited, type Deps, type Gh, type Read, type Tuning } from "./api.ts";
 import { DECL } from "./decl.ts";
 import { eventOf, feedPass, parseState, tokenOf } from "./feed.ts";
 import { dig, isRec, list, str } from "./json.ts";
@@ -61,6 +61,9 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
       } catch (err) {
         if (err instanceof RateLimited) return { rateLimited: err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs } };
         if (err instanceof CursorRejected) return { cursorInvalid: true };
+        // Authorization only (the owner must reconnect, authorize SSO or grant the app): the kernel backs the scope off instead
+        // of retrying every pass, and shows one state with GitHub's own words and the page that fixes it.
+        if (err instanceof NeedsAuthorization) return { needsAuthorization: err.need };
         throw err;
       }
     },
