@@ -18,25 +18,25 @@ describe("census", () => {
 
   const run = async (mini: LegacyMini) => census({ root: mini.root, pcSchema: "cutover_pc", warehouseUrl: wh.url });
 
-  test("every legacy table is classified", async () => {
+  test("every legacy table is classified, and one the map does not name is archived, never refused", async () => {
     const mini = buildLegacyMini();
     try {
-      expect((await run(mini)).unclassified).toEqual([]);
+      expect(await run(mini)).toMatchObject({ unclassified: [], archive: [] });
       mini.exec("data/kernel/kernel.db", "create table brand_new (id text)");
-      expect((await run(mini)).unclassified).toEqual([{ store: "data/kernel/kernel.db", table: "brand_new" }]);
+      expect(await run(mini)).toMatchObject({ unclassified: [], archive: [{ rel: "data/kernel/kernel.db", tables: ["brand_new"] }] });
     } finally {
       mini.close();
     }
   });
 
-  test("a store the map does not name is unclassified whole", async () => {
+  test("a store the map does not name is archived whole", async () => {
     const mini = buildLegacyMini({ stores: ["data/kernel/kernel.db"] });
     try {
       const { DatabaseSync } = await import("node:sqlite");
       const { mkdirSync } = await import("node:fs");
       mkdirSync(`${mini.root}/data/modules/novel/svc`, { recursive: true });
       new DatabaseSync(`${mini.root}/data/modules/novel/svc/novel.sqlite`).exec("create table t (id text)");
-      expect((await run(mini)).unclassified).toEqual([{ store: "data/modules/novel/svc/novel.sqlite", table: "*" }]);
+      expect(await run(mini)).toMatchObject({ unclassified: [], archive: [{ rel: "data/modules/novel/svc/novel.sqlite" }] });
     } finally {
       mini.close();
     }

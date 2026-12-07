@@ -17,10 +17,12 @@
 //   import --stage-copy --from <legacy root> --to <dir> [--runner-logs <dir> --logs-to <dir>] [--notes-from <notes vault>]   copy what the import reads
 //                               (run as legacy's own user)
 //   import --stage pre|final|tail --from <staged root> [--pc-schema s] [--ddl d] [--runner-logs d] [--connections f] [--ci-runners "org:n …"]
-//          [--owner e] [--legacy-vault d]   one import stage, run by the held kernel (asked over its cutover socket)
+//          [--owner e] [--legacy-vault d] [--archived f]   one import stage, run by the held kernel (asked over its cutover socket)
 //   import --connections-plan --from <legacy root>   what carries of each connection (read only; names from AIDENHQ_LEGACY_CONNECTIONS), as JSON
 //   import --apps [--held] --from <legacy root>   each legacy app and what carries into it, as JSON (read only: the release's
 //                               own manifests, or with --held the held kernel's loaded apps; the host's facts in AIDENHQ_LEGACY_APP_HOST)
+//   import --archive --from <legacy root> --to <dir>   what no official module owns, copied untouched (owner, mode, times) into
+//                               <dir>; run by the cutover verb as root once legacy is stopped; the list as JSON
 //   import --report --post      the import report to the owner channel, once
 //   accounts --live             every imported source account live (the cutover's commit point)
 //   signin-check                each connection's live sign-in check, run by the kernel; failures are named to the owner
@@ -28,12 +30,12 @@
 //   launcher                    the sandbox launcher (the compose service `launcher`)
 import { loadConfig } from "../src/config/index.ts";
 import { migrationsDir, packagedSchema, probeReady, recordOpen, runKernel, runMigrate, runProvision, runReset, runSetupLink } from "../src/lifecycle/index.ts";
-import { accountsLive, appHostOf, appsPlan, askKernel, bundledManifests, connectionHostOf, connectionsPlan, AppsAnswer, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, modulesDir, postReport, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
+import { accountsLive, appHostOf, archiveLegacy, appsPlan, askKernel, bundledManifests, connectionHostOf, connectionsPlan, AppsAnswer, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, modulesDir, postReport, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
 import { bwrapSandbox, fileVault } from "../src/modhost/index.ts";
 import { openStore } from "../src/store/index.ts";
 
 const [cmd, ...args] = process.argv.slice(2);
-const usage = "usage: aidenhq kernel | migrate | schema --packaged | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] [--name n] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u] | import (--check | --apps | --connections-plan | --stage-copy | --stage <s> | --report --post) … | accounts --live | signin-check | launcher";
+const usage = "usage: aidenhq kernel | migrate | schema --packaged | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] [--name n] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u] | import (--check | --apps | --connections-plan | --stage-copy | --archive | --stage <s> | --report --post) … | accounts --live | signin-check | launcher";
 const flag = (name: string) => {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : undefined;
@@ -156,6 +158,10 @@ switch (cmd) {
       for (const p of problems) console.error(p);
       console.log(JSON.stringify({ ok: problems.length === 0, problems }));
       process.exitCode = problems.length ? 1 : 0;
+    } else if (args.includes("--archive")) {
+      const to = flag("--to");
+      if (!from || !to) throw new Error(`import --archive needs --from and --to\n${usage}`);
+      console.log(JSON.stringify({ archived: archiveLegacy(from, to) }));
     } else if (args.includes("--stage-copy")) {
       const to = flag("--to");
       if (!from || !to) throw new Error(usage);
@@ -168,7 +174,7 @@ switch (cmd) {
       const opt = (name: string) => flag(name);
       const req = ImportRequest.parse({
         stage: flag("--stage"), from, warehouseUrl, pcSchema: opt("--pc-schema") ?? "cutover_pc",
-        ddl: opt("--ddl"), runnerLogs: opt("--runner-logs"), connections: opt("--connections"), legacyVault: opt("--legacy-vault"), owner: opt("--owner"), ciRunners: opt("--ci-runners"),
+        ddl: opt("--ddl"), runnerLogs: opt("--runner-logs"), connections: opt("--connections"), legacyVault: opt("--legacy-vault"), owner: opt("--owner"), ciRunners: opt("--ci-runners"), archived: opt("--archived"),
         appHost: appHostOf(process.env),
       });
       const out = await askKernel(controlSocket(process.env), "/import", req);

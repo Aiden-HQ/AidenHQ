@@ -47,7 +47,7 @@ const Result = z.object({
  * A self-contained snapshot of the tables a module owns in one legacy store, read through a read-only connection (so
  * committed WAL data is included) and holding nothing of the store's other tables.
  */
-function snapshot(from: string, to: string, tables: string[] | "all"): void {
+export function snapshot(from: string, to: string, tables: string[] | "all"): void {
   // A JSON state file is staged as it is.
   if (from.endsWith(".json")) return copyFileSync(from, to);
   const src = readOnlySqlite(from);

@@ -164,7 +164,9 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         for (const line of await core.carryAdapters(s.to, mounts.data ?? join(mounts.root, "data"))) d.say?.(`cutover: ${line}`);
         // Legacy's own services are stopped too: their data and keys go to the release's before anything provisions new ones.
         for (const line of await core.carryServices(s.to, mounts.data ?? join(mounts.root, "data"))) d.say?.(`cutover: ${line}`);
-        await core.kernel([...(await importArgs(legacy, s, P, "tail")), "--legacy-vault", P.vault], s.to, { [APP_HOST_ENV]: JSON.stringify(facts) });
+        // What no official module owns is kept untouched in the archive (never a reason to stop); the tail lists it and files its report.
+        for (const line of await core.legacyArchive(s.to)) d.say?.(`cutover: ${line}`);
+        await core.kernel([...(await importArgs(legacy, s, P, "tail")), "--legacy-vault", P.vault, "--archived", P.archived], s.to, { [APP_HOST_ENV]: JSON.stringify(facts) });
         return { ok: true, interrupted: [...new Set([...s.interrupted, ...killed])].sort() };
       }
       case "verified":

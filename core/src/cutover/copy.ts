@@ -4,7 +4,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { APPS_REGISTRY, GATE_ACCOUNTS } from "./apps.ts";
 import { jsonFiles, readOnlySqlite, sqliteFiles, withSqlite } from "./legacy.ts";
-import { DRAINED, JSON_STATE, STORE_PREFIXES } from "./map.ts";
+import { DRAINED, JSON_STATE, STORE_PREFIXES, STORES } from "./map.ts";
 import { RUN_DAYS } from "./runs.ts";
 import { ENV_REPO_SETTINGS, instanceDir, legacyEnv } from "./settings.ts";
 import { STORAGE } from "./tasks.ts";
@@ -21,10 +21,11 @@ const FILES = ["data/kernel/auth/auth.secret", "data/applied-product", LEGACY_VA
 /** Folders the import steps read whole: the agents' memory files and Paperclip's attachments. */
 const DIRS = ["data/kernel/memory", STORAGE];
 
-/** A store the map drops whole (Paperclip's runtime homes, the scanner's cache) is never read, so never copied. */
+/** Only a store the map names is read: one it drops whole (Paperclip's runtime homes) is not, and one it does not name is archived. */
 const read = (rel: string) => {
+  if (rel in STORES) return true;
   const whole = STORE_PREFIXES.find((p) => rel.startsWith(p.prefix))?.fate;
-  return !whole || whole.fate === "module" || whole.fate === "import";
+  return whole?.fate === "module" || whole?.fate === "import";
 };
 
 function copy(from: string, to: string) {

@@ -95,6 +95,7 @@ function setup(o: { fetch?: typeof fetch } = {}) {
     if (argv[0] === "apparmor_parser") return { code: 1, out: "", err: "" };
     if (line.startsWith("sh -c command -v runsc")) return { code: 0, out: "/usr/bin/runsc\n", err: "" };
     if (line.startsWith("docker info")) return { code: 0, out: `${tmp}\n`, err: "" };
+    if (argv.includes("--archive")) return { code: 0, out: `${JSON.stringify({ archived: [{ path: "data/modules/relay/relay.sqlite", from: "data/modules/relay/relay.sqlite", size: 4096, module: "relay" }] })}\n`, err: "" };
     if (argv.includes("--apps")) return { code: 0, out: `${JSON.stringify({ apps: [{ app: "notes", line: "notes: carries its volume", copy: { name: "app-notes_data", kind: "volume" } }, { app: "gone", line: "gone: not declared", copy: null }] })}\n`, err: "" };
     if (line.startsWith("docker volume inspect")) {
       const have = volumes.get(argv.at(-1) ?? "");
@@ -252,6 +253,29 @@ describe("the new core's cutover adapter", () => {
     // The cutover dir stays root's: only the copies in it are handed to the kernel; the override holds the database password (0600)
     // and names the core's database by container name.
     for (const c of t.calls.filter((c) => c.argv[0] === "chown")) expect(c.argv.at(-1)).not.toBe(join(t.paths.data, "cutover"));
+  });
+});
+
+describe("the legacy archive", () => {
+  test("what no official module owns is copied by a root one-shot with no network into the core's archive, and the tail reports it", async () => {
+    const t = setup();
+    await t.run();
+    const archive = t.calls.find((c) => c.argv.includes("--archive"))!;
+    expect(archive.phase).toBe("ingress_stopped");
+    const to = join(t.paths.data, "legacy-archive");
+    expect(archive.argv.slice(0, 5)).toEqual(["docker", "run", "--rm", "--user", "0:0"]);
+    expect(archive.argv[archive.argv.indexOf("--network") + 1]).toBe("none");
+    expect(archive.argv).toContain("/home/owner/aidenhq:/home/owner/aidenhq:ro");
+    expect(archive.argv).toContain(`${to}:${to}`);
+    expect(archive.argv.slice(-6)).toEqual(["import", "--archive", "--from", "/home/owner/aidenhq", "--to", to]);
+    // The archive folder is root's alone, and stays after the cutover is good.
+    expect(statSync(to).mode & 0o777).toBe(0o700);
+    expect(existsSync(to)).toBe(true);
+    // The tail is handed the list (in the cutover folder the held kernel reads), after the archive is made.
+    const tail = t.calls.findIndex((c) => c.argv.includes("tail"));
+    expect(tail).toBeGreaterThan(t.calls.indexOf(archive));
+    const argv = t.calls[tail]!.argv;
+    expect(argv[argv.indexOf("--archived") + 1]).toBe(t.core.cutoverPaths.archived);
   });
 });
 

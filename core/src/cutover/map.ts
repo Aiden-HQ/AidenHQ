@@ -1,5 +1,6 @@
 // The legacy store map (plan "Legacy store mapping"): what every table of every legacy SQLite store becomes. The census
-// diffs the stores it finds against this table, so a store or table this file does not name stops the cutover by name.
+// diffs the stores it finds against this table: a store, table or file this file does not name is kept untouched in the
+// legacy archive (archive.ts), so every official module's data must be named here (cutover-census.test.ts checks it).
 // Kept as data; the importer's shells read it, `decide.ts` holds the mappings that branch.
 
 import { z } from "zod";
@@ -188,6 +189,12 @@ export const JSON_STATE: Record<string, Fate> = {
   "data/modules/ship/ship/contributor-prs.json": drop("quiet-PR nudges: the feed's first read starts a quiet watch for every person's PR open then (Ship's import says so)"),
   // Legacy's release checker: `auto`, `timezone` and `timeFormat` are copies it took of instance.yaml's settings on each check
   // (which the settings step carries); the rest is its bookkeeping.
+  "data/codehost/churn.json": drop("the local code host's per-repo churn cursor: its first pass reads the recent commits again"),
+  "data/fleet-paused.json": drop("a hand-run fleet pause's record of what it paused: the cutover drains the runners itself, and a routine's pause is Paperclip's"),
+  "data/modules/server-manager/state/status.json": drop("each machine's last readout, written again at its next check"),
+  "data/modules/server-manager/state/machines-seen.json": drop("when each machine was first listed: the new schedule keeps its own"),
+  "data/modules/server-manager/state/due-slots.json": drop("the upkeep slots done or started: the new schedule keeps its own"),
+  "data/modules/server-manager/state/reboot-consent.json": drop("a reboot approval that lapses after 12 hours: the plan asks again"),
   "data/updates/state.json": drop("the release checker's copies of instance.yaml's auto_update, timezone and time_format (carried from instance.yaml by the settings step) and its bookkeeping: current, running, differs, checkedAt, available, error, checkFailed, last, failed, ready, flight, events, asking, hopRetry, moved"),
 };
 
@@ -198,7 +205,7 @@ export const JSON_STATE: Record<string, Fate> = {
 export const STORE_PREFIXES: { prefix: string; fate: Fate }[] = [
   { prefix: "data/paperclip/", fate: drop("Paperclip's runtime homes; Paperclip itself is read from its dump") },
   // A kube install's app volumes: the cutover verb copies each into its app's new one (cutover/apps.ts). Any other store under
-  // `data/apps/` is unclassified, so the census stops on it by name.
+  // `data/apps/` is archived.
   { prefix: "data/apps/.volumes/", fate: drop("app volumes: the cutover verb copies each into its app's new volume") },
   { prefix: "data/apps/.platform/", fate: drop("the platform's checkouts of each app's repository: the new core builds from the repository") },
   { prefix: "data/modules/monitoring/", fate: mod("monitoring") },
@@ -214,6 +221,10 @@ export const STORE_PREFIXES: { prefix: string; fate: Fate }[] = [
   { prefix: "data/modules/design/evidence/evidence/", fate: drop("each design run's evidence files: the stage copy carries the runs and their reports, not the files") },
   { prefix: "data/modules/security/sbom/", fate: drop("the scanner's SBOMs, made again at its next scan") },
   { prefix: "data/modules/tasks/catalog/", fate: drop("the generated agent catalog, rebuilt from the modules") },
+  { prefix: "data/gateway/", fate: drop("the gateway's ledger from before the kernel: legacy merges it into kernel.db at every start, so the carried spend holds its rows") },
+  { prefix: "data/kernel/local-images/", fate: drop("legacy apply's records of the service images it built: the new core builds none from them") },
+  // Carried whole by the cutover verb into the adapter's own volume (updater/adapters-plan.ts), like Telegram's tdlib/ beside it.
+  { prefix: "data/modules/whatsapp/whatsapp-live/wa/", fate: drop("the WhatsApp session: the cutover verb copies it into the adapter's volume") },
   { prefix: "data/modules/voice/whisper/", fate: drop("the speech model's download cache") },
   { prefix: "data/modules/security/cache/", fate: drop("the vulnerability database is fetched again; its outbox of events not yet logged is empty while legacy keeps up") },
 ];

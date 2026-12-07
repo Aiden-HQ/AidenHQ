@@ -35,9 +35,12 @@ export type ImportReport = { stage: Stage; counts: Record<string, Counts>; liste
 export type StepCtx = { store: Store; owner: Store; ws: WorkspaceId; src: LegacySources; stage: Stage; now(): Date; dumpSchema: DumpSchema; settings: Settings; ownerEmail?: string; work?: WorkDeps; writes?: Writes; modules?: ModuleImports; connections?: Record<string, { source: string; account: string }> } & ExtraCtx;
 /**
  * `runnerLogs`: the staged legacy runner logs (run transcripts); `legacyVault`: a copy of legacy's vault, `vault` the new
- * one it maps into and `credentials` the module host's entries that carry legacy's sign-ins and keys (the tail stage).
+ * one it maps into and `credentials` the module host's entries that carry legacy's sign-ins and keys (the tail stage);
+ * `archived`: what the cutover verb kept in the legacy archive (the tail lists it and files its report).
  */
-export type ExtraCtx = { runnerLogs?: string; legacyVault?: string; vault?: { get(name: string): string | undefined; put(name: string, value: string): void }; credentials?: CredentialsPort; appHost?: AppHostFacts; ciRunners?: string };
+/** One item the cutover verb kept in the legacy archive (archive.ts): its path there, the legacy path, its size and probable module. */
+export type ArchivedItem = { path: string; from: string; size: number; module: string | null; tables?: string[] | undefined };
+export type ExtraCtx = { archived?: ArchivedItem[]; runnerLogs?: string; legacyVault?: string; vault?: { get(name: string): string | undefined; put(name: string, value: string): void }; credentials?: CredentialsPort; appHost?: AppHostFacts; ciRunners?: string };
 /** What the host tells the import about legacy's apps (names only): `apps.ts` `AppHost`. */
 export type AppHostFacts = { secrets: string[]; volumes: { app: string; name: string; kind: "volume" | "dir"; target: string | null }[] };
 export type ImportStep = { name: string; stage: Stage; run(ctx: StepCtx): Promise<Counts> };
