@@ -109,7 +109,8 @@ export default legacyImport("meetings", async (run) => {
       // theirs: the text they left, never a render over it.
       const kept = m.canonical_note_path ? edited[String(m.canonical_note_path)] : undefined;
       const handEdited = kept !== undefined && (m.canonical_note_hash === null || sha256(kept) !== m.canonical_note_hash);
-      const published = Boolean((m.canonical_note_hash || handEdited) && keyed);
+      // (A hand-edited note stands without an extraction: the owner's text is kept, and a later publish stores the extraction.)
+      const published = Boolean((m.canonical_note_hash && keyed) || handEdited);
       const tz = m.timezone ? String(m.timezone) : "UTC";
       const note = handEdited && published ? (kept ?? null) : keyed && published
         ? renderNote(

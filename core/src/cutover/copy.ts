@@ -37,7 +37,7 @@ type CopyOpts = { from: string; to: string; logsFrom?: string; logsTo?: string; 
 const MEETINGS_STORE = "data/modules/meetings/ops-mcp/state.sqlite";
 /** Where the meetings importer reads the notes the owner edited by hand (map.ts `JSON_STATE`). */
 export const EDITED_NOTES = "data/modules/meetings/notes/state.json";
-const NOTE_MAX = 2_000_000;
+const NOTE_MAX = 20_000_000;
 
 /**
  * The notes of the legacy notes vault that the owner changed since the legacy module generated them (the file's hash is not the
@@ -60,7 +60,12 @@ function copyEditedNotes(stagedStore: string, vault: string, to: string): number
     const real = realpathSync(file);
     if (real !== root && !real.startsWith(root + sep)) continue;
     const st = statSync(real);
-    if (!st.isFile() || st.size > NOTE_MAX) continue;
+    if (!st.isFile()) continue;
+    // Too large to carry in one state file: said, never dropped quietly (the importer renders that meeting's note instead).
+    if (st.size > NOTE_MAX) {
+      console.error(`stage-copy: the note ${r.canonical_note_path} is over ${NOTE_MAX} bytes and is not carried: its hand edits, if any, are not kept`);
+      continue;
+    }
     const text = readFileSync(real, "utf8");
     if (createHash("sha256").update(text).digest("hex") !== r.canonical_note_hash) kept[r.canonical_note_path] = text;
   }
