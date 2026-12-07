@@ -14,12 +14,14 @@ export type WaitOn =
 export type Status = "open" | "waiting_owner" | "done" | "cancelled";
 export type Assignee = { agent: AgentId } | { user: UserId };
 // `run` is the current assignee's live run (its pending row's `live_run`), so a reassignment can supersede it.
-export type TaskState = { status: Status; assignee: Assignee; waiting: WaitOn | null; run: string | null };
+// `parked`: the task sits on a team address no member can take, so a comment wakes nobody until it is assigned again.
+export type TaskState = { status: Status; assignee: Assignee; waiting: WaitOn | null; run: string | null; parked?: boolean };
 
 export type TaskEvent =
   // `starts: false`: an agent that is neither the task's asker nor a fleet overseer wrote it, so it starts no work (the sender is told once).
   | { kind: "comment"; id?: string; from: Actor; fromTask?: TaskId; authority: Authority; ownerPrincipal: boolean; body: string; starts?: boolean }
-  | { kind: "assign"; to: Assignee; by: Actor; authority: Authority }
+  // `quiet`: a task parked on a team address no member can take wakes nobody.
+  | { kind: "assign"; to: Assignee; by: Actor; authority: Authority; quiet?: boolean }
   | { kind: "wait"; on: WaitOn }
   | { kind: "decided"; payload: unknown; detached?: Input }
   | { kind: "delivery_resolved"; payload: unknown; detached?: Input }
@@ -28,7 +30,7 @@ export type TaskEvent =
   | { kind: "reopen"; by: Actor; authority: Authority };
 
 export type TaskEffect =
-  | { kind: "enqueue"; agent: AgentId; input: Input; comment?: string}
+  | { kind: "enqueue"; agent: AgentId; input: Input; comment?: string }
   | { kind: "signal"; wait: string; payload: unknown }
   | { kind: "supersede"; run: string }
   | { kind: "retire_pending"; agent: AgentId }
@@ -58,17 +60,17 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
       const quiet = e.starts === false && e.from.kind === "agent" && !own;
       if (closed(t.status)) {
         if (e.authority !== "owner" || quiet) return { state: t, effects: [] };
-        return { state: { ...t, status: "open" }, effects: [...enqueue(input, e.id), { kind: "event", event: "task.reopened" }] };
+        return { state: { ...t, status: "open" }, effects: [...(t.parked ? [] : enqueue(input, e.id)), { kind: "event", event: "task.reopened" }] };
       }
       if (quiet && e.from.kind === "agent") return { state: t, effects: [{ kind: "redirect", agent: e.from.agent }] };
-      return { state: t, effects: own ? [] : enqueue(input, e.id) };
+      return { state: t, effects: own || t.parked ? [] : enqueue(input, e.id) };
     }
     case "assign": {
       const effects: TaskEffect[] = [];
       if (agent) effects.push({ kind: "retire_pending", agent });
       if (t.run) effects.push({ kind: "supersede", run: t.run });
       const next = agentOf(e.to);
-      if (next) effects.push({ kind: "enqueue", agent: next, input: { sender: e.by, authority: e.authority, body: { kind: "assigned" } } });
+      if (next && !e.quiet) effects.push({ kind: "enqueue", agent: next, input: { sender: e.by, authority: e.authority, body: { kind: "assigned" } } });
       effects.push({ kind: "event", event: "task.assigned" });
       const status = t.status === "waiting_owner" ? "open" : t.status;
       return { state: { status, assignee: e.to, waiting: null, run: null }, effects };
@@ -96,7 +98,7 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
     case "reopen": {
       if (!closed(t.status)) return { state: t, effects: [] };
       const input: Input = { sender: e.by, authority: e.authority, body: { kind: "reopened" } };
-      return { state: { ...t, status: "open" }, effects: [...enqueue(input), { kind: "event", event: "task.reopened" }] };
+      return { state: { ...t, status: "open" }, effects: [...(t.parked ? [] : enqueue(input)), { kind: "event", event: "task.reopened" }] };
     }
     default: {
       const never: never = e;

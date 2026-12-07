@@ -235,7 +235,7 @@ contributes:
     const m = manifestOf(root, "demo");
     expect(get(m, "connections", "vendor", "transport")).toEqual({ kind: "mcp", url: "https://mcp.vendor.test/mcp", auth: { header: "x-api-key", secret: "vendor_key" } });
     expect(get(m, "connections", "vendor", "deny")).toBe("admin|a\\.b");
-    expect(get(m, "connections", "vendor", "timeout_s")).toBe(180);
+    expect(get(m, "connections", "vendor", "timeout_s")).toBe(300);
     expect(get(m, "connections", "vendor", "sends")).toEqual({ post: { signs: "text" }, quiet: { none: expect.stringContaining(PORT_TODO) }, drop: { none: expect.stringContaining(PORT_TODO) } });
     expect(get(m, "connections", "vendor", "tools", "review")).toEqual({ drop: "none" });
     expect(get(m, "connections", "own", "transport")).toEqual({ kind: "worker" });

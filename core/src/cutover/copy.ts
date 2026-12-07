@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { z } from "zod";
+import { APPS_REGISTRY, GATE_ACCOUNTS } from "./apps.ts";
 import { readOnlySqlite, sqliteFiles, stateFiles, withSqlite } from "./legacy.ts";
 import { STORE_PREFIXES } from "./map.ts";
 import { RUN_DAYS } from "./runs.ts";
@@ -16,7 +17,7 @@ import { LEGACY_VAPID } from "./vault.ts";
 
 const DAY = 86_400_000;
 /** Files the import steps read by path, relative to the legacy root. */
-const FILES = ["data/kernel/auth/auth.secret", "data/applied-product", LEGACY_VAPID, "config/paperclip.yaml", "config/grants/grants.json", "config/modules.json"];
+const FILES = ["data/kernel/auth/auth.secret", "data/applied-product", LEGACY_VAPID, "config/paperclip.yaml", "config/grants/grants.json", "config/modules.json", APPS_REGISTRY, GATE_ACCOUNTS];
 /** Folders the import steps read whole: the agents' memory files and Paperclip's attachments. */
 const DIRS = ["data/kernel/memory", STORAGE];
 

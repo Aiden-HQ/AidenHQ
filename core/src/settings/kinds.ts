@@ -8,8 +8,14 @@ import type { Catalog, ModuleFacts } from "./catalog.ts";
 import { MarketplaceValue, ModuleValue, validateValue, type Subject } from "./decide.ts";
 
 /** The ports settings reads through: phase 3a's registry and its third-party grant ceiling. */
+/** An organisation that runs shared sign-in apps (a marketplace's `organisations`): each client is a module secret's public value. */
+export type Organisation = { id: string; name: string; domains: string[]; clients: { module: string; secret: string; value: string }[] };
 export type SettingsPorts = {
   modules(ws: WorkspaceId): ModuleFacts[];
+  // The organisations' shared sign-in apps, and the all-or-nothing write of their values over the owner's own (`unset`
+  // gives the owner's own back). Every change to `organisation` runs `switchOrganisation` through these, whatever path saved it.
+  organisations?(ws: WorkspaceId): Organisation[];
+  shareSecrets?(set: { module: string; secret: string; value: string }[], unset: { module: string; secret: string }[]): Promise<{ ok: true } | Refusal>;
   // The tools of `tools` (`<connection>.<tool>`) the agent may hold: a third-party module's agent keeps fewer (3a `ceilingOf`).
   ceilingOf(tx: Tx, ws: WorkspaceId, agent: AgentId, tools: string[]): Promise<string[]>;
   // The module's own check (`hook:validate`): setting values, or a secret's name and operation, never its value.
@@ -53,8 +59,9 @@ const setting: SubjectKind = {
     const row = await one(tx, "select value from core.settings where workspace_id = $1 and key = $2", [ws, s.key]);
     return row ? { value: row.value } : { value: ctx.catalog.decl(s.key)?.decl.default ?? null };
   },
-  async check(tx, ws, s, after) {
+  async check(tx, ws, s, after, ctx) {
     if (s.kind === "setting" && s.key === "teams") return teamsProblem(tx, ws, after);
+    if (s.kind === "setting" && s.key === "organisation") return switchOrganisation(tx, ws, after, ctx);
     // A plan provider that isn't signed in can't run the agents: choosing it is refused.
     if (s.kind !== "setting" || s.key !== "model_provider" || (after !== "chatgpt" && after !== "claude")) return undefined;
     const row = await one(tx, "select status from core.connections where workspace_id = $1 and name = $2", [ws, after]);
@@ -66,6 +73,29 @@ const setting: SubjectKind = {
     else await tx.query("insert into core.settings (workspace_id, key, value) values ($1, $2, $3) on conflict (workspace_id, key) do update set value = excluded.value", [ws, s.key, JSON.stringify(v)]);
   },
 };
+
+/**
+ * The one organisation switch: the new organisation's shared apps become the sign-in clients, all or nothing over the
+ * owner's own values (kept aside), and the previous organisation's values it doesn't replace give way to the owner's own
+ * again. The previous one is the value saved now, so every change (the Board's step, a settings save, an owner card, an
+ * undo, a reset) runs it here, under the setting's lock and before the value is written. Only the catalogue's values
+ * reach the vault, never anything from the request but the id.
+ */
+async function switchOrganisation(tx: Tx, ws: WorkspaceId, after: unknown, ctx: KindCtx): Promise<Refusal | undefined> {
+  const next = typeof after === "string" ? after : "";
+  const cur = (await one(tx, "select value from core.settings where workspace_id = $1 and key = 'organisation'", [ws]))?.value;
+  const was = typeof cur === "string" ? cur : "";
+  const orgs = ctx.ports.organisations?.(ws) ?? [];
+  const org = next === "" ? undefined : orgs.find((o) => o.id === next);
+  if (next !== "" && !org) return refuse("not_found", `no organisation ${next}`);
+  const prev = was === next ? undefined : orgs.find((o) => o.id === was);
+  const set = org?.clients ?? [];
+  const unset = (prev?.clients ?? []).filter((c) => !set.some((n) => n.module === c.module && n.secret === c.secret)).map((c) => ({ module: c.module, secret: c.secret }));
+  if (!set.length && !unset.length) return undefined;
+  if (!ctx.ports.shareSecrets) return refuse("not_wired", "secret storage is not wired here");
+  const r = await ctx.ports.shareSecrets(set, unset);
+  return "kind" in r ? r : undefined;
+}
 
 // Each team well formed, its template a module agent that is no other team's, its member keys new or already its members
 // (or plain, disabled agents an import left, which the team adopts).

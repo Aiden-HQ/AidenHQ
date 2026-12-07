@@ -52,12 +52,13 @@ settings:
 provides: [publish_facts]
 migrations: true
 worker: { entry: src/worker.ts }
-# Ship's own calls outside an attempt. The merge is the code host's gated write (`tools.gated`): its merge rule at the head
-# Ship names is checked at intent and again right before sending, so it goes with no agent and no review.
+# Ship's own calls outside an attempt. The merge and the conflict repair are the code host's gated writes (`tools.gated`):
+# the merge rule at the head Ship names, and the repair's merge with its check's files on generated paths only, are checked at
+# intent and again right before sending, so they go with no agent and no review (src/repair.ts).
 calls:
   as: ship
   paused_by: ship_paused
-  github: [pr_state, pr_merge]
+  github: [pr_state, pr_merge, pr_repair_plan, pr_apply_repair]
   code_review: [code_review_gate]
   github_official: [list_repository_collaborators]
 agents:
@@ -69,7 +70,7 @@ agents:
     skills: []
     connections:
       ship: [ship_config, ship_status, ship_configure, ship_quiet, ship_quiet_done]
-      github: [github_issue_read, github_issue_comment, pr_close, pr_state, pr_merge]
+      github: [github_issue_read, github_issue_comment, pr_close, pr_state, pr_merge, pr_repair_plan, pr_apply_repair]
       code_review: [code_review_gate]
       github_official: [list_repository_collaborators]
       apps?: [app_view, web_view]
@@ -117,14 +118,15 @@ subscribes:
         - github.resync
       resource: "*"
 # The deterministic repair, no model and no credential: the PR's head merged with its base, generated paths and conflicted
-# lockfiles regenerated. base: the base tip; merge_base: the head's merge base with it; base_ref: its name; plan: { globs,
-# commands }; attempt: 2 is the one retry of a run that didn't finish.
+# lockfiles regenerated (recipe/repair.ts; src/repair.ts starts it and reads what it kept with checks.kept). base: the base
+# tip; merge_base: the head's merge base with it; base_ref: its name; plan: { globs, commands }; attempt: 2 is the one retry
+# of a run that didn't finish.
 checks:
   ship-repair:
     recipe: recipe
-    argv: [node, /aidenhq-out/recipe/repair.ts]
+    argv: [node, /aidenhq-judge/repair.ts]
     timeout_min: 30
     title: ship's repair
-    spec: { base: sha, merge_base: sha, base_ref: text, plan: json, attempt: int }
+    spec: { base: sha, merge_base: merge_base, base_ref: text, plan: json, attempt: int }
     result: true
     keep: true

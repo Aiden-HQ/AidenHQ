@@ -44,7 +44,16 @@ export function legacyConnections(root: string, legacy: z.infer<typeof GrantsJso
   const installed = z.object({ mcp_servers: z.record(z.string(), z.unknown()).optional() }).parse(existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : {});
   return new Set([...Object.keys(installed.mcp_servers ?? {}), ...Object.values(legacy.agents).flatMap((g) => Object.keys(g.tools))]);
 }
-const AppsYaml = z.object({ apps: z.array(z.object({ name: z.string() })).optional() });
+/** Legacy `settings.edge` fields the new core keeps as settings of its own. */
+const EDGE_SETTINGS: Record<string, string> = { identity: "app_identity", team_domain: "access_team" };
+/** Why each other `edge` field is not carried. */
+const EDGE_DROPPED: Record<string, string> = {
+  tunnel_id: "legacy's own Cloudflare tunnel for shared apps: the new core runs a tunnel only in its cloudflare exposure, linked by the owner",
+  front: "the address the front door reached legacy's gate on: the new core's gate has no front-door listener, so shared hosts behind the front door need one before they answer",
+  my_apps: "the gate's My apps page: the new core has no such page",
+  previews: "pull request previews at pr-<n>.<host>: the new core serves no preview hosts",
+  test_user: "the account agents signed in to shared apps as: the new core's app sessions are the owner's own",
+};
 
 export const readJson = <T>(path: string, schema: z.ZodType<T>): T | undefined => (existsSync(path) ? schema.parse(JSON.parse(readFileSync(path, "utf8"))) : undefined);
 
@@ -128,7 +137,9 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   const dir = instanceDir(src.root);
   const instance = readInstance(src.root);
   const catalog = s.catalog(ws);
-  for (const [key, value] of Object.entries(instance?.settings ?? {})) {
+  const legacySettings = instance?.settings ?? {};
+  for (const [key, value] of Object.entries(legacySettings)) {
+    if (key === "edge") continue;
     counts.legacy++;
     if (HOST_KEYS.some((h) => h === key)) {
       list("setting", key, "a host setting: the cutover verb carries the host's own configuration", "host");
@@ -143,10 +154,23 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
     else if (typeof r === "object" && "refused" in r) list("setting", key, r.refused, "refused");
   }
 
-  // Apps: their definitions live in modules now; the per-app owner settings and any leftover apps.yaml entries go to the apps platform's import.
-  for (const name of Object.keys(instance?.apps ?? {})) list("app_settings", name, "carried by the apps platform's legacy import (Task 7)", "app");
-  const appsFile = dir && join(dir, "apps.yaml");
-  if (appsFile && existsSync(appsFile)) for (const a of AppsYaml.parse(Bun.YAML.parse(readFileSync(appsFile, "utf8")) ?? {}).apps ?? []) list("app", a.name, "an apps.yaml entry: carried by the apps platform's legacy import (Task 7)", "app");
+  // The shared apps' front door: legacy kept it in `edge` (scripts/edge.ts), the new core in three settings of its own. Legacy's
+  // sign-in for shared apps was Cloudflare Access when `app_login` was unset; the new default is the password.
+  const edge = z.record(z.string(), z.unknown()).catch({}).parse(legacySettings.edge ?? {});
+  const door: [string, unknown][] = [];
+  for (const [from, to] of Object.entries(EDGE_SETTINGS)) if (edge[from] !== undefined) door.push([to, edge[from]]);
+  if (legacySettings.edge !== undefined && legacySettings.app_login === undefined) door.unshift(["app_login", "access"]);
+  for (const [key, value] of door) {
+    counts.legacy++;
+    const r = await saveIfDiffers(ctx, { kind: "setting", key }, value);
+    if (r === "saved") counts.imported++;
+    else if (typeof r === "object" && "refused" in r) list("setting", key, r.refused, "refused");
+  }
+  for (const key of Object.keys(edge).filter((k) => !(k in EDGE_SETTINGS))) {
+    counts.legacy++;
+    list("setting", `edge.${key}`, EDGE_DROPPED[key] ?? "no setting of the new core holds it: not carried", "edge");
+  }
+  // Each app's own state (its share, secrets and volume) is the tail's `apps` step, which lists every app.
 
   await owner.tx(async (tx) => {
     for (const i of issues) await listed(tx, ws, "final", i);

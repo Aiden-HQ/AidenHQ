@@ -809,6 +809,18 @@ test("a comment with a marker and no id edits this account's own comment that ca
   assert.deepEqual((await call("/ops/comment", { ...post, id: 99 })).json, { id: 77 });
 });
 
+test("a once comment with a marker returns the one that carries it without editing it, else posts", async (t) => {
+  let comments = [{ id: 55, user: { login: "Owner1" }, body: "<!-- m:1 -->\nold" }];
+  const { call, ghCalls, oursRefs } = await setup(t, { routes: (m, p) => (m === "GET" && p.startsWith("/repos/acme-agents/widget/issues/3/comments") ? { status: 200, body: comments } : m === "POST" && p === "/repos/acme-agents/widget/issues/3/comments" ? { status: 201, body: { id: 77 } } : undefined) });
+  oursRefs.add("github:acme-agents/widget#3/comment/55");
+  const post = { repo: "acme-agents/widget", number: 3, body: "<!-- m:1 -->\nnew", marker: "<!-- m:1 -->", once: true };
+  assert.deepEqual((await call("/ops/comment", post)).json, { id: 55 });
+  assert.equal(ghCalls.some((c) => c.method === "PATCH" || c.method === "POST"), false, "found it: neither edited nor created");
+  comments = [];
+  assert.deepEqual((await call("/ops/comment", post)).json, { id: 77 });
+  assert.equal(ghCalls.filter((c) => c.method === "POST").length, 1);
+});
+
 const pushArgs = (sha) => ({ workspace: "TASK-1", only: [{ repo: "acme-agents/widget", branch: "feature", sha }] });
 const planPush = (call, sha) => call("/aidenhq/v1/executor/plan", { kind: "github.push", args: pushArgs(sha), requester: { kind: "job", roles: [] }, task: "t1" });
 const settle = async (outcomes) => { for (let i = 0; i < 300 && !outcomes.length; i++) await new Promise((r) => setTimeout(r, 10)); };

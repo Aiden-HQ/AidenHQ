@@ -36,12 +36,15 @@ function shards(findings: unknown[]): Record<string, string> {
   return Object.fromEntries(out.map((l, i) => [i ? `previous_${"bcdef"[i - 1] ?? ""}` : "previous", JSON.stringify(i ? { findings: l } : { findings: l, cut })]));
 }
 
-type RunRow = { id: string; repo: string; number: number; head: string; kind: string; engine: string; model: string; effort: string; mandatory: boolean; why: string | null; base_sha: string | null; intent: string };
+type RunRow = { id: string; repo: string; number: number; head: string; kind: string; engine: string; model: string; effort: string; mandatory: boolean; why: string | null; base_sha: string | null; base_ref: string; intent: string };
 
 /** The check's spec (every declared field, each a string of its kind): a PR's change against its base, or a whole tree for an audit. */
 async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, string>> {
   const tree = r.number === 0;
-  const base = tree ? r.head : r.base_sha;
+  // A PR's base is its base branch, read fresh from the code host when the check is laid: a base merged into since the
+  // PR's last event (Ship merging main) still gives the PR's current merge base. The recorded sha serves a PR without one,
+  // or one whose name the feed clipped at 200 characters.
+  const base = tree ? r.head : r.base_ref && r.base_ref.length < 200 ? r.base_ref : r.base_sha;
   if (!base) throw new Error("the pull request's base is not known yet: its next event records it");
   const entry = readConfig(await readSetting(ctx, "code_review")).repos.find((x) => x.repo === r.repo);
   const target = tree && r.why?.startsWith("audit:") ? r.why.slice("audit:".length) : "";
@@ -85,9 +88,10 @@ export async function startQueued(ctx: HostApi, position?: string): Promise<{ he
            select r.id from runs r where r.check_id is null and (r.status = 'queued' or (r.status = 'running' and r.started_at < now() - interval '${STRANDED}'))
            order by r.created_at limit 20 for update skip locked)
          returning id, repo, number, head, kind, engine, model, effort, mandatory, why, (select base_sha from prs p where p.repo = runs.repo and p.number = runs.number) as base_sha,
+           (select base_ref from prs p where p.repo = runs.repo and p.number = runs.number) as base_ref,
            (select intent from prs p where p.repo = runs.repo and p.number = runs.number) as intent`,
       )
-    ).rows.map((x): RunRow => ({ id: text(x.id), repo: text(x.repo), number: Number(x.number), head: text(x.head), kind: text(x.kind), engine: text(x.engine), model: text(x.model), effort: text(x.effort), mandatory: x.mandatory === true, why: typeof x.why === "string" ? x.why : null, base_sha: typeof x.base_sha === "string" ? x.base_sha : null, intent: typeof x.intent === "string" ? x.intent : "" })),
+    ).rows.map((x): RunRow => ({ id: text(x.id), repo: text(x.repo), number: Number(x.number), head: text(x.head), kind: text(x.kind), engine: text(x.engine), model: text(x.model), effort: text(x.effort), mandatory: x.mandatory === true, why: typeof x.why === "string" ? x.why : null, base_sha: typeof x.base_sha === "string" ? x.base_sha : null, base_ref: text(x.base_ref), intent: typeof x.intent === "string" ? x.intent : "" })),
   );
   const heads: Head[] = [], posts: CallEffect[] = [];
   for (const r of claimed) {

@@ -180,7 +180,7 @@ const Connection = z
     guide: z.string().optional(),
     lead: z.record(z.string(), z.string()).optional(),
     deny: Regex.optional(),
-    timeout_s: z.number().int().positive().max(180, "timeout_s is at most 180").optional(),
+    timeout_s: z.number().int().positive().max(300, "timeout_s is at most 300").optional(),
     returns: z.enum(["trusted", "untrusted"]).default("untrusted"),
     read_hint: z.enum(["trust", "ignore"]).default("trust"),
     attests: z.boolean().optional(),
@@ -554,7 +554,8 @@ const LATER_KEYS = Object.keys({ pages: Pages, ...laterShape, ...portShape });
 
 // How a check's spec field is written (legacy `checkjobs.ts` KINDS): a commit, a repo, a policy hash, a folder in the
 // workspace, a whole number, dollars, short text, a JSON object, an uploaded input's sha256. `merge_base`: a commit the head
-// is compared against; the kernel lays the merge base of it and the head (a branch tip stands for its PR's base).
+// is compared against, or a branch (its tip read from the code host when the check is laid, so a PR's base is never stale);
+// the kernel lays the merge base of it and the head.
 export const CHECK_SPEC_KINDS = ["sha", "merge_base", "slug", "policy", "dir", "int", "usd", "text", "json", "input"] as const;
 export type CheckSpecKind = (typeof CHECK_SPEC_KINDS)[number];
 // A check recipe the kernel runs in a credential-free box (phase 6's `runCheck`), started through the host function `checks.run`:
@@ -562,7 +563,7 @@ export type CheckSpecKind = (typeof CHECK_SPEC_KINDS)[number];
 // $AIDENHQ_SPEC (every field always given, beside the run's own `repo` and `head`). `model`: a model credential for this check alone, billed to its own envelope;
 // `result`: the recipe writes one JSON object to $AIDENHQ_RESULT, whose sha256 the receipt binds; `cwd_from`: the `dir` field
 // naming the folder it runs in; `images` (product-only): the box also reads an SBOM of every running image; `keep`: one file
-// the recipe leaves for its module (not served yet).
+// the recipe leaves at /aidenhq-out/keep, served once the run finished to its own module only (`checks.kept`).
 export const CheckRecipe = z.strictObject({
   recipe: z.string().regex(/^[\w.-]+(\/[\w.-]+)*$/, "a folder inside the module").refine((d) => !d.split("/").includes(".."), "a folder inside the module"),
   argv: z.array(text).min(1),

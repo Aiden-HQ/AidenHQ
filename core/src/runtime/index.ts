@@ -24,10 +24,10 @@ import type { SandboxOpts } from "./computers.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 import { bindAppHostFns, retireApps, type AppsHost } from "./apps.ts";
 import { bindAppDataHostFns } from "./apps-data.ts";
-import { mountAppRequests } from "./app-requests.ts";
+import { mountAppRequests, ownerAppRequest } from "./app-requests.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
-import { bindCodeHostFns, moduleFacts, securityPrsFrom } from "./codehost.ts";
+import { bindCodeHostFns, bindRepairFn, moduleFacts, securityPrsFrom } from "./codehost.ts";
 import { bindCheckFns, bindLocalRepoFns, type Checks } from "./checks.ts";
 
 export { declsOf, type BoardOpts } from "./board.ts";
@@ -240,10 +240,14 @@ export async function startCore(
   const publish = sb?.publish ? { ...sb.publish, securityPrs: securityPrsFrom(host, sb.publish.securityPrs) } : undefined;
   if (host) bindCodeHostFns(host, store, host.registry.ws, publish && sb ? { ...publish, holderTools, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs } : undefined);
   const git = sb ? gitCache(sb.dataDir, sb.codeHost) : undefined;
+  if (host && git && sb) bindRepairFn(host, git, sb.scope.listed);
   const launcher = sb ? launcherClient({ url: sb.launcher.url, key: sb.launcher.key }) : undefined;
   const now = deps.now ?? (() => new Date());
   // Check runs (phase 6), served to the modules that declare `checks:` (and the local code host's merges) through the host API.
-  const checks: Checks | undefined = sb ? { run: (b) => runCheck(store, b, { now: now(), limits }), result: checkResult, verify: (receipt, binding) => verifyReceipt(deps.secret("receipt_secret"), receipt, binding) } : undefined;
+  const checks: Checks | undefined =
+    sb && launcher
+      ? { run: (b) => runCheck(store, b, { now: now(), limits }), result: checkResult, verify: (receipt, binding) => verifyReceipt(deps.secret("receipt_secret"), receipt, binding), kept: (id, max) => launcher.file(id, "keep", max) }
+      : undefined;
   if (host && sb && checks) {
     bindCheckFns(host, { store, ws: host.registry.ws, checks, codeHost: sb.codeHost, listed: sb.scope.listed });
     if (sb.localRepos) bindLocalRepoFns(host, { store, ws: host.registry.ws, changes: localChanges(sb.localRepos), checks, scope: sb.publish ? { ...sb.publish, holderTools, agentsOrgs: sb.scope.agentsOrgs } : undefined });
@@ -256,7 +260,7 @@ export async function startCore(
     const { rows } = await store.pool.query("select id from core.workspaces");
     for (const r of rows) await store.tx((tx) => installCodeTools(tx, WorkspaceId.parse(r.id)));
   }
-  const loop = deps.loop?.({ store, billing, ...(host ? { host: { modules: host.loaded, skills: host.skills } } : {}), ...(code ? { code } : {}) });
+  const loop = deps.loop?.({ store, billing, ...(host ? { host: { modules: host.loaded, skills: host.skills, appRequest: ownerAppRequest(host) } } : {}), ...(code ? { code } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
   // An imported write's self-task runs its obligation, every other task the loop.
@@ -692,7 +696,7 @@ export async function startCore(
             pass: reconciler.pass,
             wake: reconciler.wake,
             prebuild: async () => await prebuilder?.pass(),
-            checks: checks ?? { run: (b) => runCheck(store, b, { now: now(), limits }), result: checkResult, verify: (receipt, binding) => verifyReceipt(deps.secret("receipt_secret"), receipt, binding) },
+            checks: checks ?? { run: (b) => runCheck(store, b, { now: now(), limits }), result: checkResult, verify: (receipt, binding) => verifyReceipt(deps.secret("receipt_secret"), receipt, binding), kept: async () => undefined },
           },
         }
       : {}),

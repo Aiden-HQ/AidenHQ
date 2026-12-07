@@ -326,10 +326,24 @@ const credentials: Check = async (c) => {
   return problems;
 };
 
+// Every app secret the import carried is in the new vault, and every carried shared host is the app's on the gate's row.
+const apps: Check = async (c) => {
+  const problems: string[] = [];
+  const secrets = await c.rows(Id, "select new_id as id from cutover.idmap where workspace_id = $1 and kind = $2", [c.ws, KIND.app_secret]);
+  if (secrets.length && !c.deps.vault) problems.push("apps: no vault to read");
+  for (const s of secrets) if (c.deps.vault && c.deps.vault.get(s.id) === undefined) problems.push(`${s.id}: carried, and the new vault does not hold it`);
+  const shares = await c.rows(Pair, "select i.legacy_id as a, i.new_id as b from cutover.idmap i where i.workspace_id = $1 and i.kind = $2", [c.ws, KIND.app_share]);
+  for (const s of shares) {
+    const [row] = await c.rows(z.object({ host: z.string().nullable() }), "select host from core.app_access where workspace_id = $1 and app = $2", [c.ws, s.a]);
+    if (row?.host !== s.b) problems.push(`${s.a}: shared at ${s.b} in legacy, and the gate's row ${row?.host ? `names ${row.host}` : "names no host"}`);
+  }
+  return problems;
+};
+
 // Every finished legacy run in the window is an attempt (or listed as not carried), and none of them is still running.
 const runs: Check = async (c) => runProblems(c.store, c.ws, c.src.root, c.src.pcSchema);
 
-const CHECKS: [string, Check][] = [["counts", counts], ["references", references], ["permissions", permissions], ["history", history], ["obligations", obligations], ["offsets", offsets], ["warehouse", warehouse], ["credentials", credentials], ["runs", runs]];
+const CHECKS: [string, Check][] = [["counts", counts], ["references", references], ["permissions", permissions], ["history", history], ["obligations", obligations], ["offsets", offsets], ["warehouse", warehouse], ["credentials", credentials], ["apps", apps], ["runs", runs]];
 
 /**
  * Runs every check against the imported core and the frozen legacy stores. `store` is the owner store: the checks read

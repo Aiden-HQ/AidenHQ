@@ -194,6 +194,14 @@ export async function answerOp(op: string, b: Body, ctx: OpsContext): Promise<An
     // One post-or-edit at a time per PR, so two callers can't both find no comment and each create one.
     const key = `${s.slug}#${n}`;
     const run = (commentTails.get(key) ?? Promise.resolve()).then(async () => {
+      // `once` (with a marker): a comment that already carries the marker is answered as it stands, never edited; this is how a status comment's retry after a lost answer finds what it made.
+      if (b.once === true && b.marker && !b.id) {
+        const had = await markedComment(ctx, actor, s.slug, n, String(b.marker));
+        if (had) return had;
+        const made = await actor.rest("POST", `/repos/${s.slug}/issues/${n}/comments`, { body });
+        if (made.status >= 300) throw fail(made.status === 409 ? 409 : 502, `GitHub comment: ${made.status} ${made.body?.message ?? ""}`.trim());
+        return made.body?.id;
+      }
       let r = b.id ? await patch(b.id) : undefined;
       // No id, one whose comment is gone (with a marker), or another identity's (status 0): find this actor's own comment by `marker` (AidenHQ-posted per the kernel's records, text beginning with the marker) or post one.
       if (!r || r.status === 0 || (r.status === 404 && b.marker)) {

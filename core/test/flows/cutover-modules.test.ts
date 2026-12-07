@@ -100,21 +100,21 @@ describe("cutover module imports", () => {
 
   test("a store whole to a module keeps its indexes, and stores named by directory are declared by directory", async () => {
     const s = await setup(RESULT);
-    // A store under `data/apps/` belongs to the apps platform whole; a manifest names the directory.
-    const APP = "data/apps/crm/app.db";
+    // A store under `data/modules/monitoring/` belongs to that module whole; a manifest names the directory.
+    const APP = "data/modules/monitoring/grafana/grafana.db";
     const { mkdirSync, writeFileSync } = await import("node:fs");
-    mkdirSync(join(s.mini.root, "data/apps/crm"), { recursive: true });
+    mkdirSync(join(s.mini.root, "data/modules/monitoring/grafana"), { recursive: true });
     const db = new DatabaseSync(join(s.mini.root, APP));
     db.exec("create table notes (id integer primary key, n text); create index notes_n on notes (n); insert into notes values (1, 'a')");
     db.close();
-    writeFileSync(join(s.mini.root, "data/apps/crm/readme.txt"), "not a store");
+    writeFileSync(join(s.mini.root, "data/modules/monitoring/grafana/readme.txt"), "not a store");
     const seenIdx: string[] = [];
     s.ctx.modules = {
       ...s.ctx.modules!,
-      files: (m) => (m === "intake" ? [INTAKE] : m === "apps-platform" ? ["data/apps/"] : undefined),
+      files: (m) => (m === "intake" ? [INTAKE] : m === "monitoring" ? ["data/modules/monitoring/"] : undefined),
       stage: (m) => ({ dir: s.dir, at: "/legacy" }),
       invoke: async (module, input) => {
-        if (module === "apps-platform") {
+        if (module === "monitoring") {
           const f = z.object({ files: z.array(z.object({ rel: z.string() })) }).parse(input).files[0];
           const d = new DatabaseSync(join(s.dir, module, f?.rel ?? ""), { readOnly: true });
           seenIdx.push(...d.prepare("select name from sqlite_master where type = 'index' and name = 'notes_n'").all().map((r) => String(r.name)));

@@ -45,6 +45,8 @@ const AgentRow = z.object({
   max_parallel: z.number(),
   module: z.string().nullable(),
   handbook: z.string(),
+  // The agent's own saved rules (self_change, a module agent's instance rules), read after its handbook.
+  rules: z.string().nullable(),
   skills: z.array(z.string()),
 });
 const ToolRow = z.object({
@@ -96,7 +98,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
   const agent = AgentRow.parse(
     (
       await tx.query(
-        "select key, name, model, effort, enabled, settler, max_parallel, module, handbook, skills from core.agents where workspace_id = $1 and id = $2",
+        "select key, name, model, effort, enabled, settler, max_parallel, module, handbook, rules, skills from core.agents where workspace_id = $1 and id = $2",
         [ref.ws, ref.agent],
       )
     ).rows[0],
@@ -236,7 +238,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     chat,
     context: {
       prompts: d.prompts,
-      handbook: agent.handbook,
+      handbook: [agent.handbook.trim(), agent.rules?.trim()].filter(Boolean).join("\n\n"),
       fields,
       modules: d.modules(),
       modulePrompts,

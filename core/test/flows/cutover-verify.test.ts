@@ -26,10 +26,10 @@ describe("import verification", () => {
   test("a clean import passes, and its report replaces the last one", async () => {
     open = await importedWorld();
     const report = await verify(open);
-    expect(report.checks.map((c) => [c.name, c.ok])).toEqual(["counts", "references", "permissions", "history", "obligations", "offsets", "warehouse", "credentials", "runs"].map((n) => [n, true]));
+    expect(report.checks.map((c) => [c.name, c.ok])).toEqual(["counts", "references", "permissions", "history", "obligations", "offsets", "warehouse", "credentials", "apps", "runs"].map((n) => [n, true]));
     await writeVerifyReport(open.owner, report);
     await writeVerifyReport(open.owner, report);
-    expect(await open.q("select ref, why from cutover.report where kind = 'verify' order by ref")).toHaveLength(9);
+    expect(await open.q("select ref, why from cutover.report where kind = 'verify' order by ref")).toHaveLength(10);
   });
 
   test("an orphan comment fails references", async () => {

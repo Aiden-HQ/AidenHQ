@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TreeEntry } from "../kinds/index.ts";
 import { repoParts, type CodeHost } from "./codehost.ts";
+import { repairMerge, type RepairAsk, type RepairMerge } from "./repair.ts";
 
 // The kernel's bare cache of each repo a session uses (`<dir>/git/<owner>/<repo>.git`), fetched with a read token
 // handed to git through GIT_ASKPASS from the environment, never on argv or in a log. Boxes get bundles made from it.
@@ -50,6 +51,9 @@ export type GitCache = {
   // `notAfter`: a push still queued then is not started (rejected, nothing sent). `gate`: run inside the repo's queue just
   // before git; a reason refuses the push with nothing sent.
   push(repo: string, sha: string, branch: string, token: string, expected: string | null, notAfter: number, gate?: () => Promise<string | undefined>): Promise<"pushed" | { refused: string } | { rejected: string } | { lost: string }>;
+  // A conflict repair's merge of `head` and `base` with a check's kept files over it (repair.ts), both fetched first, and only
+  // while `base` is still on the history of the branch `baseRef`: a base force-pushed away is never merged in.
+  repairMerge(repo: string, baseRef: string, a: RepairAsk): Promise<RepairMerge>;
 };
 
 export const SHA = /^[0-9a-f]{40}$/;
@@ -85,10 +89,11 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
     GIT_ASKPASS: askpass,
     AIDENHQ_GIT_TOKEN: token,
   });
-  const git = async (repo: string, args: string[], token?: string, extra: Record<string, string> = {}): Promise<{ code: number; out: Buffer; err: string }> => {
+  const git = async (repo: string, args: string[], token?: string, extra: Record<string, string> = {}, input?: Buffer): Promise<{ code: number; out: Buffer; err: string }> => {
     // A transfer with no progress for two minutes aborts itself, and git is killed at the deadline; a helper still holding a pipe
     // after that is not waited for, so one stall never holds the repo's queue.
     const p = Bun.spawn(["git", "--git-dir", pathOf(repo), "-c", "credential.helper=", "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=120", ...args], {
+      stdin: input ?? "ignore",
       stdout: "pipe",
       stderr: "pipe",
       env: { ...env(token), ...extra },
@@ -366,6 +371,17 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         if (refused) return { rejected: said.trim().slice(0, 300) };
         return { lost: said.trim().slice(0, 300) || `git push exited ${r.code}` };
       }),
+    async repairMerge(repo, baseRef, a) {
+      if (!SHA.test(a.head) || !SHA.test(a.base)) return { kind: "refused", why: "the repair names a head or base that isn't a full commit sha: nothing was changed" };
+      if (baseRef.startsWith("-") || (await git(repo, ["check-ref-format", `refs/heads/${baseRef}`])).code !== 0) return { kind: "refused", why: `\`${baseRef}\` isn't a branch name git takes: nothing was changed` };
+      // Every branch as the remote has it now, and the head by its sha (a PR's head may be on no branch of the cache yet).
+      await fetchRepo(repo, a.head);
+      if (!(await has(repo, a.base))) await fetchRepo(repo, a.base);
+      const tip = await git(repo, ["rev-parse", "--verify", "-q", `refs/heads/${baseRef}^{commit}`]);
+      if (tip.code !== 0) return { kind: "refused", why: `\`${baseRef}\` is gone: nothing was changed` };
+      if ((await git(repo, ["merge-base", "--is-ancestor", a.base, tip.out.toString("utf8").trim()])).code !== 0) return { kind: "refused", why: `${a.base.slice(0, 12)} is no longer on \`${baseRef}\`: nothing was changed` };
+      return repairMerge((args, o) => git(repo, args, undefined, o?.env ?? {}, o?.input), tmp, a);
+    },
     async readFile(repo, sha, path) {
       if (!SHA.test(sha) || path.startsWith("-")) return undefined;
       const r = await git(repo, ["cat-file", "blob", `${sha}:${path}`]);

@@ -206,8 +206,8 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     title: "Organisation",
     doc: "The organisation whose shared sign-in apps the connections use (an organisation id from the marketplace); empty = your own apps.",
     default: "",
-    // The owner's: the Board's organisation step also swaps the sign-in clients' secrets, which a plain save does not.
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change; every change swaps the sign-in clients' secrets (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
   },
   model_provider: {
     title: "Model provider",
@@ -222,8 +222,8 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     doc: "The channel modules a notice to the owner tries, in order: the first connected one that delivers it gets it, and the one the owner last wrote from goes first. Unconnected ones are skipped; a silent channel (one that never rings, like WhatsApp on the owner's own account) goes last for decisions and alerts.",
     default: ["slack", "channel-telegram", "channel-push", "whatsapp"],
     pattern: "^[a-z][a-z0-9-]{0,62}$",
-    // Where the owner hears decisions and alerts: a change could silence them, so it is the owner's.
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
   },
   notify_fyi: {
     title: "FYI messages",
@@ -236,23 +236,24 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     doc: "Teams of agents: each `<name>: { template: <module>.<agent>, members: { <key>: { name, repos?, model?, reasoning_effort?, max_parallel?, handbook? } }, defaults?, routing?: { weights: { repo, continuity, load } } }`. Every member is an agent copied from the template; work given to the template goes to the member whose repos match, then the one that worked on the same parent or repo lately, then the least loaded.",
     type: "object",
     default: {},
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
   },
   push_decide: {
     title: "Phone approvals",
     doc: "What Approve and Reject on a phone notification may decide: all; standard (everything but changes to settings, modules and agents); none (the notification only opens the card). A paired device deciding any other way is held to it too.",
     default: "all",
     values: ["all", "standard", "none"],
-    // Which decisions a phone may make without the Board: the owner's.
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
   },
   model_picks: {
     title: "Model picks",
     doc: "Per-provider model overrides: a map keyed by provider, each with optional default, checker, advisor and chat.",
     type: "object",
     default: {},
-    // The checker pick is the AI reviewer's model: a bad one makes the reviewer fail open, so it is the owner's.
-    writers: ["owner"],
+    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    authority: true,
   },
 };
 

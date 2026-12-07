@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { Actor, AgentId, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import type { Requester } from "./decide.ts";
 import type { Tx } from "../store/index.ts";
 
 export type Route = { kind: "agent"; agent: AgentId; task: TaskId } | { kind: "settler"; agent: AgentId } | { kind: "owner"; fallthrough: boolean };

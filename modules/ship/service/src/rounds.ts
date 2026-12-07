@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { advance, discovered, stageOf, suggestLines, type Gh } from "./actions.ts";
 import type { Discovered } from "./discover.ts";
-import { fileTask, recordTask, tasksOf, type Kept, type PrView } from "./handoff.ts";
+import { fileTask, nextSeq, recordTask, tasksOf, type Kept, type PrView } from "./handoff.ts";
 import { queueNext, type QueueFacts, type QueueNext, type Queued } from "./queue.ts";
 import { HOLD, UPDATED, renderReport, say, waitFacts, type Facts } from "./report.ts";
 import { staleApproval, type Judged, type Risk } from "./safe.ts";
@@ -43,7 +43,7 @@ export interface RoundDeps {
   updateBranch(repo: string, number: number, head: string): Promise<void>;
   assign(repo: string, number: number, logins: string[]): Promise<void>;
   unassign(repo: string, number: number, logins: string[]): Promise<void>;
-  comment(repo: string, number: number, body: string, id?: number): Promise<number>;
+  comment(repo: string, number: number, body: string, seq: number): Promise<number>;
   log(msg: string, f?: Record<string, unknown>): void;
   gh?: Gh;
 }
@@ -732,7 +732,7 @@ export async function tell(d: Pick<RoundDeps, "kernel" | "log">, a: Kept, pr: Pr
 
 const wakeKey = (identity: string) => `ship.${createHash("sha256").update(identity).digest("hex").slice(0, 32)}`;
 
-/** Says what a person must act on, or acknowledges a member's hand-off, in the PR's one comment (edited in place; the code host finds it by marker, so a lost id never makes a second). Answers the adoption with the comment's id in it so a later save can't drop it. A task's PR gets one only for what a person must do; a PR nobody must act on gets none unless its hand-off was explicit. A comment that exists is kept true. */
+/** Says what a person must act on, or acknowledges a member's hand-off, in a new comment on the PR each time the status changes (never an edit; an unchanged status posts nothing; a lost answer is found again by the sequence marker, so a retry never makes a second). Answers the adoption with the comment's id and count in it so a later save can't drop them. A task's PR gets one only for what a person must do; a PR nobody must act on gets none unless its hand-off was explicit. */
 export async function report(d: RoundDeps, a: Kept, pr: PrView, f: Facts): Promise<Kept> {
   const s = say(f);
   // A task's PR is its task's to hear about (a wake); a comment only for what a person must do. Any other PR shows its status as it
@@ -745,15 +745,20 @@ export async function report(d: RoundDeps, a: Kept, pr: PrView, f: Facts): Promi
     return stale ? kept : a;
   }
   try {
-    const id = await d.comment(pr.repo, pr.number, renderReport(text), a.report);
-    const next = { ...kept, report: id, said: text };
+    const seq = nextSeq(a, text);
+    // What the last comment says is unknown from here until the post is saved: a stop in between never lets a return to the earlier words be skipped as already said.
+    const { said: _s, ...unsaid } = kept;
+    d.state.put({ ...unsaid, pending: { seq, text } });
+    const id = await d.comment(pr.repo, pr.number, renderReport(text, seq), seq);
+    const { pending: _p, ...clean } = kept;
+    const next = { ...clean, report: id, posts: seq, said: text };
     d.state.put(next);
     return next;
   } catch (e) {
     d.log("report failed", { pr: pr.url, err: String((e as Error).message).slice(0, 200) });
     // What the comment says is unknown now (the write may have landed): the next write is never skipped as already said.
     const { said: _, ...unsure } = a;
-    const next = { ...unsure, reportStale: { head: pr.head, facts: f } };
+    const next = { ...unsure, pending: { seq: nextSeq(a, text), text }, reportStale: { head: pr.head, facts: f } };
     d.state.put(next);
     return next;
   }

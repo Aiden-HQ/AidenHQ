@@ -38,7 +38,8 @@ function legacyFake(): LegacyHost {
     unitNames: async () => ["aidenhq-kernel.service", "aidenhq-vault.service"],
     units: async () => [{ name: "aidenhq-kernel.service", scope: "user", enabled: true, active: true }],
     containers: async () => [{ id: "c-wh", name: "app-warehouse-postgres-1", project: "app-warehouse", service: "postgres", running: true, restart: "unless-stopped" }],
-    sizes: async () => ({ warehouse: 1, paperclip: 1, data: 1, logs: 1 }),
+    appHost: async () => ({ secrets: [], volumes: [] }),
+    sizes: async () => ({ warehouse: 1, paperclip: 1, data: 1, logs: 1, volumes: 1 }),
     mounts: async () => ({ root: "/home/owner/aidenhq", uid: 1000, gid: 1000, instance: "/home/owner/aidenhq-instance", logs: "/home/owner/.local/state/aidenhq-runner/logs", data: "/mnt/storage/aidenhq-data", notes: "/home/owner/notes" }),
     retireServe: nothing,
     warehouseAccess: async () => ({ network: "app-warehouse", url: `postgres://postgres:${PASSWORD}@app-warehouse-postgres-1:5432/warehouse` }),
@@ -84,6 +85,9 @@ function setup() {
     if (argv[0] === "gocryptfs-xray") return { code: 0, out: `${h("e")}\n`, err: "" };
     if (argv[0] === "apparmor_parser") return { code: 1, out: "", err: "" };
     if (line.startsWith("sh -c command -v runsc")) return { code: 0, out: "/usr/bin/runsc\n", err: "" };
+    if (line.startsWith("docker info")) return { code: 0, out: `${tmp}\n`, err: "" };
+    if (argv.includes("--apps")) return { code: 0, out: `${JSON.stringify({ apps: [{ app: "notes", line: "notes: carries its volume", copy: { name: "app-notes_data", kind: "volume" } }, { app: "gone", line: "gone: not declared", copy: null }] })}\n`, err: "" };
+    if (line.startsWith("docker volume inspect")) return { code: 1, out: "", err: "Error: No such volume" };
     return { code: 0, out: "", err: "" };
   };
   const setupHost = hostSetup({ run: exec, paths, log: () => undefined, roots });
@@ -129,6 +133,27 @@ function setup() {
 const BEFORE = new Set(["checked", "installed", "precopied", "frozen", "imported", "ingress_stopped", "verified"]);
 
 describe("the new core's cutover adapter", () => {
+  test("legacy's app volume is copied read-only into the new app's own, before the tail and with the host's facts", async () => {
+    const t = setup();
+    expect((await t.run()).phase).toBe("good");
+    // The held kernel's own apps decide what is copied; the vault copy is unpacked only after the copies.
+    const plan = t.calls.find((c) => c.argv.includes("--apps"))!;
+    expect(plan.phase).toBe("ingress_stopped");
+    expect(plan.argv).toEqual(expect.arrayContaining(["exec", "-e", "AIDENHQ_LEGACY_APP_HOST", "kernel", "--held"]));
+    expect(t.calls.findIndex((c) => c.argv[0] === "tar")).toBeGreaterThan(t.calls.indexOf(plan));
+    expect(JSON.parse(plan.env?.AIDENHQ_LEGACY_APP_HOST ?? "")).toEqual({ secrets: [], volumes: [] });
+    const made = t.calls.findIndex((c) => c.argv.join(" ").startsWith("docker volume create"));
+    expect(t.calls[made]!.argv).toEqual(["docker", "volume", "create", "--label", "aidenhq.app=app-notes", "--label", "aidenhq.cutover=1", "aidenhq-app-notes-data"]);
+    const copy = t.calls[made + 1]!.argv;
+    expect(copy).toEqual(expect.arrayContaining(["--network", "none", "-v", "app-notes_data:/from:ro", "-v", "aidenhq-app-notes-data:/to", "-a", "/from/.", "/to/"]));
+    // Only the one app with a volume to carry is copied.
+    expect(t.calls.filter((c) => c.argv.join(" ").startsWith("docker volume create"))).toHaveLength(1);
+    const tail = t.calls.findIndex((c) => c.argv.includes("tail"));
+    expect(tail).toBeGreaterThan(made);
+    expect(t.calls[tail]!.argv).toContain("AIDENHQ_LEGACY_APP_HOST");
+  });
+
+
   test("before the commit point it changes nothing legacy owns", async () => {
     const t = setup();
     const end = await t.run();
