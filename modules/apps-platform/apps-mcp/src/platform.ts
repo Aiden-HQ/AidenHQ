@@ -41,6 +41,22 @@ function writeAtomic(file: string, text: string): void {
 
 export type AppsEvent = { connection: "apps"; kind: "app.deployed" | "app.incident"; resource: string; id: string; data: Record<string, string> };
 
+/** A docker CLI failure that means the daemon itself is unreachable: a platform fault, not an app's. */
+const DAEMON_UNREACHABLE = /cannot connect to the docker daemon|is the docker daemon running|\/docker\.sock|permission denied while trying to connect|connect: no such file or directory/i;
+const field = (e: object, key: string): unknown => (key in e ? Reflect.get(e, key) : undefined);
+/** The platform-fault reason for a failed probe, or undefined when the app itself answered (a probe exit, not a docker failure). */
+const faultOf = (err: unknown): string | undefined => {
+  const text = String(err instanceof Error ? err.message : err).trim();
+  const marked = typeof err === "object" && err !== null && field(err, "daemonUnreachable") === true;
+  return marked || DAEMON_UNREACHABLE.test(text) ? `probe could not run: ${text.slice(0, 200)}` : undefined;
+};
+/** The probe's own signal in a caught failure: its stdout (a `PROBE <class>` or `HTTP <status>` line), exit code, and timeout. */
+const probeSignal = (err: unknown) => {
+  const e = typeof err === "object" && err !== null ? err : {};
+  const stdout = field(e, "stdout"), code = field(e, "code"), killed = field(e, "killed");
+  return { stdout: typeof stdout === "string" ? stdout : "", code: typeof code === "number" ? code : undefined, killed: killed === true };
+};
+
 interface PlatformConfig {
   /** A local module's app service image, built in a build box by the kernel (local-build.ts kernelBuilder). */
   buildLocalImage?: (b: LocalAppBuild) => Promise<string>;
@@ -72,6 +88,8 @@ interface PlatformConfig {
   /** The apps node's `tailscale status --json` (tests stub it). */
   nodeStatus?: () => Promise<{ BackendState?: string; AuthURL?: string }>;
   tlsCheck?: TlsCheck; // a public door's certificate check (doors.ts); tests stub it
+  /** The Docker client every engine call goes through (tests inject a failing one); default: `docker` via execFile. */
+  exec?: (args: string[], o?: { env?: Record<string, string>; input?: string; timeout?: number; both?: boolean }) => Promise<string>;
 }
 
 export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: string) => void; info: (o: object, m: string) => void }) {
@@ -85,20 +103,26 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
   // Why each app's last failed health probe failed (a class, or `health answered HTTP <status>`), and whether the app itself
   // answered: the only failure the post-deploy watch rolls back on (loops.ts).
   const failures = new Map<string, { why: string; appSide: boolean }>();
+  // Each app whose last probe couldn't run because the platform's own Docker call failed (daemon unreachable or erroring),
+  // with the short reason: a platform fault, never the app's. Such an app reads as unknown, and the health tick opens no
+  // incident for it (loops.ts). A probe that runs clears it, whatever it answers.
+  const faults = new Map<string, string>();
   const cache = new Map<string, Awaited<ReturnType<typeof status>>>(); // last computed status per app: the health tick fills it
   const errors = new Map<string, string>(); // why the last reconcile of an app failed before anything started
 
-  const exec: (args: string[], o?: { env?: Record<string, string>; input?: string; timeout?: number; both?: boolean }) => Promise<string> = async (args, o) => {
+  const exec: NonNullable<PlatformConfig["exec"]> = cfg.exec ?? (async (args, o) => {
     try {
       const p = run("docker", args, { env: { PATH: process.env.PATH, HOME: process.env.HOME, ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith("DOCKER_"))), ...o?.env }, maxBuffer: 50e6, timeout: o?.timeout ?? 900_000 });
       if (o?.input !== undefined) p.child.stdin?.end(o.input); // stdin, so SQL with a password never shows in argv
       const r = await p;
       return o?.both ? `${r.stdout}${r.stderr}` : r.stdout;
     } catch (err: any) {
-      const e = new Error(`docker ${args.slice(0, 3).join(" ")} failed${err.killed ? " (timed out)" : ""}: ${String(err.stderr || err.message).trim().slice(-600)}`);
-      throw Object.assign(e, { stdout: String(err.stdout ?? ""), killed: Boolean(err.killed), code: typeof err.code === "number" ? err.code : undefined });
+      const detail = String(err.stderr || err.message).trim();
+      const e = new Error(`docker ${args.slice(0, 3).join(" ")} failed${err.killed ? " (timed out)" : ""}: ${detail.slice(-600)}`);
+      // The Docker client couldn't reach the daemon at all: the platform's fault, never an app's.
+      throw Object.assign(e, { stdout: String(err.stdout ?? ""), killed: Boolean(err.killed), code: typeof err.code === "number" ? err.code : undefined, ...(DAEMON_UNREACHABLE.test(detail) ? { daemonUnreachable: true } : {}) });
     }
-  };
+  });
 
   const rt: Runtime = cfg.kube ?? composeRuntime({ exec, appsData: cfg.appsData });
   /** A node script run here (hosted: apps-mcp reaches app pods directly), failing like `exec` does: code, stdout, killed. */
@@ -137,37 +161,58 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
    */
   const probe = async (app: App): Promise<ProbeOutcome> => {
     const started = Date.now();
-    let ok: boolean;
+    let ok = false;
+    let fault: string | undefined;
     try {
+      faults.delete(app.name); // this probe ran (or its docker call did): no platform fault stands
       if (app.health.url) {
         // Hosted: every compose service name of the app is its pod's address (kube-runtime.ts).
         const run = cfg.kube ? (async () => { const u = new URL(app.health.url!); u.hostname = await cfg.kube!.address(app); return local(PROBE, [u.href, "manual"]); })() : exec(["run", "--rm", "--pull", "never", "--network", `app-${app.name}`, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "64m", cfg.healthImage, "node", "-e", PROBE, app.health.url]);
         const out = await run.then(
           (o) => (failures.delete(app.name), o),
-          (e: any) => {
+          (err: unknown) => {
+            // A failed Docker call is a platform fault until proven the app answered: it records no `ok = false`.
+            const f = faultOf(err);
+            if (f) {
+              fault = f;
+              failures.set(app.name, { why: f, appSide: false });
+              return undefined;
+            }
+            const { stdout, code, killed } = probeSignal(err);
             // The probe's own exit 2 with `HTTP <status>`: the app answered with an error (never app text: a status code only).
-            const status = e.code === 2 ? /^HTTP ([45]\d\d)$/.exec(String(e.stdout).trim())?.[1] : undefined;
+            const status = code === 2 ? /^HTTP ([45]\d\d)$/.exec(stdout.trim())?.[1] : undefined;
             if (status) failures.set(app.name, { why: `health answered HTTP ${status}`, appSide: true });
             else {
               // A refused connection names the port it tried: an app listening elsewhere inside its container is the usual cause.
-              const why = probeFailure({ stdout: e.stdout, exit: e.code, killed: e.killed });
+              const why = probeFailure({ stdout, exit: code, killed });
               failures.set(app.name, { why: why.endsWith("connection-refused") ? `${why} on port ${new URL(app.health.url!).port || 80}: nothing listens there inside the app's container (health.url names the container's port, not \`port:\`)` : why, appSide: false });
             }
             return undefined;
           },
         );
-        ok = out !== undefined;
-        // Down: its checks weren't evaluated (unknown keeps their findings open; the outage is the availability incident's).
-        quality.set(app.name, out !== undefined ? parseChecks(out) : { state: "unknown", why: "the health check failed" });
+        if (fault) {
+          // Its checks weren't evaluated either: unknown, and a stale `ok` reading doesn't persist.
+          quality.set(app.name, { state: "unknown", why: fault });
+          log.warn({ app: app.name, err: fault }, "health probe could not run");
+        } else {
+          ok = out !== undefined;
+          // Down: its checks weren't evaluated (unknown keeps their findings open; the outage is the availability incident's).
+          quality.set(app.name, out !== undefined ? parseChecks(out) : { state: "unknown", why: "the health check failed" });
+        }
       } else {
         failures.delete(app.name); // a class recorded for an earlier url isn't this app's reason
         ok = await engine.containersHealthy(app);
       }
     } catch (err) {
-      // The probe couldn't run at all (docker failed before it printed): a platform fault, still a class.
-      if (app.health.url) failures.set(app.name, { why: probeFailure({}), appSide: false });
+      // The probe couldn't run at all: a platform fault, never the app's, so `healthy` keeps its last reading and status reads unknown.
+      fault = faultOf(err) ?? `probe could not run: ${String(err instanceof Error ? err.message : err).trim().slice(0, 200)}`;
+      failures.set(app.name, { why: fault, appSide: false });
+      if (app.health.url) quality.set(app.name, { state: "unknown", why: fault });
       log.warn({ app: app.name, err: String(err) }, "health probe failed");
-      ok = false;
+    }
+    if (fault) {
+      faults.set(app.name, fault);
+      return { ok: false, fault, ms: Date.now() - started };
     }
     healthy.set(app.name, ok);
     return { ok, ms: Date.now() - started };
@@ -348,7 +393,10 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     const last = store.lastDeploy(app.name);
     const inc = store.openIncident(app.name);
     // A deploy that got nothing running reads as failed: a failed first deploy, or one whose build never ran and had nothing to fall back on.
-    const state = !last ? "not deployed" : last.status === "failed" || (last.status === "build_failed" && !store.goodDeploys(app.name).length) ? "failed" : (healthy.get(app.name) ?? (await engine.containersHealthy(app).catch(() => false))) ? "healthy" : "unhealthy";
+    // An app under a platform fault (its probe couldn't run: the Docker client is broken) is unknown, never unhealthy: the
+    // containers' own reading would also fail with the socket, and the fault is the platform's, not the app's.
+    const fault = faults.get(app.name);
+    const state = !last ? "not deployed" : last.status === "failed" || (last.status === "build_failed" && !store.goodDeploys(app.name).length) ? "failed" : fault ? "unknown" : (healthy.get(app.name) ?? (await engine.containersHealthy(app).catch(() => false))) ? "healthy" : "unhealthy";
     // ignore: a failed read reads as none
     const stats = last && last.status !== "failed" ? await engine.stats(app).catch(() => undefined) : undefined;
     const cur = store.deployed(app.name); // what runs: a failed build of a newer commit leaves it running
@@ -360,6 +408,7 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
       // Its open PRs' previews (previews.ts): reviewers may open them; nothing depends on them.
       previews: store.previews().filter((r) => r.app === app.name).map((r) => ({ pr: r.pr, sha: r.sha, state: r.status, url: previewUrl(previewApp(app, r.pr, r.port)), ...(r.reason ? { reason: r.reason } : {}) })),
       ...(inc ? { incident: { opened_at: inc.opened_at, kind: inc.kind, detail: inc.detail } } : {}),
+      ...(fault ? { state_reason: fault } : {}),
       ...(stats ? { stats } : {}),
     };
   }

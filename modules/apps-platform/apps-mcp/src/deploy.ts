@@ -57,8 +57,11 @@ export interface Deps {
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }
-/** A health probe's own result and elapsed milliseconds (platform.ts probe). */
-export interface ProbeOutcome { ok: boolean; ms: number }
+/**
+ * A health probe's own result and elapsed milliseconds (platform.ts probe). `fault`: the probe couldn't run because the
+ * platform's own Docker call failed; that is the platform's, never the app's, and no incident follows from it.
+ */
+export interface ProbeOutcome { ok: boolean; ms: number; fault?: string }
 
 export interface Result { sha: string; status: "healthy" | "rolled_back" | "failed" | "build_failed"; images: string[]; previous?: string; checks?: ProbeResult[]; stopped?: string }
 

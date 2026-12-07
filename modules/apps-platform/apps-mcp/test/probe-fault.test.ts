@@ -1,0 +1,93 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "bun:test";
+import { healthTick } from "../src/loops.js";
+import { createPlatform } from "../src/platform.js";
+
+const quiet = { warn: () => {}, info: () => {} };
+
+// The real platform on a fake docker: `run` (the health probe helper) and `compose ps` are the calls these tests steer.
+function setup(exec: (args: string[]) => Promise<string>) {
+  const dir = mkdtempSync(join(tmpdir(), "probe-fault-"));
+  const registryPath = join(dir, "apps.modules.yaml");
+  writeFileSync(registryPath, "apps:\n  - { name: notes, repo: example-org/notes, owner: a, description: d, health: { url: http://web:8080/health, grace_sec: 0 } }\n");
+  const p = createPlatform(
+    { registryPath, appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir }, exec },
+    quiet,
+  );
+  // What runs: a healthy deploy of the one app, long enough ago that the tick probes it.
+  p.store.addDeploy({ app: "notes", sha: "a".repeat(40), images_json: "[]", by: "reconcile", at: 0, status: "healthy", detail: "" });
+  return p;
+}
+
+const dockerDown = async (): Promise<string> => {
+  throw Object.assign(new Error("docker run --rm --pull never failed: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"), { stdout: "", killed: false });
+};
+const healthyProbe = async (): Promise<string> => "null"; // PROBE's stdout: no checks
+
+describe("a probe that couldn't run", () => {
+  it("opens no incident, reads unknown, not unhealthy, and a later probe returns it to healthy", async () => {
+    let down = true;
+    const p = setup((args) => (args[0] === "run" ? (down ? dockerDown() : healthyProbe()) : Promise.reject(new Error("no docker"))));
+    await healthTick(p, quiet);
+    // The platform fault: no per-app incident, and the app is unknown (the containers' own reading would fail too).
+    expect(p.store.openIncident("notes")).toBeUndefined();
+    const row = await p.status(p.find("notes"));
+    expect(row).toMatchObject({ state: "unknown", healthy: false });
+    expect(row.state_reason).toMatch(/^probe could not run: .*docker/i);
+    expect(p.qualityFor(p.find("notes"))).toMatchObject({ state: "unknown" });
+
+    down = false;
+    await healthTick(p, quiet);
+    expect(p.store.openIncident("notes")).toBeUndefined();
+    expect(await p.status(p.find("notes"))).toMatchObject({ state: "healthy", healthy: true });
+  });
+
+  it("leaves an existing incident as it is and starts no rollback streak", async () => {
+    let down = false;
+    const p = setup((args) => (args[0] === "run" ? (down ? dockerDown() : healthyProbe()) : Promise.reject(new Error("no docker"))));
+    await healthTick(p, quiet);
+    // An auto-deployed app whose earlier, app-side failures the watch is counting; the fault must not extend that streak.
+    p.store.addDeploy({ app: "notes", sha: "b".repeat(40), images_json: "[]", by: "auto-deploy", at: Date.now() - 60_000, status: "healthy", detail: "" });
+    let calls = 0;
+    const rewriting = Object.assign(Object.create(p), { noAutoRollback: async () => (calls++, false) });
+    p.store.addIncident("notes", "unhealthy", "an earlier outage of its own");
+    down = true;
+    await healthTick(rewriting, quiet);
+    expect(calls).toBe(0); // no streak from a platform fault, so the watch never ran
+    expect(p.store.openIncident("notes")?.detail).toBe("an earlier outage of its own");
+  });
+});
+
+describe("app-side failures still raise their incidents", () => {
+  it("an HTTP error from the app raises unhealthy", async () => {
+    const p = setup(async (args) => {
+      if (args[0] === "run") throw Object.assign(new Error("docker run failed"), { stdout: "HTTP 500\n", code: 2, killed: false });
+      throw new Error("no docker");
+    });
+    await healthTick(p, quiet);
+    expect(p.store.openIncident("notes")).toMatchObject({ kind: "unhealthy", detail: "health answered HTTP 500" });
+    expect(await p.status(p.find("notes"))).toMatchObject({ state: "unhealthy" });
+  });
+
+  it("an exited container raises exited", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "probe-exited-"));
+    const registryPath = join(dir, "apps.modules.yaml");
+    writeFileSync(registryPath, "apps:\n  - { name: notes, repo: example-org/notes, owner: a, description: d, health: { grace_sec: 0 } }\n");
+    const p = createPlatform(
+      {
+        registryPath, appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir },
+        exec: async (args) => {
+          if (args.includes("ps") && !args.includes("-q")) return '{"Service":"web","State":"exited","ExitCode":1}\n';
+          if (args.includes("ps")) return "";
+          throw new Error("no docker");
+        },
+      },
+      quiet,
+    );
+    p.store.addDeploy({ app: "notes", sha: "a".repeat(40), images_json: "[]", by: "reconcile", at: 0, status: "healthy", detail: "" });
+    await healthTick(p, quiet);
+    expect(p.store.openIncident("notes")).toMatchObject({ kind: "exited", detail: "container web exited code 1" });
+  });
+});
