@@ -40,8 +40,10 @@ const mergeState = (number: number, ci: string) => ({
 });
 const noComments = { data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasPreviousPage: false }, nodes: [] }, comments: { pageInfo: { hasPreviousPage: false }, nodes: [] } } } } };
 
-async function shipWorld(ci: (n: number) => string) {
-  g = await githubWorld({ publish: {}, modules: ["ship", "code-review", "tasks"], stubs: STUBS });
+// `comments`: each PR's conversation comments as GitHub lists them; `reviews` counts the AI reviewer's calls.
+async function shipWorld(ci: (n: number) => string, o: { ship?: unknown; comments?: Record<number, unknown[]> } = {}) {
+  const reviews = { n: 0 };
+  g = await githubWorld({ publish: {}, modules: ["ship", "code-review", "tasks"], stubs: STUBS, review: async () => void reviews.n++ });
   const w = g;
   w.vendor.state.answer = (r) => {
     const p = path(r);
@@ -53,15 +55,18 @@ async function shipWorld(ci: (n: number) => string) {
     }
     if (p === "/repos/acme/api/collaborators/maya/permission") return { status: 200, body: { permission: "write" } };
     if (p === "/user") return { status: 200, body: { login: "owner" } };
-    if (/^\/repos\/acme\/api\/issues\/\d+\/comments$/.test(p)) return r.method === "GET" ? { status: 200, body: [] } : { status: 201, body: { id: 1 } };
+    const issue = /^\/repos\/acme\/api\/issues\/(\d+)\/comments$/.exec(p);
+    if (issue) return r.method === "GET" ? { status: 200, body: o.comments?.[Number(issue[1])] ?? [] } : { status: 201, body: { id: 1 } };
+    if (/^\/repos\/acme\/api\/pulls\/\d+\/comments$/.test(p)) return { status: 200, body: [] };
     if (/^\/repos\/acme\/api\/pulls\/\d+$/.test(p)) return { status: 200, body: { state: "open", user: { login: "zed" }, head: { sha: HEAD, repo: { full_name: "acme/api" } } } };
     if (p === "/repos/acme/api/actions/runs") return { status: 200, body: { workflow_runs: [{ id: 77, workflow_id: 1, status: "completed", conclusion: "failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD }] } };
     if (/^\/repos\/acme\/api\/pulls\/\d+\/merge$/.test(p) && r.method === "PUT") return { status: 200, body: { merged: true, sha: "c".repeat(40) } };
+    if (p.endsWith("/check-runs")) return { status: 200, body: { check_runs: [] } };
     if (p.endsWith("/rerun-failed-jobs")) return { status: 201, body: {} };
     return { status: 404, body: { message: "Not Found" } };
   };
-  await w.setting("ship", { defaults: "cautious", repos: { "acme/api": "cautious" } });
-  return w;
+  await w.setting("ship", o.ship ?? { defaults: "cautious", repos: { "acme/api": "cautious" } });
+  return Object.assign(w, { reviews });
 }
 
 // One change-feed event, as the github source posts it.
@@ -95,3 +100,30 @@ test("a red check is re-run once at its head, then becomes the Engineer's fix ta
   expect(task).toMatchObject({ key: "engineer", title: expect.stringContaining("fix ci on acme/api#8") });
   expect(sent(w, /rerun-failed-jobs$/)).toHaveLength(1);
 }, 180_000);
+
+// Ship's tick, made due now (the kernel's own scheduler posts it), with its daily duties due again.
+const tickNow = async (w: GithubWorld) => {
+  await w.h.db.owner.pool.query("update mod_ship.duties set at = now() - interval '2 days'");
+  await w.h.q("update core.module_ticks set next_at = now() - interval '1 second' where module = 'ship'");
+};
+
+test("the tick nudges a quiet PR, then closes it through the gated pr_close with no agent run and no review; an author reply stops a close", async () => {
+  const w = await shipWorld(() => "SUCCESS", { ship: { defaults: "cautious", repos: { "acme/api": { quiet_pr_days: 7 } } }, comments: { 13: [{ user: { login: "zed" }, created_at: new Date().toISOString(), body: "still on it" }] } });
+  for (const n of [12, 13]) await feed(w, "pull_request.opened", { number: n, head: HEAD });
+  await until("both PRs watched", async () => ((await w.h.q("select 1 from mod_ship.watched")).length === 2 ? true : undefined), 60_000);
+  await w.h.db.owner.pool.query("update mod_ship.watched set activity = now() - interval '8 days'");
+  await tickNow(w);
+  const nudge = await until("the nudge", async () => sent(w, /\/issues\/12\/comments$/)[0], 60_000);
+  expect(String(json(nudge).body)).toMatch(/^<!-- aidenhq-ship-quiet -->\nThis pull request has been quiet for 8 days/);
+  // Quiet as long again after the nudge: #12 is closed; #13's author wrote since its quiet spell began, so it stays open.
+  await w.h.db.owner.pool.query("update mod_ship.watched set nudged_at = now() - interval '8 days'");
+  await tickNow(w);
+  await until("the close", async () => (sent(w, /\/pulls\/12$/).length ? true : undefined), 60_000);
+  expect(json(sent(w, /\/pulls\/12$/)[0] as Seen)).toEqual({ state: "closed" });
+  // The confirmed close brings the closing words.
+  await until("the closing note", async () => (sent(w, /\/issues\/12\/comments$/).some((r) => String(json(r).body).startsWith("<!-- aidenhq-ship-closed -->")) ? true : undefined), 60_000);
+  await until("the refused close", async () => ((await w.h.q("select 1 from core.dispositions where why like '%pr_close%author wrote%'")).length ? true : undefined), 60_000);
+  expect(sent(w, /\/pulls\/13$/)).toEqual([]);
+  expect(w.reviews.n).toBe(0);
+  expect((await w.h.q("select count(*)::int as n from core.attempts a join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id where g.key = 'ship'"))[0]?.n).toBe(0);
+}, 240_000);

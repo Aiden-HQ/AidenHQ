@@ -8,7 +8,7 @@ import type { Settings } from "./settings.ts";
 
 export type Fix = "conflicts" | "ci" | "review";
 /** The code-made writes Ship makes at most once per head. */
-export type Ask = "retarget" | "update" | "rerun" | "title";
+export type Ask = "retarget" | "update" | "rerun" | "unwedge" | "title";
 export type Book = {
   state: "active" | "stopped" | "held" | "closed";
   head: string;
@@ -27,6 +27,8 @@ export type Book = {
   fork: boolean;
   /** The repo's regenerating workflow owed a run on this head (made by a conflict fix): its newest run, and the head's age. */
   regen: { workflow: string; run: "done" | "failed" | "running" | "none"; ageMs: number } | null;
+  /** How long ago the current head was first seen. */
+  headAgeMs: number;
 };
 export type HoldKind = "cap" | "stall" | "fork";
 export type Decision =
@@ -41,6 +43,8 @@ export type Decision =
 export const RERUN_GRACE_MS = 3 * 60_000;
 /** A retarget or title edit that did not land is asked again after this long, while the facts still want it. */
 export const ASK_AGAIN_MS = 10 * 60_000;
+/** Checks still running this long after the head arrived may be wedged (a job finished, its check never caught up). */
+export const WEDGE_MS = 20 * 60_000;
 /** How long a head made by a conflict fix waits on the repo's regenerating workflow before a person is told. */
 export const REGEN_HOLD_MS = 30 * 60_000;
 /** The check that judges a PR's title (a Conventional Commit), which no commit turns green. */
@@ -100,7 +104,7 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
     if (fix === "ci" && over(s.caps.ci_rounds, b.ciRounds)) return { kind: "hold", hold: "cap", why: `the CI fix rounds reached the cap (${s.caps.ci_rounds})` };
     return { kind: "fix", fix };
   }
-  if (f.checks.state === "pending") return { kind: "idle", why: "checks are still running" };
+  if (f.checks.state === "pending") return b.headAgeMs >= WEDGE_MS && b.asked.unwedge === undefined ? { kind: "ask", ask: "unwedge" } : { kind: "idle", why: "checks are still running" };
   if (f.checks.state !== "green") return { kind: "idle", why: "a check is red and this repo's fixes don't cover it" };
   // Behind a branch that requires up-to-date PRs, or a repo that keeps every PR current: GitHub's update branch, once per head.
   if (f.behind && b.asked.update === undefined) return update("it is behind its base");

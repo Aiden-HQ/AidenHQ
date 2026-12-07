@@ -46,7 +46,7 @@ test("a re-run asks only the newest red run of each workflow at the head, and no
   ];
   g = await githubWorld({ publish: {} });
   const w = g;
-  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" ? { status: 200, body: pull() } : path(r) === "/repos/acme/api/actions/runs" ? { status: 200, body: { workflow_runs: runs } } : { status: 201, body: {} });
+  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" ? { status: 200, body: pull() } : path(r) === "/repos/acme/api/actions/runs" ? { status: 200, body: { workflow_runs: runs } } : path(r).endsWith("/check-runs") ? { status: 200, body: { check_runs: [] } } : { status: 201, body: {} });
   expect(await w.call("pr_rerun", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok" });
   expect(sent(w).map((r) => path(r))).toEqual(["/repos/acme/api/actions/runs/12/rerun-failed-jobs", "/repos/acme/api/actions/runs/31/rerun-failed-jobs"]);
   await g.close();
@@ -87,4 +87,30 @@ test("a quiet close is sent only while the PR is at its head and its author stay
   w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" && r.method === "GET" ? { status: 200, body: pull() } : path(r) === "/repos/acme/api/issues/7/comments" ? { status: 200, body: comments } : path(r) === "/repos/acme/api/pulls/7/comments" ? { status: 200, body: [] } : { status: 200, body: {} });
   expect(await w.call("pr_close", { repo: "acme/api", number: 7, head: HEAD, quiet_since: "2026-12-01T00:00:00Z" })).toMatchObject({ kind: "failed", error: expect.stringContaining("author wrote") });
   expect(sent(w)).toHaveLength(0);
+}, 60_000);
+
+test("a job that finished while its check still reads as running is re-run once, by job; a job still going or another head's is not", async () => {
+  const done = new Date(Date.now() - 10 * 60_000).toISOString();
+  const checks = [
+    { id: 501, status: "in_progress", details_url: "https://github.com/acme/api/actions/runs/9/job/601" },
+    { id: 502, status: "in_progress", details_url: "https://github.com/acme/api/actions/runs/9/job/602" },
+    { id: 503, status: "completed", details_url: "https://github.com/acme/api/actions/runs/9/job/603" },
+  ];
+  const jobs: Record<string, unknown> = {
+    "601": { id: 601, status: "completed", head_sha: HEAD, completed_at: done, check_run_url: "https://api.github.com/repos/acme/api/check-runs/501" },
+    "602": { id: 602, status: "in_progress", head_sha: HEAD, completed_at: null, check_run_url: "https://api.github.com/repos/acme/api/check-runs/502" },
+  };
+  g = await githubWorld({ publish: {} });
+  const w = g;
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: pull() };
+    if (p === "/repos/acme/api/actions/runs") return { status: 200, body: { workflow_runs: [] } };
+    if (p === `/repos/acme/api/commits/${HEAD}/check-runs`) return { status: 200, body: { check_runs: checks } };
+    const job = /^\/repos\/acme\/api\/actions\/jobs\/(\d+)$/.exec(p);
+    if (job && r.method === "GET") return { status: 200, body: jobs[job[1] ?? ""] };
+    return { status: 201, body: {} };
+  };
+  expect(await w.call("pr_rerun", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok" });
+  expect(sent(w).map((r) => path(r))).toEqual(["/repos/acme/api/actions/jobs/601/rerun"]);
 }, 60_000);

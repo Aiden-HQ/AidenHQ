@@ -158,6 +158,16 @@ test("a stacked PR moves onto the default branch, then takes it in once; a behin
   expect(without(await feed(h, event("pull_request.synchronize", { number: 12 })), "pr_note")).toEqual([]);
 });
 
+test("checks still running long after the head arrived are looked at for wedged jobs, once per head", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ checks: { state: "pending", failing: 0 } });
+  expect(calls(await feed(h, event("pull_request.labeled", { number: 51, label: "ship", actor: "maya" })), "pr_rerun")).toEqual([]);
+  await h.db.owner.pool.query("update mod_ship.adoptions set head_at = now() - interval '21 minutes'");
+  expect(calls(await feed(h, event("status", { head: "h1", prs: [51] })), "pr_rerun")).toEqual([{ repo: REPO, number: 51, head: "h1" }]);
+  expect(calls(await feed(h, event("status", { head: "h1", prs: [51] })), "pr_rerun")).toEqual([]);
+});
+
 test("a red check that is only the title fixes the title in code, not with a code fix", async () => {
   h = await shipWorld();
   await h.setting("ship", ship);

@@ -227,11 +227,12 @@ connections:
             /expected_head_sha: ["[0-9a-f]{40}"]
       pr_rerun:
         recheck: true
-        none: re-runs the failed jobs of a pull request's red Actions runs; it carries no text
+        none: re-runs the failed jobs of a pull request's red Actions runs and its wedged jobs; it carries no text
         verify:
           format: json
           routes:
             - POST /repos/[^/]+/[^/]+/actions/runs/\d+/rerun-failed-jobs
+            - POST /repos/[^/]+/[^/]+/actions/jobs/\d+/rerun
       pr_note:
         signs: body
         verify:

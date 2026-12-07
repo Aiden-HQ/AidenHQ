@@ -174,6 +174,7 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   await seedGrants(c, o.seed, m);
   for (const [key, a] of agents) await checkSkillTools(c, key, a, skills);
   await writeRoutines(c, m, o);
+  await writeTicks(c, m, o);
   await refreshRecipes(c, m);
 }
 
@@ -378,6 +379,29 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
   }
   await tx.query("delete from core.schedules where workspace_id = $1 and module = $2 and not (key = any($3))", [ws, m.name, keys]);
   await retractRoutineSubscriptions(tx, ws, m.name, events);
+}
+
+/** The module's ticks: one schedule line each, run from now when a line or zone changes, missed slots never owed. */
+async function writeTicks(c: Load, m: LoadedModule, o: DeclOpts) {
+  const { tx, ws } = c;
+  const names: string[] = [];
+  for (const [tname, t] of Object.entries(m.manifest.ticks ?? {})) {
+    const at = `tick ${tname}`;
+    const p = parseSchedule(t.schedule, "24h");
+    if (isRefusal(p)) return refuse(`${at}: ${refusalText(p)}`);
+    if (p.crons.length !== 1) refuse(`${at}: a tick has one schedule line`);
+    const cron = p.crons[0] ?? refuse(`${at}: a tick has one schedule line`);
+    if (!validCron(cron)) refuse(`${at}: the scheduler can't run ${cron}`);
+    const tz = zoneOf(t.timezone, o, at);
+    names.push(tname);
+    await tx.query(
+      `insert into core.module_ticks (workspace_id, module, name, cron, tz, next_at) values ($1, $2, $3, $4, $5, $6)
+       on conflict (workspace_id, module, name) do update set cron = excluded.cron, tz = excluded.tz,
+         next_at = case when core.module_ticks.cron = excluded.cron and core.module_ticks.tz = excluded.tz then core.module_ticks.next_at else excluded.next_at end`,
+      [ws, m.name, tname, cron, tz, nextSlot(cron, tz, o.now())],
+    );
+  }
+  await tx.query("delete from core.module_ticks where workspace_id = $1 and module = $2 and not (name = any($3))", [ws, m.name, names]);
 }
 
 function routineEvent(raw: Record<string, unknown>, at: string): { filter: Selector; history: boolean } {
@@ -609,9 +633,10 @@ async function checkSkillTools({ tx, ws, all, admitted }: Load, key: string, a: 
   }
 }
 
-/** Retracts what a refused or removed module declared: its routines, prompts, labels and contributions; its agents stop. */
+/** Retracts what a refused or removed module declared: its routines, ticks, prompts, labels and contributions; its agents stop. */
 export async function retractDeclarations(tx: Tx, ws: WorkspaceId, module: string) {
   await tx.query("delete from core.schedules where workspace_id = $1 and module = $2", [ws, module]);
+  await tx.query("delete from core.module_ticks where workspace_id = $1 and module = $2", [ws, module]);
   await tx.query("delete from core.module_prompts where workspace_id = $1 and module = $2", [ws, module]);
   await tx.query("delete from core.module_labels where workspace_id = $1 and module = $2", [ws, module]);
   await tx.query("delete from core.module_contributions where workspace_id = $1 and contributor = $2", [ws, module]);

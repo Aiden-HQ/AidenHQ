@@ -16,11 +16,10 @@ connections:
     transport: { kind: worker }
     returns: untrusted
     tools:
-      read: [ship_config, ship_status, ship_quiet]
-      write: [ship_configure, ship_quiet_done]
+      read: [ship_config, ship_status]
+      write: [ship_configure]
     sends:
       ship_configure: { none: "changes Ship's own settings; nothing leaves the workspace" }
-      ship_quiet_done: { none: "records a nudge or close in Ship's own store; nothing leaves the workspace" }
 settings:
   # The per-repo ship settings: { defaults: cautious | full | { preset, ...fields }, repos: { owner/name: cautious | full |
   # { preset?, enabled, handoff: none|label|all, rebase: conflict|behind, generated: { globs, command } or { globs, ci: <workflow
@@ -75,12 +74,12 @@ agents:
   ship:
     name: Sam
     title: Talks about and sets up how your pull requests ship.
-    description: "Ship's teammate: answers the owner about a PR's merge state, holds and the release queue, changes Ship's per-repo settings when the owner asks (one reviewed settings change; a loosening is the owner's own save) and posts the quiet-PR nudges."
+    description: "Ship's teammate: answers the owner about a PR's merge state, holds and the release queue, changes Ship's per-repo settings when the owner asks (one reviewed settings change; a loosening is the owner's own save)."
     reports_to: chief-of-staff
     skills: []
     connections:
-      ship: [ship_config, ship_status, ship_configure, ship_quiet, ship_quiet_done]
-      github: [github_issue_read, github_issue_comment, pr_close, pr_state, repo_permission, workflow_run, pr_merge, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, branch_sweep, branch_delete]
+      ship: [ship_config, ship_status, ship_configure]
+      github: [github_issue_read, pr_close, pr_state, repo_permission, workflow_run, pr_merge, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, branch_sweep, branch_delete]
       apps?: [app_view, web_view]
     teammate:
       job: Release manager
@@ -88,16 +87,11 @@ agents:
       controls: [ship, ci?]
       face: { hair: short, accessory: cap, body: none, skin: 4, hair_color: 4, palette: 4 }
     effort: high
-routines:
-  quiet-prs:
-    title: Quiet pull requests
-    agent: ship
-    description: |
-      Today is {{date}}. Read `ship_quiet`. For each PR under `nudge`, comment on it with `github_issue_comment` in these words (fill the blanks): "This pull request has been quiet for <quiet_days> days. It will be closed in <close_after_days> more days unless there is new activity from <author>." then call `ship_quiet_done` with action nudged. For each PR under `close`, comment "Closing: no activity since the reminder. Reopen it any time." and close it with `pr_close` (repo and number), and only once that succeeded call `ship_quiet_done` with action closed. Say nothing else on a PR and never write anything of your own into a comment: the words above are the whole text. Close this task with a count line.
-    concurrency: skip_if_active
-    needs: [github]
-    schedules:
-      - { schedule: "20 7 * * *", timezone: "${settings.timezone}", label: daily }
+# Ship's clock, with no agent and no review: the PRs waiting on time (a merge to ask again, a re-run past its grace, a
+# wedged run) and, once a day, the quiet-PR nudges and closes and the branch sweep (src/duties.ts).
+ticks:
+  minute:
+    schedule: "* * * * *"
 subscribes:
   # The core's own task events: a fix task's id is learned from its marker (the push gate's `filedOn`).
   # A fix task that ended rounds its PR again (its fix may have pushed nothing).
@@ -128,6 +122,11 @@ subscribes:
         # The code host's own merge, close or retarget, said at once.
         - codehost.pr_changed
       resource: "*"
+  # Ship's own tick (`ticks:` above).
+  ship:
+    handler: on_tick
+    filter:
+      kind: [ship.tick]
 # The deterministic repair, no model and no credential: the PR's head merged with its base, generated paths and conflicted
 # lockfiles regenerated. base: the base tip; merge_base: the head's merge base with it; base_ref: its name; plan: { globs,
 # commands }; attempt: 2 is the one retry of a run that didn't finish.

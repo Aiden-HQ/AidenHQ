@@ -408,6 +408,9 @@ const Routine = z.strictObject({
   webhook: z.union([z.boolean(), z.string()]).optional(),
 });
 export type RoutineDecl = z.infer<typeof Routine>;
+// A tick: the scheduler posts `<module>.tick` (body `{ name, slot }`) at each slot, with no agent and no task, for the
+// module's own subscriber (`subscribes: { <module>: { handler, filter: { kind: [<module>.tick] } } }`). One schedule line.
+const Tick = z.strictObject({ schedule: text, timezone: z.union([SettingsRef, text]).optional() });
 
 const Prompt = z
   .strictObject({ id: name, file: text.optional(), text: text.optional(), order: z.enum(["first", "last"]).optional(), ...Selectors })
@@ -597,6 +600,7 @@ export const Manifest = z.strictObject({
   replaces: z.array(name).optional(),
   agents: z.record(name, Agent).optional(),
   routines: z.record(name, Routine).optional(),
+  ticks: z.record(name, Tick).optional(),
   prompts: z.array(Prompt).optional(),
   default_grants: z.array(DefaultGrant).optional(),
   labels: z.array(Label).optional(),
@@ -758,7 +762,7 @@ export const KEY_HOMES: Record<string, Home> = {
   connections: { to: "connections" }, secrets: { to: "secrets" }, settings: { to: "settings" }, calls: { to: "calls" },
   license: { to: "license" }, replaces: { to: "replaces" }, points: { to: "points" }, contributes: { to: "contributes" },
   // Owned by Task 7b, phase 4, phase 5 and the apps-platform port; stored in `later`.
-  agents: { to: "agents" }, routines: { to: "routines" }, prompts: { to: "prompts" }, default_grants: { to: "default_grants" },
+  agents: { to: "agents" }, routines: { to: "routines" }, ticks: { to: "ticks" }, prompts: { to: "prompts" }, default_grants: { to: "default_grants" },
   labels: { to: "labels" }, kind: { to: "kind" }, needs: { to: "needs" }, uses: { to: "uses" }, web_search: { to: "web_search" },
   group: { to: "group" }, sample: { to: "sample" }, subscribes: { to: "subscribes" }, summon: { to: "summon" }, apps: { to: "apps" },
   provides: { to: "provides (product-only, feeds a push gate)" },

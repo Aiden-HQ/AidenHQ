@@ -261,6 +261,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     retargeted: r.retargeted,
     fixAsked: wantedFix && fixRow ? { fix: wantedFix, ended: fixRow.ended === true } : null,
     fork: r.fork,
+    headAgeMs: r.head_age,
     regen: r.regen && s.generated?.ci && f.state === "open" ? { workflow: s.generated.ci, run: await workflowRun(ctx, e.repo, f.head, s.generated.ci), ageMs: r.head_age } : null,
   };
   const d = decide(s, book, f, cfg.paused);
@@ -300,6 +301,7 @@ function askEffect(e: Ev, n: number, head: string, d: Extract<Decision, { kind: 
     case "update":
       return call(e.position, UPDATE_BRANCH, { ...pr, head });
     case "rerun":
+    case "unwedge":
       return call(e.position, RERUN, { ...pr, head });
     case "title":
       return call(e.position, RETITLE, { ...pr, title: d.title ?? "" });

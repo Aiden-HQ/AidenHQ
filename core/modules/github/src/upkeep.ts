@@ -56,6 +56,26 @@ export const upkeepReads: Record<string, Read> = {
   ),
 };
 
+const CheckRun = z.looseObject({ id: z.number(), status: z.string(), details_url: z.string().nullish() });
+const Job = z.looseObject({ id: z.number(), status: z.string(), head_sha: z.string(), completed_at: z.string().nullish(), check_run_url: z.string().nullish() });
+/** A job is wedged once it finished this long ago while its check run still says it is going. */
+const WEDGED_MS = 3 * 60_000;
+const PROBES = 10;
+/** The Actions jobs at the head whose check run still reads as going though the job itself finished: re-run each. */
+async function wedgedJobs(gh: GitHub, owner: string, name: string, at: string): Promise<number[]> {
+  const runs = z.object({ check_runs: z.array(CheckRun) }).parse(await gh.get(`/repos/${owner}/${name}/commits/${at}/check-runs`, { filter: "latest", per_page: 100 })).check_runs;
+  const out: number[] = [];
+  for (const c of runs.filter((r) => r.status !== "completed").slice(0, PROBES)) {
+    const job = /\/job\/(\d+)(?:[?#].*)?$/.exec(c.details_url ?? "")?.[1];
+    if (!job) continue;
+    const j = Job.parse(await gh.get(`/repos/${owner}/${name}/actions/jobs/${job}`));
+    // Only this check run's own job, on this head, finished long enough ago that its check run should have caught up.
+    if (j.head_sha === at && j.status === "completed" && (j.check_run_url ?? "").endsWith(`/check-runs/${c.id}`) && Date.now() - Date.parse(j.completed_at ?? "") >= WEDGED_MS) out.push(j.id);
+  }
+  return out.sort((a, b) => a - b);
+}
+const same = (a: number[] | undefined, b: number[]) => (a ?? []).length === b.length && b.every((x, i) => x === a?.[i]);
+
 const CommentRow = z.looseObject({ id: z.number(), body: z.string().nullish(), user: z.looseObject({ login: z.string() }).nullish() });
 const NOTE_PAGES = 10;
 /** This connection's own comment on the PR that carries the note's marker, if any. */
@@ -95,22 +115,34 @@ export const upkeepWrites: Record<string, Write> = {
     },
   ),
   pr_rerun: write(
-    "Re-run the failed jobs of a pull request's red GitHub Actions runs at the head you name (the newest run of each workflow; a run whose jobs never started too), only while the PR is still at that head and those runs are still red.",
-    z.object({ repo: repoArg, number, head, runs: z.array(z.number().int().positive()).min(1).max(20).optional().describe("Set by the code host") }),
+    "Re-run a pull request's CI at the head you name: the failed jobs of its red GitHub Actions runs (the newest run of each workflow; a run whose jobs never started too), and any job that finished while its check still reads as running. Only while the PR is still at that head and those runs and jobs are still the same.",
+    z.object({
+      repo: repoArg,
+      number,
+      head,
+      runs: z.array(z.number().int().positive()).max(20).optional().describe("Set by the code host"),
+      jobs: z.array(z.number().int().positive()).max(20).optional().describe("Set by the code host"),
+    }),
     async (a) => {
       const { owner, name } = splitRepo(a.repo);
-      if (!a.runs?.length) throw new Refused("the re-run was not checked: ask for it again");
-      return { requests: a.runs.map((id) => request("POST", `/repos/${owner}/${name}/actions/runs/${id}/rerun-failed-jobs`)) };
+      if (!a.runs?.length && !a.jobs?.length) throw new Refused("the re-run was not checked: ask for it again");
+      return {
+        requests: [
+          ...(a.runs ?? []).map((id) => request("POST", `/repos/${owner}/${name}/actions/runs/${id}/rerun-failed-jobs`)),
+          ...(a.jobs ?? []).map((id) => request("POST", `/repos/${owner}/${name}/actions/jobs/${id}/rerun`)),
+        ],
+      };
     },
     async (a, { gh, ctx }, recheck) => {
       const { owner, name } = splitRepo(a.repo);
       await publishable(ctx, `${owner}/${name}`);
       await openAt(gh, owner, name, a.number, a.head);
       const red = await redRuns(gh, owner, name, a.head);
-      // Right before sending, exactly the runs decided on must still be the red ones: one GitHub re-ran since is not re-run twice.
-      if (recheck && (red.length !== (a.runs ?? []).length || red.some((id, i) => id !== a.runs?.[i]))) throw new Refused(`${owner}/${name}#${a.number}'s red runs changed since the re-run was decided: nothing was sent`);
-      if (!red.length) throw new Refused(`${owner}/${name}#${a.number} has no red Actions run at \`${a.head.slice(0, 12)}\` to re-run`);
-      return { ...a, repo: `${owner}/${name}`, runs: red };
+      const wedged = await wedgedJobs(gh, owner, name, a.head);
+      // Right before sending, exactly the runs and jobs decided on must still be the ones to re-run: one GitHub re-ran since is not re-run twice.
+      if (recheck && !(same(a.runs, red) && same(a.jobs, wedged))) throw new Refused(`${owner}/${name}#${a.number}'s red runs or wedged jobs changed since the re-run was decided: nothing was sent`);
+      if (!red.length && !wedged.length) throw new Refused(`${owner}/${name}#${a.number} has no red Actions run or wedged job at \`${a.head.slice(0, 12)}\` to re-run`);
+      return { ...a, repo: `${owner}/${name}`, runs: red, jobs: wedged };
     },
   ),
   pr_note: write(

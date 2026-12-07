@@ -17,12 +17,12 @@ alter table adoptions
 -- A fix task that ended: one asked at a head that is still the PR's head ended with nothing pushed.
 alter table fixes add column ended boolean not null default false;
 
--- The code-made writes asked at most once per head: a retarget, a branch update, a re-run, a title fix.
+-- The code-made writes asked at most once per head: a retarget, a branch update, a re-run (of red runs, or of wedged jobs), a title fix.
 create table asks (
   repo text not null,
   number integer not null,
   head text not null,
-  kind text not null check (kind in ('retarget', 'update', 'rerun', 'title')),
+  kind text not null check (kind in ('retarget', 'update', 'rerun', 'unwedge', 'title')),
   at timestamptz not null default now(),
   primary key (repo, number, head, kind)
 );

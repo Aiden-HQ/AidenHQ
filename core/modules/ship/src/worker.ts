@@ -17,8 +17,6 @@ const DECLARED = {
         "Change Ship's settings in one reviewed settings change: { repo, change } where change is a preset name (cautious or full), a map of the fields to change (caps and tiers field by field), or null to drop the entry; and/or { paused } for the kill switch. A change that loosens anything (more merging, more fixing, higher caps, a repo added, resuming) is the owner's own save on the Ship page. On the owner's Ship page it only proposes.",
       input_schema: obj({ repo: REPO, change: {}, paused: { type: "boolean" }, settings: { type: "object", description: "set by Ship's check" }, base: { type: "object", description: "set by Ship's check" } }),
     },
-    ship_quiet: { description: "The quiet pull requests the daily duty acts on: `nudge` (quiet for the repo's quiet_pr_days, never nudged) and `close` (nudged and quiet for as many days again).", input_schema: obj({}) },
-    ship_quiet_done: { description: "Record that you posted a quiet PR's nudge or closed it.", input_schema: obj({ repo: { type: "string" }, number: { type: "integer" }, action: { enum: ["nudged", "closed"] } }, ["repo", "number", "action"]) },
   },
 };
 

@@ -4,7 +4,7 @@
 //            the confirmed close (subscriber.ts). Author activity clears it.
 //   sweep    once a day, the merged or closed PRs' head branches of the repos Ship works, each deleted at its tip.
 //   waiting  PRs whose next step waits on time, not an event: a merge asked long enough ago to ask again, a re-run past its
-//            grace, a PR not rounded for a while.
+//            grace, a PR not rounded for a while (checks pending long enough are looked at for wedged jobs).
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
 import { CLOSE, DELETE_BRANCH, NOTE, readFacts, sweepPage } from "./codehost.ts";
