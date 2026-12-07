@@ -369,25 +369,6 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.x
-      # Both checks have no dependencies: nothing is installed before the lockfiles are vetted.
-      - name: Age check (lockfiles) and pins (images, actions, apt, global installs)
-        if: ${{ !cancelled() }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          # read:packages, for other orgs' ghcr images (GITHUB_TOKEN can't read them); sent to the Packages API only
-          PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
-        run: |
-          base=$(bash .github/ci/base.sh)
-          # a merge train compares with its merge base (main may have moved on since it branched), as does a push with no usable before
-          case "$GITHUB_REF" in refs/heads/merge-train/*) base= ;; esac
-          [ -n "$base" ] || base=$(git merge-base origin/main "$HEAD_SHA" 2>/dev/null || git rev-parse "$HEAD_SHA~1")
-          status=0
-          # the checks run from the base commit's template copy, so a PR can't change code that runs with the token
-          d="$RUNNER_TEMP/supply-chain"; mkdir -p "$d"
-          for f in best-version npm-age pins; do git show "$base:modules/ci/template/.github/supply-chain/$f.ts" > "$d/$f.ts"; done
-          node "$d/npm-age.ts" "$base" "$HEAD_SHA" || status=1
-          node "$d/pins.ts" "$base" "$HEAD_SHA" || status=1
-          exit $status
       # Secret scan over the commits a PR or push adds (this job already has the full history). The pinned gitleaks binary
       # (checksummed; release more than 7 days old), no action wrapper, so no licence key and it works on forks. Fake secrets in
       # tests are allowlisted by exact value in .gitleaks.toml, read from the base so a PR cannot allowlist its own findings.
@@ -409,21 +390,6 @@ jobs:
           fi
           git show "${base}:.gitleaks.toml" > "$RUNNER_TEMP/gl.toml" 2>/dev/null || printf '[extend]\nuseDefault = true\n' > "$RUNNER_TEMP/gl.toml"
           "$RUNNER_TEMP/gitleaks" git --redact --exit-code 1 --config "$RUNNER_TEMP/gl.toml" --log-opts "${base}..${HEAD_SHA}" .
-      # Services install @aidenhq/sdk from npm at an exact pin, so a source change merged without a new version never reaches them.
-      # The first parent of the PR's merge commit is main's tip.
-      - name: SDK changes bump the version
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        run: |
-          if git diff --quiet HEAD^1 HEAD -- kernel/sdk/src kernel/sdk/bin kernel/sdk/assets kernel/sdk/package.json kernel/sdk/tsconfig.json scripts/sdk-pack.ts; then exit 0; fi
-          now=$(jq -r .version kernel/sdk/package.json)
-          if [ "$now" = "$(git show HEAD^1:kernel/sdk/package.json | jq -r .version)" ]; then
-            echo "::error::kernel/sdk changed: bump its version so the merge publishes it"
-            exit 1
-          fi
-          if [ -n "$(npm view "@aidenhq/sdk@$now" version 2>/dev/null)" ]; then
-            echo "::error::kernel/sdk changed but @aidenhq/sdk@$now is already on npm: bump to an unpublished version"
-            exit 1
-          fi
       # The monitoring rules, checked with the image modules/monitoring/prometheus/Dockerfile pins. The checker comes from the
       # commit the change is based on -- the PR's base, main for a merge train, or main's own tree on a push to main -- never
       # the head, like the suite map and the eval gate below: this step runs code from the image, so a PR able to choose the
@@ -466,6 +432,42 @@ jobs:
         env:
           IMAGE: ${{ steps.promtool.outputs.image }}
         run: docker run --rm --entrypoint /bin/promtool -v "$PWD/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" test rules rules.test.yml
+      # The steps below run `.github/ci/base.sh` and the SDK check from the tested tree, so they come after the ones that need a clean
+      # checkout (the secret scan and promtool).
+      # Both checks have no dependencies: nothing is installed before the lockfiles are vetted.
+      - name: Age check (lockfiles) and pins (images, actions, apt, global installs)
+        if: ${{ !cancelled() }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # read:packages, for other orgs' ghcr images (GITHUB_TOKEN can't read them); sent to the Packages API only
+          PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
+        run: |
+          base=$(bash .github/ci/base.sh)
+          # a merge train compares with its merge base (main may have moved on since it branched), as does a push with no usable before
+          case "$GITHUB_REF" in refs/heads/merge-train/*) base= ;; esac
+          [ -n "$base" ] || base=$(git merge-base origin/main "$HEAD_SHA" 2>/dev/null || git rev-parse "$HEAD_SHA~1")
+          status=0
+          # the checks run from the base commit's template copy, so a PR can't change code that runs with the token
+          d="$RUNNER_TEMP/supply-chain"; mkdir -p "$d"
+          for f in best-version npm-age pins; do git show "$base:modules/ci/template/.github/supply-chain/$f.ts" > "$d/$f.ts"; done
+          node "$d/npm-age.ts" "$base" "$HEAD_SHA" || status=1
+          node "$d/pins.ts" "$base" "$HEAD_SHA" || status=1
+          exit $status
+      # Services install @aidenhq/sdk from npm at an exact pin, so a source change merged without a new version never reaches them.
+      # The first parent of the PR's merge commit is main's tip.
+      - name: SDK changes bump the version
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- kernel/sdk/src kernel/sdk/bin kernel/sdk/assets kernel/sdk/package.json kernel/sdk/tsconfig.json scripts/sdk-pack.ts; then exit 0; fi
+          now=$(jq -r .version kernel/sdk/package.json)
+          if [ "$now" = "$(git show HEAD^1:kernel/sdk/package.json | jq -r .version)" ]; then
+            echo "::error::kernel/sdk changed: bump its version so the merge publishes it"
+            exit 1
+          fi
+          if [ -n "$(npm view "@aidenhq/sdk@$now" version 2>/dev/null)" ]; then
+            echo "::error::kernel/sdk changed but @aidenhq/sdk@$now is already on npm: bump to an unpublished version"
+            exit 1
+          fi
 
   # The `image-scan` check: for each image this change could alter, grype scans its directory (lock files, manifests) and
   # every base image its FROM and COPY --from lines name, pulled from the registry, and fails on a high or critical
@@ -609,6 +611,9 @@ jobs:
   # need another appear only once it finishes, so without this a PR can look all green for a moment before its tests
   # exist; the code host treats this check as required once the base branch has it (modules/github/service/src/merge-gate.ts withGate).
   ci-required:
+    # The nightly run posts `nightly-required`, never `ci-required`: the release judge trusts the newest `ci-required` on a sha,
+    # and the nightly skips checks a push runs (reviewer-eval) and has no push range for the secret scan.
+    name: ${{ github.event_name == 'schedule' && 'nightly-required' || 'ci-required' }}
     # No check from a run that judged nothing: a cancelled run's jobs are `cancelled`, not failed, and its aggregate would turn
     # that into a red check on the head. A run with a failed job is not cancelled and still posts `failure`.
     if: ${{ !cancelled() }}
@@ -652,7 +657,7 @@ jobs:
   # A red nightly (or any red full run of main) is loud: one open issue labelled nightly-ci collects the failures.
   nightly-alert:
     if: ${{ always() && github.event_name == 'schedule' && needs.ci-required.result == 'failure' }}
-    needs: [ci-required]
+    needs: [ci-required]  # on a schedule, the job named `nightly-required`
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
