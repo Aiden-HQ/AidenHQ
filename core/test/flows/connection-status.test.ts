@@ -30,6 +30,7 @@ import { reportStatus, type Signin } from "../../src/modhost/index.ts";
 import { createChatGPT, createClaude, createModels, createOpenRouter, type Provider } from "../../src/models/index.ts";
 import { Subject } from "../../src/settings/index.ts";
 import { world } from "../fixture.ts";
+import type { ClaudeRun } from "../../launcher/protocol.ts";
 import { fakeBox, success } from "../fake-claude-box.ts";
 import { fakeServer, listed } from "../fake-openrouter.ts";
 import { until } from "../until.ts";
@@ -441,16 +442,15 @@ const LOGIN = `console.log("Open https://claude.ai/oauth/authorize?code=true to 
 const STATUS = `console.log(JSON.stringify({loggedIn:true,authMethod:"claude.ai",email:"me@x.test",subscriptionType:"max"}))`;
 function claudeBox(o: { probes?: number } = {}) {
   const probes = fakeBox(Array.from({ length: o.probes ?? 4 }, () => ({ lines: success({ result: "ok" }) })));
-  const runs: string[][] = [];
+  const runs: ClaudeRun[] = [];
   return {
     runs,
-    startBox: async () => undefined,
-    spawn(argv: string[], env: Record<string, string>): ChildProcessWithoutNullStreams {
-      runs.push(argv);
-      if (argv[1] === "auth" && argv[2] === "login") return spawn(process.execPath, script(LOGIN), { stdio: "pipe" });
-      if (argv[1] === "auth" && argv[2] === "status") return spawn(process.execPath, script(STATUS), { stdio: "pipe" });
-      if (argv[1] === "auth") return spawn(process.execPath, script("process.exit(0)"), { stdio: "pipe" });
-      return probes.spawn(argv, env);
+    spawn(run: ClaudeRun): ChildProcessWithoutNullStreams {
+      runs.push(run);
+      if (run.op === "login") return spawn(process.execPath, script(LOGIN), { stdio: "pipe" });
+      if (run.op === "status") return spawn(process.execPath, script(STATUS), { stdio: "pipe" });
+      if (run.op === "logout") return spawn(process.execPath, script("process.exit(0)"), { stdio: "pipe" });
+      return probes.spawn(run);
     },
   };
 }
@@ -484,7 +484,7 @@ async function providers(o: { box?: ReturnType<typeof claudeBox> } = {}) {
   const creds = vault();
   const box = o.box ?? claudeBox();
   const signin = (w: Awaited<ReturnType<typeof world>>, extra: Partial<Parameters<typeof providerSignin>[0]> = {}) =>
-    providerSignin({ store: w.core.store, credentials: creds, now: () => clock.t, log: () => undefined, fetch: issuer, issuer: ISSUER, apiBase: codex.url, claude: { spawn: box.spawn, startBox: box.startBox, urlWaitMs: 3_000, exitWaitMs: 5_000 }, ...extra });
+    providerSignin({ store: w.core.store, credentials: creds, now: () => clock.t, log: () => undefined, fetch: issuer, issuer: ISSUER, apiBase: codex.url, claude: { spawn: box.spawn, urlWaitMs: 3_000, exitWaitMs: 5_000 }, ...extra });
   stop.push(() => codex.stop());
   return { codex, clock, creds, box, signin, revoke: () => void (refresh = "revoked"), issuer };
 }
@@ -539,7 +539,7 @@ describe("model provider sign-in", () => {
     expect((await connect()).body).toEqual({ url: "https://claude.ai/oauth/authorize?code=true", paste: "code" });
     const wrong = await check("BADCODE123");
     expect(wrong.status).toBe(422);
-    expect(JSON.stringify(wrong.body)).toMatch(/Invalid code/);
+    expect(JSON.stringify(wrong.body)).toMatch(/didn.t accept that code/);
     expect(await providerView(c, "claude")).toMatchObject({ view: { state: "not_connected" } });
 
     expect((await connect()).body).toHaveProperty("url");
@@ -551,7 +551,7 @@ describe("model provider sign-in", () => {
     // A reconnect after a lost login with nothing pasted checks what the box holds.
     expect((await check()).body).toMatchObject({ state: "connected" });
     expect((await c.call("POST", "/api/connections/:id/disconnect", { params: { id: "claude" }, input: {} })).body).toEqual({ ok: true });
-    expect(p.box.runs.some((a) => a[2] === "logout")).toBe(true);
+    expect(p.box.runs.some((r) => r.op === "logout")).toBe(true);
     expect(await providerView(c, "claude")).toMatchObject({ view: { state: "not_connected" } });
   });
 
@@ -612,7 +612,7 @@ describe("model provider sign-in", () => {
     const provs: Provider[] = [
       createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: or.url }),
       createChatGPT({ store: p.creds, log: () => undefined, now: () => p.clock.t, apiBase: p.codex.url, issuer: ISSUER, fetch: p.issuer }),
-      createClaude({ spawn: p.box.spawn, startBox: p.box.startBox, log: () => undefined, now: () => p.clock.t }),
+      createClaude({ spawn: p.box.spawn, log: () => undefined, now: () => p.clock.t }),
     ];
     let active = "openrouter";
     const models = createModels({ providers: provs, active: () => ({ provider: active }), log: () => undefined });

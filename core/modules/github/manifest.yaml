@@ -124,10 +124,21 @@ connections:
         # Its own check (the kernel's merge with the check's files on generated paths and conflicted lockfiles only, the PR
         # still at the head it names and on its own repository) is its gate: Ship repairs with no agent and no review.
         - pr_apply_repair
+      # No AI review (owner, 2026-12-07: "reduce the red tape"): a close reopens, a thread resolve carries no text, and a
+      # post (comment, issue, review, reply) is signed, with the instance's details and any credential taken out in code
+      # before it goes. They stay destructive so only a grant that names one reaches it. branch_delete, rerun_failed (a
+      # re-run may publish) and release_graduate stay reviewed.
       review:
+        pr_close: none
+        github_issue_comment: none
+        github_issue_create: none
+        github_issue_update: none
         github_issue_label: none
         github_issue_state: none
+        github_pr_review: none
         github_pr_thread_reply: none
+        github_pr_thread_resolve: none
+        github_product_issue: none
     # A GraphQL write answers 200 with `errors` when it did nothing, so a 2xx body holding an `errors` list is not proof it
     # acted (an escaped quote inside a string never matches); an empty body (a 204) is.
     delivered: '^(?![\s\S]*(?:^|[^\\])"errors"\s*:\s*\[)[\s\S]*$'

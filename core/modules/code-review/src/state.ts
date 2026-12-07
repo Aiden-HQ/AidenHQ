@@ -107,10 +107,10 @@ export async function failRun(tx: Tx, run: string, why: string): Promise<void> {
   if (!r.rowCount) throw new Error(`review run ${run} isn't waiting for a result`);
 }
 
-/** What the post of a finished review came to: posted, or refused with the reason. Only a review recorded from a verified receipt is posted. */
-export async function settlePost(tx: Tx, run: string, state: "posted" | "refused", why?: string): Promise<void> {
+/** What the post of a finished review came to: posted, or refused with the reason (false when no post was waiting: a replayed receipt). Only a review recorded from a verified receipt is posted. */
+export async function settlePost(tx: Tx, run: string, state: "posted" | "refused", why?: string): Promise<boolean> {
   const r = await tx.query("update runs set posted = $2, why = coalesce($3, why) where id = $1 and status = 'done' and posted = 'pending' and receipt is not null", [run, state, why?.slice(0, 500) ?? null]);
-  if (!r.rowCount) throw new Error(`review run ${run} has no post waiting`);
+  return r.rowCount > 0;
 }
 
 /** The repo, PR number and head a run reviews (undefined for an unknown run). */

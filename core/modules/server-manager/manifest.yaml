@@ -25,7 +25,7 @@ connections:
         - server_manager_host_key_reset
         - server_manager_key_set
         - server_manager_key_clear
-      # A patch or a reboot changes a machine and cannot be undone: the owner approves each run (or turns that off in settings).
+      # A patch or a reboot changes a machine: it runs through fixed steps with no review by default (legacy's floor 0); the owner may choose to approve each run in settings.
       destructive:
         - maintenance_run
       # A check uses a key and reaches a private host, so only a grant that names it gets it.
@@ -62,12 +62,12 @@ settings:
     apply: host
   server_maintenance_review:
     title: Approve each maintenance run
-    doc: "owner: you approve every patch and reboot before it runs (the default). none: runs go ahead on their schedule without asking you."
+    doc: "none: runs go ahead on their schedule through fixed steps (the default). owner: you approve every patch and reboot before it runs."
     type: string
     values:
-      - owner
       - none
-    default: owner
+      - owner
+    default: none
     writers:
       - owner
 migrations: true
@@ -87,18 +87,14 @@ services:
     limits:
       memory: 256m
       cpus: 1
-routines:
-  server-check:
-    title: Server upkeep
-    agent: server-manager
-    description: |
-      Today is {{date}}. Call server_manager_due. For each item in `due`, call maintenance_run with exactly that item's `run` (the owner approves
-      each run); tell the owner each of `notes` in one plain line. When nothing is due and there are no notes, finish silently with one line.
-    concurrency: skip_if_active
-    schedules:
-      - schedule: "*/15 * * * *"
-        timezone: ${settings.timezone}
-        label: every 15 minutes
+# Upkeep runs in code, as legacy's service did (src/upkeep.ts): the `due` source asks the schedule every 15 minutes, and only a
+# pass with a run due or a note for the owner files a task, so the model runs only when there is something to do.
+sources:
+  due: { connection: server_manager, reads: [server_manager_status] }
+subscribes:
+  server_manager:
+    handler: on_due
+    filter: { kind: [server_manager.due] }
 agents:
   server-manager:
     name: Rolf
@@ -109,12 +105,12 @@ agents:
       - server-manager.maintenance
       - tasks.delegate-work
     connections:
-      # Reads, and the one run tool: every maintenance run still asks the owner once (tools.review below).
+      # Reads, and the one run tool: a run asks the owner only when server_maintenance_review is owner (tools.review below).
+      # server_manager_due is the upkeep source's alone: it claims what it offers, so an agent's question never consumes it.
       server_manager:
         - server_manager_config
         - server_manager_status
         - server_manager_check
-        - server_manager_due
         - maintenance_run
       apps?:
         - web_view

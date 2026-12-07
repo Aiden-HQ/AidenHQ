@@ -5,13 +5,13 @@ import { loadConfig, type Config } from "../config/index.ts";
 import { firstRunRoutes } from "../board/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
-import { adapterClient, detectSandbox, fileVault, type Registry } from "../modhost/index.ts";
+import { adapterClient, detectSandbox, fileVault, isolatedRunner, type Registry } from "../modhost/index.ts";
 import { keyCheck, markSignedOut, providerReadiness, providerSignin } from "../board/index.ts";
-import { activeFromSettings, createChatGPT, createModels, createOpenRouter } from "../models/index.ts";
+import { activeFromSettings, createChatGPT, createClaude, createModels, createOpenRouter, launcherClaudeBox } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
 import { computersOpts, installApp, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
 import { migrate, openStore, type Store } from "../store/index.ts";
-import { controlSocket, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
+import { controlSocket, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
 import { adapterAt } from "./adapters.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
@@ -94,11 +94,16 @@ export async function runKernel(env: Env): Promise<void> {
 
   const openrouter = createOpenRouter({ secret: { secret: (n) => vault.get(n) } });
   const chatgpt = createChatGPT({ store: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) }, log: (m, f) => console.error(m, f ?? ""), now: Date.now });
+  // Claude on the owner's plan runs in the launcher's claude box, so it is offered only where the launcher runs computers.
+  const launcherUrl = env.AIDENHQ_LAUNCHER_URL;
+  const launcherKey = env.AIDENHQ_LAUNCHER_KEY_FILE;
+  const claudeBox = launcherUrl && launcherKey && env.AIDENHQ_COMPUTER_IMAGE ? launcherClaudeBox({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() }) : undefined;
+  const claude = claudeBox ? createClaude({ spawn: claudeBox.spawn, log: (m, f) => console.error(m, f ?? ""), now: Date.now, warm: true }) : undefined;
   // The owner's provider and picks are live settings, read through the settings view once the core has started it.
   let view: SettingsView | undefined;
   const chosen = activeFromSettings((k) => view?.get(ws, k));
   const models = createModels({
-    providers: [openrouter, chatgpt],
+    providers: [openrouter, chatgpt, ...(claude ? [claude] : [])],
     active: () => (view ? chosen() : undefined),
     // OpenRouter is the default and fails loudly at the vendor without its key; a plan provider must be signed in.
     ready: (id) => (id === "openrouter" ? Promise.resolve(undefined) : providerReadiness(lcStore, ws, { id: id === "chatgpt" ? "chatgpt" : "claude", label: id === "chatgpt" ? "ChatGPT" : "Claude" })),
@@ -116,8 +121,11 @@ export async function runKernel(env: Env): Promise<void> {
       credentials: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) },
       now: () => Date.now(),
       log: (m, f) => console.error(m, f ?? ""),
+      // A new or removed login: the warm process started on the old one goes.
+      ...(claudeBox ? { claude: { spawn: claudeBox.spawn, changed: () => claude?.close?.() } } : {}),
       ...(keyed ? { keys: { openrouter: { secret: keyed.secret, check: keyCheck((key) => createOpenRouter({ secret: { secret: (n) => (n === keyed.secret ? key : vault.get(n)) } })) } } } : {}),
     });
+  const isolated = isolatedRunner();
   const loop = createLoop({
     models,
     prompts: loadPrompts(PROMPTS_DIR),
@@ -128,6 +136,7 @@ export async function runKernel(env: Env): Promise<void> {
     now: () => new Date(),
     log: (m, f) => console.error(m, f ?? ""),
     heartbeatMs: 5_000,
+    ...(isolated ? { isolated } : {}),
   });
   const runDir = kernelRunDir(env);
   mkdirSync(runDir, { recursive: true, mode: 0o700 });
@@ -143,8 +152,6 @@ export async function runKernel(env: Env): Promise<void> {
   const updater = socketClient(env.AIDENHQ_UPDATER_SOCKET ?? UPDATER_SOCKET);
   // The launcher runs the declared apps when the updater gives the kernel its address and key; the gate's app door is
   // where an app reaches the caller route.
-  const launcherUrl = env.AIDENHQ_LAUNCHER_URL;
-  const launcherKey = env.AIDENHQ_LAUNCHER_KEY_FILE;
   // Page renders run the computer image as one-shot jobs on the same launcher.
   const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), toolsUrl: "http://gate:3131/apps/v1", jobs: launcherJobs(launcherClient({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() })), ...(env.AIDENHQ_COMPUTER_IMAGE ? { renderImage: env.AIDENHQ_COMPUTER_IMAGE } : {}) } : undefined;
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
@@ -162,7 +169,7 @@ export async function runKernel(env: Env): Promise<void> {
     appsGate: { ...(env.AIDENHQ_APP_ORIGIN ? { appOrigin: env.AIDENHQ_APP_ORIGIN } : {}), ...(env.AIDENHQ_GATE_URL ? { url: env.AIDENHQ_GATE_URL } : {}) },
     ...(env.AIDENHQ_PROBE_KEY ? { probeKey: env.AIDENHQ_PROBE_KEY } : {}),
     // The Board is the listener: its API, the sign-in callbacks, first run and the built web (core/web/dist in the image).
-    board: { ws, library, stream: loop.stream, models, providers: [{ id: "openrouter", label: "OpenRouter", terms: openrouter.terms, key: Boolean(keyed) }, { id: "chatgpt", label: "ChatGPT", terms: chatgpt.terms }], provider, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault, verifyKey: openRouterAccepts, admit: async (own) => (own !== p.ws ? undefined : (await p.store.tx((tx) => p.settings.login(tx, p.ws))).oidc ? { kind: "refused" as const, code: "oidc_only", why: "this install signs in through its identity provider" } : undefined) }), ...(env.AIDENHQ_BOARD_ORIGIN ? { origin: env.AIDENHQ_BOARD_ORIGIN } : {}), listen: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0", webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname } },
+    board: { ws, library, stream: loop.stream, models, providers: [{ id: "openrouter", label: "OpenRouter", terms: openrouter.terms, key: Boolean(keyed) }, { id: "chatgpt", label: "ChatGPT", terms: chatgpt.terms }, ...(claude ? [{ id: "claude" as const, label: "Claude", terms: claude.terms }] : [])], provider, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault, verifyKey: openRouterAccepts, admit: async (own) => (own !== p.ws ? undefined : (await p.store.tx((tx) => p.settings.login(tx, p.ws))).oidc ? { kind: "refused" as const, code: "oidc_only", why: "this install signs in through its identity provider" } : undefined) }), ...(env.AIDENHQ_BOARD_ORIGIN ? { origin: env.AIDENHQ_BOARD_ORIGIN } : {}), listen: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0", webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname } },
     // GitHub writes and repository reads go as the install's App where it covers them (docs/design/github-identity.md).
     modules: { ws, adapter, app: installApp(vault), pins: library, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
   });
@@ -172,7 +179,10 @@ export async function runKernel(env: Env): Promise<void> {
   bound();
   // A new provider's price list loads now, not at the next hourly refresh.
   view.onChange((w, keys) => {
-    if (w === ws && keys.some((k) => k === "model_provider" || k === "model_picks")) void models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable", err));
+    if (w !== ws) return;
+    if (keys.some((k) => k === "model_provider" || k === "model_picks")) void models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable", err));
+    // Off Claude, its warm process goes (an open run in the claude box).
+    if (keys.includes("model_provider") && view?.get(ws, "model_provider") !== "claude") claude?.close?.();
   });
   if (!core.http) throw new Error("kernel: the listener did not start");
   mountLifecycle(core.http, lifecycle, { install: ws });
@@ -182,6 +192,7 @@ export async function runKernel(env: Env): Promise<void> {
   const control = host
     ? serveCutover(controlSocket(env), {
         ws, store: core.store, owner: cutoverOwner, settings: core.settings, writes: core.writes, modules: hostImports(host), vault, vaultDir: env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets",
+        credentials: hostCredentials(host),
         signin: { check: (c) => host.signin.check(c), serves: (c) => host.registry.ownerOf(c) !== undefined },
         work: { engine: core.engine, now: () => new Date(), attests: host.registry.attests }, isOpen: () => lifecycle.isOpen(), now: () => new Date(),
       })

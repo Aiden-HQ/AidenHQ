@@ -201,16 +201,31 @@ describe("cutover module imports", () => {
     expect(String(rep[0]?.why)).toContain("owed by the Maintainer port");
   });
 
-  test("the Slack store: the pairing is the core's, the rest is a named stop owed by the Slack port", async () => {
+  test("the Slack store is staged whole for the Slack module, the owner's pairing with it (for the DM it was made in)", async () => {
     const SLACK = "data/modules/slack/slack-live/slack-live.sqlite";
     const s = await setup(RESULT, [SLACK]);
     s.mini.insert(SLACK, "pair_owner", { id: 1, user_id: "U0OWNER", channel: "D1", paired_at: 1 });
-    const found = await census(s.ctx.src, { declares: (m) => (m === "intake" ? [INTAKE] : undefined) });
-    expect(found.unclassified).toContainEqual({ store: SLACK, table: "legacy_import:slack: owed by the Slack port, #3089" });
+    s.mini.insert(SLACK, "kv", { k: "bind:C0BOUND01", v: "{}" });
+    const found = await census(s.ctx.src, { declares: (m) => (m === "intake" ? [INTAKE] : m === "slack" ? [SLACK] : undefined) });
+    expect(found.unclassified.filter((u) => u.store === SLACK)).toEqual([]);
+    const { DatabaseSync } = await import("node:sqlite");
+    const tables: string[] = [];
+    s.ctx.modules = {
+      ...s.ctx.modules!,
+      files: (m) => (m === "intake" ? [INTAKE] : m === "slack" ? [SLACK] : undefined),
+      stage: () => ({ dir: s.dir, at: "/legacy" }),
+      invoke: async (module) => {
+        if (module === "slack") {
+          const db = new DatabaseSync(join(s.dir, module, SLACK), { readOnly: true });
+          tables.push(...db.prepare("select name from sqlite_master where type = 'table' and name not like 'sqlite_%' order by name").all().map((r) => String(r.name)));
+          db.close();
+        }
+        return { ok: true, value: { counts: {} } };
+      },
+    };
     await importModuleStores(s.ctx);
-    expect((await s.w.q("select ref, why from cutover.report where kind = 'module-store'"))).toEqual([{ ref: SLACK, why: "legacy_import:slack: owed by the Slack port, #3089: not imported" }]);
-    // Only the intake store reached a module.
-    expect(s.calls.map((c) => c.module)).toEqual(["intake"]);
+    expect(tables).toContain("kv");
+    expect(tables).toContain("pair_owner");
   });
 
   test("work a module's backlog needs is filed on its event routine as an external input of its own routine", async () => {

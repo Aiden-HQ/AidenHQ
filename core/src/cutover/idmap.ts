@@ -15,6 +15,8 @@ export const KIND = {
   task: "task",
   comment: "comment",
   attachment: "attachment",
+  // A carried sign-in: the legacy file and account → `<connection>/<account>` (credentials.ts).
+  credential: "credential",
 } as const;
 
 export async function mapped(tx: Tx, ws: WorkspaceId, kind: string, legacy: string): Promise<string | undefined> {

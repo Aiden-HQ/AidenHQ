@@ -109,6 +109,7 @@ test("the executor sees nothing before approval; approved, it runs once and the 
   await until(() => k.notices.length === 1);
   assert.equal(k.notices[0].task, "TASK-1");
   assert.match(k.notices[0].text, /^\*\*Done\*\* \(approval k-[0-9a-f]{16}, twin\.post\)[\s\S]*```\nposted hi\n```/);
+  assert.doesNotMatch(k.notices[0].text, /aidenhq-notice/, "a write the agent filed wakes it with its outcome");
   // Decided once: a replayed review or outcome changes nothing.
   assert.equal((await review(p.approval, verdict)).status, 409);
   assert.equal((await k.v1("POST", `/v1/writes/${p.approval}/outcome`, { ok: false, text: "again" }, "twin-key")).status, 409);
@@ -1066,4 +1067,20 @@ test("GET /v1/writes pages with `after`: a live read walks past the page cap ins
   assert.equal(k.records.finish(page1[0]!, true, "merged"), true);
   const next = await read(`&limit=2&after=${page1[0]}`);
   assert.deepEqual(next, [filed[3]!.id, filed[2]!.id], "the page after an ended record is the page that follows its place, not a repeat or a skip");
+});
+
+test("a write a module service filed records its outcome on the task as a system note, so it wakes no agent", async (t) => {
+  const executor = { module: "twin", url: "http://127.0.0.1:1/aidenhq/v1/executor", auth_secret: "twin_service_key", rev: "r1" };
+  const k = await kernel(t, { modules: { modules: { twin: { token: "twin_token" } } }, issues: { ...HEARTBEAT, ...TRIAGE }, secrets: { twin_service_key: "twin-key", twin_token: "twin-key" }, writes: { "twin.merge": { module: "twin", floor: 1, tools: [], executor } } });
+  const card = { sentence: "Merge.", changes: "", reads: "", cost: "", details: "" };
+  const file = (requester) => k.records.file({ kind: "twin.merge", module: "twin", args: { prs: [], task: "TASK-9" }, targets: {}, executor, policy: "p", tier: 1, card, requester, task: "TASK-9", identifier: "WOR-1", state: "claimed" });
+  const service = file({ agent: "", key: "", name: "ship", roles: [], kind: "module", module: "ship" });
+  assert.equal((await k.v1("POST", `/v1/writes/${service.id}/outcome`, { ok: false, text: "Enqueuer is not authorized to merge" }, "twin-key")).status, 200);
+  const agent = file({ agent: "ag-ada", key: "ada", name: "Ada", roles: [], kind: "run" });
+  assert.equal((await k.v1("POST", `/v1/writes/${agent.id}/outcome`, { ok: false, text: "refused" }, "twin-key")).status, 200);
+  await until(() => k.notices.length === 2);
+  const [first, second] = k.notices.map((n) => n.text);
+  assert.match(first, /^\*\*Failed\*\* \(approval [^,]+, twin\.merge\)[\s\S]*<!-- aidenhq-approval -->\n<!-- aidenhq-notice -->$/);
+  assert.match(second, /^\*\*Failed\*\*[\s\S]*<!-- aidenhq-approval -->$/);
+  assert.doesNotMatch(second, /aidenhq-notice/);
 });

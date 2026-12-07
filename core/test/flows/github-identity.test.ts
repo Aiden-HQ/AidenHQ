@@ -80,6 +80,9 @@ test("GitHub refusing the App fails the write, and nothing goes as the owner", a
   expect(await g.h.q("select state, account from core.writes")).toEqual([{ state: "failed", account: "app:12345" }]);
 }, 60_000);
 
+// A comment goes with no review now; these tests hold it at the review step to change the App between filing and send.
+const reviewed = (w: GithubWorld) => w.h.q("update core.tools set review = 'ai' where tool = 'github_issue_comment'");
+
 test("an installation not accepting the permission files as the owner; one removed after filing sends nothing", async () => {
   const clock = { now: Date.now() };
   const installed: Record<string, Record<string, string>> = { "acme/api": { issues: "read" }, "acme/web": { issues: "write" } };
@@ -91,6 +94,7 @@ test("an installation not accepting the permission files as the owner; one remov
     clock.now += 11 * 60_000;
   } }));
   answers(w, { installed });
+  await reviewed(w);
   expect(await w.call("github_issue_comment", { url: "acme/api#7", body: "Looks fixed." })).toMatchObject({ kind: "ok" });
   armed = true;
   expect(await w.call("github_issue_comment", { url: "acme/web#7", body: "Looks fixed." })).toMatchObject({ kind: "failed", error: expect.stringContaining("no longer covers acme/web") });
@@ -103,6 +107,7 @@ test("a write filed as one App is never sent as a replacement App", async () => 
   const secrets: Record<string, string> = {};
   const w = (g = await githubWorld({ app: app({ installed, secrets }), review: async () => void (secrets["github-app/app_id"] = "999") }));
   answers(w, { installed });
+  await reviewed(w);
   expect(await w.call("github_issue_comment", { url: "acme/web#7", body: "Looks fixed." })).toMatchObject({ kind: "failed", error: expect.stringContaining("replaced") });
   expect(mutations(w)).toEqual([]);
 }, 60_000);

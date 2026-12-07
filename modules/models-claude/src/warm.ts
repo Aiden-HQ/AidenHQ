@@ -5,13 +5,15 @@ import { SYSTEM } from "./envelope.ts";
 
 export type Shape = { model: string; effort?: string; schema?: string; maxOutput: number };
 const shapeKey = (s: Shape) => `${s.model}\u0000${s.effort ?? ""}\u0000${s.schema ?? ""}\u0000${s.maxOutput}`;
-export const claudeEnv = (s: Shape) => ({ CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(s.maxOutput) });
+/** Every `claude` process gets this: prompt text is untrusted, and `@/path` mentions would otherwise pull local files (e.g. the login) into the model's context. */
+export const claudeCliEnv = { CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" };
+export const claudeEnv = (s: Shape) => ({ ...claudeCliEnv, CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(s.maxOutput) });
 
-/** `claude -p` reading one stream-json message: no tools, no MCP, no settings, no session kept; never --bare (it ignores a plan login). */
+/** `claude -p` reading one stream-json message: no tools, no MCP, no settings, no slash commands, no session kept; never --bare (it ignores a plan login). */
 export function claudeArgv(s: Shape): string[] {
   return [
     "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-    "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence",
+    "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands",
     "--system-prompt", SYSTEM, "--model", s.model,
     ...(s.effort ? ["--effort", s.effort] : []),
     ...(s.schema ? ["--json-schema", s.schema] : []),

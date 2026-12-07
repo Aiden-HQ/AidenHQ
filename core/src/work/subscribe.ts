@@ -6,7 +6,7 @@ import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 import { serialPass } from "./loop.ts";
 import { matches, Selector, type SelectedEvent } from "./selector.ts";
-import { applyPending, authorityFor, chatTask, claimEffect, comment, createTask, emit, enqueue, recordEffect, stop, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, attachOnce, authorityFor, chatTask, claimEffect, comment, createTask, emit, enqueue, recordEffect, stop, type W, type WorkDeps } from "./tasks.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
 // pending event (a summoned conversation's) is flagged for module subscribers, which still see it.
@@ -46,13 +46,19 @@ export const Effect = z.discriminatedUnion("kind", [
   // event (`{ position, task, outcome: "applied" | "refused", why? }`). With `agent` (a key) in place of `task`, it is the
   // owner's chat message to that agent, on its chat task, as the Board's chat posts it. `passed` is someone else's text
   // the owner passed on (a forward): it lands first, as its own comment from the connection, not the owner, so it is fenced.
-  z.strictObject({ kind: z.literal("reply"), position, task: TaskId.optional(), agent: z.string().min(1).optional(), wait: z.string().min(1).optional(), body: z.string().min(1).max(100_000), passed: z.string().min(1).max(100_000).optional() }),
+  // `files`: keys of files this module's source staged for this message (`files.stage`), attached to the task with it.
+  z.strictObject({ kind: z.literal("reply"), position, task: TaskId.optional(), agent: z.string().min(1).optional(), wait: z.string().min(1).optional(), body: z.string().min(1).max(100_000), passed: z.string().min(1).max(100_000).optional(), files: z.array(z.string().min(1).max(200)).min(1).max(10).optional() }),
+  // A line to the owner where they wrote (the event's own connection, as a reply notice): a voice note's transcript, or
+  // why a file didn't come through. Only for an attested owner's event, once per event and ordinal.
+  z.strictObject({ kind: z.literal("say"), position, text: z.string().min(1).max(4_000) }),
   // The owner's own `/stop` from a source: stops the live run on that agent's chat task (never another task), under the same
   // owner attestation as `reply`. Its outcome comes back to the module alone, as its own `stop.outcome` event
   // (`{ position, task, outcome: "stopped" | "idle" | "refused", why? }`).
   z.strictObject({ kind: z.literal("stop"), position, agent: z.string().min(1) }),
   z.strictObject({ kind: z.literal("emit"), position, event: z.string().min(1).max(200), body: z.unknown() }),
-  z.strictObject({ kind: z.literal("call"), position, connection: z.string().min(1), tool: z.string().min(1), args: z.unknown() }),
+  // With `ref`, how the call ended comes back to the module alone, as its own `call.outcome` event (`{ position, ref, connection,
+  // tool, outcome: "delivered" | "failed" | "refused" | "unknown", why? }`), so the module records the outcome of that call.
+  z.strictObject({ kind: z.literal("call"), position, connection: z.string().min(1), tool: z.string().min(1), args: z.unknown(), ref: z.string().min(1).max(200).optional() }),
 ]);
 export type Effect = z.infer<typeof Effect>;
 
@@ -88,10 +94,11 @@ const BATCH = 100;
 // The kernel events a subscriber may read: the task lifecycle, with its public body, and a check run's end (its id and
 // verdict only: its record is read through `checks.result`, by the module that started it).
 const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.done", "task.cancelled", "check.finished"]);
-// A module's reply and stop receipts reach only that module's own subscriptions.
+// A module's reply, stop and call receipts reach only that module's own subscriptions.
 const RECEIPT = "reply.outcome";
 const STOP_RECEIPT = "stop.outcome";
-const receipt = (e: Pick<Logged, "kind" | "actor" | "sourceId">) => (e.kind === RECEIPT || e.kind === STOP_RECEIPT) && emitted(e);
+const CALL_RECEIPT = "call.outcome";
+const receipt = (e: Pick<Logged, "kind" | "actor" | "sourceId">) => (e.kind === RECEIPT || e.kind === STOP_RECEIPT || e.kind === CALL_RECEIPT) && emitted(e);
 
 // An event routine runs only while its schedule row allows: not paused, its agent enabled, every connection it needs
 // connected. Its events batch to the earliest cron slot of its lines (none: as they arrive). `s` is the subscription.
@@ -540,11 +547,16 @@ async function stillAt(tx: Tx, s: { workspace_id: WorkspaceId; id: string; posit
 async function applyEffects(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], keyOf: KeyOf, owns: (connection: string) => boolean) {
   // Enqueues and comments hold their spawn: each target decides it once, after the whole batch is owed, so one batch is one attempt.
   const targets = new Map<string, { agent: AgentId; task: TaskId }>();
-  await applyEach(w, s, effects, events, keyOf, targets, owns);
+  // A `say` goes after the rest: a reply locks its task before anything appends to the log (the order a finishing run
+  // takes), and the line can then name the task its event's reply landed on.
+  const ordered = [...effects.filter((k) => k.effect.kind !== "say"), ...effects.filter((k) => k.effect.kind === "say")];
+  await applyEach(w, s, ordered, events, keyOf, targets, owns);
   for (const t of targets.values()) await applyPending(w, t, { kind: "due", now: w.now() });
 }
 
 async function applyEach(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], keyOf: KeyOf, targets: Map<string, { agent: AgentId; task: TaskId }>, owns: (connection: string) => boolean) {
+  // The task each event's reply landed on, so a reply to that event's line (the voice echo) threads back to it.
+  const landed = new Map<string, TaskId>();
   for (const { effect: e, n, result } of effects) {
     const ev = events.find((x) => x.position === e.position);
     if (!ev) continue;
@@ -642,8 +654,21 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         const assignee = AgentId.nullable().parse(row?.rows[0]?.assignee_agent_id ?? null);
         if (assignee) targets.set(`${assignee}:${task}`, { agent: assignee, task });
         if (e.passed !== undefined && ev.actor.kind === "connector") await comment(w, task, { body: e.passed, by: { ...ev.actor, attestedOwner: false }, effect: { key: `${rk}:passed`, item }, hold: true });
+        if (e.files) await attachStaged(w, task, s.module, e.files, { key: `${rk}:files`, item, by: ev.actor });
         await comment(w, task, { body: e.body, by: ev.actor, effect: { key: rk, item }, hold: true });
+        landed.set(e.position, task);
         await outcome({ outcome: "applied" });
+        break;
+      }
+      case "say": {
+        const owner = ev.actor.kind === "connector" && owns(ev.actor.connection) && (await authorityFor(w, ev.actor)) === "owner";
+        const yk = `sub:${s.id}:${e.position}:${n}:say`;
+        if (!owner || ev.actor.kind !== "connector") {
+          await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: say refused: its event does not carry the owner's authority`, position: BigInt(e.position) });
+          break;
+        }
+        const on = landed.get(e.position);
+        await recordNotice(w.tx, w.ws, { source: "core", key: yk, actor: { kind: "system" }, ...(on ? { task: on } : {}), notice: { kind: "reply", text: e.text, dedupe_key: yk, via: ev.actor.connection } });
         break;
       }
       case "stop": {
@@ -681,6 +706,12 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         break;
       case "call":
         if (result && result.kind !== "ok") await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: ${e.connection} ${e.tool} ${result.kind === "refused" ? `refused (${result.code}): ${result.why}` : result.kind === "failed" ? `failed: ${result.error}` : "delivery unknown"}`, position: BigInt(e.position) });
+        // The module hears how a call it named (`ref`) ended: its own emitted event, once per effect.
+        if (result && e.ref !== undefined) {
+          const outcome = result.kind === "ok" ? "delivered" : result.kind;
+          const why = result.kind === "refused" ? result.why : result.kind === "failed" ? result.error : undefined;
+          await append(w.tx, w.ws, { source: s.module, sourceId: `${k}:call.outcome`, kind: CALL_RECEIPT, actor: { kind: "system" }, body: { position: e.position, ref: e.ref, connection: e.connection, tool: e.tool, outcome, ...(why ? { why: why.slice(0, 500) } : {}) } });
+        }
         break;
       default: {
         const never: never = e;
@@ -791,4 +822,18 @@ export async function resumeRoutineSubscriptions(tx: Tx, ws: WorkspaceId, schedu
 // A module's event routines no longer declared keep no subscription (`keep`: the routine keys still declared).
 export async function retractRoutineSubscriptions(tx: Tx, ws: WorkspaceId, module: string, keep: string[]): Promise<void> {
   await tx.query("delete from core.subscriptions where workspace_id = $1 and owner_kind = 'agent' and starts_with(routine, $2 || '.') and not (routine = any($3))", [ws, module, keep]);
+}
+
+// The files a module's source staged under these keys, attached to the task once per effect and then let go. A key no
+// longer staged (pruned after a day) attaches nothing, and the owner is told.
+async function attachStaged(w: W, task: TaskId, module: string, keys: string[], o: { key: string; item: string; by: Actor }): Promise<void> {
+  const { rows } = await w.tx.query("select key, name, mime, bytes from core.staged_files where workspace_id = $1 and module = $2 and key = any($3) order by array_position($3, key)", [w.ws, module, keys]);
+  const files = z.array(z.object({ key: z.string(), name: z.string(), mime: z.string(), bytes: z.instanceof(Buffer) })).parse(rows);
+  const fresh = (await w.tx.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, o.key])).rowCount === 0;
+  // A file no longer held (its message waited over a day): the owner hears so where they sent it, once.
+  if (fresh && files.length < keys.length && o.by.kind === "connector") {
+    await recordNotice(w.tx, w.ws, { source: "core", key: `${o.key}:missing`, actor: { kind: "system" }, task, notice: { kind: "reply", text: "A file you sent expired before it reached its task. Please send it again.", dedupe_key: `${o.key}:missing`, via: o.by.connection } });
+  }
+  await attachOnce(w, task, files, o);
+  await w.tx.query("delete from core.staged_files where workspace_id = $1 and module = $2 and key = any($3)", [w.ws, module, keys]);
 }

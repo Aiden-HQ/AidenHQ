@@ -9,6 +9,8 @@ import type { Store } from "../store/index.ts";
 import { census } from "./census.ts";
 import { legacyReaders, translatedPosition } from "./cursors.ts";
 import { withSqlite, type LegacySources } from "./legacy.ts";
+import type { CarriedState } from "./credentials.ts";
+import { KIND } from "./idmap.ts";
 import { DROP_REASONS } from "./map.ts";
 import { companies } from "./tasks.ts";
 import { GrantsJson, legacyConnections, readJson, renamed } from "./settings.ts";
@@ -22,8 +24,11 @@ import { LEGACY_VAPID, Vapid } from "./vault.ts";
 
 export type VerifyCheck = { name: string; ok: boolean; detail: string };
 export type VerifyReport = { ok: boolean; checks: VerifyCheck[] };
-/** What verification reads besides the stores: the new vault (the TOTP key, the credentials) and the clock. */
-export type VerifyDeps = { vault?: { get(name: string): string | undefined }; now?: () => Date };
+/**
+ * What verification reads besides the stores: the new vault (the TOTP key, the credentials), the clock, and each carried
+ * sign-in as the held kernel holds it (bound and probed through its module host: `credentialsCheck` over the control socket).
+ */
+export type VerifyDeps = { vault?: { get(name: string): string | undefined }; now?: () => Date; carried?: () => Promise<CarriedState[]> };
 
 const AUTH = "data/kernel/auth/auth.db";
 const KERNEL = "data/kernel/kernel.db";
@@ -184,8 +189,9 @@ const history: Check = async (c) => {
   problems.push(...inputs.map((i) => `input ${i.id}: no obligation owns it`));
   const queued = await c.rows(Id, `${OWNED} select p.task_id::text as id from core.pending p where p.workspace_id = $1 and p.revision > p.acked and p.task_id not in (select id from mine) and not exists (select 1 from keyed k where k.agent_id = p.agent_id and k.task_id = p.task_id)`, [c.ws]);
   problems.push(...queued.map((p) => `task ${p.id}: queued with no obligation`));
-  // Imported events carry their route; the rest are owner notices, settings revisions and the import's own self-tasks.
-  const events = await c.rows(Pair, `${OWNED} select l.position::text as a, l.kind as b from events.log l where l.workspace_id = $1 and l.source <> 'import' and l.kind not in ('settings.changed', 'module.changed')
+  // Imported events carry their route; the rest are owner notices, settings revisions, the carried sign-ins' own records (the
+  // router reads them after reopen) and the import's own self-tasks.
+  const events = await c.rows(Pair, `${OWNED} select l.position::text as a, l.kind as b from events.log l where l.workspace_id = $1 and l.source <> 'import' and l.kind not in ('settings.changed', 'module.changed', 'connection.account', 'connection.status')
     and not exists (select 1 from core.event_routes r where r.workspace_id = l.workspace_id and r.position = l.position)
     and not (l.kind in ('task.created', 'task.waiting_owner') and l.task_id in (select id from selfs))
     and not (l.kind = 'comment.added' and exists (select 1 from core.effects e where e.workspace_id = l.workspace_id and e.effect_key like 'import:%' and e.ref_id = l.body->>'comment'))`, [c.ws]);
@@ -285,6 +291,22 @@ const credentials: Check = async (c) => {
     })();
     if (!token?.success) problems.push(`${a.a}/${a.b}: ${raw ? "its credential does not parse" : "no credential in the vault"}`);
     else if (token.data.expires_at !== undefined && token.data.expires_at <= now && !canRefresh(token.data)) problems.push(`${a.a}/${a.b}: its credential expired and cannot be refreshed`);
+  }
+  // Every sign-in the import carried: its account and bound token are there, and its health read answers where it was probed.
+  // One legacy itself had signed out is named to connect again in the report instead.
+  const carried = await c.rows(Id, "select new_id as id from cutover.idmap where workspace_id = $1 and kind = $2", [c.ws, KIND.credential]);
+  if (carried.length) {
+    if (!c.deps.carried) problems.push("credentials: no kernel to check the carried sign-ins");
+    else {
+      const named = new Set((await c.rows(Id, "select ref as id from cutover.report where workspace_id = $1 and kind = 'connection'", [c.ws])).map((r) => r.id));
+      const states = await c.deps.carried();
+      for (const want of carried) if (!states.some((s) => `${s.connection}/${s.account}` === want.id)) problems.push(`${want.id}: carried, and the kernel does not hold it`);
+      for (const s of states) {
+        const ref = `${s.connection}/${s.account}`;
+        if (s.problem) problems.push(`${ref}: ${s.problem}`);
+        else if (s.probe !== "ok" && s.probe !== "skipped" && !named.has(ref)) problems.push(`${ref}: ${s.probe}`);
+      }
+    }
   }
   // Every carried phone subscribed with legacy's VAPID key pair: the vault holds that same pair, or every push is refused.
   const legacyVapid = join(c.src.root, LEGACY_VAPID);
