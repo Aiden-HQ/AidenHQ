@@ -742,12 +742,17 @@ test("pr_state says a writer approved even past the first page of opinions, and 
   expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ result: { approved: false, open_threads: [] } });
 });
 
-test("a failed approval check holds the merge rule like any red check, and its neutral observe twin does not", async () => {
+test("a failed approval check holds the merge rule like any red check; one still being judged, and the observe twin, do not", async () => {
   g = await githubWorld();
   const ask = async (checks: { name: string; conclusion: string }[]) => {
     g!.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: mergeState({ checks }) } : { status: 404 });
-    return (await g!.call("pr_state", { repo: "acme/api", number: 7 })) as { result: { merge: { do: string } } };
+    return (await g!.call("pr_state", { repo: "acme/api", number: 7 })) as { result: { merge: { do: string; why?: string } } };
   };
+  // (This world has no code review module, so a merge that passes the checks waits on its verdict.)
+  const checksHold = async (checks: { name: string; conclusion: string }[]) => { const m = (await ask(checks)).result.merge; return m.do === "fail" || /checks are still running/.test(m.why ?? ""); };
   expect((await ask([{ name: "ci", conclusion: "SUCCESS" }, { name: "aidenhq/approval-holds", conclusion: "FAILURE" }])).result.merge.do).toBe("fail");
-  expect((await ask([{ name: "ci", conclusion: "SUCCESS" }, { name: "aidenhq/approval-holds (observe)", conclusion: "NEUTRAL" }])).result.merge.do).toMatch(/merge|wait/);
+  // Still being judged, the required one or its observe twin hold nothing (a module turned off mid-judge never finishes them); a failed required one does.
+  expect(await checksHold([{ name: "ci", conclusion: "SUCCESS" }, { name: "aidenhq/approval-holds", conclusion: null as unknown as string }])).toBe(false);
+  expect(await checksHold([{ name: "ci", conclusion: "SUCCESS" }, { name: "aidenhq/approval-holds (observe)", conclusion: null as unknown as string }])).toBe(false);
+  expect(await checksHold([{ name: "ci", conclusion: null as unknown as string }])).toBe(true);
 });

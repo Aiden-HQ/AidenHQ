@@ -14,6 +14,9 @@ const REVIEW_STATUS = "aidenhq/review";
 export type Review = { verdict: "pass" } | { verdict: "wait"; reasons: string[] } | "unchecked";
 /** What `decide` says of a PR that merges on GitHub's side when code review was not asked. */
 export const UNCHECKED = "code review's verdict was not asked";
+/** The checks approval-carry posts: the required one, and its observe twin. */
+const APPROVAL_CHECK = "aidenhq/approval-holds";
+const APPROVAL_OBSERVE = "aidenhq/approval-holds (observe)";
 /** The aggregate check a repository's CI may end with (the product's `ci-required`). */
 const GATE_CHECK = "ci-required";
 /** The label that holds a PR from every automatic merge. */
@@ -199,7 +202,8 @@ export function decide(s: MergeState, head: string, now: number, review: Review,
   if ((pr.labels?.nodes ?? []).some((l) => l.name === HOLD_LABEL)) return { do: "wait", why: `it carries the \`${HOLD_LABEL}\` label: merged once the label is removed` };
   const rollup = rollupOf(pr);
   if (rollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its head, so not all of them can be read" };
-  const all = contextChecks(rollup).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status"));
+  // The observe twin of the approval check never gates (neutral, or in progress while the module judges); the required one gates when it failed.
+  const all = contextChecks(rollup).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status") && c.name !== APPROVAL_OBSERVE);
   // The base is read only to tell whether an aggregate gate is still to come on a head that lacks it.
   if (!all.some((c) => c.name === GATE_CHECK) && pr.baseRef?.target?.statusCheckRollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its base, so its aggregate gate can't be ruled out" };
   // The base's rollup has the aggregate gate and the head's does not yet: its jobs are still running.
@@ -209,7 +213,8 @@ export function decide(s: MergeState, head: string, now: number, review: Review,
   // Check names are set by whoever can push to the repo: counted, never quoted.
   const red = named.filter((c) => !c.ok && !c.pending);
   if (red.length) return { do: "fail", why: `${red.length} check(s) failed on its head` };
-  if (gateComing || named.some((c) => c.pending)) return { do: "wait", why: "checks are still running on its head" };
+  // A pending approval check is GitHub's required-check rule's to hold and approval-carry's verdict's (Ship asks it): a module turned off mid-judge never finishes it.
+  if (gateComing || named.some((c) => c.pending && c.name !== APPROVAL_CHECK)) return { do: "wait", why: "checks are still running on its head" };
   if (all.some((c) => c.name === GATE_CHECK) && !judgedCheck(all, GATE_CHECK)) return { do: "wait", why: "the aggregate that judged its head was superseded; waiting for the run that replaces it (`ci-required`)" };
   if (skippedImageScan(pr)) return { do: "fail", why: "it changes an image but its image-scan check was skipped" };
   if (review !== "unchecked" && review.verdict === "wait") return { do: "wait", why: `code review: ${review.reasons.join("; ").replace(/`/g, "'").slice(0, 400) || "its verdict on this head is not in yet"}` };
