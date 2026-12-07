@@ -119,7 +119,8 @@ async function listedFact(store: Store, ws: WorkspaceId, write: { connection: st
   const value = isMap(write.args) ? write.args[l.data.arg] : undefined;
   const set = (await store.pool.query("select value from core.settings where workspace_id = $1 and key = $2", [ws, l.data.setting])).rows[0]?.value;
   const inside = Array.isArray(set) && set.includes(value);
-  return `listed: ${l.data.arg} ${JSON.stringify(value)} is ${inside ? "inside" : "outside"} the owner's ${l.data.setting} setting`;
+  // Only the computed fact: the argument's own value stays in the fenced arguments.
+  return `listed: the argument ${l.data.arg} is ${inside ? "inside" : "outside"} the owner's ${l.data.setting} setting`;
 }
 
 export function createReviewer(d: ReviewerDeps): ReviewHook {

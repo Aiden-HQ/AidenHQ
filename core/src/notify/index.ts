@@ -48,9 +48,10 @@ const BACKOFF_MS = { first: 60_000, max: 30 * 60_000 };
 const RECENT_DAYS = 14;
 const IN_FLIGHT_MS = 15_000;
 const BATCH = 100;
-// The digest: once a day at this owner-local hour, in messages of at most DIGEST_MAX characters, a line per notice.
+// The digest: once a day at this owner-local hour, a line per notice, in messages that each fit the smallest channel
+// whole (a push payload: DIGEST_BYTES as a JSON string, under the push channel's clip), so no line is ever cut off.
 const DIGEST_HOUR = 9;
-const DIGEST_MAX = 3000;
+const DIGEST_BYTES = 2_200;
 const LINE_MAX = 300;
 /** The kinds that wait for the digest; a decision, an alert and a scheduled report go at once. */
 const ROUTINE: readonly NoticeKind[] = ["done", "info"];
@@ -91,6 +92,7 @@ export async function recentNotices(tx: Tx, ws: WorkspaceId, now: Date, limit: n
   }));
 }
 
+const jsonBytes = (s: string) => Buffer.byteLength(JSON.stringify(s)) - 2;
 const clip = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 1)}…`);
 
 /** The owner's local date (YYYY-MM-DD) and hour; an unknown zone reads as UTC. */
@@ -170,7 +172,7 @@ export function createNotices(d: Deps) {
       const batches: string[][] = [];
       for (const l of lines) {
         const b = batches.at(-1);
-        if (b && [...b, l].join("\n").length <= DIGEST_MAX) b.push(l);
+        if (b && jsonBytes([...b, l].join("\n")) <= DIGEST_BYTES) b.push(l);
         else batches.push([l]);
       }
       const last = typeof c.rows[0]?.last_channel === "string" ? c.rows[0].last_channel : null;
