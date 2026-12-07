@@ -76,6 +76,13 @@ test("run: a pass that stops early records the counters it measured with finishe
   assert.deepEqual(finishes(written).map(pass), [{ total: 10, fetched: 4, finished: false, error: null, status: null }]);
 });
 
+test("run: a pass that declares no finished value records finished NULL, not false", async () => {
+  const { store, written } = rows();
+  // A dormant pass: it ran and wrote nothing, but neither completed the scope nor was cut short, so it declares no `finished`.
+  await store.run("x", "scope", async () => 0);
+  assert.deepEqual(finishes(written).map(pass), [{ total: null, fetched: null, finished: null, error: null, status: null }]);
+});
+
 test("run: a pass that ran to its end records total, fetched and finished true, and a failure keeps its counters null", async () => {
   const { store, written } = rows();
   await store.run("x", "scope", async (pass: Pass) => {
@@ -188,12 +195,13 @@ test("run: a pass past its deadline is recorded as failed with its source, scope
     assert.match(err.message, /^ingest pass src_x\/scope ran past its 0 s deadline \(\d+ s elapsed\); ended as failed$/);
     return true;
   });
-  // The deadline, not the pass, wrote the finish row: a failure with NULL counters, and it names the pass that was abandoned.
+  // The deadline, not the pass, wrote the finish row: a failure with NULL counters and no declared `finished` (it did not
+  // complete or cut short on its own), and it names the pass that was abandoned.
   const finish = finishes(written).at(-1)!;
   assert.equal(written.length, 2);
   assert.match(String(finish.values[4]), /^ingest pass src_x\/scope ran past its 0 s deadline \(\d+ s elapsed\); ended as failed$/);
   assert.deepEqual(finish.values.slice(0, 2), ["src_x", "scope"]);
-  assert.deepEqual(finish.values.slice(6), [null, null, false]);
+  assert.deepEqual(finish.values.slice(6), [null, null, null]);
   assert.ok(Date.now() - started < 1_000, "ended at its deadline rather than waiting for the pass");
 });
 
