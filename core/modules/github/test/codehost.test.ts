@@ -278,6 +278,13 @@ test("a PR's state shows what a merge would do now, and whether it comes from a 
   expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", why: expect.stringContaining("no code review module is on") } } });
 }, 60_000);
 
+test("with no code review module on, a green PR is not merged", async () => {
+  g = await githubWorld({ publish: {} });
+  g.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: mergeState() } : { status: 200, body: { merged: true } });
+  expect(await g.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("wait: acme/api#7 code review: no code review module is on") });
+  expect(sent(g)).toHaveLength(0);
+}, 60_000);
+
 test("an official module marks a fork's task untrusted through the kernel", async () => {
   g = await githubWorld({
     stubs: {
