@@ -9,7 +9,7 @@ import type { ProviderId } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
-import { Connections, ConnectInput, ConnectStarted, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTestInput, ConnectionTested, Disconnected, IngestInput, Ok, PairCode, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
+import { Connections, ConnectInput, ConnectStarted, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTestInput, ConnectionTested, Disconnected, IngestInput, Ok, PairCode, PairState, PairSubmit, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
 import type { StatusFacts, StatusPort } from "./ports.ts";
 import { NoInput, route, type Ctx, type Route } from "./route.ts";
 
@@ -18,7 +18,7 @@ const isProvider = (id: string): id is ProviderId => PROVIDER_CONNECTIONS.some((
 
 export type SigninRoute = { via: "callback" | "loopback" | "none"; origin?: string; why: string };
 /** A module's declared sign-in, as phase 3a's registry holds it, with its `Route` for the current exposure. */
-export type SigninDecl = { id: string; label: string; callbackPath: string; mode: "redirect" | "device" | "qr" | "none"; offer?: boolean; route: SigninRoute };
+export type SigninDecl = { id: string; label: string; callbackPath: string; mode: "redirect" | "device" | "qr" | "none"; offer?: boolean; /** A qr sign-in that can also link by a code typed in the vendor's app. */ phone?: boolean; route: SigninRoute };
 export type ConnectionDecl = {
   name: string;
   module: string;
@@ -124,7 +124,7 @@ export type ConnectionDeps = {
   store: Store;
   settings: Pick<Settings, "read" | "checkSecret">;
   /** 3a's sign-in for the module host's workspace; absent (no module host), a module connection refuses `not_wired`. */
-  signin?: Pick<Signin, "start" | "check" | "disconnect">;
+  signin?: Pick<Signin, "start" | "check" | "disconnect" | "pairStatus" | "submit" | "cancel">;
   /** Code pairing for an attesting connection (the module host's). */
   pairing?: Pairing;
   connections: ConnectionsPort;
@@ -166,7 +166,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       accounts: j.row.accounts,
       connectedAt: j.row.connected_at?.toISOString() ?? null,
       lastOkAt: j.row.last_ok_at?.toISOString() ?? null,
-      signin: decl?.signin ? { id: decl.signin.id, mode: decl.signin.mode, offer: decl.signin.offer ?? false } : null,
+      signin: decl?.signin ? { id: decl.signin.id, mode: decl.signin.mode, offer: decl.signin.offer ?? false, phone: decl.signin.phone ?? false } : null,
       setup: decl?.setup ?? null,
       bulkIngest: j.bulk,
     };
@@ -224,8 +224,12 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       if (id === "chatgpt" || id === "claude") return d.provider ? d.provider.connect(ctx.ws, id) : notWired("plan sign-in");
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
       if (!d.signin) return notWired("sign-in");
-      const r = await d.signin.start(id, { host: new URL(ctx.req.url).host, returnTo: ctx.input.returnTo, ...(ctx.input.account ? { account: ctx.input.account } : {}) });
-      return "kind" in r ? r : "url" in r ? { url: r.url } : { device: r.device };
+      const r = await d.signin.start(id, { host: new URL(ctx.req.url).host, returnTo: ctx.input.returnTo, ...(ctx.input.account ? { account: ctx.input.account } : {}), ...(ctx.input.phone ? { phone: ctx.input.phone } : {}) });
+      if ("kind" in r) return r;
+      if ("url" in r) return { url: r.url };
+      if ("device" in r) return { device: r.device };
+      const { expires_in: seconds, interval, ...step } = r.pair;
+      return { pair: { ...step, ...(seconds ? { expiresAt: Date.now() + seconds * 1000 } : {}), ...(interval ? { interval } : {}) } };
     },
   });
 
@@ -263,6 +267,47 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const { rows } = await store.pool.query("select status, problem from core.connections where workspace_id = $1 and name = $2", [ctx.ws, id]);
       const row = z.object({ status: z.string(), problem: z.string().nullable() }).parse(rows[0]);
       return { state: "checked" as const, status: row.status, problem: row.problem };
+    },
+  });
+
+  // An adapter's pairing in progress. Reading it records the account once linked; a login code or password passes through
+  // `submit` to the adapter and is neither stored nor echoed (the answer is `{ ok }`).
+  const pairState = route({
+    method: "GET",
+    path: "/api/connections/:id/pair",
+    auth: "session",
+    input: NoInput,
+    output: PairState,
+    async handle(ctx) {
+      if (!(await owner(ctx))) return noOwner;
+      if (!d.signin) return notWired("sign-in");
+      return d.signin.pairStatus(ctx.params.id ?? "");
+    },
+  });
+
+  const pairSubmit = route({
+    method: "POST",
+    path: "/api/connections/:id/pair/submit",
+    auth: "session",
+    input: PairSubmit,
+    output: Ok,
+    async handle(ctx) {
+      if (!(await owner(ctx))) return noOwner;
+      if (!d.signin) return notWired("sign-in");
+      return d.signin.submit(ctx.params.id ?? "", ctx.input.value);
+    },
+  });
+
+  const pairCancel = route({
+    method: "POST",
+    path: "/api/connections/:id/pair/cancel",
+    auth: "session",
+    input: NoInput,
+    output: Ok,
+    async handle(ctx) {
+      if (!(await owner(ctx))) return noOwner;
+      if (!d.signin) return notWired("sign-in");
+      return d.signin.cancel(ctx.params.id ?? "");
     },
   });
 
@@ -361,5 +406,5 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     },
   });
 
-  return [list, banner, flows, step, secret, signins, connect, disconnect, test, ingest, pair];
+  return [list, banner, flows, step, secret, signins, connect, disconnect, test, pairState, pairSubmit, pairCancel, ingest, pair];
 }

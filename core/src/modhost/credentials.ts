@@ -176,7 +176,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     const c = connOf(connection);
     if (!c) return undefined;
     const auth = authOf(c);
-    if (auth === "none" || "pairing" in auth) return undefined;
+    if (auth === "none") return undefined;
     const name = await resolve(connection, account);
     if (!name) return undefined;
     let t = read(connection, name);
@@ -240,7 +240,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       // No loaded module serves it: nothing can use its tokens.
       if (!c) return true;
       const auth = authOf(c);
-      if (auth === "none" || "pairing" in auth) return false;
+      if (auth === "none") return false;
       const account = await resolve(connection);
       const t = account ? read(connection, account) : undefined;
       return !t || !bound(connection, t);
