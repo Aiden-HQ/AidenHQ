@@ -15,7 +15,7 @@ import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { validZone } from "../schedule/index.ts";
 import { importBody } from "../cutover/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
-import { appCode, checkResult, CODE, codePush, githubPulls, ownerTickets, PublishArgs, publishRefusal, repoRefusal, codeSession, gitCache, localChanges, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type AgentCalls, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type GitCache, type SessionHarness } from "../sandbox/index.ts";
+import { appCode, checkResult, CODE, codePush, githubPulls, ownerTickets, PublishArgs, publishRefusal, repoRefusal, codeSession, gitCache, localChanges, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, securityPrsOpen, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type AgentCalls, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type GitCache, type SessionHarness } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, boxAttempt, startConsumer, startScheduler, taskWaits, type AttemptBody, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
@@ -32,7 +32,7 @@ import { startModuleConvergence } from "./modules-live.ts";
 import { declsOf, seedProviders, setupFlows, startBoard, type BoardOpts, type OwnerUpdates } from "./board.ts";
 import { boxAppSessions } from "./app-sessions.ts";
 import { bindBoxOps } from "./box-ops.ts";
-import { bindCodeHostFns, bindRepairFn, moduleFacts, securityPrsFrom } from "./codehost.ts";
+import { bindCodeHostFns, bindRepairFn, moduleFacts, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
 import { bindCheckFns, bindLocalRepoFns, type Checks } from "./checks.ts";
 import { registerRunnerOps, startCiRunners } from "./ci-runners.ts";
 
@@ -46,7 +46,7 @@ export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app
 export { launcherApps, launcherClient, launcherJobs } from "../sandbox/index.ts";
 export { hostSources, workerSourceCalls, type DeclHost } from "./sources.ts";
 export { boxAppSessions } from "./app-sessions.ts";
-export { moduleFacts, securityPrsFrom } from "./codehost.ts";
+export { moduleFacts, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
 export { bindCheckFns, bindLocalRepoFns, recipeOf, type Checks } from "./checks.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
@@ -309,7 +309,7 @@ export async function startCore(
     sb && git && launcher
       ? codeSession({ store, codeHost: sb.codeHost, git, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, limits, launcher, boxUrl: sb.launcher.boxUrl, baseImage: sb.image, now, ...(sb.harness ? { harness: sb.harness } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) })
       : undefined;
-  const loop = deps.loop?.({ store, billing, ...(host ? { host: { modules: host.loaded, skills: host.skills, setupGuide: (module) => setupGuide({ flows: (m) => setupFlows(host, m), connection: (m) => declsOf(host.registry.modules.values(), boardHttps ? new URL(boardHttps) : undefined).find((c) => c.module === m && c.signin)?.name, status: host.signin.status }, module, new URL(deps.board?.origin ?? "http://localhost").host) } } : {}), ...(code ? { code } : {}) });
+  const loop = deps.loop?.({ store, billing, ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, setupGuide: (module) => setupGuide({ flows: (m) => setupFlows(host, m), connection: (m) => declsOf(host.registry.modules.values(), boardHttps ? new URL(boardHttps) : undefined).find((c) => c.module === m && c.signin)?.name, status: host.signin.status }, module, new URL(deps.board?.origin ?? "http://localhost").host) } } : {}), ...(code ? { code } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
   // An imported write's self-task runs its obligation, every other task the loop.
@@ -536,6 +536,11 @@ export async function startCore(
                 return f ? dirname(f) : undefined;
               }),
             image: sb.image,
+            scanScope: async (repo) => {
+              const product = sb.publish?.productRepo?.();
+              if (!product) return { scanProduct: false, productRepo: false };
+              return { scanProduct: securityPrsOpen(product, await securityPrsKnown(host, sb.publish?.securityPrs ?? (() => undefined))(product), sb.scope.agentsOrgs()), productRepo: product.toLowerCase() === repo.toLowerCase() };
+            },
             git,
             // Empty when the vault has none: the check then ends with no receipt, said loudly.
             receiptSecret: () => {

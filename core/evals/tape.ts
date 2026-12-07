@@ -428,6 +428,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     models: d.models,
     prompts: loadPrompts(PROMPTS_DIR),
     skills: () => d.skills,
+    guides: () => new Map(),
     facts: () => ({ ownerName: o.ownerName, timezone: "Asia/Dubai", timeFormat: "12h", agentsOrgs: [] }),
     modules: () => [...(d.modules ?? [])],
     attests: () => false,

@@ -59,6 +59,7 @@ export async function loopWorld(
     models,
     prompts: loadPrompts(PROMPTS_DIR),
     skills: () => o.skills ?? new Map(),
+    guides: () => new Map(),
     facts: () => ({ ownerName: "Owner", timezone: "Asia/Dubai", timeFormat: "12h", agentsOrgs: [] }),
     modules: () => [],
     attests: (c) => c === "attesting",
@@ -76,7 +77,7 @@ export async function loopWorld(
     read: async (_ref, c) => (o.reads ? o.reads(c) : { kind: "ok", result: `read ${c.connection}.${c.tool}` }),
   };
   const w = await world({
-    loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}) } } : {}) }),
+    loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), guides: () => new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}) } } : {}) }),
     tools,
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),

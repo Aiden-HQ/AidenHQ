@@ -50,6 +50,8 @@ export type AppsHost = {
 };
 
 const NAME = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
+// An app, or one of its pull request previews (app-previews.ts), to look at.
+const SEEN = z.union([NAME, z.string().max(40).regex(/^[a-z][a-z0-9-]*-pr-[1-9][0-9]*$/)]);
 const IMAGE = AppSpec.shape.image;
 // What the app's list shows of its declaration (the page's Details).
 const Listed = z.object({
@@ -417,24 +419,26 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   const viewer = async (call: LiveCall, name: string, gen?: number) => {
     const who = await callerOf(call);
     if (who.app !== undefined && who.app !== name) throw new HostRefused(`app ${who.app} looks only at itself, not at app ${name}`);
+    // A pull request preview (app-previews.ts) is looked at as its parent's declaration at its own address.
     const { rows } = await d.store.pool.query(
-      `select a.decl, a.address from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
-       where a.workspace_id = $1 and a.name = $2 and a.enabled`,
+      `select a.name, a.decl, case when p.name is null then a.address else p.address end as address from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+         left join core.app_previews p on p.workspace_id = a.workspace_id and p.app = a.name and p.name = $2
+       where a.workspace_id = $1 and (a.name = $2 or p.name is not null) and a.enabled`,
       [d.ws, name],
     );
     if (!rows[0]) throw new HostRefused(`no enabled app ${name}: app_list names them`);
     const candidate = gen === undefined ? undefined : await d.port.status(name);
     const mine = candidate && candidate.gen === gen && candidate.state === "running" ? candidate : undefined;
     const address = gen === undefined ? z.string().nullable().parse(rows[0].address) : (mine?.address ?? null);
-    return { status: gen === undefined ? undefined : (mine ?? null), key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional(), checks: z.object({ render: z.array(z.string()).optional(), agent: z.array(z.string()).optional() }).optional() }).parse(rows[0].decl), address };
+    return { app: String(rows[0].name), status: gen === undefined ? undefined : (mine ?? null), key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional(), checks: z.object({ render: z.array(z.string()).optional(), agent: z.array(z.string()).optional() }).optional() }).parse(rows[0].decl), address };
   };
   // What a page check plans from: whether the app runs healthy, where its health answers, whether people open it, its agent API's paths.
-  add("apps.facts", z.strictObject({ name: NAME, gen: z.number().int().positive().optional() }), async (call, a) => {
+  add("apps.facts", z.strictObject({ name: SEEN, gen: z.number().int().positive().optional() }), async (call, a) => {
     const v = await viewer(call, a.name, a.gen);
     // One read of the generation: for a candidate, the same status says whether it runs and whether it is healthy.
     const s = v.status !== undefined ? v.status : await d.port.status(a.name);
     // An app the owner gave a shared hostname is opened by people as an exposed one is: the gate serves it from core.app_access.
-    const shared = (await d.store.pool.query("select 1 from core.app_access where workspace_id = $1 and app = $2 and host is not null", [d.ws, a.name])).rows.length > 0;
+    const shared = (await d.store.pool.query("select 1 from core.app_access where workspace_id = $1 and app = $2 and host is not null", [d.ws, v.app])).rows.length > 0;
     return { name: a.name, agent_declared: v.decl.checks?.agent !== undefined, renders: d.jobs !== undefined && d.renderImage !== undefined, running: v.address !== null, healthy: s?.healthy === true, state: s?.state ?? null, health_path: v.decl.health?.url ? healthOf(v.decl).health : null, expose: v.decl.expose === true || shared, api_paths: v.decl.api?.paths ?? [], render_paths: v.decl.checks?.render ?? null };
   });
   // One page render (or page probe) in the computer image: the module's script on the app's own network, signed in as a
@@ -485,7 +489,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     input: z.record(z.string(), z.unknown()),
     timeout_s: z.number().int().min(5).max(120),
     wait_until: z.number().int().positive().optional(),
-    target: z.union([z.strictObject({ app: NAME, path: z.string().max(2000), gen: z.number().int().positive().optional() }), z.strictObject({ url: z.string() })]),
+    target: z.union([z.strictObject({ app: SEEN, path: z.string().max(2000), gen: z.number().int().positive().optional() }), z.strictObject({ url: z.string() })]),
   });
   add("apps.render", Render, async (call, a) => {
     if (!d.jobs || !d.renderImage) throw new HostRefused("this install renders no pages: it has no computer image");

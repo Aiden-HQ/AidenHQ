@@ -201,8 +201,8 @@ ${fence(r.reply, "answer")}`);
   }),
   task_get: coreTool({
     access: "read", fenced: true, status: true,
-    text: "A task by number (this task when omitted): its title, status, the task it is part of, its body and latest comments, each with its id and who wrote it.",
-    schema: z.object({ task: Num.optional() }),
+    text: "A task by number (this task when omitted): its title, status, the task it is part of, its body and latest comments (the latest 10, or `limit` of them, at most 100; the oldest drop first when the reply would pass about 14,000 characters), each with its id and who wrote it.",
+    schema: z.object({ task: Num.optional(), limit: z.number().int().min(1).max(100).optional() }),
     run: async ({ a, ws, read }, p) => {
       const out = await read(async (tx) => {
         const { rows } = await tx.query(
@@ -217,8 +217,8 @@ ${fence(r.reply, "answer")}`);
         if (!rows[0]) return null;
         const c = await tx.query(
           `select c.id, c.author, c.authority, c.body, g.key as agent from core.comments c left join core.agents g on g.workspace_id = c.workspace_id and g.id::text = c.author->>'agent'
-           where c.workspace_id = $1 and c.task_id = $2 order by c.at desc, c.id desc limit 10`,
-          [ws, rows[0].id],
+           where c.workspace_id = $1 and c.task_id = $2 order by c.at desc, c.id desc limit $3`,
+          [ws, rows[0].id, p.limit ?? 10],
         );
         // Who wrote each comment, as the core knows it: the task's assignee, another agent by key, the owner, or the source it came from.
         const who = (r: Record<string, unknown>) => {
@@ -237,7 +237,15 @@ ${fence(r.reply, "answer")}`);
       });
       const t = z.object({ head: z.string(), body: z.string(), comments: z.array(z.string()) }).nullable().parse(out);
       if (!t) return error("unknown_task", `no task #${p.task}`);
-      return ok([t.head, t.body, ...t.comments.map((c) => `---\n${c}`)].join("\n\n"));
+      // The newest comments win the reply budget: older ones drop first, never the latest.
+      let room = 14_000 - t.head.length - t.body.length;
+      const kept: string[] = [];
+      for (const c of [...t.comments].reverse()) {
+        room -= c.length + 6;
+        if (room < 0 && kept.length) break;
+        kept.push(c);
+      }
+      return ok([t.head, t.body, ...kept.reverse().map((c) => `---\n${c}`)].join("\n\n"));
     },
   }),
   task_search: coreTool({
