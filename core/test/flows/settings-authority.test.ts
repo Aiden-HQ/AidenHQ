@@ -354,6 +354,15 @@ test("an agent's title or description change applies at once with no review or c
   expect((await x.q("select title, description from core.agents where id = $1", [agent]))[0]).toEqual({ title: "Old title", description: "Old routing text." });
 });
 
+test("the first title or description save on an agent with none can be undone to blank", async () => {
+  const { x } = await open();
+  const agent = await x.agent("made");
+  await x.s.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "agent", agent, field: "description" }, value: "Triages mail.", base: 0 }], "board");
+  const [rev] = await x.q("select id from core.revisions");
+  expect(await x.s.undo(x.ws, rev.id, x.ownerId)).toMatchObject({ rev: expect.any(Object) });
+  expect((await x.q("select description from core.agents where id = $1", [agent]))[0]?.description).toBe("");
+});
+
 test("record_decision merges one line", async () => {
   const { x } = await open();
   const aiden = await agentWith(x);

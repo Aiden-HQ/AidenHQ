@@ -19,6 +19,13 @@ test("maskSecrets keeps code-like references and masks a key", () => {
   for (const kept of ["token: ${process.env.GITHUB_TOKEN}", "password: <your-password-here>", "api_key: config.apiKey"]) expect(maskSecrets(kept)).toBe(kept);
 });
 
+test("a long hyphenated paste with credential words is masked in linear time", () => {
+  const t = Date.now();
+  maskSecrets("token-secret-".repeat(1000));
+  expect(Date.now() - t).toBeLessThan(500);
+  expect(maskSecrets(`"api_key": "0123456789abcdef0123" and AWS_SECRET_ACCESS_KEY=ABCDEFGHIJKLMNOPQRSTUV`)).toBe(`"api_key": "${MASK}" and AWS_SECRET_ACCESS_KEY=${MASK}`);
+});
+
 test("a key the owner types is stored masked at every entry point", async () => {
   const x = (w = await boardWorld());
   const agent = await x.agent("aiden");

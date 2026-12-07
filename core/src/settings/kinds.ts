@@ -135,7 +135,8 @@ const agentText = (field: AgentTextField) =>
   z
     .string()
     .superRefine((v, c) => {
-      const why = agentTextProblem(field, v);
+      // Blank is accepted so Undo can restore the empty text an agent made by hand started with; the Board's editor never sends it.
+      const why = v.trim() ? agentTextProblem(field, v) : null;
       if (why) c.addIssue({ code: "custom", message: why });
     })
     .transform((v) => v.trim());

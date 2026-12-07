@@ -88,12 +88,15 @@ function Described({ page, live }: { page: AgentPage; live: ReturnType<typeof us
   const rows = DESCRIBED.map((d) => ({ ...d, row: field(page, d.field) }));
   const current = (r: SettingRow | undefined) => (typeof r?.value === "string" ? r.value : "");
   const [draft, setDraft] = useState<Record<string, string>>(() => Object.fromEntries(rows.map((r) => [r.field, current(r.row)])));
-  // What the page now holds replaces a draft that was not touched (after a save, an undo or a change from elsewhere).
-  const seen = rows.map((r) => `${r.row?.rev ?? 0}:${current(r.row)}`).join("\n");
-  const [shown, setShown] = useState(seen);
+  // What the page now holds for a field replaces that field's draft (after a save, an undo or a change from elsewhere); the other
+  // field's unsaved edit is kept.
+  const [shown, setShown] = useState<Record<string, string>>(() => Object.fromEntries(rows.map((r) => [r.field, `${r.row?.rev ?? 0}:${current(r.row)}`])));
   useEffect(() => {
-    if (seen !== shown) (setShown(seen), setDraft(Object.fromEntries(rows.map((r) => [r.field, current(r.row)]))));
-  }, [seen, shown, rows]);
+    const changed = rows.filter((r) => shown[r.field] !== `${r.row?.rev ?? 0}:${current(r.row)}`);
+    if (!changed.length) return;
+    setShown((p) => ({ ...p, ...Object.fromEntries(changed.map((r) => [r.field, `${r.row?.rev ?? 0}:${current(r.row)}`])) }));
+    setDraft((p) => ({ ...p, ...Object.fromEntries(changed.map((r) => [r.field, current(r.row)])) }));
+  }, [rows, shown]);
   if (rows.some((r) => !r.row)) return null;
   const dirty = rows.filter((r) => draft[r.field] !== current(r.row));
   const bad = dirty.map((r) => problem(draft[r.field] ?? "", r.max)).find(Boolean);

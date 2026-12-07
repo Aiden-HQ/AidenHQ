@@ -231,7 +231,6 @@ export function createBody(d: BodyDeps): AttemptBody {
               if (c.kind === "run" && c.tool.access === "read" && !isCodeSession(c.tool)) progress.read(`${c.tool.connection}.${c.tool.tool}`, c.args);
               // A write moves the run only when it was accepted: a refused or failed one is no progress.
               let moved = false;
-              if (c.kind === "run" && !(c.tool.connection === "core" && STATUS_CALLS.has(c.tool.tool))) worked = true;
               if (c.kind === "reject") output = `error: ${c.why}: ${c.detail}`;
               else if (c.tool.connection === "core" && isLocalCore(c.tool.tool)) {
                 const r = await beating(a, d.heartbeatMs, d.log, () => runCore(env, name, c.tool.tool, c.args));
@@ -257,6 +256,8 @@ export function createBody(d: BodyDeps): AttemptBody {
                 moved = r.kind === "ok" || r.kind === "unknown";
                 output = resultText(r, c.tool);
               }
+              // Work is a call that went through, never a refused one, and never the run's own status calls.
+              if (moved && c.kind === "run" && !(c.tool.connection === "core" && STATUS_CALLS.has(c.tool.tool))) worked = true;
               if (moved && c.kind === "run" && (c.tool.access !== "read" || isCodeSession(c.tool))) progress.wrote(`${c.tool.connection}.${c.tool.tool}`);
               input.push({ type: "function_call_output", call_id: c.id, output });
             }

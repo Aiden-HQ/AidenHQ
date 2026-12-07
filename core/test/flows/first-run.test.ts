@@ -125,10 +125,10 @@ test("a bound email is shown and refuses any other email", async () => {
 
 test("the name given at install is carried to the state answer, and the account takes an edited one", async () => {
   w = await setup();
-  const token = await w.link({ email: "me@example.com", name: "  Mudit Gupta " });
-  expect((await w.call("GET", "/v1/firstrun/state", { token })).body).toMatchObject({ step: "account", email: "me@example.com", name: "Mudit Gupta" });
-  expect((await w.account(token, { email: "me@example.com", name: "Mudit G." })).status).toBe(200);
-  expect((await w.db.owner.pool.query("select name from core.users where role = 'owner'")).rows[0]?.name).toBe("Mudit G.");
+  const token = await w.link({ email: "me@example.com", name: "  Alex Doe " });
+  expect((await w.call("GET", "/v1/firstrun/state", { token })).body).toMatchObject({ step: "account", email: "me@example.com", name: "Alex Doe" });
+  expect((await w.account(token, { email: "me@example.com", name: "Alex D." })).status).toBe(200);
+  expect((await w.db.owner.pool.query("select name from core.users where role = 'owner'")).rows[0]?.name).toBe("Alex D.");
   // A link with no name says so.
   expect((await w.call("GET", "/v1/firstrun/state", { token: await w.link({}) })).body.name).toBeNull();
 });
@@ -272,9 +272,9 @@ test("aidenhq setup-link prints a path that opens first run, binds an email, and
   const t2 = new URL(`http://x${bound.out}`).searchParams.get("token") ?? "";
   expect((await w.account(t2, { email: "other@example.com" })).body.code).toBe("email_bound");
   // The install-given name rides the link to the state answer.
-  const named = await cli(w.db, ["setup-link", "--email", "me@example.com", "--name", "Mudit Gupta"]);
+  const named = await cli(w.db, ["setup-link", "--email", "me@example.com", "--name", "Alex Doe"]);
   const t3 = new URL(`http://x${named.out}`).searchParams.get("token") ?? "";
-  expect((await w.call("GET", "/v1/firstrun/state", { token: t3 })).body.name).toBe("Mudit Gupta");
+  expect((await w.call("GET", "/v1/firstrun/state", { token: t3 })).body.name).toBe("Alex Doe");
   const raw = "one-click-raw-token-0123456789";
   const hashed = await cli(w.db, ["setup-link", "--hash", hashToken(raw)]);
   expect([hashed.code, hashed.out]).toEqual([0, "stored"]);

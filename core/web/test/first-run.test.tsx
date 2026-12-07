@@ -53,14 +53,14 @@ const submit = async () => {
 };
 
 it("starts the Name field with the name given at install, which can still be changed", async () => {
-  const calls = server({ state: { status: 200, body: { step: "account", email: "me@example.com", name: "Mudit Gupta" } } });
+  const calls = server({ state: { status: 200, body: { step: "account", email: "me@example.com", name: "Alex Doe" } } });
   await mount();
   const field = () => ([...el.querySelectorAll("label")].find((l) => l.textContent === "Your name")?.control as HTMLInputElement).value;
-  expect(field()).toBe("Mudit Gupta");
-  await type("Your name", "Mudit G.");
+  expect(field()).toBe("Alex Doe");
+  await type("Your name", "Alex D.");
   await type("Password", "correct horse battery");
   await submit();
-  expect(calls.find((c) => c.path === "/v1/firstrun/account")?.body).toMatchObject({ email: "me@example.com", name: "Mudit G." });
+  expect(calls.find((c) => c.path === "/v1/firstrun/account")?.body).toMatchObject({ email: "me@example.com", name: "Alex D." });
 });
 
 it("walks the account, the authenticator and the model key, with one primary button each", async () => {
