@@ -14,8 +14,8 @@ export type CommentsAsk = { since: string; author?: string | undefined; ignore?:
 export type OpenItem = { id: string; kind: "thread" | "comment"; author: string; path?: string; line?: number };
 
 const MEMBERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
-/** Ship's report comment: signed like any AidenHQ text, but posted at hand-off, so it answers nothing. */
-const REPORT_MARK = "<!-- aidenhq-ship -->";
+/** Ship's notes (its status, a quiet reminder, closing words): signed like any AidenHQ text, but they answer nothing. */
+const REPORT_MARK = /^<!-- aidenhq-ship(?:-quiet|-closed)? -->/;
 const MAX_PAGES = 10;
 // A command, not an ask: a slash command (`/ship`) or one to AidenHQ's code review (`aiden review`, `aiden recheck`).
 const COMMAND = /^\s*(\/|aiden\s+(review|recheck)\b)/i;
@@ -102,12 +102,12 @@ export async function openMemberComments(gh: GitHub, ctx: HostApi, owner: string
     items.push({ id: `thread:${t.id}:${latest.fullDatabaseId}`, kind: "thread", author: first.author?.login ?? "", ...(t.path ? { path: t.path } : {}), ...(t.line ? { line: t.line } : {}) });
   }
   // A member's signed comment answers the comments whose ids it cites (one reply may answer a batch), never the others.
-  const answers = comments.filter((c) => signed(c.body ?? "") && !(c.body ?? "").includes(REPORT_MARK) && member(c)).map((c) => ({ at: instant(c.createdAt), body: c.body ?? "" }));
+  const answers = comments.filter((c) => signed(c.body ?? "") && !REPORT_MARK.test(c.body ?? "") && member(c)).map((c) => ({ at: instant(c.createdAt), body: c.body ?? "" }));
   for (const c of comments) {
     const body = c.body ?? "";
     const at = instant(c.createdAt);
     if (at <= since || (ask.author && c.author?.login.toLowerCase() === ask.author.toLowerCase())) continue;
-    if (COMMAND.test(body) || signed(body) || body.includes(REPORT_MARK) || !member(c)) continue;
+    if (COMMAND.test(body) || signed(body) || REPORT_MARK.test(body) || !member(c)) continue;
     const cite = new RegExp(`(^|\\D)${c.fullDatabaseId}:`);
     if (answers.some((a) => a.at > at && cite.test(a.body))) continue;
     items.push({ id: `comment:${c.fullDatabaseId}`, kind: "comment", author: c.author?.login ?? "" });

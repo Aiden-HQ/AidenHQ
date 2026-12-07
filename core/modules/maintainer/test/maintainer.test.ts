@@ -1,4 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { parseManifest, z } from "@aidenhq/core-sdk";
+import { parse } from "yaml";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { admit } from "../src/rules.ts";
 import { applyChange } from "../src/tools.ts";
@@ -54,6 +57,42 @@ test("new issues are triaged by repo and number only, and an outside author past
   expect(await deliver(h, [ev("issues.opened", { number: 5, state: "open" }, { author: "x", labels: ["agent-fix"] })])).toEqual([]);
 });
 
+test("a reopen or a trusted relabel of an issue with an open fix task files nothing new", async () => {
+  h = await maintainerWorld();
+  const fix = (n: number) => ev("issues.labeled", { number: n, label: "agent-fix" });
+  expect(await deliver(h, [fix(7)])).toHaveLength(1);
+  // The label removed and added again, a close and a reopen (which reads the labels afresh), the build label twice: one task each.
+  // (The stand-in trusts every label of an odd issue, so a reopen reads all three labels; only fix tasks are counted here.)
+  type Filed = { markers: string[] }[];
+  const only = (e: unknown, prefix: string) => (e as Filed).filter((x) => x.markers[0]?.startsWith(prefix));
+  const fixes = (e: unknown) => only(e, "maintainer-issue:");
+  const again = await deliver(h, [ev("issues.unlabeled", { number: 7, label: "agent-fix" }), fix(7), ev("issues.closed", { number: 7, state_reason: "completed" }), ev("issues.reopened", { number: 7 })]);
+  expect(fixes(again)).toEqual([]);
+  const build = ev("issues.labeled", { number: 9, label: "agent-build" });
+  expect(only(await deliver(h, [build, { ...build, position: "9999" }]), "maintainer-build:")).toHaveLength(1);
+  expect(only(await deliver(h, [ev("issues.reopened", { number: 9 })]), "maintainer-build:")).toEqual([]);
+  // Approving edited text is a relabel: the label off and on again files a fresh build task.
+  expect(only(await deliver(h, [ev("issues.unlabeled", { number: 9, label: "agent-build" }), ev("issues.labeled", { number: 9, label: "agent-build" })]), "maintainer-build:")).toHaveLength(1);
+  // Another issue is its own: the marker is per issue.
+  expect(await deliver(h, [fix(11)])).toHaveLength(1);
+  expect((await rows(h, "select marker from mod_maintainer.filed where marker like 'maintainer-issue:%' order by marker")).map((r) => r.marker)).toEqual(["maintainer-issue:acme/api#11", "maintainer-issue:acme/api#7", "maintainer-issue:acme/api#9"]);
+  // A reopened issue is triaged once, too.
+  const opened = ev("issues.opened", { number: 21, member: false, state: "open" }, { author: "ann" });
+  expect(only(await deliver(h, [opened, ev("issues.closed", { number: 21, state_reason: "completed" }), ev("issues.reopened", { number: 21 }), { ...opened, position: "9998" }]), "maintainer-triage:")).toHaveLength(1);
+});
+
+test("the fleet's own issue past the cap is still triaged, and a forged footer does not make an outsider the fleet", async () => {
+  h = await maintainerWorld();
+  const open = (n: number, author: string, data: Record<string, unknown>) => ev("issues.opened", { number: n, state: "open", ...data }, { author });
+  // The cap is 2: a stranger's two rejected issues close its door.
+  await deliver(h, [open(1, "stranger", { member: false }), open(2, "stranger", { member: false }), ev("issues.closed", { number: 1, state_reason: "not_planned" }), ev("issues.closed", { number: 2, state_reason: "not_planned" })]);
+  // The fleet files as the owner's account: `member` is GitHub's word (write access), not the text's footer, so its issues are never capped.
+  await deliver(h, [open(3, "fleet-bot", { member: true, author_kind: "agent" }), ev("issues.closed", { number: 3, state_reason: "not_planned" }), open(4, "fleet-bot", { member: true, author_kind: "agent" }), ev("issues.closed", { number: 4, state_reason: "not_planned" })]);
+  expect(await deliver(h, [open(5, "fleet-bot", { member: true, author_kind: "agent" })])).toEqual([expect.objectContaining({ markers: ["maintainer-triage:acme/api#5"] })]);
+  // An outsider whose text carries the fleet's footer says author_kind agent and is no member: still capped.
+  expect(await deliver(h, [open(6, "stranger", { member: false, author_kind: "agent" })])).toEqual([]);
+});
+
 test("an event on an unlisted repo files nothing", async () => {
   h = await maintainerWorld();
   const other = { ...ev("issues.labeled", { number: 7, label: "agent-fix" }), body: { resource: "other/repo", kind: "issues.labeled", data: { number: 7, label: "agent-fix" } } };
@@ -75,4 +114,28 @@ test("a repo is added, edited and removed as one typed settings change", () => {
   expect(() => applyChange(added.value, { edits: { repos: { "acme/none": { triage: "off" } } } })).toThrow("add it first");
   expect(() => applyChange(added.value, { edits: { repos: { "acme/api": { colour: "red" } } } })).toThrow("fields are");
   expect(applyChange(added.value, { remove: "acme/web" }).value).toEqual([{ repo: "acme/api", triage: "off" }]);
+  expect(applyChange(added.value, { remove: ["acme/web", "acme/api"] }).value).toEqual([]);
+});
+
+test("the Maintainer page is a served view over tools Maintainer declares and the repos setting it proposes", async () => {
+  h = await maintainerWorld();
+  // The Board registers `page` with its page routes; this world has no Board.
+  h.host.registerOpNamespace("page", z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
+  const r = parseManifest(parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
+  if (!r.ok) throw new Error(JSON.stringify(r));
+  const page = r.manifest.pages?.maintainer;
+  expect(page).toMatchObject({ connection: "maintainer", view: "ui://maintainer/page", settings: ["maintainer_repos"] });
+  const tools = r.manifest.connections?.maintainer?.tools;
+  for (const t of page?.tools ?? []) expect([...(tools?.read ?? []), ...(tools?.write ?? [])]).toContain(t);
+  const served = await h.host.workers.invoke("maintainer", "page:maintainer", {}, 20_000, {});
+  if (!("ok" in served)) throw new Error(served.why);
+  const view = served.value as { contents: { uri: string; mimeType: string; text: string }[] };
+  expect(view.contents[0]).toMatchObject({ uri: "ui://maintainer/page", mimeType: "text/html;profile=mcp-app" });
+  expect(view.contents[0]?.text).toContain("/*kit:css*/");
+  expect(view.contents[0]?.text).toContain("/*kit:js*/");
+  expect("ok" in (await h.host.workers.invoke("maintainer", "page:nope", {}, 20_000, {}))).toBe(false);
+  // The page takes its last edit back (nothing left to change): the proposal clears instead of being refused.
+  const clear = await h.host.workers.invoke("maintainer", "tool:maintainer.maintainer_configure", { edits: { repos: {} } }, 20_000, { bound: { connection: "maintainer", account: "default" } });
+  if (!("ok" in clear)) throw new Error(clear.why);
+  expect(clear.value).toEqual({ changes: [], _aidenhq: { settings_change: [] } });
 });

@@ -11,7 +11,7 @@ import type { SearchPorts } from "./search.ts";
 // Interfaces of phases that have not merged, typed here with their plan's names and faked in tests. Absent, the feature
 // they serve is left out (or refuses `not_wired`), never guessed.
 
-/** The owner's calendar for today, read through the module host (`board.reads` `calendar_today`). */
+/** The owner's calendar for today, read through the module host. */
 export type TodayPort = { today(ws: WorkspaceId, user: UserId): Promise<Today | undefined> };
 
 /** What Home's Get started card shows of connections: the model key, the reach channels and the sources that are connected. */
@@ -40,7 +40,10 @@ export type RegistryPort = { registry(ws: WorkspaceId): Registry | undefined };
 /** The models' catalog (`Models.catalog`): the active provider's models with their prices, `cold` until loaded. */
 export type ModelsPort = { catalog(): { provider: string; models: CatalogModel[] } | "cold" };
 
-export type BoardPorts = { today?: TodayPort; status?: StatusPort; sources?: SourcesPort; pages?: PageKeysPort; search?: SearchPorts; afterSetup?: AfterSetupPort; modules?: RegistryPort; models?: ModelsPort };
+/** The lines modules add to a task's detail (their `board.task_lines` reads); a read that fails is left out. */
+type TaskLinesPort = { lines(ws: WorkspaceId, task: number): Promise<{ id: string; label: string; text: string; tone?: "ok" | "bad" | "warn" }[]> };
+
+export type BoardPorts = { today?: TodayPort; taskLines?: TaskLinesPort; status?: StatusPort; sources?: SourcesPort; pages?: PageKeysPort; search?: SearchPorts; afterSetup?: AfterSetupPort; modules?: RegistryPort; models?: ModelsPort };
 
 /** What `boardRoutes` binds: the store, the settings and write record from `startCore`, the work deps (engine, clock) and the ports. */
 export type BoardDeps = { store: Store; settings: Settings; writes: Writes; work: WorkDeps; ports?: BoardPorts };

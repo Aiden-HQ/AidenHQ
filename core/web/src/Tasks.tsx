@@ -559,7 +559,7 @@ function TaskDrawer({ card, board, t, section, mergeTargets, onClose, onAssign, 
             <Button onClick={() => (onClose(), void t.actions.dismiss(card))}>Dismiss</Button>
           </div>
         )}
-        <dl className="tk-fields">{facts.filter(([, v]) => v).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+        <dl className="tk-fields">{facts.filter(([, v]) => v).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}{issue?.lines.map((l) => <div key={l.id} className="tk-line-row"><dt>{l.label}</dt><dd className={l.tone ? `tk-line ${l.tone}` : undefined}>{l.text}</dd></div>)}</dl>
         {error && <p className="alert">{error}</p>}
         {!issue && !error && <p className="tk-none">Loading…</p>}
         {issue && <TaskBody issue={issue} prefix={prefix} toast={toast} onChanged={() => void load().then(t.reload)} />}

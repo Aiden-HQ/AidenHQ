@@ -17,7 +17,7 @@ type AppNeed = { target: string; permissions: Record<string, Level> };
 const TARGET = /^(?!\.\.?\/)[A-Za-z0-9_.-]{1,100}\/(?!\.\.?$)[A-Za-z0-9_.-]{1,100}$/;
 const whole = (source: string) => new RegExp(`^(?:${source})$`);
 
-/** The target and permission one request needs from the App, or undefined when it names none (it goes as the owner). */
+/** The target and permissions one request needs from the App, or undefined when it names none (it goes as the owner). */
 export function appNeed(c: Connection, method: string, url: URL): AppNeed | undefined {
   if (!c.app || c.transport.kind !== "http") return undefined;
   const base = new URL(c.transport.base);
@@ -27,7 +27,8 @@ export function appNeed(c: Connection, method: string, url: URL): AppNeed | unde
   const target = whole(c.app.target).exec(path)?.[1];
   const route = c.app.routes.find((r) => whole(r.path).test(path));
   if (!target || !route || !TARGET.test(target)) return undefined;
-  return { target, permissions: { [route.permission]: method === "GET" || method === "HEAD" ? "read" : "write" } };
+  const level: Level = method === "GET" || method === "HEAD" ? "read" : "write";
+  return { target, permissions: Object.fromEntries([route.permission].flat().map((p) => [p, level])) };
 }
 
 /** What a whole plan needs: every request on one target with a route, their permissions merged (write wins); else undefined. */

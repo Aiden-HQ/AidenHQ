@@ -185,6 +185,7 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   await seedGrants(c, o.seed, m);
   for (const [key, a] of agents) await checkSkillTools(c, key, a, skills);
   await writeRoutines(c, m, o);
+  await writeTicks(c, m, o);
   await refreshRecipes(c, m);
 }
 
@@ -295,9 +296,9 @@ async function narrowOpen(c: Load, schedule: string, tools: string[]) {
 }
 
 /**
- * A new install timezone for one module's routines that run in it (no zone of their own, or `${settings.timezone}`):
+ * A new install timezone for one module's routines and ticks that run in it (no zone of their own, or `${settings.timezone}`):
  * each of their schedule rows takes the zone through `seed` (an owner-saved zone stays) and, when it moved, runs from now.
- * Nothing else of the module is written.
+ * Its ticks that name no zone take it too. Nothing else of the module is written.
  */
 export async function rezoneRoutines(tx: Tx, ws: WorkspaceId, m: LoadedModule, o: DeclOpts): Promise<void> {
   for (const [rkey, r] of Object.entries(m.manifest.routines ?? {})) {
@@ -310,6 +311,13 @@ export async function rezoneRoutines(tx: Tx, ws: WorkspaceId, m: LoadedModule, o
       const now = z.object({ cron: z.string().nullable(), tz: z.string().nullable() }).parse((await tx.query("select cron, tz from core.schedules where workspace_id = $1 and id = $2", [ws, row.id])).rows[0]);
       await tx.query("update core.schedules set next_at = $3, last_slot = null where workspace_id = $1 and id = $2", [ws, row.id, nextSlot(now.cron, now.tz, o.now())]);
     }
+  }
+  // The module's ticks that name no zone follow the install's too (a tick has no owner-saved zone).
+  for (const [tname, t] of Object.entries(m.manifest.ticks ?? {})) {
+    if (t.timezone !== undefined && t.timezone !== "${settings.timezone}") continue;
+    const row = (await tx.query("select cron, tz from core.module_ticks where workspace_id = $1 and module = $2 and name = $3", [ws, m.name, tname])).rows[0];
+    if (!row || row.tz === o.timezone) continue;
+    await tx.query("update core.module_ticks set tz = $4, next_at = $5 where workspace_id = $1 and module = $2 and name = $3", [ws, m.name, tname, o.timezone, nextSlot(String(row.cron), o.timezone, o.now())]);
   }
 }
 
@@ -389,6 +397,29 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
   }
   await tx.query("delete from core.schedules where workspace_id = $1 and module = $2 and not (key = any($3))", [ws, m.name, keys]);
   await retractRoutineSubscriptions(tx, ws, m.name, events);
+}
+
+/** The module's ticks: one schedule line each, run from now when a line or zone changes, missed slots never owed. */
+async function writeTicks(c: Load, m: LoadedModule, o: DeclOpts) {
+  const { tx, ws } = c;
+  const names: string[] = [];
+  for (const [tname, t] of Object.entries(m.manifest.ticks ?? {})) {
+    const at = `tick ${tname}`;
+    const p = parseSchedule(t.schedule, "24h");
+    if (isRefusal(p)) return refuse(`${at}: ${refusalText(p)}`);
+    if (p.crons.length !== 1) refuse(`${at}: a tick has one schedule line`);
+    const cron = p.crons[0] ?? refuse(`${at}: a tick has one schedule line`);
+    if (!validCron(cron)) refuse(`${at}: the scheduler can't run ${cron}`);
+    const tz = zoneOf(t.timezone, o, at);
+    names.push(tname);
+    await tx.query(
+      `insert into core.module_ticks (workspace_id, module, name, cron, tz, next_at) values ($1, $2, $3, $4, $5, $6)
+       on conflict (workspace_id, module, name) do update set cron = excluded.cron, tz = excluded.tz,
+         next_at = case when core.module_ticks.cron = excluded.cron and core.module_ticks.tz = excluded.tz then core.module_ticks.next_at else excluded.next_at end`,
+      [ws, m.name, tname, cron, tz, nextSlot(cron, tz, o.now())],
+    );
+  }
+  await tx.query("delete from core.module_ticks where workspace_id = $1 and module = $2 and not (name = any($3))", [ws, m.name, names]);
 }
 
 function routineEvent(raw: Record<string, unknown>, at: string): { filter: Selector; history: boolean } {
@@ -637,9 +668,10 @@ async function checkSkillTools({ tx, ws, all, admitted }: Load, key: string, a: 
   }
 }
 
-/** Retracts what a refused or removed module declared: its routines, prompts, labels and contributions; its agents stop. */
+/** Retracts what a refused or removed module declared: its routines, ticks, prompts, labels and contributions; its agents stop. */
 export async function retractDeclarations(tx: Tx, ws: WorkspaceId, module: string) {
   await tx.query("delete from core.schedules where workspace_id = $1 and module = $2", [ws, module]);
+  await tx.query("delete from core.module_ticks where workspace_id = $1 and module = $2", [ws, module]);
   await tx.query("delete from core.module_prompts where workspace_id = $1 and module = $2", [ws, module]);
   await tx.query("delete from core.module_labels where workspace_id = $1 and module = $2", [ws, module]);
   await tx.query("delete from core.module_contributions where workspace_id = $1 and contributor = $2", [ws, module]);
