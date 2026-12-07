@@ -175,9 +175,11 @@ describe("deploy engine", () => {
   // not the app's: the deploy is neither failed nor passed, no deploy_failed incident follows, and the rollback target is
   // not accepted as healthy on a probe that proved nothing.
   it("a platform-faulted identity probe records unknown, opens no incident, and does not leave the unverified commit serving", async () => {
-    let faulted = false;
+    // The fault is the platform's and transient: it hits v3's probe, and v2's re-probe after the restore answers normally.
+    let faulted = false, calls = 0;
     const r0 = setup(["v1", "v2", "v3"], undefined, async () => {
       if (!faulted) return probeResult("identity", "/", []);
+      if (++calls > 1) return probeResult("identity", "/", []); // the restore's re-probe answers; v3's own probe faulted
       throw new PlatformFault("the identity probe couldn't run: docker ps failed: empty stdout");
     });
     // Two healthy commits go out, then the platform's gate breaks and a third (v3) deploys on top.
@@ -206,6 +208,7 @@ describe("deploy engine", () => {
     // disqualified. Nothing is recorded healthy for it. (Stop v2 first so the rollback targets v1, whose own deploy passed
     // the gate but whose probe now can't run.)
     r0.st.running = "";
+    calls = 0; // the platform's probe fails again for this rollback
     const back = await r0.engine.rollback(app(), { by: "t" });
     expect(back.status).toBe("failed");
     expect(back.stopped).toBeUndefined(); // the stop confirmed; `stopped` carries only a failed teardown
@@ -218,6 +221,24 @@ describe("deploy engine", () => {
 
   // A rollback target recorded healthy before the identity gate existed carries no `gate`: health alone must not restore it
   // into service when the new revision's probe faults. Nothing unverified runs; nothing verified is recorded for it.
+  it("a platform fault that persists stops everything and withholds the routes", async () => {
+    let faulted = false;
+    const r0 = setup(["v1", "v2"], undefined, async () => {
+      if (faulted) throw new PlatformFault("the identity probe couldn't run: docker ps failed: empty stdout");
+      return probeResult("identity", "/", []);
+    });
+    await r0.engine.deploy(app(), { sha: "v1", by: "t" });
+    faulted = true;
+    const r = await r0.engine.deploy(app(), { sha: "v2", by: "t" });
+    // The restore cannot be verified either: nothing stays up, no incident, routes withheld.
+    expect(r).toMatchObject({ sha: "v2", status: "unknown" });
+    expect(r.previous).toBeUndefined();
+    expect(r0.store.running("demo")).toBeUndefined();
+    expect(r0.store.openIncident("demo")).toBeUndefined();
+    expect(r0.store.withheld("demo")).toBe(GATE_PENDING);
+    expect(r0.store.publishable("demo")).toBe(false);
+  });
+
   it("a gate fault does not restore a pre-gate healthy record into service", async () => {
     let faulted = false;
     const r0 = setup(["v1", "v2"], undefined, async () => {

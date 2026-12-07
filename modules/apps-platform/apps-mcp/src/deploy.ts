@@ -68,7 +68,7 @@ export interface ProbeOutcome { ok: boolean; ms: number; fault?: string }
  * verified nor failed. It opens no incident, is never a healthy record (no rollback target evidence, no app.deployed), and
  * the next deploy or a re-deploy of the commit checks it again.
  */
-export interface Result { sha: string; status: "healthy" | "rolled_back" | "failed" | "build_failed" | "unknown"; images: string[]; previous?: string; checks?: ProbeResult[]; stopped?: string; gate?: boolean }
+export interface Result { sha: string; status: "healthy" | "rolled_back" | "failed" | "build_failed" | "unknown"; images: string[]; previous?: string; checks?: ProbeResult[]; stopped?: string }
 
 /** Why a refused deploy left the app stopped: its rollback target answers without the platform's sign-in too. */
 export const STOPPED_OPEN = "stopped: answers without the platform's sign-in";
@@ -302,7 +302,7 @@ export function createEngine(d: Deps) {
   }
 
   const record = async (app: App, r: Result, by: string, detail = ""): Promise<number> => {
-    const id = d.store.addDeploy({ app: app.name, sha: r.sha, images_json: JSON.stringify(r.images), by, at: now(), status: r.status, detail, ...(r.status === "healthy" ? { gate: r.gate ? 1 : 0 } : {}) });
+    const id = d.store.addDeploy({ app: app.name, sha: r.sha, images_json: JSON.stringify(r.images), by, at: now(), status: r.status, detail });
     // A healthy record is the proof that what is up is the commit that was checked: serve it again, and re-read the edge
     // now, so a rollback that lifts an earlier teardown hold reports a URL that works rather than one that waits a tick.
     // ignore: the edge is reconciled again on the next tick
@@ -352,21 +352,25 @@ export function createEngine(d: Deps) {
       const gate = next.ok ? identityFault(checks?.find((c) => c.probe === "identity")) : undefined;
       if (next.ok && gate) {
         // Fail closed: an unverified revision doesn't stay up. Withholding its edge routes is not enough, since an app that
-        // `connects` here reaches it on the shared network and a Service still selects it. Restore the previous commit only
-        // when its healthy record shows the identity gate actually passed; otherwise (a first deploy, or a target from before
-        // the gate) stop what runs and withhold the routes. Either way the attempt is recorded `unknown`: the platform's fault,
-        // not the commit's, so no incident.
-        const verified = !!prev?.gate;
-        const back = verified ? await apply(app, prev!.sha).catch(() => undefined) : undefined;
-        const restored = !!back?.built && back.ok;
-        if (!restored) await halt(app);
+        // `connects` here reaches it on the shared network and a Service still selects it. Stop it, and — when a previous
+        // deploy exists — bring it back and *probe it now*: a historical `gate` bit says nothing about the containers a
+        // rebuild just started (a floating base image can change). Only a fresh pass is served; otherwise everything stays
+        // stopped and the routes withheld. Either way the attempt is recorded `unknown`: the platform's fault, not the
+        // commit's, so no incident — and a failed teardown is carried, so the reconcile opens one for what may still run.
+        const back = prev ? await apply(app, prev.sha).catch(() => undefined) : undefined;
+        const backId = back?.built && back.ok ? await identity(app) : undefined;
+        const restored = !!backId && !identityFault(backId) && !hardIdentity(backId).length;
         const r: Result = { sha: next.sha, status: "unknown", images: next.images, checks, ...(restored ? { previous: prev!.sha } : {}) };
+        if (!restored) {
+          const left = await halt(app);
+          if (left) r.stopped = left;
+        }
         if (!restored) if (d.store.withhold(app.name, GATE_PENDING)) await d.expose?.(app).catch(() => {});
-        await record(app, r, o.by, `platform fault: ${gate.what}; ${restored ? `restored ${prev!.sha.slice(0, 8)}, whose recorded deploy passed the gate` : "stopped (no gate-verified deploy to restore), routes withheld until a deploy is recorded healthy"}`);
+        await record(app, r, o.by, `platform fault: ${gate.what}; ${restored ? `restored ${prev!.sha.slice(0, 8)} and probed it again, which passed` : `stopped (nothing verified to restore${r.stopped ? `; ${r.stopped}` : ""}), routes withheld until a deploy is recorded healthy`}`);
         return r;
       }
       if (next.ok) {
-        const r: Result = { sha: next.sha, status: "healthy", images: next.images, checks, gate: true }; // the gate ran and passed
+        const r: Result = { sha: next.sha, status: "healthy", images: next.images, checks };
         const id = await record(app, r, o.by, summary(checks!));
         // ignore: the post-deploy hook is best effort; the deploy is already recorded
         await d.deployed?.(app, { id, sha: r.sha }).catch(() => {});
@@ -413,7 +417,7 @@ export function createEngine(d: Deps) {
       const r: Result = { sha: next.sha, status: !next.built ? "build_failed" : accepted ? "rolled_back" : "failed", images: next.images, ...(accepted || foundOpen ? { previous: prev.sha } : {}), ...(checks ? { checks } : {}), ...(stopped ? { stopped } : {}) };
       const after = foundOpen ? `${foundOpen} (as does the rollback target ${prev.sha.slice(0, 8)})` : faulted ? `rollback target ${prev.sha.slice(0, 8)} could not be verified (the platform's probe couldn't run); stopped` : unconfirmed ? `rollback target ${prev.sha.slice(0, 8)} could not confirm its identity; left running, the next attempt probes it again` : back.ok ? `rolled back to ${prev.sha.slice(0, 8)}` : `rollback to ${prev.sha.slice(0, 8)} also unhealthy`;
       await record(app, r, o.by, stopped ? `${after}; ${next.err ?? ""}` : `${next.err ?? "health check failed"}; ${after}; ${NOTE}`);
-      if (accepted) await record(app, { sha: back.sha, status: "healthy", images: back.images, gate: true }, "auto-rollback"); // the target was just probed and passed
+      if (accepted) await record(app, { sha: back.sha, status: "healthy", images: back.images }, "auto-rollback");
       return r;
     });
   }
@@ -434,12 +438,15 @@ export function createEngine(d: Deps) {
       const next = await apply(app, o.sha);
       const checks = next.built ? await verify(app, next.ok, next.declared) : undefined;
       if (next.ok && checks && failed(checks).length) Object.assign(next, { ok: false, err: summary(checks) });
-      // A gate that couldn't run keeps the route hold (not healthy); next tick neither re-raises nor loops on it.
+      // A gate that couldn't run means nothing verified the new anonymous setting: fail closed like a deploy (the same
+      // commit is not trusted, since the configuration it runs changed), stop it, and keep the route hold. Next tick neither
+      // re-raises nor loops on it (`unknown` is settled); a real deploy probes again.
       const gate = next.ok ? identityFault(checks?.find((c) => c.probe === "identity")) : undefined;
-      const r: Result = { sha: next.sha, status: gate ? "unknown" : next.ok ? "healthy" : next.built ? "failed" : "build_failed", images: next.images, ...(checks ? { checks } : {}) };
+      const left = gate ? await halt(app) : undefined;
+      const r: Result = { sha: next.sha, status: gate ? "unknown" : next.ok ? "healthy" : next.built ? "failed" : "build_failed", images: next.images, ...(checks ? { checks } : {}), ...(left ? { stopped: left } : {}) };
       // What is up now, in words generated here: a failed `up` may have left some of the old containers running.
       const up = next.ok ? "" : `; containers: ${(await containers(app).catch(() => [])).map((c) => `${String(c.Service).replace(/[^\w.-]/g, "").slice(0, 30)} ${String(c.State).replace(/\W/g, "").slice(0, 15)}`).join(", ") || "none"}; routes withheld`;
-      await record(app, r, o.by, `${SAME_COMMIT}; ${gate ? `platform fault: ${gate.what}; routes stay withheld until a deploy is healthy` : next.ok ? summary(checks!) : (next.err ?? "not healthy")}${up}`);
+      await record(app, r, o.by, `${SAME_COMMIT}; ${gate ? `platform fault: ${gate.what}; stopped${left ? ` (${left})` : ""}, routes stay withheld until a deploy is healthy` : next.ok ? summary(checks!) : (next.err ?? "not healthy")}${up}`);
       return r;
     });
   }
@@ -484,13 +491,13 @@ export function createEngine(d: Deps) {
       // the teardown-failure text when it isn't (its routes are withheld instead). `down` records the target as down either way.
       const faulting = !!faulted && back.ok && !stopped;
       const faultLeft = faulting ? await halt(app) : undefined;
-      const faultStopped = faulting;
       if (faulting && d.store.withhold(app.name, GATE_PENDING)) await d.expose?.(app).catch(() => {});
-      // The target could not be verified: `unknown` while it is still running (its teardown failed), `failed` once it is
-      // confirmed stopped (nothing verified or unverified is serving), `healthy` when the probe actually passed.
+      // The target could not be verified: `unknown` while it is still running (its teardown failed; the teardown failure is
+      // carried so the reconcile pages it), `failed` once it is confirmed stopped, `healthy` when the probe actually passed.
       const status: Result["status"] = back.ok && !unconfirmed ? (faulted ? (faultLeft ? "unknown" : "failed") : stopped ? "failed" : "healthy") : "failed";
-      const r: Result = { sha: back.sha, status, images: back.images, previous: good[0]!.sha, checks, ...(stopped ? { stopped } : {}) };
-      await record(app, r, o.by, `rollback; ${[summary(checks), ...(stopped ? [stopped] : []), ...(faulted ? [`platform fault: ${faulted.what}; the target could not be verified and was ${faultStopped && !faultLeft ? "stopped" : "left running, its routes withheld"}`] : []), NOTE].filter(Boolean).join("; ")}`);
+      const note = stopped ?? (faulting ? faultLeft : undefined);
+      const r: Result = { sha: back.sha, status, images: back.images, previous: good[0]!.sha, checks, ...(note ? { stopped: note } : {}) };
+      await record(app, r, o.by, `rollback; ${[summary(checks), ...(stopped ? [stopped] : []), ...(faulted ? [`platform fault: ${faulted.what}; the target could not be verified and was ${faulting ? (faultLeft ? `left running (${faultLeft})` : "stopped") : "left running, its routes withheld"}`] : []), NOTE].filter(Boolean).join("; ")}`);
       return r;
     });
   }

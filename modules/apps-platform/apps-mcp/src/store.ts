@@ -4,10 +4,6 @@ import { LIVE_KEPT_MS, type BuildKind, type BuildRow } from "./builds.js";
 
 export interface Deploy {
   id: number; app: string; sha: string; images_json: string; by: string; at: number; status: string; detail: string; disqualified?: number;
-  /** 1 when this healthy record's deploy ran the identity gate and it passed; NULL/0 when the gate never ran (a row from before
-   * the gate existed, or a deploy recorded by a path that doesn't run it: a manual rollback's target). Only a verified healthy
-   * record is rollback evidence that may be served unexamined. */
-  gate?: number;
 }
 /** A pull request's preview (previews.ts): its parent app, PR, host port, the head it runs and the PR comment it keeps. */
 export interface PreviewRow { name: string; app: string; pr: number; port: number; sha: string; status: string; at: number; comment_id: number | null; reason: string | null }
@@ -52,8 +48,7 @@ export function openStore(path: string) {
   // as: PRAGMA table_info's own shape, read at the schema boundary.
   const deployCols = (db.prepare(`PRAGMA table_info(deploys)`).all() as { name: string }[]).map((c) => c.name);
   if (!deployCols.includes("disqualified")) db.exec(`ALTER TABLE deploys ADD COLUMN disqualified INTEGER`);
-  if (!deployCols.includes("gate")) db.exec(`ALTER TABLE deploys ADD COLUMN gate INTEGER`);
-  const addDeploy = db.prepare(`INSERT INTO deploys (app, sha, images_json, by, at, status, detail, gate) VALUES (@app, @sha, @images_json, @by, @at, @status, @detail, @gate)`);
+  const addDeploy = db.prepare(`INSERT INTO deploys (app, sha, images_json, by, at, status, detail) VALUES (@app, @sha, @images_json, @by, @at, @status, @detail)`);
   const lastDeploy = db.prepare(`SELECT * FROM deploys WHERE app = ? ORDER BY id DESC LIMIT 1`);
   const goodDeploys = db.prepare(`SELECT * FROM deploys WHERE app = ? AND status = 'healthy' ORDER BY id DESC`);
   const anyPublishable = db.prepare(`SELECT 1 FROM deploys WHERE app = ? AND status = 'healthy' AND disqualified IS NULL LIMIT 1`);
@@ -67,7 +62,7 @@ export function openStore(path: string) {
   return {
     /** The new deploy row's id. */
     addDeploy: (d: Omit<Deploy, "id">) =>
-      Number(addDeploy.run({ app: d.app, sha: d.sha, images_json: d.images_json, by: d.by, at: d.at, status: d.status, detail: d.detail, gate: d.gate ?? null }).lastInsertRowid),
+      Number(addDeploy.run({ app: d.app, sha: d.sha, images_json: d.images_json, by: d.by, at: d.at, status: d.status, detail: d.detail }).lastInsertRowid),
     lastDeploy: (app: string) => lastDeploy.get(app) as Deploy | undefined,
     /**
      * The deploy of what runs now: the last record, unless that one is of another commit than the running one (a build that
