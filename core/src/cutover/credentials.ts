@@ -256,7 +256,7 @@ const signingWith = (m: Manifest, name: string): string[] =>
   Object.entries(m.connections ?? {})
     .filter(([, c]) => {
       const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
-      return typeof auth === "object" && (("path_token" in auth && auth.path_token === name) || ("header" in auth && auth.secret === name));
+      return typeof auth === "object" && (("path_token" in auth && auth.path_token === name) || ("secret" in auth && auth.secret === name));
     })
     .map(([c]) => c);
 
