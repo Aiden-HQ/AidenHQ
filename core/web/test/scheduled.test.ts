@@ -112,7 +112,7 @@ describe("Scheduled", () => {
   });
 
   it("previews what the SDK can read, says so when it can't, and leaves the decision to the server", async () => {
-    const { el, posts } = await mount(() => reply(200, { revision: "r3", rev: {} }));
+    const { el, posts } = await mount(() => reply(400, { code: "invalid", why: "not a cron expression" }));
     await act(async () => button(el, "Change time").click());
     const box = el.querySelector<HTMLInputElement>(".sched-change input")!;
     expect(box.value).toBe(row.cron);
@@ -122,13 +122,14 @@ describe("Scheduled", () => {
     };
     await type("every day at 9am");
     expect(el.querySelector(".sched-preview")?.textContent).toContain("No preview for this line");
+    await act(async () => button(el, "Save").click());
+    await settle();
+    expect(posts.map((p) => (p.body as { changes: { value: string }[] }).changes[0]!.value)).toEqual(["every day at 9am"]);
+    expect(el.textContent).toContain("not a cron expression");
     await type("0  8 * * 1-5");
     expect(el.querySelector(".sched-preview")?.textContent).toContain("next:");
     await type("0 0 29 2 *");
     expect(el.querySelector(".sched-preview")?.textContent).not.toContain("No preview");
-    await act(async () => button(el, "Save").click());
-    await settle();
-    expect(posts.length).toBe(1);
   });
 
   it("saves a change on the revision the draft began with, even after another tab's save refreshed the row", async () => {

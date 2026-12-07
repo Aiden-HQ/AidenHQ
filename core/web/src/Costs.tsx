@@ -209,8 +209,8 @@ function TimeChart({ d, days }: { d: CostLedger; days: number }) {
   );
 }
 
-/** An axis label: cents from $1, enough places under it that neighbouring ticks stay distinct ($0.0165 and $0.022 at low spend). */
-const tick = (v: number) => (v === 0 ? "$0" : v < 1 ? `$${Number(v.toFixed(3))}` : usd(v));
+/** An axis label: cents from $1, two significant figures under it, so neighbouring ticks stay distinct at any spend ($0.0165 and $0.022; $0.00015 and $0.0003). */
+const tick = (v: number) => (v === 0 ? "$0" : v < 1 ? `$${Number(v.toPrecision(2))}` : usd(v));
 
 function TaskTable({ d }: { d: CostLedger }) {
   return (
