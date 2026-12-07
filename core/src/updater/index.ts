@@ -4,7 +4,7 @@ export { CoreManifest, FORMAT, Phase, UpdaterState, chooseRelease, compareCore, 
 export { Refused, fetchPublished, github, verifyManifest, type NeedsSelfUpdate, type ReleaseRun, type ReleaseSource, type VerifyCtx } from "./manifest.ts";
 export { EXIT_RESTART, Restart, archKey, repair, replaceBinary, resume, runUpgrade, type Host, type RunOpts } from "./run.ts";
 export { Busy, STATE_DIR, cutoverStore, fileStore, holdLock, nodeFs, withLock, type Alert, type CutoverStore, type Fs, type StateStore } from "./state.ts";
-export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, appOriginOf, originOf, renderCompose, type Exposure } from "./compose.ts";
+export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, appOriginOf, originOf, provisionPlan, renderCompose, type Exposure } from "./compose.ts";
 export { dockerHost, exec, type DockerHostOpts, type Exec, type Result } from "./host.ts";
 export { RUNSC_ARGS, mergeDaemon } from "./daemon.ts";
 export { applyExposure, chooseDefault, exposureStore, publicIPv4Problem, recoverExposure, renderCaddy, renderCloudflared, signinHost, switchExposure, type ExposureOps, type HostFacts, type Switch } from "./exposure.ts";
@@ -15,3 +15,5 @@ export { createHealth, publicPing, startHealth, type HealthDeps } from "./health
 export { CutoverPhase, CutoverState, KEPT_UNITS, LEGACY_UNITS, checkedProblems, cutoverResume, cutoverSettled, cutoverStep, isLegacyUnit, unknownUnits, type CutoverResult, type LegacyContainer, type LegacyUnit, type Resume } from "./decide-cutover.ts";
 export { DRAIN_MS, cutover, cutoverCli, cutoverDryRun, type CoreSide, type CutoverDeps, type CutoverOpts } from "./cutover.ts";
 export { FreezeStatus, OPEN_SQL, QUIESCE_SQL, RESET_SQL, TERMINATE_SQL, WRITABLE_SESSION, legacyHost, type LegacyHost, type LegacyRecord } from "./legacy-host.ts";
+export { install, type InstallDeps, type InstallFlags } from "./install.ts";
+export { seedFiles } from "./seed.ts";

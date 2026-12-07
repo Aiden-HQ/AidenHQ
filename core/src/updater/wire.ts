@@ -1,0 +1,271 @@
+// The updater on a real machine: every dependency the verbs, the install and the service loops take, bound to Docker, the vault
+// files, GitHub and the host's own tools. Tested by the fake-host install tests and, for the real thing, on a throwaway server.
+import { createHash } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { z } from "zod";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { type Exposure, PROJECT, Paths } from "./compose.ts";
+import { CoreManifest, chooseRelease, compareCore, runningOf } from "./decide.ts";
+import { applyConfig, configStore } from "./config.ts";
+import { applyExposure, chooseDefault, exposureStore, publicIPv4Problem, switchExposure, type ExposureOps, type HostFacts } from "./exposure.ts";
+import { createHealth, publicPing } from "./health.ts";
+import { dockerHost, exec } from "./host.ts";
+import type { InstallDeps } from "./install.ts";
+import { Refused, fetchPublished, github, verifyManifest, type ReleaseSource } from "./manifest.ts";
+import { EXIT_RESTART, Restart, archKey, replaceBinary } from "./run.ts";
+import { hostSetup } from "./setup.ts";
+import { Busy, STATE_DIR, fileStore, withLock } from "./state.ts";
+import { hostProbe, verifyRoute } from "./route.ts";
+import type { ApiDeps, Available, Config, ConfigResult } from "./api.ts";
+
+/** The updater replaced its own binary: the same command is run again by the new one (bin/updater.ts, after every lock is released). */
+export class SelfUpdated extends Error {}
+export const BIN = "/usr/local/lib/aidenhq/aidenhq-updater";
+const LOCAL: Exposure = { mode: "local", lan: false };
+/** sha256 hex of a file, streamed (a dump can be large). */
+export async function sha256File(path: string): Promise<string> {
+  const h = createHash("sha256");
+  for await (const chunk of Bun.file(path).stream()) h.update(chunk);
+  return h.digest("hex");
+}
+const good = (r: { status: number } | { error: string }) => "status" in r && r.status === 200;
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const envValue = (file: string, key: string): string | undefined => (existsSync(file) ? new RegExp(`^${key}=(.*)$`, "m").exec(readFileSync(file, "utf8"))?.[1] : undefined);
+
+export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: string): void; dir?: string } = {}) {
+  const paths = o.paths ?? Paths;
+  const dir = o.dir ?? STATE_DIR;
+  const say = o.say ?? ((l: string) => console.log(l));
+  const source = o.source ?? github();
+  const store = fileStore(dir);
+  const expo = exposureStore(dir);
+  const cfg = configStore(dir);
+  const compose = ["docker", "compose", "-p", PROJECT, "-f", join(paths.opt, "compose.yaml")];
+  const probe = () => hostProbe(exec, (k => (k ? { probeKey: k } : {}))(envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY")));
+  const shipsGate = () => {
+    try {
+      return Boolean(CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8"))).images.gate);
+    } catch {
+      return false;
+    }
+  };
+  const verifyExposure = (e: Exposure) => verifyRoute(e, probe(), { gate: shipsGate() });
+
+  // The foreign set a settings push is applying: an exposure switch in the same push renders it too, never the old one.
+  let staged: string[] | undefined;
+  const host = dockerHost({
+    paths,
+    exec,
+    state: async () => ({ exposure: expo.read(), launcher: true, foreignEnabled: staged ?? cfg.read().foreign_enabled }),
+    verifyRoute: async () => {
+      const r = await verifyExposure(expo.read());
+      return r.ok ? { ok: true } : { ok: false, hop: r.hop };
+    },
+    exposeLocal: async () => {
+      const r = await switchExposure(ops, verifyExposure, expo, expo.read(), LOCAL);
+      if (!r.ok) throw new Error(r.hop);
+    },
+    selfReplace: (release, sha256) => replaceBinary({ source, release, sha256, bin: BIN, stateDir: dir }),
+  });
+  // The dump remembers which release it is the database of: `restore-dump` records that release, never a guess.
+  const baseDump = host.dump.bind(host);
+  host.dump = async () => {
+    const s = await store.read();
+    await baseDump();
+    writeFileSync(join(paths.dumps, "pre-upgrade.dump.release"), `${JSON.stringify({ from: s?.from ?? null, sha256: await sha256File(join(paths.dumps, "pre-upgrade.dump")) })}\n`);
+  };
+  const ops: ExposureOps = {
+    paths,
+    run: exec,
+    compose,
+    rerender: (e) => host.rerender(e),
+    vault: (name) => (existsSync(join(paths.secrets, name)) ? readFileSync(join(paths.secrets, name), "utf8").trim() : undefined),
+  };
+
+  async function facts(): Promise<HostFacts> {
+    const tailnet = await probe().tailnet();
+    // The address the default route leaves from: public when it is a public unicast address.
+    const r = await exec(["ip", "-4", "route", "get", "1.1.1.1"]);
+    const ip = /src (\d+\.\d+\.\d+\.\d+)/.exec(r.out)?.[1] ?? null;
+    return { tailnet, publicIPv4: ip && publicIPv4Problem(ip) === null ? ip : null };
+  }
+  async function resolve(mode: string, domain: string | undefined): Promise<Exposure> {
+    const f = await facts();
+    switch (mode) {
+      case "local":
+        return LOCAL;
+      case "public":
+        if (!f.publicIPv4) throw new Error("this host has no public IPv4 address to serve HTTPS on");
+        return { mode: "public", ip: f.publicIPv4 };
+      case "tailscale":
+        if (!f.tailnet) throw new Error("this host is not on a tailnet: run `tailscale up` first");
+        return { mode: "tailscale", name: f.tailnet.name, ip: f.tailnet.ip };
+      case "cloudflare":
+        if (!domain) throw new Error("cloudflare needs a domain");
+        return { mode: "cloudflare", domain };
+      default:
+        throw new Error(`${mode} is not an exposure this host can serve`);
+    }
+  }
+
+  const running = async () => {
+    const s = await store.read();
+    return s ? runningOf(s) : null;
+  };
+  /** A published release, checked end to end (the owner's own authority for the root CLI and an explicit request). */
+  async function verified(release: string, explicit: boolean, selfUpdate = false) {
+    const { raw, sha256 } = await fetchPublished(source, release);
+    const v = await verifyManifest(raw, { source, assetSha256: sha256, runningKernel: (await running())?.kernel ?? null, explicit, origin: "cli", review: null });
+    if ("needsSelfUpdate" in v) {
+      // A release in a newer format than this binary reads: only the owner's own root command replaces the updater (never a check, a
+      // dry run, or a request whose review has not been matched yet).
+      if (!selfUpdate) throw new Refused(`${release} needs a newer updater: run \`aidenhq-updater update ${release}\` as root`);
+      await replaceBinary({ source, release: v.release, sha256: v.updater[archKey()], bin: BIN, stateDir: dir });
+      // The caller runs the same command again, by the binary that can read this release, once its own lock is released.
+      throw new SelfUpdated(`the updater replaced itself for ${release}`);
+    }
+    return { manifest: v, sha256 };
+  }
+  async function newest(forInstall = false): Promise<{ manifest: CoreManifest; sha256: string }> {
+    const names = (await source.graduated()).slice(0, 5);
+    const ok: { manifest: CoreManifest; sha256: string }[] = [];
+    for (const n of names) {
+      try {
+        ok.push(await verified(n, false));
+      } catch (e) {
+        if (!(e instanceof Refused)) throw e;
+      }
+    }
+    // Relative to what is installed (a fresh host: anything), and the installer performs a `manual` upgrade itself.
+    const run = await running();
+    const running_ = run?.release;
+    // A fresh host installs the newest verified release: an upgrade prerequisite (`min_from`) is about a running release it does not have.
+    const fresh = forInstall && !run ? [...ok].sort((a, b) => compareCore(b.manifest.release, a.manifest.release))[0]?.manifest : undefined;
+    const pick = fresh ?? chooseRelease(ok.map((x) => x.manifest), run ?? { release: "core-0" });
+    const manifest = pick && "manual" in pick ? pick.manual : pick;
+    const stay = forInstall && !manifest ? ok.find((x) => x.manifest.release === (running_ ?? "")) : undefined;
+    const found = ok.find((x) => x.manifest.release === manifest?.release) ?? stay;
+    if (!found) throw new Refused("no graduated core release is published yet: name one with --release");
+    return found;
+  }
+
+  const applyOnce = (f: (c: Config) => Promise<ConfigResult>) => async (c: Config) => {
+    try {
+      return await f(c);
+    } finally {
+      staged = undefined;
+    }
+  };
+  let available: Available | null = null;
+  const apiDeps: ApiDeps = {
+    store,
+    verify: async (release, explicit) => (release ? verified(release, explicit) : newest()),
+    lock: () =>
+      new Promise((resolveLock) => {
+        let free!: () => void;
+        const held = new Promise<void>((r) => (free = r));
+        withLock(dir, async () => {
+          resolveLock(free);
+          await held;
+        }).catch(() => resolveLock(null));
+      }),
+    upgrade: async (m, x) => {
+      const { runUpgrade } = await import("./run.ts");
+      try {
+        return await runUpgrade(host, store, m, { origin: "kernel", manifestSha256: x.sha256, force: x.force });
+      } catch (e) {
+        if (e instanceof Restart) process.exit(EXIT_RESTART);
+        throw e;
+      }
+    },
+    check: async () => {
+      available = null;
+      const run = await running();
+      const names = (await source.graduated()).slice(0, 5);
+      const got: { manifest: CoreManifest; sha256: string }[] = [];
+      for (const n of names) {
+        try {
+          got.push(await verified(n, false));
+        } catch (e) {
+          if (!(e instanceof Refused)) throw e;
+        }
+      }
+      const pick = run ? chooseRelease(got.map((g) => g.manifest), run) : null;
+      const m = pick && "manual" in pick ? pick.manual : pick;
+      const sha = got.find((g) => g.manifest.release === m?.release)?.sha256;
+      if (m && sha) available = { release: m.release, kernel: m.kernel, manifest_sha256: sha, upgrade: m.upgrade, notes: m.notes, manifest: z.record(z.string(), z.unknown()).parse(JSON.parse(JSON.stringify(m))) };
+      return available;
+    },
+    available: () => available,
+    config: applyOnce(applyConfig({
+      config: cfg,
+      exposure: expo,
+      ops,
+      verify: verifyExposure,
+      resolve,
+      foreign: async (enabled) => {
+        staged = enabled;
+        await host.rerender(expo.read(), enabled);
+        const r = await exec([...compose, "up", "-d", "--remove-orphans"]);
+        if (r.code !== 0) throw new Error(`starting the foreign modules failed: ${(r.err || r.out).trim().slice(0, 300)}`);
+      },
+      alert: (id, text) => store.alert(id, text),
+    })),
+    disk: async () => {
+      const d = await host.disk();
+      return { free: d.free, reserve: Math.max(15_000_000_000, Math.ceil(d.total / 10)) };
+    },
+  };
+
+  const health = createHealth({
+    store,
+    now: () => Date.now(),
+    disk: apiDeps.disk,
+    prune: async () => {
+      const keep = ["manifest.json", "manifest.prev.json"].flatMap((f) => (existsSync(join(paths.opt, f)) ? [CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, f), "utf8")))] : []));
+      // Never while an upgrade or a settings push holds the lock: a busy lock skips this round.
+      await withLock(dir, () => host.prune(keep)).catch((e: unknown) => {
+        if (!(e instanceof Busy)) throw e;
+      });
+    },
+    live: async () => good(await probe().get("http://127.0.0.1:3121/live")),
+    ready: async () => good(await probe().get("http://127.0.0.1:3121/ready")),
+    deadman: async () => cfg.read().deadman_url,
+    ping: publicPing({ lookup: async (h) => (await lookup(h, { family: 4, all: true })).map((a) => a.address), get: (url, init) => fetch(url, init) }),
+  });
+
+  const kernel = async (args: string[]) => {
+    const r = await exec([...compose, "exec", "-T", "kernel", "aidenhq", ...args]);
+    if (r.code !== 0) throw new Error(`aidenhq ${args[0] ?? ""} failed: ${(r.err || r.out).trim().slice(0, 400)}`);
+    return r.out;
+  };
+
+  const setup = hostSetup({ run: exec, paths, log: say });
+  const installDeps = (f: { release?: string; openrouterKey?: string; tailscale?: boolean }): InstallDeps => ({
+    say,
+    store,
+    host,
+    manifest: (release, x) => (release ? verified(release, true, x.selfUpdate) : newest(true)),
+    setup: { packages: () => hostSetup({ run: exec, paths, log: say, tailscale: f.tailscale !== false }).packages(), dirs: setup.dirs, vault: setup.vault, unit: (start) => setup.unit(BIN, start), removeUnit: setup.removeUnit },
+    daemon: async (runsc) => void (await host.applyDaemonConfig(runsc)),
+    seed: async () => {
+      const { seedFiles } = await import("./seed.ts");
+      seedFiles(paths, f.openrouterKey);
+    },
+    exposure: { read: () => expo.read(), facts, resolve, switch: (prev, next) => switchExposure(ops, verifyExposure, expo, prev, next), verify: verifyExposure },
+    kernel,
+    down: async () => {
+      const r = await exec([...compose, "down"]);
+      if (r.code !== 0) throw new Error(`docker compose down failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
+    },
+    sshTunnel: () => {
+      const user = process.env.SUDO_USER ?? process.env.USER ?? "root";
+      return `ssh -L 3121:localhost:3121 ${user}@<this-server>`;
+    },
+  });
+
+  return { paths, dir, store, expo, cfg, host, ops, api: apiDeps, health, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose };
+}
+
+export { applyExposure, chooseDefault };

@@ -86,6 +86,8 @@ setup_flows:
       - id: pair
         kind: wait
 # The warehouse source: its code reads the connection's feed and history walk, and an agent holding one of `reads` may read its events.
+legacy_import:
+  files: [data/modules/telegram/telegram-live/telegram-live.sqlite]
 worker: { entry: src/worker.ts }
 sources:
   telegram: { connection: telegram_account, reads: [telegram_read_chat, telegram_get_message] }

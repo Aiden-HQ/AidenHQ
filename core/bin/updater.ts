@@ -1,12 +1,17 @@
-// aidenhq-updater, compiled with `bun build --compile` into one binary per arch (release-core.yml). Plan p7 Tasks 3-6 add the
-// service, install and the owner's verbs on top of core/src/updater.
-//   aidenhq-updater selftest [--dir <state dir>]   parse state.json and print the manifest format this binary reads
-//   aidenhq-updater cutover --legacy-root <dir> --release <core-…> [--owner <email>] [--rollback] [--dry-run]
-//                                                  move a legacy install onto the new core (plan p8 Task 9), or resume or roll back one
+// aidenhq-updater, compiled with `bun build --compile` into one binary per arch (release-core.yml). The host program outside the
+// kernel: it installs, verifies and updates, and its service answers the kernel on a Unix socket.
+//   install [--exposure m] [--domain d] [--release r] [--one-click --setup-token-hash h] [--dry-run] [--uninstall]
+//   serve                                      the service (systemd runs it): socket, health loop, resume, route recovery
+//   link | reset <email>                       a new setup link, or a lost authenticator reset (inside the kernel container)
+//   status | update <release>                  the owner's own root verbs
+//   restore-dump                               restore the one pre-upgrade dump
+//   selftest [--dir <state dir>]               parse state.json and print the manifest format this binary reads
+//   cutover --legacy-root <dir> --release <core-…> [--owner <email>] [--rollback] [--dry-run]
+//                                              move a legacy install onto the new core, or resume or roll back one
+import { z } from "zod";
 import { FORMAT, STATE_DIR, fileStore } from "../src/updater/index.ts";
 
 const [cmd, ...args] = process.argv.slice(2);
-const usage = "usage: aidenhq-updater selftest [--dir <state dir>] | cutover --legacy-root <dir> --release <core-…> [--owner <email>] [--rollback] [--dry-run]";
 const flag = (name: string) => {
   const at = args.indexOf(name);
   if (at < 0) return undefined;
@@ -14,6 +19,7 @@ const flag = (name: string) => {
   if (!v || v.startsWith("--")) throw new Error(`${name} needs a value`);
   return v;
 };
+const usage = "usage: aidenhq-updater install | serve | link | reset <email> | status | update <release> | restore-dump | selftest [--dir <state dir>] | cutover --legacy-root <dir> --release <core-…> [--owner <email>] [--rollback] [--dry-run]";
 
 if (cmd === "selftest") {
   await fileStore(flag("--dir") ?? STATE_DIR).read();
@@ -28,6 +34,42 @@ if (cmd === "selftest") {
   }
   const owner = flag("--owner");
   process.exit(await cutoverCli({ root, release, ...(owner ? { owner } : {}), rollback: args.includes("--rollback"), dryRun: args.includes("--dry-run") }));
+} else if (cmd === "install") {
+  const { install } = await import("../src/updater/install.ts");
+  const { wire } = await import("../src/updater/wire.ts");
+  const keyFile = process.env.AIDENHQ_SECRETS_FILE;
+  const openrouterKey = keyFile ? (await Bun.file(keyFile).text()).trim() : process.env.OPENROUTER_KEY;
+  const w = wire();
+  const exposure = z.enum(["auto", "local", "public", "tailscale", "cloudflare"]).parse(flag("--exposure") ?? process.env.AIDENHQ_EXPOSURE ?? "auto");
+  const release = flag("--release");
+  const domain = flag("--domain");
+  const hash = flag("--setup-token-hash");
+  const email = process.env.AIDENHQ_OWNER_EMAIL;
+  const oneClick = args.includes("--one-click");
+  const { Restart } = await import("../src/updater/run.ts");
+  const { SelfUpdated } = await import("../src/updater/wire.ts");
+  const { withLock } = await import("../src/updater/state.ts");
+  const { mkdirSync } = await import("node:fs");
+  const dryRun = args.includes("--dry-run");
+  const run = () => install(
+    w.installDeps({ ...(release ? { release } : {}), ...(openrouterKey ? { openrouterKey } : {}), tailscale: !args.includes("--no-tailscale") }),
+    { exposure, ...(domain ? { domain } : {}), oneClick, ...(hash ? { setupTokenHash: hash } : {}), dryRun, ...(email ? { ownerEmail: email } : {}), uninstall: args.includes("--uninstall"), ...(release ? { release } : {}) },
+  );
+  // The installer holds the updater's one lock for every mutation, so it never overlaps the service's own update or settings push. A
+  // dry run changes nothing, so it takes no lock and leaves no state directory behind.
+  if (!dryRun) mkdirSync(w.dir, { recursive: true, mode: 0o700 });
+  const code = await (dryRun ? run() : withLock(w.dir, run)).catch((e: unknown) => {
+    // The new updater binary is on disk and the run is recorded: it carries on from there, with the same arguments.
+    if (e instanceof Restart || e instanceof SelfUpdated) return Bun.spawnSync([process.execPath, ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] }).exitCode;
+    throw e;
+  });
+  process.exit(code);
+} else if (cmd === "serve") {
+  const { serve } = await import("../src/updater/serve.ts");
+  await serve();
+} else if (cmd === "link" || cmd === "reset" || cmd === "status" || cmd === "update" || cmd === "restore-dump") {
+  const { ownerVerb } = await import("../src/updater/verbs.ts");
+  process.exit(await ownerVerb(cmd, args));
 } else {
   console.error(usage);
   process.exit(2);

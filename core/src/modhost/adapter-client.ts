@@ -48,6 +48,8 @@ export type AdapterClient = Executor & {
   /** The account the adapter is signed in as now, or undefined when it is signed out or cannot be reached. */
   account(connection: string): Promise<string | undefined>;
   status: NonNullable<Executor["status"]>;
+  /** One read tool of an adapter connection, over MCP with the adapter's own bearer; an adapter that cannot be reached is a failure, never a retry. */
+  read(connection: string, tool: string, args: unknown, timeoutMs?: number): Promise<{ ok: true; result: unknown } | { ok: false; error: string }>;
   /** The files an adapter for `service` is given (phase 7 mounts them read-only); created at first use. */
   keys(service: string): { publicKey: string; bearer: string };
 };
@@ -57,6 +59,7 @@ const SEND_AUTH_PUB = "send_auth_key.pub";
 const SERVICE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 // Longer than an adapter's own vendor wait (Telegram's send waits up to 60 s for its confirmation).
 const CALL_MS = 120_000;
+const READ_MS = 30_000;
 // A pairing read answers at once; starting waits for the vendor's first step, and signing out for the vendor's logout.
 const PAIR_READ_MS = 15_000;
 const PAIR_START_MS = 60_000;
@@ -115,29 +118,39 @@ function answerText(result: unknown): unknown {
   }
 }
 
-export function adapterClient(o: AdapterClientOpts): AdapterClient {
-  const call = o.call ?? mcpCall;
-  const now = o.now ?? Date.now;
-  const timeoutMs = o.timeoutMs ?? CALL_MS;
-  // Generated at first use and read from the vault on every use, never cached, so every kernel process signs with the
-  // key the vault holds now; the public half is re-derived each time, so it always matches.
+/** The kernel's send key and each adapter's bearer in the vault, generated at first use and read on every use, never cached, so every
+ * kernel process signs with the key the vault holds now; the public half is re-derived each time, so it always matches. The updater
+ * runs `keys` (through `aidenhq provision`) before it mounts these files into an adapter's container. */
+export function adapterKeys(vault: Vault) {
   function privateKey(): KeyObject {
-    if (o.vault.get(SEND_AUTH_KEY) === undefined) {
+    if (vault.get(SEND_AUTH_KEY) === undefined) {
       const { privateKey: k } = generateKeyPairSync("ed25519");
-      o.vault.put(SEND_AUTH_KEY, k.export({ type: "pkcs8", format: "pem" }).toString());
+      vault.put(SEND_AUTH_KEY, k.export({ type: "pkcs8", format: "pem" }).toString());
     }
-    const k = createPrivateKey(z.string().parse(o.vault.get(SEND_AUTH_KEY)));
+    const k = createPrivateKey(z.string().parse(vault.get(SEND_AUTH_KEY)));
     if (k.asymmetricKeyType !== "ed25519") throw new Error(`${SEND_AUTH_KEY} is not an Ed25519 private key: delete it and restart to generate one`);
     const pub = createPublicKey(k).export({ type: "spki", format: "pem" }).toString();
-    if (o.vault.get(SEND_AUTH_PUB) !== pub.trim()) o.vault.put(SEND_AUTH_PUB, pub);
+    if (vault.get(SEND_AUTH_PUB) !== pub.trim()) vault.put(SEND_AUTH_PUB, pub);
     return k;
   }
   function bearer(service: string): string {
     if (!SERVICE.test(service)) throw new Error(`bad adapter service name ${service}`);
     const name = `adapter_${service}_key`;
-    if (o.vault.get(name) === undefined) o.vault.put(name, randomBytes(32).toString("base64url"));
-    return z.string().min(32).parse(o.vault.get(name));
+    if (vault.get(name) === undefined) vault.put(name, randomBytes(32).toString("base64url"));
+    return z.string().min(32).parse(vault.get(name));
   }
+  const keys = (service: string) => {
+    privateKey();
+    return { publicKey: z.string().parse(vault.get(SEND_AUTH_PUB)), bearer: bearer(service) };
+  };
+  return { privateKey, bearer, keys };
+}
+
+export function adapterClient(o: AdapterClientOpts): AdapterClient {
+  const call = o.call ?? mcpCall;
+  const now = o.now ?? Date.now;
+  const timeoutMs = o.timeoutMs ?? CALL_MS;
+  const { privateKey, bearer, keys } = adapterKeys(o.vault);
 
   // Everything before the call: any failure here sent nothing, so it is `failed`, never `unknown`.
   async function prepare(w: Parameters<Executor["execute"]>[0]): Promise<{ at: AdapterAt; row: z.infer<typeof WriteRow>; token: string; bearer: string } | { error: string }> {
@@ -231,9 +244,13 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
       const a = AccountAnswer.safeParse(answerText(r.result));
       return a.success ? (a.data.account ?? undefined) : undefined;
     },
-    keys: (service) => {
-      privateKey();
-      return { publicKey: z.string().parse(o.vault.get(SEND_AUTH_PUB)), bearer: bearer(service) };
+    keys,
+
+    async read(connection, tool, args, timeout) {
+      const at = o.locate(connection);
+      if (!at) return { ok: false, error: `no adapter serves ${connection}: it is not placed on this install` };
+      const r = await call({ url: at.url, bearer: bearer(at.service), tool, args, timeoutMs: timeout ?? READ_MS });
+      return "result" in r ? { ok: true, result: r.result } : { ok: false, error: r.error };
     },
 
     async execute(w) {

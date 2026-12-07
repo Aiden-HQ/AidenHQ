@@ -1,7 +1,8 @@
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { netPolicy } from "../src/modhost/index.ts";
+import { localCodeHost } from "../src/sandbox/index.ts";
 import type { ToolResult } from "../src/writes/index.ts";
 import { fakeHttp } from "./fakes/http-vendor.ts";
 import { hostWorld } from "./modhost-world.ts";
@@ -14,7 +15,11 @@ import { until } from "./until.ts";
 const GITHUB = new URL("../modules/github/", import.meta.url).pathname;
 export const CONN = "github";
 
-export async function githubWorld() {
+// `stubs`: other official modules beside it (a manifest body and, optionally, a worker entry), such as one declaring a
+// `publish_scope`.
+// `publish`: the install's publish settings (no computers run here: the launcher is unreachable), so PRs may open.
+// `review`: the AI reviewer, run between a destructive write's intent and its send (default: approve).
+export async function githubWorld(o: { stubs?: Record<string, { manifest: string; main?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean }; review?: () => Promise<void> } = {}) {
   const vendor = await fakeHttp();
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-github-"));
@@ -26,14 +31,33 @@ export async function githubWorld() {
     .replace("host: api.github.com", `host: "${host}"`)
     .replace(/\nhttp:\n {2}hosts:\n(?: {4}- .+\n)+/, `\nhttp:\n  hosts:\n    - "${host}"\n`);
   writeFileSync(join(dir, "manifest.yaml"), manifest);
+  for (const [name, stub] of Object.entries(o.stubs ?? {})) {
+    mkdirSync(join(root, name, "src"), { recursive: true });
+    writeFileSync(join(root, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${stub.manifest}\n`);
+    if (stub.main) writeFileSync(join(root, name, "src", "main.ts"), stub.main);
+  }
   writeFileSync(join(dir, "src", "test-main.ts"), `import { github } from "./main.ts";\nexport default github({ rest: ${JSON.stringify(vendor.url)} });\n`);
   const h = await hostWorld({
     dirs: { official: root },
     livenessMs: 10_000,
     // The AI reviewer approves every destructive write here: what reaches GitHub is under test, not the review.
-    review: async () => ({ decision: "approve", reason: "test" }),
+    review: async () => (await o.review?.(), { decision: "approve", reason: "test" }),
     net: netPolicy({ allow: [host], allowHttp: true }),
     credentials: { [`${CONN}/default`]: { authorization: "Bearer token-gh" } },
+    ...(o.publish
+      ? {
+          code: {
+            launcher: { url: "http://127.0.0.1:9", key: () => "k", boxUrl: "http://127.0.0.1:9" },
+            codeHost: localCodeHost(join(root, "repos")),
+            dataDir: join(root, "data"),
+            scope: { listed: (repo: string) => o.publish?.listed?.(repo) ?? true, agentsOrgs: () => [] },
+            publish: { instanceRepo: () => o.publish?.instanceRepo, productRepo: () => undefined, platform: () => false, securityPrs: () => undefined },
+            price: () => "unlisted" as const,
+            openrouterKey: () => undefined,
+            image: () => "img",
+          },
+        }
+      : {}),
   });
   await h.host.credentials.put(CONN, "default", { access_token: "token-gh" });
   await h.host.refresh();
