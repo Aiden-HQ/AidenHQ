@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 // Legacy tool → what it is in the new core, for a recorded tape. Pure.
 //
 // - `core`: a core tool the new loop runs for real on the replay's database (no recorded result is needed);
@@ -243,10 +245,14 @@ function shellMap(cmd: string): Mapped {
   return reads.length ? { kind: "shell_read", reads } : (maps[0] ?? { kind: "none" });
 }
 
-// Legacy `task_wait` by what it waited for: a question (`for`) is `ask`, other tasks (`on`) `task_block`, a time `remind_at`.
+// Legacy `task_wait` by what it waited for: a question (`for`) is `ask`, another task (`on.task`) `task_block`, a time
+// `remind_at`. A wait on a pull request, issue or commit (`on.ref`, `on.sha`) has no core tool.
 function taskWait(args: unknown): Mapped {
-  const has = (k: string) => typeof args === "object" && args !== null && k in args;
-  return { kind: "core", tool: has("for") ? "ask" : has("on") ? "task_block" : "remind_at" };
+  const a = z.looseObject({ for: z.unknown().optional(), on: z.unknown().optional() }).safeParse(args).data;
+  if (a?.for !== undefined) return { kind: "core", tool: "ask" };
+  if (a?.on === undefined) return { kind: "core", tool: "remind_at" };
+  const onTask = typeof a.on === "string" || z.looseObject({ task: z.unknown() }).safeParse(a.on).success;
+  return onTask ? { kind: "core", tool: "task_block" } : { kind: "unmapped", why: "paperclip_tasks.task_wait_on_github" };
 }
 
 // Legacy `self_change` by what it changed: the owner profile is `record_decision`, the agent's own rules `self_change`; skills

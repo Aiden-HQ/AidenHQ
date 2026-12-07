@@ -596,12 +596,14 @@ export async function replayAiden(d: ReplayDeps, c: EvalCase): Promise<AidenRepl
       [task, w.agent],
     );
     const told = await w.q("select body->>'kind' as kind, body->>'text' as text from events.log where kind = 'notice.owner' and actor->>'agent' = $1 order by position", [w.agent]);
+    const blocked = z.array(z.object({ blockers: z.array(z.number()) })).parse(await w.q("select coalesce(body->'blockers', '[]'::jsonb) as blockers from events.log where kind = 'task.blocked' and actor->>'agent' = $1 order by position", [w.agent]));
     const reminders = z.array(z.object({ due_at: z.date(), note: z.string() })).parse(await w.q("select due_at, note from public.eval_wakes order by due_at"));
     const closed = (await w.q("select status from core.tasks where id = $1", [task]))[0]?.status;
     const effects = [
       ...filed.map((r) => action(`filed a task for ${String(r.assignee)} (${String(r.status)})`, String(r.title))),
       ...told.map((r) => action(`told the owner (${String(r.kind)})`, String(r.text ?? ""))),
       ...reminders.map((r) => action("core.remind_at", { at: r.due_at.toISOString(), note: r.note })),
+      ...blocked.map((b) => action("core.task_block", { blocked_by: b.blockers })),
       ...(closed === "done" || closed === "cancelled" ? [`closed this task as ${String(closed)}`] : []),
     ];
     return { ...run, delegated, effects };
