@@ -347,8 +347,8 @@ export const action = (tool: string, args: unknown) => {
 /** A shell line with a `gh` command that is not a read a github tool answers (a write, or one the map does not know). */
 function ghNotRead(cmd: string): boolean {
   return commands(cmd).some((c) => {
-    const first = (c[0] === "|" ? c.slice(1) : c).find((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
-    return first === "gh" && simpleMap(c)?.kind !== "shell_read";
+    // Any word `gh`, whatever leads it (`timeout`, `env`, `do`): a stray one only leaves the case uncovered.
+    return c.includes("gh") && simpleMap(c)?.kind !== "shell_read";
   });
 }
 

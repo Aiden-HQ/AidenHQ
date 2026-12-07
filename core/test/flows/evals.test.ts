@@ -992,6 +992,7 @@ test("the Codex runtime's shell answers from the tape and the agent's skill file
   // Any `gh` command but a known read, wherever it sits in the line: its write would replay unrecorded.
   expect(coverage([{ tool: "shell", args: { cmd: "ls; GH_REPO=o/r gh pr comment 42 --body 'ok'" } }], { shell: true })).toEqual({ complete: false, unmapped: ["shell:gh"] });
   expect(coverage([{ tool: "shell", args: { cmd: "cd /w && gh pr view 42 --json title | jq .title" } }], { shell: true }).complete).toBe(true);
+  for (const cmd of ["timeout 30 gh api -X POST repos/o/r/issues -f title=x", "for i in 1; do gh pr comment 42 --body ok; done", "env A=1 gh issue close 4"]) expect(coverage([{ tool: "shell", args: { cmd } }], { shell: true }).complete).toBe(false);
   // White space inside quotes is part of an argument; outside, it is not.
   expect(same("rg  -F 'error  code'   log.txt ")).toBe("rg -F 'error  code' log.txt");
   expect(same('echo "a  \\"b  c"')).toBe('echo "a  \\"b  c"');
