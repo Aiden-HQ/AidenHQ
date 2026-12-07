@@ -21,7 +21,7 @@ const said = (repo: string, n: number, s: Seen) => `GitHub: ${repo}#${n} ${s.pr 
 
 export const waitReads: Record<string, Read> = {
   github_wait: read(
-    "Wait for a pull request or issue to close or merge (its URL, or owner/repo#number), or for a commit to land on the repository's default branch (`repo` and `sha`): you run again on this task when it does, with a comment saying which. If it already has, the answer says so now and nothing is armed. For a repo the change feed does not watch it says so; read it again on a reminder (remind_at) there. After arming, end your turn.",
+    "Wait for a pull request or issue to close or merge (its URL, or owner/repo#number), or for a commit to land on the repository's default branch (`repo` and `sha`; the feed sees the commit a push or a merge leaves at the tip, so for one of several commits pushed together set remind_at instead): you run again on this task when it does, with a comment saying which. If it already has, the answer says so now and nothing is armed. For a repo the change feed does not watch it says so; read it again on a reminder (remind_at) there. After arming, end your turn.",
     z.object({ ...ref, sha: z.string().regex(/^[0-9a-fA-F]{7,40}$/, "sha is a commit, 7 to 40 hex characters").transform((s) => s.toLowerCase()).optional() }),
     async (a, { gh, ctx }) => {
       const task = ctx.call.ref?.task;
