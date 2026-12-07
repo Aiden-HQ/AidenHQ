@@ -20,7 +20,7 @@ type SuperviseSpec = {
   backoff: { firstMs: number; maxMs: number };
   // "node": the child pings over Node IPC (`pingParent`). "socket": the owner pings over its own socket and calls `alive`.
   ipc: "node" | "socket";
-  // A child that drains on SIGTERM: a signal to this process leaves it to the owner's `stop`, which waits this long before SIGKILL.
+  // How long `stop` waits for the child to exit on SIGTERM before SIGKILL (a draining child needs longer than the default).
   drainMs?: number;
 };
 
@@ -31,30 +31,29 @@ const STEADY_MS = 60_000;
 
 // Every live supervised child's process group, killed when this process exits: `detached: true` puts each child in its
 // own group, so the terminal's SIGINT/SIGTERM no longer reaches it and nothing else would stop an orphan.
-// The value: whether a signal to this process kills the group (false for a child its owner drains).
-const liveGroups = new Map<number, boolean>();
-const killLiveGroups = (signalled: boolean) => {
-  for (const [pid, onSignal] of liveGroups) {
-    if (signalled && !onSignal) continue;
-    liveGroups.delete(pid);
+const liveGroups = new Set<number>();
+const killLiveGroups = () => {
+  for (const pid of liveGroups) {
     try {
       process.kill(-pid, "SIGKILL");
     } catch {
       // ignore: the group is already gone.
     }
   }
+  liveGroups.clear();
 };
 let shutdownHooked = false;
 const hookShutdown = () => {
   if (shutdownHooked) return;
   shutdownHooked = true;
   // No listener on `exit`: only synchronous work runs there, and the groups die with a signal or the process ending.
-  process.on("exit", () => killLiveGroups(false));
+  process.on("exit", killLiveGroups);
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.on(signal, () => {
-      killLiveGroups(true);
-      // Another listener owns the shutdown (the kernel drains on SIGTERM): a re-raise would end it mid-drain.
+      // Another listener owns the shutdown (the kernel drains on SIGTERM, its workers still serving): it stops its children,
+      // and the exit hook reaps what is left.
       if (process.listenerCount(signal) > 1) return;
+      killLiveGroups();
       // Re-raise so the signal keeps its default meaning instead of being swallowed by this listener.
       process.removeAllListeners(signal);
       process.kill(process.pid, signal);
@@ -120,7 +119,7 @@ export function supervise(spec: SuperviseSpec): Supervised {
     child = c;
     const pid = c.pid;
     if (pid !== undefined) {
-      liveGroups.set(pid, spec.drainMs === undefined);
+      liveGroups.add(pid);
       hookShutdown();
       c.once("exit", () => liveGroups.delete(pid));
     }

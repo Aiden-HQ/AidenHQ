@@ -30,7 +30,7 @@ test("a blocked kernel is killed from outside and restarted; SIGTERM drains it a
     expect(alive(first ?? 0)).toBe(false);
     w.proc.kill("SIGTERM");
     expect(await w.proc.exited).toBe(7);
-    expect(w.lines().at(-1)).toBe("drained");
+    expect(w.lines().at(-1)).toBe("drained, worker up");
     expect(alive(second ?? 0)).toBe(false);
   } finally {
     w.proc.kill("SIGKILL");
