@@ -47,7 +47,7 @@ export type ApiDeps = {
   /** Takes the updater's file lock for a run (null while an update or another updater command holds it); the run frees it when it settles. */
   lock(): Promise<(() => void) | null>;
   /** Runs the upgrade; the caller holds the lock. Resolves when the run settles. */
-  upgrade(m: CoreManifest, o: { sha256: string; force: boolean }): Promise<UpdaterState>;
+  upgrade(m: CoreManifest, o: { sha256: string; force: boolean; nightly?: boolean }): Promise<UpdaterState>;
   /** Looks for a newer verified release and remembers it for `status`. */
   check(): Promise<Available | null>;
   available(): Available | null;
@@ -130,6 +130,11 @@ export function createApi(d: ApiDeps) {
     if (body.data.nightly !== false) {
       const cur = await d.store.read();
       const record = (await d.store.retries())[target.manifest.release];
+      // A failure after the pull stopped or switched something: no night re-files it. Only a kernel that says it is the night is
+      // refused; an absent field is an older kernel, whose Update now cannot be told apart from its night, so it is let through.
+      if (body.data.nightly === true && cur && cur.phase.startsWith("failed") && cur.to.release === target.manifest.release && !pullOnlyFailure(cur)) {
+        return refuse(409, "retry_refused", { why: `${target.manifest.release}'s last attempt failed after the pull (${cur.why}): wait for Update now` });
+      }
       if (cur && pullOnlyFailure(cur) && cur.to.release === target.manifest.release && record) {
         if (!retryDue(record, clock())) return refuse(409, "retry_backoff", { why: `${target.manifest.release} failed at the image pull; the night tries it again after ${record.after}` });
         if (body.data.nightly === true && record.attempts >= NIGHT_RETRIES) return refuse(409, "retry_cap", { why: `${target.manifest.release} failed at the image pull ${NIGHT_RETRIES} times: wait for Update now` });
@@ -139,7 +144,7 @@ export function createApi(d: ApiDeps) {
     if (!release) return refuse(409, "busy", { why: "an update or another updater command is running" });
     const started = Date.now();
     const run = d
-      .upgrade(target.manifest, { sha256: target.sha256, force: body.data.force === true })
+      .upgrade(target.manifest, { sha256: target.sha256, force: body.data.force === true, nightly: body.data.nightly !== false })
       .then((end) => {
         lastRun = { phases: { ...phaseAt, total: Math.round((Date.now() - started) / 1000) }, ...(end.phase === "failed" || end.phase === "failed_forward" || end.phase === "failed_hard" ? { error: end.why } : {}) };
       })

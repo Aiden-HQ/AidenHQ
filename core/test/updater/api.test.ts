@@ -277,6 +277,22 @@ test("status reports the release the last run failed and the pull-only retry the
   expect((await newer.call("GET", "/status")).body.retry).toBeNull();
 });
 
+test("the updater refuses a night filing of a non-pull failure, so an older kernel cannot re-file it hourly; Update now starts it", async () => {
+  const w = setup();
+  w.fs.files.set(`${DIR}/state.json`, JSON.stringify(state("failed", { to: TARGET, from: PREVIOUS, last: "prepared" })));
+  const night = await w.call("POST", "/update", { release: TARGET.release, review, nightly: true });
+  expect([night.status, night.body.error]).toEqual([409, "retry_refused"]);
+  expect(w.started).toEqual([]);
+  // An absent field is an older kernel, whose Update now its night cannot be told apart from: it is let through rather than
+  // taking away the owner's only recovery.
+  expect((await w.call("POST", "/update", { release: TARGET.release, review })).status).toBe(202);
+  await w.api.idle();
+  expect(w.started).toEqual([TARGET.release]);
+  expect((await w.call("POST", "/update", { release: TARGET.release, review, nightly: false })).status).toBe(202);
+  await w.api.idle();
+  expect(w.started).toEqual([TARGET.release, TARGET.release]);
+});
+
 test("the updater refuses a night filing before the backoff and at the cap, and always starts Update now", async () => {
   const clock = { t: new Date("2026-12-06T12:00:00Z") };
   const w = setup({ now: () => clock.t });
