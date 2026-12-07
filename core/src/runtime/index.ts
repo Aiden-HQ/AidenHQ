@@ -7,7 +7,7 @@ import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import { resultText, type HostPorts } from "../loop/index.ts";
 import { refuse, WorkspaceId, type Actor, type AttemptRef, type Refusal, type SandboxId } from "../kinds/index.ts";
-import { appSources, mountAppCalls, mountSetup, mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { appSources, asText, mountAppCalls, mountSetup, mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
@@ -194,8 +194,7 @@ export async function startCore(
             // A key the catalog gives another module (a duplicate declaration) reads as this module's own default.
             const owner = settings.catalog(mods.ws).decl(key)?.module;
             if (owner !== undefined && owner !== module) return undefined;
-            const v = view.get(mods.ws, key);
-            return typeof v === "string" ? v : undefined;
+            return asText(view.get(mods.ws, key));
           },
         },
         ...mods,

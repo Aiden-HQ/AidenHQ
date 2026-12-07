@@ -226,6 +226,9 @@ function httpsBoard(board: string): URL {
 // `timezone`: the install's saved timezone, read at start and again on each settings change.
 type HostWiring = { databaseUrl: string; admin(): Store; limits: LimitsOf; mint(worker: string, gen: number): string; verify(token: string): { worker: string; gen: number } | undefined; seed: Seed; timezone(): Promise<string> };
 
+/** A setting as connection text (an address, a header): a string as is, a number or a boolean written out, else none. */
+export const asText = (v: unknown): string | undefined => (typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : undefined);
+
 export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiring): Promise<ModuleHost> {
   mkdirSync(o.runDir, { recursive: true, mode: 0o700 });
   const sandbox = o.sandbox ?? (() => {
@@ -242,8 +245,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     get(module, key) {
       const d = modules?.get(module)?.manifest.settings?.[key];
       if (!d) return undefined;
-      const v = o.settings?.get(module, key) ?? d.default;
-      return typeof v === "string" ? v : undefined;
+      return o.settings?.get(module, key) ?? asText(d.default);
     },
   };
   let modules: Map<string, LoadedModule> | undefined;
