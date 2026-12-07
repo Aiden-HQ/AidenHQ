@@ -8,7 +8,7 @@ import { agentGrants, defaultGrants, moduleTools } from "../../evals/schemas.ts"
 import { evalModels, offered, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
 import { evalDatabases, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
-import { action, coverage, effectful, sideEffect, toolMap } from "../../evals/tool-map.ts";
+import { action, coverage, effectful, SAME_ANSWER, sideEffect, toolMap } from "../../evals/tool-map.ts";
 import { OPENROUTER_PICKS } from "../../src/models/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "../fake-openrouter.ts";
 
@@ -267,7 +267,8 @@ test("the tool map and the prompt parser", () => {
   expect(toolMap("paperclip_tasks.task_team", {})).toEqual({ kind: "core", tool: "team" });
   expect(toolMap("shell", { cmd: "cat /codex-home/skills/triage/references/slack.md" })).toEqual({ kind: "core", tool: "skill_read" });
   const shell = (cmd: string) => toolMap("shell", { cmd });
-  const read = (tool: string, connection = "github_official") => ({ kind: "shell_read" as const, reads: [{ connection, tool }] });
+  // A github_official read also answers the github module's reads of the same question.
+  const read = (tool: string, connection = "github_official") => ({ kind: "shell_read" as const, reads: [{ connection, tool }, ...(connection === "github_official" ? (SAME_ANSWER[tool] ?? []).map((t) => ({ connection: "github", tool: t })) : [])] });
   // `gh` reads go to the github module's tools; the plumbing around them (env, cd, date, loops, pipes, redirects) is ignored.
   expect(shell("GH_REPO=x gh pr list --state open")).toEqual(read("list_pull_requests"));
   expect(shell("cd /work && date -u; for n in 1 2; do gh -R o/r pr view $n --json files 2>&1 | head -5; done")).toEqual(read("pull_request_read"));

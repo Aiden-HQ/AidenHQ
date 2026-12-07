@@ -198,6 +198,15 @@ function simpleMap(all: string[], inSkills = false, skillVars: ReadonlySet<strin
   return { kind: "unmapped", why: SHELL_BUCKETS.has(first) ? `shell:${first}` : "shell:other" };
 }
 
+// The github module's own reads that answer what a github_official read does: a handbook sends the agent to these first, so
+// the recorded `gh` output answers whichever of them it calls (once per read the legacy run made, per tool).
+export const SAME_ANSWER: Record<string, string[]> = {
+  pull_request_read: ["pr_state", "github_issue_read", "github_pr_files"],
+  list_pull_requests: ["github_search_issues"],
+  issue_read: ["github_issue_read"],
+  list_issues: ["github_search_issues"],
+};
+
 // The legacy checkout's reads, by command, and the github_official tool the chief of staff now reads that with.
 const REPO_READS: Record<string, string> = { rg: "search_code", grep: "search_code", git: "list_commits" };
 
@@ -216,7 +225,7 @@ function ghMap(args: string[], text: string): Mapped {
     } else positional.push(a);
   }
   const unmapped = (why: string): Mapped => ({ kind: "unmapped", why });
-  const found = (c: string, t: string): Mapped => ({ kind: "shell_read", reads: [{ connection: c, tool: t }] });
+  const found = (c: string, t: string): Mapped => ({ kind: "shell_read", reads: [{ connection: c, tool: t }, ...(c === OFFICIAL ? (SAME_ANSWER[t] ?? []).map((x) => ({ connection: GITHUB, tool: x })) : [])] });
   if (positional[0] === "api") {
     const method = (flags.get("-X") ?? flags.get("--method") ?? "").toUpperCase();
     const path = (positional[1] ?? "").replace(/^\//, "");
@@ -308,7 +317,7 @@ const TAGGED = connectionTools(join(import.meta.dirname, "../modules"));
 export const writes = (connection: string, tool: string) => (TAGGED.get(connection) ?? []).some((t) => t.tool === tool && t.access !== "read") || WRITE_VERB.test(tool);
 // Only changes the replay reports on its side too (filed tasks, comments, closes, notices): a board move or a settings change
 // is listed on neither side.
-const CORE_WRITES = new Set(["task_create", "task_comment", "task_close", "notify", "remind_at", "ask", "task_block", "memory_note", "memory_forget"]);
+const CORE_WRITES = new Set(["task_create", "task_comment", "task_close", "notify", "remind_at", "ask", "task_block", "memory_note", "memory_forget", "report"]);
 
 /** Whether a recorded call changed something: what the judge lists as done, on both sides (reads are never listed). */
 export function effectful(tool: string, args: unknown): boolean {
