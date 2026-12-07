@@ -123,6 +123,8 @@ type ReplayDeps = {
   reads?: ReadonlyMap<string, readonly StoreRead[]>;
   // The tools offered to the replayed agent: legacy name → argument examples.
   tools: ReadonlyMap<string, readonly unknown[]>;
+  // The tools legacy recorded as writes (`<connection>.<tool>`): writes here too, whatever their verb.
+  wrote?: ReadonlySet<string>;
   // The modules' real tool declarations by `<connection>.<tool>`: a tool the tape names that is declared here is offered with them; any other with a schema inferred from the tape.
   declared?: ReadonlyMap<string, ModuleTool>;
   // The core tools the agent's module grants it (`fleet_status`, `change_settings`, …): granted in the replay as in the core.
@@ -303,7 +305,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     const real = d.declared?.get(name);
     await q(
       "insert into core.tools (workspace_id, connection, tool, access, description, input_schema, fenced) values ($1, $2, $3, $4, $5, $6, true) on conflict do nothing",
-      [ws, connection, tool, writes(tool) ? "write" : "read", real?.description || `${connection} ${tool}`, real?.schema ?? inferSchema(examples)],
+      [ws, connection, tool, writes(connection, tool) || d.wrote?.has(name) ? "write" : "read", real?.description || `${connection} ${tool}`, real?.schema ?? inferSchema(examples)],
     );
     await q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4) on conflict do nothing", [ws, agent, connection, tool]);
   }

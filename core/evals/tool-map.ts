@@ -1,7 +1,6 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parse } from "yaml";
 import { z } from "zod";
+import { connectionTools } from "./schemas.ts";
 
 // Legacy tool → what it is in the new core, for a recorded tape. Pure, but for the modules' declared tool access read once.
 //
@@ -302,22 +301,11 @@ export function toolMap(name: string, args: unknown): Mapped {
 
 // A tool name's verb says whether it writes: the eval has no manifest access tags until phase 3a brings them.
 const WRITE_VERB = /(^|_)(wait|decide|send|post|reply|create|update|delete|remove|add|set|ack|react|mark|move|archive|label|close|edit|write|upload|publish|invite|schedule|cancel|forward|draft|pin|unpin|share)(_|$)/;
-// The tools the core's modules declare write or destructive (`connections.<c>.tools`), beside the verb rule (a wait the core
-// declares a read still arms something): a write the replay took for a read was answered `not_recorded` (a comment, a filed issue).
-const Access = z.looseObject({ connections: z.record(z.string(), z.looseObject({ tools: z.looseObject({ write: z.array(z.string()).optional(), destructive: z.array(z.string()).optional() }).optional() })).optional() });
-const DECLARED_WRITES: ReadonlySet<string> = (() => {
-  const dir = join(import.meta.dirname, "../modules");
-  const out = new Set<string>();
-  for (const m of readdirSync(dir)) {
-    const file = join(dir, m, "manifest.yaml");
-    if (!existsSync(file)) continue;
-    for (const c of Object.values(Access.safeParse(parse(readFileSync(file, "utf8"))).data?.connections ?? {})) {
-      for (const t of [...(c.tools?.write ?? []), ...(c.tools?.destructive ?? [])]) out.add(t);
-    }
-  }
-  return out;
-})();
-export const writes = (tool: string) => DECLARED_WRITES.has(tool) || WRITE_VERB.test(tool);
+// Each connection's tools as the core's modules tag them (`connectionTools`). A tool no module tags is judged by its verb; a
+// tagged read with a write verb (a wait) still arms something. A write the replay took for a read was answered
+// `not_recorded` (a comment, a filed issue).
+const TAGGED = connectionTools(join(import.meta.dirname, "../modules"));
+export const writes = (connection: string, tool: string) => (TAGGED.get(connection) ?? []).some((t) => t.tool === tool && t.access !== "read") || WRITE_VERB.test(tool);
 // Only changes the replay reports on its side too (filed tasks, comments, closes, notices): a board move or a settings change
 // is listed on neither side.
 const CORE_WRITES = new Set(["task_create", "task_comment", "task_close", "notify", "remind_at", "ask", "task_block", "memory_note", "memory_forget"]);
@@ -325,7 +313,7 @@ const CORE_WRITES = new Set(["task_create", "task_comment", "task_close", "notif
 /** Whether a recorded call changed something: what the judge lists as done, on both sides (reads are never listed). */
 export function effectful(tool: string, args: unknown): boolean {
   const m = toolMap(tool, args);
-  return (m.kind === "connection" && writes(m.tool)) || (m.kind === "core" && CORE_WRITES.has(m.tool));
+  return (m.kind === "connection" && writes(m.connection, m.tool)) || (m.kind === "core" && CORE_WRITES.has(m.tool));
 }
 
 /** One action as the judge reads it: the tool and its arguments, capped. */
@@ -360,7 +348,7 @@ const argsOf = (args: unknown): unknown => {
 export function sideEffect(tool: string, args: unknown): boolean {
   const a = argsOf(args);
   const m = toolMap(tool, a);
-  if (m.kind === "connection") return writes(m.tool);
+  if (m.kind === "connection") return writes(m.connection, m.tool);
   if (m.kind !== "core") return false;
   if (OWNER_ASKS.has(m.tool)) return true;
   return m.tool === "task_create" && /"assignee"\s*:\s*(?:"owner"|\{\s*"user")/.test(JSON.stringify(a ?? {}));

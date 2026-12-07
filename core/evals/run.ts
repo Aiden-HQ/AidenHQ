@@ -182,7 +182,7 @@ export function offered(o: { grants: ReturnType<typeof agentGrants>; defaults: r
     if (conn === "core") continue;
     const tags = tagged.get(conn);
     const all = tags ? tags.map((t) => t.tool) : [...seen.keys()].filter((n) => n.startsWith(`${conn}.`)).map((n) => n.slice(conn.length + 1));
-    const pick = Array.isArray(g) ? g : tags ? tags.filter((t) => !t.named && (t.access === "read" || (g === "write" && t.access === "write"))).map((t) => t.tool) : all.filter((t) => g === "write" || !writes(t));
+    const pick = Array.isArray(g) ? g : tags ? tags.filter((t) => !t.named && (t.access === "read" || (g === "write" && t.access === "write"))).map((t) => t.tool) : all.filter((t) => g === "write" || !writes(conn, t));
     for (const t of pick) add(`${conn}.${t}`);
   }
   return out;
@@ -259,6 +259,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
     reads: store.reads,
     team: [...store.team].sort(),
     tools: offered({ grants, defaults: defaults.filter((t) => !t.startsWith("core.")), own: vocabulary(store, agent), seen: store.seen, declared, tagged: connectionTools(modulesDir) }),
+    wrote: store.wrote,
     tasks: store.tasks,
     ...(shipped ? { shipped, prompts: shippedPrompts(modulesDir), modules: moduleNames(modulesDir) } : {}),
     log,

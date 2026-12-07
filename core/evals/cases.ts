@@ -123,7 +123,10 @@ export type Store = {
   reads: Map<string, StoreRead[]>;
   // The owner's profile by day, from any handbook record of that day.
   profiles: Map<string, string>;
+  // Every connection tool legacy recorded as a write (`<connection>.<tool>`): what today's side did, whatever its verb.
+  wrote: Set<string>;
 };
+const WriteRec = z.looseObject({ input: z.looseObject({ kind: z.literal("conn.tool"), args: z.looseObject({ connection: z.string(), tool: z.string() }) }) });
 
 const FLOWS = new Set(["intake", "job", "coding", "memory", "handbook", "intake_outcome"]);
 // Any run's tape, read only for the legacy tasks it saw and the connections it called.
@@ -132,7 +135,7 @@ const FlowOf = z.looseObject({ flow: z.string(), input: z.looseObject({ agent: z
 
 /** Reads day files (`<YYYY-MM-DD>.ndjson.gz`) line by line, keeping only the flows the evals use. */
 export async function readStore(files: readonly { day: string; path: string }[]): Promise<Store> {
-  const s: Store = { days: [], jobs: [], memory: new Map(), handbooks: new Map(), outcomes: [], team: new Set(), tasks: new Map(), seen: new Map(), reads: new Map(), profiles: new Map() };
+  const s: Store = { days: [], jobs: [], memory: new Map(), handbooks: new Map(), outcomes: [], team: new Set(), tasks: new Map(), seen: new Map(), reads: new Map(), profiles: new Map(), wrote: new Set() };
   const saw = (at: number, tape: readonly TapeCall[]) => {
     for (const c of tape) {
       const m = toolMap(c.tool, c.args);
@@ -142,7 +145,7 @@ export async function readStore(files: readonly { day: string; path: string }[])
         if (list.length < 50) list.push(...n.args);
         s.seen.set(n.name, list);
       }
-      if (m.kind === "connection" && !writes(m.tool) && !c.error && c.result !== undefined) {
+      if (m.kind === "connection" && !writes(m.connection, m.tool) && !c.error && c.result !== undefined) {
         const name = `${m.connection}.${m.tool}`;
         const list = s.reads.get(name) ?? [];
         list.push({ at, args: canonicalJson(sized(c.args)), result: c.result });
@@ -163,6 +166,11 @@ export async function readStore(files: readonly { day: string; path: string }[])
       const raw: unknown = JSON.parse(line);
       // A line of a flow the evals don't read is never checked: only its flow name decides.
       const head = FlowOf.safeParse(raw);
+      if (head.success && head.data.flow === "write") {
+        const w = WriteRec.safeParse(raw);
+        if (w.success) s.wrote.add(`${w.data.input.args.connection}.${w.data.input.args.tool}`);
+        continue;
+      }
       if (!head.success || !FLOWS.has(head.data.flow)) continue;
       if (head.data.input?.agent) s.team.add(head.data.input.agent);
       const any = AnyRun.safeParse(raw);
@@ -488,8 +496,8 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
             final: e.final ?? "",
             // A recorded call that failed is only something asked for, as on the replay's side.
             // What took effect, as on the replay's side (writes and core changes, never reads); a failed one was only asked for.
-            actions: e.tape.filter((c) => !c.error && effectful(c.tool, c.args)).map((c) => action(c.tool, c.args)),
-            asked: e.tape.filter((c) => c.error && effectful(c.tool, c.args)).map((c) => action(c.tool, c.args)),
+            actions: e.tape.filter((c) => !c.error && (effectful(c.tool, c.args) || s.wrote.has(c.tool))).map((c) => action(c.tool, c.args)),
+            asked: e.tape.filter((c) => c.error && (effectful(c.tool, c.args) || s.wrote.has(c.tool))).map((c) => action(c.tool, c.args)),
             // Only a teammate assignment is a delegation: a legacy task for the owner names no assignee.
             delegated: e.tape.flatMap((c) => {
               const to = DELEGATING.has(c.tool) && !c.error ? agentKey(assigneeOf(c.args) ?? "") : undefined;
