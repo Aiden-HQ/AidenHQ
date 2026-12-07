@@ -128,7 +128,7 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         const secret = await legacy.authSecret();
         const have = await core.vaultRead("auth_secret");
         if (have === null) await core.vaultWrite("auth_secret", secret);
-        else if (have !== secret) return { ok: false, why: "the new vault already holds a different auth_secret than legacy's auth.secret" };
+        else if (have !== secret) return { ok: false, why: "the new vault already holds a different auth_secret than legacy's auth.secret", marked: true };
         await core.startHeld(s.to);
         break;
       }
@@ -187,11 +187,13 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         // Only what this attempt may have changed is undone: a reset needs the database up, which an untouched one need not be.
         const late = s.last === "ingress_stopped" || s.last === "verified";
         const paperclip = late || s.last === "frozen" || s.last === "imported";
-        const undo: [string, () => Promise<unknown>][] = [["stopping the new core", () => core.stop()]];
+        // Legacy restarts only once the new core is stopped: never two writers on one warehouse or one ingress account.
+        await core.stop();
+        const undo: [string, () => Promise<unknown>][] = [];
         if (late) undo.push(["resetting the warehouse", () => legacy.resetWarehouse(recOf(s))]);
         if (paperclip) undo.push(["resetting Paperclip", () => legacy.resetPaperclip(recOf(s), pgImage(s))]);
         undo.push(["lifting the freeze", () => legacy.freeze(false)], ["restarting legacy", () => legacy.restore(recOf(s))]);
-        // Every step runs even when one before it failed: one failure never leaves legacy frozen or stopped.
+        // Every step from here runs even when one before it failed: one failure never leaves legacy frozen or stopped.
         const failed: string[] = [];
         for (const [what, run] of undo) await run().catch((e: unknown) => void failed.push(`${what}: ${why(e)}`));
         if (failed.length) return { ok: false, why: failed.join("; ") };
@@ -200,7 +202,9 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
     }
     return { ok: true };
   } catch (e) {
-    return { ok: false, why: why(e) };
+    // A layout that got as far as its mark left a core this attempt owns, whatever failed after it.
+    const marked = s.phase === "installed" && (await core.layoutMark().catch(() => null)) === s.attempt;
+    return { ok: false, why: why(e), ...(marked ? { marked } : {}) };
   }
 }
 

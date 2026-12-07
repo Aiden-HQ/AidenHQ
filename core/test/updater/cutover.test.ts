@@ -271,15 +271,40 @@ describe("cutover", () => {
     });
   }
 
-  test("a failing rollback step still lifts the freeze and restarts legacy", async () => {
+  test("a failing reset still lifts the freeze and restarts legacy", async () => {
+    const t = setup();
+    t.w.fail["core.prepared"] = "gate closed";
+    t.w.fail["legacy.resetPaperclip"] = "paperclip is slow";
+    const s = await cutover(t.deps(), ROOT, opts);
+    expect(s.phase).toBe("failed_hard");
+    expect(s.why).toContain("resetting Paperclip: paperclip is slow");
+    expect(t.w.legacy.frozen).toBe(false);
+    expect(t.w.legacy.units.find((u) => u.name === "aidenhq-kernel.service")).toMatchObject({ enabled: true, active: true });
+  });
+
+  test("legacy never restarts while the new core may still run", async () => {
     const t = setup();
     t.w.fail["core.prepared"] = "gate closed";
     t.w.fail["core.stop"] = "docker is away";
     const s = await cutover(t.deps(), ROOT, opts);
     expect(s.phase).toBe("failed_hard");
-    expect(s.why).toContain("stopping the new core: docker is away");
-    expect(t.w.legacy.frozen).toBe(false);
-    expect(t.w.legacy.units.find((u) => u.name === "aidenhq-kernel.service")).toMatchObject({ enabled: true, active: true });
+    expect(t.w.log).not.toContain("legacy.restore");
+    expect(t.w.log).not.toContain("legacy.freeze off");
+  });
+
+  test("a failed discard keeps the earlier attempt's core recognisable", async () => {
+    const t = setup();
+    t.w.fail["core.prepared"] = "gate closed";
+    await cutover(t.deps(), ROOT, opts);
+    const first = t.w.core.mark;
+    t.w.fail["core.discard"] = "docker is away";
+    t.w.clock += 60_000;
+    expect((await cutover(t.deps(), ROOT, opts)).phase).toBe("rolled_back");
+    delete t.w.fail["core.discard"];
+    delete t.w.fail["core.prepared"];
+    t.w.clock += 60_000;
+    expect(t.w.core.mark).toBe(first);
+    expect(await cutover(t.deps(), ROOT, opts)).toMatchObject({ phase: "good", settled: true });
   });
 
   test("a core laid out by a failed installed step is this cutover's to drop on the next attempt", async () => {

@@ -42,7 +42,8 @@ export type CutoverState = z.infer<typeof CutoverState>;
 
 export type CutoverResult =
   | { ok: true; legacy?: CutoverState["legacy"]; interrupted?: string[] }
-  | { ok: false; why: string };
+  /** `marked`: a failed `installed` step had already written this attempt's mark on the core it laid out. */
+  | { ok: false; why: string; marked?: boolean };
 
 const FORWARD: Record<Before | "reopening", CutoverPhase> = {
   checked: "installed",
@@ -73,14 +74,12 @@ export function cutoverStep(s: CutoverState, r: CutoverResult): CutoverState {
   if (!r.ok) {
     // `checked` changed nothing but the apply lock, which dies with this process.
     if (s.phase === "checked") return { ...s, phase: "failed", why: why(r), last: "checked" };
-    return { ...s, phase: "rolled_back", settled: false, why: why(r), last: s.phase, coreLeft: coreAfter(s) };
+    return { ...s, phase: "rolled_back", settled: false, why: why(r), last: s.phase, coreLeft: s.phase === "installed" && r.marked ? s.attempt : s.coreLeft };
   }
-  const coreLeft = coreAfter(s);
+  // Once `installed` has laid the core out and marked it, it is this attempt's.
+  const coreLeft = s.phase === "installed" ? s.attempt : s.coreLeft;
   return { ...s, phase: FORWARD[s.phase], coreLeft, ...(r.legacy ? { legacy: r.legacy } : {}), ...(r.interrupted ? { interrupted: r.interrupted } : {}) };
 }
-
-/** Once `installed` has run, whatever it laid out and marked is this attempt's, whether it then passed or failed. */
-const coreAfter = (s: CutoverState): string | null => (s.phase === "installed" ? s.attempt : s.coreLeft);
 
 export type Resume = { run: CutoverState } | { done: CutoverState } | { refused: string };
 
