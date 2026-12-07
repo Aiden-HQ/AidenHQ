@@ -17,7 +17,7 @@ export { classify, gateOf, numberProblem, SettingDecl, shapeProblem, Subject, su
 export { CORE_CONNECTION, installCoreTools } from "./executor.ts";
 export { HostConfig, HostResult, startHostApply, type UpdaterClient } from "./host-apply.ts";
 export { scheduleProblem, type SettingsPorts } from "./kinds.ts";
-export { moduleScope, signatureOf, summonsOn, startSettingsView, type LoginPolicy, type SettingsView } from "./live.ts";
+export { moduleScope, phoneDecides, signatureOf, summonsOn, startSettingsView, type LoginPolicy, type SettingsView } from "./live.ts";
 export { validZone } from "../schedule/index.ts";
 export { HOST_KEYS, seedDefault, type Change, type SaveRefusal, type Via } from "./revisions.ts";
 

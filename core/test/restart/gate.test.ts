@@ -144,7 +144,8 @@ test("expired approval submitted while workers are down", async () => {
   expect(await g.tx((w) => g!.writes.decide(w.tx, w.ws, dec.id, { digest: dec.digest, decision: "approve", by: { user: g!.ownerId }, via: "board" }))).toMatchObject({ code: "expired" });
   expect((await g.q("select state from core.decisions where id = $1", [dec.id]))[0].state).toBe("expired");
   expect((await writeOf(task)).state).toBe("cancelled");
-  expect(await g.q("select 1 from events.log where kind = 'notice.owner'")).toHaveLength(1);
+  // The decision's opening notice, then one expiry alert.
+  expect((await g.q("select body->>'kind' as kind from events.log where kind = 'notice.owner' order by position")).map((r) => r.kind)).toEqual(["decision", "alert"]);
   await g.start({ DECISION_EXPIRY: "2" });
   expect((await ended(task)).state).toBe("done");
   expect(await g.vendorCalls()).toBe(0);
