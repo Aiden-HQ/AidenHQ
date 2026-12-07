@@ -418,6 +418,12 @@ function docsFns(g: Google, { now }: Deps) {
         // A change is news when the feed delivers it, whatever the file's own modified time says (a file shared late).
         const at = iso(now().getTime());
         const items: Item[] = [];
+        // files.list lags behind Drive, so a late file can predate the feed's token: the last two hours are re-listed now and
+        // then, at the start of a walk, so every change this walk carries is written after the listing and wins over it.
+        if (from.page === undefined && now().getTime() - (typeof state.relistedAt === "string" ? Date.parse(state.relistedAt) : 0) >= RELIST_EVERY_MS) {
+          items.push(...(await everyModifiedSince(iso(now().getTime() - RELIST_WINDOW_MS))));
+          patch.relistedAt = iso(now().getTime());
+        }
         for (const c of r.changes ?? []) {
           const f = c.file;
           if (!f) continue;
@@ -428,14 +434,6 @@ function docsFns(g: Google, { now }: Deps) {
           if (wanted) items.push({ at, events: [driveEvent(email, f)] });
         }
         const done = r.nextPageToken === undefined;
-        // files.list lags behind Drive, so a late file can predate the feed's token: the last two hours are re-listed now
-        // and then; unchanged rows are no-ops.
-        if (done && now().getTime() - (typeof state.relistedAt === "string" ? Date.parse(state.relistedAt) : 0) >= RELIST_EVERY_MS) {
-          // A lagging listing never overrides what this page's changes just said about a file.
-          const changed = new Set((r.changes ?? []).flatMap((c) => (c.file ? [c.file.id] : [])));
-          items.push(...(await everyModifiedSince(iso(now().getTime() - RELIST_WINDOW_MS))).filter((i) => !changed.has(String(i.row?.doc_id))));
-          patch.relistedAt = iso(now().getTime());
-        }
         const next = done ? { kind: "token" as const, token: r.newStartPageToken ?? from.token } : { kind: "token" as const, token: from.token, page: r.nextPageToken };
         return { items, next, done, ...(Object.keys(patch).length ? { state: { set: patch } } : {}) };
       }, [400, 404]);

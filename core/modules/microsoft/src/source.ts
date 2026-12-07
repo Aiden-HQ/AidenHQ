@@ -181,7 +181,7 @@ function microsoftFns(http: Http, { now }: Deps) {
         await get(z.looseObject({}), "/me/mailFolders/inbox?$select=id");
       } catch (err) {
         if (err instanceof GraphError && err.status === 403) return scopes.filter((s) => s.scope === "drive");
-        throw err;
+        // Any other trouble proves nothing about the grant: every scope stays, and a pass that fails backs off by itself.
       }
       return scopes;
     },

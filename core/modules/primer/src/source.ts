@@ -30,14 +30,6 @@ function typed(frame: z.infer<typeof Frame>, event?: string): { type: string; da
   return { type, data: { ...(frame.documentId === undefined ? {} : { document_id: frame.documentId }), ...(frame.payload ?? frame) } };
 }
 
-const timeOf = (p: Record<string, unknown>): string | undefined => {
-  for (const k of ["created_at", "createdAt", "occurred_at", "occurredAt", "at"]) {
-    const v = p[k];
-    if (typeof v === "string" && Number.isFinite(Date.parse(v))) return new Date(v).toISOString();
-  }
-  return undefined;
-};
-
 function eventOf(type: string, p: Record<string, unknown>): SourceEvent | undefined {
   const doc = id(p.document_id);
   if (!doc) return undefined;
@@ -75,8 +67,8 @@ export function primerSource({ now }: Deps) {
       if (!p.success) throw new Error("a primer delivery names its account and carries a frame");
       const { type, data } = typed(p.data.frame, p.data.event);
       const event = eventOf(type, data);
-      // The event's own time when the frame carries one, so a stream replayed after downtime is not news twice over.
-      const items: Item[] = event ? [{ at: timeOf(data) ?? now().toISOString(), events: [event] }] : [];
+      // A frame the stream delivers is news when it arrives: its own time can predate the account's connect and would be dropped.
+      const items: Item[] = event ? [{ at: now().toISOString(), events: [event] }] : [];
       // The stream's own `id:` is the resume point; a row that carries one in its data does the same.
       const position = positionOf(p.data.id, p.data.frame);
       return { account: p.data.account, scope: "events", items, ...(position ? { position } : {}) };
