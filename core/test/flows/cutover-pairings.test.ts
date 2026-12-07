@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { pairingsStep, pgDumpSchema, type StepCtx } from "../../src/cutover/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
@@ -58,8 +58,9 @@ const PAIRED_ON_LEGACY = ["slack", "telegram_bot"];
 
 test("every pairing step in the shipped modules reads paired once the legacy pairings are imported", async () => {
   const named = new Set<string>();
-  for (const m of ["slack", "channel-telegram", "telegram", "whatsapp", "channel-push", "voice"]) {
-    const manifest = Bun.YAML.parse(readFileSync(new URL(`../../modules/${m}/manifest.yaml`, import.meta.url), "utf8")) as { setup_flows?: { steps?: { pairs?: string }[] }[] };
+  const root = new URL("../../modules/", import.meta.url);
+  for (const m of readdirSync(root).filter((d) => existsSync(new URL(`${d}/manifest.yaml`, root)))) {
+    const manifest = Bun.YAML.parse(readFileSync(new URL(`${m}/manifest.yaml`, root), "utf8")) as { setup_flows?: { steps?: { pairs?: string }[] }[] };
     for (const f of manifest.setup_flows ?? []) for (const st of f.steps ?? []) if (st.pairs) named.add(st.pairs);
   }
   expect([...named].sort()).toEqual(PAIRED_ON_LEGACY);
