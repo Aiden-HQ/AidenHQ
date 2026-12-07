@@ -32,6 +32,7 @@ const OPEN_PER_APP = 50;
  */
 export async function requestNew(input: unknown, ctx: HostApi): Promise<{ id: string; status: string } | { limited: string }> {
   const r = parse(NewRequest, input, "request_new");
+  if (r.kind === "feedback") return feedbackSignal(r, ctx);
   // The count and the insert are one transaction under one lock per app, so concurrent submissions at the limit are counted together.
   const limited = await ctx.db.tx(async ({ query }) => {
     await query("select pg_advisory_xact_lock(hashtext($1))", [`requests:${r.app}`]);
@@ -47,8 +48,28 @@ export async function requestNew(input: unknown, ctx: HostApi): Promise<{ id: st
   if (limited) return { limited };
   // The event's resource is the app, so a routine can subscribe to one app's requests.
   if (r.kind === "access") await ctx.events.append({ kind: "app.request", sourceId: `request:${r.id}`, body: { resource: r.app } });
-  if (r.kind === "feedback") await ctx.events.append({ kind: "app.feedback", sourceId: `request:${r.id}:${Date.now()}`, body: { resource: r.app } });
   return { id: r.id, status: "open" };
+}
+
+/**
+ * The app's own intake got something (legacy app-access.ts): one unread feedback item per app, its count in `text`, and an
+ * `app.feedback` event for every signal, so its routine wakes whether or not its agent lists the item. No rate or backlog
+ * limit: at most one unread item per app exists, and a refused signal would be a lost wake. An item its agent has listed
+ * (`app_requests` marks it read) takes no more: the next signal opens a new one.
+ */
+async function feedbackSignal(r: z.infer<typeof NewRequest>, ctx: HostApi): Promise<{ id: string; status: string }> {
+  const id = await ctx.db.tx(async ({ query }) => {
+    await query("select pg_advisory_xact_lock(hashtext($1))", [`requests:${r.app}`]);
+    const cur = (await query("select id, text from requests where app = $1 and kind = 'feedback' and status = 'open' and context is null limit 1", [r.app])).rows[0];
+    if (cur) {
+      await query("update requests set text = $2 where id = $1", [cur.id, String(Math.min((Number(cur.text) || 1) + 1, 1000))]);
+      return str(cur.id);
+    }
+    await query("insert into requests (id, app, kind, email, name, role, text) values ($1, $2, 'feedback', $3, $4, $5, '1') on conflict (id) do nothing", [r.id, r.app, r.email, r.name, r.role]);
+    return r.id;
+  });
+  await ctx.events.append({ kind: "app.feedback", sourceId: `request:${id}:${crypto.randomUUID()}`, body: { resource: r.app } });
+  return { id, status: "open" };
 }
 
 const OwnerRequest = z.object({ id: Id, app: z.string(), email: z.string(), text: z.string().min(1).max(8000) });
@@ -111,6 +132,9 @@ export async function appRequests(input: unknown, ctx: HostApi): Promise<string>
   const a = parse(List, input, "app_requests");
   const apps = await maintained(ctx, a.name);
   const rows = (await ctx.db.query("select id, kind, app, email, role, text, context, at from requests where app = any($1) and status = 'open' and kind in ('access', 'feedback') order by at", [apps])).rows;
+  // Feedback once listed is read: the next signal opens a new item, with a new wake.
+  const listed = rows.filter((r) => r.kind === "feedback").map((r) => str(r.id));
+  if (listed.length) await ctx.db.query("update requests set context = 'read' where id = any($1) and kind = 'feedback'", [listed]);
   const out = rows.map((r) => {
     const text = `${str(r.text)}${str(r.context) && r.kind === "access" ? `\n\n(context: ${str(r.context)})` : ""}`;
     return `request ${str(r.id)} · ${str(r.kind)} · app ${str(r.app)} · from ${str(r.email)} (role when asked: ${str(r.role)}) · ${r.at instanceof Date ? r.at.toISOString() : str(r.at)}\n${fenced(text, "in-app request")}`;

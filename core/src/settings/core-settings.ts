@@ -138,6 +138,12 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     writers: ["owner"],
     apply: "host",
   },
+  test_user: {
+    title: "Test user",
+    doc: "The one non-owner identity app_page_canary signs in as, and the shared apps it may open, as { email, apps } (email: an address no account has, e.g. canary@aidenhq.test; apps: shared apps by name). Only an agent granted app_page_canary, on its own open task, signs it in, for 15 minutes, at one of these apps, through the gate's test door alone: it is a member of that app, never an admin, never on the Board. Unset: the canary is off.",
+    type: "object",
+    writers: ["owner"],
+  },
   app_front: {
     title: "Front door address",
     doc: "app_login header-jwt: where the front door reaches the apps gate, as <tailnet IPv4>:<port> (such as 100.64.0.1:8445). The server listens there, on its tailnet address only, in every exposure mode; the front door sends each shared host's name and its signed identity header (app_identity). Unset: no front door listener.",

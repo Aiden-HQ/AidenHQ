@@ -45,6 +45,11 @@ const inPool = (ip: string, p: Pool) => {
   const v = ip.replace(/^::ffff:/, "");
   return isIPv4(v) && v.startsWith(`${p.a}.${p.b}.`);
 };
+/** The canary range: the top /20 of the app pool (`a.b.240.0/20`), the launcher's per-run canary networks, never an app's. */
+export const inCanary = (ip: string, p: Pool) => {
+  const v = ip.replace(/^::ffff:/, "");
+  return isIPv4(v) && v.startsWith(`${p.a}.${p.b}.`) && Number(v.split(".")[2]) >= 240;
+};
 /** An app's address (`ip:port`) only when it lies inside the pool: the gate is never pointed at the host or a core service. */
 export function target(address: string | null, p: Pool): { host: string; port: number } | undefined {
   const m = address ? /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(address) : null;
@@ -460,7 +465,8 @@ export function createAppDoor(d: { kernel: string; secret: () => string; pool: P
   const k = new URL(d.kernel);
   const server = createServer((req, res) => {
     const path = String(req.url ?? "").split("?")[0] ?? "";
-    if (!inPool(peerOf(req), d.pool)) return void res.writeHead(403, { "content-type": "text/plain" }).end("forbidden: the app door is for apps\n");
+    // The canary range (test-door.ts) is the canary browser's, never an app's: it reaches the test door alone.
+    if (!inPool(peerOf(req), d.pool) || inCanary(peerOf(req), d.pool)) return void res.writeHead(403, { "content-type": "text/plain" }).end("forbidden: the app door is for apps\n");
     if (!path.startsWith("/apps/v1/") || ENCODED.test(path) || path.includes("/../") || path.endsWith("/..")) return void res.writeHead(404, { "content-type": "text/plain" }).end("not found\n");
     const h: OutgoingHttpHeaders = { host: k.host, [GATE_HEADER]: d.secret() };
     for (const name of ["authorization", "content-type", "content-length", "accept"]) {

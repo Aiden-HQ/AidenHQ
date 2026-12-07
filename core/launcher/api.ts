@@ -8,7 +8,7 @@ import { z } from "zod";
 import type { Config } from "./config.ts";
 import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
-import { ensureAppNetwork, memberHosts, removeAppNetwork } from "./appnet.ts";
+import { ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
 import { appNetwork, appVolume, baseDir, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
 import { type AppSpec, type AppStatus, appRunId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
@@ -109,8 +109,11 @@ export async function sweepJobs(state: string, list: Box[], now: number): Promis
   for (const b of list) {
     if (b.kind !== "job" || b.deadline === null || b.deadline + JOB_KEEP_MS > now) continue;
     await removeBox(b.name);
+    await removeCanaryNetwork(b.id);
     rmSync(runDir(state, b.id), { recursive: true, force: true });
   }
+  // A canary's network outlives nothing: once its job's container is gone, so is it.
+  await sweepCanaryNetworks(new Set(list.filter((b) => b.kind === "job").map((b) => b.id)), now);
 }
 
 export function controlServer(cfg: Config, runtime: string) {
@@ -284,8 +287,9 @@ export function controlServer(cfg: Config, runtime: string) {
     // A repo image is local only: one Docker lost is refused (the kernel falls back to the computer image), never pulled
     // from a registry. Any other missing image is pulled, and a failed pull is retried.
     // A job joins an app's network only while the app has one: the launcher never makes one for it.
-    if (spec.kind === "job" && spec.network !== "boxes" && (await docker(["network", "inspect", appNetwork(appRunId(spec.network.app))])).exitCode !== 0)
-      throw new Problem(409, "no_app_network", `app ${spec.network.app} has no network: it isn't running`);
+    const onApp = spec.kind === "job" && spec.network !== "boxes" ? ("app" in spec.network ? spec.network.app : spec.network.canary) : undefined;
+    if (onApp !== undefined && (await docker(["network", "inspect", appNetwork(appRunId(onApp))])).exitCode !== 0)
+      throw new Problem(409, "no_app_network", `app ${onApp} has no network: it isn't running`);
     if ((spec.kind === "session" || spec.kind === "check" || spec.kind === "job") && (await docker(["image", "inspect", spec.image])).exitCode !== 0) {
       if (spec.image.startsWith(REPO_IMAGE)) throw new Problem(400, "no_image", `${spec.image} is not in Docker`);
       const p = await docker(["pull", spec.image], { timeoutMs: RUN_MS });
@@ -302,7 +306,7 @@ export function controlServer(cfg: Config, runtime: string) {
       throw new Problem(503, "busy", "staging the images to scan");
     }
     // A running app keeps serving until its replacement's image, network, volume and secrets are ready.
-    const app = spec.kind === "app" ? await prepareApp(id, gen, spec) : undefined;
+    const app = spec.kind === "app" ? await prepareApp(id, gen, spec) : spec.kind === "job" && spec.network !== "boxes" && "canary" in spec.network ? { hosts: [`gate:${await ensureCanaryNetwork(id, cfg.apps.pool, cfg.apps.members)}`] } : undefined;
     if (spec.kind === "app" && spec.startBy !== undefined && Date.now() > spec.startBy) throw new Problem(409, "too_late", `the image for run ${id} is ready, but its start window passed: start it again`);
     // A generation that will not stop never runs beside the next (an app's would share its volume). A stopped app is kept
     // until its replacement starts, and started again if it does not; anything else goes now.
@@ -353,7 +357,7 @@ export function controlServer(cfg: Config, runtime: string) {
     for (const b of kept) await rmBox(b.name);
     const made = latest(await boxes(id));
     if (!made) throw new Problem(500, "docker_run_failed", "the container is gone");
-    if (app) for (const g of listConfined(join(runDir(cfg.state, id), "app"), "")) if (g !== `g${gen}`) rmSync(join(runDir(cfg.state, id), "app", g), { recursive: true, force: true });
+    if (spec.kind === "app") for (const g of listConfined(join(runDir(cfg.state, id), "app"), "")) if (g !== `g${gen}`) rmSync(join(runDir(cfg.state, id), "app", g), { recursive: true, force: true });
     return view(made);
   }
 
@@ -601,6 +605,7 @@ export function controlServer(cfg: Config, runtime: string) {
     // The folder, and an app's network and data, go only when no container of the run remains.
     if (mode === "purge" && (await boxes(id)).length === 0) {
       await removeAppNetwork(appNetwork(id));
+      await removeCanaryNetwork(id);
       if ((await volumeOwner(id)) === id) {
         const v = await docker(["volume", "rm", appVolume(id)]);
         if (v.exitCode !== 0) throw new Problem(500, "docker_volume_failed", v.stderr.trim());

@@ -143,12 +143,13 @@ test("app_check probes every declared agent API prefix", () => {
   expect(probes.filter((p) => p.method === "GET").map((p) => p.path)).toEqual(["/", "/", "/api/one", "/api/one", "/api/two", "/api/two"]);
 });
 
-test("an agent not granted the page tools is refused, and the canary says what it waits on", async () => {
+test("an agent not granted the page tools is refused, and the canary signs in only on an agent's own task", async () => {
   const w = await world();
   h = w;
-  for (const tool of ["app_view", "web_view", "app_check"]) expect(await w.read(tool, { name: "site", url: "https://example.com/" }, "site-bot"), tool).toMatchObject({ kind: "refused" });
+  for (const tool of ["app_view", "web_view", "app_check", "app_page_canary"]) expect(await w.read(tool, { name: "site", url: "https://example.com/", text: "hi" }, "site-bot"), tool).toMatchObject({ kind: "refused" });
+  // A read as the agent's grants, outside any attempt, has no task of its own: no session, no browser.
+  expect(await w.read("app_page_canary", { name: "site", text: "hi" })).toMatchObject({ kind: "failed", error: expect.stringContaining("own task") });
   expect(w.fake.runs).toHaveLength(0);
-  expect(await w.ok("app_page_canary", { app: "site", text: "hi" })).toMatchObject({ ok: false, error: expect.stringContaining("not available in this release yet") });
 }, 60_000);
 
 test("web_view renders a public page on the boxes network with no identity; a private address never reaches the launcher", async () => {

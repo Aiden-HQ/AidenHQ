@@ -6,6 +6,7 @@ import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { accessView, knownRoles, lockRole, setDefault, setRole, type AccessView } from "./app-roles.ts";
 import type { Vault } from "./moddb.ts";
+import { mountTestSessions, testUserOf } from "./test-sessions.ts";
 
 // The kernel's half of the apps gate (phase 3b Task 9; the gate itself is core/modules/apps-platform/gate). The gate holds no
 // state of its own: it reads the route table here, asks here who a visitor is and their role on an app, redeems the Board's
@@ -184,6 +185,8 @@ async function visitorOf(d: GateDeps, q: { host: string; email?: string; session
     user = rows[0] ? UserRow.parse(rows[0]) : undefined;
   }
   if (user && !user.live) return { status: 403, why: "forbidden: this account is disabled" };
+  // The test user (setting test_user) is no visitor here: it signs in only at the canary's test door.
+  if (email === testUserOf(d)?.email) return { status: 403, why: "forbidden: the test user opens apps only through app_page_canary" };
   if (door && user?.role !== "owner") return { status: 403, why: "forbidden: this app opens only for its owner until it is shared" };
   return { user, email, name: user?.name ?? "" };
 }
@@ -374,6 +377,7 @@ export function createGate(d: GateDeps) {
       }
     },
     mount(http: Http) {
+      mountTestSessions(http, d, isGate);
       http.route("GET", "/v1/gate/routes", async (req) => (isGate(req) ? json(200, await gateTable(d)) : hidden()));
       http.route("POST", "/v1/gate/who", async (req) => {
         if (!isGate(req)) return hidden();

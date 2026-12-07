@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { AgentId, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Http } from "../http/index.ts";
-import { whoIs, type GateDeps, type ModuleHost } from "../modhost/index.ts";
+import { canaryApp, checkTestSession, whoIs, type GateDeps, type ModuleHost } from "../modhost/index.ts";
 import type { AppRequestPort } from "../loop/index.ts";
 import { comment, createTask, type WorkDeps } from "../work/index.ts";
 
@@ -17,7 +17,8 @@ import { comment, createTask, type WorkDeps } from "../work/index.ts";
 // The requests themselves live in the apps platform's module (its `requests` table); this file only reaches its worker.
 
 const Kind = z.enum(["ask", "action", "access", "feedback"]);
-const Viewer = z.object({ host: z.string().max(300), email: z.string().max(300).optional(), session: z.string().max(300).optional() });
+// `test`: the test user's session token, from the gate's test door only (app_page_canary's one feedback submission).
+const Viewer = z.object({ host: z.string().max(300), email: z.string().max(300).optional(), session: z.string().max(300).optional(), test: z.string().max(200).optional() });
 const NewBody = Viewer.extend({
   kind: Kind.optional(),
   text: z.string().max(4000).optional(),
@@ -51,9 +52,18 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
   // The module that serves the apps platform's data (the one declaring `apps_host`), invoked outside any attempt.
   const worker = (op: string, input: unknown): Promise<unknown> => appsWorker(d.host, op, input);
   const visitor = async (v: z.infer<typeof Viewer>) => {
+    if (v.test !== undefined) {
+      // The test user, as its session at the test door names it: a member of that one app, and only while it may write.
+      if (v.email !== undefined || v.session !== undefined) return { status: 400 as const, why: "send host and one of email, session or test" };
+      const app = canaryApp(v.host);
+      const s = app ? await checkTestSession(d.gate, { token: v.test, app }) : { status: 401 as const };
+      if ("status" in s) return { status: 401 as const, why: "no test session" };
+      if (s.mode !== "test-write") return { status: 403 as const, why: "blocked by live-app mode" };
+      return { ok: { app: s.app, email: s.email, name: "AidenHQ test user", role: "member", test: true } };
+    }
     if ((v.email === undefined) === (v.session === undefined)) return { status: 400 as const, why: "send host and one of email or session" };
     const w = await whoIs(d.gate, { host: v.host, ...(v.email !== undefined ? { email: v.email } : {}), ...(v.session !== undefined ? { session: v.session } : {}) });
-    return "status" in w ? w : { ok: w };
+    return "status" in w ? w : { ok: { ...w, test: false } };
   };
 
   // The viewer's thread: the app's durable task (once), then this viewer's child of it (once), found by marker and made again
@@ -98,9 +108,11 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
     if ((kind === "ask" || kind === "access") && !text) return json(400, { error: `${kind} needs text` });
     if (kind === "ask" && b.data.context !== undefined) return json(400, { error: "context belongs to an access request" });
     if (kind === "action" && b.data.action === undefined) return json(400, { error: "an action needs its name" });
-    const v = await visitor(b.data);
+    const v = await visitor(b.data).catch((e: unknown) => (console.error("app request: the visitor check failed", e), { status: 503 as const, why: "unavailable: try again" }));
     if ("status" in v) return json(v.status, { error: v.why });
     const { app, email, name, role } = v.ok;
+    // The test user's page only signals feedback: its asks or actions would wake the app's agent.
+    if (v.ok.test && kind !== "feedback") return json(403, { error: "the test user sends feedback only" });
     const row = (await d.gate.store.pool.query(
       `select a.owner, a.decl from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled where a.workspace_id = $1 and a.name = $2 and a.enabled`,
       [ws, app],
@@ -146,7 +158,7 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
       if (!d.fromGate(req)) return hidden();
       const raw: unknown = await req.json().catch(() => undefined);
       const b = (withId ? OneBody : Viewer).safeParse(raw);
-      if (!b.success) return json(400, { error: withId ? "send host, who and a request id" : "send host and who" });
+      if (!b.success || b.data.test !== undefined) return json(400, { error: withId ? "send host, who and a request id" : "send host and who" });
       const v = await visitor(b.data);
       if ("status" in v) return json(v.status, { error: v.why });
       try {
