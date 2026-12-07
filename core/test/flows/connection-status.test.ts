@@ -108,7 +108,12 @@ function fakeSignin() {
   const calls: string[] = [];
   const none = async () => refuse("not_wired", "no pairing here");
   const device: { attempt?: Awaited<ReturnType<Signin["device"]>>; asked?: string | undefined } = {};
-  const port: Pick<Signin, "start" | "callback" | "check" | "device" | "disconnect" | "pairStatus" | "submit" | "cancel"> = {
+  const port: Pick<Signin, "start" | "callback" | "check" | "device" | "status" | "disconnect" | "pairStatus" | "submit" | "cancel"> = {
+    // As 3a's status for a request to `host`: the board's own callback from the board's host, the loopback address from any other.
+    async status(connection, host) {
+      const board = host === "board.test";
+      return { status: "needs_connect", problem: null, accounts: [], signin: { id: connection, callback_path: `/${connection}/callback`, via: board ? "callback" : "loopback", redirect: `${board ? "https://board.test" : "http://localhost:3121"}/${connection}/callback` } };
+    },
     device: async (_c, account) => ((device.asked = account), device.attempt),
     pairStatus: none,
     submit: none,
@@ -426,6 +431,10 @@ test("connect, ingest and setup are the owner's", async () => {
   const flows = await c.call("GET", "/api/connections/setup/:module", { params: { module: "glean" } });
   expect(flows.body).toMatchObject({ module: "glean", flows: [{ id: "app" }] });
   expect((await c.call("GET", "/api/connections/setup/:module", { params: { module: "zzz" } })).status).toBe(404);
+  // A step's text carries the address the sign-in returns to for the host the page was opened by, and what the tab does after Allow.
+  const guided = await setup([glean, jira], { setup: { flows: (_ws, module) => [{ id: "app", label: "App", steps: [{ id: "id", kind: "paste", secret: "client_id", title: "Register", text: `Redirect \`{redirect_url}\`: ${module}, then {callback_note}` }] }], run: async () => ({ ok: true, value: {} }) } });
+  const own = await guided.call("GET", "/api/connections/setup/:module", { params: { module: "glean" } });
+  expect(own.body).toMatchObject({ redirect: { url: "https://board.test/glean/callback", via: "callback" }, flows: [{ steps: [{ title: "Register", text: expect.stringContaining("Redirect `https://board.test/glean/callback`: glean, then the tab comes back to this board") }] }] });
   expect((await c.call("POST", "/api/connections/setup/:module", { params: { module: "glean" }, input: { flow: "app", step: "id", input: { client_id: "x" } } })).body).toEqual({ result: { done: true } });
 });
 

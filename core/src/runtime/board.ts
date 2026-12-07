@@ -138,11 +138,21 @@ export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>,
 // A module's setup flows (its manifest's `setup_flows`): a step that names an op runs it in the module's worker; a paste
 // step without one stores its secret, checked as any pasted secret is.
 const SETUP_MS = 30_000;
+/** The scopes a module's sign-ins always ask for, one per line as code, for a step's `{scopes}` (a vendor's console wants them pasted). */
+function scopesOf(manifest: Manifest | undefined): string {
+  const asked = Object.values(manifest?.connections ?? {}).flatMap((c) => {
+    const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : undefined;
+    return typeof auth === "object" && "oauth" in auth ? (auth.oauth.scopes.always) : [];
+  });
+  return [...new Set(asked)].map((x) => `\`${x}\``).join("\n   ");
+}
 function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "ownerWrite">): SetupPort {
-  const flowsOf = (module: string) => m.registry.modules.get(module)?.manifest.setup_flows;
+  const module_ = (module: string) => m.registry.modules.get(module);
+  const flowsOf = (module: string) => module_(module)?.manifest.setup_flows;
   return {
     flows(_ws, module) {
-      return flowsOf(module)?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.secret ? { secret: s.secret } : {}), ...(s.values ? { values: s.values } : {}) })) }));
+      const m = module_(module);
+      return flowsOf(module)?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: s.text.split("{scopes}").join(scopesOf(m?.manifest)) } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.values ? { values: s.values } : {}) })) }));
     },
     async run(ws, module, flow, step, input, press) {
       const s = flowsOf(module)?.find((f) => f.id === flow)?.steps.find((x) => x.id === step);

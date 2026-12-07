@@ -7,7 +7,7 @@ import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange
 import { readConfig, tierOf, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
 import { capped } from "./rubric.ts";
 import { readSetting } from "./settings.ts";
-import { postOf } from "./post.ts";
+import { LINE, postOf, unplacedOf } from "./post.ts";
 import { headOf, isCall, statusCall, type CallEffect } from "./status.ts";
 import { startQueued, statusFor } from "./runs.ts";
 import { reservedRounds, runHead, runId, settlePost, type Tx } from "./state.ts";
@@ -256,29 +256,24 @@ async function queueOwedOpening(tx: Tx, entry: Entry | undefined, at: { repo: st
   await queueRuns(tx, pr, (await owed(tx, found.cfg, pr, "open")).filter((o) => o.combo.mandatory), "auto");
 }
 
-/** The kernel's word on a review post (`call.outcome`, ref = the run): a delivered post marks the run posted, anything else marks it refused with why; the head's status follows. */
-const BODY = ":body";
-// A failed review post with a 422 is the github manifest's "could not be resolved" no_effect rule (the only 422 it holds for
-// a review); `why` is clipped, so the status is what's matched.
-const UNPLACED = /refused the write: 422 /;
-
+/** The kernel's word on a review post (`call.outcome`, ref = the run): a delivered post marks the run posted, anything else marks it refused with why; the head's status follows. A line comment GitHub refused (422: its path or line isn't on the diff) leaves the review and the other comments standing and goes into a follow-up comment instead. */
 export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<CallEffect[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events : [];
   const out: CallEffect[] = [];
   for (const e of events) {
     const b = isMap(e) && e.kind === "call.outcome" && isMap(e.body) ? e.body : undefined;
-    if (!isMap(e) || !b || b.tool !== "github_pr_review" || typeof b.ref !== "string") continue;
-    // A post GitHub refused because a line comment's path or line isn't on its diff (422, which made nothing; e.g. the head
-    // moved between reading the patches and posting) goes once more with every finding in its body. Nothing else is resent.
-    const body = b.ref.endsWith(BODY);
-    const ref = body ? b.ref.slice(0, -BODY.length) : b.ref;
-    if (!body && b.outcome === "failed" && UNPLACED.test(text(b.why)) && text(e.position)) {
-      const again = await postOf(ctx, ref, text(e.position), { inBody: true });
-      if (again) {
-        out.push({ ...again, ref: `${ref}${BODY}` });
-        continue;
+    if (!isMap(e) || !b || typeof b.ref !== "string") continue;
+    if (b.tool === "github_pr_line_comment") {
+      // `unknown` may have been posted: no second copy.
+      const [run, finding] = b.ref.split(LINE);
+      if ((b.outcome === "failed" || b.outcome === "refused") && run && finding && text(e.position)) {
+        const late = await unplacedOf(ctx, run, finding, text(e.position));
+        if (late) out.push(late);
       }
+      continue;
     }
+    if (b.tool !== "github_pr_review") continue;
+    const ref = b.ref;
     const posted = b.outcome === "delivered";
     const why = posted ? undefined : b.outcome === "unknown" ? "GitHub did not confirm the post" : text(b.why) || "GitHub refused the review";
     const at = await ctx.db.tx(async (tx) => {

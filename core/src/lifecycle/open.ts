@@ -1,6 +1,6 @@
 import { readdirSync } from "node:fs";
 import type { Http } from "../http/index.ts";
-import type { Store } from "../store/index.ts";
+import { MIGRATION_FILE, type Store } from "../store/index.ts";
 
 // The reopen gate (plan p7, "Rollback rule"). A new kernel starts held: it reports `prepared` and opens its writers only when
 // `core_meta.reopened` has a row for its own release, which `aidenhq open --release <r>` inserts after the updater recorded
@@ -82,7 +82,7 @@ export async function recordOpen(owner: Store, release: string): Promise<void> {
 /** How many migrations the image packages: no database (`aidenhq schema --packaged`). A count, not the highest id: migrations
  * apply out of number order, so "all applied" is the applied count reaching this one. */
 export function packagedSchema(dir: URL): number {
-  return readdirSync(dir).filter((f) => /^\d{4}_.+\.sql$/.test(f)).length;
+  return readdirSync(dir).filter((f) => MIGRATION_FILE.test(f)).length;
 }
 
 /** `GET /live` for the process, `GET /ready` for the gate: 200 `aidenhq-ready <release> <install id>` only when open (the install id tells

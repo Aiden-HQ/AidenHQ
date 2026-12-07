@@ -84,7 +84,7 @@ worker:
 # task is ever filed for: it reads no untrusted text, and what it posts is rendered in code from the stored findings.
 calls:
   as: review-status
-  github: [github_pr_files, github_commit_status, github_pr_review]
+  github: [github_pr_files, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment]
 # The commit status is written only by this module's own subscriber (the `calls` grant above), never by an agent that reads
 # untrusted pull request text.
 # The module's own event: a head's verdict may have changed, so its aidenhq/review commit status is set again (src/status.ts).
@@ -187,6 +187,8 @@ agents:
         - github_pr_files
         - github_commit_status
         - github_pr_review
+        - github_pr_line_comment
+        - github_issue_comment
   reviewer-manager:
     name: Max
     title: Sets up code review when the owner asks, starts one-off reviews and answers questions on its reviews.

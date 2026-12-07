@@ -87,14 +87,14 @@ test("/ready is held, then held prepared, then ready", async () => {
 
 test("the packaged schema is the migration count, with no database", async () => {
   const dir = new URL("../../migrations/", import.meta.url);
-  const count = readdirSync(dir).filter((f) => /^\d{4}_/.test(f)).length;
+  const count = readdirSync(dir).filter((f) => f.endsWith(".sql")).length;
   expect(packagedSchema(dir)).toBe(count);
   const r = await aidenhq(["schema", "--packaged"], {});
   expect([r.code, r.out.trim()]).toEqual([0, String(count)]);
   const extra = new URL("../restart/migrations-extra/", import.meta.url);
   const merged = migrationsDir({ AIDENHQ_MIGRATIONS_EXTRA: extra.pathname });
   expect(packagedSchema(merged)).toBe(count + 1);
-  expect(readdirSync(merged).length).toBe(readdirSync(dir).filter((f) => /^\d{4}_.+\.sql$/.test(f)).length + 1);
+  expect(readdirSync(merged).length).toBe(readdirSync(dir).filter((f) => f.endsWith(".sql")).length + 1);
   expect(readFileSync(new URL("0100_upgrade_probe.sql", merged), "utf8")).toContain("upgrade_probe");
 });
 

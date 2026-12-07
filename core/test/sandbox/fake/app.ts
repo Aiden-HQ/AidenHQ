@@ -24,4 +24,14 @@ if (process.env.PROBE) {
   console.log(`connect ${JSON.stringify(found)}`);
 }
 
-createServer((req, res) => res.writeHead(req.url === "/health" && existsSync("/run/secrets/AIDENHQ_APP_TOKEN") ? 200 : 404).end("ok")).listen(Number(process.env.PORT ?? 8080), "0.0.0.0");
+// /echo answers what it was sent (the launcher's request route); /big a body over the launcher's cap.
+createServer((req, res) => {
+  if (req.url === "/big") return void res.writeHead(200, { "content-type": "text/plain" }).end("x".repeat(60_000));
+  if (req.url?.startsWith("/echo")) {
+    let body = "";
+    req.on("data", (c) => (body += String(c)));
+    req.on("end", () => void res.writeHead(201, { "content-type": "application/json", "set-cookie": ["a=1", "b=2"] }).end(JSON.stringify({ method: req.method, url: req.url, identity: req.headers["x-aidenhq-identity"] ?? null, body })));
+    return;
+  }
+  res.writeHead(req.url === "/health" && existsSync("/run/secrets/AIDENHQ_APP_TOKEN") ? 200 : 404).end("ok");
+}).listen(Number(process.env.PORT ?? 8080), "0.0.0.0");
