@@ -25,6 +25,8 @@ meeting: skill `scheduling`'s `references/email-thread.md` has you send the conf
   removes the draft as it sends, so no stray draft is left in Drafts to be sent a second time. Do not send the same email
   twice — once by `gmail_send` and once from the leftover draft. To drop a draft without sending it, use
   `gmail_draft_delete` with that same draft id: it deletes exactly that draft and touches no message or thread.
+  The send posts the approved text on the card, not whatever the draft holds: do not edit that draft in Gmail
+  after asking to send it — its edits are not sent and the draft is consumed.
 - **Replies.** Read the thread with `gmail_read_thread` first, then pass its `thread_id` and the same `account`, and no
   `subject`: the reply takes the thread's, so Gmail keeps it in the conversation. Put the recipients in `to` and `cc` yourself: usually the
   sender of the message he is answering, plus whoever he names.
