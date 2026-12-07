@@ -10,7 +10,7 @@ import { launch, ready, routeOf, workerContext } from "./browser.ts";
 import { modeOf, pageOf } from "./guard.ts";
 import { readSession, signedOut } from "./login.ts";
 import { pageList } from "./pages.ts";
-import { readReport, splitPreexisting } from "./report.ts";
+import { baselineFound, readReport, splitPreexisting } from "./report.ts";
 import type { Bug, Report } from "./types.ts";
 
 const WIDTH = 1512, HEIGHT = 900, WORKERS = 4, BUDGET_MS = 300_000, CHECK_MS = 45_000, LINK_KINDS = 60;
@@ -45,10 +45,9 @@ const HELPERS = () => {
   const here = () => routeOf(new URL(location.href));
   const appLink = (a: HTMLAnchorElement) => { const u = new URL(a.href, location.href); return u.origin === location.origin && !a.target && !a.hasAttribute("download") && !u.pathname.startsWith("/api/") && !/\.(?!html?$)[a-z0-9]{2,5}$/i.test(u.pathname) && !/log-?out|sign-?out/i.test(u.pathname + u.hash + " " + a.textContent) && seen(a); };
   const links = () => ([...document.querySelectorAll("a[href]")] as HTMLAnchorElement[]).filter(appLink);
-  const routeLinks = () => links().filter((a) => routeOf(new URL(a.href)) !== here()).map((a) => {
-    const u = new URL(a.href), r = routeOf(u), [path, query = ""] = r.split("?");
-    return { href: a.getAttribute("href"), to: r, kind: path + "?" + [...new URLSearchParams(query).keys()].sort().join(","), label: label(a), nav: !!a.closest("nav,header,aside,[role=navigation]") };
-  });
+  // Links to other routes, never one named for an action (an anchor can carry a click handler that writes).
+  const routeLinks = () => links().filter((a) => routeOf(new URL(a.href)) !== here() && !RISKY_RE.test(a.getAttribute("aria-label") || a.textContent || ""))
+    .map((a) => ({ href: a.getAttribute("href"), to: routeOf(new URL(a.href)), label: label(a), nav: !!a.closest("nav,header,aside,[role=navigation]") }));
   // Links to this page: a path link or in-page anchor (a hash router's link to its current route does nothing by design).
   const sameLinks = () => links().filter((a) => { const u = new URL(a.href); return routeOf(u) === here() && !u.hash.startsWith("#/") && !(a.closest("header, [role=banner], [data-slot=sidebar-header]") && !a.closest("nav, [role=navigation]") && u.pathname === "/") && !RISKY_RE.test(a.getAttribute("aria-label") || a.textContent || ""); });
   const RISKY_RE = /\b(delete|remove|discard|sign ?out|log ?out|pay|purchase|send|publish|deploy|archive|reset)\b/i;
@@ -85,7 +84,7 @@ const HELPERS = () => {
   const mark = (attr: string, e: Element | undefined) => { document.querySelectorAll(`[${attr}]`).forEach((x) => x.removeAttribute(attr)); if (!e) return false; e.setAttribute(attr, ""); return true; };
   (window as unknown as { __uiRoutes: unknown }).__uiRoutes = { routeLinks, sameLinks, controls, kindOf, label, brand, view, snap, mark, here };
 };
-type R = { routeLinks(): { href: string; to: string; kind: string; label: string; nav: boolean }[]; sameLinks(): HTMLAnchorElement[]; controls(): Element[]; kindOf(e: Element): string; label(e: Element): string; brand(home: string): HTMLAnchorElement | undefined; view(): View; snap(): Snap; mark(attr: string, e: Element | undefined): boolean };
+type R = { routeLinks(): { href: string; to: string; label: string; nav: boolean }[]; sameLinks(): HTMLAnchorElement[]; controls(): Element[]; kindOf(e: Element): string; label(e: Element): string; brand(home: string): HTMLAnchorElement | undefined; view(): View; snap(): Snap; mark(attr: string, e: Element | undefined): boolean };
 
 type Session = { page: PwPage; errs: string[]; origin: string; blockedAt: number };
 async function prep(s: Session) { if (!(await s.page.evaluate(() => "__uiRoutes" in window))) await s.page.evaluate(`(${HELPERS.toString()})()`); }
@@ -96,8 +95,17 @@ async function openAt(s: Session, base: string, path: string) {
   await ready(s.page);
 }
 async function settle(s: Session) { await ready(s.page); }
+/** A route (routeOf's path, query, hash route and its query) as its path with the hash route, and its query keys from both queries. */
+function routeParts(route: string): { path: string; keys: string[] } {
+  const h = route.indexOf("#/"), head = h < 0 ? route : route.slice(0, h), hash = h < 0 ? "" : route.slice(h);
+  const q = head.indexOf("?"), hq = hash.indexOf("?");
+  const keys = [q < 0 ? "" : head.slice(q + 1), hq < 0 ? "" : hash.slice(hq + 1)].flatMap((x) => [...new URLSearchParams(x).keys()]);
+  return { path: (q < 0 ? head : head.slice(0, q)) + (hq < 0 ? hash : hash.slice(0, hq)), keys: [...new Set(keys)].sort() };
+}
+/** A link's kind: links alike in it go to the same view (one of each is checked). */
+export const linkKind = (route: string) => { const p = routeParts(route); return `${p.path}?${p.keys.join(",")}`; };
 /** A link reached its target: the same route (query aside), or a route below it. */
-const lands = (reached: string, to: string) => { const r = reached.split("?")[0]!, t = to.split("?")[0]!.replace(/\/$/, ""); return r === t || r === `${t}/` || r.startsWith(`${t}/`) || (t === "" && r === "/"); };
+export const lands = (reached: string, to: string) => { const r = routeParts(reached).path, t = routeParts(to).path.replace(/\/$/, ""); return r === t || r === `${t}/` || r.startsWith(`${t}/`) || (t === "" && r === "/"); };
 const look = async (s: Session) => { await prep(s); return s.page.evaluate(() => (window as unknown as { __uiRoutes: R }).__uiRoutes.view()); };
 const snap = async (s: Session) => { await prep(s); return s.page.evaluate(() => (window as unknown as { __uiRoutes: R }).__uiRoutes.snap()); };
 const toFoot = (s: Session) => s.page.evaluate(() => { window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }); return Math.round(scrollY); });
@@ -233,9 +241,10 @@ export async function routesCommand(argv: string[]): Promise<number> {
           else if (!r.acted) c.problems.push(DEAD);
         }));
         for (const l of (await main.page.evaluate(() => (window as unknown as { __uiRoutes: R }).__uiRoutes.routeLinks())).sort((a, b) => Number(b.nav) - Number(a.nav))) {
-          if (kinds.has(l.kind)) continue;
+          const kind = linkKind(l.to);
+          if (kinds.has(kind)) continue;
           if (links.length >= LINK_KINDS) { notes.push(`more kinds of link than the ${LINK_KINDS} checked: check the rest with --paths on their pages`); break; }
-          kinds.add(l.kind); links.push({ ...l, from: path });
+          kinds.add(kind); links.push({ ...l, from: path });
         }
         const controls = await main.page.evaluate(() => (window as unknown as { __uiRoutes: R }).__uiRoutes.controls().map((e, i) => ({ i, label: (window as unknown as { __uiRoutes: R }).__uiRoutes.label(e), kind: (window as unknown as { __uiRoutes: R }).__uiRoutes.kindOf(e) })));
         for (const k of controls) {
@@ -333,7 +342,7 @@ export async function routesCommand(argv: string[]): Promise<number> {
   }
   const text = (h: Hit) => `${h.from} ${h.what.join(", ")}: ${h.problem}`;
   const found = [...hits.values()].filter((h) => !LOOK.has(h.problem)), candidates = [...hits.values()].filter((h) => LOOK.has(h.problem)).map(text);
-  const { introduced, preexisting } = splitPreexisting(found.map(text), v.baseline ? readReport(v.baseline)?.blocking : undefined);
+  const { introduced, preexisting } = splitPreexisting(found.map(text), v.baseline ? baselineFound(readReport(v.baseline)) : undefined);
   const bugs: Bug[] = found.filter((h) => introduced.includes(text(h))).map((h): Bug => ({ page: h.from, width: WIDTH, theme: "light", title: `${h.what.join(", ")}: ${h.problem.split(":")[0]}`, evidence: h.problem, captures: [], verified: true, repro: [`open ${h.from}`, `click ${h.what[0]}`] }));
   const done = checks.filter((c) => !c.skipped).length;
   const r: Report = { version: 2, target: base, frozenAt, model: "", coverage: { done, total: checks.length, failed: checks.filter((c) => c.skipped && !c.skipped.startsWith("not checked")).length, deferred: checks.filter((c) => c.skipped?.startsWith("not checked")).length },

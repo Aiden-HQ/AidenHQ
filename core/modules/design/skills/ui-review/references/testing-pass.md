@@ -52,5 +52,6 @@ show the fixes and work the clicking pass as above, at that depth; the steps bel
    No repo in the task, GitHub not connected, or a write refused: the run's page is the report. Record the outcome in
    `report.json` as `issues: { design: <url>, bugs: [<urls>] }`, or `issues: { unavailable: "<reason>" }`, and go on; one
    try is enough.
-7. **Finish:** `design_run_finish { run, report }`, then one comment on the task with the headline improvements, the bugs,
-   the issue links (or the reason there are none) and the run id, then `task_close`.
+7. **Finish:** `design_run_finish { run, report }`; the session attaches each fix's before|after pair to the task with
+   `ui-review attach --run <run> <names>` (no image passes through you); then one comment on the task with the headline
+   improvements, the bugs, the issue links (or the reason there are none) and the run id, then `task_close`.

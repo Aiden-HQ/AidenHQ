@@ -51,41 +51,8 @@ const USER = "input[autocomplete=username], input[autocomplete=email], input[typ
 const CODE = "input[autocomplete=one-time-code], input[name*=otp i], input[name*=totp i], input[name*=code i], input[id*=code i], input[inputmode=numeric]";
 const visible = async (page: PwPage, sel: string) => { const l = page.locator(sel).filter({ visible: true }); return (await l.count()) ? l.first() : null; };
 
-/**
- * While the login is typed and sent: every request of the page and its popups, each redirect hop included (Chrome's own Fetch
- * domain pauses every hop, which Playwright's routes don't), is stopped before it leaves when it would carry the login away:
- * anything but a GET or HEAD to another origin, any request to another origin with an Authorization header, and any address
- * holding the password. The rest goes on unchanged, on Chrome's own network path. Only a stopped request that carried the login
- * (the password in its address or body, an Authorization header, or a body Chrome didn't hand over) fails the sign-in: a page's
- * own beacon to another origin is stopped and the sign-in goes on.
- */
-async function guardCredentials(page: PwPage, own: string, password: string) {
-  const spelled = [password, encodeURIComponent(password), new URLSearchParams({ p: password }).toString().slice(2)].filter((v) => v.length >= 4);
-  const inBody = [...spelled, JSON.stringify(password).slice(1, -1), Buffer.from(password).toString("base64")].filter((v) => v.length >= 4);
-  let leaked = "";
-  const attach = async (p: PwPage) => {
-    const cdp = await p.context().newCDPSession(p);
-    cdp.on("Fetch.requestPaused", (e: { requestId: string; request: { url: string; method: string; headers: Record<string, string>; postData?: string; hasPostData?: boolean } }) => {
-      const r = e.request, origin = (() => { try { return new URL(r.url).origin; } catch { return ""; } })();
-      const away = origin !== own && /^https?:/.test(r.url);
-      const auth = Object.keys(r.headers).some((h) => h.toLowerCase() === "authorization");
-      const params = (() => { try { return [...new URL(r.url).searchParams.values()]; } catch { return []; } })();
-      const why = spelled.some((v) => r.url.includes(v)) || params.includes(password) ? "in an address" : away && (!["GET", "HEAD"].includes(r.method) || auth) ? `to ${origin}` : "";
-      const body = r.postData ?? "";
-      const carried = why === "in an address" || auth || (r.hasPostData === true && !body) || (password.length < 4 ? body.includes(password) && password.length > 0 : inBody.some((v) => body.includes(v)));
-      if (why && carried) leaked ||= why;
-      // ignore: the page closed under a paused request
-      void cdp.send(why ? "Fetch.failRequest" : "Fetch.continueRequest", why ? { requestId: e.requestId, errorReason: "BlockedByClient" } : { requestId: e.requestId }).catch(() => {});
-    });
-    await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] });
-  };
-  await attach(page);
-  // ignore: a popup that closed before it was guarded sent nothing through it
-  page.context().on("page", (p) => void attach(p).catch(() => {}));
-  return { leaked: () => leaked };
-}
-
-async function signIn(page: PwPage, url: string, user: string, password: string, code: (() => string) | undefined) {
+/** `leaked`: the kernel's sign-in job's guard (guard.ts `loginCheck`), which says when the page tried to send the login away. */
+async function signIn(page: PwPage, url: string, user: string, password: string, code: (() => string) | undefined, leaked?: () => string) {
   // The stored login is filled only on the login URL's own origin: a redirect to another host (another IdP, a hijacked link) gets nothing.
   const own = new URL(url).origin;
   const left = (o: string) => fail(`the sign-in page left ${own} for ${o}: the login is filled only on its own address`);
@@ -99,7 +66,6 @@ async function signIn(page: PwPage, url: string, user: string, password: string,
     await h.fill(value);
     return h;
   };
-  const guard = await guardCredentials(page, own, password);
   await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 });
   await ready(page);
   onOwn();
@@ -111,7 +77,11 @@ async function signIn(page: PwPage, url: string, user: string, password: string,
   // An error page (401, 403, …) is a refused sign-in, whatever inputs it shows.
   let status = 0;
   page.on("response", (r) => { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) status = r.status(); });
-  await (await fillOwn(pw, password)).press("Enter");
+  const pwh = await fillOwn(pw, password);
+  // A code field in the same form as the password is filled before it is sent; one that shows only after is the next step's.
+  const together = code ? await visible(page, CODE) : null;
+  if (together && !(await together.evaluate((e, u) => e === u, uh))) await fillOwn(together, code!());
+  await pwh.press("Enter");
   // ignore: a page with no load event is read as it is
   await page.waitForLoadState("domcontentloaded").catch(() => {});
   await ready(page);
@@ -126,7 +96,7 @@ async function signIn(page: PwPage, url: string, user: string, password: string,
     // Still on the code step's address with its field showing: refused.
     if (page.url() === codeAt && (await visible(page, CODE))) fail("the one-time code was refused (the code step is still showing)");
   }
-  if (guard.leaked()) fail(`the sign-in page would send the login ${guard.leaked()}: it goes only to its own address, in a form's body`);
+  if (leaked?.()) fail(`the sign-in page would send the login ${leaked()}: it goes only to its own address, in a form's body`);
   if (status >= 400) fail(`the sign-in was refused (the app answered ${status})`);
   if (await signedOut(page, { rung: "form", ...login })) fail("the sign-in didn't go through (still on the sign-in page)");
   return login;
@@ -134,14 +104,14 @@ async function signIn(page: PwPage, url: string, user: string, password: string,
 
 type Login = Omit<SessionMeta, "rung" | "again">;
 
-/** A fresh Chrome context (from `initial`), `fn` on its page, and the context's storage state after. */
-async function signedIn(fn: (page: PwPage) => Promise<Login>, rung: Rung, mode: Mode = "any", initial?: StorageState): Promise<{ state: StorageState; login: Login }> {
-  const b = await launch({ mode });
+/** A fresh Chrome context (from `initial`), `fn` on its page, and the context's storage state after. `guarded`: a stored login is typed, so the browser's guard holds every target to `loginCheck` (guard.ts). */
+async function signedIn(fn: (page: PwPage, leaked: () => string) => Promise<Login>, rung: Rung, mode: Mode = "any", initial?: StorageState, guarded?: { own: string; password: string }): Promise<{ state: StorageState; login: Login }> {
+  const b = await launch({ mode, login: guarded });
   try {
     const ctx = await b.browser.newContext({ viewport: { width: 1512, height: 900 }, serviceWorkers: "block", ...(initial ? { storageState: initial as never } : {}) });
     const page = await ctx.newPage();
     let login: Login;
-    try { login = await fn(page); } catch (e) { throw e instanceof LoginError ? e : new LoginError(`the ${rung} sign-in failed in the browser`); }
+    try { login = await fn(page, b.guard.leaked); } catch (e) { throw e instanceof LoginError ? e : new LoginError(`the ${rung} sign-in failed in the browser`); }
     return { state: (await ctx.storageState()) as StorageState, login };
   } finally { await b.close(); }
 }
@@ -180,9 +150,11 @@ async function jobLogin(o: { input: string; result: string }): Promise<number> {
   let answer: unknown;
   try {
     const e = JSON.parse(readFileSync(o.input, "utf8")) as { login_url?: unknown; username?: unknown; password?: unknown; totp_secret?: unknown };
-    if (typeof e.login_url !== "string" || typeof e.username !== "string" || typeof e.password !== "string") fail("the login has no URL, user or password");
+    const { login_url: url, username: user, password } = e;
+    if (typeof url !== "string" || typeof user !== "string" || typeof password !== "string") return fail("the login has no URL, user or password");
     const seed = typeof e.totp_secret === "string" && e.totp_secret ? e.totp_secret : undefined;
-    answer = await signedIn((page) => signIn(page, e.login_url as string, e.username as string, e.password as string, seed ? () => totp(seed) : undefined), "supplied");
+    const own = (() => { try { return new URL(url).origin; } catch { return fail("the login URL isn't a URL"); } })();
+    answer = await signedIn((page, leaked) => signIn(page, url, user, password, seed ? () => totp(seed) : undefined, leaked), "supplied", "any", undefined, { own, password });
   } catch (err) { answer = { error: err instanceof LoginError ? err.message : "the sign-in failed" }; }
   writeFileSync(o.result, JSON.stringify(answer));
   return 0;

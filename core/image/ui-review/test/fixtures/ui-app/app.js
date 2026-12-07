@@ -17,7 +17,7 @@ const pages = {
     <button class="slow">Hover me</button></div>`,
   clock: () => `<h1>Clock</h1><div class="card">Last sync <span id="ago">${Math.max(0, Math.round((Date.now() - window.__bootAt) / 60000))}m ago</span></div>`,
   "socket-write": () => { const ws = new WebSocket(`ws://${location.host}/ws`); ws.onopen = () => ws.send("write"); return `<h1>Socket writer</h1><div class="card">Writes over a WebSocket on load.</div>`; },
-  danger: () => `<h1>Danger zone</h1><div class="card"><button id="del" onclick="fetch('/api/delete',{method:'POST'})">Delete</button> <button class="primary" id="pay" onclick="fetch('/api/pay',{method:'POST'})">Pay</button></div>`,
+  danger: () => `<h1>Danger zone</h1><div class="card"><button id="del" onclick="fetch('/api/delete',{method:'POST'})">Delete</button> <button class="primary" id="pay" onclick="fetch('/api/pay',{method:'POST'})">Pay</button> <a id="archive" href="#/r01" onclick="fetch('/api/archive',{method:'POST'})">Archive</a></div>`,
 };
 // /#/clicks (not in ROUTES): a dead Archive button, a filter that is lost on reload, and a Save that works, for the clicking pass's repro.
 pages.clicks = () => `<h1>Orders</h1><div class="card"><input id="filter" placeholder="Filter orders"> <button id="archive">Archive</button> <button id="save" onclick="document.getElementById('saved').textContent='Saved'">Save</button><p id="saved"></p></div>`;

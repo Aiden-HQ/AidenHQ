@@ -201,7 +201,7 @@ export function bindBoxOps(host: ModuleHost, vault: Vault, store: Store, limits:
     const values = Object.values(given);
     // Every spelling a page might keep a value in: as typed, JSON-escaped, URL- and form-encoded, Base64 (alone or as Basic
     // auth's user:password).
-    const b64 = (v: string) => [Buffer.from(v).toString("base64"), Buffer.from(v).toString("base64url")].map((x) => x.replace(/=+$/, ""));
+    const b64 = (v: string) => [Buffer.from(v).toString("base64"), Buffer.from(v).toString("base64url")].flatMap((x) => [x, x.replace(/=+$/, "")]);
     const user = typeof given.username === "string" ? given.username : "";
     const spellings = (v: string) => [v, JSON.stringify(v).slice(1, -1), JSON.stringify(JSON.stringify(v)).slice(2, -2), encodeURIComponent(v), new URLSearchParams({ v }).toString().slice(2), ...b64(v), ...b64(`${user}:${v}`)];
     // Inside longer text only a spelling of 4+ characters counts (a shorter one is everywhere); a value equal to one always does.
@@ -216,7 +216,7 @@ export function bindBoxOps(host: ModuleHost, vault: Vault, store: Store, limits:
       if (depth > 3) return [v];
       const inner = [
         ...(() => { try { const u = decodeURIComponent(v); return u === v ? [] : [u]; } catch { return []; } })(),
-        ...v.split(".").filter((p) => /^[A-Za-z0-9+/_-]{4,}={0,2}$/.test(p)).flatMap((p) => text(Buffer.from(p, "base64").toString("utf8"))),
+        ...v.split(".").filter((p) => /^[A-Za-z0-9+/_-]{2,}={0,2}$/.test(p)).flatMap((p) => text(Buffer.from(p, "base64").toString("utf8"))),
         ...(() => { try { return strings(JSON.parse(v)); } catch { return []; } })(),
       ].filter((x) => x !== v);
       return [v, ...inner.flatMap((x) => unwrap(x, depth + 1))];

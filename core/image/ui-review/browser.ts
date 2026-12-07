@@ -28,7 +28,7 @@ let stopping = false;
 type Launched = { cdp: string; port: number; browser: Browser; guard: Guard; blocked(): Blocked[]; close(): Promise<void> };
 
 /** Starts Chrome with a CDP port (to <out>/browser.json) and the guard in `mode` on every target (blocked requests to <out>/blocked.jsonl). `session` is the storage state every context starts with. `politeness` throttles requests to other origins to `rps` per second across all contexts. */
-export async function launch(o: { mode: Mode; port?: number; out?: string; politeness?: { origin: string; rps: number }; session?: StorageState | null }): Promise<Launched> {
+export async function launch(o: { mode: Mode; port?: number; out?: string; politeness?: { origin: string; rps: number }; session?: StorageState | null; login?: { own: string; password: string } }): Promise<Launched> {
   const port = o.port ?? (await freePort());
   const browser = await chromium.launch({
     executablePath: CHROME, headless: true,
@@ -39,7 +39,7 @@ export async function launch(o: { mode: Mode; port?: number; out?: string; polit
     try { cdp = ((await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()) as { webSocketDebuggerUrl: string }).webSocketDebuggerUrl; } catch { await sleep(100); }
   }
   // ignore: the browser is already lost
-  const guard = await installGuard(cdp, o.mode, { log: o.out ? join(o.out, "blocked.jsonl") : undefined, state: o.session, lost: () => { if (stopping) return; console.error("ui-review: the live-app guard lost Chrome; stopping it"); void browser.close().catch(() => {}); } });
+  const guard = await installGuard(cdp, o.mode, { log: o.out ? join(o.out, "blocked.jsonl") : undefined, state: o.session, login: o.login, lost: () => { if (stopping) return; console.error("ui-review: the live-app guard lost Chrome; stopping it"); void browser.close().catch(() => {}); } });
   if (o.out) writeFileSync(join(o.out, "browser.json"), JSON.stringify({ cdp, port, mode: o.mode }, null, 2));
   if (o.politeness) {
     const gap = (1000 / o.politeness.rps) * 1.05, { origin } = o.politeness;

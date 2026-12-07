@@ -45,10 +45,31 @@ const NO_CHANNELS = `(() => {
 })();`;
 
 type Msg = { id?: number; method?: string; params?: Record<string, unknown>; sessionId?: string; result?: unknown; error?: { message: string } };
-export type Guard = { mode: Mode; blocked(): Blocked[]; seed(state: StorageState | null): void; close(): void };
+export type Guard = { mode: Mode; blocked(): Blocked[]; seed(state: StorageState | null): void; close(): void; leaked(): string };
+export type Paused = { url: string; method: string; headers?: Record<string, string>; postData?: string; hasPostData?: boolean };
 
-/** Installs the guard on the Chrome at `cdp`. `log`: file each blocked request is appended to (JSON lines), so a browser outliving its command still reports them. Mode `any` with no session attaches (it seeds sessions) but refuses nothing. */
-export async function installGuard(cdp: string, mode: Mode, o: { log?: string; state?: StorageState | null; lost?: () => void } = {}): Promise<Guard> {
+/**
+ * While a stored login is typed and sent (the kernel's sign-in job): a request is stopped before it leaves when it would carry
+ * the login away: anything but a GET or HEAD to another origin, any request to another origin with an Authorization header,
+ * and any address holding the password. `why` says why it was stopped; `carried` whether it held the login (the password in its
+ * address or body, an Authorization header, or a body Chrome didn't hand over): only that fails the sign-in, so a page's own
+ * beacon to another origin is stopped and the sign-in goes on.
+ */
+export function loginCheck(own: string, password: string, r: Paused): { why: string; carried: boolean } {
+  const spelled = [password, encodeURIComponent(password), new URLSearchParams({ p: password }).toString().slice(2)].filter((v) => v.length >= 4);
+  const inBody = [...spelled, JSON.stringify(password).slice(1, -1), Buffer.from(password).toString("base64")].filter((v) => v.length >= 4);
+  const origin = (() => { try { return new URL(r.url).origin; } catch { return ""; } })();
+  const away = origin !== own && /^https?:/.test(r.url);
+  const auth = Object.keys(r.headers ?? {}).some((h) => h.toLowerCase() === "authorization");
+  const params = (() => { try { return [...new URL(r.url).searchParams.values()]; } catch { return []; } })();
+  const why = spelled.some((v) => r.url.includes(v)) || params.includes(password) ? "in an address" : away && (!["GET", "HEAD"].includes(r.method) || auth) ? `to ${origin}` : "";
+  const body = r.postData ?? "";
+  const carried = why === "in an address" || auth || (r.hasPostData === true && !body) || (password.length < 4 ? password.length > 0 && body.includes(password) : inBody.some((v) => body.includes(v)));
+  return { why, carried: Boolean(why) && carried };
+}
+
+/** Installs the guard on the Chrome at `cdp`. `log`: file each blocked request is appended to (JSON lines), so a browser outliving its command still reports them. Mode `any` with no session attaches (it seeds sessions) but refuses nothing. `login`: a stored login is typed in this browser, so every target, popups and workers included, is held until `loginCheck` and the socket stub are on it, whatever the mode. */
+export async function installGuard(cdp: string, mode: Mode, o: { log?: string; state?: StorageState | null; lost?: () => void; login?: { own: string; password: string } } = {}): Promise<Guard> {
   const ws = new WebSocket(cdp);
   await new Promise<void>((ok, no) => { ws.onopen = () => ok(); ws.onerror = () => no(new Error("the guard could not reach Chrome's CDP")); });
   let next = 0;
@@ -62,7 +83,8 @@ export async function installGuard(cdp: string, mode: Mode, o: { log?: string; s
   const urls = new Map<string, string>();
   const targetOf = new Map<string, string>();
   const seeded = new Set<string>();
-  let state = o.state ?? null;
+  let state = o.state ?? null, leaked = "";
+  const login = o.login;
   const block = (b: Blocked) => { blocked.push(b); if (o.log) try { appendFileSync(o.log, JSON.stringify(b) + "\n"); } catch { /* ignore: the list still has it */ } };
   const seedScript = (s: StorageState) => `(() => { try {
     const all = ${JSON.stringify(Object.fromEntries(s.origins.map((x) => [x.origin, x.localStorage])))}, items = all[location.origin];
@@ -74,8 +96,8 @@ export async function installGuard(cdp: string, mode: Mode, o: { log?: string; s
     const page = info.type === "page" || info.type === "iframe";
     const pageOn = page ? send("Page.enable", {}, sessionId) : Promise.resolve();
     const steps: Promise<unknown>[] = [send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sessionId)];
-    if (mode !== "any") steps.push(send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] }, sessionId));
-    if (mode === "read") {
+    if (mode !== "any" || login) steps.push(send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] }, sessionId));
+    if (mode === "read" || login) {
       // WebSocket/WebTransport/peer connections bypass request interception: replaced before the app's code runs in every document and worker (a socket reports the refusal and closes like a refused upgrade). Runtime binding calls report only with the domain on.
       steps.push(send("Runtime.enable", {}, sessionId).then(() => send("Runtime.addBinding", { name: WS_BINDING }, sessionId)).then(() => page
         ? pageOn.then(() => send("Page.addScriptToEvaluateOnNewDocument", { source: NO_CHANNELS }, sessionId))
@@ -100,8 +122,12 @@ export async function installGuard(cdp: string, mode: Mode, o: { log?: string; s
     else if (m.method === "Target.detachedFromTarget") urls.delete(p.sessionId as string);
     else if (m.method === "Target.targetInfoChanged") { const t = p.targetInfo as { targetId: string; url: string }, s = targetOf.get(t.targetId); if (s) urls.set(s, t.url); }
     else if (m.method === "Fetch.requestPaused") {
-      const r = p.request as { url: string; method: string };
-      if (refuses(mode, r.method, r.url)) {
+      const r = p.request as Paused;
+      const held = login ? loginCheck(login.own, login.password, r) : undefined;
+      if (held?.why) {
+        if (held.carried) leaked ||= held.why;
+        void send("Fetch.failRequest", { requestId: p.requestId, errorReason: "BlockedByClient" }, m.sessionId);
+      } else if (refuses(mode, r.method, r.url)) {
         block({ method: r.method, ...where(r.url), page: pageOf(urls.get(m.sessionId!) ?? "") });
         void send("Fetch.failRequest", { requestId: p.requestId, errorReason: "BlockedByClient" }, m.sessionId);
       } else void send("Fetch.continueRequest", { requestId: p.requestId }, m.sessionId);
@@ -118,6 +144,7 @@ export async function installGuard(cdp: string, mode: Mode, o: { log?: string; s
     blocked: () => [...blocked],
     seed: (s) => { state = s; seeded.clear(); },
     close: () => { closing = true; try { ws.close(); } catch { /* ignore: gone */ } },
+    leaked: () => leaked,
   };
 }
 

@@ -248,6 +248,10 @@ test("a pass's session signs in through the kernel, which hands its box only the
     await x.db.owner.pool.query("delete from core.grants where agent_id = $1 and connection = 'code' and tool = 'code_session'", [reviewer]);
     expect(await ask(pass, "acme")).toMatchObject({ status: 403 });
     await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', 'code_session')", [x.ws, reviewer]);
+    // An app with no repo has no session of its own to hand the browser state to: its saved login signs nothing in.
+    await setting(x, "ui_testing", { apps: [{ name: APP.name, url: APP.url, schedule: APP.schedule }, { name: "board-app", url: "https://board-app.example.com", aidenhq_app: true }] });
+    expect(await ask(pass, "acme")).toEqual({ status: 403, body: { error: expect.stringContaining("has no repo") } });
+    await setting(x, "ui_testing", { apps: [APP, { name: "board-app", url: "https://board-app.example.com", aidenhq_app: true }] });
     // An AidenHQ app is read-only: it is never signed in with a supplied login, even with an entry set and a pass running.
     await insert("r-board", "board-app", "tester");
     expect(await ask(pass, "board-app")).toEqual({ status: 403, body: { error: expect.stringContaining("AidenHQ app") } });
@@ -274,10 +278,12 @@ test("a pass's session signs in through the kernel, which hands its box only the
 
     // Two asks while one sign-in runs share it; a pass stopped while its browser signed in gets nothing of it.
     let release = () => {};
+    let started = () => {};
+    const running = new Promise<void>((ok) => (started = ok));
     const ran = fake.ran.length;
-    reply = () => new Promise((ok) => (release = () => ok({ output: signedInState() })));
+    reply = () => new Promise((ok) => { release = () => ok({ output: signedInState() }); started(); });
     const both = Promise.all([ask(pass, "acme"), ask(pass, "acme")]);
-    for (let i = 0; i < 100 && fake.ran.length === ran; i++) await Bun.sleep(20);
+    await running;
     await x.db.owner.pool.query("update mod_design.runs set status = 'stopped', slot = null where id = 'r-pass'");
     release();
     const stopped = { status: 403, body: { error: expect.stringContaining("isn't acme's running pass") } };
@@ -291,6 +297,9 @@ test("a pass's session signs in through the kernel, which hands its box only the
     x.vault.put("secrets/design/ui_logins", JSON.stringify({ acme: { ...login, password: "p1" } }));
     for (const leak of [
       { cookies: [{ name: "pin", value: "p1", domain: "acme.example.com", path: "/" }] },
+      // Standard Base64 keeps its padding: as stored, and URL-encoded.
+      { cookies: [{ name: "pin", value: "cDE=", domain: "acme.example.com", path: "/" }] },
+      { cookies: [{ name: "pin", value: "cDE%3D", domain: "acme.example.com", path: "/" }] },
       { origins: [{ origin: "https://acme.example.com", localStorage: [{ name: "remember", value: JSON.stringify({ user: login.username, pass: "p1" }) }] }] },
       { cookies: [{ name: "jwt", value: `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify({ sub: "u", pw: "p1" })).toString("base64url")}.sig`, domain: "acme.example.com", path: "/" }] },
     ]) {

@@ -29,13 +29,14 @@ export function lookFirst(caps: Capture[]): { page: string; shots: Changed[] }[]
   return [...by].map(([page, shots]) => ({ page, shots: shots.sort((a, b) => b.pct - a.pct) })).sort((a, b) => b.shots[0].pct - a.shots[0].pct);
 }
 
+/** What a baseline report found: the blocking findings its run introduced and those it inherited (its `preexisting`). */
+export const baselineFound = (prior: Pick<Report, "blocking" | "preexisting"> | null | undefined) => (prior ? [...(prior.blocking ?? []), ...(prior.preexisting ?? [])] : undefined);
+
 export function writeReport(out: string, r: Report): Report {
   const hits = r.captures.flatMap((c) => c.rules);
   const blocking = [...new Set(hits.filter((h) => h.blocking).map((h) => h.text))];
   const baseline = readRun(out)?.baseline;
-  // The baseline's blocking findings are the ones it introduced; those it inherited sit in its `preexisting`: both were present there.
-  const prior = baseline ? readReport(baseline) : undefined;
-  const { introduced, preexisting } = splitPreexisting(blocking, prior ? [...(prior.blocking ?? []), ...(prior.preexisting ?? [])] : undefined);
+  const { introduced, preexisting } = splitPreexisting(blocking, baselineFound(baseline ? readReport(baseline) : undefined));
   r.blocking = introduced; r.preexisting = preexisting;
   r.notes = [...new Set([...r.notes, ...hits.filter((h) => !h.blocking).map((h) => h.text)])];
   saveReport(out, r);

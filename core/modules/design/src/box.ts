@@ -10,7 +10,7 @@
 //                  images a pass's comment shows); no image passes through the model.
 // A pass is matched on the kernel's record of the asking attempt: the task this module's subscriber filed for the pass (its
 // marker) whose agent started the pass's run, while it holds the app's slot, at a depth that signs in, from a session on the
-// app's repo that started at its default branch's head.
+// app's repo that started at its default branch's head (a supplied login needs the app to name its repo).
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import type { App } from "./apps.ts";
 import { image, PASS_MS, putEvidence } from "./store.ts";
@@ -103,5 +103,7 @@ export async function boxOp(op: string, input: unknown, ctx: HostApi): Promise<A
     return { app_session: { app: p.app.name } };
   }
   if (p.app.aidenhq_app === true) return { refused: `${p.app.name} is an AidenHQ app: it signs in through its read-only session (ui-review login aidenhq), never a supplied login` };
+  // The browser state goes only to a session on the app's own repo, so an app with none signs in nowhere.
+  if (!p.app.repo) return { refused: `${p.app.name} has no repo: its saved login signs in only a pass from a session on the app's repo` };
   return { signin: { secret: "ui_logins", key: p.app.name } };
 }

@@ -58,12 +58,13 @@ async function crawl(base: string, session: StorageState | null | undefined, mod
       }
       level = nextLevel;
     }
+    // Through the crawl's own signed-in, guarded browser: an app reached through a mapped host or behind its session lists its sitemap there.
+    try {
+      const r = await page.goto(new URL("/sitemap.xml", base).href, { waitUntil: "domcontentloaded", timeout: 10000 });
+      if (r?.ok() && /^(application|text)\/xml\b/.test(r.headers()["content-type"] ?? ""))
+        for (const m of (await r.text()).matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)) { const p = pathOf(base, m[1]); if (p) add(p, "sitemap"); }
+    } catch { /* ignore: no sitemap */ }
   } finally { await b.close(); }
-  try {
-    const r = await fetch(new URL("/sitemap.xml", base), { signal: AbortSignal.timeout(10000) });
-    if (r.ok && /^(application|text)\/xml\b/.test(r.headers.get("content-type") ?? ""))
-      for (const m of (await r.text()).matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)) { const p = pathOf(base, m[1]); if (p) add(p, "sitemap"); }
-  } catch { /* ignore: no sitemap */ }
   return found;
 }
 

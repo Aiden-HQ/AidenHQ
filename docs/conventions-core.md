@@ -182,8 +182,8 @@ cite them) for any change under `core/`.
   repository) gets no read tools and is never pushed.
   A login the owner supplied for a site never enters a box: a module's box op (`/v1/jobtools/module/<m>/<op>`,
   `core/src/runtime/box-ops.ts`) may name one entry of its own `box: true` map secret, and the kernel signs in with it in a
-  one-shot job of the computer image and hands the trusted session only the signed-in browser state, cut to the login's
-  site (refused whole if it holds a hidden field). An AidenHQ app's session is a cookie the kernel's relay checks per request
+  one-shot job of the computer image and hands the trusted session on the app's own repo only the signed-in browser state,
+  cut to the login's site (refused whole if it holds a hidden field). An AidenHQ app's session is a cookie the kernel's relay checks per request
   (`core/src/runtime/app-sessions.ts`: GET/HEAD only, the read-only member identity added kernel-side). Both are decided by
   the module from the kernel's record of the attempt, its task (filed by that module's subscriber) and its session (repo,
   default-branch base), each op authorized as that attempt's `code.code_session` call (Design's pass sign-in, owner

@@ -105,6 +105,9 @@ describe("capture", chrome, () => {
     assert.ok(!r.captures[0].rules.some((h) => h.rule === "page-errors")); // and the guard is no page error of the app's
     await runCapture(fixtureUrl + "/#/danger", { widths: [1512], themes: ["light"] });
     assert.ok(fixture.writes() - w0 >= 1); // the same page as a local build does write: the guard is what stopped it
+    // A local build allows writes, so the route check itself never clicks a link named for an action (Archive POSTs as it goes).
+    assert.ok([0, 1].includes(await runRoutes(fixtureUrl + "/#/danger")));
+    assert.equal(fixture.posts("/api/archive"), 0);
   });
   test("the queue takes 120 pages and defers the rest", async () => {
     const r = await runCapture(fixtureUrl, { pagesFile: pages(300), widths: [1512], themes: ["light"] });
@@ -148,6 +151,14 @@ describe("signed in and guarded", chrome, () => {
     assert.ok(!files(r.out).some((f) => readFileSync(f).includes(SIGN_IN.password) || readFileSync(f).includes(SIGN_IN.totp)));
   });
 
+  test("the crawl reads the sitemap in its signed-in browser", async () => {
+    const { pw, totp, st } = secrets();
+    assert.equal((await login("form", { url: fx("/login"), user: SIGN_IN.user, passwordFile: pw, totpFile: totp, out: st })).code, 0);
+    const { pageList } = await import("../pages.ts");
+    const found = await pageList(fx("/app/home"), { crawl: true, mode: "read", session: JSON.parse(readFileSync(st, "utf8")) });
+    assert.ok(found.some((p) => p.path === "/app/unlinked" && p.source === "sitemap"), JSON.stringify(found));
+  });
+
   test("sign-up through Mailpit works and CAPTCHA stops the rung", async () => {
     const st = join(tmp(), "state.json"), st2 = join(tmp(), "state.json");
     const l = await login("signup", { url: fx("/signup"), out: st });
@@ -182,6 +193,22 @@ describe("signed in and guarded", chrome, () => {
     assert.equal((await login("job", { in: input, result })).code, 0);
     const beacon = JSON.parse(readFileSync(result, "utf8")) as { error?: string; state?: { cookies: unknown[] } };
     assert.equal(beacon.error, undefined); assert.ok((beacon.state?.cookies.length ?? 0) > 0);
+    // A page script that sends the typed password over a WebSocket gets a closed socket, and the sign-in goes on; one that opens
+    // a popup with the password in its address is stopped before the popup's first request: nothing reaches the other origin.
+    const sockets = fixture.socketWrites();
+    writeFileSync(input, JSON.stringify({ login_url: fx("/login-socket"), username: SIGN_IN.user, password: SIGN_IN.password, totp_secret: SIGN_IN.totp }));
+    assert.equal((await login("job", { in: input, result })).code, 0);
+    assert.equal((JSON.parse(readFileSync(result, "utf8")) as { error?: string }).error, undefined);
+    assert.equal(fixture.socketWrites(), sockets);
+    writeFileSync(input, JSON.stringify({ login_url: fx("/login-popup"), username: SIGN_IN.user, password: SIGN_IN.password, totp_secret: SIGN_IN.totp }));
+    assert.equal((await login("job", { in: input, result })).code, 0);
+    assert.match((JSON.parse(readFileSync(result, "utf8")) as { error?: string }).error ?? "", /in an address/);
+    assert.equal(fixture.leaks(), 0);
+    // A code field in the password's own form is filled before the form is sent.
+    writeFileSync(input, JSON.stringify({ login_url: fx("/login-onestep"), username: SIGN_IN.user, password: SIGN_IN.password, totp_secret: SIGN_IN.totp }));
+    assert.equal((await login("job", { in: input, result })).code, 0);
+    const onestep = JSON.parse(readFileSync(result, "utf8")) as { error?: string; state?: { cookies: unknown[] } };
+    assert.equal(onestep.error, undefined); assert.ok((onestep.state?.cookies.length ?? 0) > 0);
   });
 
   test("an AidenHQ app signs in through the kernel's relay, read-only, and signs in again when its session dies", async () => {
@@ -387,6 +414,18 @@ function runDir(): string {
   return dir;
 }
 
+test("route kinds keep hash routes apart, a link lands under its query, and a baseline's inherited findings count", async () => {
+  const { lands, linkKind } = await import("../routes.ts");
+  const { baselineFound, splitPreexisting } = await import("../report.ts");
+  assert.notEqual(linkKind("/?theme=dark#/settings"), linkKind("/?theme=dark#/billing"));
+  assert.equal(linkKind("/?theme=dark#/settings?tab=a"), linkKind("/?theme=light#/settings?tab=b"));
+  assert.equal(linkKind("/orders?page=2"), "/orders?page");
+  assert.ok(lands("/?theme=dark#/settings", "/?theme=dark#/settings?tab=a"));
+  assert.ok(!lands("/?theme=dark#/billing", "/?theme=dark#/settings"));
+  const broken = "/ Billing: the page is not found";
+  assert.deepEqual(splitPreexisting([broken], baselineFound({ blocking: [], preexisting: [broken] })), { introduced: [], preexisting: [broken] });
+});
+
 test("review ranks concrete improvements and drops bad citations", async () => {
   const dir = runDir();
   process.env.OPENROUTER_API_KEY = "test";
@@ -399,7 +438,8 @@ test("review ranks concrete improvements and drops bad citations", async () => {
       return { improvements: [imp(1, [files[0]]), imp(2, [files[1]]), imp(3, ["shots/missing.png"])] };
     }
     if (name === "consolidate") {
-      const cands = JSON.parse(text.split("<candidates>")[1].split("</candidates>")[0]) as unknown[];
+      // The candidates (app copy the design pass quoted) come fenced as data.
+      const cands = JSON.parse(text.split("<untrusted>")[1].split("</untrusted>")[0]) as unknown[];
       return { improvements: [...cands.slice(0, 5), { ...(cands[0] as object), captures: ["shots/not-in-run.png"] }] };
     }
     if (name === "motion") {

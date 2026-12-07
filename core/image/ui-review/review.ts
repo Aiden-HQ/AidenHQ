@@ -138,7 +138,7 @@ const cited = (x: Ctx, cs: Candidate[], shown: Iterable<string>) => {
 async function consolidate(x: Ctx, cands: Candidate[], top: number): Promise<Improvement[]> {
   const a = await ask({
     model: x.model, system: prompt("consolidate"), images: [], schema: listSchema(top), validate: validCandidates, base: x.opts.base, key: x.opts.key, over: x.over, effort: x.opts.effort,
-    text: `Keep at most ${top} improvements.\n\nCandidates:\n<candidates>\n${JSON.stringify(cands, null, 1)}\n</candidates>`,
+    text: `Keep at most ${top} improvements.\n\nCandidates:\n${fence(JSON.stringify(cands, null, 1))}`,
   });
   return cited(x, validCandidates(a), cands.flatMap((c) => c.captures)).slice(0, top).map((c, i) => ({ ...c, rank: i + 1 }));
 }
