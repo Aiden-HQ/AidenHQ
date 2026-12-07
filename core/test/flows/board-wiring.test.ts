@@ -1,0 +1,134 @@
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { writeDigest } from "@aidenhq/core-sdk";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import { append, prune } from "../../src/events/index.ts";
+import { WriteId } from "../../src/kinds/index.ts";
+import { syncModuleSubscriptions } from "../../src/work/index.ts";
+import { boardWorld } from "../board-fixture.ts";
+import { client, signIn } from "../board-signin.ts";
+import { world } from "../fixture.ts";
+import { hostWorld } from "../modhost-world.ts";
+import { fakeVendor } from "../fixtures/fake-source.ts";
+import { memVault, testDecl } from "../sources-fixture.ts";
+import { until } from "../until.ts";
+
+// The kernel-side wiring of the Board (#3119): each route answers through the real composition, over HTTP, as a signed-in owner.
+setDefaultTimeout(60_000);
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const c of cleanups.splice(0).reverse()) await c();
+});
+
+test("the kernel's Library is mounted: /api/modules answers with the installed modules", async () => {
+  const library = { root: mkdtempSync(join(tmpdir(), "ahq-lib-")), fetch: { cacheDir: mkdtempSync(join(tmpdir(), "ahq-cache-")) } };
+  const h = await hostWorld({ withBoard: { listen: { port: 0, hostname: "127.0.0.1" }, library } });
+  cleanups.push(() => h.close());
+  const http = h.core.http;
+  if (!http) throw new Error("the board option starts the listener");
+  const c = client(http.url, await signIn(h, http.url));
+  const res = await c.get("/api/modules");
+  expect(res.status).toBe(200);
+  expect(await res.json()).toMatchObject({ modules: expect.any(Array), library: [], problems: [] });
+});
+
+test("Why, Replay and a subscription's Resync answer through the mounted Board, not `not_wired`", async () => {
+  let broken = true;
+  const handled: number[] = [];
+  const base = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
+  const w = await world({
+    board: { listen: { port: 0, hostname: "127.0.0.1" } },
+    sources: { loaded: [{ module: "watcher", connection: "attesting", decl: testDecl(), reads: ["history"] }], calls: base.calls, vault: memVault() },
+    consumer: {
+      subscribers: {
+        handle: async (_m, _h, events) => {
+          if (broken) throw new Error("handler exploded");
+          handled.push(events.length);
+          return [];
+        },
+      },
+      callsOf: () => ({ tools: {} }),
+    },
+  });
+  cleanups.push(() => w.close());
+  const http = w.core.http;
+  if (!http) throw new Error("the board option starts the listener");
+  const c = client(http.url, await signIn(w, http.url));
+
+  await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_chat", filter: { connection: "attesting", resource: "*" } }]));
+  const sub = z.string().parse((await w.q("select id from core.subscriptions where module = 'watcher'"))[0]?.id);
+  await w.tx((x) => append(x.tx, x.ws, { source: "attesting", sourceId: "p1", kind: "message", actor: { kind: "connector", connection: "attesting", externalId: "U9", attestedOwner: false }, body: { id: "p1", kind: "message", resource: "C1", text: "p1", author: "U9", connection: "attesting" } }));
+  await until("the poison is recorded", async () => (await w.q("select 1 from core.dispositions where outcome = 'poison'")).length === 1);
+
+  // Why: the disposition, as the Board's contract reads it.
+  const why = await c.get("/api/why?q=exploded");
+  expect(why.status).toBe(200);
+  const hit = z.object({ hits: z.array(z.object({ outcome: z.string(), subscription: z.string().nullable(), position: z.string().nullable(), detail: z.string().nullable(), resolved: z.boolean() })) }).parse(await why.json()).hits[0];
+  expect(hit).toMatchObject({ outcome: "poison", subscription: sub, resolved: false });
+  expect(hit?.detail).toContain("handler exploded");
+
+  // Replay delivers that event again, once the handler works.
+  broken = false;
+  const replay = await c.post(`/api/subscriptions/${sub}/replay`, { position: hit?.position });
+  expect(replay.status).toBe(200);
+  expect(handled).toEqual([1]);
+  expect((await w.q("select 1 from core.dispositions where outcome = 'replayed'")).length).toBe(1);
+  // An owner's request only: no session, no replay.
+  expect((await fetch(`${http.url}/api/subscriptions/${sub}/replay`, { method: "POST", headers: { origin: http.url, "content-type": "application/json" }, body: JSON.stringify({ position: hit?.position }) })).status).toBe(401);
+
+  // Resync: a subscription behind the log's retention restarts past what was removed.
+  await w.q("update core.subscriptions set state = 'behind', position = 0 where id = $1", [sub]);
+  await prune(w.core.store, w.ws, new Date(Date.now() + 60_000));
+  const resync = await c.post(`/api/subscriptions/${sub}/resync`);
+  expect(resync.status).toBe(200);
+  expect((await w.q("select state from core.subscriptions where id = $1", [sub]))[0]?.state).toBe("active");
+  expect((await c.post(`/api/subscriptions/${sub}/resync`)).status).toBe(422);
+});
+
+test("Flow counts the window's attempts, not every attempt the task ever had", async () => {
+  const x = await boardWorld();
+  cleanups.push(() => x.close());
+  const agent = await x.agent("worker");
+  const task = await x.task(agent, { title: "ran long ago" });
+  await x.settled(task);
+  await x.q("update core.attempts set started_at = now() - interval '10 days' where task_id = $1", [task]);
+  const attempts = async (days: number) => z.object({ journeys: z.array(z.object({ attempts: z.number(), failed: z.number() })) }).parse((await x.call("GET", "/api/flow", { input: { days } })).body).journeys[0]?.attempts;
+  expect(await attempts(7)).toBe(0);
+  expect(await attempts(14)).toBe(1);
+});
+
+test("an imported write opens by the legacy record's id as well as its own", async () => {
+  const x = await boardWorld();
+  cleanups.push(() => x.close());
+  const agent = await x.agent("mailer");
+  const task = await x.task(agent, { title: "legacy task" });
+  await x.settled(task);
+  const id = WriteId.parse(randomUUID());
+  const args = { text: "hello" };
+  await x.tx((w) => x.core.writes.importWrite(w.tx, w.ws, { id, legacy: "pc-write-7", agent, task, request: { kind: "request", call: { connection: "chat", tool: "send", args }, account: undefined, args, rendered: undefined, digest: writeDigest({ connection: "chat", tool: "send", account: undefined, args }), signed: null }, effectKey: "k1", authority: "owner", state: "delivered", outcome: "sent", at: new Date() }));
+  const own = await x.call("GET", "/api/writes/:id", { params: { id } });
+  expect(own.status).toBe(200);
+  const legacy = await x.call("GET", "/api/writes/:id", { params: { id: "pc-write-7" } });
+  expect(legacy).toEqual(own);
+  expect((await x.call("GET", "/api/writes/:id", { params: { id: "pc-write-8" } })).status).toBe(404);
+});
+
+test("a reassignment answers who held the task and where it sat, so Undo needs no earlier read", async () => {
+  const x = await boardWorld();
+  cleanups.push(() => x.close());
+  const agent = await x.agent("helper");
+  const made = await x.call("POST", "/api/tasks", { input: { title: "mine", assignee: "me", bucket: "tomorrow", planOn: "2026-12-09" } });
+  const id = z.object({ id: z.string() }).parse(made.body).id;
+  const planned = async () => (await x.q("select count(*)::int as n from events.log where task_id = $1 and kind = 'task.planned'", [id]))[0]?.n;
+  const before = await planned();
+  const given = await x.call("POST", "/api/tasks/:id/assign", { params: { id }, input: { to: agent } });
+  expect(given.body).toMatchObject({ ok: true, undo: { to: "me", plan: { bucket: "tomorrow", planOn: "2026-12-09" } } });
+  // Handed back: the answer is the agent, and an agent's task has no placement to restore.
+  const back = await x.call("POST", "/api/tasks/:id/assign", { params: { id }, input: { to: "me" } });
+  expect(back.body).toMatchObject({ ok: true, undo: { to: agent, plan: null } });
+  // Reading nothing first: neither hand-over wrote a plan event.
+  expect(await planned()).toBe(before);
+});

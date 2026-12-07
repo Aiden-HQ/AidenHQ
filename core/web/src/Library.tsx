@@ -118,12 +118,12 @@ function Sources({ rows, error, live, onSignIn }: { rows: MarketplaceRow[] | und
   const [looking, setLooking] = useState(false);
   const save = async (name: string, value: { url: string; sha: string } | null, base: number) => live.save([{ subject: { kind: "marketplace", name }, value, base }]);
   // The commit comes from the kernel: a branch or tag (blank: the default branch) resolved at the moment of the save.
-  const pin = async (url: string, ref: string, then: (sha: string) => Promise<boolean>) => {
+  const pin = async (url: string, ref: string, then: (sha: string, rev: number) => Promise<boolean>, name?: string) => {
     setLooking(true);
     setProblem("");
     try {
-      const { sha } = await modulesApi.resolveMarketplace(url, ref.trim() || undefined);
-      return await then(sha);
+      const { sha, rev } = await modulesApi.resolveMarketplace(url, ref.trim() || undefined, name);
+      return await then(sha, rev);
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
       else setProblem(e instanceof HttpStatusError ? e.body.why : (e as Error).message);
@@ -133,7 +133,8 @@ function Sources({ rows, error, live, onSignIn }: { rows: MarketplaceRow[] | und
     }
   };
   const add = async () => {
-    if (adding && (await pin(adding.url.trim(), adding.ref, (sha) => save(adding.name.trim(), { url: adding.url.trim(), sha }, 0)))) setAdding(null);
+    // A name saved and removed before keeps its revision: the kernel says which one this add is based on.
+    if (adding && (await pin(adding.url.trim(), adding.ref, (sha, rev) => save(adding.name.trim(), { url: adding.url.trim(), sha }, rev), adding.name.trim()))) setAdding(null);
   };
   const move = async (m: MarketplaceRow) => {
     if (moving && (await pin(m.url, moving.ref, (sha) => save(m.name, { url: m.url, sha }, m.rev)))) setMoving(null);

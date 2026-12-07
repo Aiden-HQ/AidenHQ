@@ -205,7 +205,7 @@ test("approving one module leaves another on its pin", async () => {
 
 // A marketplace repository with one good module, entries that must be refused, and a module whose tree holds a `..`
 // entry (git stores one if asked; `git archive` would write it outside the folder).
-function fakeMarketplace(): { url: string; sha: string } {
+function fakeMarketplace(): { url: string; sha: string; commit(files: Record<string, string>): string } {
   const repo = fakeRepo();
   const sha = repo.commit({
     "marketplace.json": JSON.stringify({
@@ -243,7 +243,8 @@ function fakeMarketplace(): { url: string; sha: string } {
   const rootLines = git("ls-tree", sha).split("\n");
   const tree = mktree([...rootLines, `040000 tree ${sneaky}\tsneaky`, `040000 tree ${linky}\tlinky`, `040000 tree ${subby}\tsubby`]);
   const crafted = git("commit-tree", tree, "-p", sha, "-m", "crafted");
-  return { url: repo.dir, sha: crafted };
+  // `commit` moves the repository on with more files: the marketplace's next pin.
+  return { url: repo.dir, sha: crafted, commit: repo.commit };
 }
 
 test("a pinned module installs from its sha", async () => {
@@ -267,6 +268,17 @@ test("a pinned module installs from its sha", async () => {
   const reg = await w.load({ pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [] }) });
   expect(reg.modules.get("gadget")?.tier).toBe("third-party");
   expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { modules: [{ name: "gadget", on: true, running: true, tier: "third-party" }], library: [] } });
+
+  // The marketplace moves on: the module row says so, Update takes it there on or off as it was, and again is refused.
+  expect((await w.call("POST", "/api/modules/:name/update", {}, { name: "gadget" })).body).toMatchObject({ code: "up_to_date" });
+  const moved = mkt.commit({ "gadget/manifest.yaml": manifest("gadget", "description: moved\n") });
+  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: moved }]);
+  expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { modules: [{ name: "gadget", update: moved }] } });
+  expect((await w.call("POST", "/api/modules/:name/update", {}, { name: "gadget" })).status).toBe(200);
+  expect(await w.row("gadget")).toMatchObject({ enabled: true, source: { marketplace: "acme", sha: expect.not.stringMatching(sha) } });
+  expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { modules: [{ name: "gadget", update: null }] } });
+  expect((await w.call("POST", "/api/modules/:name/update", {}, { name: "gadget" })).body).toMatchObject({ code: "up_to_date" });
+  expect((await w.call("POST", "/api/modules/:name/update", {}, { name: "nothing" })).body).toMatchObject({ code: "unknown_module" });
 
   // Turning it off and on keeps its pinned source.
   expect((await w.call("POST", "/api/modules/:name", { on: false }, { name: "gadget" })).status).toBe(200);
@@ -355,6 +367,15 @@ test("a branch or commit of a marketplace resolves to the commit it names and it
   expect(await resolve({ url: "http://github.com/acme/market" })).toMatchObject({ status: 422, body: { code: "invalid" } });
   await expect(resolve({ url, ref: "--upload-pack=x" })).rejects.toThrow();
   expect((await resolve({ url }, null)).status).toBe(403);
+
+  // A name saved and removed earlier keeps its revision: the resolve answers it, and an add based on it lands (one based on 0 conflicts).
+  const save = (value: { url: string; sha: string } | null, base: number) => w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "marketplace", name: "acme" }, value, base }], "board");
+  expect(isRefusal(await save({ url, sha: first }, 0))).toBe(false);
+  expect(isRefusal(await save(null, 1))).toBe(false);
+  expect(await resolve({ url, name: "acme" })).toMatchObject({ status: 200, body: { rev: 2 } });
+  expect(await resolve({ url })).toMatchObject({ status: 200, body: { rev: 0 } });
+  expect(await save({ url, sha: first }, 0)).toMatchObject({ code: "stale_base" });
+  expect(isRefusal(await save({ url, sha: first }, 2))).toBe(false);
 }, 30_000);
 
 test("the credential helper and local paths reach only a repository the owner named", async () => {

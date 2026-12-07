@@ -31,6 +31,9 @@ export const CHECK_AFTER_MS = 30 * 60_000;
 const ADVICE_MAX_CHARS = 6_000;
 const FANOUT_RESULT_MAX = 2_000;
 const LIST_MAX = 50;
+// `task_attachment` reads a file as text only when its type says it is text, and returns at most this many characters of it.
+const TEXT_MIME = /^(text\/|application\/(json|xml|yaml|x-yaml|toml|x-ndjson)\b|[^;]*\+(json|xml)\b)/i;
+const ATTACHMENT_CHARS = 20_000;
 
 export type BilledCall = <T>(ref: AttemptRef, step: string, o: BilledOpts<T>) => Promise<T>;
 export type Status = "done" | "cancelled";
@@ -79,6 +82,8 @@ const Schemas = {
   task_list: z.object({ mine: z.boolean().optional(), due: z.boolean().optional() }),
   task_get: z.object({ task: Num }),
   task_search: z.object({ marker: z.string().min(1).max(300), closed: z.boolean().optional() }),
+  // `file`: an attachment's name or id from the list this tool returns without it.
+  task_attachment: z.object({ task: Num, file: z.string().min(1).max(300).optional() }),
   task_close: z.object({ task: Num.optional(), status: z.enum(["done", "cancelled"]), note: z.string().max(4_000).optional() }),
   // A UTC instant with an offset, to the minute or finer, as the facts line shows them (2026-11-28T05:00Z).
   remind_at: z.object({ at: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/).refine((s) => !Number.isNaN(Date.parse(s)), "not a real instant"), note: z.string().min(1).max(1_000) }),
@@ -111,6 +116,7 @@ const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fence
   task_list: { access: "read", fenced: true, text: "Open tasks: `mine` for those assigned to you, `due` for your own reminders and checks still to come." },
   task_get: { access: "read", fenced: true, text: "A task by number: its title, status, body and latest comments." },
   task_search: { access: "read", fenced: true, text: "Open tasks carrying a marker (such as source:<conversation>), whoever filed them; `closed: true` includes done and cancelled ones." },
+  task_attachment: { access: "read", fenced: true, text: "A task's attached files by task number: without `file` the list (name, type, size); with a file's name or id its text, when the file is text." },
   task_close: { access: "write", fenced: false, text: "Close a task (by number) as done or cancelled, with an optional note. Without a task it closes this one when your run ends; in a standing chat, your reply ends the turn instead." },
   remind_at: { access: "write", fenced: false, text: "Set a reminder: at the given UTC instant you run again on this task, with the note as your input. The chat stays free meanwhile." },
   memory_note: { access: "write", fenced: false, text: "Remember one fact or lesson as a plain statement (at most 500 characters), with its source (a task id or an https link)." },
@@ -370,6 +376,28 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
         ).rows.map((r) => `#${Number(r.number)} [${String(r.status)}] ${String(r.title)}`),
       );
       return ok(z.array(z.string()).parse(rows).join("\n") || (p.closed ? "No task carries that marker." : "No open task carries that marker."));
+    }
+    case "task_attachment": {
+      const p = Schemas.task_attachment.parse(raw);
+      const out = await read(async (tx) => {
+        const t = await taskByNumber(tx, ws, p.task);
+        if (!t) return null;
+        const { rows } = await tx.query("select id, name, mime, octet_length(bytes) as size from core.attachments where workspace_id = $1 and task_id = $2 order by name, id", [ws, t.id]);
+        const files = z.array(z.object({ id: z.string(), name: z.string(), mime: z.string(), size: z.coerce.number() })).parse(rows);
+        if (p.file === undefined) return { files };
+        const hits = files.filter((f) => f.id === p.file || f.name === p.file);
+        const one = hits[0];
+        if (hits.length !== 1 || !one) return { files, unclear: hits.length };
+        if (!TEXT_MIME.test(one.mime)) return { files, binary: one };
+        const bytes = await tx.query("select bytes from core.attachments where workspace_id = $1 and id = $2", [ws, one.id]);
+        return { files, file: one, text: Buffer.from(z.instanceof(Uint8Array).parse(bytes.rows[0]?.bytes)).toString("utf8") };
+      });
+      const r = z.object({ files: z.array(z.object({ id: z.string(), name: z.string(), mime: z.string(), size: z.number() })), unclear: z.number().optional(), binary: z.object({ name: z.string(), mime: z.string() }).optional(), text: z.string().optional() }).nullable().parse(out);
+      if (!r) return error("unknown_task", `no task #${p.task}`);
+      if (p.file === undefined) return ok(r.files.map((f) => `- ${f.name} (${f.mime}, ${f.size} bytes, id ${f.id})`).join("\n") || "No attachments.");
+      if (r.unclear !== undefined) return error("unknown_file", r.unclear === 0 ? `task #${p.task} has no attachment ${p.file.slice(0, 60)}; call without file for the list` : `${r.unclear} attachments are named ${p.file.slice(0, 60)}; use an id`);
+      if (r.binary) return error("not_text", `${r.binary.name} is ${r.binary.mime}, which cannot be read as text`);
+      return ok(cap(stripHidden(r.text ?? ""), ATTACHMENT_CHARS));
     }
     case "task_close": {
       const p = Schemas.task_close.parse(raw);

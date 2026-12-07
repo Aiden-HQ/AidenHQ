@@ -191,3 +191,15 @@ test("a module page's contents: its connections, routines and README", async () 
   expect((await x.call("GET", "/api/modules/:name/contents", { params: { name: "quiet" } })).body).toEqual({ connections: [], routines: [], readme: null });
   expect((await x.call("GET", "/api/modules/:name/contents", { params: { name: "nothing" } })).status).toBe(404);
 });
+
+test("an agent's page keeps its open tasks when finished ones are more recent", async () => {
+  const x = await open();
+  const a = await x.agent("alpha");
+  // One old open task, then more finished ones than the page holds.
+  const by = `'{"kind":"system"}', 'owner'`;
+  await x.q(`insert into core.tasks (workspace_id, number, title, status, assignee_agent_id, updated_at, created_by, created_authority) values ($1, 900, 'still open', 'open', $2, now() - interval '30 days', ${by})`, [x.ws, a]);
+  await x.q(`insert into core.tasks (workspace_id, number, title, status, assignee_agent_id, updated_at, created_by, created_authority) select $1, 1000 + g, 'finished ' || g, 'done', $2, now() - make_interval(mins => g), ${by} from generate_series(1, 25) g`, [x.ws, a]);
+  const tasks = AgentPage.parse((await x.call("GET", "/api/agents/:key", { params: { key: "alpha" } })).body).tasks;
+  expect(tasks.filter((t) => t.status === "open").map((t) => t.task.title)).toContain("still open");
+  expect(tasks.filter((t) => t.status === "done")).toHaveLength(20);
+});

@@ -65,11 +65,11 @@ function root(): string {
   return dir;
 }
 
-export async function ariaWorld(o: { review?: ReviewHook } = {}): Promise<HostWorld> {
-  const h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000, review: o.review ?? (async () => ({ decision: "approve", reason: "test" })) });
+export async function ariaWorld(o: { review?: ReviewHook; board?: boolean } = {}): Promise<HostWorld> {
+  const h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000, ...(o.board ? { withBoard: { listen: { port: 0, hostname: "127.0.0.1" } } } : {}), review: o.review ?? (async () => ({ decision: "approve", reason: "test" })) });
   const refused = h.host.registry.refused;
   if (refused.size || !h.host.registry.modules.has("aria")) throw new Error(`aria did not load: ${JSON.stringify([...refused])}`);
   // Phase 5 registers the page namespace with its frame route; the page is called the way it will call it.
-  h.host.registerOpNamespace("page", z.string().min(1));
+  if (!o.board) h.host.registerOpNamespace("page", z.string().min(1));
   return h;
 }

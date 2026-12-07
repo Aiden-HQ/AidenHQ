@@ -337,3 +337,27 @@ test("an agent's notices about one task stop at five until the owner writes ther
   await say(w, task, "Got it.");
   await until("the next notice", async () => ((await told()).includes("Update 8") ? true : undefined));
 });
+
+test("an agent lists a task's attachments and reads a text one, and a binary one is refused", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("reader");
+  const filed = await w.task(agent, { title: "has files" });
+  await w.settled(filed);
+  const number = Number((await w.q("select number from core.tasks where id = $1", [filed]))[0]?.number);
+  const put = (name: string, mime: string, bytes: Buffer) => w?.q("insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256) values ($1, $2, $3, $4, $5, 'x')", [w.ws, filed, name, mime, bytes]);
+  await put("notes.md", "text/markdown", Buffer.from("the plan: ship it"));
+  await put("photo.png", "image/png", Buffer.from([137, 80, 78, 71]));
+  const asker = await w.task(agent, { title: "read them" });
+  w.replyAs(
+    agent,
+    { events: calls(call("c1", "core__task_attachment", { task: number }), call("c2", "core__task_attachment", { task: number, file: "notes.md" }), call("c3", "core__task_attachment", { task: number, file: "photo.png" }), call("c4", "core__task_attachment", { task: number, file: "gone.txt" })) },
+    { events: answer("NO_REPLY") },
+  );
+  await w.settled(asker);
+  const out = outputs(w.bodies().at(-1));
+  expect(out[0]).toContain("notes.md (text/markdown, 17 bytes");
+  expect(out[0]).toContain("photo.png (image/png, 4 bytes");
+  expect(out[1]).toContain("the plan: ship it");
+  expect(out[2]).toStartWith("error: not_text");
+  expect(out[3]).toStartWith("error: unknown_file");
+});

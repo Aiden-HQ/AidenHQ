@@ -1,7 +1,7 @@
 // A module's page (#/agents/modules/<name>/<tab>): what it is and whether it runs, its pages, its contents (connections, routines,
 // README), its settings and what changed.
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { SignInRequired } from "./kernel";
+import { HttpStatusError, SignInRequired } from "./kernel";
 import { settingsApi, type RevisionRow } from "./kernel-settings";
 import { displayName } from "./connection-groups";
 import { modulesApi, type ModuleContents } from "./kernel-modules";
@@ -32,6 +32,8 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
   const pages = useQuery(QUERIES.pages, onSignIn).data?.pages ?? [];
   useEvents(["settings", "fleet"], q.reload);
   const sw = useModuleSwitch(q.reload, onSignIn);
+  const [updating, setUpdating] = useState(false);
+  const [problem, setProblem] = useState("");
   const m = q.data?.modules.find((x) => x.name === name);
   if (!q.data)
     return (
@@ -48,6 +50,19 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
   const s = moduleState(m);
   const mine = pages.filter((p) => p.module === m.name);
   const pin = pinned(m);
+  const update = async () => {
+    setUpdating(true);
+    setProblem("");
+    try {
+      sw.live.adopt((await modulesApi.update(m.name)).revision);
+      await q.reload();
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      else setProblem(e instanceof HttpStatusError ? e.body.why : (e as Error).message);
+    } finally {
+      setUpdating(false);
+    }
+  };
   return (
     <main className={`mods ${hueClass(m.name)}`}>
       <PageHeader
@@ -60,6 +75,12 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
       />
       {sw.dialog}
       {m.why && <Banner tone="danger">{m.why}</Banner>}
+      {problem && <Banner tone="danger">{problem}</Banner>}
+      {m.update && (
+        <Banner action={<Button size="sm" variant="primary" disabled={updating} onClick={() => void update()}>{updating ? "Updating…" : "Update"}</Button>}>
+          Its marketplace now pins <code>{m.update.slice(0, 10)}</code>; this module is at <code>{pin}</code>.
+        </Banner>
+      )}
       <div className="mod-saved"><SavedReceipt live={sw.live} /></div>
       <div>
         <Tabs<ModuleTab> label="Section" value={tab} tabs={TABS} href={(k) => `#/agents/modules/${m.name}${k === "overview" ? "" : `/${k}`}`} />

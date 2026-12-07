@@ -6,6 +6,7 @@ import { parse } from "yaml";
 import { AgentId } from "../../../src/kinds/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
+import { client, signIn } from "../../../test/board-signin.ts";
 import { until } from "../../../test/until.ts";
 import { suggest, teamDomainOf } from "../src/prefill.ts";
 import { DEFAULTS, KEYS, problem, problems } from "../src/settings.ts";
@@ -131,7 +132,7 @@ test("aria_suggest keeps her proposal for the page, and aria_config shows it wit
   expect(cfg).toMatchObject({ owner_team_domain: "acme.example", timezone: expect.any(String), suggestion: { based_on: { meetings: 6 }, at: expect.any(String) } });
   // The page is served as its MCP Apps resource.
   const p = await x.host.workers.invoke("aria", "page:aria", {}, 10_000);
-  expect(p).toMatchObject({ ok: true, value: { uri: "ui://aria/page", mimeType: "text/html;profile=mcp-app" } });
+  expect(p).toMatchObject({ ok: true, value: { contents: [{ uri: "ui://aria/page", mimeType: "text/html;profile=mcp-app" }] } });
   const html = "ok" in p ? String((p.value as { text: string }).text) : "";
   for (const s of ["Status", "Your week", "Calendars", "In your words", "Nightly tidy-up"]) expect(html).toContain(`"${s}"`);
 }, 90_000);
@@ -153,3 +154,19 @@ test("aria books a free slot and replies signed", async () => {
     { tool: "gmail_send", state: "delivered", signed: { field: "body" } },
   ]);
 }, 90_000);
+
+test("the Board frames Aria's page and her proposal reaches the Save bar", async () => {
+  h = await ariaWorld({ board: true });
+  const http = h.core.http;
+  if (!http) throw new Error("the board option starts the listener");
+  const c = client(http.url, await signIn(h, http.url));
+  const frame = await c.get("/api/pages/aria/frame");
+  expect(frame.status).toBe(200);
+  expect(frame.headers.get("content-type")).toStartWith("text/html;profile=mcp-app");
+  expect(await frame.text()).toContain("<");
+  const out = await c.post("/api/pages/aria/tools/aria_configure", { arguments: { changes: { aria_working_hours: { sat: "10:00-14:00" } } }, request: "press-0001" });
+  expect(out.status).toBe(200);
+  expect(await out.json()).toMatchObject({ proposal: [{ kind: "setting", key: "aria_working_hours" }] });
+  // The page only proposes: nothing is saved until the owner's Save.
+  expect((await setting(h, "aria_working_hours"))?.value).toEqual(DEFAULTS.aria_working_hours);
+}, 60_000);

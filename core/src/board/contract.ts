@@ -62,6 +62,8 @@ export const TaskPlan = z.object({
 });
 // The values `plan` replaced: Undo is one more plan with them.
 export const Planned = z.object({ undo: z.object({ bucket: Bucket.nullable(), planOn: z.string().nullable(), rank: z.number().nullable(), labels: z.array(z.string()), priority: Priority, since: z.string().nullable() }) });
+/** A reassignment's Undo: who held the task (an agent's id, or `me`) and, for a task that was the owner's, the placement the hand-over cleared. */
+export const Assigned = z.object({ ok: z.literal(true), undo: z.object({ to: z.string(), plan: Planned.shape.undo.nullable() }) });
 export const TaskMerge = z.object({ into: z.uuid() });
 
 // --- Home (Task 7) ---
@@ -610,8 +612,10 @@ export const ModelCatalog = z.object({
 export const MarketplaceRow = z.object({ name: z.string(), url: z.string(), sha: z.string(), rev: z.number(), usedBy: z.array(z.string()) });
 export const Marketplaces = z.object({ marketplaces: z.array(MarketplaceRow) });
 /** A branch, tag or commit of a marketplace's repository (default: its default branch), resolved to the commit it names now. */
-export const MarketplaceResolve = z.object({ url: z.string().max(300), ref: z.string().regex(/^[\w][\w./-]{0,199}$/).default("HEAD") });
-export const MarketplaceResolved = z.object({ sha: z.string(), date: z.string() });
+/** `name`: the marketplace being added, so the answer carries that name's revision (a name removed earlier keeps its revision, and an add must base on it). */
+export const MarketplaceResolve = z.object({ url: z.string().max(300), ref: z.string().regex(/^[\w][\w./-]{0,199}$/).default("HEAD"), name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/).optional() });
+/** `rev`: the named marketplace's revision now (0 without a name or a history): the `base` of the save that adds it. */
+export const MarketplaceResolved = z.object({ sha: z.string(), date: z.string(), rev: z.number() });
 
 export const Ok = z.object({ ok: z.literal(true) });
 /** A disconnect: `revoked` is whether the vendor took the revoke (absent when it has no revocation endpoint); the disconnect stands either way. */
@@ -635,6 +639,8 @@ export const ModuleRow = z.object({
   why: z.string().nullable(),
   source: ModuleSource.nullable(),
   rev: z.number(),
+  /** The commit its marketplace pins now, when that is not the one the module is pinned at: Update moves the module there. */
+  update: z.string().nullable(),
 });
 export type ModuleRow = z.infer<typeof ModuleRow>;
 /** A module a marketplace lists at its pin that isn't installed (the Library). */
