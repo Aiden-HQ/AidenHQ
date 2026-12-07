@@ -1,8 +1,7 @@
-import type { AppAdmins } from "./api";
-import type { AppRow, BuildRow } from "./types";
-import type { StatusTone } from "./ui";
+import type { AppRow, BuildRow } from "../../types";
+import type { StatusTone } from "../../ui";
 
-// What the Apps page and the Studio show, from GET /api/apps: the apps and the build records (apps-mcp), in one place.
+// What the Apps page and the Studio show, from the apps platform's app_list (data.ts): the apps and the build records, in one place.
 
 export const STAGES = ["plan", "design", "build", "live"] as const;
 export type Stage = (typeof STAGES)[number];
@@ -17,7 +16,7 @@ export function shownStages(kind: "app" | "teammate", b?: BuildRow): readonly St
 /** "velocity-tracker" → "Velocity tracker", for an app whose registry names no title. */
 export const titleOf = (x: { name: string; title?: string }) => x.title || x.name.replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase());
 
-/** apps-mcp's state (healthy, unhealthy, failed, not deployed, unknown) in the board's status words. */
+/** The platform's state (healthy, unhealthy, failed, not deployed, unknown) in the board's status words. */
 export function appStatus(a: AppRow): { tone: StatusTone; word: string } {
   if (a.healthy) return { tone: "ok", word: "Live" };
   if (a.state === "unhealthy") return { tone: "failed", word: "Not running" };
@@ -70,10 +69,4 @@ export function lately(apps: AppRow[], builds: BuildRow[], max = 6): Lately[] {
     return healthy.map((d, i) => ({ key: `d:${a.name}:${d.at}`, name: a.name, title: titleOf(a), text: i === healthy.length - 1 ? "is live" : "new version live", at: d.at, needs: false }));
   });
   return [...fromBuilds, ...fromDeploys].sort((x, y) => y.at - x.at).slice(0, max);
-}
-
-/** Who may open it, in a few words, from its sign-in (the gate's default for it); nothing when it isn't shared through one. */
-export function whoOpens(admins?: AppAdmins): string | undefined {
-  if (!admins) return undefined;
-  return admins.default === "blocked" ? "People its admins add" : "Everyone signed in";
 }

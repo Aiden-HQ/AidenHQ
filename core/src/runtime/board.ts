@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   allowedKeysOf,
+  appAccessRoutes,
   listed,
   declaredPages,
   type AnyRoute,
@@ -236,6 +237,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     }),
     ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),
     ...pageRoutes({ store, pages, settings, modules: p.ports.modules, writes: p.writes, secrets }),
+    ...appAccessRoutes({ store, origin: () => origin }),
     ...connectionRoutes({
       store,
       settings,

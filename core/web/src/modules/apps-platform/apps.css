@@ -129,7 +129,6 @@
 .studio-checks li.now .studio-check { border-color: var(--accent); }
 .studio-checks li.now .studio-check::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .studio-checks p { margin: var(--sp-4) 0 0; color: var(--muted); }
-.studio-live-shot { display: block; justify-self: center; width: 100%; max-width: 1440px; border-radius: var(--radius); border: 1px solid var(--border); }
 
 /* Details: the running app's deploys, logs, health and access. */
 .apps-deploy { display: grid; grid-template-columns: 8.5rem 5.5rem minmax(0, 1fr) auto; align-items: center; gap: 14px; min-height: 42px; padding: 0 14px; font-size: var(--text-md); }
@@ -140,6 +139,17 @@
 .apps-mem { display: grid; gap: 6px; }
 .apps-actions { margin: 0; padding-left: 1.1em; display: grid; gap: 4px; }
 .apps-logs { margin: 0; padding: 12px 14px; max-height: 18rem; overflow: auto; font: var(--text-sm) / 1.5 var(--font-mono, ui-monospace, monospace); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+
+.apps-run { display: grid; gap: 8px; margin-top: 10px; }
+.apps-run-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* Access: who may open the app beyond its owner. */
+.apps-share { display: grid; gap: 12px; margin-top: 12px; }
+.apps-share-actions { display: flex; gap: 8px; }
+.apps-people { display: grid; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+.apps-person { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px; font-size: var(--text-md); }
+.apps-person > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.apps-person-add { grid-template-columns: minmax(0, 1fr) auto auto; }
 
 /* A phone: the stage's work first, then the conversation, the whole Studio scrolling as one page. */
 @media (max-width: 760px) {

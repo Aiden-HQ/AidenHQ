@@ -57,3 +57,12 @@ prompts:
     file: prompts/definitions.md
     when:
       tools: [apps.warehouse_query]
+# The Apps page (the Board's React page core/web/src/modules/apps-platform): it calls these tools, and shares an app through
+# the Board's own /api/apps/:app/access routes. Its view is native, so no `view:` is served.
+pages:
+  apps:
+    title: Apps
+    icon: apps
+    order: 10
+    connection: apps
+    tools: [app_list, app_status, app_logs, app_deploy, app_restart, app_rollback]

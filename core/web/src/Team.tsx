@@ -6,9 +6,9 @@ import { load } from "./cache";
 import { useLive } from "./events";
 import { QUERIES, useQuery } from "./queries";
 import { useBuildInClaude } from "./build-in-claude";
-import { BuildCard } from "./BuildCard";
+import { BuildCard } from "./modules/apps-platform/BuildCard";
 import { LaunchBar, type LaunchSection } from "./LaunchBar";
-import { matching, needsYou, openBuilds } from "./apps-model";
+import { matching, needsYou, openBuilds } from "./modules/apps-platform/apps-model";
 import { usePoll } from "./settings-ui";
 import { FleetSkeleton } from "./Skeleton";
 import type { BuildRow, RosterAgent } from "./types";
@@ -16,7 +16,7 @@ import { Button, Dialog, EmptyState, Face, Field, Input, Monogram, Page, PageHea
 import { teammateNameProblem } from "@aidenhq/sdk/teammate-name";
 import { ago } from "./util";
 import "./team.css";
-import "./apps.css";
+import "./modules/apps-platform/apps.css";
 
 /** The roster's teammates (an agent with a `teammate:` block), Aiden first. */
 const teammatesOf = (roster: RosterAgent[]) => roster.filter((a) => a.key && a.teammate).sort((a, b) => Number(b.key === "chief-of-staff") - Number(a.key === "chief-of-staff"));

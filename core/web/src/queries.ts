@@ -1,6 +1,6 @@
 // The board's cached reads (cache.ts): one place names each route's cache key and whether it may be kept on the device,
 // so a page and the tab that prefetches it share the same entry.
-import { accountsApi, api } from "./api";
+import { api } from "./api";
 import { adoptStoredAccount, load, prefetch, useCached, type Persist } from "./cache";
 import { chatListForDevice } from "./conversation";
 
@@ -37,10 +37,10 @@ export const QUERIES = {
   apps: q("apps", api.apps),
   // The agents that build (the App builder, the Agent Architect), found by role: New app and New agent open their page.
   builders: q("build-builders", api.buildBuilders, false),
-  // Who may open each app (emails): memory only.
+  // Who may open each app (the gate's rows): memory only.
   // Teammates being hired (the Agent Architect's build records): Team's cards and the hire Studio. Memory only.
   teammateBuilds: q("teammate-builds", api.teammateBuilds, false),
-  appAccess: q("app-admins", accountsApi.appAdmins, false),
+  appAccess: q("app-access", () => api.appAccessAll().then((r) => r.apps), false),
   modules: q("modules", api.modules),
   // Session titles stay off the device, like chats.
   sessions: q("sessions", api.sessions, false),
@@ -84,7 +84,7 @@ const VIEW_QUERIES: Record<string, Query<unknown>[]> = {
 
 /** Pages split off the first download (App.tsx loads them lazily); a hover, or an idle moment after boot, fetches them. */
 export const VIEW_CHUNKS = {
-  apps: () => import("./Apps"),
+  apps: () => import("./modules/apps-platform/Apps"),
   costs: () => import("./Costs"),
   flow: () => import("./Flow"),
   agents: () => import("./Agents"),
@@ -100,7 +100,7 @@ export const VIEW_CHUNKS = {
   team: () => import("./Team"),
   teammate: () => import("./Teammate"),
   hire: () => import("./Hire"),
-  hireStudio: () => import("./HireStudio"),
+  hireStudio: () => import("./modules/apps-platform/HireStudio"),
   decisions: () => import("./Decisions"),
 };
 

@@ -1,0 +1,152 @@
+// The Apps pages over the apps platform's tools (src/modules/apps-platform): app_list's rows read into the pages' rows, a tool
+// that is missing answers an error the page shows, and the sharing and run controls send exactly the owner's writes.
+import { afterEach, describe, expect, it, vi } from "bun:test";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { api } from "../src/api";
+import { readApps, readDeploys, readLogs, sharedUrl, whoOpens, writeFailure } from "../src/modules/apps-platform/data";
+import { RunControls } from "../src/modules/apps-platform/RunControls";
+import { Sharing } from "../src/modules/apps-platform/Sharing";
+import { stubGlobal, unstubAllGlobals } from "./stubs";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root | undefined;
+afterEach(() => {
+  act(() => root?.unmount());
+  root = undefined;
+  unstubAllGlobals();
+});
+const flush = async () => {
+  for (let i = 0; i < 6; i++) await act(async () => void (await Promise.resolve()));
+};
+const ok = (body: unknown) => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+const failed = (status: number, body: unknown) => ({ ok: false, status, text: async () => JSON.stringify(body) });
+
+const listed = [
+  { name: "alpha", module: "apps-platform", owner: "app-maintainer", title: "Alpha", description: "Tracks alphas", status: { gen: 3, state: "running", healthy: true, restarts: 0, exitCode: null, oom: false }, last: { gen: 3, image: "img@sha256:1", sha: "a".repeat(40), kind: "deploy", state: "healthy", detail: null, at: "2026-12-06T10:00:00Z" } },
+  { name: "beta", module: "apps-platform", owner: "app-maintainer", title: "Beta", description: "", status: null, last: { gen: 1, image: "img@sha256:2", sha: null, kind: "deploy", state: "failed", detail: "never healthy", at: "2026-12-06T09:00:00Z" } },
+  { name: "gamma", module: "apps-platform", owner: "velocity-analyst", title: "Gamma", description: "", status: null, last: null },
+  { nope: true },
+];
+
+describe("reading the platform's answers", () => {
+  it("maps app_list's rows to the pages' rows, with a state in the board's words", () => {
+    const { apps, builds } = readApps(listed);
+    expect(builds).toEqual([]);
+    expect(apps.map((a) => [a.name, a.healthy, a.state])).toEqual([["alpha", true, "healthy"], ["beta", false, "failed"], ["gamma", false, "not deployed"]]);
+    expect(apps[0]).toMatchObject({ title: "Alpha", does: "Tracks alphas", owner: "app-maintainer", sha: "a".repeat(40), deployed_at: Date.parse("2026-12-06T10:00:00Z") });
+    // Not a list at all: an error the page shows, never an empty page.
+    expect(() => readApps({ error: "x" })).toThrow(/no list of apps/);
+  });
+
+  it("takes the build records beside the apps once the tool serves them, and drops a malformed one", () => {
+    const build = { name: "tracker", title: "Tracker", task: "T-9", builder: "claude", stage: "design", updated_at: 5, designs: [{ name: "A", does: "Dense", image: "/x.png" }, { name: 1 }], checks: { code: true } };
+    const { builds } = readApps({ apps: [], builds: [build, { name: "bad", stage: "plan" }, { ...build, name: "hire", kind: "teammate" }] });
+    expect(builds.map((b) => [b.name, b.kind, b.stage])).toEqual([["tracker", "app", "design"], ["hire", "teammate", "design"]]);
+    expect(builds[0]?.designs).toEqual([{ name: "A", does: "Dense", image: "/x.png" }]);
+    expect(builds[0]?.checks).toEqual({ code: true, review: false, setup: false, live: false });
+  });
+
+  it("reads deploys, logs and write failures, and says who opens an app", () => {
+    expect(readDeploys({ deploys: [{ gen: 2, sha: null, kind: "rollback", state: "healthy", at: "2026-12-06T10:00:00Z" }, { kind: "x" }] })).toEqual([{ sha: "", at: Date.parse("2026-12-06T10:00:00Z"), by: "Rollback", status: "healthy" }]);
+    expect(readLogs({ log: "line" })).toBe("line");
+    expect(() => readLogs({})).toThrow();
+    expect(writeFailure({ ok: true, gen: 1 })).toBeUndefined();
+    expect(writeFailure({ ok: false, detail: "another deploy is running" })).toBe("another deploy is running");
+    const none = { app: "a", host: null, aud: null, default_role: "blocked", roles: [] };
+    expect(whoOpens(none)).toBeUndefined();
+    expect(whoOpens({ ...none, host: "a.example.com" })).toBe("People you add");
+    expect(whoOpens({ ...none, host: "a.example.com", default_role: "viewer" })).toBe("Everyone signed in");
+    expect(sharedUrl({ ...none, host: "a.example.com" })).toBe("https://a.example.com");
+  });
+});
+
+describe("the page's tool calls", () => {
+  it("calls a tool through the page route, a write with its request id, and a missing tool is an error", async () => {
+    const sent: { path: string; body: unknown }[] = [];
+    stubGlobal(
+      "fetch",
+      vi.fn(async (path: string, init?: { body?: string }) => {
+        sent.push({ path, body: init?.body ? JSON.parse(init.body) : undefined });
+        if (path.endsWith("/app_list")) return ok({ result: listed });
+        if (path.endsWith("/app_restart")) return ok({ result: { ok: false, app: "alpha", detail: "app alpha has no healthy generation to restart: deploy it" } });
+        return failed(403, { code: "not_declared", why: "apps serves no tool app_logs" });
+      }),
+    );
+    expect((await api.apps()).apps).toHaveLength(3);
+    expect(await api.appRun("app_restart", "alpha", "11111111-2222")).toMatch(/no healthy generation/);
+    await expect(api.appLogs("alpha")).rejects.toThrow(/serves no tool/);
+    expect(sent.map((s) => s.path)).toEqual(["/api/pages/apps/tools/app_list", "/api/pages/apps/tools/app_restart", "/api/pages/apps/tools/app_logs"]);
+    expect(sent[0]?.body).toEqual({ arguments: {} });
+    expect(sent[1]?.body).toEqual({ arguments: { name: "alpha" }, request: "11111111-2222" });
+  });
+});
+
+describe("the run controls", () => {
+  it("restarts with one write and its own request id, and a rollback asks twice", async () => {
+    const sent: { path: string; body: { request?: string } }[] = [];
+    stubGlobal("fetch", vi.fn(async (path: string, init?: { body?: string }) => (sent.push({ path, body: JSON.parse(init?.body ?? "{}") }), ok({ result: { ok: true, app: "alpha", gen: 4 } }))));
+    const toasts: string[] = [];
+    const el = document.createElement("div");
+    document.body.append(el);
+    root = createRoot(el);
+    await act(async () => root!.render(createElement(RunControls, { name: "alpha", toast: (t: string) => toasts.push(t), onDone: async () => undefined })));
+    const button = (word: string) => [...el.querySelectorAll("button")].find((b) => b.textContent?.startsWith(word))!;
+    await act(async () => button("Restart").click());
+    await flush();
+    expect(sent.map((s) => s.path)).toEqual(["/api/pages/apps/tools/app_restart"]);
+    expect(sent[0]?.body.request).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+    expect(toasts).toEqual(["Restarted alpha"]);
+    // One press of Roll back only asks; the second sends.
+    await act(async () => button("Roll back").click());
+    expect(sent).toHaveLength(1);
+    await act(async () => button("Roll back to the last good version").click());
+    await flush();
+    expect(sent.map((s) => s.path)).toEqual(["/api/pages/apps/tools/app_restart", "/api/pages/apps/tools/app_rollback"]);
+    expect(sent[0]?.body.request).not.toBe(sent[1]?.body.request);
+  });
+});
+
+describe("the sharing controls", () => {
+  it("saves the address and default role, adds a person (the Board lower-cases the email), and removes one", async () => {
+    const sent: { path: string; body: unknown }[] = [];
+    const state = { app: "alpha", host: null as string | null, aud: null, default_role: "blocked", roles: [{ email: "ana@example.com", role: "viewer" }] };
+    stubGlobal(
+      "fetch",
+      vi.fn(async (path: string, init?: { method?: string; body?: string }) => {
+        if (init?.method === "POST") sent.push({ path, body: JSON.parse(init.body ?? "{}") });
+        return ok(path === "/api/app-access" ? { apps: [state] } : state);
+      }),
+    );
+    const toasts: string[] = [];
+    const el = document.createElement("div");
+    document.body.append(el);
+    root = createRoot(el);
+    await act(async () => root!.render(createElement(Sharing, { app: "alpha", access: state, toast: (t: string) => toasts.push(t) })));
+    expect(el.textContent).toContain("not shared: only you open it");
+    await act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Change who can open it")!.click());
+    const set = (input: HTMLInputElement | HTMLSelectElement, value: string) => {
+      const proto = input instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event(input instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
+    };
+    await act(async () => set(el.querySelector<HTMLInputElement>('input[placeholder="tracker.example.com"]')!, " alpha.team.example.com "));
+    await act(async () => set(el.querySelectorAll<HTMLSelectElement>("select")[0]!, "viewer"));
+    await act(async () => el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    await flush();
+    expect(sent[0]).toEqual({ path: "/api/apps/alpha/access", body: { host: "alpha.team.example.com", default_role: "viewer" } });
+    expect(toasts).toContain("Sharing saved");
+    // A person is added through the roles route and removed with null.
+    await act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Change who can open it")!.click());
+    await act(async () => set(el.querySelector<HTMLInputElement>('input[type="email"]')!, " Bo@Example.COM "));
+    await act(async () => el.querySelectorAll("form")[1]!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    await flush();
+    await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label="Remove ana@example.com"]')!.click());
+    await flush();
+    expect(sent.slice(1)).toEqual([
+      { path: "/api/apps/alpha/roles", body: { email: "Bo@Example.COM", role: "member" } },
+      { path: "/api/apps/alpha/roles", body: { email: "ana@example.com", role: null } },
+    ]);
+  });
+});

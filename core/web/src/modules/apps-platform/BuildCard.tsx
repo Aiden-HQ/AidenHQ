@@ -1,6 +1,6 @@
 import { STAGES, STAGE_WORD, buildWords, needsYou } from "./apps-model";
-import type { BuildRow } from "./types";
-import { Monogram, Tile } from "./ui";
+import type { BuildRow } from "../../types";
+import { Monogram, Tile } from "../../ui";
 import "./apps.css";
 
 /** A build under way (an app, or a teammate being hired): its stage as four steps, and what it needs from the owner when it does. */

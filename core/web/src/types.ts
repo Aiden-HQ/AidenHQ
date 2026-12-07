@@ -413,6 +413,8 @@ export interface AppRow {
 export interface BuildRow {
   /** The app's name (kebab), stable from the first update. */
   name: string;
+  /** An app (the default) or a teammate being hired. */
+  kind?: "app" | "teammate";
   title: string;
   does?: string;
   /** The App builder's request task (its identifier). */

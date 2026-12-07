@@ -1,15 +1,16 @@
 import { useRef, useState } from "react";
-import { usePoll } from "./settings-ui";
-import { useBuildInClaude } from "./build-in-claude";
-import { api, type AppAdmins } from "./api";
-import { QUERIES, useQuery } from "./queries";
-import { LaunchBar, type LaunchSection } from "./LaunchBar";
-import { appStatus, lately, matching, needsYou, openBuilds, titleOf, whoOpens } from "./apps-model";
+import { usePoll } from "../../settings-ui";
+import { useBuildInClaude } from "../../build-in-claude";
+import { api } from "../../api";
+import { QUERIES, useQuery } from "../../queries";
+import { LaunchBar, type LaunchSection } from "../../LaunchBar";
+import { appStatus, lately, matching, needsYou, openBuilds, titleOf } from "./apps-model";
+import { whoOpens, type AppAccess, type AppsData } from "./data";
 import { BuildCard } from "./BuildCard";
 import { Studio, type ThreadProps } from "./Studio";
-import type { AppRow, BuildRow } from "./types";
-import { Banner, EmptyState, Monogram, Page, Tile } from "./ui";
-import { agoLabel } from "./util";
+import type { AppRow } from "../../types";
+import { Banner, EmptyState, Monogram, Page, Tile } from "../../ui";
+import { agoLabel } from "../../util";
 import "./apps.css";
 
 // Apps (#/apps): a launcher. One bar opens an app or describes a new one; cards for the builds under way and the apps that
@@ -21,19 +22,19 @@ export function AppsView({ app, onSignIn, ...thread }: { app?: string; onSignIn:
   const { data, error, reload } = useQuery(QUERIES.apps, onSignIn);
   const { data: acc } = useQuery(QUERIES.appAccess, onSignIn);
   usePoll(reload, 10_000);
-  const admins = (name: string) => acc?.apps.find((x) => x.app === name);
-  if (app) return <Studio name={app} data={data} error={error} admins={admins(app)} onSignIn={onSignIn} reload={reload} {...thread} />;
-  return <Launcher data={data} error={error} admins={admins} reload={reload} onSignIn={onSignIn} go={thread.go} />;
+  const access = (name: string) => acc?.find((x) => x.app === name);
+  if (app) return <Studio name={app} data={data} error={error} access={access(app)} onSignIn={onSignIn} reload={reload} {...thread} />;
+  return <Launcher data={data} error={error} access={access} reload={reload} onSignIn={onSignIn} go={thread.go} />;
 }
 
-function Launcher({ data, error, admins, reload, onSignIn, go }: { data?: { apps: AppRow[]; builds?: BuildRow[]; error?: string; node?: { up: boolean; login_url?: string } }; error: string; admins: (name: string) => AppAdmins | undefined; reload: () => Promise<unknown>; onSignIn: () => void; go: (h: string) => void }) {
+function Launcher({ data, error, access, reload, onSignIn, go }: { data?: AppsData; error: string; access: (name: string) => AppAccess | undefined; reload: () => Promise<unknown>; onSignIn: () => void; go: (h: string) => void }) {
   const { data: builders } = useQuery(QUERIES.builders, onSignIn);
   const claude = useBuildInClaude("app");
   const [q, setQ] = useState("");
   const [filing, setFiling] = useState<"" | "busy" | string>("");
   const input = useRef<HTMLInputElement>(null);
   const apps = data?.apps ?? [];
-  const builds = openBuilds(apps, data?.builds ?? []);
+  const builds = openBuilds(apps, data?.builds.filter((b) => b.kind !== "teammate") ?? []);
   const builder = builders?.app;
 
   // Broken apps first, then by title; a build whose app is listed takes that app's place.
@@ -54,7 +55,7 @@ function Launcher({ data, error, admins, reload, onSignIn, go }: { data?: { apps
       return setFiling(`Couldn't ask the App builder: ${(e as Error).message}`);
     }
     // Filed: whatever the lookup says, the request is open, so the owner lands on it (its Studio once the record exists).
-    const fresh = await api.apps().then((r) => r.builds?.find((b) => b.task === identifier), () => undefined);
+    const fresh = await api.apps().then((r) => r.builds.find((b) => b.task === identifier), () => undefined);
     void reload();
     setFiling("");
     go(fresh ? `#/apps/${fresh.name}` : `#/t/${identifier}`);
@@ -75,7 +76,7 @@ function Launcher({ data, error, admins, reload, onSignIn, go }: { data?: { apps
   const sections = !data ? [] : found.length ? [open, fresh] : [fresh, open];
 
   const recent = lately(apps, builds);
-  const empty = data && !data.error && !apps.length && !builds.length;
+  const empty = data && !apps.length && !builds.length;
   return (
     <Page className="apps-page" label="Apps">
       <div className="apps-top">
@@ -87,12 +88,6 @@ function Launcher({ data, error, admins, reload, onSignIn, go }: { data?: { apps
         </div>
       </div>
       {error && <Banner tone="danger">Couldn't load apps: {error}</Banner>}
-      {data?.error && <Banner tone="warn">The apps platform didn't answer: {data.error}</Banner>}
-      {data?.node?.login_url && (
-        <Banner tone="warn">
-          Agent-built apps need one Tailscale sign-in. <a href={data.node.login_url} target="_blank" rel="noreferrer">Approve the apps node</a> as yourself; apps then open on your tailnet.
-        </Banner>
-      )}
       <div className="apps-cols">
         <div className="apps-main">
           {!data ? (
@@ -102,7 +97,7 @@ function Launcher({ data, error, admins, reload, onSignIn, go }: { data?: { apps
           ) : filtered.builds.length + filtered.apps.length ? (
             <div className="apps-cards">
               {filtered.builds.map((b) => <BuildCard key={`b-${b.name}`} b={b} href={`#/apps/${b.name}`} />)}
-              {filtered.apps.map((a) => <AppCard key={a.name} a={a} who={whoOpens(admins(a.name))} />)}
+              {filtered.apps.map((a) => <AppCard key={a.name} a={a} who={whoOpens(access(a.name))} />)}
             </div>
           ) : null}
           <section className="apps-ideas" aria-labelledby="apps-ideas">

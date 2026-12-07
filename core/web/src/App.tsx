@@ -27,6 +27,7 @@ import { clearCache, load, peek, setAccount, subscribe as cacheSubscribe } from 
 import { subscribe } from "./events";
 import type { AgentTab } from "./AgentPage";
 import type { ModuleTab } from "./ModulePage";
+import { NATIVE_PAGES } from "./modules/apps-platform/data";
 import { QUERIES, VIEW_CHUNKS, hashPath, landsOnBoard, useQuery } from "./queries";
 import { HomeView } from "./Home";
 import { AskAiden, closeAsk, openAsk, toggleAsk } from "./AskAiden";
@@ -234,6 +235,8 @@ function parseRoute(): Route {
   if (mod) return { kind: "module", name: mod[1]!, tab: (mod[2] as ModuleTab | undefined) ?? "overview" };
   // #/team/m/<id>[/<sub>] opens a module's page (board.pages, ModuleView.tsx).
   const page = /^team\/m\/([a-z][a-z0-9-]{0,30})(?:\/([\w./-]{1,220}))?$/.exec(path);
+  // The Apps page is native (modules/apps-platform): its module page id opens it.
+  if (page && NATIVE_PAGES.has(page[1]!)) return { kind: "apps" };
   if (page) return { kind: "page", id: page[1]!, ...(page[2] ? { sub: page[2] } : {}) };
   // #/team/<key>[/c/<chat>][?text=…]: a teammate's page (after the reserved hire, agents, modules and m, which the compiler
   // refuses as a teammate's key: scripts/modules.ts TEAM_PAGES).
@@ -886,7 +889,8 @@ export function App({ updateIn }: { updateIn?: string | null }) {
   const appsQ = useQuery(QUERIES.apps, signInNeeded);
   const pagesQ = useQuery(QUERIES.pages, signInNeeded);
   const rosterQ = useQuery(QUERIES.roster, signInNeeded);
-  const pages = pagesQ.data?.pages ?? [];
+  // A page the Board draws itself (Apps) already has its own nav item.
+  const pages = (pagesQ.data?.pages ?? []).filter((p) => !NATIVE_PAGES.has(p.id));
   // Sessions (the sessions module): its section shows only when the kernel lists the module, with the count working now.
   const sessionsQ = useQuery(QUERIES.sessions, signInNeeded);
   const sessions = sessionsQ.data?.enabled ? { live: sessionsQ.data.sessions.filter((x) => x.state === "running").length } : undefined;

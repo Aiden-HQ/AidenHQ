@@ -1,6 +1,7 @@
 import type { AuthorKind, FlowSummary, IdleList, JourneyInfo, JourneyList, JourneySort, Waterfall } from "./legacy/flow";
-import type { SecretMapView, AgentProfile, TaskRow, FeatureCost, Features, Advisory, Agents, AsideMessage, Lineage, Home, AppRow, BuildRow, Approval, Board, Bucket, ChatAgent, ChatDetail, LaneAgent, LaneMessage, ChatRow, CostLedger, CostTop, IssueView, Models, ModuleDetail, ModuleRow, NeedsYou, PageRow, RecurringView, RosterAgent, RunTrace, Scorecard, SettingChange, SharePreview, FiledChange, SettingsData, Update, SessionRow } from "./types";
+import type { SecretMapView, AgentProfile, TaskRow, FeatureCost, Features, Advisory, Agents, AsideMessage, Lineage, Home, Approval, Board, Bucket, ChatAgent, ChatDetail, LaneAgent, LaneMessage, ChatRow, CostLedger, CostTop, IssueView, Models, ModuleDetail, ModuleRow, NeedsYou, PageRow, RecurringView, RosterAgent, RunTrace, Scorecard, SettingChange, SharePreview, FiledChange, SettingsData, Update, SessionRow } from "./types";
 import type { ConnectionsData } from "./connections";
+import { APPS_PAGE, BUILDER_KEYS, readApps, readDeploys, readLogs, writeFailure, type AppAccess } from "./modules/apps-platform/data";
 import type { ListedData, RefreshResult, SaveBody, TestBody, TestResult as ListedTestResult } from "./legacy/listed-connections";
 import type { TimelineEntry } from "./legacy/timeline";
 import type { Explanation } from "./legacy/explain";
@@ -331,6 +332,9 @@ export const accountsApi = {
 /** The kernel's admin listener (from /api/session): sign-in. */
 export const admin = { url: "" };
 
+const pageTool = (page: string, tool: string, args: Record<string, unknown>, request?: string) =>
+  call<{ result: unknown }>("POST", `/api/pages/${page}/tools/${tool}`, { arguments: args, ...(request ? { request } : {}) });
+
 export const api = {
   session: () => call<Session>("GET", "/api/session").then((s) => ((admin.url = s.adminUrl ?? ""), s)),
   /** The board's own session ends (the kernel's sign-in stays; sign out there too from Password). */
@@ -456,12 +460,26 @@ export const api = {
   changeSettings: (changes: SettingChange[]) => call<{ identifier: string }>("POST", "/api/settings/change", { changes }),
   sharePreview: (b: { module: string; repo: string; ref: string }) => call<SharePreview>("POST", "/api/modules/share/preview", b),
   settingsChanges: () => call<{ changes: FiledChange[] }>("GET", "/api/settings/changes"),
-  apps: () => call<{ apps: AppRow[]; builds?: BuildRow[]; error?: string; node?: { up: boolean; login_url?: string } }>("GET", "/api/apps"),
-  /** New teammates being designed or just hired: the same record as an app's build, by the agent's key. */
-  teammateBuilds: () => call<{ builds: BuildRow[] }>("GET", "/api/teammate-builds"),
-  appLogs: (name: string) => call<{ logs: string }>("GET", `/api/apps/${encodeURIComponent(name)}/logs`),
-  buildBuilders: () => call<{ app: { key: string; name: string } | null; teammate: { key: string; name: string } | null }>("GET", "/api/build/builders"),
-  buildPrompt: () => call<{ template: string }>("GET", "/api/build/prompt"),
+  /** One call of a module page's tool (`POST /api/pages/<page>/tools/<tool>`): the module's answer. A write carries `request`, the id of one press, so a retry applies once. */
+  pageTool: pageTool,
+  apps: () => pageTool(APPS_PAGE, "app_list", {}).then((r) => readApps(r.result)),
+  /** New teammates being designed or just hired: the same record as an app's build, by `kind`. */
+  teammateBuilds: () => api.apps().then((d) => ({ builds: d.builds.filter((b) => b.kind === "teammate") })),
+  appStatus: (name: string) => pageTool(APPS_PAGE, "app_status", { name }).then((r) => readDeploys(r.result)),
+  appLogs: (name: string) => pageTool(APPS_PAGE, "app_logs", { name }).then((r) => ({ logs: readLogs(r.result) })),
+  /** Deploy (the app's newest commit), restart or roll back: one press, one `request` id. */
+  appRun: (tool: "app_deploy" | "app_restart" | "app_rollback", name: string, request: string) => pageTool(APPS_PAGE, tool, { name }, request).then((r) => writeFailure(r.result)),
+  /** The agents that build (the apps platform's, the agent builder's), found on the roster by their keys. */
+  buildBuilders: () =>
+    api.roster().then(({ roster }) => {
+      const find = (key: string) => roster.find((a) => a.key === key);
+      const pick = (key: string) => { const a = find(key); return a ? { key, name: a.name } : null; };
+      return { app: pick(BUILDER_KEYS.app), teammate: pick(BUILDER_KEYS.teammate) };
+    }),
+  /** Who may open each app (the owner's Board routes over the gate's rows). */
+  appAccessAll: () => call<{ apps: AppAccess[] }>("GET", "/api/app-access"),
+  setAppAccess: (app: string, body: { host?: string | null; aud?: string | null; default_role?: string }) => call<AppAccess>("POST", `/api/apps/${encodeURIComponent(app)}/access`, body),
+  setAppRole: (app: string, email: string, role: string | null) => call<AppAccess>("POST", `/api/apps/${encodeURIComponent(app)}/roles`, { email, role }),
   costLedger: (q: URLSearchParams) => call<CostLedger>("GET", `/api/costs/ledger?${q}`),
   featureCost: (ref: string) => call<{ cost: FeatureCost | null }>("GET", `/api/issues/${encodeURIComponent(ref)}/feature-cost`),
   features: () => call<Features>("GET", "/api/costs/features"),

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { api } from "./api";
-import { usePoll } from "./settings-ui";
-import { QUERIES, useQuery } from "./queries";
+import { api } from "../../api";
+import { usePoll } from "../../settings-ui";
+import { QUERIES, useQuery } from "../../queries";
 import { Studio, type ThreadProps } from "./Studio";
-import type { BuildRow } from "./types";
-import { EmptyState, LinkButton } from "./ui";
+import type { BuildRow } from "../../types";
+import { EmptyState, LinkButton } from "../../ui";
 
 // A teammate being hired (#/team/hire/<name>): the apps Studio over the Agent Architect's build record (GET /api/teammate-builds).
 // Right after Team files the request, the address is the request's identifier in lower case (#/team/hire/<identifier>): a stand-in at Plan holds the

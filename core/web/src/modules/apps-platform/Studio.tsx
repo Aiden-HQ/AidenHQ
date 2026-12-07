@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api, type AppAdmins } from "./api";
-import { Composer, Conversation } from "./ChatPane";
-import { QUERIES, useQuery } from "./queries";
-import { STAGES, STAGE_WORD, appStatus, buildWords, shownStages, titleOf, whoOpens, type Stage } from "./apps-model";
-import type { AppRow, Assignee, BuildRow } from "./types";
-import { Banner, Button, Card, EmptyState, Facts, LinkButton, Meter, Monogram, Section, StatusDot, Tag, Tags, safeHref, type StatusTone } from "./ui";
-import { agoLabel, isLocalDoor, keepsSecureCookies, stampOpts } from "./util";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { api } from "../../api";
+import { Composer, Conversation } from "../../ChatPane";
+import { QUERIES, useQuery } from "../../queries";
+import { STAGES, STAGE_WORD, appStatus, buildWords, shownStages, titleOf, type Stage } from "./apps-model";
+import { sharedUrl, whoOpens, type AppAccess, type AppsData } from "./data";
+import { RunControls } from "./RunControls";
+import { Sharing } from "./Sharing";
+import type { AppRow, Assignee, BuildRow } from "../../types";
+import { Banner, Button, Card, EmptyState, Facts, LinkButton, Meter, Monogram, Section, StatusDot, Tag, Tags, safeHref, type StatusTone } from "../../ui";
+import { agoLabel, isLocalDoor, keepsSecureCookies, stampOpts } from "../../util";
 import "./apps.css";
 
 // An app's Studio (#/apps/<name>): its stages across the top (Plan, Design, Build, Live), the App builder's thread on the left
@@ -16,7 +19,6 @@ import "./apps.css";
 
 /** What the thread on the left needs from the board's frame. */
 export type ThreadProps = { mobile: boolean; crew: Assignee[]; faces: Assignee[]; prefix: string; go: (h: string) => void; toast: (t: string) => void };
-type AppsData = { apps: AppRow[]; builds?: BuildRow[]; error?: string };
 type StudioKind = "app" | "teammate";
 
 /** What differs between an app's Studio and a hire's: where it sits, who builds it, and the words for it. */
@@ -38,8 +40,8 @@ const KIND = {
 const mb = (n: number) => `${Math.round(n / 1048576)} MB`;
 const ago = (ms?: number) => (ms ? agoLabel(new Date(ms).toISOString()) : "");
 const short = (sha?: string) => sha?.slice(0, 7);
-const DEPLOY_TONE: Record<string, StatusTone> = { healthy: "ok", failed: "failed", build_failed: "failed", rolled_back: "idle" };
-const DEPLOY_WORD: Record<string, string> = { healthy: "Healthy", failed: "Failed", build_failed: "Build failed", rolled_back: "Rolled back" };
+const DEPLOY_TONE: Record<string, StatusTone> = { healthy: "ok", failed: "failed", starting: "idle" };
+const DEPLOY_WORD: Record<string, string> = { healthy: "Healthy", failed: "Failed", starting: "Starting" };
 
 /** The self-hosted Primer door is at the board's own host name (on its own port), and lets the board frame it; any other Primer opens in its own tab. */
 const framable = (url: string) => {
@@ -55,8 +57,8 @@ const signsIn = (url: string) => !url.startsWith("http:") || keepsSecureCookies(
 const copy = (text: string, toast: (t: string) => void, said: string) =>
   void navigator.clipboard?.writeText(text).then(() => toast(said), () => toast("Couldn't copy: your browser blocked it"));
 
-export function Studio({ kind = "app", name, data, error, admins, here, onSignIn, reload, ...thread }: { kind?: StudioKind; name: string; data?: AppsData; error: string; admins?: AppAdmins; /** A hire: whether the teammate is on the team (its page opens); unknown while the roster loads. */ here?: boolean; onSignIn: () => void; reload: () => Promise<unknown> } & ThreadProps) {
-  const build = data?.builds?.find((b) => b.name === name);
+export function Studio({ kind = "app", name, data, error, access, here, onSignIn, reload, ...thread }: { kind?: StudioKind; name: string; data?: AppsData; error: string; access?: AppAccess; /** A hire: whether the teammate is on the team (its page opens); unknown while the roster loads. */ here?: boolean; onSignIn: () => void; reload: () => Promise<unknown> } & ThreadProps) {
+  const build = data?.builds.find((b) => b.name === name);
   const app = data?.apps.find((a) => a.name === name);
   const K = KIND[kind];
   const at: Stage = build?.stage ?? "live";
@@ -75,14 +77,14 @@ export function Studio({ kind = "app", name, data, error, admins, here, onSignIn
       <main className="studio studio-missing" aria-label={name}>
         <nav className="ui-crumb"><a href={K.home}>{K.crumb}</a> / {name}</nav>
         {error && !data && <Banner tone="danger">Couldn't load {K.noun}: {error}</Banner>}
-        {data?.error && <Banner tone="warn">The apps platform didn't answer: {data.error}</Banner>}
-        {data ? !data.error && <EmptyState action={<LinkButton href={K.home}>{kind === "app" ? "All apps" : "Team"}</LinkButton>}>No {K.what} named {name} is here.</EmptyState> : !error && <div className="apps-skeleton" aria-busy="true" />}
+        {data ? <EmptyState action={<LinkButton href={K.home}>{kind === "app" ? "All apps" : "Team"}</LinkButton>}>No {K.what} named {name} is here.</EmptyState> : !error && <div className="apps-skeleton" aria-busy="true" />}
       </main>
     );
 
   const title = build?.title ?? titleOf(app!);
   const s = app && appStatus(app);
-  const who = whoOpens(admins);
+  const who = whoOpens(access);
+  const url = app?.url ?? sharedUrl(access);
   const sub = at === "live" ? (kind === "teammate" ? (here === false ? "Not on your team now" : "On your team") : s ? (s.tone === "ok" && who ? `Live · ${who}` : s.word) : "Going live") : buildWords(build!);
   const chosen = build?.picked ?? sent ?? pick ?? build?.designs?.[0]?.name;
   return (
@@ -99,10 +101,10 @@ export function Studio({ kind = "app", name, data, error, admins, here, onSignIn
           {view === "plan" && build?.plan_url && <Button onClick={() => copy(build.plan_url!, thread.toast, "Plan link copied: whoever you share it with can comment in Primer")}>Share for comments</Button>}
           {view === "design" && at === "design" && build && <UseDesign build={build} pick={chosen} sent={sent} onSent={setSent} sending={sending} setSending={setSending} sendIds={sendIds.current} toast={thread.toast} />}
           {view === "live" && kind === "teammate" && here !== false && <LinkButton variant="primary" href={`#/team/${name}`}>Open {title}</LinkButton>}
-          {view === "live" && app?.url && (
+          {view === "live" && app && url && (
             <>
-              <Button onClick={() => copy(app.url!, thread.toast, "App link copied")}>Share</Button>
-              <OpenApp a={app} />
+              <Button onClick={() => copy(url, thread.toast, "App link copied")}>Share</Button>
+              <OpenApp url={url} />
             </>
           )}
         </div>
@@ -116,7 +118,7 @@ export function Studio({ kind = "app", name, data, error, admins, here, onSignIn
           {view === "design" && build && <DesignPane kind={kind} build={build} chosen={chosen} choose={setPick} locked={!!build.picked || !!sent || sending} />}
           {view === "build" && build && <BuildPane build={build} kind={kind} />}
           {view === "live" && kind === "teammate" && <TeammateLive title={title} here={here} />}
-          {view === "live" && kind === "app" && <LivePane name={name} app={app} who={who} admins={admins} details={details} setDetails={setDetails} />}
+          {view === "live" && kind === "app" && <LivePane app={app} url={url} who={who} access={access} toast={thread.toast} details={details} setDetails={setDetails} />}
         </section>
       </div>
     </main>
@@ -312,29 +314,26 @@ function TeammateLive({ title, here }: { title: string; here?: boolean }) {
  * The way into an app: Open app where this browser can sign in; a local door doesn't open in Safari (it keeps no Secure cookie
  * on plain http), so there a Copy link.
  */
-function OpenApp({ a, secureCookies = keepsSecureCookies() }: { a: AppRow; secureCookies?: boolean }) {
-  if (isLocalDoor(a.url) && !secureCookies) return <Button variant="primary" onClick={() => void navigator.clipboard?.writeText(a.url!)}>Copy link</Button>;
-  return <LinkButton variant="primary" href={a.url!} external>Open app ↗</LinkButton>;
+function OpenApp({ url, secureCookies = keepsSecureCookies() }: { url: string; secureCookies?: boolean }) {
+  if (isLocalDoor(url) && !secureCookies) return <Button variant="primary" onClick={() => void navigator.clipboard?.writeText(url)}>Copy link</Button>;
+  return <LinkButton variant="primary" href={url} external>Open app ↗</LinkButton>;
 }
 
-/** Why it can't be opened, in apps-mcp's words; or that this browser can't sign in to a local door. */
-function doorNote(a: AppRow, secureCookies: boolean) {
-  if (!a.url && a.unpublished) return typeof a.unpublished === "string" ? a.unpublished : "Opens in a browser through Tailscale's apps node or a shared host.";
-  if (isLocalDoor(a.url) && !secureCookies) return "Apps open in Chrome or Firefox on this Mac.";
+/** Why there is no way in yet, or that this browser can't sign in to a local door. */
+function doorNote(url: string | undefined, secureCookies: boolean) {
+  if (!url) return "It has no address yet. Choose where it opens under Details, Access.";
+  if (isLocalDoor(url) && !secureCookies) return "Apps open in Chrome or Firefox on this Mac.";
   return null;
 }
 
-function LivePane({ name, app, who, admins, details, setDetails }: { name: string; app?: AppRow; who?: string; admins?: AppAdmins; details: boolean; setDetails: (on: boolean) => void }) {
-  // The address that failed (no screenshot yet): a newer screenshot has a new address, which loads again.
-  const shot = `/api/apps/${name}/shot${app?.shot_at ? `?at=${app.shot_at}` : ""}`;
-  const [failed, setFailed] = useState("");
+function LivePane({ app, url, who, access, toast, details, setDetails }: { app?: AppRow; url?: string; who?: string; access?: AppAccess; toast: (t: string) => void; details: boolean; setDetails: (on: boolean) => void }) {
   const s = app && appStatus(app);
-  const note = app && doorNote(app, keepsSecureCookies());
+  const note = app && doorNote(url, keepsSecureCookies());
   const toggle = <button type="button" className="link-btn" onClick={() => setDetails(!details)}>{details ? "Back to the app" : "Details: deploys, logs, access"}</button>;
   return (
     <>
       <PaneBar label={s && s.tone !== "ok" ? s.word : "Live"} dot={s?.tone === "ok"} link={app && toggle}>
-        {[app?.url?.replace(/^https?:\/\//, "").replace(/\/$/, ""), who].filter(Boolean).join(" · ")}
+        {[url?.replace(/^https?:\/\//, "").replace(/\/$/, ""), who].filter(Boolean).join(" · ")}
       </PaneBar>
       <div className="studio-body">
         {app?.incident && (
@@ -344,11 +343,21 @@ function LivePane({ name, app, who, admins, details, setDetails }: { name: strin
         )}
         {note && <Banner tone="warn">{note}</Banner>}
         {details && app ? (
-          <AppDetails a={app} admins={admins} />
-        ) : failed === shot ? (
-          <EmptyState>No screenshot yet. It shows here after the App builder checks the app live.</EmptyState>
+          <AppDetails a={app} access={access} toast={toast} />
         ) : (
-          <img className="studio-live-shot" src={shot} alt={`${titleOf(app ?? { name })}, as it looked when last checked`} onError={() => setFailed(shot)} />
+          app && (
+            <Card>
+              <Facts
+                items={[
+                  !!app.does && ["What it does", app.does],
+                  ["State", s && <StatusDot key="s" tone={s.tone}>{s.word}</StatusDot>],
+                  !!app.sha && ["Running", <span key="v"><code>{short(app.sha)}</code>, deployed {ago(app.deployed_at)}</span>],
+                  ["Who can open it", who ?? <span key="n" className="ui-none">only you, until you share it</span>],
+                  !!app.owner && ["Looked after by", <a key="o" href={`#/team/${app.owner}`}>{app.owner}</a>],
+                ]}
+              />
+            </Card>
+          )
         )}
       </div>
     </>
@@ -379,11 +388,15 @@ function Thread({ kind, name, title, task, onSignIn, reload, mobile, crew, faces
 }
 
 /** Today's facts about a running app: what it can do, its deploys and logs, its health and who can open it. */
-function AppDetails({ a, admins }: { a: AppRow; admins?: AppAdmins }) {
+function AppDetails({ a, access, toast }: { a: AppRow; access?: AppAccess; toast: (t: string) => void }) {
   const s = appStatus(a);
   const mem = a.stats ? a.stats.mem_bytes / (a.stats.mem_limit_bytes || 1) : 0;
   const calls = Object.entries(a.calls ?? {});
   const none = <span className="ui-none">none declared</span>;
+  const [deploys, setDeploys] = useState<AppRow["deploys"]>(a.deploys);
+  const [deployError, setDeployError] = useState("");
+  const load = useCallback(() => api.appStatus(a.name).then((d) => (setDeploys(d), setDeployError("")), (e: Error) => setDeployError(e.message)), [a.name]);
+  useEffect(() => void load(), [load]);
   return (
     <div className="ui-split studio-details">
       <div>
@@ -399,10 +412,11 @@ function AppDetails({ a, admins }: { a: AppRow; admins?: AppAdmins }) {
             />
           </Card>
         </Section>
-        <Section title="Deploys" count={a.deploys?.length ?? 0} hint="Newest first: which commit, by whom, and how it ended.">
-          {a.deploys?.length ? (
+        <Section title="Deploys" count={deploys?.length ?? 0} hint="Newest first: which commit, what kind of start, and how it ended.">
+          {deployError && <Banner tone="warn">Couldn't read the deploys: {deployError}</Banner>}
+          {deploys?.length ? (
             <div className="ui-rows">
-              {a.deploys.map((d, i) => (
+              {deploys.map((d, i) => (
                 <div key={`${d.sha}-${i}`} className="apps-deploy">
                   <StatusDot tone={DEPLOY_TONE[d.status] ?? "idle"}>{DEPLOY_WORD[d.status] ?? d.status}</StatusDot>
                   <code>{short(d.sha)}</code>
@@ -412,8 +426,9 @@ function AppDetails({ a, admins }: { a: AppRow; admins?: AppAdmins }) {
               ))}
             </div>
           ) : (
-            <EmptyState>Not deployed yet. The DevOps Engineer deploys it once its first change is merged.</EmptyState>
+            !deployError && <EmptyState>Not deployed yet. The App builder deploys it once its first change is merged.</EmptyState>
           )}
+          <RunControls name={a.name} toast={toast} onDone={load} />
         </Section>
         <RecentLogs name={a.name} />
       </div>
@@ -429,25 +444,15 @@ function AppDetails({ a, admins }: { a: AppRow; admins?: AppAdmins }) {
             />
           </Card>
         </Section>
-        <Section title="Access">
-          <Card>
-            <Facts
-              items={[
-                ["Who can open it", admins ? (admins.default === "blocked" ? "People its admins add" : `Everyone signed in, as ${admins.default}`) : <span className="ui-none">AidenHQ's admins (not shared through a sign-in)</span>],
-                admins && ["Its admins", admins.admins.length ? <Tags key="a">{admins.admins.map((e) => <Tag key={e}>{e}</Tag>)}</Tags> : <span className="ui-none">none yet</span>],
-              ]}
-            />
-            {admins && <p><a href={`https://${admins.host}/.aidenhq/access`} target="_blank" rel="noreferrer noopener">Manage who can open it</a> on its access page.</p>}
-          </Card>
+        <Section title="Access" hint="Who may open the app beyond you. You always can.">
+          <Sharing app={a.name} access={access} toast={toast} />
         </Section>
         <Section title="About">
           <Card>
             <Facts
               items={[
-                ["Deploys", a.auto_deploy === false ? "When an agent asks" : "Each merged change"],
                 !!a.repo && ["Source", <code key="r">{a.repo}</code>],
-                !!a.panel && ["In the nav", a.panel],
-                !!a.sha && ["Running", <span key="v"><code>{short(a.sha)}</code>, deployed {ago(a.deployed_at)}{a.deployed_by ? ` by ${a.deployed_by}` : ""}</span>],
+                !!a.sha && ["Running", <span key="v"><code>{short(a.sha)}</code>, deployed {ago(a.deployed_at)}</span>],
               ]}
             />
           </Card>
@@ -457,7 +462,7 @@ function AppDetails({ a, admins }: { a: AppRow; admins?: AppAdmins }) {
   );
 }
 
-/** The app's newest container logs (apps-mcp's app_logs), read once when Details opens. App-authored text, shown as text. */
+/** The app's newest container lines (the platform's app_logs), read once when Details opens. App-authored text, shown as text. */
 function RecentLogs({ name }: { name: string }) {
   const [logs, setLogs] = useState<string | undefined>();
   const [error, setError] = useState("");
