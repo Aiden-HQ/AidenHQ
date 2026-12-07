@@ -122,17 +122,17 @@ export const TASK_DESCRIPTIONS: Record<TaskToolName, Desc> = {
   task_snooze: {
     access: "write",
     fenced: false,
-    text: "On the owner's word, snooze one of their tasks on their Home for `days` (default 7, at most 30): it leaves Home and the stale lists until then. `clear: true` wakes it now.",
+    text: "On the owner's word, snooze one of their tasks on their Home for `days` (default 7, at most 30): it leaves Home and the stale lists until then. `clear: true` wakes it now. Refused unless the run has owner authority.",
   },
   task_recurring: {
     access: "write",
     fenced: false,
-    text: "On the owner's request: make a task recurring (`set`, with a five-field `cron` and an IANA `tz`), or run its recurring work now (`run_now`). Each run follows the task's body as its instructions; an owner's task runs as yours. A change to a recurring task's time, a pause or a resume is change_settings on its schedule (task_get shows the schedule and its revisions).",
+    text: "On the owner's request: make a task recurring (`set`, with a five-field `cron` and an IANA `tz`), or run its recurring work now (`run_now`). Each run follows the task's body as its instructions; an owner's task runs as yours. A change to a recurring task's time, a pause or a resume is change_settings on its schedule (task_get shows the schedule and its revisions). Refused unless the run has owner authority.",
   },
   task_merge: {
     access: "write",
     fenced: false,
-    text: "On the owner's request, merge one of their tasks into another: its comments and files move there and it is cancelled. Refused for a task an Engineer still works under.",
+    text: "On the owner's request, merge one of their tasks into another: its comments and files move there and it is cancelled. Refused for a task an Engineer still works under, and refused unless the run has owner authority.",
   },
   task_pass_on: {
     access: "write",
@@ -265,6 +265,10 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
       const s = g.rowCount || !SETTLER_TOOLS.has(tool) ? g : await w.tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled for share", [ws, a.agent]);
       return s.rowCount ? fn(w, by) : refused("not_granted", `${tool} is not one of your tools`);
     });
+  // Owner-only writes: the run's authority, not just the task's owner, must be the owner's own. A granted agent acting on
+  // outside input (a mail, a comment someone else wrote) can hold one of these tools and still not move the owner's work.
+  const ownerAct = (fn: Parameters<typeof a.act>[1]) =>
+    act(async (w, by) => (by.authority === "owner" ? fn(w, by) : refused("needs_owner_authority", "only the owner's own request can move the owner's work")));
   switch (tool) {
     case "task_update": {
       const p = TASK_SCHEMAS.task_update.parse(raw);
@@ -478,7 +482,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
     case "task_snooze": {
       const p = TASK_SCHEMAS.task_snooze.parse(raw);
       return answer(
-        act(async (w, by) => {
+        ownerAct(async (w, by) => {
           const t = await infoByNumber(w.tx, ws, p.task);
           if (!t || !t.owner_held || !t.assignee_user_id) return refused("owner_task_only", "you snooze only a task the owner holds");
           const until = p.clear ? null : new Date(w.now().getTime() + (p.days ?? 7) * 86_400_000);
@@ -491,7 +495,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
     case "task_recurring": {
       const p = TASK_SCHEMAS.task_recurring.parse(raw);
       return answer(
-        act(async (w, by) => {
+        ownerAct(async (w, by) => {
           const t = await infoByNumber(w.tx, ws, p.task);
           if (!t) return refused("unknown_task", `no task #${p.task}`);
           if (!t.owner_held && t.assignee_agent_id !== a.agent && t.parent_id !== a.task) return refused("not_yours", "you make recurring only one of the owner's tasks or your own work");
@@ -523,7 +527,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
     case "task_merge": {
       const p = TASK_SCHEMAS.task_merge.parse(raw);
       return answer(
-        act(async (w, by) => {
+        ownerAct(async (w, by) => {
           const from = await infoByNumber(w.tx, ws, p.task);
           const into = await infoByNumber(w.tx, ws, p.into);
           if (!from || !into) return refused("unknown_task", "no such task");
