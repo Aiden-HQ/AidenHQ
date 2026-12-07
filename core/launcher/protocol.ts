@@ -135,10 +135,9 @@ export type AppPort = {
 
 // A one-shot program (a module's, such as the apps platform's page renderer) with no workspace and no credential of the box's
 // own. Its input is one file the caller wrote (it may carry a short-lived credential: never argv, env or a label), its answer
-// one file it writes, both under JOB_IO. It runs non-root on a read-only root, on the boxes network (the public Internet:
+// one file it writes (/aidenhq-in/input.json and /aidenhq-out/result.json). It runs non-root on a read-only root, on the boxes network (the public Internet:
 // computer-net.sh keeps it off the host, the LAN and the tailnet) or as a peer on one app's own network, which must exist.
 export const JOB_INPUT_MAX = 256 * 1024;
-export const JOB_IO = { input: "/aidenhq-in/input.json", result: "/aidenhq-out/result.json" } as const;
 export const JobSpec = z
   .object({
     kind: z.literal("job"),
