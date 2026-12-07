@@ -230,7 +230,14 @@ export function createExecutor(d: Deps): Executor {
     let delivered = 0;
     let unsure = "";
     const why: string[] = [];
+    // The whole fan-out keeps to the plan deadline, so it ends well inside the write's abandonment window.
+    const deadline = Date.now() + PLAN_MS;
     for (const { webpush: p } of list) {
+      const budget = deadline - Date.now();
+      if (budget <= 0) {
+        why.push(`device ${p.subscription} was not tried: the push ran out of time`);
+        continue;
+      }
       const built = await buildPush(p);
       if (typeof built === "string") {
         why.push(built);
@@ -238,7 +245,7 @@ export function createExecutor(d: Deps): Executor {
       }
       let left = false;
       try {
-        const res = await d.net.request(built.url, { method: "POST", headers: { ...built.headers, "content-length": String(built.body.length) }, body: built.body, timeoutMs: d.timeoutOf(r.connection), maxBytes: MAX_HTTP_REPLY, onConnect: () => (left = true) });
+        const res = await d.net.request(built.url, { method: "POST", headers: { ...built.headers, "content-length": String(built.body.length) }, body: built.body, timeoutMs: Math.min(d.timeoutOf(r.connection), budget), maxBytes: MAX_HTTP_REPLY, onConnect: () => (left = true) });
         if (res.status >= 200 && res.status < 300) delivered++;
         else if (res.status === 404 || res.status === 410) {
           await d.store.pool.query("delete from core.push_subscriptions where workspace_id = $1 and id = $2", [d.ws, p.subscription]);

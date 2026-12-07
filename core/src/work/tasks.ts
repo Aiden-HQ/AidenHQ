@@ -125,7 +125,7 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
       const input = { ws: w.ws, agent, task, item: fx.item };
       liveRun = await w.engine.spawn(w.tx, { kind: "attempt", key: fx.key, input, contract: ATTEMPT_CONTRACT, origKey: fx.origKey });
     } else if (fx.kind === "event") {
-      await emit(w, fx.event, { task, body: { agent }, ...(o.actor ? { actor: o.actor } : {}) });
+      await emit(w, fx.event, { task, body: { agent, ...fx.body }, ...(o.actor ? { actor: o.actor } : {}) });
     } else {
       const never: never = fx;
       return never;

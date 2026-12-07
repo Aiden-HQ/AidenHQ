@@ -44,6 +44,7 @@ connections:
           content:
             arg: text
             at: /payload/body
+            clip: 3000
     channel:
       send: send_notice
       silent: false

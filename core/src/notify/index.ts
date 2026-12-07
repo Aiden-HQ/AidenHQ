@@ -42,7 +42,8 @@ type Deps = {
 
 const DEDUPE_MS = 10 * 60_000;
 // Longer than any channel's send can take, so a pass that still holds its notice is never taken for dead.
-const LEASE_MS = 5 * 60_000;
+// Longer than the executor's 10-minute plan deadline, so a live send is never taken for a dead pass's.
+const LEASE_MS = 12 * 60_000;
 const BACKOFF_MS = { first: 60_000, max: 30 * 60_000 };
 const RECENT_DAYS = 14;
 const IN_FLIGHT_MS = 15_000;
@@ -69,11 +70,11 @@ function channelOrder(setting: unknown, connected: Channel[], kind: NoticeKind, 
   return kind === "decision" || kind === "alert" ? [...to.filter((c) => !c.silent), ...to.filter((c) => c.silent)] : to;
 }
 
-/** What the owner was told in the last 14 days (`core__notify_recent`). */
-export async function recentNotices(tx: Tx, ws: WorkspaceId, now: Date): Promise<{ at: string; kind: string; text: string; task?: string; state: string; channel?: string }[]> {
+/** What the owner was told in the last 14 days (`core__notify_recent`), newest first, before `before` when given. */
+export async function recentNotices(tx: Tx, ws: WorkspaceId, now: Date, limit: number, before?: Date): Promise<{ at: string; kind: string; text: string; task?: string; state: string; channel?: string }[]> {
   const { rows } = await tx.query(
-    `select created_at, kind, text, task_id, state, channel from core.notices where workspace_id = $1 and created_at > $2 and state in ('queued', 'delivered', 'unknown', 'digest', 'digested', 'muted') order by created_at desc limit 200`,
-    [ws, new Date(now.getTime() - RECENT_DAYS * 86_400_000)],
+    `select created_at, kind, text, task_id, state, channel from core.notices where workspace_id = $1 and created_at > $2 and created_at < $3 and state in ('queued', 'delivered', 'unknown', 'digest', 'digested', 'muted') order by created_at desc limit $4`,
+    [ws, new Date(now.getTime() - RECENT_DAYS * 86_400_000), before ?? new Date(8.64e15), limit],
   );
   return rows.map((r) => ({ at: new Date(String(r.created_at)).toISOString(), kind: String(r.kind), text: String(r.text), ...(r.task_id ? { task: String(r.task_id) } : {}), state: String(r.state), ...(r.channel ? { channel: String(r.channel) } : {}) }));
 }
@@ -102,9 +103,11 @@ export function createNotices(d: Deps) {
     // One writer per key at a time, so two notices with the same words can't both pass the dedupe.
     await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`core.notices:${d.ws}:${key}`]);
     const muted = n.kind === "info" && d.setting("notify_fyi") === "mute";
-    const dup = !muted && (await tx.query("select 1 from core.notices where workspace_id = $1 and dedupe_key = $2 and state in ('queued', 'delivered', 'unknown', 'digest', 'digested') and created_at > $3", [d.ws, key, new Date(now().getTime() - DEDUPE_MS)])).rowCount !== 0;
     // A notice with options waits for no digest: the owner is asked something.
     const routine = ROUTINE.includes(n.kind) && !n.questions;
+    // Words still held for the digest don't stand in for a notice that goes now: nothing has reached the owner yet.
+    const seen = routine ? ["queued", "delivered", "unknown", "digest", "digested"] : ["queued", "delivered", "unknown"];
+    const dup = !muted && (await tx.query("select 1 from core.notices where workspace_id = $1 and dedupe_key = $2 and state = any($3::text[]) and created_at > $4", [d.ws, key, seen, new Date(now().getTime() - DEDUPE_MS)])).rowCount !== 0;
     const state = muted ? "muted" : dup ? "duplicate" : routine ? "digest" : "queued";
     const order = channelOrder(d.setting("channels"), all, n.kind, last).map((c) => c.module);
     await tx.query(
@@ -203,9 +206,12 @@ export function createNotices(d: Deps) {
       }
       await d.store.pool.query("update core.notices set write_id = $3 where workspace_id = $1 and id = $2", [d.ws, n.id, write]);
     }
-    // Every channel failed (or none is connected): the notice waits, 1 minute doubling to 30, and starts over.
+    // Every channel failed (or none is connected): the notice waits, 1 minute doubling to 30, and starts over with the
+    // channels as they are then (one installed or reordered since is in the next round).
     const wait = Math.min(BACKOFF_MS.max, BACKOFF_MS.first * 2 ** n.attempts);
-    await d.store.pool.query("update core.notices set at = 0, channel = null, attempts = attempts + 1, next_at = $3 where workspace_id = $1 and id = $2 and state = 'queued'", [d.ws, n.id, new Date(now().getTime() + wait)]);
+    const last = (await d.store.pool.query("select last_channel from core.notice_cursor where workspace_id = $1", [d.ws])).rows[0]?.last_channel;
+    const order = channelOrder(d.setting("channels"), [...by.values()], n.kind, typeof last === "string" ? last : null).map((c) => c.module);
+    await d.store.pool.query("update core.notices set at = 0, channel = null, channels = $4, attempts = attempts + 1, next_at = $3 where workspace_id = $1 and id = $2 and state = 'queued'", [d.ws, n.id, new Date(now().getTime() + wait), order]);
   }
 
   // Claims due notices one at a time under a lease, so a pass that died is picked up again once its lease runs out.

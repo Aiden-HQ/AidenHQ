@@ -150,7 +150,7 @@ test("a queued notice is delivered once a channel recovers", async () => {
   const [done] = await notices(x);
   expect([done?.state, done?.channel]).toEqual(["delivered", "ch-b"]);
   expect(paths().filter((p) => p === "/ch-b")).toHaveLength(2);
-  const recent = await x.db.store.tx(async (tx) => (await import("../../src/notify/index.ts")).recentNotices(tx, x.ws, new Date()));
+  const recent = await x.db.store.tx(async (tx) => (await import("../../src/notify/index.ts")).recentNotices(tx, x.ws, new Date(), 50));
   expect(recent.map((r) => [r.text, r.state])).toEqual([["Backups are failing.", "delivered"]]);
 }, 60_000);
 

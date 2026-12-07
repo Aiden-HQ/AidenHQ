@@ -92,7 +92,8 @@ const Pointer = z.strictObject({ arg: text, at: text });
 const Verify = z.strictObject({
   format: z.enum(["json", "mime", "form", "webpush", "related"]),
   recipient: z.union([Pointer, z.array(Pointer).min(1)]).optional(),
-  content: Pointer.optional(),
+  // `clip`: the request carries the argument cut to that many bytes by `clipText` (a webpush payload's size limit).
+  content: Pointer.extend({ clip: z.number().int().min(64).optional() }).optional(),
   raw: text.optional(),
   // `METHOD /path` patterns (regular expressions, whole match) each request must fit: a tool reaches only its own routes.
   // An entry `{ route, when: { arg, in } }` holds only when the argument has one of those values.
@@ -511,6 +512,9 @@ export const Manifest = z.strictObject({
   } else {
     for (const k of ["needs", "uses", "web_search", "group", "sample"] as const) if (m[k] !== undefined) fail([k], `${k} is a recipe's (kind: recipe)`);
   }
+  // A module is one channel in the owner's `channels` order, so it names one connection to deliver through.
+  const channels = Object.entries(m.connections ?? {}).filter(([, c]) => c.channel).map(([n]) => n);
+  if (channels.length > 1) fail(["connections", channels[1] ?? ""], "a module has at most one channel connection");
   for (const [key, a] of Object.entries(m.agents ?? {})) {
     if (a.reports_to === key) fail(["agents", key, "reports_to"], "an agent does not report to itself");
     if (RESERVED_AGENT_KEYS.has(key)) fail(["agents", key], `an agent key can't be one of the board's page names (${[...RESERVED_AGENT_KEYS].join(", ")})`);

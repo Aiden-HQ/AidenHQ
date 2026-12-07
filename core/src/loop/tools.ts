@@ -21,6 +21,9 @@ import type { SkillIndex } from "./skills.ts";
 export const ADVICE_MAX = 5;
 export const FANOUT_ITEMS = 25;
 const FANOUT_ITEM_CHARS = 8_000;
+// `notify_recent` pages: at most this many notices, whole, in a reply of at most this many characters.
+const RECENT_PAGE = 50;
+const RECENT_PAGE_CHARS = 12_000;
 export const FANOUT_AT_ONCE = 8;
 export const CHECK_AFTER_MS = 30 * 60_000;
 const QUESTION_MAX = 2_000;
@@ -64,7 +67,8 @@ const Schemas = {
   report: z.object({ body: z.string().min(1).max(20_000) }),
   team: z.object({}),
   notify: z.object(OwnerNotice.shape),
-  notify_recent: z.object({}),
+  // `before`: the `more_before` of the previous page.
+  notify_recent: z.object({ before: z.string().datetime().optional() }),
   task_assign: z.object({ task: Num, to: z.string().min(1) }),
   // `questions`: choices the owner can answer with one tap (recommended option first); they may always answer in their own words.
   ask: z.object({
@@ -96,7 +100,7 @@ const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fence
     fenced: false,
     text: "Tell the owner directly, on the first of their channels that delivers it. `kind`: `decision` needs their call, `alert` something wrong now, `report` one they scheduled (these go at once); `done` a finished result and `info` news wait for their 9:00 digest. The same words about the same task within 10 minutes go once (`dedupe_key` names that sameness yourself). `questions`: up to 5 options for a decision, the recommended one first.",
   },
-  notify_recent: { access: "read", fenced: true, text: "What the owner was told in the last 14 days, from any agent or task, and what waits in their next digest: each notice's time, kind, text, task and state." },
+  notify_recent: { access: "read", fenced: true, text: "What the owner was told in the last 14 days, from any agent or task, and what waits in their next digest: each notice's time, kind, text, task and state, newest first. A long history comes in pages: pass `more_before` back as `before`." },
   task_assign: { access: "write", fenced: false, text: "Reassign this task, or a task under it, to another agent by key." },
   ask: { access: "write", fenced: false, text: "Ask whoever decides this task a question, and wait for the answer. Offer `questions` with options (recommended first) when the answer is a choice: the owner taps one." },
   task_list: { access: "read", fenced: true, text: "Open tasks: `mine` for those assigned to you, `due` for your own reminders and checks still to come." },
@@ -250,8 +254,16 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       return ok(p.kind === "done" || p.kind === "info" ? "queued for the owner's next digest" : "queued for the owner's channels");
     }
     case "notify_recent": {
-      Schemas.notify_recent.parse(raw);
-      return ok(JSON.stringify(await read((tx) => recentNotices(tx, ws, e.now()))));
+      const p = Schemas.notify_recent.parse(raw);
+      const all = await read((tx) => recentNotices(tx, ws, e.now(), RECENT_PAGE, p.before ? new Date(p.before) : undefined));
+      // Whole notices up to a reply that stays readable; the rest is the next page.
+      const page: typeof all = [];
+      for (const n of all) {
+        if (page.length && JSON.stringify([...page, n]).length > RECENT_PAGE_CHARS) break;
+        page.push(n);
+      }
+      const last = page.at(-1);
+      return ok(JSON.stringify({ notices: page, ...(last && (page.length < all.length || all.length === RECENT_PAGE) ? { more_before: last.at } : {}) }));
     }
     case "task_assign": {
       const p = Schemas.task_assign.parse(raw);

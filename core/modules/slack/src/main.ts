@@ -146,15 +146,16 @@ async function channelMemory(input: unknown, ctx: HostApi) {
   if (typeof base !== "number" || !Number.isInteger(base) || base < 0) throw new Refused("base_revision is the revision you read (0 when there is no note yet)");
   await boundToCaller(ctx, channel);
   return ctx.db.tx(async (q) => {
-    const { rows } = await q.query("select revision from channel_memory where channel = $1 for update", [channel]);
-    const current = rows[0] ? Number(rows[0].revision) : 0;
-    if (base !== current) throw new Refused(`stale: the note is at revision ${current}, you wrote from ${base}; read slack_channel_context again and rewrite`);
-    await q.query(
-      `insert into channel_memory (channel, note, revision, updated_at, task) values ($1, $2, $3, now(), $4)
-       on conflict (channel) do update set note = excluded.note, revision = excluded.revision, updated_at = excluded.updated_at, task = excluded.task`,
-      [channel, note, current + 1, ctx.call.ref?.task ?? null],
-    );
-    return { channel, revision: current + 1 };
+    // The write lands only on the revision it was read from: of two first notes (both from 0) one inserts, the other is stale.
+    const task = ctx.call.ref?.task ?? null;
+    const { rowCount } = base === 0
+      ? await q.query("insert into channel_memory (channel, note, revision, updated_at, task) values ($1, $2, 1, now(), $3) on conflict (channel) do nothing", [channel, note, task])
+      : await q.query("update channel_memory set note = $2, revision = $3 + 1, updated_at = now(), task = $4 where channel = $1 and revision = $3", [channel, note, base, task]);
+    if (!rowCount) {
+      const { rows } = await q.query("select revision from channel_memory where channel = $1", [channel]);
+      throw new Refused(`stale: the note is at revision ${rows[0] ? Number(rows[0].revision) : 0}, you wrote from ${base}; read slack_channel_context again and rewrite`);
+    }
+    return { channel, revision: base + 1 };
   });
 }
 

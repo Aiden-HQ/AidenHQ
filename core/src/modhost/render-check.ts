@@ -1,4 +1,4 @@
-import { fieldAt, type Connection } from "@aidenhq/core-sdk";
+import { clipText, fieldAt, type Connection } from "@aidenhq/core-sdk";
 import { isDeepStrictEqual } from "node:util";
 import PostalMime, { type Address } from "postal-mime";
 import webpush from "web-push";
@@ -16,7 +16,7 @@ const Pointer = z.object({ arg: z.string(), at: z.string() });
 export const Verify = z.object({
   format: z.enum(["json", "mime", "form", "webpush", "related"]),
   recipient: z.union([Pointer, z.array(Pointer).min(1)]).optional(),
-  content: Pointer.optional(),
+  content: Pointer.extend({ clip: z.number().int().optional() }).optional(),
   raw: z.string().optional(),
   fixed: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
   // The pins hold only on requests whose body value at `at` is one of `in` (Drive takes sendNotificationEmail only on
@@ -290,7 +290,9 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
     if (fieldAt(args, pt.arg) === undefined) return `${name}: the tool has no argument ${pt.arg}`;
     const got = pointerGet(d.doc, pt.at);
     if (name === "recipient" && viaRef(v, got, openers)) continue;
-    if (!same(got, fieldAt(args, pt.arg), v.format === "form")) return `the ${name} in the request (${pt.at}) is not the argument ${pt.arg} the agent gave`;
+    const arg = fieldAt(args, pt.arg);
+    const want = name === "content" && v.content?.clip && typeof arg === "string" ? clipText(arg, v.content.clip) : arg;
+    if (!same(got, want, v.format === "form")) return `the ${name} in the request (${pt.at}) is not the argument ${pt.arg} the agent gave`;
     // A response reference inside a checked value is replaced at send time, so what was checked is not what is sent;
     // the one exception is a recipient the vendor resolved from the argument itself (`via`).
     if (hasRef(got) && !(name === "recipient" && viaRef(v, got, openers))) return `the ${name} (${pt.at}) may not hold a response reference`;
