@@ -1,5 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
+import { fileDeploySettled } from "../../../src/events/index.ts";
+import { Selector, syncModuleSubscriptions } from "../../../src/work/index.ts";
 import { until } from "../../../test/until.ts";
 import { githubWorld, type GithubWorld } from "../../../test/github-world.ts";
 
@@ -147,11 +149,16 @@ test("a commit the live deploy carries answers at once; one it does not arms the
   const task = String(rows[0]?.task);
   // Not on main yet: a deploy settling wakes nothing.
   expect(await settled(w, "2", "core-1b", P1)).toEqual([]);
-  // The push that brings it makes the next deploy worth asking about, and says nothing itself.
-  expect(await deliver(w, [{ position: "3", kind: "push", body: { resource: "acme/api", data: { ref: "refs/heads/main", before: "t0", after: SHA, commits: [SHA] } } }])).toEqual([]);
+  // The push that brings it comes after a deploy settled (core-1b is live): the wait wakes at once to ask about that deploy.
+  const early = await deliver(w, [{ position: "3", kind: "push", body: { resource: "acme/api", data: { ref: "refs/heads/main", before: "t0", after: SHA, commits: [SHA] } } }]);
+  expect(early).toEqual([{ position: "3", kind: "comment", task, body: `GitHub: release core-1b (product 1111111) is live on acme/api. Ask github_wait again for ${SHA} with until "deployed" to learn whether it carries it.` }]);
+  expect((await w.h.db.owner.pool.query('select 1 from "mod_github".task_deploy_waits')).rowCount).toBe(0);
+  // Asked again, core-1b does not carry it: armed for the next deploy, which wakes it once.
   onMain = true;
+  expect(await w.call("github_wait", { repo: "acme/api", sha: SHA, until: "deployed" })).toMatchObject({ kind: "ok", result: { armed: true } });
   const woke = await settled(w, "4", "core-2", P2);
-  expect(woke).toEqual([{ position: "4", kind: "comment", task, body: `GitHub: release core-2 (product 2222222) is live on Acme/Api. Ask github_wait again for ${SHA} with until "deployed" to learn whether it carries it.` }]);
+  expect(woke).toHaveLength(1);
+  expect(woke[0]?.body).toContain("release core-2 (product 2222222) is live on Acme/Api");
   expect(await settled(w, "4", "core-2", P2)).toEqual(woke);
   expect(await settled(w, "5", "core-3", P2)).toEqual([]);
   // Asking again: the live deploy carries it.
@@ -180,8 +187,39 @@ test("a PR waited on for its deploy wakes after it merges, and a deployed wait o
   // Open: a deploy wakes nothing. Its merge makes the next one count.
   expect(await settled(w, "2", "core-2", "1111111111111111111111111111111111111112")).toEqual([]);
   merged = true;
-  expect(await deliver(w, [closed("3", "pull_request.closed", { number: 7, merged: true })])).toEqual([]);
-  expect(await settled(w, "4", "core-3", P)).toEqual([{ position: "4", kind: "comment", task, body: expect.stringContaining("release core-3") }]);
+  // The merge reaches the feed after core-2 settled: the wait wakes at once about that deploy.
+  expect(await deliver(w, [closed("3", "pull_request.closed", { number: 7, merged: true })])).toEqual([{ position: "3", kind: "comment", task, body: expect.stringContaining("release core-2") }]);
+  expect(await settled(w, "4", "core-3", P)).toEqual([]);
   // Asking again resolves the PR to its merge commit: the live deploy carries it.
   expect(await w.call("github_wait", { repo: "acme/api", number: 7, until: "deployed" })).toMatchObject({ kind: "ok", result: { armed: false, now: `${MERGE} is live: release core-3 (product 2222222) carries it.` } });
+}, 120_000);
+
+test("with no deploy known yet, a push then a settled deploy wakes the wait; the live deploy is read from the retained event when the module starts late", async () => {
+  g = await githubWorld();
+  const w = g;
+  await w.setting("github_repos", ["acme/api"]);
+  const SHA = "abc1234def5678abc1234def5678abc1234def56";
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api") return { status: 200, body: { default_branch: "main" } };
+    if (p.startsWith("/repos/acme/api/compare/")) return { status: 200, body: { status: "diverged" } };
+    return { status: 404, body: {} };
+  };
+  expect(await w.call("github_wait", { repo: "acme/api", sha: SHA, until: "deployed" })).toMatchObject({ kind: "ok", result: { armed: true } });
+  const task = String((await w.h.db.owner.pool.query('select task from "mod_github".task_deploy_waits')).rows[0]?.task);
+  // The push is delivered before any deploy is known: nothing to wake about yet; the first settled deploy wakes it.
+  expect(await deliver(w, [{ position: "1", kind: "push", body: { resource: "acme/api", data: { ref: "refs/heads/main", before: "t0", after: SHA, commits: [SHA] } } }])).toEqual([]);
+  expect(await settled(w, "2", "core-1", "1111111111111111111111111111111111111111")).toEqual([{ position: "2", kind: "comment", task, body: expect.stringContaining("release core-1") }]);
+
+  // A release that settled before the module existed is read from the log (the subscription starts at the oldest retained event).
+  await fileDeploySettled(w.h.core.store, w.h.ws, { release: "core-0", product: "0000000000000000000000000000000000000000", previous: null, at: new Date(), repo: "Acme/Api" });
+  const sync = (history: boolean) =>
+    w.h.core.store.tx((tx) => syncModuleSubscriptions(tx, w.h.ws, "github", [{ handler: "on_deploy", filter: Selector.parse({ connection: "core", kind: ["deploy.settled"] }), history }]));
+  const position = async () => String((await w.h.db.owner.pool.query("select position::text as p from core.subscriptions where module = 'github' and handler = 'on_deploy'")).rows[0]?.p);
+  await w.h.db.owner.pool.query("delete from core.subscriptions where module = 'github' and handler = 'on_deploy'");
+  await sync(true);
+  expect(await position()).toBe("0");
+  await w.h.db.owner.pool.query("delete from core.subscriptions where module = 'github' and handler = 'on_deploy'");
+  await sync(false);
+  expect(Number(await position())).toBeGreaterThan(0);
 }, 120_000);

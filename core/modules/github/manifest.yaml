@@ -621,6 +621,8 @@ subscribes:
   core:
     handler: on_deploy
     filter: { kind: [deploy.settled] }
+    # The live deploy is known only from this event: a module enabled after the release settled reads the retained one.
+    history: true
 # The fleet's own PR changes (merged, closed, retargeted), said at once (codehost.ts `announce`).
 events:
   kinds:

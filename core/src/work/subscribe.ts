@@ -827,14 +827,15 @@ export async function resync(w: W, sub: string, by: Actor): Promise<void | Refus
 }
 
 // A module's `subscribes:` entries become its subscription rows at enable, starting at the head so a new subscriber
-// starts with news; handlers it no longer declares are removed.
-export async function syncModuleSubscriptions(tx: Tx, ws: WorkspaceId, module: string, entries: { handler: string; filter: Selector }[]): Promise<void> {
+// starts with news (an entry with `history` starts at the oldest retained event, for state a module learns only from events,
+// such as the live deploy); handlers it no longer declares are removed.
+export async function syncModuleSubscriptions(tx: Tx, ws: WorkspaceId, module: string, entries: { handler: string; filter: Selector; history?: boolean }[]): Promise<void> {
   const names = entries.map((e) => e.handler);
   await tx.query("delete from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = $2 and not (handler = any($3))", [ws, module, names]);
   for (const e of entries) {
     await tx.query(
       `insert into core.subscriptions (workspace_id, owner_kind, module, handler, filter, position)
-       values ($1, 'module', $2, $3, $4, coalesce((select position from events.heads where workspace_id = $1), 0))
+       values ($1, 'module', $2, $3, $4, coalesce((select ${e.history ? "pruned_through" : "position"} from events.heads where workspace_id = $1), 0))
        on conflict (workspace_id, module, handler) where owner_kind = 'module' do update set filter = excluded.filter`,
       [ws, module, e.handler, JSON.stringify(Selector.parse(e.filter))],
     );
