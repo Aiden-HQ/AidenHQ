@@ -13,7 +13,7 @@ import { Readable } from "node:stream";
 import { writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { serveExecutor, type Executor, type PlanRequest } from "@aidenhq/sdk/executor";
-import { CREDENTIAL_ARGS, disconnected, hasTrailer, identityEnv, inOrg, needOf, ownRepo, withFooter, withTrailer, type Gh } from "./git-auth.ts";
+import { CREDENTIAL_ARGS, disconnected, hasFooter, hasTrailer, identityEnv, inOrg, needOf, ownRepo, withFooter, withTrailer, type Gh } from "./git-auth.ts";
 import type { Actor, GitHubAccess, Op } from "../../connections/github-mcp/src/client.ts";
 import { approvedAt, HOLD_LABEL, REVIEWS_FIELDS } from "./merge-gate.ts";
 import { approvals } from "./approvals.ts";
@@ -126,6 +126,11 @@ export const workflowRefusal = (e: unknown) => /create or update workflow[\s\S]*
 export const workflowNeedError = () => Object.assign(fail(403, WORKFLOW_MESSAGE), { need: WORKFLOW_NEED });
 const INTERNAL = /aidenhq|paperclip|\/home\/|~\/|\bworktree\b|\bopencode\b|\bopenrouter\b|claude code|\bcodex\b/i;
 const leakIn = (text: unknown) => String(text ?? "").match(INTERNAL)?.[0];
+/** A destination repo's own `owner/name` and an attribution footer line are public facts about it: strip both before looking for our internal names. */
+const publicText = (text: unknown, slug: string) => String(text ?? "")
+  .replace(new RegExp(`(?<![\\w-])${slug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "gi"), " ")
+  .split("\n").filter((line) => !hasFooter(line.trim())).join("\n");
+const leakInPublic = (text: unknown, slug: string) => leakIn(publicText(text, slug));
 const slugOf = (repo: unknown) => {
   const m = SLUG.exec(String(repo ?? ""));
   if (!m || m[2]!.endsWith(".git") || m.slice(1).some((p) => /^\.+$/.test(p))) throw fail(400, `${String(repo)} is not owner/name`);
@@ -436,9 +441,9 @@ export function createService(o: Options) {
     if (kind.endsWith(".approve") || kind.endsWith(".enqueue") || kind.endsWith(".repair") || kind.endsWith(".retarget") || kind.endsWith(".retitle")) {
       const s = slugOf(a.repo);
       const n = Number(a.number);
-      // Outside our own repos a PR's text names none of our tooling: the title is public text on the PR, exactly as a `.pr`'s is.
+      // Outside our own repos a PR's text names none of our tooling beyond the destination's own slug or its attribution footer: the title is public text on the PR, exactly as a `.pr`'s is.
       if (kind.endsWith(".retitle") && !ownRepo(s.slug, o.fleetOrg, o.productRepo)) {
-        const leak = leakIn(a.title);
+        const leak = leakInPublic(a.title, s.slug);
         if (leak) throw fail(422, `Not done: the PR title mentions "${leak}". ${s.slug}'s reviewers mustn't see internal names, tools or local paths; reword it and ask again.`);
       }
       const pr = await api("GET", `/repos/${s.slug}/pulls/${n}`);
@@ -546,9 +551,9 @@ export function createService(o: Options) {
       // Outside our own repos the PR text and commit messages name none of our tooling; commits land where the PR's head lives (a contributor's fork is outside whatever its base).
       const receiver = onto?.pr?.head?.repo?.full_name ? String(onto.pr.head.repo.full_name) : s.slug;
       if (!ownRepo(s.slug, o.fleetOrg, o.productRepo) || !ownRepo(receiver, o.fleetOrg, o.productRepo)) {
-        // The AidenHQ trailer (attribution) is the one internal name these may carry.
+        // A commit message may carry the AidenHQ trailer; PR text may also name the destination's own slug and its attribution footer.
         const messages = (await git(dir, ["log", "--format=%B%x1e", mb ? `${mb}..${b.sha}` : b.sha])).split("\x1e").map((m) => m.split("\n").filter((l) => !hasTrailer(l)).join("\n"));
-        const leak = kind.endsWith(".pr") ? leakIn(`${a.text?.title ?? ""}\n${a.text?.body ?? ""}`) : undefined;
+        const leak = kind.endsWith(".pr") ? leakInPublic(`${a.text?.title ?? ""}\n${a.text?.body ?? ""}`, s.slug) : undefined;
         if (leak) throw fail(422, `Not done: the PR title or description mentions "${leak}". ${s.slug}'s reviewers mustn't see internal names, tools or local paths; reword it and ask again.`);
         const msg = messages.find((m) => leakIn(m));
         if (msg) throw fail(422, `Not done: a commit message on ${b.branch} mentions "${leakIn(msg)}" ("${msg.trim().split("\n")[0]!.slice(0, 80)}"). ${s.slug}'s reviewers mustn't see internal names; reword the commit and ask again.`);

@@ -16,13 +16,14 @@ import { createMerges as mergesWith } from "../service/src/merges.ts";
 /** The merge queue with every merge as the owner, through the test's own fake GitHub (github-mcp's actorFor picks it in the service). */
 const createMerges = (d: any) => mergesWith({ actorFor: async () => ({ key: "owner", rest: d.gh }), actorByKey: async () => ({ rest: d.gh }), ...d });
 import { githubWrites } from "./fake-github-writes.ts";
+import { withFooter } from "@aidenhq/sdk/attribution";
 
 const sh = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "a", GIT_AUTHOR_EMAIL: "a@example.com", GIT_COMMITTER_NAME: "a", GIT_COMMITTER_EMAIL: "a@example.com" } }).trim();
 const listen = (handler) => new Promise((ok) => { const s = createServer(handler); s.listen(0, "127.0.0.1", () => ok({ s, url: `http://127.0.0.1:${s.address().port}` })); });
 const REPO = "acme-agents/widget";
 const SHIP = { kind: "module", module: "ship", roles: [] };
 
-async function setup(t, { generation = 2, queue = {}, enqueue = () => ({ status: 200, body: { data: { enqueuePullRequest: { mergeQueueEntry: { id: "MQE_1" } } } } }), app = true, appOps = ["pr"], appTokens = undefined, toolsDir = false, fleetOrg = "acme-agents", listed = [], connected = () => true, reviewGate = async () => undefined, queueRead = () => undefined, signedBranches = () => false, classicSigned = () => false, baseAhead = false } = {}) {
+async function setup(t, { generation = 2, queue = {}, enqueue = () => ({ status: 200, body: { data: { enqueuePullRequest: { mergeQueueEntry: { id: "MQE_1" } } } } }), app = true, appOps = ["pr"], appTokens = undefined, toolsDir = false, fleetOrg = "acme-agents", listed = [], connected = () => true, reviewGate = async () => undefined, queueRead = () => undefined, signedBranches = () => false, classicSigned = () => false, baseAhead = false, routes } = {}) {
   const root = mkdtempSync(join(tmpdir(), "ship-effects-"));
   const origin = join(root, "github", REPO, "..", "widget.git");
   mkdirSync(origin, { recursive: true });
@@ -141,6 +142,8 @@ async function setup(t, { generation = 2, queue = {}, enqueue = () => ({ status:
   const bare = (args) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: origin, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } }).trim();
   const gh = async (method, path, body, as) => {
     calls.push({ method, path, body, ...(as ? { as } : {}) });
+    const routed = routes?.(method, path);
+    if (routed) return routed;
     // GitHub's signed commit (createCommitOnBranch), git data and refs over the bare origin (fake-github-writes.ts), signed where the
     // App makes it. `refuseRef` is a repository rule refusing it. The PR's head follows its branch.
     if (path === "/graphql" && body.query.includes("createCommitOnBranch")) signed.push(body.variables.input);
@@ -1459,6 +1462,19 @@ test("retitle is ship's alone, Tier 0 at the head, and refuses a moved head, a s
   const moved = await run("k-00000000000000eb", "github.retitle", plan.json.args, plan);
   assert.match(moved.text, /^ship-head-moved/);
   assert.equal(calls.filter((c) => c.method === "PATCH" && c.path === `/repos/${REPO}/pulls/7`).length, 1, "no PATCH on a moved head");
+});
+
+test("a retitle outside the fleet's own repos may name that same repo and carry the footer, while a bare name still refuses", async (t) => {
+  const distro = "acme/aidenhq-distro", head = "d".repeat(40);
+  const { call } = await setup(t, {
+    fleetOrg: "other-agents", listed: [distro],
+    routes: (m, p) => (m === "GET" && p === `/repos/${distro}/pulls/7` ? { status: 200, body: { number: 7, state: "open", title: "wip", head: { sha: head, ref: "fix" }, base: { ref: "main" } } } : undefined),
+  });
+  const plan = (repo, title) => call("/aidenhq/v1/executor/plan", { kind: "github.retitle", args: { repo, number: 7, head, generation: 2, title }, requester: SHIP, task: "t1" });
+  const own = await plan(distro, "Refs acme/aidenhq-distro#204");
+  assert.equal(own.status, 200, JSON.stringify(own.json));
+  assert.equal((await plan(distro, withFooter("", "Engineer").trim())).status, 200, "the footer is not a leak");
+  assert.match(String((await plan("partner/lib", "Found by the AidenHQ fleet.")).json?.error ?? ""), /mentions "AidenHQ"|mentions "aidenhq"/, "a bare name still refuses");
 });
 
 test("a retitle outside the fleet's own repos is refused when the title names our tooling, and nothing is sent", async (t) => {
