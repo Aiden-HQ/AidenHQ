@@ -54,7 +54,7 @@ export const STORES: Record<string, Record<string, Fate>> = {
     ...allOf(["advisories", "advisory_notices"], drop("marketplace advisories are fetched again by the ported feature")),
     routing_experiments: { fate: "retired", why: "the routing tuner is retired (2026-12-06)" },
     ...allOf(["channel_kv", "channel_outbox"], mod("owner-channel")),
-    team_routes: mod("intake"),
+    team_routes: { fate: "retired", why: "the routing tuner that read it is retired (2026-12-06)" },
     calls: imp("spend"),
     spend_day: imp("spend"),
     spend_task: imp("spend"),

@@ -29,6 +29,8 @@ calls:
   google_workspace: [drive_read_file]
 migrations: true
 worker: { entry: src/worker.ts }
+legacy_import:
+  files: [data/modules/meetings/ops-mcp/state.sqlite]
 sources:
   meetings: { connection: meetings, reads: [meeting_actions] }
 agents:

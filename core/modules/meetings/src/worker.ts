@@ -1,4 +1,5 @@
 import { defineModule } from "@aidenhq/core-sdk";
+import legacyImport from "./legacy-import.ts";
 import { sourceOps } from "./source.ts";
 import { meetingsTools } from "./tools.ts";
 
@@ -114,5 +115,5 @@ export const DECLARED = {
 export default defineModule({
   tools: { meetings: meetingsTools },
   hooks: { tools: () => DECLARED },
-  ops: sourceOps,
+  ops: { ...sourceOps, legacy_import: legacyImport },
 });
