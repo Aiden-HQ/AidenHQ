@@ -199,8 +199,14 @@ test("only one sign-in holds the app's socket: a second claims nothing until the
   const q = (sql: string, params: unknown[] = []) => x.db.owner.pool.query(sql, params);
   // The listen of the first account holds the claim; a second account of the same workspace gets none.
   expect((await q("select account from mod_slack.socket_holder")).rows).toEqual([{ account: ACCOUNT }]);
+  await q("insert into mod_slack.teams (account, team) values ('second', $1), ('elsewhere', 'T2')", [TEAM]);
   expect((await q(CLAIM, [TEAM, "second"])).rowCount).toBe(0);
   expect((await q(CLAIM, [TEAM, ACCOUNT])).rowCount).toBe(1);
+  // A sign-in to another workspace never takes the bot workspace's socket, however stale the holder.
+  await q("update mod_slack.socket_holder set beat_at = now() - interval '5 minutes'");
+  expect((await q(CLAIM, [TEAM, "elsewhere"])).rowCount).toBe(0);
+  expect((await q(CLAIM, [TEAM, "unknown"])).rowCount).toBe(0);
+  await q("update mod_slack.socket_holder set beat_at = now()");
   // A holder that stopped beating is replaced, and the old one no longer holds.
   await q("update mod_slack.socket_holder set beat_at = now() - interval '5 minutes'");
   expect((await q(CLAIM, [TEAM, "second"])).rowCount).toBe(1);

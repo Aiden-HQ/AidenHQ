@@ -58,12 +58,13 @@ class Retry extends Error {
   }
 }
 
-export const CLAIM = `insert into mod_slack.socket_holder (team, account, beat_at) values ($1, $2, now())
+export const CLAIM = `insert into mod_slack.socket_holder (team, account, beat_at)
+  select $1, $2, now() where exists (select 1 from mod_slack.teams where team = $1 and account = $2)
   on conflict (team) do update set account = excluded.account, beat_at = now()
   where mod_slack.socket_holder.account = excluded.account or mod_slack.socket_holder.beat_at < now() - interval '${HOLD_SECONDS} seconds'`;
 
 // Whether this account's listen holds the app's socket now (and keeps it so): socket mode is chosen, the bot is installed and
-// no other sign-in of the bot's workspace has a live claim. Claiming and renewing are one statement, so two listens (in
+// this account is signed in to the bot's workspace and no other sign-in of it has a live claim. Claiming and renewing are one statement, so two listens (in
 // any runtime) never both hold it; a holder that stopped is replaced once its beat is old.
 async function mine(ctx: HostApi, account: string): Promise<boolean> {
   if ((await readSetting(ctx, "slack_events")) !== "socket") return false;
