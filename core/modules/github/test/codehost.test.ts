@@ -241,7 +241,7 @@ test("publish facts fail closed: an adoption wins, then the task's own PR, else 
     stubs: {
       ship: {
         manifest: "provides: [publish_facts]\nworker: { entry: src/main.ts }",
-        main: `export default { ops: { codehost: (rest, input) => input.branch === "adopted" ? { ship: { number: 4, generation: 2, expected: "e", current: 2 } } : {} } };`,
+        main: `export default { ops: { codehost: (rest, input) => input.branch === "adopted" ? { ship: { number: 4, generation: 2, expected: "e", current: 2, filedOn: ["t1"] } } : input.branch === "taskless" ? { ship: { number: 5, generation: 1, expected: "e", current: 1 } } : {} } };`,
       },
     },
   });
@@ -251,7 +251,9 @@ test("publish facts fail closed: an adoption wins, then the task's own PR, else 
   const task = TaskId.parse("00000000-0000-4000-8000-000000000001");
   await w.h.db.owner.pool.query("insert into mod_github.pr_tasks (repo, branch, task_id) values ('acme/api', 'agent/1/fix', $1), ('acme/api', 'adopted', $1)", [task]);
   expect(await facts.facts("acme/api", "agent/1/fix", task)).toEqual({ adopted: true });
-  expect(await facts.facts("acme/api", "adopted", task)).toEqual({ ship: { number: 4, generation: 2, expected: "e", current: 2 } });
+  // The write's task is the kernel's; an adoption naming no task it was filed on refuses.
+  expect(await facts.facts("acme/api", "adopted", task)).toEqual({ ship: { number: 4, generation: 2, expected: "e", current: 2, filedOn: ["t1"], task } });
+  await expect(facts.facts("acme/api", "taskless", task)).rejects.toThrow(/names no task/);
   expect(await facts.facts("acme/api", "agent/1/other", task)).toMatchObject({ ship: { number: 9 } });
   await w.h.db.owner.pool.query("drop table mod_github.pr_tasks");
   await expect(facts.facts("acme/api", "agent/1/fix", task)).rejects.toThrow(/could not say who owns/);
