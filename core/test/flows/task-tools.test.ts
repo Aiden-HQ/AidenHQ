@@ -287,6 +287,7 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
   const brief = await say("run the daily brief now please");
   const build = await say("build me an agent that watches our status page");
   const access = await say("make ann@x.test an editor of roadmap");
+  await say("Don't trigger the daily brief tonight");
   const r = await run(
     l,
     aiden,
@@ -301,6 +302,7 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
     ["app_request_from_owner", { comment: access, app: "roadmap" }],
     ["fleet_status", {}],
     ["fleet_control", { action: "run_routine", routine: "daily brief", quote: "don't run the daily brief" }],
+    ["fleet_control", { action: "run_routine", routine: "daily brief", quote: "trigger the daily brief tonight" }],
   );
   expect(r.out[0]).toContain('"agent":"chief-of-staff"');
   expect(r.out[1]).toContain("chief-of-staff.daily-brief");
@@ -319,6 +321,8 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
   expect(r.out[7]).toContain("stuck");
   // A refusal or a mention is no request to run it.
   expect(r.out[8]).toContain("not_a_request");
+  // Nor is a request cut out of the owner's refusal.
+  expect(r.out[9]).toContain("not_quoted");
 }, 60_000);
 
 test("words older than two hours never act now", async () => {

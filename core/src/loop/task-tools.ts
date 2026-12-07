@@ -233,6 +233,9 @@ async function deliver(w: W, words: { id: string; author: Actor; body: string },
   return undefined;
 }
 
+// One agent's part of one owner task at a time: two runs looking for it at once find, or make, the same one.
+const onePart = (w: W, parent: TaskId, agent: AgentId) => w.tx.query("select pg_advisory_xact_lock(hashtext('core.part:' || $1 || ':' || $2))", [parent, agent]);
+
 const myChat = async (tx: Tx, ws: string, agent: AgentId): Promise<TaskId[]> => {
   const { rows } = await tx.query("select chat_task from core.agents where workspace_id = $1 and id = $2 and chat_task is not null", [ws, agent]);
   return rows.map((r) => TaskId.parse(r.chat_task));
@@ -400,6 +403,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
         act(async (w, by) => {
           const parent = await infoByNumber(w.tx, ws, p.parent);
           if (!parent || !parent.owner_held) return refused("owner_task_only", "you join one of the owner's tasks");
+          await onePart(w, parent.id, a.agent);
           const { rows } = await w.tx.query(
             "select number from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_agent_id = $3 order by status in ('done', 'cancelled'), number desc limit 1",
             [ws, parent.id, a.agent],
@@ -545,6 +549,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
           const source = await infoById(w.tx, ws, words.task);
           const owners = source?.owner_held ? source : source?.parent_id ? await infoById(w.tx, ws, source.parent_id) : undefined;
           if (!owners?.owner_held || closed(owners)) return refused("owner_task_only", "a comment passes on to an agent's part of the owner's open task");
+          await onePart(w, owners.id, AgentId.parse(to));
           const { rows } = await w.tx.query("select id from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_agent_id = $3 and status not in ('done', 'cancelled') order by number limit 1", [ws, owners.id, to]);
           const part =
             z.string().optional().parse(rows[0]?.id) ??
@@ -591,8 +596,14 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
             p.quote,
           ]);
           let quoted: string | undefined;
-          for (const r of rows) if (!quoted && !isRefusal(await ownerWords(w, String(r.id), on, true))) quoted = String(r.id);
-          if (!quoted) return refused("not_quoted", "`quote` must be the owner's exact words from their own message here in the last 2 hours");
+          for (const r of rows) {
+            const words = quoted ? undefined : await ownerWords(w, String(r.id), on, true);
+            if (!words || isRefusal(words)) continue;
+            // The quote read in its place: "don't run the daily brief now" never authorizes "run the daily brief now".
+            const at = words.body.indexOf(p.quote);
+            if (at >= 0 && !NOT_ASK.test(words.body.slice(Math.max(0, at - 40), at + p.quote.length + 20))) quoted = String(r.id);
+          }
+          if (!quoted) return refused("not_quoted", "`quote` must be the owner's exact words asking for it, from their own message here in the last 2 hours");
           if (!(await claimOnce(w, `fleet_control:${quoted}:${schedule}`, by.effect.item, "fleet_control"))) return refused("already", "that message already ran this routine");
           const run = await runNow(w, schedule, { request: by.effect.key, by: by.actor });
           if (!run) return refused("unknown_routine", "that routine is gone");
