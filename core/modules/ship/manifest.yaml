@@ -1,6 +1,6 @@
 # Ported from modules/ship/module.yaml (phase 3b Task 7). The legacy service's polling loop, outbox, state file and HTTP
 # surface are gone: the subscriber returns keyed effects applied with its checkpoint, state is in mod_ship, and the Engineer
-# takes each fix as code_session work. Merges, the daily branch sweep and PR facts are the code host's tools (src/codehost.ts).
+# takes each fix as code_session work. Merges and PR facts are the code host's tools (src/codehost.ts).
 protocol: 2
 name: ship
 title: Ship
@@ -64,7 +64,7 @@ agents:
     skills: []
     connections:
       ship: [ship_config, ship_status, ship_configure, ship_quiet, ship_quiet_done]
-      github: [github_issue_read, github_issue_comment, pr_close, pr_facts, pr_merge, github_branch_sweep]
+      github: [github_issue_read, github_issue_comment, pr_close, pr_facts, pr_merge]
       github_official: [list_repository_collaborators]
       apps: [app_view, web_view]
     teammate:
@@ -83,16 +83,6 @@ routines:
     needs: [github]
     schedules:
       - { schedule: "20 7 * * *", timezone: "${settings.timezone}", label: daily }
-  branch-sweep:
-    title: Branch sweep
-    agent: ship
-    description: |
-      Today is {{date}}. Run the code host's daily branch sweep (`github_branch_sweep`) once and close this task with its one-line result. It deletes only merged same-repo branches on repos with auto-delete on.
-    concurrency: skip_if_active
-    needs: [github]
-    schedules:
-      - { schedule: "40 7 * * *", timezone: "${settings.timezone}", label: daily }
-# Every PR event of every repo the feed reads, handled once each in code (the fleet's repos and the repos with an entry).
 subscribes:
   github:
     handler: on_github

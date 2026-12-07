@@ -183,7 +183,7 @@ async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Settings, cfg:
   }
   if (d.kind === "merge") {
     await q("update adoptions set merge_asked = $3, merge_asked_at = now() where repo = $1 and number = $2", [repo, n, f.head]);
-    return [{ position: e.position, kind: "call", connection: MERGE.connection, tool: MERGE.tool, args: { repo: e.repo, number: n, head_sha: f.head } }];
+    return [{ position: e.position, kind: "call", connection: MERGE.connection, tool: MERGE.tool, args: { repo: e.repo, number: n, sha: f.head } }];
   }
   if (d.kind === "fix") {
     const task = fixTask(e, n, at, d.fix, s);

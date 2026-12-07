@@ -35,7 +35,7 @@ test("an adopted PR merges once green and its fixes go through code_session", as
   // The Engineer pushed h2 and its checks went green: Ship asks for the merge at that head, once.
   h.facts({ head: "h2" });
   const green = await feed(h, event("check_run.completed", { head: "h2", prs: [7] }));
-  expect(green).toEqual([expect.objectContaining({ kind: "call", connection: "github", tool: "pr_merge", args: { repo: REPO, number: 7, head_sha: "h2" } })]);
+  expect(green).toEqual([expect.objectContaining({ kind: "call", connection: "github", tool: "pr_merge", args: { repo: REPO, number: 7, sha: "h2" } })]);
   expect(await feed(h, event("status", { head: "h2", prs: [7] }))).toEqual([]);
   // A delivered position replays the effects it returned.
   const again = event("pull_request.synchronize", { number: 7, head: "h3" });
@@ -89,7 +89,7 @@ test("bulk off, ship still fed", async () => {
   // The subscriber reads only the events it is handed: no stored table of the feed is needed to adopt and merge.
   expect(await rows(h, "select count(*)::int as n from information_schema.tables where table_schema = 'src_github'")).toEqual([{ n: 0 }]);
   const out = await feed(h, event("pull_request.opened", { number: 10, author_kind: "fleet", head: "h1" }, { author: "aiden-bot" }));
-  expect(out).toEqual([expect.objectContaining({ tool: "pr_merge", args: { repo: REPO, number: 10, head_sha: "h1" } })]);
+  expect(out).toEqual([expect.objectContaining({ tool: "pr_merge", args: { repo: REPO, number: 10, sha: "h1" } })]);
 });
 
 test("a cap holds a PR for a person, and Dependabot is adopted by the repo's setting", async () => {

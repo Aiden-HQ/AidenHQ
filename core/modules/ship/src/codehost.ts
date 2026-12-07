@@ -1,7 +1,7 @@
 // The only place Ship names the code host's tools (the github module's `codehost/` port, built by the Task 5 lane). The
 // shapes below are Ship's assumptions of that interface; when its signatures settle, only this file changes.
 //   facts   `github.pr_facts({ repo, number })`: a read of one PR's merge-relevant state at its current head.
-//   merge   `github.pr_merge({ repo, number, head_sha })`: the destructive, reviewed merge, bound to the reviewed head. The
+//   merge   `github.pr_merge({ repo, number, sha })`: the destructive, reviewed merge, bound to the reviewed head. The
 //           code host refuses it while checks, review or receipts are missing, so Ship asks only once its own view is green.
 //   member  `github_official.list_repository_collaborators({ owner, repo })`: who holds write access, for a `ship` label.
 import { z, type HostApi } from "@aidenhq/core-sdk";
