@@ -587,6 +587,7 @@ test("the Claude provider runs in the claude box the launcher starts, with the l
     expect(s.argv.join(" ")).toContain("--tools  --strict-mcp-config --setting-sources  --no-session-persistence");
     expect(s.argv.slice(s.argv.indexOf("--model"), s.argv.indexOf("--model") + 4)).toEqual(["--model", "sonnet", "--effort", "high"]);
     expect(s.argv).not.toContain("--json-schema");
+    expect(s.argv).toContain("--disable-slash-commands");
     expect([s.max, s.attachments, s.home]).toEqual(["4096", "1", "/claude"]);
     expect(UserMessage.safeParse(JSON.parse(s.stdin)).success).toBe(true);
   } finally {

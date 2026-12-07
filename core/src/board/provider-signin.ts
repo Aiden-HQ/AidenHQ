@@ -51,20 +51,19 @@ export type ProviderSigninDeps = {
 const Usercode = z.looseObject({ user_code: z.string().optional(), usercode: z.string().optional(), device_auth_id: z.string().optional(), interval: z.union([z.string(), z.number()]).optional() });
 const Approved = z.looseObject({ authorization_code: z.string(), code_verifier: z.string() });
 const plain = (s: string) => s.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
-const said = (out: string) => {
-  const lines = plain(out).replace(/Paste code here if prompted >/g, " ").split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
-  const line = [...lines].reverse().find((l) => /(couldn'?t|can'?t|cannot|unable|wasn'?t accepted|not accepted|invalid|expired|denied|refused|error|failed)/i.test(l)) ?? lines[lines.length - 1] ?? "";
-  return line.slice(0, 300);
-};
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 // The sign-in address `claude auth login` prints, whole (a space after it) and on Anthropic's own hosts.
-const LOGIN_URL = /https:\/\/[^\s\x07\x1b"]+(?=\s)/;
-const anthropic = (u: string) => /(^|\.)(claude\.ai|claude\.com|anthropic\.com)$/.test(new URL(u).hostname);
+const LOGIN_URL = /https:\/\/[^\s\x07\x1b"]+(?=\s)/g;
+const loginUrl = (out: string) =>
+  [...out.matchAll(LOGIN_URL)].map((m) => m[0]).find((u) => {
+    const x = URL.parse(u);
+    return x !== null && !x.port && /(^|\.)(claude\.ai|claude\.com|anthropic\.com)$/.test(x.hostname) && x.pathname.endsWith("/oauth/authorize");
+  });
 // What the CLI said about a refused code, as a fixed reason: its own words could carry the code back.
 const loginRefusal = (out: string) =>
   /expired/i.test(out) ? "That sign-in expired" : /invalid|not accepted|wasn'?t accepted/i.test(out) ? "Claude didn't accept that code" : "Claude didn't finish the sign-in";
 const OUT_MAX = 64 * 1024;
-const keep = (have: string, more: Buffer) => (have.length < OUT_MAX ? have + more.toString() : have);
+const keep = (have: string, more: Buffer) => (have.length < OUT_MAX ? have + more.subarray(0, OUT_MAX - have.length).toString() : have);
 
 /** A real call on the provider: its model list loaded and one short answer streamed to the end. */
 async function probe(p: Provider, model: string): Promise<true | { kind: ModelErrorKind; message: string }> {
@@ -240,8 +239,8 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
     setTimeout(() => { if (logins.get(ws) === p) { child.kill("SIGKILL"); logins.delete(ws); } }, PENDING_MS).unref();
     const deadline = d.now() + (b.urlWaitMs ?? 30_000);
     for (;;) {
-      const url = LOGIN_URL.exec(plain(p.out))?.[0];
-      if (url && anthropic(url)) return { url, paste: "code" };
+      const url = loginUrl(plain(p.out));
+      if (url) return { url, paste: "code" };
       if (p.exited || d.now() > deadline) {
         child.kill("SIGKILL");
         // A newer Connect may hold the slot by now: only this attempt's own entry goes.
@@ -325,6 +324,9 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
         if (!p.exited) { p.child.kill("SIGKILL"); p.exited = true; }
         if (p.code !== 0) return refused(p);
         if (logins.get(ws) === p) logins.delete(ws);
+        // The box holds the new login now: a check begun before it never saves the old one, and the warm process goes.
+        claudeGeneration++;
+        b.changed?.();
         return await claudeVerify(ws);
       } finally {
         delete p.finish;
@@ -393,7 +395,7 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
         const out = await command({ op: "logout" });
         // A check that started while the logout ran read the login it removed: it can't save it back either.
         claudeGeneration++;
-        if (out.code !== 0) return refuse("signout_failed", `Claude didn't sign out: ${said(out.out) || "no answer"}. Try again.`);
+        if (out.code !== 0) return refuse("signout_failed", "Claude didn't sign out on this server. Try again.");
         d.credentials.saveSecret(CLAUDE_ACCOUNT, "");
         b.changed?.();
       }

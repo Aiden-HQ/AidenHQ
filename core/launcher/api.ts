@@ -268,7 +268,11 @@ export function controlServer(cfg: Config, runtime: string) {
   async function put(id: string, raw: unknown) {
     const run = PutRun.parse(raw);
     if (id === cfg.claudeRun || run.spec.kind === "claude") throw new Problem(400, "refused", "the claude box is the launcher's own");
-    return serial(id, () => launch(id, run));
+    return serial(id, async () => {
+      // Another launcher's claude box on this Docker is no caller's either.
+      if ((await boxes(id)).some((b) => b.kind === "claude")) throw new Problem(400, "refused", "the claude box is the launcher's own");
+      return launch(id, run);
+    });
   }
 
   async function launch(id: string, { gen, spec }: PutRun) {
@@ -521,6 +525,7 @@ export function controlServer(cfg: Config, runtime: string) {
     if (m === "PUT" && !sub) return json(res, 200, await put(id, JSON.parse((await body(req, JSON_MAX)).toString("utf8"))));
     if (m === "PUT" && sub === "context") return await putContext(id, req), json(res, 200, { ok: true });
     if (m === "DELETE" && !sub) {
+      if ((await boxes(id)).some((b) => b.kind === "claude")) throw new Problem(404, "not_found");
       const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
       const mode = url.searchParams.get("purge") === "1" ? "purge" : url.searchParams.get("remove") === "1" ? "remove" : "stop";
       return json(res, 200, await serial(id, () => stop(id, gen, mode)));
@@ -619,7 +624,7 @@ export function controlServer(cfg: Config, runtime: string) {
       json(res, 500, { error: "internal", message: e instanceof Error ? e.message : String(e) });
     });
   });
-  const claude = claudeBox({ run: cfg.claudeRun, image: cfg.claudeImage, serial, launch, log: console.error });
+  const claude = claudeBox({ run: cfg.claudeRun, login: loginDir(cfg.state), image: cfg.claudeImage, serial, launch, log: console.error });
   server.on("upgrade", (req, socket, head) => {
     const url = req.url ?? "";
     if (!authorized(req) || !(TERM_ROUTE.test(url) || EXEC_ROUTE.test(url))) return void socket.end("HTTP/1.1 401 Unauthorized\r\nconnection: close\r\ncontent-length: 0\r\n\r\n");

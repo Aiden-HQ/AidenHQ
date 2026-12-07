@@ -81,6 +81,8 @@ const LIMITS: Limits = { memoryMb: 8192, cpus: 4, pids: 4096 };
 type Deps = {
   /** The box's run id (config.ts `claudeRun`). */
   run: string;
+  /** The launcher's login folder (kinds.ts loginDir): the one the box must mount at /claude. */
+  login: string;
   /** The computer image the install pins; without one there is no claude box. */
   image: string | undefined;
   /** One mutation of a run at a time (api.ts). */
@@ -106,7 +108,7 @@ const reply = (socket: Duplex, status: string, body: unknown) => {
 export function claudeBox(d: Deps) {
   let open = 0;
   let closed = false;
-  // The container the open runs were admitted to, after its image was checked.
+  // The container (its immutable id) the open runs were admitted to, after it was checked.
   let verified = "";
   const sockets = new Set<Duplex>();
   const latest = (list: Box[]) => list.filter((b) => b.kind === "claude").sort((a, b) => b.gen - a.gen)[0];
@@ -122,31 +124,53 @@ export function claudeBox(d: Deps) {
     return id;
   };
 
-  // The running box, started or replaced first unless it runs the install's image; the run is counted open before the
-  // lock is let go, so a replacement never takes the box from under it.
-  const admit = (image: string) =>
+  // A container as its id, image and the folder at /claude; an inspection Docker didn't answer is a refusal.
+  const inspect = async (name: string) => {
+    const r = await docker(["inspect", "-f", '{{.Id}} {{.Image}} {{range .Mounts}}{{if eq .Destination "/claude"}}{{.Source}}{{end}}{{end}}', name]);
+    if (r.exitCode !== 0) throw new Refusal("503 Service Unavailable", "the claude box could not be inspected");
+    const [id = "", image = "", login = ""] = r.stdout.trim().split(" ");
+    return { id, image, login };
+  };
+
+  // The running box, started or replaced first unless it is the launcher's own (the install's image, its login folder);
+  // the run is counted open before the lock is let go, so a replacement never takes the box from under it. Runs go to
+  // the box by its immutable id.
+  const admit = (image: string, gone: () => boolean) =>
     d.serial(d.run, async () => {
+      if (gone() || closed) throw new Refusal("503 Service Unavailable", "the run was cancelled");
       let b = latest(await boxes(d.run));
-      if (b?.state === "running" && open > 0 && b.name === verified) return (open++, b.name);
+      const mine = async (name: string, want: string) => {
+        const c = await inspect(name);
+        return c.image === want && c.login === d.login ? c.id : "";
+      };
+      if (b?.state === "running" && open > 0 && (await inspect(b.name)).id === verified) return (open++, verified);
       const want = await imageId(image);
       if (b?.state === "running") {
-        if ((await out(["inspect", "-f", "{{.Image}}", b.name])) === want) return ((verified = b.name), open++, b.name);
+        const id = await mine(b.name, want);
+        if (id) return ((verified = id), open++, id);
         // Open runs keep the box they have; the first run after them gets the new one.
         if (open > 0) throw new Refusal("503 Service Unavailable", "the claude box is being replaced");
         d.log("launcher: the claude box's image changed; replacing it");
       }
+      if (gone() || closed) throw new Refusal("503 Service Unavailable", "the run was cancelled");
       await d.launch(d.run, { gen: (b?.gen ?? 0) + 1, spec: { kind: "claude", image, limits: LIMITS } });
       b = latest(await boxes(d.run));
-      if (b?.state !== "running") throw new Refusal("503 Service Unavailable", "the claude box did not start");
-      verified = b.name;
+      const id = b?.state === "running" ? await mine(b.name, want) : "";
+      if (!id) throw new Refusal("503 Service Unavailable", "the claude box did not start");
+      verified = id;
       open++;
-      return b.name;
+      return id;
     });
 
   async function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
     // Nothing the kernel sends is read until the run is admitted and its readers are attached.
     socket.pause();
     socket.on("error", () => socket.destroy());
+    // The kernel's end while the box starts is a cancel too (a paused socket may report it without being destroyed).
+    let gone = false;
+    const left = () => void (gone = true);
+    socket.once("end", left);
+    socket.once("close", left);
     if (closed) return void socket.destroy();
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
@@ -160,13 +184,13 @@ export function claudeBox(d: Deps) {
     if (!d.image) return reply(socket, "409 Conflict", { error: "no_image", message: "this install has no computer image for the claude box" });
     let box: string;
     try {
-      box = await admit(d.image);
+      box = await admit(d.image, () => gone);
     } catch (e) {
       d.log("launcher: the claude box:", e instanceof Error ? e.message : String(e));
       return reply(socket, e instanceof Refusal ? e.status : "503 Service Unavailable", { error: "busy", message: "the claude box could not start" });
     }
     // The kernel gave up while the box started (its call timed out), or the launcher is stopping: nothing runs for it.
-    if (socket.destroyed || closed) return void (open--, socket.destroy());
+    if (gone || socket.destroyed || closed) return void (open--, socket.destroy());
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: ${EXEC_UPGRADE}\r\n\r\n`);
     // Never a word of the process's streams in the launcher's log: they are the owner's conversation and login.
     const pid = pidFile();
