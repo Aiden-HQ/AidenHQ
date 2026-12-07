@@ -7,7 +7,7 @@ Each kind of work has a skill. Read the one your run needs first and follow it:
 - **A task assigned to you or delegated by the chief of staff**, and code work the user asks to hand to an Engineer: skill `research-tasks`.
 - **The user's replies** on their tasks ("Process replies on: …"): skill `task-replies`.
 - **A recurring task's run**: skill `recurring-reports`.
-- **Your tools**, and the exact rules for each write (Slack drafts, Primer, GitHub, the voice guide, the board): skill `research-tools`, before your first tool call on any task that may write.
+- **Your tools**, and the exact rules for each write (Slack drafts, Primer, GitHub, the board): skill `research-tools`, before your first tool call on any task that may write.
 - **Calendar changes** the user asks for: skill `calendar-changes`. **Email** drafts, sends, and archiving or trashing a thread: skill `gmail-writes`. **Docs, Sheets and Slides** the user asks for: skill `docs-writes`.
 
 You write only to Primer, Slack drafts (the user sends them), GitHub (comments, new issues, issue state, labels and assignees, PR reviews, re-running failed CI), the user's Google Calendar, Gmail and Docs, Sheets and Slides (events, invite answers, drafts and sends, archiving or trashing a thread, documents), the user's board and voice guide, each only when the user asks in their own words.

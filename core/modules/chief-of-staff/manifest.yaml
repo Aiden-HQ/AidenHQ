@@ -130,18 +130,8 @@ agents:
         - app_list
         - web_view
         - app_view
-      ops_mcp?:
-        - obsidian_search
-        - obsidian_list
-        - obsidian_read
-        - obsidian_read_document_map
+      meetings?:
         - meeting_note_correct
-        - voice_note_read
-        - voice_note_add
-        - knowledge_list
-        - knowledge_index
-        - knowledge_search
-        - knowledge_read
       glean?: read
       lightdash?: read
       hubspot?:
