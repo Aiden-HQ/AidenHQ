@@ -20,12 +20,12 @@ function vendor(answer: (args: unknown) => Promise<Answer> = async () => ({ outc
   return { calls, executor };
 }
 
-async function setup(o: { access: "write" | "destructive"; signs?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0]; tools?: ToolPorts; decisionExpiry?: number; detach?: boolean }) {
+async function setup(o: { access: "write" | "destructive"; signs?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0]; tools?: ToolPorts; detach?: boolean }) {
   const v = vendor(o.execute);
   let reviews = 0;
   const seen: Parameters<ReviewHook>[0][] = [];
   const review: ReviewHook = async (r) => (reviews++, seen.push(r), o.review ? o.review(r) : { decision: "approve", reason: "fine" });
-  w = await world({ executor: v.executor, review, systemTools: [{ tool: "summon.react" }], ...(o.tools ? { tools: o.tools } : {}), ...(o.decisionExpiry ? { decisionExpiry: o.decisionExpiry } : {}) });
+  w = await world({ executor: v.executor, review, systemTools: [{ tool: "summon.react" }], ...(o.tools ? { tools: o.tools } : {}) });
   const agent = await w.agent("mailer");
   await w.q("insert into core.tools (workspace_id, connection, tool, access, signs) values ($1, 'chat', 'send', $2, $3)", [w.ws, o.access, o.signs ?? null]);
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
@@ -304,11 +304,7 @@ test("a retired attempt's late step dedupes to the existing write", async () => 
 test("an approval landing before the wait is registered is honoured", async () => {
   const { v, agent, task } = await quiet({ access: "destructive", title: "approval race", review: async () => ({ decision: "escalate", reason: "deletes data" }) });
   await done(task);
-  const item = `work:${agent}:${task}:9`;
-  const attempt = crypto.randomUUID();
-  await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [w.ws, item, agent, task]);
-  await w.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, fence) values ($1, $2, $3, $4, $2, $5, 'owner', 'running', 1)", [w.ws, attempt, agent, task, item]);
-  await w.q("update core.pending set live_run = $3 where agent_id = $1 and task_id = $2", [agent, task, attempt]);
+  const { item, attempt } = await liveAttempt(agent, task);
   // The approval commits while the run sits between its decision lookup and its wait registration, and the wait answers
   // at once with the approval as though its signal landed before registration. The re-read after the wait is what sees
   // it: the run must send once and never enter the expiry step, as a decision still pending at that point would.
@@ -369,12 +365,22 @@ test.each([
 });
 
 test("a decision its run expires moves the write with its decision row", async () => {
-  const { v, task, results } = await setup({ access: "destructive", review: escalate, decisionExpiry: 1 });
-  const dec = await decisionOf(task);
-  expect(await followed(dec.id)).toBe("pending");
+  const { v, agent, task } = await quiet({ access: "destructive", title: "expiry", review: escalate });
   await done(task);
-  expect(await followed(dec.id)).toBe("expired");
-  expect(results).toEqual([{ kind: "refused", code: "expired", why: expect.any(String) }]);
+  const { item, attempt } = await liveAttempt(agent, task);
+  let decision = "";
+  // The wait reaches its deadline: the database's deadline has passed too, so the run's expiry step expires it.
+  const tool = w.core.writes.toolStep({
+    ws: w.ws, agent, task, attempt: AttemptId.parse(attempt), fence: 1, authority: "owner", item, runId: attempt, origKey: item, agentName: "mailer", inputs: [], step: journalStep(),
+    async waitFor(name) {
+      decision = name;
+      expect(await followed(name)).toBe("pending");
+      await w.q("update core.decisions set expires_at = now() - interval '1 second' where id = $1", [name]);
+      return "expired";
+    },
+  });
+  expect(await tool("drop", { connection: "chat", tool: "send", args: { text: "drop it" } })).toMatchObject({ kind: "refused", code: "expired" });
+  expect(await followed(decision)).toBe("expired");
   expect(v.calls).toHaveLength(0);
 });
 
@@ -398,6 +404,16 @@ test("a decision its run's reassignment cancels moves the write with its decisio
   expect(await followed(dec.id)).toBe("cancelled");
   expect(v.calls).toHaveLength(0);
 });
+
+// A running attempt that owns the task's pending row, for driving a tool step by hand.
+async function liveAttempt(agent: AgentId, task: TaskId) {
+  const item = `work:${agent}:${task}:9`;
+  const attempt = crypto.randomUUID();
+  await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [w.ws, item, agent, task]);
+  await w.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, fence) values ($1, $2, $3, $4, $2, $5, 'owner', 'running', 1)", [w.ws, attempt, agent, task, item]);
+  await w.q("update core.pending set live_run = $3 where agent_id = $1 and task_id = $2", [agent, task, attempt]);
+  return { item, attempt };
+}
 
 const journalStep =
   () =>
