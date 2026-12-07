@@ -650,7 +650,9 @@ test("a reply attaches the files its module staged for it, once; a say is a repl
     expect(await s.w.q("select name, convert_from(bytes, 'UTF8') as text from core.attachments where task_id = $1", [task])).toEqual([{ name: "message:1:0.jpg", text: "mine" }]);
     expect(await s.w.q("select module from core.staged_files")).toEqual([{ module: "other" }]);
     // The other module's key isn't this module's file: the owner hears that a file didn't come through.
-    expect((await s.w.q("select body->>'text' as text from events.log where kind = 'notice.owner' order by position")).map((r) => r.text)).toEqual(["heard one", expect.stringContaining("expired before it reached its task")]);
+    expect((await s.w.q("select body->>'text' as text from events.log where kind = 'notice.owner' order by position")).map((r) => r.text)).toEqual([expect.stringContaining("expired before it reached its task"), "heard one"]);
+    // The line names the task the event's reply landed on, so a reply to it threads back there.
+    expect((await s.w.q("select task_id from events.log where kind = 'notice.owner' and body->>'text' = 'heard one'"))[0]?.task_id).toBe(task);
     // Replayed, the event attaches nothing twice and says nothing twice.
     expect(await s.w.core.subscriptions.replay(s.w.ws, sub, await s.position("p1"), s.w.owner)).toBeUndefined();
     expect((await s.w.q("select 1 from core.attachments where task_id = $1", [task])).length).toBe(1);

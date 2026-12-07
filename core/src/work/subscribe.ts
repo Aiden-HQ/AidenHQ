@@ -544,11 +544,16 @@ async function stillAt(tx: Tx, s: { workspace_id: WorkspaceId; id: string; posit
 async function applyEffects(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], keyOf: KeyOf, owns: (connection: string) => boolean) {
   // Enqueues and comments hold their spawn: each target decides it once, after the whole batch is owed, so one batch is one attempt.
   const targets = new Map<string, { agent: AgentId; task: TaskId }>();
-  await applyEach(w, s, effects, events, keyOf, targets, owns);
+  // A `say` goes after the rest: a reply locks its task before anything appends to the log (the order a finishing run
+  // takes), and the line can then name the task its event's reply landed on.
+  const ordered = [...effects.filter((k) => k.effect.kind !== "say"), ...effects.filter((k) => k.effect.kind === "say")];
+  await applyEach(w, s, ordered, events, keyOf, targets, owns);
   for (const t of targets.values()) await applyPending(w, t, { kind: "due", now: w.now() });
 }
 
 async function applyEach(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], keyOf: KeyOf, targets: Map<string, { agent: AgentId; task: TaskId }>, owns: (connection: string) => boolean) {
+  // The task each event's reply landed on, so a reply to that event's line (the voice echo) threads back to it.
+  const landed = new Map<string, TaskId>();
   for (const { effect: e, n, result } of effects) {
     const ev = events.find((x) => x.position === e.position);
     if (!ev) continue;
@@ -647,6 +652,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         if (e.passed !== undefined && ev.actor.kind === "connector") await comment(w, task, { body: e.passed, by: { ...ev.actor, attestedOwner: false }, effect: { key: `${rk}:passed`, item }, hold: true });
         if (e.files) await attachStaged(w, task, s.module, e.files, { key: `${rk}:files`, item, by: ev.actor });
         await comment(w, task, { body: e.body, by: ev.actor, effect: { key: rk, item }, hold: true });
+        landed.set(e.position, task);
         await outcome({ outcome: "applied" });
         break;
       }
@@ -657,7 +663,8 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: say refused: its event does not carry the owner's authority`, position: BigInt(e.position) });
           break;
         }
-        await recordNotice(w.tx, w.ws, { source: "core", key: yk, actor: { kind: "system" }, notice: { kind: "reply", text: e.text, dedupe_key: yk, via: ev.actor.connection } });
+        const on = landed.get(e.position);
+        await recordNotice(w.tx, w.ws, { source: "core", key: yk, actor: { kind: "system" }, ...(on ? { task: on } : {}), notice: { kind: "reply", text: e.text, dedupe_key: yk, via: ev.actor.connection } });
         break;
       }
       case "stop": {
