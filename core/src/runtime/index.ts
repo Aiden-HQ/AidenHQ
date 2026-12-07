@@ -281,7 +281,6 @@ export async function startCore(
     const src = [...sourceList.values()].find((x) => x.connection === connection && x.summon);
     return src?.summon ? { src, react: src.summon.react } : undefined;
   };
-  // The summon reaction of every loaded source is a kernel receipt.
   // Kernel receipts: the caller's, each source's summon reaction and every channel's notice transport.
   const systemTools = [
     ...(deps.systemTools ?? []),
