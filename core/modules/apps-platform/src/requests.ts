@@ -130,10 +130,14 @@ const List = z.strictObject({ name: AppName.optional() });
 export async function appRequests(input: unknown, ctx: HostApi): Promise<string> {
   const a = parse(List, input, "app_requests");
   const apps = await maintained(ctx, a.name);
-  // Feedback once listed is read: marked first, so a signal after this takes a new unread item (and its own wake) instead of
-  // raising a count already read.
-  await ctx.db.query("update requests set context = 'read' where app = any($1) and kind = 'feedback' and status = 'open' and context is null", [apps]);
-  const rows = (await ctx.db.query("select id, kind, app, email, role, text, context, at from requests where app = any($1) and status = 'open' and kind in ('access', 'feedback') order by at", [apps])).rows;
+  // Feedback once listed is read, in the same statement that lists it: a signal after this takes a new unread item (and its own
+  // wake) instead of raising a count already read, and an item that arrived meanwhile is neither listed nor marked.
+  const rows = (await ctx.db.query(
+    `with marked as (update requests set context = 'read' where app = any($1) and kind = 'feedback' and status = 'open' and context is null returning id)
+     select id, kind, app, email, role, text, context, at from requests
+      where app = any($1) and status = 'open' and (kind = 'access' or (kind = 'feedback' and (context = 'read' or id in (select id from marked)))) order by at`,
+    [apps],
+  )).rows;
   const out = rows.map((r) => {
     const text = `${str(r.text)}${str(r.context) && r.kind === "access" ? `\n\n(context: ${str(r.context)})` : ""}`;
     return `request ${str(r.id)} · ${str(r.kind)} · app ${str(r.app)} · from ${str(r.email)} (role when asked: ${str(r.role)}) · ${r.at instanceof Date ? r.at.toISOString() : str(r.at)}\n${fenced(text, "in-app request")}`;

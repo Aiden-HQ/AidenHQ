@@ -264,6 +264,15 @@ test("the test user only signals feedback: one unread item per app, counted, an 
   const rows = (await w.db.owner.pool.query(`select kind, email, role, text, context from "mod_apps-platform".requests where app = 'site'`)).rows;
   expect(rows).toEqual([{ kind: "feedback", email: EMAIL, role: "member", text: "25", context: null }]);
   expect(await w.events("app.feedback")).toHaveLength(25);
+  // Once its agent lists it, the item is read: the next signal opens a new one, and the visitor never sees anyone's count.
+  const listed = await w.host.readAs({ module: "apps-platform", agent: "app-maintainer" }, { connection: "apps", tool: "app_requests", args: {} }, "external");
+  expect(JSON.stringify(listed)).toContain("feedback");
+  await w.q("update core.app_access set default_role = 'member' where app = 'site'");
+  const next = await w.gate("/v1/gate/app-request/new", { host: HOST, email: "v@example.test", kind: "feedback" });
+  expect(next.status).toBe(200);
+  const after = (await w.db.owner.pool.query(`select text, context from "mod_apps-platform".requests where app = 'site' order by at`)).rows;
+  expect(after).toEqual([{ text: "25", context: "read" }, { text: "1", context: null }]);
+  expect(await w.gate("/v1/gate/app-request/mine", { host: HOST, email: "v@example.test" })).toMatchObject({ status: 200, body: { requests: [] } });
 }, 60_000);
 
 test("ok is a save the page proved: notify fired, the intake answered 2xx and the page showed the reference its answer carried", async () => {
