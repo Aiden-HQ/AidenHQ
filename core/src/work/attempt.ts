@@ -11,6 +11,7 @@ import {
   ATTEMPT_CONTRACT,
   AttemptInput,
   assign,
+  cancelRun,
   claimEffect,
   close,
   comment,
@@ -135,6 +136,24 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
     await comment(w, ref.task, { body: reply, by, effect: { key: effectKey(item, `failed:${ref.attempt}`), item } });
   }
   return outcome;
+}
+
+const Running = z.object({ agent_id: AgentId, task_id: TaskId, fence: z.number(), authority: Authority });
+/** The owner's Stop of one running attempt: it settles as a failed run, the way the scheduler settles an engine kill
+ * (A6, P4), so its item stays retryable; its engine run is cancelled with its pending cards and parked writes. False when
+ * it no longer runs. */
+export async function stopRun(w: W, attempt: string, by: Actor): Promise<boolean> {
+  const task = TaskId.safeParse((await w.tx.query("select task_id from core.attempts where workspace_id = $1 and id = $2", [w.ws, attempt])).rows[0]?.task_id);
+  if (!task.success) return false;
+  // Under the task's lock the attempt's state and fence hold still: what is read here is what `end` transitions.
+  await lockTask(w.tx, { ws: w.ws, task: task.data });
+  const { rows } = await w.tx.query("select agent_id, task_id, fence, authority from core.attempts where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, attempt]);
+  const r = Running.safeParse(rows[0]);
+  if (!r.success) return false;
+  const ref: AttemptRef = { ws: w.ws, agent: r.data.agent_id, task: r.data.task_id, attempt: AttemptId.parse(attempt), fence: r.data.fence, authority: r.data.authority };
+  await end(w, ref, { state: "failed", why: "stopped by the owner", actor: by });
+  await cancelRun(w, attempt);
+  return true;
 }
 
 export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
