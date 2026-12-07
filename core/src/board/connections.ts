@@ -4,12 +4,12 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import { STATUS_COLS, StatusRow as Row, type Pairing, type Signin, type Status } from "../modhost/index.ts";
+import { STATUS_COLS, StatusRow as Row, type Added, type Pairing, type Signin, type Status } from "../modhost/index.ts";
 import type { ProviderId } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
-import { Connections, ConnectInput, ConnectStarted, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTestInput, ConnectionTested, Disconnected, IngestInput, Ok, PairCode, PairState, PairSubmit, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
+import { AddedRefreshed, AddedRemove, AddedSave, AddedSaved, AddedTried, AddedTry, ConnectInput, Connections, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTested, ConnectionTestInput, ConnectStarted, Disconnected, DisconnectInput, IngestInput, Ok, OrganisationApplied, OrganisationChoice, PairCode, PairState, PairSubmit, ProviderKeyInput, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
 import type { StatusFacts, StatusPort } from "./ports.ts";
 import { NoInput, route, type Ctx, type Route } from "./route.ts";
 
@@ -18,7 +18,8 @@ const isProvider = (id: string): id is ProviderId => PROVIDER_CONNECTIONS.some((
 
 export type SigninRoute = { via: "callback" | "loopback" | "none"; origin?: string; why: string };
 /** A module's declared sign-in, as phase 3a's registry holds it, with its `Route` for the current exposure. */
-export type SigninDecl = { id: string; label: string; callbackPath: string; mode: "redirect" | "device" | "qr" | "none"; offer?: boolean; /** A qr sign-in that can also link by a code typed in the vendor's app. */ phone?: boolean; route: SigninRoute };
+/** `groups`: the optional scope groups a Connect may ask for besides the always-asked scopes. */
+export type SigninDecl = { id: string; label: string; callbackPath: string; mode: "redirect" | "device" | "qr" | "none"; offer?: boolean; groups?: string[]; /** A qr sign-in that can also link by a code typed in the vendor's app. */ phone?: boolean; route: SigninRoute };
 export type ConnectionDecl = {
   name: string;
   module: string;
@@ -26,6 +27,8 @@ export type ConnectionDecl = {
   /** The banner's name when the title says more than the banner needs. */
   short?: string;
   kind: "connection" | "service";
+  /** Holds several accounts (`accounts: many`): Connect may name another account to add. */
+  many?: boolean;
   /** Added by the owner, not shipped by a module. */
   added?: boolean;
   /** What the owner should know while it isn't connected. */
@@ -34,22 +37,32 @@ export type ConnectionDecl = {
   signin?: SigninDecl;
   setup?: { flow: string; done: boolean };
 };
-/** Phase 3a's registry as the Connections door reads it: each connection's declaration, and the organisation's own apps. */
-export type ConnectionsPort = { decls(ws: WorkspaceId): ConnectionDecl[]; organisations?(ws: WorkspaceId): { id: string; name: string }[] };
+/** An organisation that runs shared sign-in apps (a marketplace's `organisations`): each client is a module secret's public value. */
+export type Organisation = { id: string; name: string; domains: string[]; clients: { module: string; secret: string; value: string }[] };
+/** Phase 3a's registry as the Connections door reads it: each connection's declaration, and the organisations' shared apps. */
+export type ConnectionsPort = { decls(ws: WorkspaceId): ConnectionDecl[]; organisations?(ws: WorkspaceId): Organisation[] };
 /** Setup flows through 3a's `Workers.invoke(setup:<flow>.<step>)`. */
 export type SetupPort = {
   flows(ws: WorkspaceId, module: string): z.infer<typeof ConnectionSetupFlows>["flows"] | undefined;
   run(ws: WorkspaceId, module: string, flow: string, step: string, input: Record<string, unknown>): Promise<{ ok: true; value: unknown } | Refusal>;
 };
 /** A module's declared secret, written through 3a's credential store; a stored value is never read back. */
-export type SecretSavePort = { save(ws: WorkspaceId, module: string, secret: string, value: string): Promise<{ ok: true } | Refusal> };
+/** An empty `value` clears the secret. */
+export type SecretSavePort = {
+  save(ws: WorkspaceId, module: string, secret: string, value: string): Promise<{ ok: true } | Refusal>;
+  /** An organisation's shared values over the owner's own, all or nothing; `unset` brings the owner's own back. */
+  share(ws: WorkspaceId, set: { module: string; secret: string; value: string }[], unset: { module: string; secret: string }[]): Promise<{ ok: true } | Refusal>;
+};
 export type ProviderSignin = {
   connect(ws: WorkspaceId, id: "chatgpt" | "claude"): Promise<z.infer<typeof ConnectStarted> | Refusal>;
   /** Where the sign-in stands: a ChatGPT device login is polled once; Claude's pasted `code` finishes its login; otherwise the saved login is checked. */
   test(ws: WorkspaceId, id: ProviderId, code?: string): Promise<z.infer<typeof ConnectionTested> | Refusal>;
   disconnect(ws: WorkspaceId, id: "chatgpt" | "claude"): Promise<{ ok: true } | Refusal>;
+  /** Saves a pasted key into the provider's vault secret and checks it; the key never comes back. */
+  setKey(ws: WorkspaceId, id: ProviderId, key: string): Promise<z.infer<typeof ConnectionTested> | Refusal>;
 };
-export type ProviderInfo = { id: ProviderId; label: string; terms: string };
+/** `key`: the provider takes a pasted key (its `Provider.key`). */
+export type ProviderInfo = { id: ProviderId; label: string; terms: string; key?: boolean };
 
 export type StatusRow = { status: Status; problem: string | null; lastOkAt: Date | null };
 type ViewDecl = Partial<Pick<ConnectionDecl, "module" | "signin" | "setup" | "builtin" | "why">>;
@@ -67,6 +80,8 @@ export function connectionView(s: StatusRow, d: ViewDecl = {}): ConnectionStateV
     case "disabled":
       return { state: "disabled", label: "Off" };
     case "connected":
+      // Connected from the start (it signs in to nothing) but never checked: nothing says it answers yet.
+      if (!s.lastOkAt && !d.builtin) return { state: "unchecked", label: "Not checked yet", ...reconnect };
       return { state: "connected", label: d.builtin ? "Built in" : "Connected", ...reconnect };
     case "problem":
       return { state: "problem", label: "Not working", ...(s.problem ? { why: s.problem } : {}), ...(s.lastOkAt ? reconnect : {}), ...since };
@@ -126,9 +141,9 @@ export function connectionStatusPort(store: Store, settings: Pick<Settings, "rea
 
 export type ConnectionDeps = {
   store: Store;
-  settings: Pick<Settings, "read" | "checkSecret">;
+  settings: Pick<Settings, "read" | "checkSecret" | "ownerSave">;
   /** 3a's sign-in for the module host's workspace; absent (no module host), a module connection refuses `not_wired`. */
-  signin?: Pick<Signin, "start" | "check" | "disconnect" | "pairStatus" | "submit" | "cancel">;
+  signin?: Pick<Signin, "start" | "callback" | "check" | "disconnect" | "pairStatus" | "submit" | "cancel">;
   /** Code pairing for an attesting connection (the module host's). */
   pairing?: Pairing;
   connections: ConnectionsPort;
@@ -138,8 +153,11 @@ export type ConnectionDeps = {
   provider?: ProviderSignin;
   setup?: SetupPort;
   secrets?: SecretSavePort;
+  /** The owner's own connections (3a's module host); absent, adding one refuses `not_wired`. */
+  added?: Added;
 };
 
+const ORGANISATION = { kind: "setting" as const, key: "organisation" };
 const noOwner = refuse("not_owner", "sign in as the owner");
 const notWired = (what: string) => refuse("not_wired", `${what} isn't available on this install`);
 
@@ -156,7 +174,24 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
   const decls = (ws: WorkspaceId) => d.connections.decls(ws);
   const exists = async (ws: WorkspaceId, name: string) => (await store.pool.query("select 1 from core.connections where workspace_id = $1 and name = $2", [ws, name])).rows.length > 0;
 
-  const tile = (j: Joined & { bulk: boolean }): ConnectionTile => {
+  // Who holds each connection's tools: one grouped read; `writes` when any held tool writes.
+  async function usedBy(ws: WorkspaceId): Promise<Map<string, ConnectionTile["usedBy"]>> {
+    const { rows } = await store.pool.query(
+      `select g.connection, a.key, a.name, bool_or(t.access <> 'read') as writes from core.grants g
+       join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id
+       join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
+       where g.workspace_id = $1 group by g.connection, a.key, a.name order by a.name, a.key`,
+      [ws],
+    );
+    const out = new Map<string, ConnectionTile["usedBy"]>();
+    for (const r of rows) {
+      const c = z.string().parse(r.connection);
+      out.set(c, [...(out.get(c) ?? []), { agent: { key: z.string().parse(r.key), name: z.string().parse(r.name) }, writes: z.boolean().parse(r.writes) }]);
+    }
+    return out;
+  }
+
+  const tile = (j: Joined & { bulk: boolean }, users: Map<string, ConnectionTile["usedBy"]>): ConnectionTile => {
     const decl = j.decl;
     const view = connectionView({ status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at }, decl ?? {});
     return {
@@ -170,9 +205,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       accounts: j.row.accounts,
       connectedAt: j.row.connected_at?.toISOString() ?? null,
       lastOkAt: j.row.last_ok_at?.toISOString() ?? null,
-      signin: decl?.signin ? { id: decl.signin.id, mode: decl.signin.mode, offer: decl.signin.offer ?? false, phone: decl.signin.phone ?? false } : null,
+      signin: decl?.signin ? { id: decl.signin.id, mode: decl.signin.mode, offer: decl.signin.offer ?? false, phone: decl.signin.phone ?? false, groups: decl.signin.groups ?? [], many: decl.many === true } : null,
       setup: decl?.setup ?? null,
       bulkIngest: j.bulk,
+      usedBy: users.get(j.name) ?? [],
     };
   };
 
@@ -185,18 +221,33 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     async handle(ctx) {
       const ds = decls(ctx.ws);
       const rows = await store.tx((tx) => joined(tx, ctx.ws, ds));
+      const users = await usedBy(ctx.ws);
+      const defs = new Map((await (d.added?.list() ?? Promise.resolve([]))).map((r) => [r.name, r]));
       const mine = rows.filter((j) => !isProvider(j.name));
       const active = await activeProvider(d.settings, ctx.ws);
+      const [chosen, email] = await d.settings.read(ctx.ws, [ORGANISATION, { kind: "setting", key: "owner_email" }]);
+      const orgs = d.connections.organisations?.(ctx.ws) ?? [];
+      const picked = z.string().catch("").parse(chosen?.value);
+      const domain = z.string().catch("").parse(email?.value).split("@")[1]?.toLowerCase() ?? "";
       return {
-        tiles: mine.filter((j) => !j.decl?.added).map(tile),
-        added: mine.filter((j) => j.decl?.added).map(tile),
-        organisations: d.connections.organisations?.(ctx.ws) ?? [],
+        tiles: mine.filter((j) => !j.decl?.added).map((j) => tile(j, users)),
+        added: mine.flatMap((j) => {
+          const r = defs.get(j.name);
+          if (!j.decl?.added || !r) return [];
+          return [{ ...tile(j, users), title: r.label || j.name, def: { label: r.label, kind: r.kind, url: r.url, auth: r.auth, tools: r.tools, guide: r.guide ?? null, reviewAll: r.reviewAll === true, testPath: r.testPath ?? null, revision: r.revision } }];
+        }),
+        organisations: orgs.map((o) => ({ id: o.id, name: o.name, connections: [...new Set(o.clients.map((c) => c.module))] })),
+        organisation: {
+          chosen: orgs.some((o) => o.id === picked) ? picked : null,
+          // The one the owner's sign-in email is at (a subdomain counts), offered first.
+          suggested: (domain && orgs.find((o) => o.domains.some((x) => domain === x || domain.endsWith(`.${x}`)))?.id) || null,
+        },
         model: {
           active,
           providers: d.providers.map((p) => {
             const j = rows.find((x) => x.name === p.id);
-            const view = connectionView(j ? { status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at } : { status: "needs_connect", problem: null, lastOkAt: null }, { signin: { id: p.id, label: p.label, callbackPath: "", mode: p.id === "openrouter" ? "none" : "redirect", route: { via: "none", why: "" } } });
-            return { id: p.id, label: p.label, terms: p.terms, connection: p.id, view, account: j?.row.account ?? null };
+            const view = connectionView(j ? { status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at } : { status: "needs_connect", problem: null, lastOkAt: null }, { signin: { id: p.id, label: p.label, callbackPath: "", mode: p.key ? "none" : "redirect", route: { via: "none", why: "" } } });
+            return { id: p.id, label: p.label, terms: p.terms, connection: p.id, view, account: j?.row.account ?? null, key: p.key === true };
           }),
         },
       };
@@ -228,9 +279,11 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       if (id === "chatgpt" || id === "claude") return d.provider ? d.provider.connect(ctx.ws, id) : notWired("plan sign-in");
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
       if (!d.signin) return notWired("sign-in");
-      const r = await d.signin.start(id, { host: new URL(ctx.req.url).host, returnTo: ctx.input.returnTo, ...(ctx.input.account ? { account: ctx.input.account } : {}), ...(ctx.input.phone ? { phone: ctx.input.phone } : {}) });
+      const { account, groups, paste, phone } = ctx.input;
+      const r = await d.signin.start(id, { host: new URL(ctx.req.url).host, returnTo: ctx.input.returnTo, ...(account ? { account } : {}), ...(groups ? { groups } : {}), ...(paste ? { paste: true } : {}), ...(phone ? { phone } : {}) });
       if ("kind" in r) return r;
-      if ("url" in r) return { url: r.url };
+      // A loopback return may not load in this browser: the owner pastes the address it ended on into Test.
+      if ("url" in r) return r.route.via === "loopback" ? { url: r.url, paste: "url" as const } : { url: r.url };
       if ("device" in r) return { device: r.device };
       const { expires_in: seconds, interval, ...step } = r.pair;
       return { pair: { ...step, ...(seconds ? { expiresAt: Date.now() + seconds * 1000 } : {}), ...(interval ? { interval } : {}) } };
@@ -241,14 +294,14 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/:id/disconnect",
     auth: "session",
-    input: NoInput,
+    input: DisconnectInput,
     output: Disconnected,
     async handle(ctx) {
       if (!(await owner(ctx))) return noOwner;
       const id = ctx.params.id ?? "";
       if (id === "chatgpt" || id === "claude") return d.provider ? d.provider.disconnect(ctx.ws, id) : notWired("plan sign-in");
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
-      return d.signin ? d.signin.disconnect(id, "default") : notWired("sign-in");
+      return d.signin ? d.signin.disconnect(id, ctx.input.account ?? "default") : notWired("sign-in");
     },
   });
 
@@ -266,6 +319,13 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       if (isProvider(id)) return d.provider ? d.provider.test(ctx.ws, id, ctx.input.code) : notWired("model sign-in");
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
       if (!d.signin) return notWired("sign-in");
+      // The paste way: the address a loopback sign-in ended on redeems its single-use state, for this connection only.
+      if (ctx.input.url) {
+        if (!URL.canParse(ctx.input.url)) return refuse("invalid", "paste the whole address the sign-in ended on");
+        const u = new URL(ctx.input.url);
+        const r = await d.signin.callback(u.pathname, u.searchParams, id);
+        return "kind" in r ? r : { state: "connected" as const, account: r.account };
+      }
       // The check records what it found on the row; the answer is the row, so a never-connected one isn't a problem.
       await d.signin.check(id);
       const { rows } = await store.pool.query("select status, problem from core.connections where workspace_id = $1 and name = $2", [ctx.ws, id]);
@@ -378,9 +438,113 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       if (!(await owner(ctx))) return noOwner;
       if (!d.secrets) return notWired("secret storage");
       const { module, secret: name, value } = ctx.input;
-      const bad = await d.settings.checkSecret(ctx.ws, { module, name, op: "set", value });
+      // An empty value is a clear, which the module's check may refuse (the secret in use), failing closed.
+      const bad = await d.settings.checkSecret(ctx.ws, value ? { module, name, op: "set", value } : { module, name, op: "clear" });
       if (bad) return bad;
       return d.secrets.save(ctx.ws, module, name, value);
+    },
+  });
+
+  // The owner's own connections: try a draft, save (add or replace, by revision), remove, and list the vendor's tools again.
+  // Keys and client values go to the kernel's stores and never come back.
+  const addedTry = route({
+    method: "POST",
+    path: "/api/connections/added/try",
+    auth: "session",
+    input: AddedTry,
+    output: AddedTried,
+    async handle(ctx) {
+      if (!(await owner(ctx))) return noOwner;
+      if (!d.added) return notWired("adding connections");
+      const { kind, url, auth, value, testPath } = ctx.input;
+      return d.added.test({ kind, url, auth, ...(value ? { value } : {}), ...(testPath ? { testPath } : {}) });
+    },
+  });
+  const addedSave = route({
+    method: "POST",
+    path: "/api/connections/added",
+    auth: "session",
+    input: AddedSave,
+    output: AddedSaved,
+    async handle(ctx) {
+      if (!(await owner(ctx))) return noOwner;
+      if (!d.added) return notWired("adding connections");
+      const { name, revision, value, clientId, clientSecret, guide, reviewAll, testPath, ...rest } = ctx.input;
+      const def = { ...rest, ...(guide ? { guide } : {}), ...(reviewAll ? { reviewAll } : {}), ...(testPath ? { testPath } : {}) };
+      return d.added.save(name, def, { ...(value ? { value } : {}), ...(clientId ? { clientId } : {}), ...(clientSecret ? { clientSecret } : {}) }, revision);
+    },
+  });
+  const addedRemove = route({
+    method: "POST",
+    path: "/api/connections/added/:name/remove",
+    auth: "session",
+    input: AddedRemove,
+    output: Ok,
+    async handle(ctx) {
+      if (!(await owner(ctx))) return noOwner;
+      if (!d.added) return notWired("adding connections");
+      return d.added.remove(ctx.params.name ?? "", ctx.input.revision);
+    },
+  });
+  const addedRefresh = route({
+    method: "POST",
+    path: "/api/connections/added/:name/refresh",
+    auth: "session",
+    input: NoInput,
+    output: AddedRefreshed,
+    async handle(ctx) {
+      if (!(await owner(ctx))) return noOwner;
+      if (!d.added) return notWired("adding connections");
+      const r = await d.added.refresh(ctx.params.name ?? "");
+      return "kind" in r ? r : { tools: r.tools, revision: r.revision };
+    },
+  });
+
+  // Choosing an organisation makes its shared apps the sign-in clients, written all or nothing over the owner's own
+  // values (kept aside), and the previous organisation's values it doesn't replace give way to the owner's own again;
+  // the choice is recorded once the write landed. `null` returns to the owner's own apps. Only the catalogue's values
+  // reach the vault, never anything from the request but the id.
+  const organisation = route({
+    method: "POST",
+    path: "/api/connections/organisation",
+    auth: "session",
+    input: OrganisationChoice,
+    output: OrganisationApplied,
+    async handle(ctx) {
+      if (!(await owner(ctx)) || !ctx.user) return noOwner;
+      const { id } = ctx.input;
+      const orgs = d.connections.organisations?.(ctx.ws) ?? [];
+      const org = id === null ? undefined : orgs.find((o) => o.id === id);
+      if (id !== null && !org) return refuse("not_found", `no organisation ${id}`);
+      const [cur] = await d.settings.read(ctx.ws, [ORGANISATION]);
+      const prev = orgs.find((o) => o.id === cur?.value && o.id !== id);
+      const replaced = (c: Organisation["clients"][number]) => (org?.clients ?? []).some((n) => n.module === c.module && n.secret === c.secret);
+      const set = org?.clients ?? [];
+      const unset = (prev?.clients ?? []).filter((c) => !replaced(c)).map((c) => ({ module: c.module, secret: c.secret }));
+      if (set.length || unset.length) {
+        if (!d.secrets) return notWired("secret storage");
+        const r = await d.secrets.share(ctx.ws, set, unset);
+        if ("kind" in r) return r;
+      }
+      const saved = await d.settings.ownerSave(ctx.ws, ctx.user, [{ subject: ORGANISATION, value: id ?? "", base: cur?.rev ?? 0 }], "board");
+      if ("kind" in saved) return saved;
+      return { ok: true, results: set.map((c) => ({ module: c.module, secret: c.secret, ok: true })) };
+    },
+  });
+
+  // A model provider's pasted key: written to the vault secret that provider declares, checked, and never echoed.
+  const providerKey = route({
+    method: "POST",
+    path: "/api/models/providers/:id/key",
+    auth: "session",
+    input: ProviderKeyInput,
+    output: ConnectionTested,
+    async handle(ctx) {
+      if (!(await owner(ctx))) return noOwner;
+      const p = d.providers.find((x) => x.id === ctx.params.id);
+      if (!p?.key) return refuse("no_key", `${ctx.params.id ?? ""} takes no pasted key`);
+      if (!d.provider) return notWired("model sign-in");
+      return d.provider.setKey(ctx.ws, p.id, ctx.input.key);
     },
   });
 
@@ -410,5 +574,5 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     },
   });
 
-  return [list, banner, flows, step, secret, signins, connect, disconnect, test, pairState, pairSubmit, pairCancel, ingest, pair];
+  return [list, banner, flows, step, secret, organisation, providerKey, addedTry, addedSave, addedRemove, addedRefresh, signins, connect, disconnect, test, pairState, pairSubmit, pairCancel, ingest, pair];
 }

@@ -28,8 +28,8 @@ export type Mcp = {
   // `write`: a lost request is never sent again; a read is retried once on a new session.
   // `timeoutMs` and `signal` bound the whole request (a caller's own deadline); the connection's timeout otherwise.
   request(connection: string, account: string, method: string, params: unknown, o: { write: boolean; timeoutMs?: number; signal?: AbortSignal }): Promise<McpOutcome>;
-  // Drops every session, so the next request starts a new one.
-  reset(): void;
+  // Drops every session (or one connection's), so the next request starts a new one.
+  reset(connection?: string): void;
 };
 
 // A reply over this is the vendor's answer all the same; the caller says so instead of passing it on.
@@ -308,9 +308,12 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
       if (!o.write && (r.kind === "session_ended" || r.kind === "lost")) r = await once();
       return r;
     },
-    reset: () => {
-      for (const s of sessions.values()) void s.then((v) => v.client.close()).catch(() => undefined);
-      sessions.clear();
+    reset: (connection) => {
+      for (const [k, s] of sessions) {
+        if (connection !== undefined && !k.startsWith(`${connection}\0`)) continue;
+        void s.then((v) => v.client.close()).catch(() => undefined);
+        sessions.delete(k);
+      }
     },
   };
 }
