@@ -132,7 +132,7 @@ jobs:
   # core's flow tests on real Postgres 18 (core/compose.dev.yaml, the one image pin), only when the plan selected the `core`
   # suite. Runs PR code with no token or secret, like `suites`. Two tiers. A pull request (and a merge train) runs the fast tier:
   # every test file whose measured time in core/test/timings.json is 3 s or less (the one list of what is slow; refresh it with
-  # `cd core && bun run test --update-timings --timings test/timings.json`), in two legs. A push to main and the nightly run
+  # `cd core && bun run test --update-timings --timings test/timings.json`), in four legs. A push to main and the nightly run
   # (ref main) run everything: the same files in three legs, the restart tests, and the bench. Test files of a leg run four at a
   # time, each on its own database cloned from the migrated template (core/test/harness.ts). The aggregate waits on every leg.
   core-pg:
@@ -143,7 +143,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: ${{ fromJSON(github.ref == 'refs/heads/main' && '["all-1/3","all-2/3","all-3/3","restart","bench"]' || '["fast-1/2","fast-2/2"]') }}
+        leg: ${{ fromJSON(github.ref == 'refs/heads/main' && '["all-1/3","all-2/3","all-3/3","restart","bench"]' || '["fast-1/4","fast-2/4","fast-3/4","fast-4/4"]') }}
     permissions:
       contents: read
     steps:
