@@ -5,6 +5,7 @@ import { Actor, Authority, refuse, type Refusal, type WorkspaceId } from "../kin
 import { syncTeams } from "../modhost/index.ts";
 import type { Tx } from "../store/index.ts";
 import { catalogOf, type Catalog } from "./catalog.ts";
+import { CORE_SETTINGS } from "./core-settings.ts";
 import { planUndo, Subject, subjectKey, ModuleValue, type JournalChange } from "./decide.ts";
 import { kindOf, type KindCtx, type SettingsPorts } from "./kinds.ts";
 
@@ -16,7 +17,8 @@ export type Saved = { revision: string; rev: Record<string, number> };
 export type SaveInput = { changes: Change[]; by: Actor; authority: Authority; via: Via; effectKey?: string };
 
 // The settings the updater applies: a revision touching one (or a foreign-runtime module) waits for the host.
-export const HOST_KEYS = ["exposure", "domain", "board_hostname", "deadman_url", "auto_update", "timezone"] as const;
+// The settings pushed to the updater: exactly those the core declares `apply: host`.
+export const HOST_KEYS = Object.entries(CORE_SETTINGS).filter(([, d]) => d.apply === "host").map(([k]) => k);
 
 const Rev = z.object({ rev: z.number(), overridden: z.boolean(), seeded: z.unknown() });
 type Locked = z.infer<typeof Rev>;
@@ -26,6 +28,9 @@ export const ctxOf = (ws: WorkspaceId, ports: SettingsPorts, now: Date): KindCtx
 // Every subject's counter, locked in sorted key order so two saves never deadlock. The rev-0 placeholder is the one
 // write allowed before a refusal: an un-overridden rev 0 means exactly what no row means.
 async function lockAll(tx: Tx, ws: WorkspaceId, keys: string[]): Promise<Map<string, Locked>> {
+  // A module publish holds the declarations lock while it writes agent, grant, schedule and module rows, then seeds their
+  // counters: a save of those kinds takes the same lock first, so the two never lock a row and a counter in opposite orders.
+  if (keys.some((k) => !k.startsWith("setting:"))) await tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [ws]);
   const out = new Map<string, Locked>();
   for (const key of [...keys].sort()) {
     await tx.query("insert into core.subject_revs (workspace_id, subject_key) values ($1, $2) on conflict do nothing", [ws, key]);

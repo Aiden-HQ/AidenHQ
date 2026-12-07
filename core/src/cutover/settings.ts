@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { Cron } from "croner";
+import { nextSlot } from "../schedule/index.ts";
 import pg from "pg";
 import { z } from "zod";
 import { AgentId } from "../kinds/index.ts";
@@ -48,12 +48,16 @@ const AppsYaml = z.object({ apps: z.array(z.object({ name: z.string() })).option
 
 export const readJson = <T>(path: string, schema: z.ZodType<T>): T | undefined => (existsSync(path) ? schema.parse(JSON.parse(readFileSync(path, "utf8"))) : undefined);
 
-/** The instance checkout the legacy compile read: `AIDENHQ_INSTANCE_DIR` from the legacy root's `.env`. */
-function instanceDir(root: string): string | undefined {
+/**
+ * The instance checkout the legacy compile read: `AIDENHQ_INSTANCE_DIR` from the legacy root's `.env`, relative to the root
+ * when it is not absolute (a staged copy names its own `instance` folder).
+ */
+export function instanceDir(root: string): string | undefined {
   const env = join(root, ".env");
   if (!existsSync(env)) return undefined;
   const m = /^\s*AIDENHQ_INSTANCE_DIR=(.*)$/m.exec(readFileSync(env, "utf8"));
-  return m?.[1]?.replace(/^["']|["']$/g, "").trim() || undefined;
+  const dir = m?.[1]?.replace(/^["']|["']$/g, "").trim();
+  return dir ? resolve(root, dir) : undefined;
 }
 // ---- teams
 
@@ -276,7 +280,7 @@ export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
       if (typeof out === "object" && "refused" in out) issues.push({ kind: "schedule", ref: routineKey, why: out.refused });
     }
     if (r.last_fired && s.cron && s.tz) {
-      const next = new Cron(s.cron, { timezone: s.tz, paused: true }).nextRun(r.last_fired) ?? new Date(8.64e15);
+      const next = nextSlot(s.cron, s.tz, r.last_fired);
       await ctx.store.tx((tx) => tx.query("update core.schedules set last_slot = $3, next_at = $4 where workspace_id = $1 and id = $2", [ws, s.id, r.last_fired, next]));
     }
     counts.imported++;

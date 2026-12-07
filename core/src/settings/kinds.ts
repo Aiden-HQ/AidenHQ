@@ -1,4 +1,4 @@
-import { Cron } from "croner";
+import { nextSlot, validCron, validZone } from "../schedule/index.ts";
 import { z } from "zod";
 import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
@@ -160,27 +160,9 @@ const grant: SubjectKind = {
   },
 };
 
-const validCron = (c: string) => {
-  try {
-    new Cron(c, { paused: true });
-    return true;
-  } catch {
-    return false;
-  }
-};
-// Five fields (or an alias like @daily): the minute is the finest grain, where croner would also take a seconds field.
-const fiveFields = (c: string) => c.trim().startsWith("@") || c.trim().split(/\s+/).length === 5;
-const validTz = (tz: string) => {
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: tz });
-    return true;
-  } catch {
-    return false;
-  }
-};
 const SCHEDULE_SCHEMA = {
-  cron: z.string().max(200).refine((c) => fiveFields(c) && validCron(c), "not a cron expression"),
-  tz: z.string().max(64).refine(validTz, "not a time zone"),
+  cron: z.string().max(200).refine(validCron, "not a cron expression"),
+  tz: z.string().max(64).refine(validZone, "not a time zone"),
   paused: z.boolean(),
 };
 /** Why a cron or time zone can't be a schedule's (the rules a save of the schedule subject applies), or undefined. */
@@ -189,7 +171,8 @@ export const scheduleProblem = (field: "cron" | "tz", value: string): string | u
   return r.success ? undefined : r.error.issues.map((i) => i.message).join("; ");
 };
 const SCHEDULE_COLUMN: Record<keyof typeof SCHEDULE_SCHEMA, string> = { cron: "cron", tz: "tz", paused: "paused" };
-const ScheduleRow = z.object({ cron: z.string(), tz: z.string(), paused: z.boolean() });
+// A one-off routine has no cron and no zone: resuming it changes nothing about when it runs.
+const ScheduleRow = z.object({ cron: z.string().nullable(), tz: z.string().nullable(), paused: z.boolean() });
 
 const schedule: SubjectKind = {
   stored: "home",
@@ -200,6 +183,14 @@ const schedule: SubjectKind = {
     const row = await one(tx, `select ${SCHEDULE_COLUMN[s.field]} as v from core.schedules where workspace_id = $1 and id = $2`, [ws, s.schedule]);
     return row ? { value: row.v } : undefined;
   },
+  // A cron needs a zone and a zone a cron: a one-off or event routine (neither) is given a time only in its manifest.
+  async check(tx, ws, s) {
+    if (s.kind !== "schedule" || s.field === "paused") return undefined;
+    const row = await one(tx, "select cron, tz, paused from core.schedules where workspace_id = $1 and id = $2", [ws, s.schedule]);
+    if (!row) return undefined;
+    const r = ScheduleRow.parse(row);
+    return (s.field === "cron" ? r.tz : r.cron) === null ? refuse("invalid", "this routine runs only when started or on its events: it has no time to change") : undefined;
+  },
   async write(tx, ws, s, v) {
     if (s.kind !== "schedule") return;
     await tx.query(`update core.schedules set ${SCHEDULE_COLUMN[s.field]} = $3 where workspace_id = $1 and id = $2`, [ws, s.schedule, v]);
@@ -208,12 +199,10 @@ const schedule: SubjectKind = {
   async effect(tx, ws, s, before, after, ctx) {
     if (s.kind !== "schedule" || (s.field === "paused" && !(before === true && after === false))) return;
     if (s.field === "paused") await resumeRoutineSubscriptions(tx, ws, s.schedule);
-    const row = await one(tx, "select cron, tz, paused from core.schedules where workspace_id = $1 and id = $2", [ws, s.schedule]);
-    // Resuming a routine with no cron line (an event routine, one-off runs) has no slot to move; any other edit of one
-    // still needs both a cron and a zone, and is refused here.
-    if (s.field === "paused" && row?.cron === null) return;
-    const r = ScheduleRow.parse(row);
-    const next = new Cron(r.cron, { timezone: r.tz, paused: true }).nextRun(ctx.now) ?? new Date(8.64e15);
+    const r = ScheduleRow.parse(await one(tx, "select cron, tz, paused from core.schedules where workspace_id = $1 and id = $2", [ws, s.schedule]));
+    // Resuming a routine with no cron line (an event routine, one-off runs) has no slot to move.
+    if (s.field === "paused" && r.cron === null) return;
+    const next = nextSlot(r.cron, r.tz, ctx.now);
     await tx.query("update core.schedules set next_at = $3, last_slot = null where workspace_id = $1 and id = $2", [ws, s.schedule, next]);
   },
 };

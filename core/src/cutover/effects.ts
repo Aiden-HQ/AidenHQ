@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { writeDigest } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { waitName } from "../engine/index.ts";
-import { recordNotice } from "../events/index.ts";
+import { NOTICE_KINDS, recordNotice } from "../events/index.ts";
 import { AgentId, TaskId, WriteId, type Actor, type Authority, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { createTask, enqueue, remind, wake, type W, type WorkDeps } from "../work/index.ts";
@@ -401,6 +401,68 @@ async function importLanes(ctx: StepCtx, counts: Counts): Promise<void> {
   }
 }
 
+type NoticeKind = (typeof NOTICE_KINDS)[number];
+const OUTBOX = z.object({ id: z.number(), text: z.string() });
+const WAITING = "data/modules/owner-channel/notify/notify.sqlite";
+
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * What a `waiting` row says. The legacy notifier parks `{ m, to, at, keep }` with the message in `m` (its words, urgency and
+ * the task it was about, as the queue holds them); a row that is only the kernel's own envelope is read the same way, and one
+ * that is neither is carried as its own words.
+ */
+function waitingNotice(msg: string): [{ kind: NoticeKind; text: string }, string | undefined] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(msg);
+  } catch {
+    parsed = undefined;
+  }
+  const inner = isMap(parsed) && isMap(parsed.m) ? parsed.m : parsed;
+  const env = Envelope.safeParse(inner);
+  if (!env.success) return [{ kind: "info", text: msg }, undefined];
+  // A kind the core knows keeps its urgency (a decision or a report is never held for the digest); another is news.
+  return [{ kind: NOTICE_KINDS.find((k) => k === env.data.kind) ?? "info", text: env.data.text }, env.data.task];
+}
+
+/**
+ * A message still in the owner channel's queues was never sent: it is carried as an owner notice, keyed by its row, so the
+ * core's notice queue delivers it once. A `waiting` row is read by `waitingNotice`.
+ */
+async function importChannelQueues(ctx: StepCtx, kernel: Sqlite | undefined, counts: Counts): Promise<void> {
+  const { store, ws } = ctx;
+  const send = async (rel: string, state: string, id: number | string, notice: { kind: NoticeKind; text: string }, task?: string) => {
+    counts.legacy++;
+    await store.tx(async (tx) => {
+      const named = task ? await taskOf(tx, ws, task) : undefined;
+      await recordNotice(tx, ws, { source: "import", key: `${state}:${id}`, actor: SYSTEM, ...(named ? { task: named } : {}), notice: { ...notice, text: notice.text.slice(0, 4_000) || "(empty)" } });
+      await obligation(tx, ws, { key: `import:${state}:${id}`, store: rel, state, disposition: "imported" });
+    });
+    counts.imported++;
+  };
+  // An install may never have made the table: then nothing is queued.
+  for (const r of kernel?.tables().includes("channel_outbox") ? kernel.rows(OUTBOX, "select id, text from channel_outbox order by id") : []) await send(KERNEL, "channel_outbox", r.id, { kind: "info", text: r.text });
+  const db = openSqlite(ctx.src.root, WAITING);
+  if (!db) return;
+  try {
+    for (const r of db.rows(Notify, "select id, msg from waiting order by id")) {
+      await send(WAITING, "waiting", r.id, ...waitingNotice(r.msg));
+    }
+    // The notifier keeps routine results for the next digest in its `digest:queue` entry (a JSON list): each unread one is
+    // carried as a notice the core's digest holds, as legacy's would have; the notifier's other keys are bookkeeping.
+    const queue = db.rows(z.object({ v: z.string() }), "select v from kv where k = 'digest:queue' and json_valid(v)")[0];
+    const entries = z.array(z.unknown()).catch([]).parse(queue ? JSON.parse(queue.v) : []);
+    for (const [i, e] of entries.entries()) {
+      const one = isMap(e) ? e : {};
+      const text = typeof e === "string" ? e : typeof one.text === "string" ? one.text : typeof one.msg === "string" ? one.msg : JSON.stringify(e);
+      await send(WAITING, "digest", i, { kind: NOTICE_KINDS.find((k) => k === one.kind) ?? "done", text });
+    }
+  } finally {
+    db.close();
+  }
+}
+
 /** Every owed legacy state, from `kernel.db`, the board and the chat lanes. */
 export async function importObligations(ctx: StepCtx): Promise<Counts> {
   const counts: Counts = { legacy: 0, imported: 0, dropped: {} };
@@ -409,6 +471,7 @@ export async function importObligations(ctx: StepCtx): Promise<Counts> {
     try {
       await importRecords(ctx, db, counts);
       await importOwed(ctx, db, counts);
+      await importChannelQueues(ctx, db, counts);
     } finally {
       db.close();
     }

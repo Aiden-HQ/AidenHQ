@@ -3,6 +3,9 @@ import { AccountsView } from "./Accounts";
 import { accountApi } from "./kernel-account";
 import { PoweredBy } from "./components";
 import { ModelProviderPage } from "./ModelProvider";
+import { SignInRequired } from "./kernel";
+import { pushApi } from "./kernel-push";
+import { PhoneApp } from "./PhoneApp";
 import { QUERIES, useQuery } from "./queries";
 import { AutonomyPage, SpendPage } from "./SettingsAgents";
 import { SettingsCard, History, pick, type RowOpts } from "./SettingsForm";
@@ -135,7 +138,7 @@ function Pane({ cat, settings, onSignIn }: { cat: Category; settings: SettingsHo
       );
     }
     case "notifications":
-      return <NotificationsPage core={settings} onSignIn={onSignIn} />;
+      return <NotificationsPage core={settings} owner={owner} onSignIn={onSignIn} />;
     case "updates":
       return (
         <Page title="Updates" sub="Whether new releases install by themselves.">
@@ -199,7 +202,20 @@ const TRANSPORT_NAMES: Record<string, string> = { slack: "Slack", "channel-teleg
 const transportName = (id: string) => TRANSPORT_NAMES[id] ?? id.replace(/^channel-/, "").replace(/^./, (c) => c.toUpperCase());
 
 /** The channels a message tries, in order: move one up or down, take one out, add one back. */
-function OrderControl({ value, set, candidates }: { value: string[]; set: (v: string[]) => void; candidates: string[] }) {
+function OrderControl({ value, set, candidates, owner, onSignIn }: { value: string[]; set: (v: string[]) => void; candidates: string[]; owner: boolean; onSignIn: () => void }) {
+  // Each channel's own test (the phone app has its own, above): a message to that channel alone, whatever the order.
+  const [tests, setTests] = useState<Record<string, string>>({});
+  const test = async (id: string) => {
+    const say = (m: string) => setTests((t) => ({ ...t, [id]: m }));
+    say("Sending…");
+    try {
+      const r = await pushApi.test(id);
+      say(r.sent ? `Sent to ${transportName(id)}.` : `Not sent: ${r.off ? "not set up yet" : (r.reason ?? "it wasn't delivered")}.`);
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      say(`Not sent: ${(e as Error).message}.`);
+    }
+  };
   const move = (i: number, d: number) => { const n = [...value]; [n[i], n[i + d]] = [n[i + d]!, n[i]!]; set(n); };
   const rest = candidates.filter((c) => !value.includes(c));
   return (
@@ -212,6 +228,8 @@ function OrderControl({ value, set, candidates }: { value: string[]; set: (v: st
             <button type="button" className="st-order-btn" aria-label={`Move ${transportName(id)} up`} disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
             <button type="button" className="st-order-btn" aria-label={`Move ${transportName(id)} down`} disabled={i === value.length - 1} onClick={() => move(i, 1)}>↓</button>
             <button type="button" className="st-order-btn" aria-label={`Remove ${transportName(id)}`} onClick={() => set(value.filter((x) => x !== id))}>×</button>
+            {owner && id !== "channel-push" && <span className="st-order-send"><Button variant="quiet" disabled={tests[id] === "Sending…"} onClick={() => void test(id)}>Send a test</Button></span>}
+            {tests[id] && <span className="st-order-test" role="status">{tests[id]}</span>}
           </li>
         ))}
       </ol>
@@ -220,36 +238,28 @@ function OrderControl({ value, set, candidates }: { value: string[]; set: (v: st
   );
 }
 
-/** Where Aiden and the agents reach you: the channel order and FYI mute (the owner-channel module's settings), summoning and the signature (the core's). */
-function NotificationsPage({ core, onSignIn }: { core: SettingsHook; onSignIn: () => void }) {
-  const channel = useSettingsRead("owner-channel", onSignIn);
-  const transports = pick(channel.data?.rows ?? [], ["notify_transports"])[0];
+/** Where Aiden and the agents reach you: the channel order and FYI mute, summoning and the signature (the core's settings). */
+function NotificationsPage({ core, owner, onSignIn }: { core: SettingsHook; owner: boolean; onSignIn: () => void }) {
+  const rows = core.data ? pick(core.data.rows, PAGE_SETTINGS.notifications) : [];
+  const transports = rows.find((r) => r.key === "setting:channels");
   const candidates = [...new Set([...([transports?.default] as unknown[]).flat(), ...([transports?.value] as unknown[]).flat()].filter((x): x is string => typeof x === "string"))];
   return (
     <Page title="Notifications" sub="Where Aiden and the agents reach you, and where you can tap approvals.">
-      {channel.data && channel.data.rows.length > 0 && (
-        <SettingsCard
-          rows={pick(channel.data.rows, ["notify_transports", "notify_fyi"])}
-          reload={channel.reload}
-          onSignIn={onSignIn}
-          opts={{
-            notify_transports: { wide: true, sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={Array.isArray(v) ? v.map(String) : []} set={set} candidates={candidates} /> },
-            notify_fyi: { sub: "News to read later. Decisions, results and alerts always reach you.", labels: { send: "Send", mute: "Mute" } },
-          }}
-        />
-      )}
+      <PhoneApp owner={owner} onSignIn={onSignIn} />
       {core.data && (
         <>
           <SettingsCard
-            rows={pick(core.data.rows, PAGE_SETTINGS.notifications)}
+            rows={rows}
             reload={core.reload}
             onSignIn={onSignIn}
             opts={{
+              channels: { wide: true, sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={Array.isArray(v) ? v.map(String) : []} set={set} candidates={candidates} owner={owner} onSignIn={onSignIn} /> },
+              notify_fyi: { sub: "News to read later. Decisions, results and alerts always reach you.", labels: { send: "Send", mute: "Mute" } },
               summon: { sub: "Let your own chats summon an agent.", labels: { on: "On", off: "Off" } },
               agent_signature: { sub: "The line every message an agent sends ends with; {agent} is its name.", required: true },
             }}
           />
-          <History rows={pick(core.data.rows, PAGE_SETTINGS.notifications)} revisions={core.data.revisions} reload={core.reload} onSignIn={onSignIn} />
+          <History rows={rows} revisions={core.data.revisions} reload={core.reload} onSignIn={onSignIn} />
         </>
       )}
     </Page>

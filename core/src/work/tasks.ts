@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { Cron } from "croner";
+import { NEVER, nextSlot } from "../schedule/index.ts";
 import { z } from "zod";
 import type { Engine } from "../engine/index.ts";
 import { append, lockHead, recordNotice } from "../events/index.ts";
@@ -707,8 +707,8 @@ export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; b
   const t = z.object({ title: z.string(), body: z.string(), assignee_agent_id: AgentId.nullable(), schedule_id: z.string().nullable(), tools: z.array(z.string()).nullable(), created_authority: Authority }).parse(rows[0]);
   if (!t.assignee_agent_id) throw new Error("recur: only an agent's task repeats");
   if (t.schedule_id) return t.schedule_id;
-  const next = new Cron(b.cron, { timezone: b.tz, domAndDow: true, paused: true }).nextRun(w.now());
-  if (!next) return refuse("invalid", "that schedule never runs");
+  const next = nextSlot(b.cron, b.tz, w.now());
+  if (next.getTime() === NEVER.getTime()) return refuse("invalid", "that schedule never runs");
   const made = await w.tx.query(
     "insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, $3, $4, $5, $6) returning id",
     [w.ws, t.assignee_agent_id, JSON.stringify({ title: t.title, body: t.body, authority: t.created_authority, ...(t.tools ? { tools: t.tools } : {}) }), b.cron, b.tz, next],

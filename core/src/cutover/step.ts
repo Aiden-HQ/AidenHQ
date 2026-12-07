@@ -30,5 +30,10 @@ export type ImportReport = { stage: Stage; counts: Record<string, Counts>; liste
  * routing stage spawns) and `connections` (each event connection's source and account, which legacy events do not carry)
  * are what the cutover verb passes for the event stages; a stage that needs one stops by name without it.
  */
-export type StepCtx = { store: Store; owner: Store; ws: WorkspaceId; src: LegacySources; stage: Stage; now(): Date; dumpSchema: DumpSchema; settings: Settings; ownerEmail?: string; work?: WorkDeps; writes?: Writes; modules?: ModuleImports; connections?: Record<string, { source: string; account: string }> };
+export type StepCtx = { store: Store; owner: Store; ws: WorkspaceId; src: LegacySources; stage: Stage; now(): Date; dumpSchema: DumpSchema; settings: Settings; ownerEmail?: string; work?: WorkDeps; writes?: Writes; modules?: ModuleImports; connections?: Record<string, { source: string; account: string }> } & ExtraCtx;
+/**
+ * `runnerLogs`: the staged legacy runner logs (run transcripts); `legacyVault`: a copy of legacy's vault, and `vault` the new
+ * one it maps into (the tail stage).
+ */
+export type ExtraCtx = { runnerLogs?: string; legacyVault?: string; vault?: { get(name: string): string | undefined; put(name: string, value: string): void } };
 export type ImportStep = { name: string; stage: Stage; run(ctx: StepCtx): Promise<Counts> };

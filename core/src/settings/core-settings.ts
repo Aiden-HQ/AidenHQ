@@ -16,6 +16,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   timezone: {
     title: "Timezone",
     doc: "The instance's timezone (schedules and the owner's day).",
+    type: "timezone",
     // It sets the spend day's midnight, so the AI reviewer reads an agent's change.
     authority: true,
     required: true,
