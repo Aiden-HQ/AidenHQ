@@ -116,7 +116,7 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise
           const marker = `ship:dependabot:${repo}#${n}`;
           const g = (await adoption(q, repo, n))?.generation ?? 1;
           if ((await q("insert into fixes (marker, repo, number, head, generation) values ($1, $2, $3, $4, $5) on conflict do nothing returning marker", [marker, repo, n, e.data.head ?? "", g])).rowCount)
-            out.push({ position: e.position, kind: "create_task", agent: ENGINEER, title: `Ship: take the Dependabot bump ${e.repo}#${n}`, body: `Dependabot opened ${url(e.repo, n)}. Follow your dependabot skill to get it green, publishing to its own branch with code_session.`, markers: [marker] });
+            out.push({ position: e.position, kind: "create_task", agent: ENGINEER, title: `Ship: take the Dependabot bump ${e.repo}#${n}`, body: `Dependabot opened ${url(e.repo, n)}. Follow your dependabot skill to get it green, publishing to its own branch with code_session.`, markers: [marker, `dependabot:${repo}/${n}`] });
         }
       } else if (s.handoff === "all" && !e.bot) await adopt(q, e, n, "label", e.author);
       break;

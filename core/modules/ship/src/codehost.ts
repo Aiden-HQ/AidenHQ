@@ -17,11 +17,11 @@ export const CLOSE = { connection: "github", tool: "pr_close" } as const;
 const State = z.object({
   state: z.enum(["OPEN", "MERGED", "CLOSED"]),
   head: z.string().min(1),
-  head_ref: z.string().default(""),
+  head_ref: z.string().nullish().transform((v) => v ?? ""),
   draft: z.boolean().default(false),
   fork: z.boolean().default(false),
   labels: z.array(z.string()).default([]),
-  merge_state: z.string().default(""),
+  merge_state: z.string().nullish().transform((v) => v ?? ""),
   // The task that opened the PR (the code host's pr_tasks record), when an agent's task did: a fleet task PR.
   task: z.string().nullable().default(null),
   checks: z.array(z.object({ name: z.string(), status: z.string() })).default([]),

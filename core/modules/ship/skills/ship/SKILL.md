@@ -1,6 +1,6 @@
 ---
 name: ship
-description: "Fixes a PR Ship adopted so it can merge: conflicts, red checks, review findings and members' comments, one task per head. Use when a task's title starts with `Ship: `."
+description: "Fixes a PR Ship adopted so it can merge: conflicts, red checks, review findings and members' comments, one task per head. Use when a task's title starts with `Ship: fix`."
 ---
 
 # Ship tasks
