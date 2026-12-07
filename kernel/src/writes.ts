@@ -22,7 +22,7 @@ import { LOCAL_ORG, repoKey, SUMMON_REPLY, type Repos } from "./kinds.ts";
 import { openRefusals, markRefusal } from "./refusals.ts";
 import { CODEHOST, CODEHOSTS, routeKind } from "./codehost.ts";
 import { SECURITY_PRS_OFF } from "./security-prs.ts";
-import { WAIT_NOTICE } from "./wakes.ts";
+import { SYSTEM_NOTE, WAIT_NOTICE } from "./wakes.ts";
 import type { Executor, ReviewContext } from "../sdk/src/executor.ts";
 import { gateMode } from "./gates.ts";
 import { identifierRefused } from "./task-identifier.ts";
@@ -184,8 +184,6 @@ export const fenced = (text: string) => { const f = "`".repeat(maxOf([...text.ma
 export const MARKER = "<!-- aidenhq-approval -->";
 /** Marks a comment as a wake notice too: dispatch reads it as data that wakes the agent, never the owner's words (escalate.ts). */
 const WAKE_MARK = "<!-- aidenhq-wake -->";
-/** Marks a comment as a system note: shown on the task, but it starts no run (dispatch thread.ts). */
-const SYSTEM_NOTE = "<!-- aidenhq-notice -->";
 const MODEL = /^~?(?:[\w.-]+\/)?[\w.:-]+$/;
 
 /** A plan's `paths` ([{repo, files: [{path}]}], code host plans) as `repo:path` strings, kept on the record for task search. */

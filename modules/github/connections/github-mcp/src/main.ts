@@ -554,7 +554,7 @@ function buildServer(caller?: Caller): McpServer {
   server.registerTool(
     "github_pr_thread_resolve",
     {
-      description: "Resolve a pull request's review thread (`comment`: the thread's first comment id, from github_pr_threads), as AidenHQ's GitHub App where it is installed (else as the owner): a repo may require resolved threads to merge. Only for a thread whose change was made and pushed; a declined one stays open for its reviewer. Reviewed like any write.",
+      description: "Resolve a pull request's review thread (`comment`: the thread's first comment id, from github_pr_threads), as AidenHQ's GitHub App where it is installed (else as the owner): a repo may require resolved threads to merge. For a thread whose change was made and pushed, or one answered with a reason (declined, by design) where the repo requires resolved threads to merge; otherwise a declined one stays open for its reviewer. Reviewed like any write.",
       inputSchema: { ...ref, comment: z.number().int().min(1) },
       annotations: write,
     },
