@@ -17,7 +17,7 @@ import { type CutoverStore, type StateStore, STATE_DIR, cutoverStore } from "./s
  */
 export interface CoreSide {
   disk(): Promise<{ free: number; total: number }>;
-  /** A new-core install already holds this host (the updater's state.json exists). */
+  /** New-core data is on this host (an install's state.json, or a database a layout started). */
   installed(): Promise<boolean>;
   /** The new vault's file, or null. */
   vaultRead(name: string): Promise<string | null>;
@@ -123,11 +123,16 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         break;
       case "frozen": {
         await legacy.freeze(true);
-        await legacy.stopWriters(recOf(s));
-        // Running jobs may finish; those still running at the bound are ended once the legacy kernel is stopped (ingress_stopped),
-        // so their rows stay `running` and the tail imports each as interrupted.
+        // Running jobs may finish and claimed writes settle while their executors still run; jobs still running at the bound are
+        // ended once the legacy kernel is stopped (ingress_stopped), so their rows stay `running` and the tail imports each as
+        // interrupted. A write still claimed imports as unknown and is never sent again.
         const until = now().getTime() + DRAIN_MS;
-        while ((await legacy.status()).running_jobs > 0 && now().getTime() < until) await sleep(DRAIN_POLL_MS);
+        for (;;) {
+          const st = await legacy.status();
+          if ((st.running_jobs === 0 && st.claimed_records === 0) || now().getTime() >= until) break;
+          await sleep(DRAIN_POLL_MS);
+        }
+        await legacy.stopWriters(recOf(s));
         const interrupted = await legacy.runningJobs();
         const file = join(core.dumps, "cutover-paperclip.dump");
         await legacy.dumpPaperclip(recOf(s), s.to.images.postgres ?? "", file);
@@ -267,7 +272,8 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
         const f = statfsSync(existsSync(Paths.data) ? Paths.data : "/var/lib");
         return { free: f.bavail * f.bsize, total: f.blocks * f.bsize };
       },
-      installed: async () => existsSync(join(STATE_DIR, "state.json")),
+      // Any new-core data on the host counts, not only a finished install's state.json.
+      installed: async () => existsSync(join(STATE_DIR, "state.json")) || existsSync(join(Paths.data, "postgres")),
     };
     const store = cutoverStore(STATE_DIR);
     if (o.dryRun) return (await cutoverDryRun({ legacy: legacyHost({ root }), core, store, say }, root, m)).length ? 1 : 0;

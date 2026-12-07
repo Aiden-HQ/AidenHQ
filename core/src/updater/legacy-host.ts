@@ -66,6 +66,9 @@ const INGRESS = new Set(["slack-live", "telegram-live", "channel-telegram-telegr
 const isWarehouse = (c: LegacyContainer) => c.project === "app-warehouse" && c.service === "postgres";
 const isPaperclip = (c: LegacyContainer) => c.project === "aidenhq" && c.service === "paperclip";
 const isComputer = (c: LegacyContainer) => c.project === "";
+// The public firewall filters inbound traffic to the host and to published ports: it stays up until `good`, after the new
+// core's route is up, so no step leaves the host unfiltered while either install serves.
+const isFirewall = (unit: string) => unit.startsWith("aidenhq-public-fw");
 
 /** The warehouse quiesce and its reset, as SQL on the warehouse's own database (named by the session, never quoted by hand). */
 export const QUIESCE_SQL = "DO $$BEGIN EXECUTE format('ALTER DATABASE %I SET default_transaction_read_only = on', current_database()); END$$";
@@ -178,10 +181,10 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       return set ?? join("/home", await userName(), ".config", "aidenhq");
     },
     dataDir: async () => data,
+    // Read only: a stopped warehouse is reported (the query fails), never started.
     async warehouseReadOnly() {
       const rec = { units: [], containers: await containers() };
       if (!rec.containers.some(isWarehouse)) return false;
-      await warehouseUp(rec);
       return (await inWarehouse(rec, "show default_transaction_read_only", "reading the warehouse's read-only default")).out.trim() === "on";
     },
     async unitNames() {
@@ -244,7 +247,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     },
     async stopAllButWarehouse(rec) {
       for (const scope of scopes) {
-        const names = unitsBy(rec, scope);
+        const names = unitsBy(rec, scope, (u) => !isFirewall(u.name));
         if (names.length) await ok([...(await ctl(scope)), "stop", ...names], `stopping legacy ${scope} units`);
       }
       await stop((await current(rec)).filter((c) => c.running && !isWarehouse(c)).map((c) => c.id));
@@ -284,7 +287,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     },
     async disable(rec) {
       for (const scope of scopes) {
-        const names = unitsBy(rec, scope);
+        const names = unitsBy(rec, scope, (u) => !isFirewall(u.name));
         if (names.length) await ok([...(await ctl(scope)), "disable", "--now", ...names], `disabling legacy ${scope} units`);
       }
       // A legacy apply queued behind the lock this process holds would run once it exits: end it now.

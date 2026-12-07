@@ -2,7 +2,8 @@
 // the state a real host would (units enabled and running, the freeze marker, the warehouse's read-only default, the vault),
 // so each test checks where the host ends, not only which calls ran.
 import { describe, expect, test } from "bun:test";
-import { DRAIN_MS, KEPT_UNITS, LEGACY_UNITS, Refused, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, unknownUnits, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
+import { tmpdir } from "node:os";
+import { DRAIN_MS, KEPT_UNITS, LEGACY_UNITS, Refused, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
 import { TARGET, h, memFs } from "./world.ts";
 
 const ROOT = "/home/owner/aidenhq";
@@ -21,7 +22,7 @@ type World = {
   clock: number;
   legacy: {
     units: Unit[]; extraUnits: string[]; containers: Box[]; frozen: boolean; locked: boolean;
-    warehouseRO: boolean; warehouseOthers: number; vault: Map<string, string>; jobs: { id: string; running: boolean }[]; killed: string[];
+    warehouseRO: boolean; warehouseOthers: number; claimed: number; vault: Map<string, string>; jobs: { id: string; running: boolean }[]; killed: string[];
   };
   core: { installed: boolean; running: Set<string>; vault: Map<string, string>; live: boolean; routed: number; opened: Set<string>; adopted: string | null; started: number; layouts: number; discards: number };
   /** What the warehouse looked like when `import --stage tail` was called. */
@@ -41,7 +42,7 @@ function world(): World {
       units: [unit("aidenhq-kernel.service", "user"), unit("aidenhq-computers.service", "user"), unit("prune-docker.timer", "user"), unit("aidenhq-backup.timer", "user", false, false), unit("aidenhq-ci-runner@1.service", "user"), unit("aidenhq-computer-net.service", "system")],
       extraUnits: [],
       containers: [box("c-board", "aidenhq", "board"), box("c-pc", "aidenhq", "paperclip"), box("c-slack", "aidenhq", "slack-live"), box("c-intake", "aidenhq", "intake-intake"), box("c-gate", "aidenhq", "gate"), box("c-wh", "app-warehouse", "postgres"), box("c-old", "aidenhq", "notion-sync", false)],
-      frozen: false, locked: false, warehouseRO: false, warehouseOthers: 3, vault: new Map([["slack_bot_token", "xoxb"]]), jobs: [], killed: [],
+      frozen: false, locked: false, warehouseRO: false, warehouseOthers: 3, claimed: 0, vault: new Map([["slack_bot_token", "xoxb"]]), jobs: [], killed: [],
     },
     core: { installed: false, running: new Set(), vault: new Map(), live: false, routed: 0, opened: new Set(), adopted: null, started: 0, layouts: 0, discards: 0 },
     tailSaw: null, verifySaw: null,
@@ -68,7 +69,7 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
   const L = w.legacy;
   const byId = (id: string) => L.containers.find((c) => c.id === id);
   const live = () => L.containers.filter((c) => c.present).map(({ restart: _r, present: _p, ...c }) => c);
-  const status = () => ({ frozen: L.frozen, running_jobs: L.jobs.filter((j) => j.running).length, running_checks: 0, claimed_records: 0, event_head: 9 });
+  const status = () => ({ frozen: L.frozen, running_jobs: L.jobs.filter((j) => j.running).length, running_checks: 0, claimed_records: L.claimed, event_head: 9 });
   const legacy: LegacyHost = {
     root: ROOT,
     vaultDir: async () => "/home/owner/.config/aidenhq",
@@ -405,6 +406,19 @@ describe("cutover", () => {
     expect(callIndex(t.w.log, "legacy.killJobs")).toBeLessThan(callIndex(t.w.log, "kernel import --stage tail"));
   });
 
+  test("claimed writes settle while their executors still run", async () => {
+    const t = setup();
+    t.w.legacy.claimed = 1;
+    const started = t.w.clock;
+    const d = t.deps();
+    const status = d.legacy.status;
+    d.legacy = { ...d.legacy, status: async () => ((t.w.clock - started >= 30_000 ? (t.w.legacy.claimed = 0) : null), status()) };
+    expect((await cutover(d, ROOT, opts)).phase).toBe("good");
+    const stop = callIndex(t.w.log, "legacy.stopWriters");
+    expect(t.w.log.slice(callIndex(t.w.log, "legacy.freeze on"), stop).filter((l) => l === "legacy.status").length).toBeGreaterThan(1);
+    expect(t.w.clock - started).toBeLessThan(DRAIN_MS);
+  });
+
   test("a reboot before resuming at verified re-enters at ingress_stopped", async () => {
     const t = setup();
     t.w.hangAfter = "kernel verify";
@@ -488,5 +502,39 @@ describe("legacy units", () => {
     for (const k of KEPT_UNITS) expect(LEGACY_UNITS).not.toContain(k);
     expect(unknownUnits([...KEPT_UNITS, "aidenhq-ci-runner@4.service", "aidenhq-apply-1733.service", "aidenhq-apply-recover.service"])).toEqual([]);
     expect(unknownUnits(["aidenhq-graduation-core.service"])).toEqual(["aidenhq-graduation-core.service"]);
+  });
+});
+
+describe("legacy host commands", () => {
+  // The real adapter against a recording Exec: which systemctl and docker calls it makes.
+  function recorded() {
+    const calls: string[][] = [];
+    const exec: Exec = async (argv) => {
+      calls.push(argv);
+      if (argv[0] === "id") return { code: 0, out: "owner\n", err: "" };
+      if (argv[0] === "pgrep") return { code: 1, out: "", err: "" };
+      if (argv[0] === "docker" && argv[1] === "ps") return { code: 0, out: `c-wh\tapp-warehouse-postgres-1\trunning\tapp-warehouse\tpostgres\t${tmpdir()}/data/apps/warehouse.json\n`, err: "" };
+      return { code: 0, out: "", err: "" };
+    };
+    return { calls, host: legacyHost({ root: tmpdir(), exec, sleep: async () => undefined }) };
+  }
+  const rec = { units: [unit("aidenhq-kernel.service", "user"), unit("aidenhq-public-fw.service", "system"), unit("aidenhq-public-fw.path", "system"), unit("aidenhq-thp.service", "system")], containers: [] };
+
+  test("the public firewall keeps filtering until good", async () => {
+    const r = recorded();
+    await r.host.stopAllButWarehouse(rec);
+    await r.host.disable(rec);
+    const touched = r.calls.filter((c) => c[0] === "systemctl" && (c.includes("stop") || c.includes("disable"))).flat();
+    expect(touched).toContain("aidenhq-thp.service");
+    expect(touched.some((a) => a.startsWith("aidenhq-public-fw"))).toBe(false);
+    await r.host.delete(rec);
+    expect(r.calls.some((c) => c.includes("disable") && c.includes("aidenhq-public-fw.service"))).toBe(true);
+  });
+
+  test("a dry run's read of the warehouse never starts it", async () => {
+    const r = recorded();
+    await r.host.warehouseReadOnly();
+    expect(r.calls.some((c) => c[0] === "docker" && c[1] === "exec")).toBe(true);
+    expect(r.calls.some((c) => c[0] === "docker" && c[1] === "start")).toBe(false);
   });
 });
