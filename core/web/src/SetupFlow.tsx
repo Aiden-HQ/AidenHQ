@@ -59,6 +59,18 @@ function Ways({ module, flows, done, inline, onDone, onSignIn }: { module: strin
   // A link or an error that names a step (`?step=audience`) opens the way whose instructions hold it.
   const [way, setWay] = useState((flows.find((f) => f.steps.some((s) => names(s, requestedStep()))) ?? flows[0])?.id ?? "");
   const flow = flows.find((f) => f.id === way) ?? flows[0];
+  // A recovery link inside the page (`?step=audience`) keeps this page mounted: it switches to the way holding the step and shows it.
+  const [, jumped] = useState(0);
+  useEffect(() => {
+    const go = () => {
+      const id = requestedStep();
+      const to = flows.find((f) => f.id === way && f.steps.some((s) => names(s, id))) ?? flows.find((f) => f.steps.some((s) => names(s, id)));
+      if (to) setWay(to.id);
+      jumped((n) => n + 1);
+    };
+    addEventListener("hashchange", go);
+    return () => removeEventListener("hashchange", go);
+  }, [flows, way]);
   const [finished, setFinished] = useState<Record<string, number>>({});
   const n = finished[way] ?? 0;
   if (!flow) return <p className="setup-hint">This module has no setup.</p>;

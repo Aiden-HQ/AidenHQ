@@ -210,9 +210,20 @@ describe("Setup flow", () => {
       ],
     };
     const { el } = await mount(createElement(SetupFlow, { module: "google", onDone: () => {}, onSignIn: () => {} }), { "GET /api/connections": () => list, "GET /api/connections/setup/google": () => guide });
-    location.hash = "";
     expect(el.querySelector(".setup-step h2")?.textContent).toContain("Make a Google app");
     expect(el.querySelector("#step-audience")?.textContent).toContain("Pick the audience.");
+    // The same link followed inside the open page, from another way.
+    location.hash = "";
+    await act(async () => {
+      el.querySelectorAll<HTMLButtonElement>("[role=radio], button").forEach((b) => b.textContent === "I already have a client" && b.click());
+    });
+    await settle();
+    expect(el.querySelector(".setup-step h2")?.textContent).toContain("Ask for the client");
+    location.hash = "#/connections/setup/google?step=audience";
+    await act(async () => void window.dispatchEvent(new Event("hashchange")));
+    await settle();
+    location.hash = "";
+    expect(el.querySelector(".setup-step h2")?.textContent).toContain("Make a Google app");
   });
 
   it("titles a step by its id when the module wrote no title", async () => {

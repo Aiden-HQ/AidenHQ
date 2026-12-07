@@ -189,7 +189,7 @@ const SIGNIN_RETURNS_TO_BOARD = "the tab comes back to this board and connects b
 const SIGNIN_LOOPBACK_PAGE = "the tab ends on a page that can't load (`127.0.0.1` or `localhost` refused to connect). That is expected: copy that page's full address, come back here and paste it into the box that opens.";
 
 /** The part of `signin.status` a setup page reads: where the sign-in returns, and how. */
-const SigninAnswer = z.object({ signin: z.object({ via: z.string().optional(), redirect: z.string().optional() }).optional() });
+const SigninAnswer = z.object({ signin: z.object({ via: z.string().optional(), redirect: z.string().optional(), why: z.string().optional() }).optional() });
 
 const ORGANISATION = { kind: "setting" as const, key: "organisation" };
 const noOwner = refuse("not_owner", "sign in as the owner");
@@ -454,7 +454,9 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const redirect = si?.redirect && (si.via === "callback" || si.via === "loopback") ? { url: si.redirect, via: si.via } : undefined;
       // A browser already on the loopback address lands back on the board whichever way the sign-in returns.
       const here = redirect?.via === "callback" || /^(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(host);
-      const fill = (t: string) => t.split("{redirect_url}").join(redirect?.url ?? "the address its sign-in returns to").split("{callback_note}").join(here ? SIGNIN_RETURNS_TO_BOARD : SIGNIN_LOOPBACK_PAGE);
+      // Connect refuses from an address its client can't return to: the steps say so, with the reason, instead of describing a callback that can't happen.
+      const note = si?.via === "none" ? `Connect won't start from this address (${si.why ?? "its client can't return here"}): open the board at its own address and press Connect there.` : here ? SIGNIN_RETURNS_TO_BOARD : SIGNIN_LOOPBACK_PAGE;
+      const fill = (t: string) => t.split("{redirect_url}").join(redirect?.url ?? "the address its sign-in returns to").split("{callback_note}").join(note);
       const flows = f.map((w) => ({ ...w, steps: w.steps.map((x) => (x.text ? { ...x, text: fill(x.text) } : x)) }));
       return { module, ...(redirect ? { redirect } : {}), flows };
     },
