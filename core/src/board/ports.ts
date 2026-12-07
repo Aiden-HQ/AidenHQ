@@ -41,7 +41,7 @@ export type RegistryPort = { registry(ws: WorkspaceId): Registry | undefined };
 export type ModelsPort = { catalog(): { provider: string; models: CatalogModel[] } | "cold" };
 
 /** The lines modules add to a task's detail (their `board.task_lines` reads); a read that fails is left out. */
-export type TaskLinesPort = { lines(ws: WorkspaceId, task: number): Promise<{ id: string; label: string; text: string; tone?: "ok" | "bad" | "warn" }[]> };
+type TaskLinesPort = { lines(ws: WorkspaceId, task: number): Promise<{ id: string; label: string; text: string; tone?: "ok" | "bad" | "warn" }[]> };
 
 export type BoardPorts = { today?: TodayPort; taskLines?: TaskLinesPort; status?: StatusPort; sources?: SourcesPort; pages?: PageKeysPort; search?: SearchPorts; afterSetup?: AfterSetupPort; modules?: RegistryPort; models?: ModelsPort };
 
