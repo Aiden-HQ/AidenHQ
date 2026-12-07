@@ -559,16 +559,19 @@ export function remind(
 
 /**
  * A timed wake (`core__remind_at`): at `due` the agent runs again on `task`, the note its run's input, from the sender
- * and with the authority that set it. Once per `key`. The scheduler's `fireWakes` delivers it.
+ * and with the authority that set it. Once per `key`, and once per task, agent and minute: a second wake for the same minute
+ * keeps the first (and its note). Answers whether this one was armed. The scheduler's `fireWakes` delivers it.
  */
-export async function wake(w: W, o: { agent: AgentId; task: TaskId; due: Date; note: string; key: string; sender: Actor; authority: Authority }): Promise<void> {
+export async function wake(w: W, o: { agent: AgentId; task: TaskId; due: Date; note: string; key: string; sender: Actor; authority: Authority }): Promise<boolean> {
   const tools = await scopeOfActor(w, o.sender);
-  await w.tx.query(
+  const r = await w.tx.query(
     `insert into core.wakes (workspace_id, key, agent_id, task_id, due_at, sender, authority, note, tools, chat)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, exists (select 1 from core.agents where workspace_id = $1 and id = $3 and chat_task = $4))
+     select $1, $2, $3, $4, $5, $6, $7, $8, $9, exists (select 1 from core.agents where workspace_id = $1 and id = $3 and chat_task = $4)
+     where not exists (select 1 from core.wakes where workspace_id = $1 and task_id = $4 and agent_id = $3 and date_trunc('minute', due_at) = date_trunc('minute', $5::timestamptz))
      on conflict (workspace_id, key) do nothing`,
     [w.ws, o.key, o.agent, o.task, o.due, JSON.stringify(o.sender), o.authority, o.note, tools],
   );
+  return r.rowCount === 1;
 }
 
 const WakeRow = z.object({ key: z.string(), agent_id: AgentId, task_id: TaskId, sender: z.unknown(), authority: Authority, note: z.string(), tools: z.array(z.string()).nullable(), chat: z.boolean() });

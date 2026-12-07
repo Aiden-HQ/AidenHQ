@@ -61,8 +61,8 @@ export type AttemptCtx = {
   createTask(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority }): Promise<TaskId>;
   // A self-task under `on` (default this task), due at `due`, that reports the note there and closes itself.
   remind(name: string, b: { due: Date; note: string; body: string; on?: TaskId; check: TaskId }): Promise<TaskId>;
-  // A timed wake of this task: at `due` its agent runs again on it with the note as input.
-  wake(name: string, b: { due: Date; note: string }): Promise<void>;
+  // A timed wake of this task: at `due` its agent runs again on it with the note as input. False when one is already armed for that minute.
+  wake(name: string, b: { due: Date; note: string }): Promise<boolean>;
   assign(name: string, task: TaskId, to: AgentId): Promise<void>;
   // One journaled local action in a transaction that still holds this attempt's task: a replay returns its first result.
   // `by` is who acts and with what authority, and `effect` the step's own effect key, for an op that claims one.

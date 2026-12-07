@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
+import { until } from "../../../test/until.ts";
 import { githubWorld, type GithubWorld } from "../../../test/github-world.ts";
 
 // A task waits for a PR or issue to close (`github_wait`): an open one arms the wait, a closed one answers at once, and the
@@ -103,4 +104,84 @@ test("a commit not yet on the default branch arms the wait; the branch move that
   onMain = true;
   expect(await w.call("github_wait", { repo: "acme/api", sha: "abc1234" })).toMatchObject({ kind: "ok", result: { armed: false, now: "GitHub: abc1234 is on acme/api's default branch." } });
   expect((await w.h.db.owner.pool.query('select 1 from "mod_github".task_sha_waits')).rowCount).toBe(0);
+}, 120_000);
+
+// `until: "deployed"`: the live deploy (the kernel's `deploy.settled`, remembered by the subscriber) carrying a commit or a merged PR.
+async function settled(w: GithubWorld, position: string, release: string, product: string, repo = "Acme/Api"): Promise<Effect[]> {
+  const r = await w.h.host.workers.invoke("github", "subscriber:github.on_deploy", { events: [{ position, kind: "deploy.settled", body: { release, product, previous: null, at: "2026-12-07T10:00:00Z", repo } }] }, 20_000, {});
+  if (!("ok" in r)) throw new Error(`on_deploy: ${r.why}`);
+  return r.value as Effect[];
+}
+
+test("a commit the live deploy carries answers at once; one it does not arms the wait, a settled deploy wakes it once with the release, and asking again is exact", async () => {
+  g = await githubWorld();
+  const w = g;
+  await w.setting("github_repos", ["acme/api"]);
+  const SHA = "abc1234def5678abc1234def5678abc1234def56";
+  const P1 = "1111111111111111111111111111111111111111";
+  const P2 = "2222222222222222222222222222222222222222";
+  let onMain = false;
+  let carriedBy = "";
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api") return { status: 200, body: { default_branch: "main" } };
+    if (p === `/repos/acme/api/compare/${SHA}...main`) return { status: 200, body: { status: onMain ? "ahead" : "diverged" } };
+    const m = /^\/repos\/acme\/api\/compare\/abc1234def5678abc1234def5678abc1234def56\.\.\.([0-9]{40})$/.exec(p);
+    if (m) return { status: 200, body: { status: m[1] === carriedBy ? "ahead" : "diverged" } };
+    return { status: 404, body: {} };
+  };
+  // The first release does not carry it; the commit is not on the default branch yet.
+  expect(await settled(w, "1", "core-1", P1)).toEqual([]);
+  carriedBy = P2;
+  // Arming twice from one task is one wait.
+  const answers: unknown[] = [];
+  w.h.bodies.set(w.agent, async (a) => {
+    for (let i = 0; i < 2; i++) answers.push(await a.tool("github_wait", { connection: "github", tool: "github_wait", args: { repo: "acme/api", sha: SHA, until: "deployed" } }));
+    return {};
+  });
+  await w.h.task(w.agent);
+  await until("both arms to answer", async () => (answers.length === 2 ? true : undefined), 20_000);
+  expect(answers).toEqual([expect.objectContaining({ kind: "ok", result: expect.objectContaining({ armed: true, now: expect.stringContaining("not in the live deploy") }) }), expect.objectContaining({ kind: "ok", result: expect.objectContaining({ armed: true }) })]);
+  const rows = (await w.h.db.owner.pool.query('select task, ready from "mod_github".task_deploy_waits')).rows;
+  expect(rows).toHaveLength(1);
+  const task = String(rows[0]?.task);
+  // Not on main yet: a deploy settling wakes nothing.
+  expect(await settled(w, "2", "core-1b", P1)).toEqual([]);
+  // The push that brings it makes the next deploy worth asking about, and says nothing itself.
+  expect(await deliver(w, [{ position: "3", kind: "push", body: { resource: "acme/api", data: { ref: "refs/heads/main", before: "t0", after: SHA, commits: [SHA] } } }])).toEqual([]);
+  onMain = true;
+  const woke = await settled(w, "4", "core-2", P2);
+  expect(woke).toEqual([{ position: "4", kind: "comment", task, body: `GitHub: release core-2 (product 2222222) is live on Acme/Api. Ask github_wait again for ${SHA} with until "deployed" to learn whether it carries it.` }]);
+  expect(await settled(w, "4", "core-2", P2)).toEqual(woke);
+  expect(await settled(w, "5", "core-3", P2)).toEqual([]);
+  // Asking again: the live deploy carries it.
+  expect(await w.call("github_wait", { repo: "acme/api", sha: SHA, until: "deployed" })).toMatchObject({ kind: "ok", result: { armed: false, now: `${SHA} is live: release core-3 (product 2222222) carries it.` } });
+  expect((await w.h.db.owner.pool.query('select 1 from "mod_github".task_deploy_waits')).rowCount).toBe(0);
+}, 120_000);
+
+test("a PR waited on for its deploy wakes after it merges, and a deployed wait on another repo is refused naming the one that deploys", async () => {
+  g = await githubWorld();
+  const w = g;
+  await w.setting("github_repos", ["acme/api"]);
+  const MERGE = "9999999999999999999999999999999999999999";
+  const P = "2222222222222222222222222222222222222222";
+  let merged = false;
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: merged ? { state: "closed", merged: true, merge_commit_sha: MERGE } : { state: "open", merged: false } };
+    if (p === "/repos/acme/api") return { status: 200, body: { default_branch: "main" } };
+    if (p.startsWith("/repos/acme/api/compare/")) return { status: 200, body: { status: p.includes(`...${P}`) ? "ahead" : "diverged" } };
+    return { status: 404, body: {} };
+  };
+  await settled(w, "1", "core-1", "1111111111111111111111111111111111111111");
+  expect(await w.call("github_wait", { repo: "acme/other", sha: MERGE, until: "deployed" })).toMatchObject({ kind: "failed", error: expect.stringContaining("only acme/api deploys") });
+  expect(await w.call("github_wait", { repo: "acme/api", number: 7, until: "deployed" })).toMatchObject({ kind: "ok", result: { armed: true } });
+  const task = String((await w.h.db.owner.pool.query('select task from "mod_github".task_deploy_waits')).rows[0]?.task);
+  // Open: a deploy wakes nothing. Its merge makes the next one count.
+  expect(await settled(w, "2", "core-2", "1111111111111111111111111111111111111112")).toEqual([]);
+  merged = true;
+  expect(await deliver(w, [closed("3", "pull_request.closed", { number: 7, merged: true })])).toEqual([]);
+  expect(await settled(w, "4", "core-3", P)).toEqual([{ position: "4", kind: "comment", task, body: expect.stringContaining("release core-3") }]);
+  // Asking again resolves the PR to its merge commit: the live deploy carries it.
+  expect(await w.call("github_wait", { repo: "acme/api", number: 7, until: "deployed" })).toMatchObject({ kind: "ok", result: { armed: false, now: `${MERGE} is live: release core-3 (product 2222222) carries it.` } });
 }, 120_000);

@@ -39,6 +39,18 @@ const say = (l: LoopWorld, task: TaskId, body: string) => {
   return l.tx((x) => comment(x, task, { body, by }));
 };
 
+test("a second reminder for the same minute is not armed twice, and another time is its own reminder", async () => {
+  w = await loopWorld();
+  const { agent, chat } = await chatAgent(w, "aiden");
+  const at = new Date(Math.floor((Date.now() + 3_600_000) / 60_000) * 60_000 + 5_000);
+  const later = new Date(at.getTime() + 2 * 3_600_000);
+  w.replyAs(agent, { events: calls(call("c1", "core__remind_at", { at: at.toISOString(), note: "first" }), call("c2", "core__remind_at", { at: new Date(at.getTime() + 20_000).toISOString(), note: "same minute" }), call("c3", "core__remind_at", { at: later.toISOString(), note: "later" })) }, { events: answer("Set.") });
+  await say(w, chat, "remind me twice");
+  await w.settled(chat, 2);
+  expect(await w.q("select note from core.wakes where workspace_id = $1 order by due_at", [w.ws])).toEqual([{ note: "first" }, { note: "later" }]);
+  expect(outputs(w.bodies(agent).at(-1)).join("\n")).toContain("a reminder is already armed");
+});
+
 test("a reminder never blocks chat, and at its time wakes the task it was set on with its note", async () => {
   w = await loopWorld();
   const { agent, chat } = await chatAgent(w, "aiden");
