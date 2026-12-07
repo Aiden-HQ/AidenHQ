@@ -61,7 +61,7 @@ export async function orgFetch(org: string, read: Read, tuning: Tuning = {}): Pr
     const q = `${acct}:${org} updated:${windowEnd ? `${since}..${windowEnd}` : `>=${since}`}`;
     const r = await gh.get(`/search/issues?q=${encodeURIComponent(q)}&sort=updated&order=asc&per_page=${perPage}&page=${n}`);
     // GitHub answers 200 with `incomplete_results` when a search timed out: the same page is read again, never passed.
-    if (dig(r.body, "incomplete_results") === true) return out([], cursor(`s|${since}|${n}`), false, INCOMPLETE_RETRY_MS);
+    if (dig(r.body, "incomplete_results") === true) return out([], cursor(`s|${since}|${n}`), false, Math.max(INCOMPLETE_RETRY_MS, gh.pause() ?? 0));
     const found = list(dig(r.body, "items"));
     const items: Item[] = [];
     let newest = since;

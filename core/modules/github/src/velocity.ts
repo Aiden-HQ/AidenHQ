@@ -10,8 +10,8 @@ import { commitRow, deploymentRow, jobRow, prRows, releaseRow, runRow, wholeList
 //   p|<window start>|<n>|<after>   page n of a search window of pull requests changed from that start, oldest change first
 //   c|<after>                      commits of the window, newest first
 //   r|<after>  d|<after>           releases, deployments (newest first, read while they are inside the window)
-//   w|<page>|<from>|<to>           the window's workflow runs created in from..to (REST, 100 a page, newest first)
-//   j|<page>|<from>|<to>|<branch>  the jobs of the window's completed default-branch runs from the last 30 days (REST, 10 runs a page)
+//   w|<page>|<from>|<to>|<upper>   the window's workflow runs created in from..to (REST, 100 a page, newest first); upper is the whole scan's end
+//   j|<page>|<from>|<to>|<upper>|<branch>  the jobs of the window's completed default-branch runs from the last 30 days (REST, 10 runs a page)
 // A pull request window ends at 1000 results (what search lists), and the next starts where the last page began. A run list
 // is capped at 1000 results too: a range that holds more is halved (its newer half first) and the older rest follows. A history
 // walk keeps its window start and its phase in the scope's module state, committed with each page: a page cursor GitHub
@@ -19,6 +19,7 @@ import { commitRow, deploymentRow, jobRow, prRows, releaseRow, runRow, wholeList
 const PAGE = 25;
 const OVERLAP_MS = 2 * 3_600_000;
 const WINDOW_RESULTS = 1000;
+const REFRESH_RUNS = 20;
 const PART_PAGE = 50;
 const DAY = 86_400_000;
 const RUN_DAYS = 147;
@@ -37,7 +38,7 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
   const windowEnd = "until" in from ? sec(from.until) : undefined;
   const since = sec(from.since);
   const high = mode === "live" ? iso(Date.parse(from.since) + OVERLAP_MS) : (windowEnd ?? since);
-  const [kind = "", a = "", b = "", c = ""] = (from.page ?? "").split("|");
+  const [kind = "", a = "", b = "", c = "", d = ""] = (from.page ?? "").split("|");
   // The window start a history walk committed, if it lies inside this walk's range (a stale one never steers a later resync).
   const saved = mode === "history" ? str(dig(state, "hist", "from")) : "";
   const committed = saved >= since && saved <= (windowEnd ?? "9999") ? saved : "";
@@ -50,20 +51,24 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
   type Where = { phase: string; hist?: string };
   // `ended` is the phase this page finished: its coverage_repo columns are written. `set` is state kept across walks.
   const through = windowEnd ?? iso(now);
-  const covered: Record<string, Record<string, Json>> = {
-    p: mode === "history" ? { prs_from: since, prs_done: true, details_done: true } : {},
-    c: { commits_through: through }, r: { releases_through: through }, d: { deployments_through: through }, w: { runs_through: through },
-    j: mode === "history" ? { baselined: true } : {},
+  // Whether a pull request of this history walk was read partly (a list cut, or GitHub answered some nodes with errors): the
+  // walk's details are then not done. Kept in state until the walk ends.
+  let gap = mode === "history" && dig(state, "details_gap") === true;
+  // A history walk writes what it finished; only the live walk says how far it has read, so a history window at an older end
+  // never moves the watermark back. `upper` is the run cursor's frozen upper bound.
+  const covered = (phase: string, upper: string): Record<string, Json> => {
+    if (mode === "history") return phase === "p" ? { prs_from: since, prs_done: true, ...(gap ? {} : { details_done: true }) } : phase === "j" ? { baselined: true } : {};
+    return phase === "c" ? { commits_through: through } : phase === "r" ? { releases_through: through } : phase === "d" ? { deployments_through: through } : phase === "w" ? { runs_through: upper } : {};
   };
-  const out = (items: Item[], next: Cursor | undefined, done: boolean, at: Where = { phase: "p" }, o: { ended?: string; set?: Record<string, Json> } = {}): { page: Page } => {
+  const out = (items: Item[], next: Cursor | undefined, done: boolean, at: Where = { phase: "p" }, o: { ended?: string; upper?: string; set?: Record<string, Json> } = {}): { page: Page } => {
     // The reserve is read after the page's requests: only then has the client seen GitHub's headers.
     const pause = gh.pause();
-    const cover = o.ended ? covered[o.ended] : undefined;
+    const cover = o.ended ? covered(o.ended, o.upper ?? through) : undefined;
     if (cover && Object.keys(cover).length) items.push({ at: iso(now), table: "coverage_repo", row: { repo, ...cover } });
-    const patch: Record<string, Json> = { ...(mode === "history" ? { phase: at.phase, ...(at.hist ? { hist: { from: at.hist } } : {}) } : top ? { top } : {}), ...o.set };
+    const patch: Record<string, Json> = { ...(mode === "history" ? { phase: at.phase, ...(at.hist ? { hist: { from: at.hist } } : {}), ...(gap ? { details_gap: true } : {}) } : top ? { top } : {}), ...o.set };
     // Each walk clears only its own: a live walk ending must not wipe the place a history walk saved for its next page.
     const set = done ? { ...o.set } : patch;
-    const del = done ? (mode === "history" ? ["hist", "phase"] : ["top"]) : [];
+    const del = done ? (mode === "history" ? ["hist", "phase", "details_gap"] : ["top"]) : [];
     const keep = Object.keys(set).length || del.length ? { ...(Object.keys(set).length ? { set } : {}), ...(del.length ? { del } : {}) } : undefined;
     return { page: { items, ...(next ? { next } : {}), done, ...(keep ? { state: keep } : {}), ...(pause === undefined ? {} : { retryAfterMs: pause }) } };
   };
@@ -74,18 +79,22 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
     // The runs created in lo..hi: the whole range to begin with, then the halves of one that holds more than a list shows.
     const lo = b || floor;
     const hi = c || through;
+    // The range's upper bound as the walk began it: runs_through is that, not the clock of the page that ended the phase.
+    const upper = d || through;
     // A branch name may hold "|": it is the cursor's whole tail. The first page reads it from the repository.
-    const given = (from.page ?? "").split("|").slice(4).join("|");
+    const given = (from.page ?? "").split("|").slice(5).join("|");
     const branch = phase === "j" ? given || str(dig((await gh.get(`/repos/${repo}`)).body, "default_branch")) : "";
-    const tail = phase === "j" ? `|${branch}` : "";
+    const tail = `|${upper}${phase === "j" ? `|${branch}` : ""}`;
     const size = phase === "w" ? 100 : (tuning.page ?? JOB_RUNS);
     const items: Item[] = [];
     // Runs seen unfinished, read again until they complete: one that outlives the creation window never comes back through it.
-    const open = new Set<string>(phase === "w" ? list(dig(state, "runs_open")).map(str) : []);
-    const prior = [...open];
-    if (phase === "w" && !c) {
+    // A page reads the first REFRESH_RUNS of the list and puts those still unfinished at its end, so the rest wait their turn.
+    const prior = phase === "w" ? list(dig(state, "runs_open")).map(str) : [];
+    const open = new Set<string>(prior.slice(REFRESH_RUNS));
+    if (phase === "w") {
       const oldest = iso(now - RUN_DAYS * DAY);
-      for (const id of prior) {
+      for (const id of prior.slice(0, REFRESH_RUNS)) {
+        open.add(id);
         const got = await gh.read(`/repos/${repo}/actions/runs/${id}`);
         if (got.status >= 300 && got.status !== 403 && got.status !== 404) throw new Error(`GitHub GET /repos/${repo}/actions/runs/${id}: ${got.status}`);
         const row = got.status >= 300 ? undefined : runRow(repo, got.body);
@@ -98,11 +107,13 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
       return phase === "w" && (now_.length || prior.length) ? { set: { runs_open: now_ } } : {};
     };
     let more = false;
+    let listable = false;
     // A repo whose Actions the sign-in can't read has no runs here; a window past the job range has no jobs.
     if (floor <= through && (phase === "w" || branch)) {
       const filter = `created=${lo}..${hi}${phase === "j" ? `&status=completed&branch=${encodeURIComponent(branch)}` : ""}`;
       const listed = await gh.read(`/repos/${repo}/actions/runs?${filter}&per_page=${size}&page=${n}`);
       if (listed.status >= 300 && listed.status !== 403 && listed.status !== 404) throw new Error(`GitHub GET /repos/${repo}/actions/runs: ${listed.status}`);
+      listable = listed.status < 300;
       const total = dig(listed.body, "total_count");
       if (n === 1 && typeof total === "number" && total > WINDOW_RESULTS) {
         const span = Date.parse(hi) - Date.parse(lo);
@@ -140,7 +151,8 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
     // A range that was halved goes on with the older rest of it.
     if (lo > floor) return out(items, cursor(`${phase}|1|${floor}|${iso(Date.parse(lo) - 1000)}${tail}`), false, { phase, hist: committed }, kept());
     const next = NEXT[phase];
-    return out(items, cursor(next ? `${next}|` : undefined, top), !next, { phase: next ?? phase, hist: committed }, { ended: phase, ...kept() });
+    // The runs of a repo whose Actions can't be listed are not read: its run coverage doesn't advance.
+    return out(items, cursor(next ? `${next}|` : undefined, top), !next, { phase: next ?? phase, hist: committed }, { ...(phase === "w" && !listable ? {} : { ended: phase, upper }), ...kept() });
   }
 
   if (phase !== "p") {
@@ -191,6 +203,7 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
     for (const x of rows) items.push({ at: updated, table: x.table, row: x.row });
     // Removed from the PR since it was last read: a file, comment or thread GitHub no longer lists, but only where that list was read whole.
     const whole = wholeLists(node);
+    if (mode === "history" && !(whole.files && whole.comments)) gap = true;
     const number = Number(dig(node, "number"));
     const keys = (table: string, cols: string[]) => rows.filter((x) => x.table === table).map((x) => Object.fromEntries(cols.map((col) => [col, x.row[col] ?? null])));
     if (whole.files) items.push({ at: updated, replace: { table: "pr_file", where: { repo, pr_number: number }, keys: keys("pr_file", ["repo", "pr_number", "path"]) } });
@@ -199,6 +212,7 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
       items.push({ at: updated, replace: { table: "pr_thread", where: { repo, pr_number: number }, keys: keys("pr_thread", ["repo", "thread_id"]) } });
     }
   }
+  if (mode === "history" && r.errors.length) gap = true;
   const nodes = list(dig(conn, "nodes"));
   const more = dig(conn, "pageInfo", "hasNextPage") === true;
   // Search lists 1000 results at most and then says there are no more: its count tells a window that ended from one that was cut.

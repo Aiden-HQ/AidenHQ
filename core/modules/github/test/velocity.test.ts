@@ -8,11 +8,12 @@ const T = Date.parse("2026-12-01T12:00:00Z");
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 const YEAR = iso(T - 365 * 86_400_000);
 
+const WHOLE = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
 // A repo's pull requests across the year, served by the window a search names, a page of one at a time.
 // `cap` is the most results a search lists, whatever it counts; `wrap` changes what GitHub answers.
-function setup(o: { tuning?: Tuning; dates?: string[]; cap?: number; wrap?: (http: Http) => Http } = {}) {
+function setup(o: { tuning?: Tuning; dates?: string[]; cap?: number; wrap?: (http: Http) => Http; now?: () => number } = {}) {
   const gh = fakeGithub();
-  const prs = (o.dates ?? ["2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z", "2026-05-01T00:00:00Z", "2026-08-01T00:00:00Z"]).map((d, i) => ({ __typename: "PullRequest", number: 20 + i, createdAt: "2026-01-01T00:00:00Z", updatedAt: d }));
+  const prs = (o.dates ?? ["2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z", "2026-05-01T00:00:00Z", "2026-08-01T00:00:00Z"]).map((d, i) => ({ __typename: "PullRequest", number: 20 + i, createdAt: "2026-01-01T00:00:00Z", updatedAt: d, files: WHOLE, comments: WHOLE, reviewThreads: WHOLE }));
   gh.gql("pr_window", (v) => {
     const m = /updated:(?:>=(\S+)|(\S+?)\.\.(\S+))/.exec(String(v["q"]));
     const from = m?.[1] ?? m?.[2] ?? "";
@@ -29,7 +30,7 @@ function setup(o: { tuning?: Tuning; dates?: string[]; cap?: number; wrap?: (htt
   gh.gql("releases", () => ({ data: { repository: { releases: empty } } }));
   gh.gql("deployments", () => ({ data: { repository: { deployments: empty } } }));
   gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });
-  const source = githubSource({ http: (o.wrap ?? ((h) => h))(gh.http), now: () => T, config: config() }, o.tuning ?? { page: 1, window: 2 });
+  const source = githubSource({ http: (o.wrap ?? ((h) => h))(gh.http), now: o.now ?? (() => T), config: config() }, o.tuning ?? { page: 1, window: 2 });
   let state: Record<string, Json> = {};
   const fetch = async (from: Parameters<typeof source.fetch>[1], mode: "live" | "history"): Promise<Page> => {
     const res: FetchResult = await source.fetch("velocity:o/r", from, mode, state);
@@ -38,7 +39,7 @@ function setup(o: { tuning?: Tuning; dates?: string[]; cap?: number; wrap?: (htt
     for (const k of res.page.state?.del ?? []) delete state[k];
     return res.page;
   };
-  return { gh, fetch, state: () => state };
+  return { gh, fetch, state: () => state, seed: (st: Record<string, Json>) => void (state = st) };
 }
 const windowStart = (q: string | undefined) => /updated:(\S+?)\.\./.exec(q ?? "")?.[1];
 
@@ -113,20 +114,31 @@ test("a search cut at its cap moves its window up instead of ending, and a windo
   await expect(drain(same, { since: YEAR, until: iso(T) }, "history")).rejects.toThrow(/cannot move/);
 });
 
-test("the coverage row is written as the history walk goes, and baselined only when it ends", async () => {
+test("the coverage row: history writes what it finished and baselined at its end, only the live walk says how far it read", async () => {
   const s = setup();
   const pages = await drain(s, { since: YEAR, until: iso(T) }, "history");
   const cover = pages.flatMap((p, i) => p.items.filter((x) => x.table === "coverage_repo").map((x) => ({ i, row: x.row ?? {} })));
   const merged = Object.assign({}, ...cover.map((c) => c.row));
-  expect(merged).toMatchObject({ repo: "o/r", prs_from: YEAR, prs_done: true, details_done: true, commits_through: iso(T), releases_through: iso(T), deployments_through: iso(T), runs_through: iso(T), baselined: true });
+  expect(merged).toEqual({ repo: "o/r", prs_from: YEAR, prs_done: true, details_done: true, baselined: true });
   // Baselined is in the last page only: every part before it is read first.
   expect(cover.filter((c) => c.row["baselined"] === true).map((c) => c.i)).toEqual([pages.length - 1]);
-  // A live walk writes how far it read, not a baseline.
   const live = await drain(s, { since: iso(T - 2 * 3_600_000) }, "live");
   const lived = Object.assign({}, ...live.flatMap((p) => p.items.filter((x) => x.table === "coverage_repo").map((x) => x.row ?? {})));
-  expect(lived["baselined"]).toBeUndefined();
-  expect(lived["prs_from"]).toBeUndefined();
-  expect(lived["commits_through"]).toBe(iso(T));
+  expect(lived).toEqual({ repo: "o/r", commits_through: iso(T), releases_through: iso(T), deployments_through: iso(T), runs_through: iso(T) });
+});
+
+test("details_done waits for a walk that read every list whole", async () => {
+  const s = setup();
+  // A page of files GitHub says goes on, which the walk's own limit leaves partly read.
+  s.gh.gql("pr_window", () => ({ data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ __typename: "PullRequest", number: 1, updatedAt: "2026-03-01T00:00:00Z", createdAt: "2026-01-01T00:00:00Z", files: { pageInfo: { hasNextPage: true, endCursor: "x" }, nodes: [] } }] } } }));
+  s.gh.gql("pr_files", () => ({ data: { repository: { pullRequest: { files: { pageInfo: { hasNextPage: true, endCursor: "x" }, nodes: [] } } } } }));
+  const pages = await drain(s, { since: YEAR, until: iso(T) }, "history");
+  const merged = Object.assign({}, ...pages.flatMap((p) => p.items.filter((x) => x.table === "coverage_repo").map((x) => x.row ?? {})));
+  expect(merged).toMatchObject({ prs_done: true, baselined: true });
+  expect(merged["details_done"]).toBeUndefined();
+  // The walk's note of it goes with the walk.
+  expect(s.state()["details_gap"]).toBeUndefined();
+  expect(pages.some((p) => p.state?.set?.["details_gap"] === true)).toBe(true);
 });
 
 test("the rate reserve is read after the page's requests, so a low allowance pauses the scope", async () => {
@@ -195,4 +207,45 @@ test("a run list over its 1000-result cap is split by date, newest half first, a
   const stuck = setup();
   serveRuns(stuck, () => runs, () => 1001);
   await expect(drain(stuck, { since: YEAR, until: iso(T) }, "history")).rejects.toThrow(/cannot be split/);
+});
+
+test("runs_through is the scan's upper bound as it began, not the clock of the page that ended it", async () => {
+  let tick = 0;
+  const s = setup({ now: () => T + 60_000 * tick++ });
+  const runs = ["2026-08-05", "2026-11-25"].map((d, i) => run(i + 1, { created: `${d}T00:00:00Z` }));
+  serveRuns(s, () => runs, (from, to, n) => (Date.parse(to) - Date.parse(from) > 100 * 86_400_000 ? 1001 : n));
+  const live = await drain(s, { since: iso(T - 200 * 86_400_000) }, "live");
+  const through = live.flatMap((p) => p.items).filter((x) => x.table === "coverage_repo" && x.row?.["runs_through"]).map((x) => x.row?.["runs_through"]);
+  expect(through).toHaveLength(1);
+  // The first page of the scan asked up to a time before the later pages' clocks.
+  expect(Date.parse(String(through[0]))).toBeLessThan(T + 60_000 * (tick - 1));
+});
+
+test("a repo whose Actions can't be listed moves on without advancing its run coverage", async () => {
+  const s = setup();
+  s.gh.serve("/repos/o/r/actions/runs", () => {
+    throw new Error("unused");
+  });
+  s.gh.failures.push((req) => (req.url.includes("/actions/runs") ? { status: 403, headers: {}, body: JSON.stringify({ message: "Resource not accessible" }) } : undefined));
+  const live = await drain(s, { since: iso(T - 2 * 3_600_000) }, "live");
+  const merged = Object.assign({}, ...live.flatMap((p) => p.items.filter((x) => x.table === "coverage_repo").map((x) => x.row ?? {})));
+  expect(merged["runs_through"]).toBeUndefined();
+  expect(merged["commits_through"]).toBe(iso(T));
+});
+
+test("a page refreshes at most twenty unfinished runs and queues the rest behind them", async () => {
+  const s = setup();
+  const ids = Array.from({ length: 25 }, (_, i) => String(i + 1));
+  const asked: string[] = [];
+  for (const id of ids) {
+    s.gh.serve(`/repos/o/r/actions/runs/${id}`, () => {
+      asked.push(id);
+      return run(Number(id), { created: "2026-11-30T00:00:00Z", status: "in_progress" });
+    });
+  }
+  s.gh.serve("/repos/o/r/actions/runs", () => ({ workflow_runs: [] }));
+  s.seed({ runs_open: ids });
+  const p = await s.fetch({ since: iso(T - 3_600_000), page: "w|" }, "live");
+  expect(asked).toEqual(ids.slice(0, 20));
+  expect(p.state?.set?.["runs_open"]).toEqual([...ids.slice(20), ...ids.slice(0, 20)]);
 });
