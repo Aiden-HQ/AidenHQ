@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { WorkspaceId } from "../../kinds/index.ts";
 import type { Tx } from "../../store/index.ts";
-import type { Flow, Lifecycle } from "../contract.ts";
+import type { Churn, Flow, Lifecycle } from "../contract.ts";
 import { identifier, iso, Num } from "./common.ts";
 
 const Row = z.object({
@@ -215,8 +215,36 @@ export async function lifecycles(tx: Tx, ws: WorkspaceId, decls: JourneyDecl[], 
 }
 const stat = (xs: number[]) => ({ n: xs.length, medianMs: median(xs) });
 
+const ChurnRow = z.object({ kind: z.enum(["added", "rewritten"]), pr: z.string(), by_pr: z.string().nullable(), lines: z.number(), days: z.number().nullable(), merged_at: z.date() });
+const DAY = 86_400_000;
+
+/** Code churn from the churn pass's rows: the mature cohort is the PRs merged more than 30 days ago, so a share is never read off code too young to have been rewritten. */
+export async function churn(tx: Tx, ws: WorkspaceId, now: Date): Promise<Churn | null> {
+  const { rows } = await tx.query("select kind, pr, by_pr, lines, days, merged_at from core.flow_churn where workspace_id = $1", [ws]);
+  const all = rows.map((r) => ChurnRow.parse(r));
+  if (!all.length) return null;
+  const added = all.filter((r) => r.kind === "added");
+  const rewritten = all.filter((r) => r.kind === "rewritten");
+  const cohort = new Map(added.filter((a) => a.merged_at.getTime() <= now.getTime() - 30 * DAY).map((a) => [a.pr, a.lines]));
+  const base = [...cohort.values()].reduce((n, v) => n + v, 0);
+  const re = rewritten.filter((w) => cohort.has(w.pr) && (w.days ?? 0) <= 30).reduce((n, w) => n + w.lines, 0);
+  const byPr = new Map<string, { by: Set<string>; lines: number }>();
+  for (const w of rewritten) {
+    const c = byPr.get(w.pr) ?? { by: new Set<string>(), lines: 0 };
+    c.by.add(w.by_pr ?? "");
+    c.lines += w.lines;
+    byPr.set(w.pr, c);
+  }
+  return {
+    added: added.reduce((n, a) => n + a.lines, 0),
+    rewritten: rewritten.reduce((n, w) => n + w.lines, 0),
+    share30d: base ? re / base : null,
+    hotLines: [...byPr.values()].filter((c) => c.by.size >= 3).reduce((n, c) => n + c.lines, 0),
+  };
+}
+
 /** Journeys: the events of each task over the window, grouped by task, newest activity first; attempts and failures are the window's too. */
-export async function flow(tx: Tx, ws: WorkspaceId, o: { since: Date; limit: number; declared?: JourneyDecl[] }): Promise<Flow> {
+export async function flow(tx: Tx, ws: WorkspaceId, o: { since: Date; limit: number; declared?: JourneyDecl[]; now?: Date }): Promise<Flow> {
   const { rows } = await tx.query(
     `select t.id, t.number, t.title, t.status, g.key, g.name, min(l.at) as first, max(l.at) as last,
        (array_agg(json_build_object('at', l.at, 'kind', l.kind) order by l.position desc))[1:12] as events,
@@ -228,6 +256,7 @@ export async function flow(tx: Tx, ws: WorkspaceId, o: { since: Date; limit: num
   );
   return {
     lifecycles: await lifecycles(tx, ws, o.declared ?? [], o.since),
+    churn: await churn(tx, ws, o.now ?? new Date()),
     journeys: rows.map((x) => {
       const r = Row.parse(x);
       return {

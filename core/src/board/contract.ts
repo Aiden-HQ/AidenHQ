@@ -609,7 +609,10 @@ export const Lifecycle = z.object({
   ),
 });
 export type Lifecycle = z.infer<typeof Lifecycle>;
-export const Flow = z.object({ journeys: z.array(Journey), lifecycles: z.array(Lifecycle) });
+/** Code churn (docs/design/flow.md): of the lines of PRs merged more than 30 days ago, the share a later PR rewrote within 30 days (null while no PR is that old), and the lines of PRs rewritten by three or more different later PRs. */
+export const Churn = z.object({ added: z.number(), rewritten: z.number(), share30d: z.number().nullable(), hotLines: z.number() });
+export type Churn = z.infer<typeof Churn>;
+export const Flow = z.object({ journeys: z.array(Journey), lifecycles: z.array(Lifecycle), churn: Churn.nullable() });
 export type Flow = z.infer<typeof Flow>;
 
 // --- Trace ---

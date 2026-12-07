@@ -1,0 +1,104 @@
+import { readTool, z, type HostApi } from "@aidenhq/core-sdk";
+import { DEFAULT_CHURN_EXCLUDE, WINDOW_DAYS, churn, diffOf, type PrFile } from "./churn.ts";
+import { splitRepo, type GitHub } from "./client.ts";
+import { read, type Read } from "./tool.ts";
+
+// The churn pass (docs/design/flow.md). The change feed's merge events (and the code host's own merge) only queue the PR here
+// (`queueMerges`, a row each, nothing else on the delivery); the module's one-minute tick works the queue a few at a time within a time
+// budget (`churnTick`). A merge is counted by the module's own `flow_churn_merge` read, which a subscriber reaches through its `calls`
+// grant (`flow-churn`: a subscriber carries no credential). It reads the merge commit's files (the diff as it landed on the default
+// branch), keeps them for the churn window, and recounts the whole window in merge order, so a merge delivered out of order, or a
+// count a failure cut short, is put right by the next one. The counts go to Flow's table (`flow.churn`: they outlive the event log).
+// Not carried: legacy read the cache clone's first-parent log on a 15-minute poller, and so also counted merges the feed never reported.
+
+const PAGES = 30;
+// A merge whose files make more than this are not kept (no churn for it, said once): no machinery for a megabyte-scale diff.
+const DIFF_MAX = 4_000_000;
+const DAY = 86_400_000;
+const PER_TICK = 5;
+const TICK_BUDGET_MS = 12_000;
+const TRIES = 5;
+const Pull = z.looseObject({ merged_at: z.string().nullable(), merge_commit_sha: z.string().nullable(), base: z.looseObject({ ref: z.string(), repo: z.looseObject({ default_branch: z.string() }).nullable() }) });
+const Commit = z.looseObject({ files: z.array(z.looseObject({ filename: z.string(), status: z.string(), previous_filename: z.string().optional(), patch: z.string().optional() })).optional() });
+const Merge = z.object({ kind: z.string(), body: z.object({ resource: z.string(), data: z.looseObject({ number: z.number().int().optional(), merged: z.boolean().optional(), change: z.string().optional() }).optional() }) });
+
+/** The merges among delivered events: a feed close with `merged`, or the code host's own announced merge. */
+function mergesIn(events: unknown[]): { repo: string; number: number }[] {
+  const seen = new Set<string>();
+  return events.flatMap((v) => {
+    const e = Merge.safeParse(v);
+    const d = e.success ? e.data.body.data : undefined;
+    if (!e.success || d?.number === undefined) return [];
+    const merged = (e.data.kind === "pull_request.closed" && d.merged === true) || (e.data.kind === "codehost.pr_changed" && d.change === "merged");
+    const repo = e.data.body.resource.toLowerCase();
+    if (!merged || seen.has(`${repo}#${d.number}`)) return [];
+    seen.add(`${repo}#${d.number}`);
+    return [{ repo, number: d.number }];
+  });
+}
+
+/** The delivery's side: each merge in it is queued to be counted (nothing else is done on the delivery). */
+export async function queueMerges(events: unknown[], ctx: HostApi): Promise<void> {
+  for (const m of mergesIn(events)) await ctx.db.query("insert into churn_queue (repo, number) values ($1, $2) on conflict do nothing", [m.repo, m.number]);
+}
+
+/** The tick's side: a few queued merges counted within the time budget; a failure is logged and the merge tried again on a later tick, a few times. */
+export async function churnTick(ctx: HostApi): Promise<void> {
+  const until = Date.now() + TICK_BUDGET_MS;
+  const { rows } = await ctx.db.query("select repo, number from churn_queue where tries < $1 order by queued_at limit $2", [TRIES, PER_TICK]);
+  for (const r of rows) {
+    if (Date.now() >= until) return;
+    const repo = String(r.repo);
+    const number = Number(r.number);
+    try {
+      await readTool(ctx, "github", "flow_churn_merge", { repo, number });
+      await ctx.db.query("delete from churn_queue where repo = $1 and number = $2", [repo, number]);
+    } catch (e) {
+      await ctx.db.query("update churn_queue set tries = tries + 1 where repo = $1 and number = $2", [repo, number]);
+      console.error(`github: churn for ${repo}#${number} was not counted (try ${Number(r.tries ?? 0) + 1}): ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);
+    }
+  }
+}
+
+export const flowReads: Record<string, Read> = {
+  flow_churn_merge: read(
+    "Counts one merged pull request's code churn for Flow: its merge commit's files are read once and kept for the 30-day window, and the window is recounted. The module's own tick calls it through its own grant; it is idempotent.",
+    z.object({ repo: z.string().max(200), number: z.number().int().min(1) }),
+    async (a, { gh, ctx }) => {
+      const { owner, name } = splitRepo(a.repo);
+      return { counted: await churnMerge(`${owner}/${name}`.toLowerCase(), a.number, ctx, gh) };
+    },
+  ),
+};
+
+async function churnMerge(repo: string, number: number, ctx: HostApi, gh: GitHub): Promise<boolean> {
+  const pr = Pull.parse(await gh.get(`/repos/${repo}/pulls/${number}`));
+  // Only what landed on the default branch: a PR stacked on another branch's churn arrives with that branch's merge.
+  if (!pr.merged_at || !pr.merge_commit_sha || pr.base.ref !== pr.base.repo?.default_branch) return false;
+  const kept = await ctx.db.query("select 1 from churn_prs where repo = $1 and number = $2", [repo, number]);
+  if (!kept.rowCount) {
+    const files: PrFile[] = [];
+    for (let page = 1; page <= PAGES; page++) {
+      const got = Commit.parse(await gh.get(`/repos/${repo}/commits/${pr.merge_commit_sha}`, { per_page: 100, page })).files ?? [];
+      files.push(...got);
+      if (got.length < 100) break;
+    }
+    const diff = diffOf(files);
+    if (diff.length > DIFF_MAX) {
+      console.error(`github: ${repo}#${number}'s diff is over ${DIFF_MAX} bytes: its churn is not counted`);
+      return false;
+    }
+    await ctx.db.query("insert into churn_prs (repo, number, merged_at, diff) values ($1, $2, $3, $4) on conflict do nothing", [repo, number, new Date(pr.merged_at), diff]);
+  }
+  await ctx.db.query("delete from churn_prs where repo = $1 and merged_at < $2", [repo, new Date(Date.parse(pr.merged_at) - (WINDOW_DAYS + 1) * DAY)]);
+  const { rows } = await ctx.db.query("select number, merged_at, diff from churn_prs where repo = $1 order by merged_at, number", [repo]);
+  const id = (n: number) => `${repo}#${n}`;
+  const at = new Map(rows.map((r) => [id(Number(r.number)), new Date(String(r.merged_at)).toISOString()]));
+  const out = churn(rows.map((r) => ({ pr: id(Number(r.number)), mergedAt: at.get(id(Number(r.number))) ?? "", diff: String(r.diff) })), { windowDays: WINDOW_DAYS, exclude: DEFAULT_CHURN_EXCLUDE });
+  const counted = [
+    ...Object.entries(out.added).flatMap(([pr, lines]) => (lines && at.has(pr) ? [{ kind: "added" as const, pr, lines, merged_at: at.get(pr) ?? "" }] : [])),
+    ...out.rewritten.flatMap((r) => (at.has(r.by_pr) ? [{ kind: "rewritten" as const, pr: r.pr, by_pr: r.by_pr, lines: r.lines, days: r.days, merged_at: at.get(r.by_pr) ?? "" }] : [])),
+  ];
+  for (let i = 0; i < counted.length; i += 500) await ctx.host("flow.churn", { rows: counted.slice(i, i + 500) });
+  return true;
+}

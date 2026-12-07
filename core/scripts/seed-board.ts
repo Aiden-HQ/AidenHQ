@@ -145,6 +145,11 @@ export async function seedBoard(w: World, state: State, post: Post, stop: AbortS
   await w.q("update core.workspaces set onboarded_at = now() where id = $1", [w.ws]);
   // The model provider is connected in the full state, so Get started reads as done (the fresh state shows it).
   await w.q("update core.connections set status = 'connected', last_ok_at = now(), connected_at = now() where workspace_id = $1 and name = 'openrouter'", [w.ws]);
+  // Flow: the churn the github module's pass counted for a PR merged 41 days ago, and three later PRs that rewrote part of it.
+  const churn = (kind: string, prNo: number, byPr: number | null, lines: number, days: number | null, ago: number) =>
+    w.q("insert into core.flow_churn (workspace_id, key, kind, pr, by_pr, lines, days, merged_at) values ($1, $2, $3, $4, $5, $6, $7, now() - $8 * interval '1 day')", [w.ws, `${kind}:${prNo}:${byPr ?? ""}`, kind, `acme/api#${prNo}`, byPr === null ? null : `acme/api#${byPr}`, lines, days, ago]);
+  await churn("added", 412, null, 120, null, 41);
+  for (const by of [413, 414, 415]) await churn("rewritten", 412, by, 12, 9, 2);
   await mark("github", "needs_connect", new Date(Date.now() - 2 * 86_400_000).toISOString());
   await mark("slack", "connected", new Date().toISOString());
   // The apps platform's own connection is a dev-loop stand-in with no sign-in: connected, so no tile asks for one.

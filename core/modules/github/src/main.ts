@@ -1,4 +1,5 @@
 import { defineModule, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
+import { churnTick, flowReads, queueMerges } from "./churn-pass.ts";
 import { checkerReads, checkerWrites } from "./checker.ts";
 import { client, GITHUB, Refused, type Api } from "./client.ts";
 import { codehostReads, codehostWrites, proveWrite, publishFacts, recordDelivered } from "./codehost.ts";
@@ -28,7 +29,7 @@ const LINK = "github_report_link";
 
 // `rates`: the worker's one record of GitHub's budgets, shared with the source (a test passes its own).
 export function github(api: Api, rates: Rates = shared): ModuleDef {
-  const reads: Record<string, Read> = { ...coreReads, ...productReads, ...maintainerReads, ...codehostReads, ...upkeepReads, ...repairReads, ...setupReads, ...waitReads };
+  const reads: Record<string, Read> = { ...coreReads, ...productReads, ...maintainerReads, ...codehostReads, ...upkeepReads, ...repairReads, ...setupReads, ...waitReads, ...flowReads };
   const writes: Record<string, Write> = { ...coreWrites, ...productWrites, ...maintainerWrites, ...statusWrites, ...codehostWrites, ...upkeepWrites, ...repairWrites, ...setupWrites };
   const ctxOf = (ctx: HostApi): Ctx => ({ gh: client(ctx, api, rates), ctx });
   // A refusal is the agent's to read; GitHub's own errors pass through with their status in the words.
@@ -58,10 +59,15 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       // The github source (source-op.ts): decl, scopes, start, fetch.
       source: sourceOp,
       // `subscriber:github.on_wait`: the feed's closes and default-branch pushes end the waits `github_wait` armed (waits.ts); `on_deploy`: a settled deploy wakes the deployed waits (deploys.ts).
-      subscriber: (rest, input, ctx) => {
+      subscriber: async (rest, input, ctx) => {
         if (rest === "github.on_deploy" || rest === "on_deploy") return onDeploy(input, ctx);
         if (rest !== "github.on_wait" && rest !== "on_wait") throw new Error(`github has no subscriber ${rest}`);
-        return onWait(input, ctx);
+        const events = z.object({ events: z.array(z.unknown()) }).parse(input).events;
+        // The merges among them are only queued for churn here; the tick counts them (churn-pass.ts), off the waits' path.
+        await queueMerges(events, ctx);
+        const out = await onWait(input, ctx);
+        if (events.some((e) => z.object({ kind: z.literal("github.tick") }).safeParse(e).success)) await churnTick(ctx);
+        return out;
       },
       codehost: (rest, input, ctx) => {
         if (rest !== "facts") throw new Error(`github answers no codehost:${rest}`);
