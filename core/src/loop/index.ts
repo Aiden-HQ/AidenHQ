@@ -15,3 +15,5 @@ export { NO_REPLY, parse, type Parsed, type Planned } from "./parse.ts";
 export { createStream, type StreamBus, type StreamEvent } from "./stream.ts";
 export { coreTools, installLocalTools, isLocalCore, offeredCore } from "./tools.ts";
 export { createReviewer, MALICE_CODES } from "./review.ts";
+export { codexCalls, codexTools, RunState, type CodexCallsDeps } from "./codex-tools.ts";
+export { runCall, type CallOutcome, type DispatchDeps } from "./dispatch.ts";

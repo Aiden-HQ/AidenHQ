@@ -14,7 +14,7 @@ import { cap, fence, head, stripHidden } from "./fence.ts";
 import type { Prompts } from "./prompts.ts";
 import type { Facts, ToolView } from "./render.ts";
 import { billedTurn } from "./billing.ts";
-import { coreTool, error, Num, ok, refOf, stale, taskByNumber, type CoreResult, type CoreTool, type CoreToolView, type ToolEnv } from "./core-kit.ts";
+import { coreTool, error, formMarker, Num, ok, Questions, refOf, stale, taskByNumber, type CoreResult, type CoreTool, type CoreToolView, type ToolEnv } from "./core-kit.ts";
 import { TASK_TOOLS } from "./task-tools.ts";
 
 export { refOf, type BilledCall, type Status, type ToolEnv } from "./core-kit.ts";
@@ -46,7 +46,7 @@ const ATTACHMENT_PAGE = 8_000;
 const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   task_create: coreTool({
     access: "write", fenced: false,
-    text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. `markers` (such as source:<conversation>) let a later run find it with task_search. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none.",
+    text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. `markers` (such as source:<conversation>) let a later run find it with task_search. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none. The task is filed as a child of this one; `parent` (a task number) files it under another of your tasks instead, such as the original task a check-in looks after.",
     schema: z.object({
       title: z.string().min(1).max(200),
       body: z.string().max(20_000).optional(),
@@ -54,8 +54,17 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       project: z.string().optional(),
       markers: z.array(z.string().min(1).max(300)).max(10).optional(),
       priority: z.enum(PRIORITIES).optional(),
+      parent: Num.optional(),
     }),
     run: async ({ e, a, store, ws, name }, p) => {
+      // As in legacy: the parent is this run's task or one assigned to the caller, never someone else's.
+      let parent: TaskId | undefined;
+      if (p.parent !== undefined) {
+        const t = (await store.tx((tx) => tx.query("select id, assignee_agent_id from core.tasks where workspace_id = $1 and number = $2", [ws, p.parent]))).rows[0];
+        if (!t) return error("unknown_task", `no task #${p.parent}`);
+        if (t.id !== a.task && t.assignee_agent_id !== a.agent) return error("parent_not_yours", "parent must be this task or a task assigned to you");
+        parent = TaskId.parse(t.id);
+      }
       let assignee: { agent: AgentId } | { user: UserId };
       if (p.assignee === "owner") {
         const { rows } = await store.tx((tx) => tx.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null order by id limit 1", [ws]));
@@ -66,7 +75,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
         if (!id) return error("unknown_agent", `no enabled agent with key ${p.assignee.agent.slice(0, 60)}; core__team lists them`);
         assignee = { agent: id };
       }
-      const id = await a.createTask(name, { title: p.title, needsRequest: true, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}) });
+      const id = await a.createTask(name, { title: p.title, needsRequest: true, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(parent ? { parent } : {}) });
       e.counters.created++;
       const n = await numberOf(store, ws, id);
       // Work filed from the chat gets a check of its own half an hour later; owner messages never run it early.
@@ -168,15 +177,11 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
     access: "write", fenced: false,
     text: "Ask whoever decides this task a question, and wait for the answer. Offer `questions` with options (recommended first) when the answer is a choice: the owner taps one.",
     // `questions`: choices the owner can answer with one tap (recommended option first); they may always answer in their own words.
-    schema: z.object({
-      question: z.string().min(1).max(4_000),
-      questions: z.array(z.object({ question: z.string().min(1).max(300), options: z.array(z.string().min(1).max(100)).min(1).max(5), multi: z.boolean().optional() })).min(1).max(4).optional(),
-    }),
+    schema: z.object({ question: z.string().min(1).max(4_000), questions: Questions.optional() }),
     run: async ({ a, name }, p) => {
-      // The choices ride on the question as the Board's form marker, kept to one line and unable to close the comment early.
-      const form = p.questions ? `\n<!-- aidenhq-questions:${JSON.stringify(p.questions).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->` : "";
-      const r = await a.ask(name, `${p.question}${form}`);
-      return ok(r === "expired" ? "No answer came before the question expired." : `The answer${r.operator ? ", posted for the owner by their operator" : ""}:\n${fence(r.reply, "answer")}`);
+      const r = await a.ask(name, `${p.question}${formMarker(p.questions)}`);
+      return ok(r === "expired" ? "No answer came before the question expired." : `The answer${r.operator ? ", posted for the owner by their operator" : ""}:
+${fence(r.reply, "answer")}`);
     },
   }),
   task_list: coreTool({

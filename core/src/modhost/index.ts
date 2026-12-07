@@ -17,6 +17,7 @@ import { createMcp } from "./mcp.ts";
 import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { readOrganisations, sharedApp, type OrgEntry } from "./organisations.ts";
+import { catalogue, type Facts } from "./suggest.ts";
 import { tooShort } from "./redact.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, rezoneRoutines, type Seed } from "./declarations.ts";
@@ -64,6 +65,7 @@ export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route,
 export { KERNEL_DIGEST, loadModules, notReadOnly, seedKernelModule } from "./registry.ts";
 export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, placeLocal, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner, type IsolatedRun, type Sandbox } from "./sandbox.ts";
+export { catalogue, suggestions, type Facts, type Suggestion } from "./suggest.ts";
 export { consentOf, type Consent, type ConsentLine } from "./consent.ts";
 export { asEnv, connectedValue, moduleServices, ownServiceUrl, SERVICE_CORE_SETTINGS, serviceSettings } from "./services.ts";
 export { mountSignin, signins, type Signin } from "./signin.ts";
@@ -152,6 +154,8 @@ export type ModuleHost = {
   secretSaved(module: string, name: string): boolean;
   // The organisations catalogue (`organisations.json` beside the official modules) as the loaded modules resolve it.
   organisations(): OrgEntry[];
+  // The official catalogue's manifests (the folder the product ships), read once: what the Library's suggestions choose from.
+  catalogue(): Facts[];
   // An organisation's shared values over the owner's own, all or nothing: `set` keeps the owner's value aside the first
   // time; `unset` puts it back (one the owner pasted since stays). A failed write restores everything it touched.
   shareSecrets(set: { module: string; secret: string; value: string }[], unset: { module: string; secret: string }[]): Promise<{ ok: true } | Refusal>;
@@ -320,6 +324,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           tier: r.tier === "local" ? ("local" as const) : ("third-party" as const),
           refused: "its pinned source can't be fetched: this install has no module fetch configured",
         }));
+  let shipped: Facts[] | undefined;
   // Where modules are read from now: the folders, with every enabled module's saved pin ahead of them.
   const dirsNow = async (): Promise<ModuleDirs> => ({ ...o.dirs, pinned: [...(await pinnedNow()), ...(o.dirs.pinned ?? [])] });
   const bundles = { lib, out: join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname };
@@ -798,6 +803,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
     secretSaved: (module, name) => (o.vault.get(`secrets/${module}/${name}`) ?? "") !== "",
     organisations: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()),
+    catalogue: () => (shipped ??= catalogue(o.dirs.official)),
     async shareSecrets(set, unset) {
       for (const c of [...set, ...unset]) {
         const m = registry.modules.get(c.module);

@@ -228,7 +228,12 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
   const parent = r.parent_id ? await tx.query("select id, number, title from core.tasks where workspace_id = $1 and id = $2", [i.ws, r.parent_id]) : undefined;
   const kids = await tx.query("select id, number, title, status from core.tasks where workspace_id = $1 and parent_id = $2 order by number", [i.ws, id]);
   const merged = r.merged_into ? await tx.query("select id, number, title from core.tasks where workspace_id = $1 and id = $2", [i.ws, r.merged_into]) : undefined;
-  const attempts = await tx.query("select a.id, g.name, a.state, a.started_at, a.ended_at, a.why from core.attempts a join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id where a.workspace_id = $1 and a.task_id = $2 order by a.started_at desc limit 20", [i.ws, id]);
+  const attempts = await tx.query("select a.id, g.name, a.state, a.started_at, a.ended_at, a.why, a.waiting from core.attempts a join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id where a.workspace_id = $1 and a.task_id = $2 order by a.started_at desc limit 20", [i.ws, id]);
+  // A live run sleeping off a provider plan limit says so, from its own wait record (a chat shows it instead of "is working").
+  const modelPaused = attempts.rows
+    .map((a) => z.object({ kind: z.string(), pause: z.object({ kind: z.literal("model"), state: z.enum(["quota", "auth"]), message: z.string() }).optional() }).nullable().catch(null).parse(a.waiting))
+    .find((w) => w?.kind === "timer" && w.pause)?.pause;
+  const modelPausedOut = modelPaused ? { state: modelPaused.state, message: modelPaused.message.slice(0, 300) } : null;
   const chat = await tx.query(
     `select g.key, g.name, t.settled_at is not null as settled, o.id as of_id, o.number as of_number, o.title as of_title from core.tasks t
      left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.chat_agent left join core.tasks o on o.workspace_id = t.workspace_id and o.id = t.aside_of
@@ -261,6 +266,7 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
     chat: c0.key !== null && c0.name !== null ? { agent: { key: c0.key, name: c0.name }, settled: c0.settled } : null,
     aside: side.rows[0] ? ref(side.rows[0]) : null,
     asideOf: c0.of_id !== null && c0.of_number !== null && c0.of_title !== null ? { id: c0.of_id, identifier: identifier(c0.of_number), title: c0.of_title } : null,
+    modelPaused: modelPausedOut,
     lines: [],
   };
 }

@@ -202,6 +202,26 @@ test("unknown tool name is refused, not run", async () => {
   expect(String(inputOf(w.bodies()[1]).find((i) => i["type"] === "function_call_output")?.["output"])).toStartWith("error: unknown_tool");
 });
 
+test("a plan-limit pause rides the attempt's own wait record, so the chat says why it waits", async () => {
+  // A long pause: the test watches the attempt's wait record while the run sleeps, then lets it resume.
+  w = await loopWorld({ pauseMs: 4_000 });
+  const agent = await w.agent("a");
+  const quota = { status: 402, body: JSON.stringify({ error: { message: "Insufficient credits" } }) };
+  w.or.reply(quota, { events: answer("back") });
+  const task = await w.task(agent, { title: "one" });
+  const waiting = await until("the attempt sleeps off the plan limit", async () => {
+    const rows = (await w!.q("select waiting from core.attempts where task_id = $1 and state = 'running'", [task])) as { waiting: { pause?: { state: string; message: string } } | null }[];
+    return rows.find((r) => r.waiting?.pause)?.waiting;
+  });
+  // The same record the board reads: the kind, and the provider's words (never "is working" without a reason).
+  expect(waiting?.pause?.state).toBe("quota");
+  expect(waiting?.pause?.message).toContain("Insufficient credits");
+  await w.settled(task);
+  expect((await w.comments(task)).map((c) => c.body)).toEqual(["back"]);
+  // The record is cleared on resume.
+  expect(((await w.q("select waiting from core.attempts where task_id = $1", [task])) as { waiting: unknown }[])[0]?.waiting).toBeNull();
+});
+
 test("quota pauses and resumes the same attempt", async () => {
   w = await loopWorld({ pauseMs: 300 });
   const agent = await w.agent("a");
