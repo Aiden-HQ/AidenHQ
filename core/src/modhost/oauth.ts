@@ -19,9 +19,14 @@ import type { NetPolicy } from "./netpolicy.ts";
 // only https endpoints, metadata whose issuer names itself, and a resource on the MCP server's own origin.
 
 export class SignInError extends Error {}
+/** The vendor's token endpoint is down (a 502, 503, 504 or no answer): the grant is fine, so the sign-in is never expired. */
+export class SignInUnavailable extends SignInError {}
 
 const TIMEOUT_MS = 15_000;
 const MAX_BYTES = 1024 * 1024;
+// A refresh the vendor can't answer (its token endpoint is having an outage) is tried again after these waits, 3 tries in all.
+const REFRESH_RETRY_MS = [300, 900];
+const UNAVAILABLE = new Set([502, 503, 504]);
 
 // The token file (`connections/<connection>/<account>.json`): the pair, and what it is bound to. A refresh answer
 // updates the pair and never the binding or where the next refresh goes.
@@ -55,7 +60,9 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 const sameIssuer = (a: string, b: string) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
 const Obj = z.record(z.string(), z.unknown());
 
-type OAuthNet = { net: NetPolicy };
+// `vendor`: the name an outage's message uses (the connection's title, the module's title, else its name).
+// `wait`: how a retry waits (tests pass a no-wait).
+type OAuthNet = { net: NetPolicy; vendor?: string; wait?: (ms: number) => Promise<void> };
 
 // An endpoint a credential may go to: https, or plain http where the net policy allows it (a test's fake vendor).
 const secureUrl = (net: NetPolicy, u: string): boolean => {
@@ -274,7 +281,8 @@ export async function exchange(d: OAuthNet, tokenEndpoint: string, o: { code: st
 }
 
 // A refresh: the new pair, `refused` when the vendor said the grant is dead (the owner must connect again), or a throw
-// for a failure that may pass (a 5xx, a rate limit, a timeout, an answer that fails to parse).
+// for a failure that may pass (a 5xx, a rate limit, an answer that fails to parse). A token endpoint that is down (502,
+// 503, 504 or no answer) is retried a few times, then reported as `SignInUnavailable`.
 export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_user"): Promise<Pair | { refused: string }> {
   if (!canRefresh(t)) return { refused: "the sign-in has no refresh token" };
   // A refresh token goes only to an https token endpoint (one saved before this check included).
@@ -282,9 +290,20 @@ export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_use
   const form = new URLSearchParams({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: t.client_id });
   if (t.client_secret) form.set("client_secret", t.client_secret);
   if (t.resource) form.set("resource", t.resource);
-  const r = await tokenRequest(d, t.token_endpoint, form).catch(() => undefined);
-  // No answer, a 5xx or a rate limit may pass: none says the grant was revoked.
-  if (!r || r.status === 0 || r.status >= 500 || r.status === 429) throw new SignInError(`the token endpoint answered ${r?.status || "nothing"}`);
+  const wait = d.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const vendor = d.vendor ?? "the vendor";
+  const answered = async (): Promise<{ status: number; body: Record<string, unknown> | undefined }> => {
+    for (let tries = 1; ; tries++) {
+      const r = await tokenRequest(d, t.token_endpoint, form).catch(() => undefined);
+      if (r && r.status !== 0 && !UNAVAILABLE.has(r.status)) return r;
+      const delay = REFRESH_RETRY_MS[tries - 1];
+      if (delay === undefined) throw new SignInUnavailable(`${vendor} is unavailable: its token endpoint ${r && r.status !== 0 ? `answered ${r.status}` : "did not answer"} after ${tries} tries`);
+      await wait(delay);
+    }
+  };
+  const r = await answered();
+  // A 5xx or a rate limit may pass: neither says the grant was revoked.
+  if (r.status >= 500 || r.status === 429) throw new SignInError(`the token endpoint answered ${r.status}`);
   // Any other non-2xx (a 4xx refusal, a 3xx redirect never followed) is the vendor saying no: the owner must connect again.
   if (r.status < 200 || r.status >= 300) {
     const said = r.body ? refusal(r.status, r.body) : undefined;

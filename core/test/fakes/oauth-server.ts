@@ -19,13 +19,18 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
   // `redirect`: the token endpoint answers a same-origin 307, which a client must not follow.
   // `clientSecret`: the code exchange must carry exactly this secret (in the body or as Basic auth), else invalid_client.
   // `tokenBody`: the token endpoint answers 200 with this raw text instead of a token.
-  const cfg: { expiresIn: number; revoked: boolean; redirect: boolean; revokeStatus: number; clientSecret?: string; tokenBody?: string; hold?: Promise<void> } = { expiresIn: o.expiresIn ?? 3600, revoked: false, redirect: false, revokeStatus: 200 };
+  // `failRefresh`: the next N refresh calls answer `failStatus` (a token endpoint outage), then a refresh succeeds.
+  // `rateLimit`: every refresh answers 429.
+  const cfg: { expiresIn: number; revoked: boolean; redirect: boolean; revokeStatus: number; clientSecret?: string; tokenBody?: string; hold?: Promise<void>; failRefresh: number; failStatus: number; rateLimit: boolean } = { expiresIn: o.expiresIn ?? 3600, revoked: false, redirect: false, revokeStatus: 200, failRefresh: 0, failStatus: 502, rateLimit: false };
   let n = 0;
-  const issue = (client: string) => {
+  const pair = (client: string) => {
     n += 1;
     const refresh = `rt-${n}-${randomBytes(4).toString("hex")}`;
     refreshes.set(refresh, client);
-    const token = { access_token: `at-${n}`, refresh_token: refresh, ...(o.noTokenType ? {} : { token_type: "Bearer" }), expires_in: cfg.expiresIn, scope: "read" };
+    return { access_token: `at-${n}`, refresh_token: refresh, ...(o.noTokenType ? {} : { token_type: "Bearer" }), expires_in: cfg.expiresIn, scope: "read" };
+  };
+  const issue = (client: string) => {
+    const token = pair(client);
     // Slack's dialect: the user's token nested under authed_user.
     return o.nested ? { ok: true, authed_user: token } : token;
   };
@@ -99,6 +104,11 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
           }
           if (grant === "refresh_token") {
             stats.refresh += 1;
+            if (cfg.rateLimit) return json({ error: "slow_down" }, 429);
+            if (cfg.failRefresh > 0) {
+              cfg.failRefresh -= 1;
+              return new Response("bad gateway", { status: cfg.failStatus });
+            }
             await cfg.hold;
             const rt = form?.get("refresh_token") ?? "";
             const client = refreshes.get(rt);
@@ -126,6 +136,8 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
     base: `http://127.0.0.1:${port}`,
     stats,
     cfg,
+    // A refresh token the vendor would accept, without a browser sign-in.
+    seed: (client = "client-test") => pair(client),
     approve(user: string) {
       for (const d of devices.values()) if (d.user === user) d.approved = true;
     },

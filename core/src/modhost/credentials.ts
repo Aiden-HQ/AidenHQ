@@ -8,7 +8,7 @@ import type { Credentials } from "./host-api.ts";
 import type { Vault } from "./moddb.ts";
 import { entryField, entryKeys } from "./secret-maps.ts";
 import type { NetPolicy } from "./netpolicy.ts";
-import { refresh, StoredToken } from "./oauth.ts";
+import { refresh, SignInUnavailable, StoredToken } from "./oauth.ts";
 import { tooShort } from "./redact.ts";
 import { hasSettingRef, type Registry } from "./registry.ts";
 import { reportStatus } from "./status.ts";
@@ -52,10 +52,15 @@ const lockKey = (ws: WorkspaceId, ...parts: string[]) => `core.credentials:${ws}
 const lock = (tx: Tx, key: string) => tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [key]);
 const Row = z.object({ account: z.string(), is_default: z.boolean() });
 
-export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault; registry: Registry; net: NetPolicy; held?: () => boolean }): CredentialStore {
+export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault; registry: Registry; net: NetPolicy; held?: () => boolean; wait?: (ms: number) => Promise<void> }): CredentialStore {
   const tokenPath = (connection: string, account: string) => `${connectionDir(d.ws, connection)}/${account}.json`;
   const connOf = (connection: string): Connection | undefined => d.registry.ownerOf(connection)?.manifest.connections?.[connection];
   const authOf = (c: Connection) => (c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none");
+  // What an outage is called: the connection's own title, else its module's, else the module's name.
+  const vendorOf = (connection: string): string => {
+    const m = d.registry.ownerOf(connection);
+    return connOf(connection)?.title ?? m?.manifest.title ?? m?.name ?? connection;
+  };
   // The connection whose sign-in a connection uses: its own, or the sibling its `auth: { credential }` names.
   const lender = (connection: string): string => {
     const c = connOf(connection);
@@ -170,11 +175,13 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         try {
           const decl = connOf(connection)?.transport;
           const oauth = decl && (decl.kind === "mcp" || decl.kind === "http") && typeof decl.auth === "object" && "oauth" in decl.auth ? decl.auth.oauth : undefined;
-          next = await refresh({ net: d.net }, t, oauth?.token_in);
+          next = await refresh({ net: d.net, vendor: vendorOf(connection), ...(d.wait ? { wait: d.wait } : {}) }, t, oauth?.token_in);
         } catch (err) {
-          // A vendor failure that may pass (a 5xx, a timeout) leaves the sign-in alone; a token not yet expired is used.
-          console.error(`credentials: refreshing ${connection}/${account} failed: ${err instanceof Error ? err.message : String(err)}`);
-          return t.expires_at > Date.now() ? t : undefined;
+          // A vendor outage leaves the sign-in alone and is passed on; a token not yet expired is used meanwhile.
+          if (!(err instanceof SignInUnavailable)) console.error(`credentials: refreshing ${connection}/${account} failed: ${err instanceof Error ? err.message : String(err)}`);
+          if (t.expires_at > Date.now()) return t;
+          if (err instanceof SignInUnavailable) throw err;
+          return undefined;
         }
         if ("refused" in next) {
           await lapsed(connection, account, tx);

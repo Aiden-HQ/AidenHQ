@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
 import type { Credentials } from "./host-api.ts";
+import { SignInUnavailable } from "./oauth.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { hasSettingRef } from "./registry.ts";
@@ -245,10 +246,12 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         // The lookup (a refresh, perhaps) is held to the call's deadline and end like the exchange itself.
         const h = await bounded(
           d.credentials.headers({ connection, account }).catch((err: unknown) => {
-            console.error(`modhost: the credential of ${connection} could not be had`, err);
-            return undefined;
+            if (!(err instanceof SignInUnavailable)) console.error(`modhost: the credential of ${connection} could not be had`, err);
+            return err instanceof SignInUnavailable ? err : undefined;
           }),
         );
+        // An outage is the vendor's, not a missing sign-in: say so instead of sending the owner to reconnect.
+        if (h instanceof SignInUnavailable) return { kind: "not_sent", why: h.message };
         if (!h) return { kind: "not_sent", why: `${connection} has no credential for account ${account}: connect it in Settings → Connections` };
         auth = h;
       }

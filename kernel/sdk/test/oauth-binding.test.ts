@@ -10,20 +10,46 @@ const tmp = () => mkdtempSync(join(tmpdir(), "oauth-binding-"));
 const MCP = "https://mcp.acme.example/mcp";
 const REDIRECT = "http://localhost:3121/acme/callback";
 
-/** A vendor whose metadata a test may bend: PRM at the MCP origin, AS metadata and a token endpoint on auth.acme.example. */
-function vendor(bend: { issuer?: string | null; authorize?: string; resource?: string; refresh?: Record<string, unknown> } = {}) {
+/** A vendor whose metadata a test may bend: PRM at the MCP origin, AS metadata and a token endpoint on auth.acme.example.
+ *  `failFirst` makes the next N token calls answer 502 before a token; `alwaysDown` answers every token call 502. */
+function vendor(bend: { issuer?: string | null; authorize?: string; resource?: string; refresh?: Record<string, unknown>; begin?: { failFirst?: number; alwaysDown?: boolean } } = {}) {
+  let failing = bend.begin?.failFirst ?? 0;
   return (async (url: string) => {
     if (url === MCP) return new Response("", { status: 401 });
     if (url.startsWith("https://mcp.acme.example/.well-known/oauth-protected-resource")) return Response.json({ resource: bend.resource ?? MCP, authorization_servers: ["https://auth.acme.example"] });
     if (url === "https://auth.acme.example/.well-known/oauth-authorization-server")
       return Response.json({ ...(bend.issuer === null ? {} : { issuer: bend.issuer ?? "https://auth.acme.example" }), authorization_endpoint: bend.authorize ?? "https://auth.acme.example/authorize", token_endpoint: "https://auth.acme.example/token", registration_endpoint: "https://auth.acme.example/register", scopes_supported: ["read"] });
     if (url === "https://auth.acme.example/register") return Response.json({ client_id: "c-1" });
-    if (url === "https://auth.acme.example/token") return Response.json({ access_token: "at-1", refresh_token: "rt-1", expires_in: 3600, ...bend.refresh });
+    if (url === "https://auth.acme.example/token") {
+      if (bend.begin?.alwaysDown) return new Response("bad gateway", { status: 502 });
+      if (failing > 0) {
+        failing -= 1;
+        return new Response("bad gateway", { status: 502 });
+      }
+      return Response.json({ access_token: "at-1", refresh_token: "rt-1", expires_in: 3600, ...bend.refresh });
+    }
     return new Response("", { status: 404 });
   }) as unknown as typeof fetch;
 }
 
 describe("oauth binding", () => {
+  it("a 502 twice then a 200 refreshes; a persistent 502 reads '<vendor> is unavailable'", async () => {
+    const waits: number[] = [];
+    const wait = async (ms: number) => void waits.push(ms);
+    // A saved token due for refresh; the token endpoint 502s twice before it answers.
+    const dir = tmp();
+    writeFileSync(join(dir, "token.json"), JSON.stringify({ access_token: "old", refresh_token: "rt-1", expires_at: Date.now() - 1, client_id: "c-1", token_endpoint: "https://auth.acme.example/token", endpoint: MCP, resource: MCP }));
+    const up = oauth({ name: "Acme", mcpUrl: MCP, stateDir: dir, fetchImpl: vendor({ begin: { failFirst: 2 } }), wait });
+    expect(await up.headers()).toMatchObject({ authorization: "Bearer at-1" });
+    expect(waits).toEqual([300, 900]);
+    // Every try down: the call ends with the vendor's sentence, not a reconnect.
+    const down = tmp();
+    writeFileSync(join(down, "token.json"), JSON.stringify({ access_token: "old", refresh_token: "rt-2", expires_at: Date.now() - 1, client_id: "c-1", token_endpoint: "https://auth.acme.example/token", endpoint: MCP, resource: MCP }));
+    const unavailable = oauth({ name: "Acme", mcpUrl: MCP, stateDir: down, fetchImpl: vendor({ begin: { alwaysDown: true } }), wait: async () => {} });
+    await expect(unavailable.headers()).rejects.toThrow("Acme is unavailable: its token endpoint answered 502 after 3 tries");
+    expect(unavailable.status().state).not.toBe("expired");
+  });
+
   it("a token is bound to its resource and tenant", async () => {
     const dir = tmp();
     const opts = { name: "Acme", mcpUrl: MCP, stateDir: dir, headers: { "x-stack": "a" }, fetchImpl: vendor() };

@@ -102,7 +102,7 @@ export interface OAuthOptions {
   accepts?: (accessToken: string) => Promise<boolean>;
   /** How often an expired mark re-asks `accepts` (default 30 s). */
   healMs?: number;
-  /** How a device sign-in waits between polls (tests: no wait). */
+  /** How a device sign-in waits between polls and a refresh between tries (tests: no wait). */
   wait?: (ms: number) => Promise<void>;
   /** Where the token lives (default: token.json in `stateDir`): a connection with several accounts keeps one per account. */
   store?: TokenStore;
@@ -171,6 +171,8 @@ interface Endpoints {
 }
 
 const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/[\w/-]*$/;
+const VENDOR_DOWN = new Set([502, 503, 504]);
+const RETRY_WAITS = [300, 900];
 export function redirectAllowed(redirectUri: string, boardUrl = process.env.BOARD_URL ?? ""): boolean {
   if (LOOPBACK.test(redirectUri)) return true;
   const board = URL.canParse(boardUrl) ? new URL(boardUrl) : undefined;
@@ -333,7 +335,16 @@ export function oauth(o: OAuthOptions): Auth {
     const secret = t.client_secret ?? o.client?.()?.secret;
     if (secret) body.set("client_secret", secret);
     if (t.resource) body.set("resource", t.resource);
-    const res = await fetchImpl(endpoint, { method: "POST", body, redirect: "error", headers: { accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
+    // A token endpoint that is down (502, 503, 504 or no answer) is retried a few times, then named as unavailable.
+    const res = await (async (): Promise<Response> => {
+      for (let tries = 1; ; tries++) {
+        const r = await fetchImpl(endpoint, { method: "POST", body, redirect: "error", headers: { accept: "application/json" }, signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
+        if (r && !VENDOR_DOWN.has(r.status)) return r;
+        const delay = RETRY_WAITS[tries - 1];
+        if (delay === undefined) throw new AuthError(`${o.name} is unavailable: its token endpoint ${r ? `answered ${r.status}` : "did not answer"} after ${tries} tries`);
+        await wait(delay);
+      }
+    })();
     const answer = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     // A reconnect saved a newer grant while this refresh was in flight: its answer, good or bad, is stale.
     if (token() !== t) return token()!;
