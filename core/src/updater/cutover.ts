@@ -302,6 +302,9 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
       },
       exposure: async () => {
         const mode = await legacy.exposureMode();
+        // Legacy served its tailnet board through `tailscale serve` (443 to the old board): retired first, so the board is only ever
+        // reached through the new route, or not at all.
+        if (mode === "tailscale") await legacy.retireServe();
         if ((mode !== "tailscale" && mode !== "public") || w.expo.read().mode !== "local") return;
         const next = await install.exposure.resolve(mode, undefined);
         const r = await install.exposure.switch(w.expo.read(), next);
@@ -310,7 +313,6 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
     });
     const store = cutoverStore(STATE_DIR);
     if (o.dryRun) return (await cutoverDryRun({ legacy, core, store, say }, root, (await verified()).manifest)).length ? 1 : 0;
-    const connections = o.connections ? Connections.parse(JSON.parse(readFileSync(o.connections, "utf8"))) : undefined;
     mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
     const end = await withLock(STATE_DIR, async () => {
       // A resume or a rollback runs on the release it recorded, without GitHub: legacy may be frozen and the network away.
@@ -321,7 +323,9 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
         if (!cur) throw new Refused("no cutover is recorded: there is nothing to roll back");
         return cutover(deps, root, { release: cur.to, manifestSha256: cur.manifestSha256, rollback: o.rollback });
       }
-      if (!connections) throw new Refused("a new cutover needs --connections <file>: each legacy event connection's new source and account");
+      // Only a new attempt reads the file: a resume or a rollback never needs it (it may be gone by then).
+      if (!o.connections) throw new Refused("a new cutover needs --connections <file>: each legacy event connection's new source and account");
+      const connections = Connections.parse(JSON.parse(readFileSync(o.connections, "utf8")));
       const v = await verified();
       return cutover(deps, root, { release: v.manifest, manifestSha256: v.sha256, ...(o.owner ? { owner: o.owner } : {}), connections, rollback: false });
     });

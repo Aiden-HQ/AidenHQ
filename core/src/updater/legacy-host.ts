@@ -13,8 +13,9 @@ export const FreezeStatus = z.object({ frozen: z.boolean(), running_jobs: z.numb
 export type FreezeStatus = z.infer<typeof FreezeStatus>;
 export type LegacyRecord = { units: LegacyUnit[]; containers: LegacyContainer[] };
 /** What a one-shot on the release image mounts read-only, and the user it runs as: the checkout's owner, who can read every legacy
- * store and file (the new core's uid cannot). `instance` is `AIDENHQ_INSTANCE_DIR` from legacy's `.env`; `logs` the runner's job logs. */
-export type LegacyMounts = { root: string; uid: number; gid: number; instance: string | null; logs: string | null };
+ * store and file (the new core's uid cannot). `instance` is `AIDENHQ_INSTANCE_DIR` from legacy's `.env`; `logs` the runner's job logs;
+ * `data` the target of a symlinked `<checkout>/data` (mounted at its own path, so the link resolves inside the container), else null. */
+export type LegacyMounts = { root: string; uid: number; gid: number; instance: string | null; logs: string | null; data: string | null };
 /** How the held kernel reaches legacy's warehouse: the Docker network it joins and the URL (it carries the password: env only). */
 export type WarehouseAccess = { network: string; url: string };
 
@@ -36,6 +37,8 @@ export interface LegacyHost {
   mounts(): Promise<LegacyMounts>;
   /** Legacy's exposure mode (`config/exposure`: local, tailscale, public or cloudflare), or null. */
   exposureMode(): Promise<string | null>;
+  /** After the commit point, a legacy tailnet board's `tailscale serve` routes (443 to the old board, and the others) cleared. */
+  retireServe(): Promise<void>;
   /** Legacy's vault as a tar archive written to `file`, read as the checkout's owner (never root: the vault path is in its `.env`). */
   archiveVault(file: string): Promise<void>;
   warehouseAccess(): Promise<WarehouseAccess>;
@@ -269,11 +272,15 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       const set = envValue("AIDENHQ_INSTANCE_DIR");
       const instance = set ? (isAbsolute(set) ? set : join(root, set)) : null;
       const logs = await runnerLogs();
-      return { root, uid: st.uid, gid: st.gid, instance: instance && existsSync(instance) ? instance : null, logs: existsSync(logs) ? logs : null };
+      const linked = existsSync(join(root, "data")) ? realpathSync(join(root, "data")) : null;
+      return { root, uid: st.uid, gid: st.gid, instance: instance && existsSync(instance) ? instance : null, logs: existsSync(logs) ? logs : null, data: linked && linked !== join(root, "data") ? linked : null };
     },
     async exposureMode() {
       const file = join(root, "config", "exposure");
       return existsSync(file) ? readFileSync(file, "utf8").trim() || null : null;
+    },
+    async retireServe() {
+      await ok(["tailscale", "serve", "reset"], "clearing legacy's tailscale serve routes");
     },
     async archiveVault(file) {
       const dir = await vaultDir();

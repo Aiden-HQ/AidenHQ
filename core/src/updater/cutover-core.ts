@@ -150,7 +150,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
   async function oneShot(release: CoreManifest, args: string[], o: { rw?: string[]; ro?: string[]; warehouse: boolean }) {
     const m: LegacyMounts = await d.legacy.mounts();
     const wh = o.warehouse ? await d.legacy.warehouseAccess() : null;
-    const ro = [m.root, ...(m.instance ? [m.instance] : []), ...(m.logs ? [m.logs] : []), ...(o.ro ?? [])];
+    const ro = [m.root, ...(m.data ? [m.data] : []), ...(m.instance ? [m.instance] : []), ...(m.logs ? [m.logs] : []), ...(o.ro ?? [])];
     const image = release.images.aidenhq;
     if (!image) throw new Error(`${release.release} pins no kernel image`);
     const argv = [
@@ -172,6 +172,9 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       return oneShot(release, args, { rw: [to, logs], warehouse: false });
     }
     if (args[0] === "import" && args.includes("--check")) return oneShot(release, args, { ro: [P.connections], warehouse: true });
+    // Reopen step (2): a one-off container from the kernel's own definition, so a resumed reopening works whether or not the kernel
+    // container is up (a crash in the route step can leave it stopped or gone); postgres is started first if it is down.
+    if (args[0] === "accounts") return (await ok([...compose, "run", "--rm", "-T", "kernel", ...args], "aidenhq accounts --live")).out;
     // The stages and verify read legacy's warehouse; the URL reaches the kernel only through this child's environment.
     const warehouse = args[0] === "verify" || (args[0] === "import" && args.includes("--stage"));
     const wh = warehouse ? await d.legacy.warehouseAccess() : null;

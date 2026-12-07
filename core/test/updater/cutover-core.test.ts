@@ -39,7 +39,8 @@ function legacyFake(): LegacyHost {
     units: async () => [{ name: "aidenhq-kernel.service", scope: "user", enabled: true, active: true }],
     containers: async () => [{ id: "c-wh", name: "app-warehouse-postgres-1", project: "app-warehouse", service: "postgres", running: true, restart: "unless-stopped" }],
     sizes: async () => ({ warehouse: 1, paperclip: 1, data: 1, logs: 1 }),
-    mounts: async () => ({ root: "/home/owner/aidenhq", uid: 1000, gid: 1000, instance: "/home/owner/aidenhq-instance", logs: "/home/owner/.local/state/aidenhq-runner/logs" }),
+    mounts: async () => ({ root: "/home/owner/aidenhq", uid: 1000, gid: 1000, instance: "/home/owner/aidenhq-instance", logs: "/home/owner/.local/state/aidenhq-runner/logs", data: "/mnt/storage/aidenhq-data" }),
+    retireServe: nothing,
     warehouseAccess: async () => ({ network: "app-warehouse", url: `postgres://postgres:${PASSWORD}@app-warehouse-postgres-1:5432/warehouse` }),
     dumpAppSchemas: nothing,
     exposureMode: async () => "tailscale",
@@ -190,6 +191,11 @@ describe("the new core's cutover adapter", () => {
     expect(copy.slice(0, 5)).toEqual(["docker", "run", "--rm", "--user", "1000:1000"]);
     expect(copy).toContain("/home/owner/aidenhq:/home/owner/aidenhq:ro");
     expect(copy[copy.indexOf("--network") + 1]).toBe("none");
+    // A symlinked data dir's target is mounted at its own path, so the link resolves inside the container.
+    expect(copy).toContain("/mnt/storage/aidenhq-data:/mnt/storage/aidenhq-data:ro");
+    // Reopen's account step runs in a one-off container from the kernel's definition: it works with the kernel container down.
+    const live = t.calls.find((c) => c.argv.includes("accounts"))!.argv;
+    expect(live.slice(live.indexOf("run"), live.indexOf("run") + 4)).toEqual(["run", "--rm", "-T", "kernel"]);
     const check = t.calls.find((c) => c.argv.includes("--check"))!.argv;
     expect(check[check.indexOf("--network") + 1]).toBe("app-warehouse");
     const held = t.calls.find((c) => c.argv.includes("up") && c.argv.includes("kernel"))!.argv;
