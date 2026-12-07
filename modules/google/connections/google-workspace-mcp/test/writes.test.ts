@@ -872,25 +872,25 @@ describe("Gmail writes", () => {
   });
 
   it("restores a batch of threads in one call, reporting the one that lost a message and answering the already-restored ones", async () => {
-    // Three threads read by the owner: t1 and t3 are still in Trash, t2 lost the m9 the caller read. One call answers one
-    // result — the two it restored and the one it could not, with the reason — instead of failing the whole batch or asking
-    // the owner again per thread. A repeat answers t1 and t3 as already restored, with no second threads.modify.
+    // Three threads read by the owner: t2 lost the m9 the caller read. Every entry is guarded before the first write, so
+    // the stale read refuses the whole batch with nothing written; a repeat with only the intact threads restores both in
+    // one batchModify, and is idempotent (the already-restored ones answer success with no second write).
     const live: Record<string, string[]> = { t1: ["m1"], t2: ["m2"], t3: ["m4"] };
     const labels: Record<string, string[]> = { m1: ["TRASH"], m2: ["TRASH"], m4: ["TRASH"] };
-    const calls: { method: string; path: string }[] = [];
+    const calls: { method: string; path: string; body?: unknown }[] = [];
     const impl = (async (input: string | URL, init?: RequestInit) => {
       const url = new URL(String(input));
       const method = init?.method ?? "GET";
       if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
-      calls.push({ method, path: url.pathname });
+      calls.push({ method, path: url.pathname, body: init?.body ? JSON.parse(String(init.body)) : undefined });
       if (url.pathname === `${GM}/messages` && method === "GET") {
         const thread = String(url.searchParams.get("q") ?? "").replace(/^thread:/, "");
         return Response.json({ messages: (live[thread] ?? []).map((id) => ({ id, threadId: thread })) });
       }
-      const thread = /^\/gmail\/v1\/users\/me\/threads\/(t\d)(\/modify)?$/.exec(url.pathname)?.[1];
+      const thread = /^\/gmail\/v1\/users\/me\/threads\/(t\d)$/.exec(url.pathname)?.[1];
       if (thread && method === "GET") return Response.json({ id: thread, messages: (live[thread] ?? []).map((id) => ({ id })) });
-      if (thread && method === "POST") {
-        for (const id of live[thread] ?? []) labels[id] = ["INBOX"];
+      if (url.pathname === `${GM}/messages/batchModify` && method === "POST") {
+        for (const id of (JSON.parse(String(init?.body)) as { ids: string[] }).ids) labels[id] = ["INBOX"] as string[];
         return Response.json({});
       }
       const one = /^\/gmail\/v1\/users\/me\/messages\/(m\d)$/.exec(url.pathname)?.[1];
@@ -899,16 +899,55 @@ describe("Gmail writes", () => {
     }) as typeof fetch;
     const ws = new MultiWorkspace(creds(), "primary", impl);
 
-    expect(await ws.gmailUntrashBatch([{ thread_id: "t1", message_ids: ["m1"] }, { thread_id: "t2", message_ids: ["m2", "m9"] }, { thread_id: "t3", message_ids: ["m4"] }])).toMatchObject({
-      untrashed: ["t1", "t3"],
-      failed: [{ thread_id: "t2", reason: expect.stringMatching(/thread changed since you read it/) }],
-    });
-    expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual([`${GM}/threads/t1/modify`, `${GM}/threads/t3/modify`]);
+    const whole = await ws.gmailUntrashBatch([{ thread_id: "t1", message_ids: ["m1"] }, { thread_id: "t2", message_ids: ["m2", "m9"] }, { thread_id: "t3", message_ids: ["m4"] }]);
+    expect(whole).toMatchObject({ untrashed: [] });
+    expect(whole.failed.map((f) => f.thread_id).sort()).toEqual(["t1", "t2", "t3"]);
+    expect(whole.failed.find((f) => f.thread_id === "t2")?.reason).toMatch(/thread changed since you read it/);
+    // Nothing was written: the guard runs before the first write, so a stale thread never half-applies the batch.
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
 
-    const before = calls.length;
+    // The intact threads now restore in one batchModify over their ids, never one messages.modify per message.
     expect(await ws.gmailUntrashBatch([{ thread_id: "t1", message_ids: ["m1"] }, { thread_id: "t3", message_ids: ["m4"] }])).toMatchObject({ untrashed: ["t1", "t3"], failed: [] });
-    // Already back in the Inbox counts as restored: no threads.modify on the repeat.
-    expect(calls.slice(before).some((c) => c.method === "POST")).toBe(false);
+    const posts = calls.filter((c) => c.method === "POST");
+    expect(posts.map((c) => c.path)).toEqual([`${GM}/messages/batchModify`]);
+    expect(posts[0]!.body).toEqual({ ids: ["m1", "m4"], removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] });
+  });
+
+  it("bounds a large batch: one batchModify per chunk of whole threads, never one messages.modify per message", async () => {
+    // 60 threads of 20 messages: 1,200 ids, past Gmail's 1,000-id batchModify limit, so the write splits into chunks of
+    // whole threads (500 ids each). No thread is split, and no per-message modify is sent.
+    const threads = Array.from({ length: 60 }, (_, i) => ({ thread_id: `t${i}`, message_ids: Array.from({ length: 20 }, (_, j) => `m${i}-${j}`) }));
+    const live = new Map(threads.map((t) => [t.thread_id, t.message_ids]));
+    const labels = new Map<string, string[]>(threads.flatMap((t) => t.message_ids.map((id) => [id, ["TRASH"] as string[]] as const)));
+    const posts: { path: string; body: { ids: string[] } }[] = [];
+    const impl = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      if (url.pathname === `${GM}/messages` && method === "GET") {
+        const thread = String(url.searchParams.get("q") ?? "").replace(/^thread:/, "");
+        return Response.json({ messages: (live.get(thread) ?? []).map((id) => ({ id, threadId: thread })) });
+      }
+      const thread = /^\/gmail\/v1\/users\/me\/threads\/(t\d+)$/.exec(url.pathname)?.[1];
+      if (thread && method === "GET") return Response.json({ id: thread, messages: (live.get(thread) ?? []).map((id) => ({ id })) });
+      if (url.pathname === `${GM}/messages/batchModify` && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as { ids: string[] };
+        posts.push({ path: url.pathname, body });
+        for (const id of body.ids) labels.set(id, ["INBOX"]);
+        return Response.json({});
+      }
+      const one = /^\/gmail\/v1\/users\/me\/messages\/([^/]+)$/.exec(url.pathname)?.[1];
+      if (one && method === "GET") return Response.json({ id: one, labelIds: labels.get(one) ?? [] });
+      return new Response("no route", { status: 404 });
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", impl);
+
+    expect(await ws.gmailUntrashBatch(threads)).toMatchObject({ untrashed: threads.map((t) => t.thread_id), failed: [] });
+    // 1,200 ids in 500-id chunks of whole threads: 3 writes, each under Gmail's 1,000-id limit and no thread split.
+    expect(posts.length).toBe(3);
+    expect(posts.every((p) => p.body.ids.length <= 1000)).toBe(true);
+    expect(posts.flatMap((p) => p.body.ids)).toEqual(threads.flatMap((t) => t.message_ids));
+    expect(posts.some((p) => p.path !== `${GM}/messages/batchModify`)).toBe(false);
   });
 
   it("restores a batch of archived threads in one call, with one result", async () => {
@@ -924,18 +963,21 @@ describe("Gmail writes", () => {
       }
       const thread = /^\/gmail\/v1\/users\/me\/threads\/(t\d)$/.exec(url.pathname)?.[1];
       if (thread && method === "GET") return Response.json({ id: thread, messages: (live[thread] ?? []).map((id) => ({ id })) });
-      const one = /^\/gmail\/v1\/users\/me\/messages\/(m\d)(\/modify)?$/.exec(url.pathname)?.[1];
-      // A per-message modify adds INBOX; the read-back then shows it.
-      if (one && method === "POST") { labels[one] = ["INBOX"]; return Response.json({}); }
+      if (url.pathname === `${GM}/messages/batchModify` && method === "POST") {
+        for (const id of (JSON.parse(String(init?.body)) as { ids: string[] }).ids) labels[id] = ["INBOX"] as string[];
+        return Response.json({});
+      }
+      const one = /^\/gmail\/v1\/users\/me\/messages\/(m\d)$/.exec(url.pathname)?.[1];
       if (one && method === "GET") return Response.json({ id: one, labelIds: labels[one] ?? [] });
       return new Response("no route", { status: 404 });
     }) as typeof fetch;
     const ws = new MultiWorkspace(creds(), "primary", impl);
 
-    expect(await ws.gmailRestoreToInboxBatch([{ thread_id: "t1", message_ids: ["m1"] }, { thread_id: "t2", message_ids: ["m2", "m9"] }, { thread_id: "t3", message_ids: ["m4"] }])).toMatchObject({
-      restored: ["t1", "t3"],
-      failed: [{ thread_id: "t2", reason: expect.stringMatching(/thread changed since you read it/) }],
-    });
+    // t2 lost a message the caller read: the whole batch is refused with nothing written, never half-restored.
+    const whole = await ws.gmailRestoreToInboxBatch([{ thread_id: "t1", message_ids: ["m1"] }, { thread_id: "t2", message_ids: ["m2", "m9"] }, { thread_id: "t3", message_ids: ["m4"] }]);
+    expect(whole).toMatchObject({ restored: [] });
+    expect(whole.failed.map((f) => f.thread_id).sort()).toEqual(["t1", "t2", "t3"]);
+    expect(whole.failed.find((f) => f.thread_id === "t2")?.reason).toMatch(/thread changed since you read it/);
   });
 
   it("refuses a restore when an id the caller read is gone from both id sources", async () => {

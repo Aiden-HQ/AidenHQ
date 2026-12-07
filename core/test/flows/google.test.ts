@@ -123,7 +123,7 @@ test("restore-to-Inbox adds INBOX to exactly the messages read, reads one of the
   // The read-back is a message the write named, never the whole thread.
   const seen = g.vendor.seen;
   expect(seen.slice(seen.indexOf(modify!) + 1).filter((r) => r.method === "GET" && path(r) === "/gmail/v1/users/me/messages/m1" && r.path.includes("format=minimal"))).toHaveLength(1);
-  // A reply that arrived meanwhile refuses nothing: the write still reaches only the messages read.
+  // A thread that gained a reply since the read is still restored (only a lost message is refused): #3310's scoped guard.
   current = { ...thread, messages: [...thread.messages, { id: "m3", threadId: "t-0001" }] };
   expect(await g.call("gmail_restore_to_inbox", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toMatchObject({ kind: "ok" });
   expect(writes(g).map(json)).toEqual([{ ids: ["m1", "m2"], addLabelIds: ["INBOX"] }, { ids: ["m1", "m2"], addLabelIds: ["INBOX"] }]);
@@ -149,6 +149,30 @@ test("untrash restores exactly the messages read; a reply that arrived since ref
   current = { ...thread, messages: thread.messages.filter((m) => m.id !== "m2") };
   expect(await g.call("gmail_untrash", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toMatchObject({ kind: "refused" });
   expect(writes(g)).toHaveLength(1);
+}, 60_000);
+
+test("a batch restore verifies each thread: one left archived fails naming that thread, not the batch's first id", async () => {
+  g = await googleWorld();
+  // Two archived threads. Gmail's batchModify reports 200, but only t-a's message is back in the Inbox; t-b's is still archived.
+  const threads: Record<string, { id: string; messages: { id: string; threadId: string }[] }> = {
+    "t-aaa": { id: "t-aaa", messages: [{ id: "ma1", threadId: "t-aaa" }] },
+    "t-bbb": { id: "t-bbb", messages: [{ id: "mb1", threadId: "t-bbb" }] },
+  };
+  g.vendor.state.answer = (r) => {
+    const thread = decodeURIComponent(new URL(r.path, "http://x").searchParams.get("q") ?? "").replace(/^thread:/, "");
+    if (path(r).endsWith("/messages") && r.method === "GET") return { status: 200, body: { messages: threads[thread]?.messages ?? [] } };
+    const one = /\/messages\/(m[ab]1)$/.exec(path(r))?.[1];
+    if (r.method === "GET" && one) return { status: 200, body: { id: one, labelIds: one === "ma1" ? ["INBOX"] : ["UNREAD"] } };
+    const resource = /\/threads\/([^/]+)$/.exec(path(r))?.[1];
+    if (r.method === "GET" && resource) return { status: 200, body: threads[resource] ?? { id: resource, messages: [] } };
+    if (r.method === "GET") return { status: 200, body: { messages: [] } };
+    return { status: 204 };
+  };
+  const r = await g.call("gmail_restore_to_inbox", { threads: [{ thread_id: "t-aaa", message_ids: ["ma1"] }, { thread_id: "t-bbb", message_ids: ["mb1"] }] });
+  expect(r.kind).toBe("failed");
+  // The failure names the thread Gmail left archived, so a success never hides it.
+  expect(JSON.stringify(r)).toContain("t-bbb");
+  expect(JSON.stringify(r)).not.toContain("thread t-aaa");
 }, 60_000);
 
 test("restore-to-Inbox fails when Gmail's 200 left the thread archived, never reporting success", async () => {

@@ -174,9 +174,38 @@ test("a restore takes one thread or a batch: a batch plans one batchModify over 
   const wideArgs = await gmailWrites.gmail_untrash!.args!({ threads: many }, ctx(g));
   expect((wideArgs as { message_ids: string[] }).message_ids).toHaveLength(250);
   expect(await checkPlan(connection(), { tool: verifyOf("gmail_untrash"), plan: plan(wide as never), args: wideArgs, allowHttp: true })).toBeUndefined();
+  // The batch plans one write, then a GET read-back per thread, so a success cannot hide a thread Gmail left archived.
+  const wideReads = (wide as { requests: { method: string; path: string; expect?: { why: string } }[] }).requests;
+  expect(wideReads.map((r) => r.method)).toEqual(["POST", ...Array(50).fill("GET")]);
+  expect(wideReads.slice(1).map((r) => r.path)).toEqual(many.map((t) => `${gmail}/messages/${t.message_ids[0]}`));
+  expect(wideReads.at(-1)!.expect?.why).toContain("b-0049");
   // The single-thread shape keeps its 200-id cap.
   await expect(gmailWrites.gmail_untrash!.plan({ thread_id: "b-0000", message_ids: Array.from({ length: 201 }, (_, i) => `x${i}`) }, ctx(g))).rejects.toThrow(/at most 200 message ids/);
   // Gmail's batchModify takes at most 1,000 ids: a batch over that refuses before sending.
   const over = many.map((t) => ({ ...t, message_ids: Array.from({ length: 25 }, (_, j) => `${t.thread_id}-${j}`) }));
   await expect(gmailWrites.gmail_untrash!.plan({ threads: over }, ctx(g))).rejects.toThrow(/at most 1000 message ids/);
+});
+
+test("a batch restore's read-back names the thread Gmail left archived, and one plan write covers every id", async () => {
+  // Two archived threads restored in one call: the plan verifies the first message of each, not the batch's first id alone,
+  // so the second thread still archived is the one the failure names.
+  const g: Google = {
+    api,
+    get: async (schema, url, params = {}) => {
+      const t = /threads\/([^/?]+)/.exec(String(url))?.[1] ?? "";
+      const ids: Record<string, string[]> = { "t-aaa": ["ma"], "t-bbb": ["mb"] };
+      return schema.parse({ messages: (ids[t] ?? []).map((x) => ({ id: x })) });
+    },
+    getText: async () => ({ text: "", truncated: false }),
+    readPost: async () => ({}) as never,
+  };
+  const planned = await gmailWrites.gmail_restore_to_inbox!.plan({ threads: [{ thread_id: "t-aaa", message_ids: ["ma"] }, { thread_id: "t-bbb", message_ids: ["mb"] }] }, ctx(g));
+  const reqs = (planned as { requests: { method: string; path: string; body?: unknown; expect?: { includes: string; why: string } }[] }).requests;
+  expect(reqs[0]).toMatchObject({ method: "POST", path: `${gmail}/messages/batchModify`, body: { ids: ["ma", "mb"], addLabelIds: ["INBOX"] } });
+  expect(reqs.slice(1).map((r) => [r.method, r.path.split("/").at(-1)])).toEqual([["GET", "ma"], ["GET", "mb"]]);
+  // The second read-back's `why` names its own thread, so a Gmail answer that left t-bbb archived fails naming t-bbb.
+  expect(reqs[2]!.expect?.why).toContain("t-bbb");
+  const tool = verifyOf("gmail_restore_to_inbox");
+  const args = await gmailWrites.gmail_restore_to_inbox!.args!({ threads: [{ thread_id: "t-aaa", message_ids: ["ma"] }, { thread_id: "t-bbb", message_ids: ["mb"] }] }, ctx(g));
+  expect(await checkPlan(connection(), { tool, plan: plan(planned as never), args, allowHttp: true })).toBeUndefined();
 });

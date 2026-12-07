@@ -151,7 +151,7 @@ const onMessages = (description: string, change: (a: Record<string, unknown>) =>
  * `message_ids` is the flattened set the plan writes (as a batchModify), so the manifest's recipient check still binds
  * exactly the ids the caller gave.
  */
-const restoreWrite = (description: string, requests: (c: Ctx, ids: string[]) => PlanRequest[]): Write =>
+const restoreWrite = (description: string, change: (c: Ctx) => { addLabelIds?: string[]; removeLabelIds?: string[] }, expect: { includes: "INBOX"; why: string }): Write =>
   write(
     description,
     RestoreInput,
@@ -172,7 +172,16 @@ const restoreWrite = (description: string, requests: (c: Ctx, ids: string[]) => 
       if (failed.length) {
         throw new Refused(`nothing was restored: ${failed.length === 1 ? `${failed[0]!.thread_id} could not be restored` : `${failed.length} threads could not be restored`} (${failed.map((f) => `${f.thread_id}: ${f.reason}`).join("; ")})`);
       }
-      return { requests: requests(c, threads.flatMap((t) => t.message_ids)) };
+      // One write over every id, then one read-back per thread: the first id of each entry proves that thread (a message already
+      // in the Inbox for it is the thread back in it), so a batch of two whose second thread Gmail left archived fails naming it,
+      // never a success that hid the miss. A single restore keeps its one read-back.
+      return {
+        requests: [
+          batchModify(c.g, threads.flatMap((t) => t.message_ids), change(c)),
+          // Each read-back's `why` names its thread, so the failure says which one Gmail left unrestored.
+          ...threads.map((t): PlanRequest => ({ ...request("GET", `${gmail(c.g)}/messages/${encodeURIComponent(t.message_ids[0] ?? "")}`, { query: { format: "minimal" } }), expect: { at: "/labelIds", omitted: "empty", includes: expect.includes, why: `${expect.why} (thread ${t.thread_id})`.slice(0, 200) } })),
+        ],
+      };
     },
     // Before review: a batch names its message ids as the single shape does, so the manifest's recipient check still binds
     // exactly the ids the caller gave, and every id the plan writes is one it signed (the `threads` field is kept beside it).
@@ -240,17 +249,16 @@ export const gmailWrites: Record<string, Write> = {
   // Gmail may answer an add-INBOX on an archived thread with 200 and leave it archived: the plan reads a message it wrote back, and the
   // write fails, never delivered, when that message is not in the Inbox.
   gmail_restore_to_inbox: restoreWrite(
-    `Put an archived Gmail thread back in the Inbox: adds INBOX, leaving TRASH, its unread state and every other label as they are. It then reads a restored message back and fails the restore if Gmail left it archived, never reporting success. ${RESTORE_BATCH} ${WHOLE_THREAD} Runs at once, no review.`,
-    (c, ids) => [
-      batchModify(c.g, ids, { addLabelIds: ["INBOX"] }),
-      // One of the messages written, never the whole thread: a reply that arrived meanwhile may be in the Inbox already.
-      { ...request("GET", `${gmail(c.g)}/messages/${encodeURIComponent(ids[0] ?? "")}`, { query: { format: "minimal" } }), expect: { at: "/labelIds", omitted: "empty", includes: "INBOX", why: "Gmail did not put the thread back in the Inbox" } },
-    ],
+    `Put an archived Gmail thread back in the Inbox: adds INBOX, leaving TRASH, its unread state and every other label as they are. It then reads a restored message back from each thread and fails naming any Gmail left archived, never reporting success. ${RESTORE_BATCH} ${WHOLE_THREAD} Runs at once, no review.`,
+    () => ({ addLabelIds: ["INBOX"] }),
+    // One of each thread's messages, never the whole thread: a reply that arrived meanwhile may be in the Inbox already.
+    { includes: "INBOX", why: "Gmail did not put the thread back in the Inbox" },
   ),
 
   gmail_untrash: restoreWrite(
     `Restore a Gmail thread from Gmail's Trash to the Inbox: removes TRASH and adds INBOX, leaving every other label as it is. ${RESTORE_BATCH} ${WHOLE_THREAD} Runs at once, no review.`,
-    (c, ids) => [batchModify(c.g, ids, { removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] })],
+    () => ({ removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] }),
+    { includes: "INBOX", why: "Gmail did not put the thread back in the Inbox" },
   ),
 
   gmail_trash: write(
