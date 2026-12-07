@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "bun:test";
 import { createEngine, type Deps, STOPPED_OPEN, STOPPED_UNCONFIRMED, TEARDOWN_FAILED } from "../src/deploy.js";
-import { NO_SIGN_IN, judgePage, probeResult } from "../src/checks.js";
+import { NO_SIGN_IN, PlatformFault, judgePage, probeResult } from "../src/checks.js";
 import { previewApp } from "../src/previews.js";
 import { parseApp } from "../src/registry.js";
 import { openStore } from "../src/store.js";
@@ -170,6 +170,40 @@ describe("deploy engine", () => {
     // The probe recovers: another refused commit rolls back to the same target, probed again and accepted this time.
     unconfirmed = false;
     expect(await r0.engine.deploy(app(), { sha: "v3", by: "t" })).toMatchObject({ sha: "v3", status: "rolled_back", previous: "v1" });
+  });
+  // The identity scan's Docker path broke (a one-shot the socket proxy couldn't carry). That is the platform's,
+  // not the app's: the deploy is neither failed nor passed, no deploy_failed incident follows, and the rollback target is
+  // not accepted as healthy on a probe that proved nothing.
+  it("a platform-faulted identity probe records unknown, opens no incident, and leaves the rollback target serving", async () => {
+    let faulted = false;
+    const r0 = setup(["v1", "v2", "v3"], undefined, async () => {
+      if (!faulted) return probeResult("identity", "/", []);
+      throw new PlatformFault("the identity probe couldn't run: docker ps failed: empty stdout");
+    });
+    // Two healthy commits go out, then the platform's gate breaks and a third (v3) deploys on top.
+    await r0.engine.deploy(app(), { sha: "v1", by: "t" });
+    await r0.engine.deploy(app(), { sha: "v2", by: "t" });
+    faulted = true;
+    const r = await r0.engine.deploy(app(), { sha: "v3", by: "t" });
+    // v3 is up and its pages pass, but the security gate never ran: unknown, not healthy, and not a failed deploy.
+    expect(r).toMatchObject({ sha: "v3", status: "unknown" });
+    const id = r.checks?.find((c) => c.probe === "identity");
+    expect(id?.ok).toBe(true);
+    expect(id?.findings).toEqual([{ hard: false, verdict: "fault", what: expect.stringContaining("not checked: the identity probe couldn't run") }]);
+    expect(r0.store.openIncident("demo")).toBeUndefined(); // no deploy_failed (or any) incident for the fault
+    expect(r0.store.running("demo")).toBe("v3"); // the commit stays up: nothing was rolled back for the fault
+    // An unknown row is no healthy record: not a rollback target, no app.deployed.
+    expect(r0.store.goodDeploys("demo").map((g) => g.sha)).toEqual(["v2", "v1"]);
+    expect(r0.st.deployed.map((e) => e.sha)).toEqual(["v1", "v2"]);
+
+    // The rollback path sees the same fault: the target that passed health is not accepted as healthy on a probe that
+    // proved nothing, so nothing is recorded healthy for it; it is left running and the next attempt probes it again.
+    const back = await r0.engine.rollback(app(), { by: "t" });
+    expect(back.status).toBe("unknown");
+    expect(back.stopped).toBeUndefined();
+    expect(r0.store.running("demo")).toBe("v1"); // the target is left serving for the next probe
+    expect(r0.store.goodDeploys("demo").find((g) => g.sha === "v1")?.disqualified).toBeFalsy();
+    expect(r0.store.recentDeploys("demo").filter((d) => d.by === "auto-rollback")).toHaveLength(0); // never recorded healthy
   });
   it("a hard identity finding with no verdict is not accepted as a healthy rollback", async () => {
     let armed = false;

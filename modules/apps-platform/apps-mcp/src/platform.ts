@@ -11,7 +11,7 @@ import { createEngine, NOTHING_STARTED, type Engine, type ProbeOutcome } from ".
 import { composeRuntime, type Runtime } from "./runtime.js";
 import { NoPod, type kubeRuntime } from "./kube-runtime.js";
 import { apiTarget, SEND_SCRIPT, targetContainer, TIMEOUT_MS, type ApiRequest, type Resolve, type Send } from "./api.js";
-import { AGENT_TIMEOUT_MS, CHECK_SCRIPT, CHECK_TIMEOUT_MS, agentProbeScope, identityProbeArgs, identityDoors, mergeScans, noHttpSurface, processUids, identityPorts, identityProbes, unprobedServices, judgeAgent, judgePage, plan, probeResult, type Declared, type Kind, type PageFacts, type PortAnswers, type ProbeResult } from "./checks.js";
+import { AGENT_TIMEOUT_MS, CHECK_SCRIPT, CHECK_TIMEOUT_MS, PlatformFault, agentProbeScope, identityProbeArgs, identityDoors, mergeScans, noHttpSurface, processUids, identityPorts, identityProbes, unprobedServices, judgeAgent, judgePage, plan, probeResult, type Declared, type Kind, type PageFacts, type PortAnswers, type ProbeResult } from "./checks.js";
 import { MANIFEST_FILE, parseManifest } from "./manifest.js";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { BROWSER_IMAGE, CANARY_NETWORK, RENDER_TIMEOUT_MS, renderArgs, VIEW_SCRIPT, WEB_NETWORK, type Lookup, type Render, type ViewTarget, type ViewResult } from "./view.js";
@@ -24,6 +24,7 @@ import { EDGE_CONTAINER, edgeTarget, exposes, tailnetNode, writeServeConfig, typ
 import { agentSigner, forgedIdentity, IDENTITY_HEADER, memberScope } from "./identity.js";
 import { readonlyPool, type WarehouseDeps } from "./sources.js";
 import { parseChecks, probeFailure, PROBE, withoutSamples, type Quality } from "./quality.js";
+import { oneShotInput } from "./one-shot.js";
 import { previewApp } from "./previews.js";
 import { certificates, doorHost, doorIp, doorUrl, NO_DOOR, RESERVED_NAME, WAITING_FOR_NODE, WAITING_FOR_TUNNEL, NOT_SERVED, readDoor, tlsCheck, WAITING_FOR_CERTIFICATE, type TlsCheck } from "./doors.js";
 
@@ -40,6 +41,9 @@ function writeAtomic(file: string, text: string): void {
 }
 
 export type AppsEvent = { connection: "apps"; kind: "app.deployed" | "app.incident"; resource: string; id: string; data: Record<string, string> };
+
+/** Whether a failure came from the docker exec wrapper (it attaches stdout, exit code and `killed`), not from our own checks. */
+const dockerFailure = (err: unknown): boolean => typeof err === "object" && err !== null && "stdout" in err && "killed" in err;
 
 /** A probe failure's own fields: the helper's stdout (a `PROBE <class>` or `HTTP <status>` line), its exit code, and whether it timed out. */
 const probeSignal = (err: unknown) => {
@@ -400,10 +404,12 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     // An app under a platform fault (its probe couldn't run: the Docker client is broken) is unknown, never unhealthy: the
     // containers' own reading would also fail with the socket, and the fault is the platform's, not the app's.
     const fault = faults.get(app.name);
-    const state = !last ? "not deployed" : last.status === "failed" || (last.status === "build_failed" && !store.goodDeploys(app.name).length) ? "failed" : fault ? "unknown" : (healthy.get(app.name) ?? (await engine.containersHealthy(app).catch(() => false))) ? "healthy" : "unhealthy";
+    // A deploy whose own identity gate couldn't run is unknown: the app is up, but nothing verified the commit.
+    const cur = store.deployed(app.name);
+    const gateFault = cur?.status === "unknown" ? cur.detail : undefined;
+    const state = !last ? "not deployed" : last.status === "failed" || (last.status === "build_failed" && !store.goodDeploys(app.name).length) ? "failed" : fault || gateFault ? "unknown" : (healthy.get(app.name) ?? (await engine.containersHealthy(app).catch(() => false))) ? "healthy" : "unhealthy";
     // ignore: a failed read reads as none
     const stats = last && last.status !== "failed" ? await engine.stats(app).catch(() => undefined) : undefined;
-    const cur = store.deployed(app.name); // what runs: a failed build of a newer commit leaves it running
     return {
       name: app.name, repo: app.repo, healthy: state === "healthy", state, sha: cur?.sha, deployed_at: cur?.at, deployed_by: cur?.by, auto_deploy: app.auto_deploy, owner: app.owner, url: url(app), ...(exposes(app) && !node() && door(app).unpublished ? { unpublished: door(app).unpublished } : {}), panel: app.panel,
       // Recent deploys (newest first): who deployed which commit and how it ended, so a reader can check a merged commit was
@@ -412,7 +418,7 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
       // Its open PRs' previews (previews.ts): reviewers may open them; nothing depends on them.
       previews: store.previews().filter((r) => r.app === app.name).map((r) => ({ pr: r.pr, sha: r.sha, state: r.status, url: previewUrl(previewApp(app, r.pr, r.port)), ...(r.reason ? { reason: r.reason } : {}) })),
       ...(inc ? { incident: { opened_at: inc.opened_at, kind: inc.kind, detail: inc.detail } } : {}),
-      ...(fault ? { state_reason: fault } : {}),
+      ...((gateFault ?? fault) ? { state_reason: gateFault ?? fault } : {}),
       ...(stats ? { stats } : {}),
     };
   }
@@ -460,7 +466,7 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     const svc = pickService(engine.services(app), service);
     return { sha: row.sha, service: svc, command };
   }
-  /** app_api's transport: a one-shot container on the app's network (like the probe); the request, bearer included, goes on stdin, never argv. */
+  /** app_api's transport: a one-shot container on the app's network (like the probe); the request, bearer included, goes in a read-only file the container reads, never argv or stdin (the socket proxy doesn't carry the hijacked attach). */
   /** status 0: the request got no answer (body: why). Throws only when the container couldn't run. */
   const sendRaw = async (req: ApiRequest, container: string): Promise<{ status: number; headers: Record<string, string>; body: string }> => {
     // Hosted, `container` is the app pod's address: the request goes there from here instead of from inside its namespace.
@@ -471,8 +477,14 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
       return JSON.parse(await local(SEND_SCRIPT, [], { input: JSON.stringify({ ...req, url: u.href }), timeout: (req.timeout ?? TIMEOUT_MS) + 15_000 }));
     }
     if (!/^[0-9a-f]{64}$/.test(container)) throw new Error("bad container id");
-    const out = await exec(["run", "--rm", "-i", "--pull", "never", "--network", `container:${container}`, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "128m", cfg.healthImage, "node", "-e", SEND_SCRIPT], { input: JSON.stringify(req), timeout: (req.timeout ?? TIMEOUT_MS) + 15_000 });
-    return JSON.parse(out) as { status: number; headers: Record<string, string>; body: string };
+    const input = oneShotInput(cfg.appsData, JSON.stringify(req), "send");
+    try {
+      const out = await exec(["run", "--rm", ...input.mount, "--pull", "never", "--network", `container:${container}`, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "128m", cfg.healthImage, "node", "-e", SEND_SCRIPT, input.path], { timeout: (req.timeout ?? TIMEOUT_MS) + 15_000 });
+      // as: the send helper's stdout, generated by SEND_SCRIPT from the app's answer; parsed at this boundary.
+      return JSON.parse(out) as { status: number; headers: Record<string, string>; body: string };
+    } finally {
+      input.cleanup();
+    }
   };
   const sendApi: Send = async (_app, req, container) => {
     const r = await sendRaw(req, container);
@@ -519,9 +531,14 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
         if (!app && network !== WEB_NETWORK) throw new Error(`bad render network ${network}`);
         return await cfg.kube.render(app ? { app, internet: find(app).internet } : {}, script, full, timeout);
       }
-      const args = renderArgs(network, BROWSER_IMAGE, script);
-      args.splice(1, 0, "--name", name);
-      return await exec(args, { input: JSON.stringify(await full()), timeout });
+      const input = oneShotInput(cfg.appsData, JSON.stringify(await full()), "render");
+      try {
+        const args = renderArgs(network, BROWSER_IMAGE, script, input.path);
+        args.splice(1, 0, "--name", name);
+        return await exec(args, { timeout });
+      } finally {
+        input.cleanup();
+      }
     } catch (e) {
       // ignore: a killed `docker run` leaves its container running
       if (!cfg.kube) await exec(["rm", "-f", name]).catch(() => undefined); // a killed `docker run` leaves its container running
@@ -609,6 +626,19 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
    * pulled).
    */
   async function identityCheck(app: App): Promise<ProbeResult> {
+    try {
+      return await identityScan(app);
+    } catch (err) {
+      // A failure one of the platform's own calls raised (a local Docker call or the scan's one-shot, a hosted scan) is
+      // the tooling's: the scan's own findings never throw. A check this code raised says something about the app's own
+      // containers (no id, a service with no running container) and stays a hard finding. A hosted app's missing pod is
+      // its outage, not a fault (as for the health probe).
+      if (!(cfg.kube ? !(err instanceof NoPod) : dockerFailure(err))) throw err;
+      throw new PlatformFault(`the identity probe couldn't run: ${(err instanceof Error ? err.message : String(err)).trim().slice(0, 200)}`);
+    }
+  }
+
+  async function identityScan(app: App): Promise<ProbeResult> {
     if (app.host !== "local") throw new Error(`${app.name} runs on docker context ${app.host}, where apps-mcp can't probe it`);
     const compose = engine.compose(app);
     const required = identityDoors(app, compose);
@@ -639,7 +669,14 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
       // `tls`: every socket that answered no HTTP gets a ClientHello, so a TLS listener is hard on any app shape, never skipped.
       const input = { ports: [...exposed, ...required.filter((d) => d.service === service).map((d) => Number(d.port))], ips, tls: true, probes: probes.map((p) => ({ method: p.method, path: p.path, headers: p.forged ? { [IDENTITY_HEADER]: forged } : {} })) };
       const scans = [];
-      for (const uid of processUids(await exec(["top", c.Id, "-eo", "uid,pid"]))) scans.push(JSON.parse(await exec(identityProbeArgs(cfg.healthImage, c.Id, uid), { input: JSON.stringify(input), timeout: 300_000 })));
+      for (const uid of processUids(await exec(["top", c.Id, "-eo", "uid,pid"]))) {
+        const file = oneShotInput(cfg.appsData, JSON.stringify(input), "identity");
+        try {
+          scans.push(JSON.parse(await exec(identityProbeArgs(cfg.healthImage, c.Id, uid, file.path), { timeout: 300_000 })));
+        } finally {
+          file.cleanup();
+        }
+      }
       const scan = mergeScans(scans);
       denied.push(...scan.denied.map((p) => `${service}:${p}`));
       for (const k of scan.sockets)

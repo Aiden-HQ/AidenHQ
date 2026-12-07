@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -157,4 +157,39 @@ it("a hosted probe's redirect is the app's response, not a platform fault", asyn
   } finally {
     await new Promise<void>((ok) => server.close(() => ok()));
   }
+});
+
+
+// The identity scan runs the same Docker CLI (ps, inspect, top, the one-shot). A failure one of those calls raised is the
+// tooling's: the platform couldn't run the probe, so it is a non-hard warning (no failed deploy, no app incident). A check
+// this code raised about the app's own containers (no id, no running container) stays a hard finding.
+describe("the identity scan through the Docker client", () => {
+  const scan = (exec: (args: string[]) => Promise<string>) => {
+    const dir = mkdtempSync(join(tmpdir(), "probe-identity-"));
+    const registryPath = join(dir, "apps.modules.yaml");
+    writeFileSync(registryPath, "apps:\n  - { name: notes, repo: example-org/notes, owner: a, description: d, health: { url: http://web:8080/health, grace_sec: 0 } }\n");
+    const p = createPlatform(
+      { registryPath, appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir }, exec },
+      quiet,
+    );
+    const plat = join(dir, ".platform", "notes");
+    mkdirSync(plat, { recursive: true });
+    writeFileSync(join(plat, "compose.sandboxed.json"), JSON.stringify({ services: { web: { image: "x", ports: [{ published: 8080, target: 8080 }] } } }));
+    p.store.addDeploy({ app: "notes", sha: "a".repeat(40), images_json: "[]", by: "reconcile", at: 0, status: "healthy", detail: "" });
+    p.store.setRunning("notes", "a".repeat(40));
+    return p.engine.identity!(p.find("notes"));
+  };
+
+  it("a Docker call that fails is a non-hard platform fault, never a failed deploy", async () => {
+    const r = (await scan(async () => { throw Object.assign(new Error("docker ps failed: Cannot connect to the Docker daemon"), { stdout: "", code: 1, killed: false }); }))!;
+    expect(r.ok).toBe(true); // a warning, not a hard finding
+    expect(r.findings).toEqual([{ hard: false, verdict: "fault", what: expect.stringContaining("not checked: the identity probe couldn't run") }]);
+  });
+
+  it("a container with no id is the app's own hard finding, not tooling's", async () => {
+    // `ps` answers one container; `inspect` returns no id: identityCheck's own check says so, and that is hard.
+    const r = (await scan(async (args) => (args[0] === "ps" ? "deadbeef" : JSON.stringify([{ State: { Running: true }, Config: { Labels: {} } }]))))!;
+    expect(r.ok).toBe(false);
+    expect(r.findings[0]).toMatchObject({ hard: true, verdict: "unconfirmed" });
+  });
 });

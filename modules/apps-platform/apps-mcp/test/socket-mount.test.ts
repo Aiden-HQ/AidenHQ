@@ -2,13 +2,19 @@
 // container saw at start, so after dockerd replaces /var/run/docker.sock every call talks to a dead socket. compose.yaml
 // mounts the proxy's own directory (ops/units/aidenhq-docker-proxy.socket), whose every connection is forwarded to the socket
 // the daemon has now; the image links the CLI's default path into that mount.
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, existsSync } from "node:fs";
 import { connect, createServer, type Server } from "node:net";
+import { createServer as createHttpServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "bun:test";
 import { parse } from "yaml";
+import { SEND_SCRIPT } from "../src/api.js";
+import { identityProbeArgs } from "../src/checks.js";
+import { oneShotInput } from "../src/one-shot.js";
+import { renderArgs, VIEW_SCRIPT } from "../src/view.js";
 
 const repo = fileURLToPath(new URL("../../../../", import.meta.url));
 const services = () => (parse(readFileSync(join(repo, "compose.yaml"), "utf8")).services ?? {}) as Record<string, { volumes?: string[] }>;
@@ -29,6 +35,32 @@ const close = (s: Server) => new Promise<void>((ok) => s.close(() => ok()));
 const proxy = (path: string, target: string) => new Promise<Server>((ok) => {
   const s = createServer((c) => { const up = connect(target); up.on("error", () => c.destroy()); c.on("error", () => up.destroy()); c.pipe(up).pipe(c); });
   s.listen(path, () => ok(s));
+});
+
+/**
+ * systemd-socket-proxyd pairs a client's socket with one to the daemon and shovels each direction through its own buffer;
+ * when either side ends it tears the pair down. That is what loses a one-shot's answer: `docker run -i` sends its request
+ * on stdin and half-closes to signal EOF, so the CLI's reply is dropped and stdout is empty. `proxy` above ends only the
+ * one direction (a plain pipe), so a stdin client still works there; this forwarder reproduces the failing teardown.
+ */
+const teardownProxy = (path: string, target: string) => new Promise<Server>((ok) => {
+  const s = createServer((c) => {
+    const up = connect(target);
+    const kill = () => { c.destroy(); up.destroy(); };
+    c.on("data", (d) => up.write(d));
+    up.on("data", (d) => c.write(d));
+    for (const x of [c, up]) for (const ev of ["end", "close", "error"]) x.on(ev, kill);
+  });
+  s.listen(path, () => ok(s));
+});
+/** A one-shot docker client: writes the request and half-closes to signal EOF, then collects whatever stdout comes back. */
+const oneShotClient = (path: string, body: string) => new Promise<string>((ok) => {
+  const c = connect(path);
+  let out = "";
+  c.on("data", (d) => (out += d));
+  c.on("close", () => ok(out));
+  c.on("error", () => ok(out));
+  c.end(body);
 });
 
 describe("the apps service's Docker access", () => {
@@ -82,5 +114,52 @@ describe("the apps service's Docker access", () => {
     await expect(call(fileBind)).rejects.toThrow();
     await close(forward);
     await close(second);
+  });
+
+  // A one-shot helper reads its request on stdin, half-closes to signal EOF, and prints its answer. Through the
+  // forwarder the answer never comes back (empty stdout, `Unexpected end of JSON input` in the caller); the platform now
+  // carries the request in a read-only file the helper reads instead, so the one-shot path doesn't depend on the attach
+  // stream at all. The regression: the stdin shape loses its answer, and the file shape returns it through the real script.
+  it("carries a one-shot's request in a read-only file, where stdin loses its answer through the forwarder", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "one-shot-"));
+    const daemonPath = join(dir, "daemon.sock"), proxyPath = join(dir, "docker-proxy.sock");
+    // A helper that must see the whole request and its EOF before it answers: stdin's contract.
+    // The forwarder has already torn the pair down by the time the helper answers, so its write fails: the client saw nothing.
+    const daemon = createServer((c) => { let seen = ""; c.on("data", (d) => (seen += d)).on("end", () => { c.end(JSON.stringify({ ok: JSON.parse(seen).q === 1 })); }).on("error", () => {}); });
+    await new Promise<void>((ok) => daemon.listen(daemonPath, ok));
+    const forward = await teardownProxy(proxyPath, daemonPath);
+    // The old path (request on stdin, `docker run -i`): the client half-closes, the forwarder tears both sockets down.
+    expect(await oneShotClient(proxyPath, JSON.stringify({ q: 1 }))).toBe("");
+
+    // The new path: the request is a read-only file the helper reads, so no hijacked attach carries it. Run the real
+    // send helper (app_api's script) against a fake app and parse its answer.
+    const app = createHttpServer((req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ path: req.url })); });
+    await new Promise<void>((ok) => app.listen(0, "127.0.0.1", ok));
+    const port = (app.address() as { port: number }).port;
+    try {
+      const input = oneShotInput(dir, JSON.stringify({ url: `http://127.0.0.1:${port}/health`, method: "GET", headers: {} }), "send");
+      const stat = statSync(input.path);
+      expect(stat.mode & 0o777).toBe(0o444);
+      expect(statSync(join(dir, ".platform", ".one-shot")).mode & 0o777).toBe(0o711);
+      // Async: the fake app answers on this process's event loop, which a blocking spawn would hold.
+      const out = await new Promise<string>((ok, no) => execFile("node", ["-e", SEND_SCRIPT, input.path], { encoding: "utf8", timeout: 10_000 }, (err, stdout) => (err ? no(err) : ok(stdout))));
+      expect(JSON.parse(out)).toMatchObject({ status: 200, body: JSON.stringify({ path: "/health" }) });
+      input.cleanup();
+      expect(existsSync(input.path)).toBe(false);
+    } finally {
+      await new Promise<void>((ok) => app.close(() => ok()));
+      await close(forward);
+      await close(daemon);
+    }
+
+    // Every one-shot argv the platform builds passes the file the same way: no `-i` (the hijacked attach) and the one
+    // read-only bind at the same path inside as the host path written.
+    const id = "a".repeat(64);
+    for (const args of [renderArgs(`container:${id}`, "img", VIEW_SCRIPT, "/repo/data/apps/.platform/.one-shot/render-x.json"), identityProbeArgs("img", id, 65534, "/repo/data/apps/.platform/.one-shot/identity-x.json")]) {
+      expect(args).not.toContain("-i");
+      const m = args[args.indexOf("--mount") + 1]!;
+      expect(m).toMatch(/^type=bind,source=(\/\S+),target=\1,readonly$/);
+      expect(args.at(-1)).toBe(m.slice(m.indexOf("source=") + 7, m.indexOf(",target")));
+    }
   });
 });

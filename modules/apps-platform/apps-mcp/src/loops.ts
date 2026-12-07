@@ -156,7 +156,7 @@ export async function reconcileTick(p: Platform, log: Log): Promise<void> {
           p.store.closeIncident(app.name);
           await p.raise(app.name, "deploy_failed", detail);
         }
-      } else if (r.status !== "healthy") await p.raise(app.name, "deploy_failed", `deploy of ${head.slice(0, 8)} ${r.status}${r.previous ? `, rolled back to ${r.previous.slice(0, 8)}` : ""}${why}; ${NOTE}`);
+      } else if (r.status !== "healthy" && r.status !== "unknown") await p.raise(app.name, "deploy_failed", `deploy of ${head.slice(0, 8)} ${r.status}${r.previous ? `, rolled back to ${r.previous.slice(0, 8)}` : ""}${why}; ${NOTE}`);
     } catch (err) {
       // Nothing started (fetch, checkout, policy, secrets): retried next tick, not recorded as a deploy, paged once per commit.
       p.errors.set(app.name, String((err as Error).message ?? err).slice(0, 300));
@@ -200,6 +200,8 @@ export async function reconcileTick(p: Platform, log: Log): Promise<void> {
         if (p.store.openIncident(app.name)?.detail.startsWith(SAME_COMMIT)) p.store.closeIncident(app.name);
         continue;
       }
+      // The platform couldn't run the gate: not the app's failure, so no incident; the route hold stands until a deploy is healthy.
+      if (r.status === "unknown") continue;
       detail = `${what} ${r.status}${r.checks && failed(r.checks).length ? `: ${summary(r.checks)}` : ""}; its routes stay withheld until a deploy is healthy`;
     } catch (err) {
       log.warn({ app: app.name, err: String(err) }, "same-commit redeploy failed");

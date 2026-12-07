@@ -1,8 +1,8 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "bun:test";
-import { NO_SIGN_IN, probeResult } from "../src/checks.js";
-import { ANONYMOUS_PENDING, createEngine, SAME_COMMIT, STOPPED_OPEN } from "../src/deploy.js";
+import { NO_SIGN_IN, PlatformFault, probeResult } from "../src/checks.js";
+import { ANONYMOUS_PENDING, createEngine, SAME_COMMIT, STOPPED_OPEN, type Deps } from "../src/deploy.js";
 import { BUILD_ATTEMPTS, healthTick, reconcileTick, WATCH_MS } from "../src/loops.js";
 import { type Platform } from "../src/platform.js";
 import { parseApp, type App } from "../src/registry.js";
@@ -15,7 +15,7 @@ const FIX = "f".repeat(40);
 // The real engine and store on a fake docker (as in deploy.test.ts): `up` runs the checked-out sha; `good` decides health.
 // `failure` is the reason the probe recorded (a class, or an HTTP error, which is app-side evidence too). `broken` shas fail in
 // `up` like a build or host error does: nothing of that commit ever runs.
-function setup(o: { message?: string } = {}) {
+function setup(o: { message?: string; identity?: Deps["identity"] } = {}) {
   const st = { out: "", running: "", good: new Set<string>(), broken: new Set<string>(), open: new Set<string>(), downFails: false, failure: undefined as string | undefined, node: false, app: parseApp({ name: "demo", repo: "example-org/x", owner: "a", description: "d" }) as App };
   const t = { now: 0 };
   const src = mkdtempSync(`${tmpdir()}/src-`);
@@ -40,7 +40,7 @@ function setup(o: { message?: string } = {}) {
     checkout: async (_a, sha) => ((st.out = sha ?? "newsha"), { sha: st.out, dir: src }),
     probe: async () => ({ ok: st.good.has(st.running), ms: 1 }),
     // `open` shas answer without the platform's sign-in (an app deployed before the identity gate existed).
-    identity: async () => probeResult("identity", "/", st.open.has(st.running) ? [{ hard: true, verdict: "open", what: `app:8080 on 127.0.0.1: ${NO_SIGN_IN} (GET / with no identity answered 200)` }] : []),
+    identity: o.identity ?? (async () => probeResult("identity", "/", st.open.has(st.running) ? [{ hard: true, verdict: "open", what: `app:8080 on 127.0.0.1: ${NO_SIGN_IN} (GET / with no identity answered 200)` }] : [])),
     now: () => t.now,
     sleep: async (ms) => void (t.now += ms),
   });
@@ -209,6 +209,33 @@ describe("post-deploy watch", () => {
     const rows = store.recentDeploys("demo").length;
     await reconcileTick(p, quiet); // no hold and the setting matches: nothing left to resume
     expect(store.recentDeploys("demo")).toHaveLength(rows);
+  });
+
+  // The platform's identity gate couldn't run (the Docker socket proxy broke). The commit is unknown, not failed:
+  // no deploy_failed incident, and the next tick does not redeploy it (no storm while the platform is down).
+  it("a deploy whose identity gate couldn't run opens no incident and isn't retried on the next tick", async () => {
+    let faulted = true;
+    const { p, st, store, raised } = setup({ identity: async () => {
+      if (faulted) throw new PlatformFault("the identity probe couldn't run: docker ps failed: empty stdout");
+      return probeResult("identity", "/", []);
+    } });
+    st.good.add(FIX);
+    st.app = { ...st.app, pin: FIX };
+    await reconcileTick(p, quiet);
+    expect(store.lastDeploy("demo")).toMatchObject({ sha: FIX, status: "unknown", detail: expect.stringContaining("platform fault") });
+    expect(raised).toEqual([]); // no incident for the fault
+    expect(store.openIncident("demo")).toBeUndefined();
+    expect(st.running).toBe(FIX); // the app is up, not rolled back or stopped
+    const rows = store.recentDeploys("demo").length;
+    await reconcileTick(p, quiet); // settled: nothing redeploys the unknown commit
+    expect(store.recentDeploys("demo")).toHaveLength(rows);
+    expect(raised).toEqual([]);
+    // A new commit still deploys (the fault does not wedge the app); once the gate runs again it is healthy.
+    faulted = false;
+    st.app = { ...st.app, pin: "g".repeat(40) };
+    st.good.add("g".repeat(40));
+    await reconcileTick(p, quiet);
+    expect(store.lastDeploy("demo")).toMatchObject({ sha: "g".repeat(40), status: "healthy" });
   });
 
   // Dedupe follows the open incident, not the commit: a teardown failure after the app recovered and its incident closed
