@@ -388,6 +388,9 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       });
     const done = await runHandler(s, batch.events, calls);
     if ("error" in done) return void (await failed(done.error));
+    // A call another process is still sending (a claim not yet abandoned) has no outcome yet: the batch is held as it is, with no
+    // try counted, and runs again on a later pass, when the write has settled (delivered, failed, or found by its claim's sweep).
+    if (done.effects.some((k) => k.result?.kind === "refused" && k.result.code === "in_flight")) return;
     try {
       await store.tx(async (tx) => {
         if (!(await stillAt(tx, s))) return;
