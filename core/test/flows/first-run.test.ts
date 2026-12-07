@@ -118,6 +118,24 @@ test("an unreachable OpenRouter at finish keeps the key, reports problem, and st
   expect(row?.problem).toBe("OpenRouter couldn't be reached");
 }, 60_000);
 
+test("a replacement key that fails while a working one is kept is refused, not reported as saved", async () => {
+  let check: true | { kind: "transient"; message: string } = true;
+  w = await setup({ keyCheck: async () => check });
+  await seedProviders(w.db.store, w.ws);
+  const token = await w.link();
+  expect((await w.run(token)).status).toBe(200);
+  check = { kind: "transient", message: "OpenRouter couldn't be reached" };
+  // A recovery link with a replacement key: the working key stays, and first run says the new one wasn't saved.
+  expect(await w.identity.resetAuthenticator(EMAIL)).toBe(true);
+  const user = (await w.owners())[0]?.id;
+  const again = await issueSetupLink(w.db.store, w.ws, { email: EMAIL, pendingUser: user });
+  const t2 = await w.totp(new URL(`http://x${again.path}`).searchParams.get("token") ?? "");
+  const r = await w.finish(new URL(`http://x${again.path}`).searchParams.get("token") ?? "", await code(String(t2.body.uri)), { openrouter_key: "another-openrouter-key" });
+  expect(r.status).toBe(422);
+  expect(r.body.code).toBe("signin_failed");
+  expect(w.vault.get("openrouter_key")).toBe(KEY);
+}, 60_000);
+
 test("a key the provider's path refuses at finish is key_rejected, stores nothing and spends no token", async () => {
   w = await setup({ keyCheck: async () => ({ kind: "auth", message: "rejected" }) });
   await seedProviders(w.db.store, w.ws);

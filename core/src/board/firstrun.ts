@@ -219,10 +219,12 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
         // Without the provider's path (a build with no provider wired) the key still goes to the vault, as before.
         if (b.openrouter_key !== undefined && d.setKey) {
           const saved = await d.setKey(b.openrouter_key);
-          if ("kind" in saved && saved.code === "key_rejected") {
+          // A refused key spends nothing; an unreachable provider saved it as `problem`, so first run still finishes. A key
+          // not saved because a working one stays is told, not reported as done.
+          if ("kind" in saved && (saved.code === "key_rejected" || d.vault.get("openrouter_key") !== b.openrouter_key)) {
             // The sign-in above already made a session; a refused key hands none out.
             await d.identity.signOut(s.cookie);
-            return refuse("key_rejected", saved.why);
+            return refuse(saved.code === "key_rejected" ? "key_rejected" : saved.code, saved.why);
           }
         } else if (b.openrouter_key !== undefined) d.vault.put("openrouter_key", b.openrouter_key);
         d.after?.("vault");
