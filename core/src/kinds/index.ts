@@ -118,6 +118,17 @@ export const MarketplacePin = z.strictObject({
 });
 export type MarketplacePin = z.infer<typeof MarketplacePin>;
 
+/** Whether `tz` is a named IANA zone (Asia/Dubai, UTC), never a numeric offset: Postgres reads offsets with the opposite sign to Intl. */
+export function validZone(tz: string): boolean {
+  if (!/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*$/.test(tz)) return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** A tool's name as a model calls it: `<connection>__<tool>`, 1-64 of a-z, A-Z, 0-9, _ and -. */
 export const TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 export const modelToolName = (connection: string, tool: string) => `${connection}__${tool}`;

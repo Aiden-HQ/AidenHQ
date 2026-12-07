@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { numberProblem, SettingDecl } from "../../sdk/src/manifest.ts";
-import { AgentId, MarketplacePin, PIN_URL, refuse, type Refusal } from "../kinds/index.ts";
-import { validZone } from "../schedule/index.ts";
+import { AgentId, MarketplacePin, PIN_URL, refuse, validZone, type Refusal } from "../kinds/index.ts";
 
 // The pure half of settings: value rules, subjects, the authority table, the autonomy gate and undo planning. Setting
 // declarations are the SDK's `SettingDecl`, so a third-party manifest validates with no core import.

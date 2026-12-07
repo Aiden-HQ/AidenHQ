@@ -1,4 +1,7 @@
 import { Cron } from "croner";
+import { validZone } from "../kinds/index.ts";
+
+export { validZone };
 
 // One reading of a schedule for every caller (the loader, settings and the scheduler): a five-field cron line (or an
 // alias such as @daily, so the minute stays the finest grain), its day fields matched as the schedule parser writes them
@@ -40,16 +43,6 @@ export const validCron = (cron: string): boolean => {
   }
 };
 
-/** Whether `tz` is a named IANA zone (Asia/Dubai, UTC), never a numeric offset: Postgres reads offsets with the opposite sign to Intl. */
-export function validZone(tz: string): boolean {
-  if (!/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*$/.test(tz)) return false;
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: tz });
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /** The first slot after `after`, or `NEVER` for a one-off (no cron or zone). */
 export function nextSlot(cron: string | null, tz: string | null, after: Date): Date {
