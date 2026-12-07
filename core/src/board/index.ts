@@ -14,3 +14,4 @@ export { bannerRows, connectionRoutes, connectionStatusPort, connectionView, PRO
 export { CLAUDE_ACCOUNT, providerSignin, type ProviderSigninDeps } from "./provider-signin.ts";
 export { Connections, SigninRoutes } from "./contract.ts";
 export { moduleRoutes, type LibraryPort, type ModulesDeps } from "./modules.ts";
+export { firstRunRoutes, hashToken, issueSetupLink, type FirstRunDeps } from "./firstrun.ts";

@@ -9,3 +9,4 @@ export { createUpdateReviewer, githubDiff, type UpdateReviewerDeps } from "./upd
 export { ownerNotice, socketClient, startUpdates, updateRefusals, UPDATER_SOCKET } from "./updates.ts";
 export { runProvision } from "./provision.ts";
 export { adapterAt } from "./adapters.ts";
+export { runReset, runSetupLink } from "./links.ts";
