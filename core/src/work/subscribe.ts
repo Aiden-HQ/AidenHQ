@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { append, read, type Logged } from "../events/index.ts";
+import { append, read, recordNotice, type Logged } from "../events/index.ts";
 import { Actor, AgentId, Authority, refuse, TaskId, WorkspaceId, type Refusal } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
@@ -85,8 +85,9 @@ const ModuleSub = z.object({
   tries: z.number(),
 });
 const BATCH = 100;
-// The kernel events a subscriber may read: the task lifecycle, with its public body.
-const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.done", "task.cancelled"]);
+// The kernel events a subscriber may read: the task lifecycle, with its public body, and a check run's end (its id and
+// verdict only: its record is read through `checks.result`, by the module that started it).
+const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.done", "task.cancelled", "check.finished"]);
 // A module's reply and stop receipts reach only that module's own subscriptions.
 const RECEIPT = "reply.outcome";
 const STOP_RECEIPT = "stop.outcome";
@@ -620,11 +621,9 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
             ? "a reply names one task, or one agent's chat without a wait"
             : !task || !row?.rowCount || (e.agent !== undefined && row.rows[0]?.assignee_agent_id !== chatAgent)
               ? e.agent !== undefined ? `agent ${e.agent} has no chat it is assigned` : `no task ${e.task}`
-              : e.wait !== undefined && waitingOn?.wait !== e.wait
-                ? `task ${task} no longer waits on ${e.wait}`
-                : e.task !== undefined && e.wait === undefined && waitingOn?.kind === "reply" && waitingOn.requester?.kind === "owner"
-                  ? `task ${task} waits on the owner's answer to a question this reply does not name`
-                  : undefined;
+              : e.task !== undefined && waitingOn?.wait !== e.wait && waitingOn?.kind === "reply" && waitingOn.requester?.kind === "owner"
+                ? `task ${task} waits on the owner's answer to another question`
+                : undefined;
         // One reply per event and ordinal, whoever delivers it: a replay of an event whose reply already landed adds nothing.
         const rk = `sub:${s.id}:${e.position}:${n}:reply`;
         if ((await w.tx.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, rk])).rowCount) break;
@@ -635,6 +634,8 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           const reason = why ?? "no task";
           await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: reply refused: ${reason}`, position: BigInt(e.position) });
           await outcome({ outcome: "refused", why: reason });
+          // The owner hears it where they wrote, so their words are never dropped without a word.
+          if (owner && ev.actor.kind === "connector") await recordNotice(w.tx, w.ws, { source: "core", key: `${rk}:refused`, actor: { kind: "system" }, ...(task ? { task } : {}), notice: { kind: "reply", text: "That didn't reach its task. Reply to the newest message about it, or write on the Board.", dedupe_key: rk, via: ev.actor.connection } });
           break;
         }
         const assignee = AgentId.nullable().parse(row?.rows[0]?.assignee_agent_id ?? null);
@@ -666,6 +667,11 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         const outcome = why ? "refused" : done ? "stopped" : "idle";
         if (why) await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: stop refused: ${why}`, position: BigInt(e.position) });
         await recordEffect(w, sk, outcome);
+        // The owner hears how it went where they asked, as a reply on that channel.
+        if (owner && ev.actor.kind === "connector") {
+          const said = outcome === "stopped" ? "Stopped." : outcome === "idle" ? "Nothing was running to stop." : `Couldn't stop it: ${why ?? "refused"}.`;
+          await recordNotice(w.tx, w.ws, { source: "core", key: `${sk}:said`, actor: { kind: "system" }, ...(task ? { task } : {}), notice: { kind: "reply", text: said, dedupe_key: sk, via: ev.actor.connection } });
+        }
         await append(w.tx, w.ws, { source: s.module, sourceId: `${sk}:${outcome}`, kind: STOP_RECEIPT, actor: { kind: "system" }, body: { position: e.position, task, outcome, ...(why ? { why } : {}) } });
         break;
       }

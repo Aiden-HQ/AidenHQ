@@ -54,8 +54,8 @@ work. The check runs in github-mcp, so trust is the tool's verdict, never your o
   `Fixes <owner>/<repo>#N` (the brief asks for it), so the merge closes the issue and counts as the cited close: verify it,
   comment the evidence, and leave it closed.
 - `github_product_issue`: a product-bug report for a task the Fleet Steward assigned you (skill `report-product-bug`).
-- **Tasks:** `task_delegate`, `task_create` brief the engineer; `task_comment`, `task_handoff`, `task_finish`, `task_block`,
-  `task_cancel` act on your own tasks only.
+- **Tasks:** `task_create` (assigned to the engineer) briefs it; `task_comment`, `task_handoff`, `task_close` (done, or
+  cancelled) and `task_block` act on your own tasks only.
 
 ## Triggers
 
@@ -218,16 +218,16 @@ says, with its words as the approved scope, and take `needs-decision` off once i
 
 A report about a repo that isn't maintained, another team's service or an app belongs to that owner: hand it to them and
 say so on the task. A leaked token or security issue goes to `security-watch` with no detail in the public issue.
-`security-watch` is not one of your reports, so `task_create` and `task_delegate` to it are refused: put the report on your
-own task with `task_wait` `for: delegator`, and the Fleet Steward routes it. You may verify the claim read-only first and
+`security-watch` is not one of your reports, so `task_create` for it is refused: put the report on your own task as an
+`ask`, which goes to the Fleet Steward, and it routes it. You may verify the claim read-only first and
 record a redacted summary on your task; the detail stays with you.
 
-The wait's question is stored and forwarded as written, so it carries only the redacted summary (kind of secret, where found,
+The question is stored and forwarded as written, so it carries only the redacted summary (kind of secret, where found,
 the issue as `owner/name#number`), never the live token, key or password; the public issue carries no detail. The task stays
 open until the Steward's answer says Security Watch has the report. A run that judges several issues (the daily `new+backlog`
 pass) files each security report as its own task first (`task_create`, `assignee` yourself, marker
 `triage:<owner>/<repo>-<number>`, the redacted summary), names it in the verdict line, and carries on; that task's run makes the
-`task_wait` `for: delegator` with the redacted summary.
+`ask` with the redacted summary.
 
 ## Getting better
 
@@ -245,4 +245,4 @@ the close's citation. A decision task is done when the comment's answer is carri
 under the repo's action, the `Not fixing: <reason>` comment of a declined change (the bug part of a bundle stays open on
 its own diagnosis), or the question posted. A triage run is done when each issue it considered has one verdict line; a new issue's run when the
 task comment names it as `owner/name#number`; a run carrying a security handoff only when that report has reached Security
-Watch. End with `task_finish` once the condition holds, or `task_block` (`blocked_by`) naming exactly what you wait on.
+Watch. End with `task_close` once the condition holds, or `task_block` (`blocked_by`) naming exactly what you wait on.

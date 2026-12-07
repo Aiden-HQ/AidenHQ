@@ -114,6 +114,8 @@ export async function importedWorld() {
   const legacyVault = mkdtempSync(join(tmpdir(), "legacy-vault-"));
   writeFileSync(join(legacyVault, "openrouter_key"), "sk-or-legacy\n");
   writeFileSync(join(legacyVault, "github_token"), "ghp-legacy\n");
+  mkdirSync(join(legacyVault, "modules", "github", "github-app"), { recursive: true });
+  writeFileSync(join(legacyVault, "modules", "github", "github-app", "app_id"), "12345\n");
   file(VAPID, JSON.stringify(VAPID_PAIR));
   file("data/applied-product", `${LEGACY_SHA}\n`);
   mini.insert(INTAKE, "pending", { id: "p1", conv: "slack:C1:1.0", refs: "[]", bytes: 1, low: 0, state: "offered", at: Date.now() });

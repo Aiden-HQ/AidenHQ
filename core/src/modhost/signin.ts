@@ -28,7 +28,7 @@ type Decl = NonNullable<LoadedModule["manifest"]["signins"]>[number];
 type OAuthDecl = Extract<Extract<Connection["transport"], { kind: "mcp" }>["auth"], { oauth: unknown }>["oauth"];
 type Target = { m: LoadedModule; decl: Decl; oauth: OAuthDecl; mcpUrl?: string; headers?: Record<string, string> };
 
-export type DeviceState = { state: "pending" | "ok" | "ended"; code?: string; verifyUrl?: string; why?: string };
+export type DeviceState = { state: "pending" | "ok" | "ended"; code?: string; verifyUrl?: string; why?: string; endedAt?: number };
 type StartResult = { url: string; route: Route } | { device: { code: string; verifyUrl: string } } | { pair: PairStarted };
 export type Signin = {
   // `phone`, for an adapter that links by a code typed in the vendor's app: the number to link.
@@ -41,6 +41,8 @@ export type Signin = {
   callback(path: string, query: URLSearchParams, connection?: string): Promise<{ ok: true; connection: string; account: string; returnTo?: string } | Refusal>;
   check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }>;
   status(connection: string, host: string): Promise<Record<string, unknown> | Refusal>;
+  // The device sign-in attempt on one account of a connection ("default" is its default account): an ended one stays readable for ENDED_KEPT_MS, so every dialog on that account sees it, then a later Test reads the connection itself.
+  device(connection: string, account: string): Promise<{ state: DeviceState["state"]; why?: string } | undefined>;
   // `revoked`: whether the vendor took the revoke (absent when it names no revocation endpoint). The disconnect completes either way.
   disconnect(connection: string, account: string): Promise<{ ok: true; revoked?: boolean } | Refusal>;
   // Every path a vendor may return to: each sign-in's `callback_path`, default `/<id>/callback`.
@@ -48,6 +50,8 @@ export type Signin = {
   stop(): void;
 };
 
+// How long an ended device attempt stays readable to the dialogs waiting on it.
+const ENDED_KEPT_MS = 10 * 60_000;
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const words = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
 const pathOf = (d: Decl) => d.callback_path ?? `/${d.id}/callback`;
@@ -215,7 +219,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     Object.assign(run, { code: s.userCode, verifyUrl: s.verifyUrl });
     const ends = Date.now() + Math.min(s.expiresIn * 1000, MAX_DEVICE_MS);
     let interval = s.interval;
-    const end = (why: string) => Object.assign(run, { state: "ended", why });
+    const end = (why: string) => Object.assign(run, { state: "ended", why, endedAt: Date.now() });
     const tick = async () => {
       if (cancelled) return;
       if (Date.now() >= ends) return end("the code expired before it was entered");
@@ -387,7 +391,15 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       if (c.health) {
         const r = await d.probe(connection, c.health.tool, c.health.args ?? {});
         // A transport the kernel's client doesn't read yet (Task 7) can't be probed: the stored credential stands.
-        if (pairs && r.kind !== "ok") return { ok: false, problem: `${connection}'s pairing can't be verified until its adapter attests it`, fix: "pair it from its setup page" };
+        if (pairs && r.kind !== "ok") {
+          const problem = `${connection}'s pairing can't be verified until its adapter attests it`;
+          // A link that held and can't be proven now reads as not working; one never made is not a failure.
+          await d.store.tx(async (tx) => {
+            const held = await tx.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'connected' for update", [d.ws, connection]);
+            if (held.rowCount) await reportStatus(tx, d.ws, connection, { status: "problem", problem });
+          });
+          return { ok: false, problem, fix: "pair it from its setup page" };
+        }
         if (r.kind === "failed" || (r.kind === "refused" && r.code !== "not_wired")) {
           const problem = `${c.health.tool} failed: ${(r.kind === "failed" ? r.error : r.why).slice(0, 300)}`;
           await setProblem(connection, problem);
@@ -396,6 +408,14 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       }
       await d.creds.setStatus(connection, "connected");
       return { ok: true };
+    },
+
+    async device(connection, account) {
+      const now = Date.now();
+      for (const [k, v] of devices) if (v.endedAt !== undefined && now - v.endedAt > ENDED_KEPT_MS) devices.delete(k);
+      const name = await accountFor(connection, account);
+      const attempt = typeof name === "string" ? devices.get(`${connection}/${name}`) : undefined;
+      return attempt ? { state: attempt.state, ...(attempt.why ? { why: attempt.why } : {}) } : undefined;
     },
 
     async status(connection, host) {

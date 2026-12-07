@@ -4,7 +4,7 @@ import type { Registry } from "../../modhost/index.ts";
 import { isEnvelope } from "../../policy/index.ts";
 import { validZone } from "../../settings/index.ts";
 import type { Tx } from "../../store/index.ts";
-import type { ActivityItem, AgentPage, Attention, BehindRow, GrantConnection, RosterAgent, Scorecard, TeammateCard, TeammateRow, Teammates } from "../contract.ts";
+import type { ActivityItem, AgentPage, Attention, BehindRow, ChatRow, GrantConnection, RosterAgent, Scorecard, TeammateCard, TeammateRow, Teammates } from "../contract.ts";
 import { identifier, iso, isoOrNull, Num, revsOf, revsSql } from "./common.ts";
 
 // A manifest's `teammate:` block is typed loosely until its strict schema lands: one that doesn't parse is no teammate.
@@ -123,7 +123,7 @@ export async function attention(tx: Tx, ws: WorkspaceId, now: Date): Promise<Att
   );
   const idle = await tx.query(
     `select t.id, t.number, t.title, g.key, g.name, t.updated_at as since from core.tasks t join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
-     where t.workspace_id = $1 and t.status = 'open' and t.merged_into is null and g.enabled and t.updated_at < $2
+     where t.workspace_id = $1 and t.status = 'open' and t.merged_into is null and t.chat_agent is null and g.enabled and t.updated_at < $2
        and not exists (select 1 from core.pending p where p.workspace_id = t.workspace_id and p.task_id = t.id and p.agent_id = t.assignee_agent_id and (p.live_run is not null or p.revision > p.acked))
        and not exists (select 1 from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and c.status in ('open', 'waiting_owner'))
      order by t.updated_at limit 50`,
@@ -166,7 +166,9 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: 
   const tools = await tx.query(
     `select t.connection, t.tool, t.access, exists (select 1 from core.grants g where g.workspace_id = t.workspace_id and g.agent_id = $2 and g.connection = t.connection and g.tool = t.tool) as granted,
        coalesce((select r.rev from core.subject_revs r where r.workspace_id = t.workspace_id and r.subject_key = 'grant:' || $2::text || ':' || t.connection), 0) as rev
-     from core.tools t where t.workspace_id = $1 and t.connection in (select connection from core.grants where workspace_id = $1 and agent_id = $2) order by t.connection, t.tool`,
+     from core.tools t where t.workspace_id = $1
+       and (t.connection in (select connection from core.grants where workspace_id = $1 and agent_id = $2) or t.connection in (select name from core.connections where workspace_id = $1 and status <> 'disabled') or not exists (select 1 from core.connections c where c.workspace_id = $1 and c.name = t.connection))
+     order by t.connection, t.tool`,
     [ws, profile.id],
   );
   const grants = new Map<string, GrantConnection>();
@@ -189,7 +191,7 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: 
   const tasks = await tx.query(
     `select id, number, title, status, updated_at from (
        select id, number, title, status, updated_at, row_number() over (partition by status in ('done', 'cancelled') order by updated_at desc) as n
-       from core.tasks where workspace_id = $1 and assignee_agent_id = $2 and merged_into is null
+       from core.tasks where workspace_id = $1 and assignee_agent_id = $2 and merged_into is null and chat_agent is null
      ) x where n <= 20 order by updated_at desc`,
     [ws, profile.id],
   );
@@ -208,23 +210,25 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: 
   };
 }
 
-/** The agent's current chat task and its earlier chats (closed chat tasks marked `chat:<key>`). */
-export async function chatsOf(tx: Tx, ws: WorkspaceId, key: string): Promise<{ current: string | null; earlier: { task: { id: string; identifier: string; title: string }; open: boolean; updatedAt: string }[] } | undefined> {
-  const cur = await tx.query("select chat_task from core.agents where workspace_id = $1 and key = $2", [ws, key]);
+const ChatSql = z.object({ id: z.string(), number: Num, title: z.string(), status: z.string(), updated_at: z.date(), settled_at: z.date().nullable() });
+const CHAT_COLUMNS = "t.id, t.number, t.title, t.status, t.updated_at, t.settled_at";
+
+/** The agent's chats: the channel chat (`current`, on every page) and a page of its others, active before settled, newest first. Side chats are listed on their task. */
+export async function chatsOf(tx: Tx, ws: WorkspaceId, key: string, page: { offset: number; limit: number }): Promise<{ current: string | null; currentRow: ChatRow | null; earlier: ChatRow[]; more: boolean } | undefined> {
+  const cur = await tx.query("select id, chat_task from core.agents where workspace_id = $1 and key = $2", [ws, key]);
   if (!cur.rows[0]) return undefined;
   const current = z.string().nullable().parse(cur.rows[0].chat_task);
-  const { rows } = await tx.query(
-    `select t.id, t.number, t.title, t.status, t.updated_at from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-     where m.workspace_id = $1 and m.marker = $2 and t.id is distinct from $3::uuid order by t.updated_at desc limit 50`,
-    [ws, `chat:${key}`, current],
-  );
-  return {
-    current,
-    earlier: rows.map((x) => {
-      const t = z.object({ id: z.string(), number: Num, title: z.string(), status: z.string(), updated_at: z.date() }).parse(x);
-      return { task: { id: t.id, identifier: identifier(t.number), title: t.title }, open: t.status === "open" || t.status === "waiting_owner", updatedAt: iso(t.updated_at) };
-    }),
+  const row = (x: unknown): ChatRow => {
+    const t = ChatSql.parse(x);
+    return { task: { id: t.id, identifier: identifier(t.number), title: t.title }, open: t.status === "open" || t.status === "waiting_owner", settled: t.settled_at !== null, current: t.id === current, updatedAt: iso(t.updated_at) };
   };
+  const own = current ? await tx.query(`select ${CHAT_COLUMNS} from core.tasks t where t.workspace_id = $1 and t.id = $2`, [ws, current]) : undefined;
+  const { rows } = await tx.query(
+    `select ${CHAT_COLUMNS} from core.tasks t where t.workspace_id = $1 and t.chat_agent = $2 and t.aside_of is null and t.id is distinct from $3::uuid
+     order by (t.settled_at is not null or t.status in ('done', 'cancelled')), t.updated_at desc, t.id offset $4 limit $5`,
+    [ws, cur.rows[0].id, current, page.offset, page.limit + 1],
+  );
+  return { current, currentRow: own?.rows[0] ? row(own.rows[0]) : null, earlier: rows.slice(0, page.limit).map(row), more: rows.length > page.limit };
 }
 
 /** Teammate keys in Get started's order: a declared `first` rank, then by key. Undefined without a registry. */
@@ -319,4 +323,25 @@ export async function scorecard(tx: Tx, ws: WorkspaceId, agent: AgentId, o: { no
       return { day: d, done: thisWeek.filter((t) => t.day === d).length, costUsd: usd((x) => x === d) };
     }),
   };
+}
+
+const AccessRow = z.object({ agent: z.string(), tool: z.string().nullable(), access: z.enum(["read", "write", "destructive"]).nullable(), granted: z.boolean(), rev: Num });
+/** One connection's tools as each agent holds them, on each grant subject's revision: the Add connection editor's one read. */
+export async function connectionAccess(tx: Tx, ws: WorkspaceId, connection: string, reg?: Registry) {
+  const agents = await roster(tx, ws, undefined, reg);
+  // Every agent has a row (a connection with no tool on still carries the agent's revision), each tool of it one more.
+  const { rows } = await tx.query(
+    `select g.id as agent, t.tool, t.access, coalesce(exists (select 1 from core.grants x where x.workspace_id = g.workspace_id and x.agent_id = g.id and x.connection = $2 and x.tool = t.tool), false) as granted,
+       coalesce((select r.rev from core.subject_revs r where r.workspace_id = g.workspace_id and r.subject_key = 'grant:' || g.id::text || ':' || $2), 0) as rev
+     from core.agents g left join core.tools t on t.workspace_id = g.workspace_id and t.connection = $2 where g.workspace_id = $1 order by t.tool`,
+    [ws, connection],
+  );
+  const byAgent = new Map<string, { rev: number; tools: { name: string; class: "read" | "write" | "destructive"; granted: boolean }[] }>();
+  for (const x of rows) {
+    const r = AccessRow.parse(x);
+    const held = byAgent.get(r.agent) ?? { rev: r.rev, tools: [] };
+    if (r.tool !== null && r.access !== null) held.tools.push({ name: r.tool, class: r.access, granted: r.granted });
+    byAgent.set(r.agent, held);
+  }
+  return { agents: agents.map((a) => ({ id: a.id, key: a.key, name: a.name, job: a.teammate?.job ?? null, rev: byAgent.get(a.id)?.rev ?? 0, tools: byAgent.get(a.id)?.tools ?? [] })) };
 }

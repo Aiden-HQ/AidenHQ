@@ -1,8 +1,9 @@
 # Ported from modules/code-review/module.yaml (phase 3b Task 6). The state service is gone: the subscriber below keeps each
 # watched PR's row, risk tier and queued runs in mod_code_review, a review is the `code-review` check (recipe/, copied as it
-# was) whose result the PR reviewer records with `code_review_record`, and the merge rubric (src/rubric.ts, answered by the op
-# `review:gate` and the read tool `code_review_gate`) judges a head from those rows. The repo-review catalog options (skills,
-# tools, deepsec, UI scan) and the board page are later work; the recipes for them are carried in recipe/.
+# was) the module starts itself through the kernel's `checks.run` and records from the check's verified receipt (src/runs.ts),
+# and the merge rubric (src/rubric.ts, answered by the op `review:gate` and the read tool `code_review_gate`) judges a head from
+# those rows. The PR reviewer posts each recorded review. The other catalog recipes (skills, tools, deepsec, UI scan) are carried
+# in recipe/.
 protocol: 2
 name: code-review
 title: Code review
@@ -29,8 +30,7 @@ connections:
         # Whether a PR head may merge: the verdict the merge rule and the aidenhq/review status read.
         - code_review_gate
       write:
-        # The review check's result, and the post's outcome (the PR reviewer's own work).
-        - code_review_record
+        # A recorded review's post outcome (the PR reviewer's own work).
         - code_review_posted
         # An agent's answer to an open finding (fixed, disputed, by design, won't fix, with a reason): closes it at once.
         - code_review_resolve
@@ -42,8 +42,6 @@ connections:
         - code_review_audit
       destructive: []
     sends:
-      code_review_record:
-        none: records a review in code review's own store; nothing leaves the workspace
       code_review_posted:
         none: records where a review was posted in code review's own store; nothing leaves the workspace
       code_review_resolve:
@@ -103,6 +101,12 @@ subscribes:
     filter:
       kind:
         - code_review.head_changed
+  # A check the module started has ended: its result is read from the kernel, verified and recorded (src/runs.ts).
+  core:
+    handler: on_check_finished
+    filter:
+      kind:
+        - check.finished
   github:
     handler: on_pull_request
     filter:
@@ -126,47 +130,47 @@ journeys:
 checks:
   code-review:
     recipe: recipe
-    argv: [ node, /aidenhq-out/recipe/review.ts ]
+    argv: [ node, /aidenhq-judge/review.ts ]
     timeout_min: 180
     title: the code review
     # target: pr, or tree (the whole repo at head); the spec carries the merge base, the repo's ignore globs and max_nits, and the
     # PR's still-open findings (previous*) for a recheck. `result` is the Review JSON.
-    spec: { base: sha, run: text, incremental_from: sha, pr: text, target: text, option: text, lens: text, combo: json, focus: text, previous: json, previous_b: json, previous_c: json, previous_d: json, previous_e: json, previous_f: json, intent: text, threads: text, area: json, area_map: json, unseen: json }
+    spec: { base: merge_base, run: text, incremental_from: merge_base, pr: text, target: text, option: text, lens: text, combo: json, focus: text, previous: json, previous_b: json, previous_c: json, previous_d: json, previous_e: json, previous_f: json, intent: text, threads: text, area: json, area_map: json, unseen: json }
     model: true
     result: true
     keep: true
   code-review-plan:
     recipe: recipe
-    argv: [ node, /aidenhq-out/recipe/plan.ts ]
+    argv: [ node, /aidenhq-judge/plan.ts ]
     timeout_min: 20
     title: the repo review's area plan
-    spec: { base: sha, run: text, model: text, stacks: json }
+    spec: { base: merge_base, run: text, model: text, stacks: json }
     model: true
     result: true
     keep: true
   code-review-tools:
     recipe: recipe
-    argv: [ node, /aidenhq-out/recipe/tools.ts ]
+    argv: [ node, /aidenhq-judge/tools.ts ]
     timeout_min: 180
     title: the code review tools
-    spec: { base: sha, options: json, run: text }
+    spec: { base: merge_base, options: json, run: text }
     result: true
   # Runs the repo's code, so it has no `model` line and no model token.
   code-review-ui:
     recipe: recipe
-    argv: [ node, /aidenhq-out/recipe/ui.ts ]
+    argv: [ node, /aidenhq-judge/ui.ts ]
     timeout_min: 60
     title: the UI design scan
-    spec: { base: sha, run: text, option: text, model: text }
+    spec: { base: merge_base, run: text, option: text, model: text }
     result: true
     keep: true
   # Reads the capture bundle and runs no repo code.
   code-review-ui-review:
     recipe: recipe
-    argv: [ node, /aidenhq-out/recipe/ui-review.ts ]
+    argv: [ node, /aidenhq-judge/ui-review.ts ]
     timeout_min: 20
     title: the UI design review
-    spec: { base: sha, run: text, option: text, model: text, effort: text, ui: input }
+    spec: { base: merge_base, run: text, option: text, model: text, effort: text, ui: input }
     model: true
     result: true
 agents:
@@ -206,7 +210,6 @@ agents:
         - code_review_available
         - code_review_findings
         - code_review_gate
-        - code_review_record
         - code_review_posted
         - code_review_resolve
         - code_review_audit

@@ -323,6 +323,8 @@ setup_flows:
       - id: create_app
         kind: action
         op: setup:slack_config.create_app
+        args:
+          part: basic
       - id: slack_client_id
         kind: paste
         secret: slack_client_id

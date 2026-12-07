@@ -2,7 +2,8 @@
 // nothing and gates nothing; the PR number is 0 and the runs are `oneoff`, so the merge rubric never reads them.
 import type { HostApi } from "@aidenhq/core-sdk";
 import { LENSES } from "../recipe/catalog.ts";
-import { DEFAULT_MODEL, type Combo } from "./config.ts";
+import { DEFAULT_MODEL, ENGINES, type Combo, type Engine } from "./config.ts";
+import { startQueued } from "./runs.ts";
 import { runId } from "./state.ts";
 import { SLUG } from "./findings.ts";
 import { CATALOG, modelOf, whyNot } from "./catalog.ts";
@@ -27,7 +28,11 @@ export async function audit(input: unknown, ctx: HostApi) {
       if (!o) throw new Error(`no review option ${id} (code_review_catalog lists them)`);
       const no = whyNot(o, paths, "one_off");
       if (no) throw new Error(`${id} can't run here: ${no}; nothing was queued`);
-      targets.push({ key: id, why: `audit:${id}`, combo: { engine: o.kind === "engine" ? engineOf(o.run.engine) : o.kind === "skill" ? "claude-code" : "codex", model: modelOf(o).model ?? DEFAULT_MODEL, effort: modelOf(o).effort ?? "medium", mandatory: false } });
+      // Only a review engine runs as the code-review check today; a skill, a tool, and the engines that need inputs the kernel
+      // doesn't serve yet (deepsec's records, ui-review's screens) need their own wiring.
+      const engine = o.kind === "engine" ? isEngine(o.run.engine) : undefined;
+      if (!engine) throw new Error(`${id} is ${o.kind === "engine" ? `the ${o.run.engine ?? ""} engine` : `a ${o.kind}`}, which a repository audit can't run yet; nothing was queued`);
+      targets.push({ key: id, why: `audit:${id}`, combo: { engine, model: modelOf(o).model ?? DEFAULT_MODEL, effort: modelOf(o).effort ?? "medium", mandatory: false } });
     }
   } else {
     const asked = isMap(input) && Array.isArray(input.lenses) ? input.lenses : LENSES;
@@ -35,7 +40,7 @@ export async function audit(input: unknown, ctx: HostApi) {
     if (!lenses.length) throw new Error(`lenses are some of ${LENSES.join(", ")}`);
     for (const lens of lenses) targets.push({ key: lens, why: `audit:${lens}`, combo: COMBO });
   }
-  return ctx.db.tx(async ({ query }) => {
+  const out = await ctx.db.tx(async ({ query }) => {
     const runs: { run: string; target: string }[] = [];
     for (const t of targets) {
       const id = runId({ repo, number: 0, head: commit, moment: "open", kind: `oneoff:${t.key}` }, t.combo);
@@ -47,7 +52,9 @@ export async function audit(input: unknown, ctx: HostApi) {
     }
     return { repo, commit, runs };
   });
+  await startQueued(ctx);
+  return out;
 }
 
-/** A catalog engine's id as a combo engine; the others (deepsec, ui-review, codex-security) run in the recipe under their own names. */
-const engineOf = (id: string | undefined): Combo["engine"] => (id === "claude-code" || id === "codegenie" || id === "codex-native" ? id : "codex");
+/** A catalog engine's id when the review runs it as its own combo engine. */
+const isEngine = (id: string | undefined): Engine | undefined => (id !== undefined && Object.hasOwn(ENGINES, id) ? (id as Engine) : undefined); // as: hasOwn just checked it is an ENGINES key

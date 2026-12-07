@@ -37,4 +37,4 @@ Publish: `primer_create_document` (`title`, `content`, `format` markdown unless 
 
 ## The board
 
-`task_current`, `task_get`, `task_comments`, `task_search`, `task_update`, `task_comment`, `task_create`, `task_cancel`, `task_handoff`, `task_team`, `task_delegate` (code work only), `task_pass_on`, `task_finish`, `task_files`, `task_file_read`. On the owner's word only: `task_schedule`, `task_recurring`, `task_merge` (skill `task-replies`).
+`task_get`, `task_search`, `task_update`, `task_comment`, `task_create` (for an Engineer: code work only), `task_close`, `task_handoff`, `team`, `task_pass_on`, `task_files`, `task_file_read`. On the owner's word only: `task_schedule`, `task_recurring`, `task_merge` (skill `task-replies`).

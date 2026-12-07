@@ -9,6 +9,7 @@ import { mergeDaemon } from "./daemon.ts";
 import { CoreManifest } from "./decide.ts";
 import { HEADER, PROJECT, Paths, UID, provisionPlan, renderCompose, type Exposure } from "./compose.ts";
 import { renderCaddy } from "./caddy.ts";
+import { seedSecrets } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
 import computerNetScript from "../../launcher/computer-net.sh" with { type: "text" };
@@ -150,8 +151,9 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     await ok(["bash", script], "the computers network");
   }
 
-  // Provision the container-mounted vault files, learn the workspace an adapter needs, write the compose file and the manifest it is for.
+  // Seed the kernel's own secrets, provision the container-mounted vault files, learn the workspace an adapter needs, write the compose file and the manifest it is for.
   async function render(release: CoreManifest, exposure: Exposure, enabled: string[], launcher: boolean) {
+    seedSecrets(paths, ["auth_secret"]);
     const plan = provisionPlan(release, enabled);
     if (plan.gate || plan.adapters.length) {
       const kernelImage = release.images.aidenhq;

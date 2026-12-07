@@ -2,6 +2,7 @@
  "version": 1,
  "files": {
   "test/restart/gate.test.ts": 86420,
+  "test/flows/phase5-signin.test.ts": 10500,
   "test/restart/reopen.test.ts": 31281,
   "modules/jira/test/source.test.ts": 29865,
   "test/flows/sources-route.test.ts": 28191,
@@ -23,6 +24,7 @@
   "test/flows/owner-mcp.test.ts": 9254,
   "test/flows/declarations.test.ts": 8633,
   "test/restart/sources-restart.test.ts": 8309,
+  "test/flows/phase5-gate.test.ts": 8000,
   "modules/security/test/security.test.ts": 7990,
   "test/restart/review-restart.test.ts": 7946,
   "test/flows/attempt.test.ts": 7443,

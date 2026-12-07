@@ -31,7 +31,21 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
   const moduleCall: ConsumerPorts["moduleCall"] = async (ws, c) => {
     const w = o.writes();
     if (!w) return { kind: "refused", code: "not_wired", why: "the write path is not started" };
-    return w.moduleWrite(ws, { connection: c.connection, tool: c.tool, args: c.args, module: c.module, agent: c.agent, authority: c.authority, key: c.key });
+    return w.moduleWrite(ws, { connection: c.connection, tool: c.tool, args: c.args, module: c.module, agent: c.agent, authority: c.authority, key: c.key, gated: gated(c.module, c.connection, c.tool), pausedBy: pausedBy(c.module) });
+  };
+  // A destructive tool its owner declares gated by its own check (`tools.gated`), which the calling module lists under its
+  // own `calls`: the one kind of destructive write module code makes with no agent and no review.
+  // The module's own kill switch: its key and declared default (a fresh install has no saved value).
+  const pausedBy = (module: string): { key: string; default: boolean } | undefined => {
+    const m = host?.registry.modules.get(module)?.manifest;
+    const key = m?.calls?.paused_by;
+    return typeof key === "string" ? { key, default: m?.settings?.[key]?.default === true } : undefined;
+  };
+  const gated = (module: string, connection: string, tool: string): boolean => {
+    if (!host) return false;
+    const owner = [...host.registry.modules.values()].find((m) => m.manifest.connections?.[connection]);
+    const listed = host.registry.modules.get(module)?.manifest.calls?.[connection];
+    return (owner?.manifest.connections?.[connection]?.tools.gated ?? []).includes(tool) && Array.isArray(listed) && listed.includes(tool);
   };
   const ownerOf = (connection: string) => (host ? [...host.registry.modules.values()].find((m) => m.manifest.connections?.[connection])?.name : o.sources().find((x) => x.connection === connection)?.module);
   if (!host) return { readsOf, moduleCall, ownerOf };

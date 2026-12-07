@@ -67,15 +67,24 @@ export async function webhook(input: unknown, ctx: HostApi): Promise<{ account: 
     return none;
   }
   const owner = await ctx.host("pairing.owner", { connection: CONNECTION });
-  if (!isMap(owner) || owner.identity !== chatId || !text) return none;
+  // Anyone else's private chat (or the owner's before pairing) is told the bot is private; the kernel limits how often,
+  // from the events it keeps (history from before a reconnect never counts).
+  const sent = typeof msg.date === "number" ? new Date(msg.date * 1000).toISOString() : new Date().toISOString();
+  if (!isMap(owner) || owner.identity !== chatId) return { ...none, items: [{ at: sent, events: [{ id: `unpaired:${str(u.update_id)}`, kind: "unpaired", resource: chatId, author: chatId, text: "(an unpaired chat)" }] }] };
+  if (!text) return none;
   // A forward, or an inline bot's result sent from the owner's chat, is someone else's text.
   const f = isMap(msg.forward_origin) ? msg.forward_origin : isMap(msg.via_bot) ? { sender_user: msg.via_bot } : undefined;
-  const at = typeof msg.date === "number" ? new Date(msg.date * 1000).toISOString() : new Date().toISOString();
+  const at = sent;
+  // A reply to one of the bot's own messages answers the notice that message was: the kernel says which task, from the
+  // send it recorded (never from the message's own words).
+  const to = isMap(msg.reply_to_message) ? msg.reply_to_message : undefined;
+  const answered = to && isMap(to.from) && to.from.is_bot === true && !f ? await ctx.host("notices.answered", { connection: CONNECTION, match: { "/result/message_id": str(to.message_id), "/result/chat/id": chatId } }) : undefined;
+  const thread = isMap(answered) && typeof answered.task === "string" ? { task: answered.task, ...(typeof answered.wait === "string" ? { wait: answered.wait } : {}) } : undefined;
   const from = isMap(msg.from) ? str(msg.from.id) : chatId;
   return {
     account,
     scope: chatId,
     position,
-    items: [{ at, events: [{ id: `message:${str(u.update_id)}`, kind: "message", resource: chatId, author: from, text, from_owner: true, ...(f ? { data: { forwarded_from: origin(f) } } : {}) }] }],
+    items: [{ at, events: [{ id: `message:${str(u.update_id)}`, kind: "message", resource: chatId, author: from, text, from_owner: true, ...(f ? { data: { forwarded_from: origin(f) } } : thread ? { data: { reply_to: thread } } : {}) }] }],
   };
 }

@@ -277,7 +277,7 @@ test("a scoped task repeats with its tools, Run now keeps them, a schedule that 
   const filed = (await x.q("select tools, body, created_authority from core.tasks where id = $1", [run]))[0];
   expect(filed).toMatchObject({ tools: ["chat.read"], created_authority: "external" });
   // Run now renders the template as the scheduler does.
-  expect(filed?.body).toMatch(/^Report for \d{4}-\d{2}-\d{2}$/);
+  expect(filed?.body).toMatch(/^Definition: task #\d+\.\n\nReport for \d{4}-\d{2}-\d{2}$/);
   // A routine with only a one-off run has no cron: it isn't a recurring row, and the board still answers.
   await x.q("insert into core.schedules (workspace_id, agent_id, task_template, next_at, after_setup) values ($1, $2, $3, 'infinity', true)", [x.ws, agent, JSON.stringify({ title: "Welcome" })]);
   const board = await x.call("GET", "/api/board");
@@ -527,6 +527,7 @@ test("every route's output parses with its contract", async () => {
     ["/api/agents/:key/chats", { params: { key: "mailer" } }],
     ["/api/agents/:key/memory", { params: { key: "mailer" } }],
     ["/api/agents/:key/scorecard", { params: { key: "mailer" } }],
+    ["/api/connections/added/:name/access", { params: { name: "chat" } }],
     ["/api/teammates", {}],
     ["/api/modules/:name/contents", { params: { name: "probe" } }],
     ["/api/writes", {}],
@@ -553,7 +554,7 @@ test("every route's output parses with its contract", async () => {
   expect(costs.body).toMatchObject({ totals: { usd: 0.25, calls: 1, input: 10, cached: 2, output: 5 }, models: [{ model: "m/one" }], agents: [{ name: "mailer" }] });
   expect((await x.call("GET", "/api/attempts/:id", { params: { id: attempt } })).body).toMatchObject({ agent: { key: "mailer" }, usd: 0.25, writes: [{ connection: "chat", tool: "send" }] });
   expect((await x.call("GET", "/api/flow")).body).toMatchObject({ journeys: [{ task: { id: task }, attempts: 1 }] });
-  expect((await x.call("GET", "/api/agents/:key", { params: { key: "mailer" } })).body).toMatchObject({ profile: { key: "mailer", state: "waiting" }, grants: [{ id: "chat", tools: [{ name: "send", granted: true }] }] });
+  expect((await x.call("GET", "/api/agents/:key", { params: { key: "mailer" } })).body).toMatchObject({ profile: { key: "mailer", state: "waiting" }, grants: expect.arrayContaining([expect.objectContaining({ id: "chat", tools: [expect.objectContaining({ name: "send", granted: true })] })]) });
 });
 
 test("plan, merge, read, snooze, seen and search from the Board", async () => {

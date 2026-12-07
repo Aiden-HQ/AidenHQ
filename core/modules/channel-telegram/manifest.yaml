@@ -26,10 +26,14 @@ connections:
       - status: [400]
         error: "chat not found|chat_id is empty|message is too long|bot was kicked|PEER_ID_INVALID"
         doc: https://core.telegram.org/bots/api#making-requests
+    # A 200 is proof only when the Bot API's answer says `ok: true`.
+    delivered: '"ok"\s*:\s*true'
     tools:
       read: []
       write:
         - send_notice
+        - send_typing
+        - send_unpaired
       destructive: []
     sends:
       send_notice:
@@ -40,8 +44,31 @@ connections:
             - POST /bot%3Ctoken%3E/sendMessage
           only:
             body: [chat_id, text, disable_web_page_preview]
+      send_typing:
+        none: Telegram's "typing…" in the owner's own paired chat, while an answer is being written (the kernel sends it)
+        verify:
+          format: json
+          routes:
+            - POST /bot%3Ctoken%3E/sendChatAction
+          only:
+            body: [chat_id, action]
+          fixed:
+            /action: typing
+      send_unpaired:
+        none: one fixed line telling a private chat this bot is someone's own, with nothing from the owner's data (the kernel sends it)
+        verify:
+          format: json
+          routes:
+            - POST /bot%3Ctoken%3E/sendMessage
+          recipient: { arg: chat_id, at: /chat_id }
+          only:
+            body: [chat_id, text]
+          fixed:
+            /text: "This bot is private: it answers only its owner. If it's yours, pair it from the Board (Settings, Connections, Telegram)."
     channel:
       send: send_notice
+      typing: send_typing
+      unpaired: send_unpaired
     # The owner's paired private chat is the owner: pairing (`/start <code>`) records which chat that is.
     attests: true
 # The bot's updates: `listen` long-polls getUpdates and pushes each one; the owner's messages reach the subscriber, which
