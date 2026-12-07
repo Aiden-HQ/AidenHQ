@@ -57,9 +57,22 @@ test("the pairing link opens the bot's DM without the code, and a stalled code s
   if ("kind" in status) throw new Error(status.why);
   expect(status.stalled?.observed).toEqual([
     "Slack accepts the bot token (@aiden, workspace T1)",
+    "The app-level token isn't saved yet: the bot's setup asks for it before the code can arrive",
+    "Slack (your account) isn't connected to the bot's workspace: the bot takes its events through that sign-in",
     "The socket to Slack is not connected",
     "No Slack event has reached the bot since the code was shown",
   ]);
+
+  // With the app-level token saved and the workspace signed in, those two lines go; a socket flag whose holder went quiet is not "connected".
+  h.vault.put("secrets/slack/slack_live_app_token", "xapp-1-test-app-level-token");
+  await h.db.owner.pool.query("insert into mod_slack.teams (account, team) values ('default', 'T1')");
+  await h.db.owner.pool.query("update mod_slack.pair_watch set socket_up = true");
+  const quiet = await h.host.pairing.status("slack");
+  if ("kind" in quiet) throw new Error(quiet.why);
+  expect(quiet.stalled?.observed).toEqual(["Slack accepts the bot token (@aiden, workspace T1)", "The socket to Slack is not connected", "No Slack event has reached the bot since the code was shown"]);
+  await h.db.owner.pool.query("insert into mod_slack.socket_holder (team, account, beat_at) values ('T1', 'default', now())");
+  const held = await h.host.pairing.status("slack");
+  expect("stalled" in held ? held.stalled?.observed[1] : undefined).toBe("The socket to Slack is connected");
 
   // Slack events reached it, but no DM; then a DM; the bot never receives what was in them.
   const watch = { db: { query: async (sql: string, p?: unknown[]) => {

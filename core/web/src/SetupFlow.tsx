@@ -236,9 +236,12 @@ function OwnerPairing({ connection, check, onDone }: { connection: string; check
   }, [connection, mint]);
   useEffect(() => {
     if (!pair || expired) return;
-    const look = () =>
+    const look = () => {
+      // A poll that was out when a newer code was minted is about the old one, so it changes nothing.
+      const mine = latest.current;
       void connectionsApi.ownerPaired(connection).then(
         (r) => {
+          if (mine !== latest.current) return;
           if (r.paired && r.paired_at !== pair.before) {
             latest.current++;
             setPair(null);
@@ -249,6 +252,7 @@ function OwnerPairing({ connection, check, onDone }: { connection: string; check
         },
         () => {},
       );
+    };
     // The code is dead at its end: stop showing it, and let one last look show a pairing made right at the end.
     const last = setTimeout(() => (setExpired(true), look()), Math.max(0, pair.ends - Date.now()));
     const t = setInterval(look, 2000);

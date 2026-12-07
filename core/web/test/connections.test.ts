@@ -467,6 +467,9 @@ describe("the pairing step of a setup flow", () => {
   });
 
   it("a code unused after a minute shows what the module saw and what to check", async () => {
+    // The 2 s polls run at once: the sequence is what is tested, not the clock.
+    const poll = globalThis.setInterval;
+    vi.spyOn(globalThis, "setInterval").mockImplementation(((fn: () => void) => poll(fn, 5)) as never);
     const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
       "GET /api/connections": () => tiles({ paired: false }),
       "GET /api/connections/setup/slack": () => flows,
@@ -474,10 +477,18 @@ describe("the pairing step of a setup flow", () => {
       "POST /api/connections/slack/owner-pairing": () => code,
     });
     expect(el.textContent).toContain("c0de-c0de");
-    expect(el.querySelector(".setup-stalled")).toBeNull();
-    await act(async () => void (await new Promise((r) => setTimeout(r, 2200))));
+    await settle();
     const hints = el.querySelector(".setup-stalled")?.textContent ?? "";
     expect(hints).toContain("The socket to Slack is not connected");
     expect(hints).toContain("A workspace admin has approved the install");
+  });
+
+  it("a connected, paired connection offers Pair again in its details, to the way that holds its pairing", async () => {
+    const bot = tile("slack_bot", { state: "connected", label: "Connected" }, { module: "slack", title: "Slack bot", signin: null, setup: { flow: "slack-bot", done: false }, pairing: { paired: true } });
+    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => ({ ...list, tiles: [bot] }) });
+    await act(async () => button(el, "Slack bot").click());
+    await settle();
+    const link = [...document.querySelectorAll<HTMLAnchorElement>("dialog[aria-label='Slack bot'] a.btn")].find((a) => a.textContent === "Pair again");
+    expect(link?.getAttribute("href")).toBe("#/connections/setup/slack?flow=slack-bot");
   });
 });
