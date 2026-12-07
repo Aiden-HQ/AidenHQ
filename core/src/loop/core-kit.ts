@@ -18,6 +18,8 @@ export type AppRequestPort = (a: { id: string; app: string; email: string; text:
 /** A module's setup steps as a person reads them here (the Board's setup page answer): the address its sign-in returns to, and each way's steps with their text. */
 export type SetupGuide = { redirect?: { url: string; via: "callback" | "loopback" } | undefined; flows: { id: string; label: string; steps: { id: string; kind: string; title?: string | undefined; text?: string | undefined; secret?: string | undefined }[] }[] };
 export type SetupGuidePort = (module: string) => Promise<SetupGuide | undefined>;
+/** One GET of a public web page, refused for a private, local or metadata address (the module host's net policy); no redirect is followed. */
+export type PageFetch = (url: URL, o: { timeoutMs: number; maxBytes: number }) => Promise<{ status: number; headers: Record<string, string>; body: Buffer }>;
 export type ToolEnv = {
   a: AttemptCtx;
   store: Store;
@@ -35,6 +37,7 @@ export type ToolEnv = {
   isolated?: IsolatedRun;
   appRequest?: AppRequestPort;
   setupGuide?: SetupGuidePort;
+  fetchPage?: PageFetch;
   // Rebuilt in the same order on every replay, so they count what the journal holds.
   counters: { created: number };
 };

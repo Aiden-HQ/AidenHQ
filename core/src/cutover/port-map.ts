@@ -58,11 +58,10 @@ const AGENT_DROPPED: Record<string, string> = {
   isolation: "the grant ceiling follows the module's tier (3a Task 7b); code_session needs a code grant (phase 6)",
   chat: "the chat lane is retired: the loop answers directly (phase 2)",
   delegate_to: "delegation is core task_create plus assign: restrict it with grants",
-  web_search: "the web search tool is granted through connections",
   jobcaps: "retired with the phase 1 trust model",
   roles: "roles become writer-tool grants (phase 5 Decision 6)",
 };
-const AGENT_KEYS = new Set([...AGENT_KEEP, "reasoning_effort", "heartbeat", ...Object.keys(AGENT_DROPPED)]);
+const AGENT_KEYS = new Set([...AGENT_KEEP, "reasoning_effort", "heartbeat", "web_search", ...Object.keys(AGENT_DROPPED)]);
 /** Legacy's `heartbeat: true` (every 4 hours) or `heartbeat: <hours>` (a divisor of 24) as the check-in routine the official modules declare for it. */
 const HEARTBEAT_HOURS = [1, 2, 3, 4, 6, 8, 12, 24];
 const checkIn = (key: string, hours: number): Obj => {
@@ -564,6 +563,9 @@ function mapAgents(L: Obj, f: Findings, out: Obj, assets: string[]): void {
     f.closed(["agents", key], a, AGENT_KEYS);
     const copy = pick(a, AGENT_KEEP);
     if (a.reasoning_effort !== undefined) copy.effort = a.reasoning_effort;
+    // Legacy `web_search: disabled` is the agent's opt-out of the web (model-tools' default grant); `cached` and `live` are the default.
+    if (a.web_search === "disabled") copy.web_search = "disabled";
+    else if (a.web_search !== undefined && a.web_search !== "cached" && a.web_search !== "live") f.note(["agents", key, "web_search"], `web_search ${String(a.web_search)} is not disabled, cached or live`, "write web_search: disabled to keep the web off, or drop it");
     // A legacy agent's `models` is the allow-list of model ids it may be run with, not the per-provider picks the loader stores
     // from `models` (core/models AgentModels); copying it would make the loader read a list as picks. Drop it with a note.
     if (Array.isArray(a.models)) {

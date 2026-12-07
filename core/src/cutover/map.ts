@@ -2,6 +2,8 @@
 // diffs the stores it finds against this table, so a store or table this file does not name stops the cutover by name.
 // Kept as data; the importer's shells read it, `decide.ts` holds the mappings that branch.
 
+import { z } from "zod";
+
 /**
  * The one legacy release the importer reads (Decision 11): the product sha our instance runs at cutover (an install pinned by
  * sha records no release name, so `name` is optional). The `core-*` candidate that cuts our instance over names it when it is
@@ -39,7 +41,9 @@ export type Into =
   | "cursors"
   | "routing"
   | "obligations"
-  | "writes";
+  | "writes"
+  | "apps"
+  | "vault";
 
 const imp = (into: Into): Fate => ({ fate: "import", into });
 const mod = (module: string): Fate => ({ fate: "module", module });
@@ -96,7 +100,8 @@ export const STORES: Record<string, Record<string, Fate>> = {
     settled: imp("tasks"),
     scheduled_moves: imp("obligations"),
     views: { fate: "retired", why: "saved boards are dropped (2026-12-06)" },
-    ...allOf(["grades", "grade_resubmits"], mod("grading")),
+    // The first grader's tables, unread since grading moved to its own store (grades.sqlite) on 2026-11-16.
+    ...allOf(["grades", "grade_resubmits"], drop("the first grader's rubric checks, unread by legacy since grading moved to its own store: history")),
     ...allOf(["approval_batches", "approvals", "authored", "repeats", "stale_mentions"], CACHE),
     // Of its keys only `organisation` (the chosen organisation, whose shared clients the vault holds) is carried, as the `organisation` setting.
     meta: imp("settings"),
@@ -110,7 +115,16 @@ export const STORES: Record<string, Record<string, Fate>> = {
   },
   // `kv` holds the notifier's bookkeeping and its unread digest entries: those are carried as notices (importObligations), the rest dropped.
   "data/modules/owner-channel/notify/notify.sqlite": { told: HISTORY, kv: imp("obligations"), waiting: imp("obligations") },
-  "data/modules/dispatch/dispatch/dispatch.sqlite": allOf(["delivered", "escalated", "greeted", "seen", "stopped", "summarized", "turns"], mod("dispatch")),
+  // Legacy's job dispatcher's conversation state; the core's work engine dispatches itself and keeps its own (core/src/work).
+  "data/modules/dispatch/dispatch/dispatch.sqlite": {
+    seen: drop("the newest comment each task's last job saw: the core's work items carry the input revisions each attempt read (core.inputs)"),
+    delivered: drop("comments a running job took as live input: the core feeds a live attempt its task's new inputs by revision"),
+    greeted: drop("tasks told they had no request: the core tells an empty task's asker once (greetEmpty)"),
+    summarized: drop("the sub-task batches already summarised to their parent: the core tells the requester once per child attempt, keyed (tellRequester)"),
+    escalated: drop("the blocked episode last escalated per task: the core tells the requester once per failed or asking attempt, keyed by the attempt, so a legacy episode never fires again"),
+    stopped: drop("why the dispatcher stopped a job, until its outcome posted: the core's attempt ledger records each stop"),
+    turns: drop("the turns of each job already read: the core's attempts keep their own steps"),
+  },
   // The Slack module's whole store: the owner's pairing is read by the core's own step (`pairings`) too, and the module
   // carries the command DM it was made in.
   "data/modules/slack/slack-live/slack-live.sqlite": allOf(["events", "kv", "notify_sent", "outbox", "pair_codes", "pair_events", "pair_owner", "pair_wrong", "thread", "urgent_dms"], mod("slack")),
@@ -160,6 +174,21 @@ export const JSON_STATE: Record<string, Fate> = {
   "data/modules/fleet-steward/steward/state.json": mod("fleet-steward"),
   // Written by the stage-copy, never by legacy: the notes the owner edited by hand in the notes vault (core/src/cutover/copy.ts).
   "data/modules/meetings/notes/state.json": mod("meetings"),
+  // Which task opened each PR the code host opened (`held`: the publisher's own `ship:stop`): the github module keeps it as pr_tasks.
+  "data/modules/github/cache/pr-tasks.json": mod("github"),
+  // The model step's state: the provider and its picks carry as settings (the models step); the sign-in's own state stays behind.
+  "data/kernel/provider.json": imp("settings"),
+  // Read by name by the import steps (copy.ts FILES): the gate's per-app roles (apps), the push keys (vault).
+  "data/gate/accounts.json": imp("apps"),
+  "data/modules/channel-push/push/vapid.json": imp("vault"),
+  "data/apps-mcp/event-outbox.json": drop("the apps platform's queue of events not yet in the kernel's log: empty while legacy keeps up, and the new platform emits its own"),
+  "data/bundle-state.json": drop("the legacy compiler's record of its last bundle: the new core has no compile step"),
+  "data/modules/ship/ship/loop.json": drop("Ship's watcher bookkeeping: its rounds read each PR's facts afresh"),
+  "data/modules/ship/ship/sweep.json": drop("when Ship last swept merged branches: the new sweep runs once early, and sweeping is idempotent"),
+  "data/modules/ship/ship/contributor-prs.json": drop("quiet-PR nudges: the feed's first read starts a quiet watch for every person's PR open then (Ship's import says so)"),
+  // Legacy's release checker: `auto`, `timezone` and `timeFormat` are copies it took of instance.yaml's settings on each check
+  // (which the settings step carries); the rest is its bookkeeping.
+  "data/updates/state.json": drop("the release checker's copies of instance.yaml's auto_update, timezone and time_format (carried from instance.yaml by the settings step) and its bookkeeping: current, running, differs, checkedAt, available, error, checkFailed, last, failed, ready, flight, events, asking, hopRetry, moved"),
 };
 
 /**
@@ -173,8 +202,35 @@ export const STORE_PREFIXES: { prefix: string; fate: Fate }[] = [
   { prefix: "data/apps/.volumes/", fate: drop("app volumes: the cutover verb copies each into its app's new volume") },
   { prefix: "data/apps/.platform/", fate: drop("the platform's checkouts of each app's repository: the new core builds from the repository") },
   { prefix: "data/modules/monitoring/", fate: mod("monitoring") },
-  { prefix: "data/modules/security/cache/", fate: drop("the vulnerability database is fetched again") },
+  // Read whole by the memory step (copy.ts DIRS).
+  { prefix: "data/kernel/memory/", fate: imp("memory") },
+  // Carried whole by the cutover verb into Primer's own volumes (release-pins.json `foreign.primer.legacy`).
+  { prefix: "data/modules/primer/", fate: drop("Primer's documents and database: the cutover verb copies them into the release's Primer volumes") },
+  { prefix: "data/apps-mcp/registry/", fate: drop("the apps platform's checkout of the instance repository it read the app registry from: the repository is the source") },
+  { prefix: "data/apps-edge/", fate: drop("the tailnet sidecar's serve config and its own Tailscale state: the new core's exposure makes its own") },
+  { prefix: "data/previews/", fate: drop("the running previews and their door ports, rebuilt from the apps the new core runs") },
+  { prefix: "data/modules/github/cache/", fate: drop("the legacy GitHub service's caches: feed snapshots (the new feed's first read is a baseline; its outbox of events not yet logged is empty while legacy keeps up), merges asked, heads pushed, askers, backfill and churn cursors") },
+  // Design's evidence files beside its store (its importer carries the runs, not the files).
+  { prefix: "data/modules/design/evidence/evidence/", fate: drop("each design run's evidence files: the stage copy carries the runs and their reports, not the files") },
+  { prefix: "data/modules/security/sbom/", fate: drop("the scanner's SBOMs, made again at its next scan") },
+  { prefix: "data/modules/tasks/catalog/", fate: drop("the generated agent catalog, rebuilt from the modules") },
+  { prefix: "data/modules/voice/whisper/", fate: drop("the speech model's download cache") },
+  { prefix: "data/modules/security/cache/", fate: drop("the vulnerability database is fetched again; its outbox of events not yet logged is empty while legacy keeps up") },
 ];
+
+/**
+ * Legacy queues of events not yet in the kernel's log, dropped because legacy empties them while it keeps up: each reads the queue
+ * out of its file (undefined when the file is not that shape). The census counts each as owed, so `checked` stops on a queue that
+ * holds any and verification fails if one was left after legacy stopped.
+ */
+const queue = z.array(z.unknown());
+export const DRAINED: Record<string, (v: unknown) => unknown[] | undefined> = {
+  "data/apps-mcp/event-outbox.json": (v) => queue.safeParse(v).data,
+  "data/modules/security/cache/event-outbox.json": (v) => queue.safeParse(v).data,
+  // A manual scan's own queue (`security-scanner … once`): a failed run leaves its events here until the scan runs again.
+  "data/modules/security/cache/event-outbox-once.json": (v) => queue.safeParse(v).data,
+  "data/modules/github/cache/feed.json": (v) => z.object({ outbox: queue }).loose().safeParse(v).data?.outbox,
+};
 
 /** Legacy record requester kinds (`records.requester.kind`); a kind not named here fails the census (Decision 6). */
 export const REQUESTER_KINDS = ["run", "module", "runner", "kernel", "app"] as const;

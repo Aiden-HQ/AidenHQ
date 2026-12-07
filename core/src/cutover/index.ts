@@ -1,6 +1,6 @@
-export { census, owedIn, type Census, type Owed, type Unclassified } from "./census.ts";
+export { census, storeCensus, owedIn, type Census, type Owed, type Unclassified } from "./census.ts";
 export { checkRelease, pickOwner, taskStatus, type LegacyAccount } from "./decide.ts";
-export { LEGACY_RELEASE, STORES, TOOL_RENAMES, type Fate } from "./map.ts";
+export { JSON_STATE, LEGACY_RELEASE, STORE_PREFIXES, STORES, TOOL_RENAMES, type Fate } from "./map.ts";
 export type { LegacySources } from "./legacy.ts";
 export type { Counts, DumpSchema, ImportReport, ImportStep, Stage, StepCtx } from "./step.ts";
 export { pgDumpSchema, warehouseDiff } from "./warehouse.ts";

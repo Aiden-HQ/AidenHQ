@@ -8,7 +8,7 @@ import type { Settings } from "../settings/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
 import { importBoard, importMarkers, importMemoryFiles, importProjects } from "./board.ts";
-import { grantsFinal, pausesFinal, schedulesFinal, organisationTail, settingsFinal, teamsFinal, agentTextFinal } from "./settings.ts";
+import { grantsFinal, modelsTail, pausesFinal, schedulesFinal, organisationTail, settingsFinal, teamsFinal, agentTextFinal } from "./settings.ts";
 import { spendFinal } from "./spend.ts";
 import { pgDumpSchema, warehousePre, warehouseTail } from "./warehouse.ts";
 import { TASK_STEPS } from "./tasks.ts";
@@ -63,6 +63,8 @@ const STEPS: ImportStep[] = [
   // The chosen organisation first: its shared clients go into the vault, then the credentials carry the owner's own over them.
   { name: "organisation", stage: "tail", run: organisationTail },
   { name: "credentials", stage: "tail", run: importCredentials },
+  // After the credentials: the new core takes a model provider only once its sign-in is there.
+  { name: "models", stage: "tail", run: modelsTail },
   // Legacy's self-hosted Primer: the connection points at the release's own Primer, signed in with the token its server seeds.
   { name: "self-hosted", stage: "tail", run: importSelfHosted },
   // After `modules`: the apps platform's import has put each app's own Access-list default in first.

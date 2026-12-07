@@ -12,6 +12,9 @@ requires:
 worker:
   entry: src/main.ts
 migrations: true
+# The cutover carries which task opened each PR (src/legacy-import.ts).
+legacy_import:
+  files: [data/modules/github/cache/pr-tasks.json]
 # A job log's pre-signed download (fetched with no credential), the github source's REST reads, and GitHub's GraphQL
 # reads as the module's own documents.
 http:
@@ -66,7 +69,7 @@ connections:
         - { path: "/repos/[^/]+/[^/]+/(?:contents|git|commits|compare|readme|tags|releases)(?:/.*)?", permission: contents }
         - { path: "/repos/[^/]+/[^/]+/branches(?:/[^/]+)?", permission: contents }
         - { path: "/repos/[^/]+/[^/]+(?:/collaborators/[^/]+/permission)?", permission: metadata }
-    guide: "AidenHQ's GitHub tools: live issue and PR state, reviews, checks, a failed job's log, organization Projects (v2) boards (roadmaps, status, iterations: `github_project_read`). For code, commits, releases and search use github_official; Glean's `code_search` finds code across repos. Read GitHub through your `github_*` tools, or `gh` where your session has it (both authenticated); anonymous calls share a small per-server budget."
+    guide: "AidenHQ's GitHub tools: live issue and PR state, reviews, checks, a failed job's log, organization Projects (v2) boards (roadmaps, status, iterations: `github_project_read`). Find issues and pull requests with `github_search_issues`: with no repo or org named it covers every organization the install watches. For code, commits and releases use github_official; Glean's `code_search` finds code across repos. Read GitHub through your `github_*` tools, or `gh` where your session has it (both authenticated); anonymous calls share a small per-server budget."
     health:
       tool: github_whoami
     tools:
@@ -575,7 +578,7 @@ connections:
       url: ${settings.github_mcp_url}
       auth:
         credential: github
-    guide: "GitHub's own MCP server, as you: file contents, commits, branches, tags, releases, code, commit, issue, PR, repository and user search, issue and PR details. Use github for CI logs, Projects boards and the Maintainer's tools."
+    guide: "GitHub's own MCP server, as you: file contents, commits, branches, tags, releases, code, commit, repository and user search, issue and PR details; its issue and PR search covers only what the query names. Use github for CI logs, issue and PR search across the watched organizations, Projects boards and the Maintainer's tools."
     deny: ^(?!(?:get_me|get_file_contents|get_commit|list_commits|list_branches|list_tags|get_tag|list_releases|get_latest_release|get_release_by_tag|get_label|get_teams|get_team_members|list_repository_collaborators|list_issue_types|list_issue_fields|issue_read|list_issues|search_issues|pull_request_read|list_pull_requests|search_pull_requests|search_code|search_commits|search_repositories|search_users)$)
     tools:
       read:
