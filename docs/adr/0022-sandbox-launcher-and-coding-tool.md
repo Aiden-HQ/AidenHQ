@@ -48,6 +48,15 @@ truth for each unit of work (spec 4.4). Phase 6 builds the launcher, the compute
     is sent again.
 - **Kept modes.** These land on the same record (PR 3): parked workspaces, mid-turn steering, the claude box holding
   the plan login (never mounted into a session), check runs with signed receipts, and prebuilt repo images.
+- **The default harness is chosen by measurement.** `core/evals/coding` runs recorded Engineer tasks on a clean checkout of
+  each task's base through the real kernel, gateway and image, with Codex and Claude Code on DeepSeek Flash at high
+  effort, and grades each result against the merged change (three Luna votes). The rule was fixed before the test run:
+  more passes, and within 2 the lower median cost per job, then wall time.
+  - Result on 24 test items: Claude Code 7 passes, Codex 8; median cost per job $0.040 against $0.047; median wall time
+    351 s against 375 s. The passes are within 2, so cost decides, and Claude Code is the default
+    (`openRouterHarness`). Both adapters stay: passes did not decide, and the difference is not significant.
+  - Not measured yet: today's recorded jobs as an arm and the "matches today" cost gate, the frozen-kernel dependency,
+    and the restart trials. Phase 6 does not close on this result alone.
 - **Plan providers.** Each session records the provider it runs on, and the model route picks its upstream by it. Only
   OpenRouter's arm exists until spike S8 measures a plan provider's harness.
 

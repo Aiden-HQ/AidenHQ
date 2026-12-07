@@ -113,7 +113,8 @@ export const STORES: Record<string, Record<string, Fate>> = {
     ["_health", "drive_registrations", "external_tasks", "match_decisions", "meeting_sources", "meeting_targets", "meetings", "processing_runs", "routing_memory", "schema_version", "sources", "sync_cursors"],
     mod("meetings"),
   ),
-  "data/modules/channel-push/push/push.sqlite": { device: mod("channel-push") },
+  // Devices are carried by the pairings step: `core.push_subscriptions` is the core's, a module cannot write it.
+  "data/modules/channel-push/push/push.sqlite": { device: imp("identity") },
   "data/modules/warehouse/search/search.db": allOf(["search_dirty", "search_meta"], CACHE),
   "data/modules/design/evidence/design.sqlite": allOf(["deploys", "issues", "runs"], mod("design")),
   "data/modules/notion/notion-sync/notion-sync.sqlite": { outbox: mod("notion") },
@@ -130,7 +131,7 @@ export const JSON_STATE: Record<string, Fate> = {
   "data/modules/aria/aria/state.json": mod("aria"),
   "data/modules/maintainer/maintainer/state.json": mod("maintainer"),
   "data/modules/ship/ship/state.json": mod("ship"),
-  "data/modules/fleet-steward/steward/state.json": { fate: "retired", why: "the Fleet Steward is retired: the journal and leases replace its state (2026-12-06)" },
+  "data/modules/fleet-steward/steward/state.json": mod("fleet-steward"),
 };
 
 /**

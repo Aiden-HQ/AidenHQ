@@ -21,7 +21,7 @@
 .tn-item:hover { background: var(--hover); color: var(--text); }
 .tn-item:active { background: var(--pressed); }
 .tn-item.on { color: var(--text); font-weight: 600; background: var(--surface); box-shadow: var(--shadow), 0 0 0 1px var(--border); }
-.tn-item:focus-visible, .tn-icon:focus-visible, .tn-search:focus-visible, .tn-spend:focus-visible, .sn-item:focus-visible, .tn-brand:focus-visible { outline: none; box-shadow: var(--ring); border-radius: var(--radius-md); }
+.tn-item:focus-visible, .tn-search:focus-visible, .tn-spend:focus-visible, .sn-item:focus-visible, .tn-brand:focus-visible { outline: none; box-shadow: var(--ring); border-radius: var(--radius-md); }
 
 /* Counts: a needs-you number that pops when it changes, and a working pulse with how many. */
 .tn-badge { flex: none; display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--radius-sm); font-size: var(--text-2xs); font-weight: 650; font-variant-numeric: tabular-nums; background: var(--warn); color: var(--on-warn); animation: tn-pop var(--medium) var(--ease-spring); }
@@ -47,18 +47,11 @@
 .tn-spend:hover { background: var(--hover); }
 .tn-spend.over, .tn-spend.over b { color: var(--bad-text); }
 
-.tn-icon { position: relative; flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: var(--radius-md); color: var(--muted); text-decoration: none; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
-.tn-icon:hover { background: var(--hover); color: var(--text); }
-.tn-icon.on { background: var(--surface); color: var(--accent); box-shadow: var(--shadow), 0 0 0 1px var(--border); }
-.tn-settings { display: inline-flex; width: auto; padding: 0 10px; gap: 7px; font-size: var(--text-md); font-weight: 500; white-space: nowrap; }
-.tn-settings .tn-settings-label { line-height: 1; }
 
 @media (max-width: 1180px) {
   .tn-brand span, .tn-search > span, .tn-search kbd { display: none; }
   .tn-search { width: 32px; padding: 0; justify-content: center; }
   .tn-item { padding: 0 9px; }
-  .tn-settings > svg { display: none; }
-  .tn-settings { padding: 0 10px; }
 }
 
 /* Ask Aiden: the top bar's soft accent button, solid while its panel is open. */
@@ -102,7 +95,9 @@
 
 /* ------------------------------------------------------------ a section's pages, on its left (Team, Insight, Tasks) */
 .subnav { flex: none; width: clamp(212px, 14vw, 264px); display: flex; flex-direction: column; gap: 1px; padding: var(--page-top) 12px 32px; border-right: 1px solid var(--border); background: var(--col); overflow-y: auto; }
-.sn-name { padding: 0 10px 8px; font-size: var(--text-xs); font-weight: 600; color: var(--faint); }
+.sn-group { display: grid; gap: 1px; }
+.sn-group + .sn-group { margin-top: 18px; }
+.sn-name { padding: 0 10px 6px; font-size: var(--text-xs); font-weight: 600; color: var(--muted); }
 .sn-item {
   position: relative; display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 10px;
   border: 0; border-radius: var(--radius-md); background: none; color: var(--muted); text-decoration: none; cursor: pointer;
@@ -115,15 +110,8 @@
 .sn-item.on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--shadow), 0 0 0 1px var(--border); }
 .sn-item.on > svg { color: var(--accent); }
 .sn-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; }
-.sn-sub { height: 28px; padding-left: 36px; font-size: var(--text-base); }
-@media (max-width: 1100px) {
-  .subnav { width: 56px; padding: 16px 8px; }
-  .sn-name, .sn-label, .sn-sub { display: none; }
-  .sn-item { justify-content: center; padding: 0; }
-  /* The phone's More sheet lists every section by name, the sidebar's rail notwithstanding. */
-  .bb-sheet .sn-label { display: block; }
-  .bb-sheet .sn-item { justify-content: flex-start; padding: 0 12px; }
-}
+/* Labelled down to the phone layout: Teammates and All agents share an icon, so a bare rail can't tell them apart. */
+@media (max-width: 1100px) { .subnav { width: 200px; } }
 
 /* ------------------------------------------------------------ a page's own tools under the bar (Tasks) */
 .page-tools { flex: none; display: flex; align-items: center; gap: 8px; padding: 12px clamp(16px, 1.4vw, 28px); border-bottom: 1px solid var(--border); background: var(--bg); }
@@ -168,7 +156,16 @@
 .bb-live { position: absolute; top: -1px; right: -3px; width: 7px; height: 7px; border-radius: 50%; background: var(--working); box-shadow: 0 0 0 2px var(--bg); }
 .bb-sheet-backdrop { position: fixed; inset: 0; z-index: 39; background: var(--scrim); animation: ui-fade var(--fast) var(--ease-out); }
 .bb-sheet { position: absolute; left: 8px; right: 8px; bottom: calc(66px + env(safe-area-inset-bottom)); display: grid; gap: 2px; padding: 8px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); animation: bb-up var(--medium) var(--ease-out); max-height: calc(100dvh - 66px - env(safe-area-inset-bottom) - env(safe-area-inset-top) - 16px); overflow-y: auto; overscroll-behavior: contain; }
-.bb-sheet .sn-item { height: 44px; font-size: var(--text-row); }
+.bb-sheet .sn-item { height: auto; min-height: 44px; font-size: var(--text-row); }
+.bb-sub { display: block; margin-top: 1px; font-size: var(--text-xs); font-weight: 600; color: var(--warn-text); }
+.bb-sep { height: 1px; margin: 6px 4px; background: var(--border); }
+.bb-head { margin: 8px 12px 2px; font-size: var(--text-xs); font-weight: 600; color: var(--muted); }
+.bb-two { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 4px; }
+/* The phone's strip of a door's own pages, under the title. */
+.phone-sub { flex: none; display: flex; gap: 6px; overflow-x: auto; padding: 10px 16px; border-bottom: 1px solid var(--border); scrollbar-width: none; }
+.phone-sub > a { flex: none; display: inline-flex; align-items: center; min-height: 36px; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius-md); color: var(--muted); text-decoration: none; font-size: var(--text-base); font-weight: 500; white-space: nowrap; }
+.phone-sub > a.on { color: var(--text); font-weight: 600; background: var(--surface); border-color: var(--border-strong); }
+.phone-sub > a:focus-visible { outline: none; box-shadow: var(--ring); }
 @keyframes bb-up { from { opacity: 0; transform: translateY(12px); } }
 
 /* ------------------------------------------------------------ ⌘K palette */
@@ -206,3 +203,4 @@
   color: var(--bad-text); font-family: var(--mono); font-size: var(--text-sm);
 }
 .error-boundary-actions { display: flex; gap: 8px; }
+a.ask-row { text-decoration: none; }

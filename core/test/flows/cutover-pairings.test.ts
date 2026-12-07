@@ -7,6 +7,7 @@ import { withDb } from "../harness.ts";
 
 const TELEGRAM = "data/modules/channel-telegram/telegram/telegram.sqlite";
 const SLACK = "data/modules/slack/slack-live/slack-live.sqlite";
+const PUSH = "data/modules/channel-push/push/push.sqlite";
 let db: Awaited<ReturnType<typeof withDb>>;
 let mini: LegacyMini;
 let ws: WorkspaceId;
@@ -15,7 +16,7 @@ const owners = async () => (await db.owner.tx((tx) => tx.query("select connectio
 
 beforeEach(async () => {
   db = await withDb();
-  mini = buildLegacyMini({ stores: [TELEGRAM, SLACK] });
+  mini = buildLegacyMini({ stores: [TELEGRAM, SLACK, PUSH] });
   ws = WorkspaceId.parse(crypto.randomUUID());
   await db.store.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws]));
 });
@@ -41,4 +42,12 @@ test("the owner's Telegram and Slack pairings are carried, once", async () => {
 test("an install that never paired carries nothing", async () => {
   expect(await pairingsStep.run(ctx())).toEqual({ legacy: 0, imported: 0, dropped: {} });
   expect(await owners()).toEqual([]);
+});
+
+test("enrolled phones are carried as push subscriptions, once", async () => {
+  mini.insert(PUSH, "device", { id: "d1", endpoint: "https://push.example/1", p256dh: "k1", auth: "a1", label: "Phone", created: "2026-11-03T10:00:00.000Z", last_ok: null });
+  expect(await pairingsStep.run(ctx())).toEqual({ legacy: 1, imported: 1, dropped: {} });
+  await pairingsStep.run(ctx());
+  const rows = (await db.owner.tx((tx) => tx.query("select id, endpoint, p256dh, auth from core.push_subscriptions where workspace_id = $1", [ws]))).rows;
+  expect(rows).toEqual([{ id: "d1", endpoint: "https://push.example/1", p256dh: "k1", auth: "a1" }]);
 });

@@ -10,7 +10,7 @@ const signedOut = (e: unknown) => e instanceof Error && e.message === "sign in";
 const PREFIX = "aidenhq.cache.";
 const ACCOUNT_KEY = `${PREFIX}account`;
 /** The shape of what is kept: an entry written by a board whose responses had another shape is never painted. Bump it when a cached response changes shape. */
-const SCHEMA = 2;
+const SCHEMA = 3;
 /** Per entry: a larger response just isn't persisted (memory still holds it). */
 const MAX_BYTES = 1_500_000;
 /** A response the server marked stale is asked for again after this. */
@@ -210,12 +210,18 @@ export function subscribe(key: string, l: () => void) {
   return () => void listeners.get(key)?.delete(l);
 }
 
+/** Every mounted useCached view's refetch, so a live-stream `reset` (events.ts) can refetch them all. */
+const mountedReloads = new Set<() => void>();
+export function reloadMounted() {
+  for (const r of mountedReloads) r();
+}
+
 export interface Cached<T> {
   data: T | undefined;
   /** What's shown came from an earlier load (memory or storage) and a fresh one hasn't landed yet. */
   stale: boolean;
   error: string;
-  /** Refetch now (events, polls, Refresh). */
+  /** Refetch now (events, Refresh). */
   reload: () => Promise<void>;
 }
 
@@ -247,6 +253,11 @@ export function useCached<T>(key: string, fetcher: () => Promise<T>, opts: { per
   // On open, share a fetch already running (a prefetch); a later reload (an event, a decision) fetches after it.
   useEffect(() => void fetchNow(false), [fetchNow]);
   const reload = useCallback(() => fetchNow(true), [fetchNow]);
+  useEffect(() => {
+    const r = () => void reload();
+    mountedReloads.add(r);
+    return () => void mountedReloads.delete(r);
+  }, [reload]);
   // Stale: loaded before this view opened (an earlier visit, or storage), until a load that lands after.
   const opened = useRef({ key, at: Date.now() });
   if (opened.current.key !== key) opened.current = { key, at: Date.now() };

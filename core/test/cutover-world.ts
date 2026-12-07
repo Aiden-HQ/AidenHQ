@@ -138,7 +138,6 @@ export async function importedWorld() {
 
   // A connected account whose token the vault holds.
   await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'watcher', 'official', 'd', 'loaded') on conflict do nothing", [w.ws]);
-  await w.q("insert into core.push_subscriptions (workspace_id, id, endpoint, p256dh, auth) values ($1, 'd1', 'https://push.example.test/d1', 'k', 'a')", [w.ws]);
   await w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'chat', 'watcher', '{}', 'connected')", [w.ws]);
   await w.q("insert into core.connection_accounts (workspace_id, connection, account, is_default) values ($1, 'chat', 'me', true)", [w.ws]);
   const vault = memVault();
