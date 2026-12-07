@@ -12,7 +12,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
 import { repairConflict } from "./repair.ts";
-import { ASSIGN, carryVerify, carryWhy, DISMISS, isMember, MERGE, NOTE, readFacts, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
+import { ASSIGN, carryVerify, carryWhy, DISMISS, FORK_REVIEW, isMember, MERGE, NOTE, readFacts, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
 import { decide, statusLine, wantedAll, type Ask, type Book, type Decision, type Fix } from "./round.ts";
 import { effective, type Settings } from "./settings.ts";
@@ -116,8 +116,8 @@ async function adopt(q: Query, e: Ev, n: number, via: string, by: string | null,
        wakes = 0, rounds = 0, merge_asked = null, held_why = null, held_kind = null, at = now(), fork = excluded.fork or adoptions.fork,
        can_modify = excluded.can_modify, head_repo = coalesce(excluded.head_repo, adoptions.head_repo), author = coalesce(excluded.author, adoptions.author)`,
     [e.repo.toLowerCase(), n, via, e.data.head ?? "", by, author, pr?.fork === true, pr?.fork === true && pr.canModify, pr?.fork ? pr.headRepo : null],
-  );  // A new hand-off tries again each code-made write a hold may have come from (one that did not land); the head's one re-run stays spent.
-  await q("delete from asks where repo = $1 and number = $2 and kind <> 'rerun'", [e.repo.toLowerCase(), n]);
+  );  // A new hand-off tries again each code-made write a hold may have come from (one that did not land); the head's one re-run stays spent, and so does a fork's review (the head has been reviewed).
+  await q("delete from asks where repo = $1 and number = $2 and kind not in ('rerun', 'fork_review')", [e.repo.toLowerCase(), n]);
 }
 
 /** A member's hand-off, judged on the PR as the code host reads it now (a label or comment event says nothing of a fork, and
@@ -354,7 +354,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   }
   // A retarget or title edit asked again (the first did not land), or a refused re-run of stuck jobs, refreshes its ask; the
   // others are asked once per head.
-  if (d.kind === "ask" && (await q("insert into asks (repo, number, head, kind) values ($1, $2, $3, $4) on conflict (repo, number, head, kind) do update set at = now(), tries = asks.tries + 1, landed = false where asks.kind in ('retarget', 'title', 'unwedge') returning kind", [repo, n, f.head, d.ask])).rowCount) out.push(askEffect(e, n, f, d));
+  if (d.kind === "ask" && (await q("insert into asks (repo, number, head, kind) values ($1, $2, $3, $4) on conflict (repo, number, head, kind) do update set at = now(), tries = asks.tries + 1, landed = false where asks.kind in ('retarget', 'title', 'unwedge', 'fork_review') returning kind", [repo, n, f.head, d.ask])).rowCount) out.push(askEffect(e, n, f, d));
   if (d.kind === "ask" && d.ask === "retarget") await q("update adoptions set retargeted = true where repo = $1 and number = $2", [repo, n]);
   if (d.kind === "fix") {
     const task = fixTask(e, n, at, d.fixes, s, f, d.fixes.includes("conflicts") ? leftover : undefined);
@@ -385,6 +385,9 @@ function askEffect(e: Ev, n: number, f: Facts, d: Extract<Decision, { kind: "ask
     // Named, so only a re-run GitHub took starts the wait for a hold.
     case "unwedge":
       return call(e.position, RERUN, { ...pr, head }, askRef("unwedge", e.repo, n, head));
+    // A one-off review of the fork's PR (no model is chosen: code review's default), landed once its call delivered.
+    case "fork_review":
+      return call(e.position, FORK_REVIEW, { pr_url: url(e.repo, n) }, askRef("fork_review", e.repo, n, head));
     // Bound to the title it was made from: one a person changed since is left alone.
     case "title":
       return call(e.position, RETITLE, { ...pr, title: d.title ?? "", if_title: f.title });
@@ -451,8 +454,8 @@ export async function again(q: Query, ctx: HostApi, position: string, pr: { repo
 }
 
 const mergeRef = (repo: string, n: number, head: string, stack = false) => `merge${stack ? "-stack" : ""}:${repo.toLowerCase()}#${n}@${head}`;
-const askRef = (kind: "update" | "unwedge", repo: string, n: number, head: string) => `${kind}:${repo.toLowerCase()}#${n}@${head}`;
-const AskRef = /^(update|unwedge):([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
+const askRef = (kind: "update" | "unwedge" | "fork_review", repo: string, n: number, head: string) => `${kind}:${repo.toLowerCase()}#${n}@${head}`;
+const AskRef = /^(update|unwedge|fork_review):([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
 const MergeRef = /^merge(-stack)?:([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
 /** Ship's repair commit at a head, so its outcome finds its repair row. */
 const repairRef = (repo: string, n: number, head: string) => `repair:${repo.toLowerCase()}#${n}@${head}`;
@@ -477,6 +480,12 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
     if (kind === "unwedge") {
       if (o.data.body.outcome === "delivered") await q("update asks set landed = true where repo = $1 and number = $2 and head = $3 and kind = 'unwedge'", [repo, n, head]);
       return [];
+    }
+    // The fork's review is asked: its PR is rounded at once (a refused or failed ask is asked again by a later round).
+    if (kind === "fork_review") {
+      if (o.data.body.outcome !== "delivered") return [];
+      await q("update asks set landed = true where repo = $1 and number = $2 and head = $3 and kind = 'fork_review'", [repo, n, head]);
+      return again(q, ctx, o.data.position, { repo, number: n }, cfg);
     }
     const row = await adoption(q, repo, n);
     if (o.data.body.outcome !== "failed" || !refused.test(o.data.body.why) || !row?.retargeted || row.state !== "active" || row.head !== head) return [];

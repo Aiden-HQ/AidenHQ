@@ -341,7 +341,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   memory_note: coreTool({
     access: "write", fenced: false,
-    text: "Remember one fact or lesson as a plain statement (at most 500 characters), with its source (a task id or an https link).",
+    text: "Remember one fact or lesson as a plain statement (at most 500 characters), with its source (a task id or an https link). A note about how a tool or person behaves has as its source the run or tool result that showed it.",
     schema: z.object({ fact: z.string().min(1), src: z.string().min(1) }),
     run: async ({ e, a, ws, name, read }, p) => {
       const day = new Intl.DateTimeFormat("en-CA", { timeZone: e.facts().timezone }).format(e.now());

@@ -124,9 +124,10 @@ async function owed(tx: Tx, cfg: TierCfg, p: Pr, moment: Moment): Promise<{ comb
  * The PR moved to a new head: its reviews of older heads still queued or running are superseded (legacy). Each is skipped, so it
  * never posts over the new head and holds no push round. Only an automatic mandatory opening review that the new head's tier still
  * opens with, while the PR has push rounds left, runs on: it stands as the PR's opening review, and the new head gets the push review.
+ * A superseded run's check box is stopped too, so a review nobody will read stops spending (a stop of a box that already ended changes nothing).
  */
-async function supersede(tx: Tx, p: Pr, cfg: TierCfg | undefined): Promise<void> {
-  const { rows } = await tx.query("select id, kind, moment, mandatory, engine, model, effort, status from runs where repo = $1 and number = $2 and head <> $3 and status in ('queued', 'running')", [p.repo, p.number, p.head]);
+async function supersede(ctx: HostApi, tx: Tx, p: Pr, cfg: TierCfg | undefined): Promise<void> {
+  const { rows } = await tx.query("select id, kind, moment, mandatory, engine, model, effort, status, check_id from runs where repo = $1 and number = $2 and head <> $3 and status in ('queued', 'running')", [p.repo, p.number, p.head]);
   if (!rows.length) return;
   const rounds = await pushRounds(tx, p);
   for (const r of rows) {
@@ -134,6 +135,7 @@ async function supersede(tx: Tx, p: Pr, cfg: TierCfg | undefined): Promise<void>
     if (stands) continue;
     const why = r.status === "queued" ? "superseded: a newer push" : "superseded: a newer head is being reviewed";
     await tx.query("update runs set status = 'skipped', why = $2, ended_at = now() where id = $1 and status in ('queued', 'running')", [r.id, why]);
+    if (typeof r.check_id === "string") await ctx.host("checks.stop", { id: r.check_id });
   }
 }
 
@@ -158,7 +160,7 @@ async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivere
   const tier = (await tx.query("select tier from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0]?.tier;
   const found = tierOf(entry, typeof tier === "string" ? tier : "");
   // Only a new head supersedes: an edit or a draft toggle at the same head leaves its reviews running.
-  if (typeof was === "string" && was !== p.head) await supersede(tx, p, found?.cfg);
+  if (typeof was === "string" && was !== p.head) await supersede(ctx, tx, p, found?.cfg);
   // A draft, and a fork's PR until someone with write access asks, are classified but not reviewed.
   if ((p.draft && !entry.drafts) || (p.fork && entry.forks === "manual")) return [];
   if (!found) return [];

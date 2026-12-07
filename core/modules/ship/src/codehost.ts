@@ -22,6 +22,8 @@ export const NOTE = githubTool("pr_note");
 export const ASSIGN = githubTool("pr_assign");
 /** Resolves a review thread by its root comment: reversible, carries no text. */
 export const RESOLVE_THREAD = githubTool("pr_resolve_thread");
+/** Code review's one-off review of a pull request link: the review Ship asks of a fork before touching it. */
+export const FORK_REVIEW = { connection: "code_review", tool: "code_review_run" } as const;
 const approvalCarry = <T extends string>(t: T) => ({ connection: "approval_carry", tool: t }) as const;
 /** The approval check's own tools (the approval-carry module, which Ship never requires): the one gated action, and the two reads. */
 export const DISMISS = approvalCarry("approval_carry_dismiss");

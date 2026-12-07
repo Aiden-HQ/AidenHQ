@@ -226,7 +226,7 @@ export const writes: Record<string, Write> = {
     },
   ),
   github_pr_review: write(
-    "Post a comment review on a pull request, signed by you, optionally with line comments (`comments`, on lines the pull request changes). Never an approval or a change request: your review must never count as a person's. The review is pinned to the commit you reviewed (`commit_id`; refused when the pull request has already moved on, else the current head): a push after that leaves the review on that commit, where GitHub shows its line comments as outdated.",
+    "Post a comment review on an open or merged pull request, signed by you, optionally with line comments (`comments`, on lines the pull request changes). Never an approval or a change request: your review must never count as a person's. The review is pinned to the commit you reviewed (`commit_id`; refused when the pull request has already moved on, else the current head): a push after that leaves the review on that commit, where GitHub shows its line comments as outdated.",
     z.object({
       ...ref,
       event: z.enum(["comment"]),
@@ -244,8 +244,9 @@ export const writes: Record<string, Write> = {
     },
     async (a, { gh }) => {
       const r = parseRef(a);
-      const pr = await gh.get<{ state: string; head: { sha: string } }>(`/repos/${r.owner}/${r.repo}/pulls/${r.number}`);
-      if (pr.state !== "open") throw new Refused(`${r.owner}/${r.repo}#${r.number} isn't open`);
+      const pr = await gh.get<{ state: string; merged?: boolean; head: { sha: string } }>(`/repos/${r.owner}/${r.repo}/pulls/${r.number}`);
+      // A review of a merged PR is allowed (a backtest of a reviewer on past work, as the legacy post was); one closed unmerged is not.
+      if (pr.state !== "open" && pr.merged !== true) throw new Refused(`${r.owner}/${r.repo}#${r.number} isn't open or merged`);
       if (a.commit_id && a.commit_id !== pr.head.sha) throw new Refused(`${r.owner}/${r.repo}#${r.number} moved to ${pr.head.sha.slice(0, 7)} since ${a.commit_id.slice(0, 7)}: read its new changes and review again`);
       return { ...a, commit_id: pr.head.sha, body: cleaned(a.body), ...(a.comments ? { comments: a.comments.map((c) => ({ ...c, body: cleaned(c.body) })) } : {}) };
     },

@@ -266,6 +266,8 @@ test("a fork PR is adopted only where its author lets maintainers push; a new ou
   expect(await rows(h, "select 1 from mod_ship.adoptions")).toEqual([]);
   await h.facts({ fork: true, canModify: true, checks: { state: "pending", failing: 0 } });
   await feed(h, event("pull_request.labeled", { number: 21, label: "ship", actor: "maya", fork: true }));
+  // Code review reviews the fork first (see the fork review test); its ask has landed from here on.
+  await said(h, `fork_review:${REPO}#21@h1`, "code_review_run", "delivered");
   // The push gate learns where the head lives and that maintainers may push there.
   expect(await op(h, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" })).toMatchObject({ ship: { headRepo: "zed/api", canModify: true } });
   await h.facts({ fork: true, canModify: true, head: "h2", checks: { state: "pending", failing: 0 } });
@@ -275,11 +277,51 @@ test("a fork PR is adopted only where its author lets maintainers push; a new ou
   await h.facts({ fork: true, canModify: true, head: "h2", dirty: true });
   const again = await feed(h, event("issue_comment.created", { number: 21, pr: true, fork: true }, { author: "maya", text: "/ship" }));
   expect(tasks(again)).toEqual([]);
+  // The new head is reviewed too, before anything else is done with it.
+  await said(h, `fork_review:${REPO}#21@h2`, "code_review_run", "delivered");
   expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("can't push fixes to a fork") });
   await h.facts({ fork: true, canModify: true, head: "h2", behind: true, review: { passed: false, open_findings: 0 } });
   const behind = await feed(h, event("issue_comment.created", { number: 21, pr: true, fork: true }, { author: "maya", text: "/ship" }));
   expect(calls(behind, "pr_update_branch")).toEqual([]);
   expect((await rows(h, "select held_why from mod_ship.adoptions"))[0]?.held_why).toContain("doesn't push to a fork");
+});
+
+test("a fork PR is reviewed by code review before Ship does anything else with it: asked again if it did not land, then it goes on", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  // A fork that is green, reviewed and ready: the one thing Ship does at hand-off is ask code review for its one-off review.
+  await h.facts({ fork: true, canModify: true });
+  const ref = `fork_review:${REPO}#22@h1`;
+  const first = await feed(h, event("pull_request.labeled", { number: 22, label: "ship", actor: "maya", fork: true }));
+  expect(first.filter((e) => e.kind === "call" && e.tool !== "pr_note")).toEqual([expect.objectContaining({ position: expect.any(String), connection: "code_review", tool: "code_review_run", args: { pr_url: `https://github.com/${REPO}/pull/22` }, ref })]);
+  // Nothing more while the ask is out (a later event in its ten minutes asks nothing and merges nothing).
+  expect(calls(await feed(h, event("check_run.completed", { head: "h1", prs: [22] })), "pr_merge")).toEqual([]);
+  expect((await feed(h, event("check_run.completed", { head: "h1", prs: [22] }))).filter((e) => e.kind === "call" && e.tool !== "pr_note")).toEqual([]);
+  // A call that was refused or failed did not land: the ask is made again after its ten minutes, with the merge still waiting.
+  expect(await said(h, ref, "code_review_run", "failed", "the review could not start")).toEqual([]);
+  expect(await rows(h, "select kind, tries, landed from mod_ship.asks")).toEqual([{ kind: "fork_review", tries: 1, landed: false }]);
+  await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '11 minutes' where kind = 'fork_review'");
+  const second = await feed(h, event("check_run.completed", { head: "h1", prs: [22] }));
+  expect(calls(second, "code_review_run")).toHaveLength(1);
+  expect(calls(second, "pr_merge")).toEqual([]);
+  expect(await rows(h, "select kind, tries, landed from mod_ship.asks")).toEqual([{ kind: "fork_review", tries: 2, landed: false }]);
+  // Once the ask delivered, the PR is rounded at once and goes on as any other: the merge, asked at its head.
+  const landed = await said(h, ref, "code_review_run", "delivered");
+  expect(landed).toEqual(expect.arrayContaining([merge(22, "h1")]));
+  expect(await rows(h, "select kind, landed from mod_ship.asks where kind = 'fork_review'")).toEqual([{ kind: "fork_review", landed: true }]);
+  // A same-repository PR is never sent to code review this way, and a fork's review that never lands holds it after three asks.
+  await h.facts({ fork: false, canModify: true });
+  expect(calls(await feed(h, event("pull_request.labeled", { number: 23, label: "ship", actor: "maya" })), "code_review_run")).toEqual([]);
+  await h.facts({ fork: true, canModify: true });
+  await feed(h, event("pull_request.labeled", { number: 24, label: "ship", actor: "maya", fork: true }));
+  for (const tries of [2, 3]) {
+    await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '11 minutes' where number = 24");
+    expect(calls(await feed(h, event("check_run.completed", { head: "h1", prs: [24] })), "code_review_run")).toHaveLength(1);
+    expect((await rows(h, "select tries from mod_ship.asks where number = 24"))[0]).toEqual({ tries });
+  }
+  await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '11 minutes' where number = 24");
+  expect(calls(await feed(h, event("check_run.completed", { head: "h1", prs: [24] })), "code_review_run")).toEqual([]);
+  expect((await rows(h, "select state, held_why from mod_ship.adoptions where number = 24"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("did not land after 3 asks") });
 });
 
 test("a head made by a conflict fix waits for the repo's regenerating workflow, and holds when it never runs", async () => {
@@ -522,12 +564,12 @@ test("the fix wake lists the repo's protected paths under cautious and none unde
   expect(String(full[0]?.body)).not.toContain("Do not change these paths");
 });
 
-test("ship's manifest loads and calls the code host's tools as its own, with no code review read", () => {
+test("ship's manifest loads and calls the code host's tools as its own, and reads nothing of code review (its one call there is a fork's review)", () => {
   const r = parseManifest(parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
   if (!r.ok) throw new Error(JSON.stringify(r));
   const m = r.manifest;
   expect(m.calls).toMatchObject({ as: "ship" });
-  expect(Object.keys(m.calls ?? {})).not.toContain("code_review");
+  expect(m.calls?.code_review).toEqual(["code_review_run"]);
   expect(Object.keys(m.settings ?? {}).sort()).toEqual(["ship", "ship_fleet", "ship_paused"]);
 });
 

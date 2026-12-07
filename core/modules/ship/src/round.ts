@@ -10,7 +10,7 @@ export type Fix = "conflicts" | "ci" | "review" | "carry";
 /** What the approval check said, as Ship reads it (approval-carry's verdict reason): `outage` and `pending` are the checker's to finish, `person` needs a person's approval, `substantive` is a change a person must see. */
 export type Carry = "outage" | "person" | "substantive";
 /** The code-made writes Ship makes at most once per head. */
-export type Ask = "retarget" | "update" | "rerun" | "unwedge" | "title";
+export type Ask = "retarget" | "update" | "rerun" | "unwedge" | "title" | "fork_review";
 /** The writes kept in `asks`: the code-made ones above, and one resolve of the open review threads per head. */
 export type Asked = Ask | "resolve";
 export type Book = {
@@ -103,7 +103,7 @@ export function wantedAll(s: Settings, f: Facts, b: Pick<Book, "carry" | "carryH
 const over = (cap: number | null, n: number) => cap !== null && n >= cap;
 
 /** A retarget or title edit not yet visible is asked again after a while, at most MAX_TRIES times at a head, then held. */
-function again(b: Book, ask: "retarget" | "title", what: string, d: Decision, waiting: string): Decision {
+function again(b: Book, ask: "retarget" | "title" | "fork_review", what: string, d: Decision, waiting: string): Decision {
   if ((b.asked[ask] ?? Infinity) < ASK_AGAIN_MS) return { kind: "idle", why: waiting };
   return (b.tries[ask] ?? 0) >= MAX_TRIES ? { kind: "hold", hold: "stall", why: `${what} did not land after ${MAX_TRIES} asks` } : d;
 }
@@ -114,6 +114,9 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   if (!s.enabled) return { kind: "idle", why: "ship is off for this repo" };
   if (b.state === "stopped" || f.draft || f.labels.includes(s.stop_label)) return { kind: "idle", why: "stopped: a draft or the stop label" };
   if (b.state === "held") return { kind: "idle", why: "held for a person" };
+  // A fork's code is a stranger's: code review reviews it before Ship does anything else with it (the review is asked at the head, and
+  // its call must have delivered).
+  if (b.fork && !b.landed.fork_review) return again(b, "fork_review", "code review's review of the fork", { kind: "ask", ask: "fork_review" }, "waiting for code review's review of the fork");
   // A stacked PR whose parent merged moves onto the default branch, then takes it in: its diff was reviewed against the old base.
   if (f.retarget) return again(b, "retarget", "moving the PR onto the default branch", { kind: "ask", ask: "retarget" }, "moving onto the default branch");
   // A head made by a conflict fix waits for the workflow that makes the generated paths again; it holds if that never comes.

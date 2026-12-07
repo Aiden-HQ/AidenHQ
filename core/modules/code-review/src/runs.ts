@@ -44,7 +44,8 @@ async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, s
   const tree = r.number === 0;
   // A PR's base is its base branch, read fresh from the code host when the check is laid: a base merged into since the
   // PR's last event (Ship merging main) still gives the PR's current merge base. The recorded sha serves a PR without one,
-  // or one whose name the feed clipped at 200 characters.
+  // or one whose name the feed clipped at 200 characters. A merged PR's one-off carries the commit it merged onto (the merge
+  // commit's first parent), whose merge base with the head is what the PR changed.
   const base = tree ? r.head : r.base_ref && r.base_ref.length < 200 ? r.base_ref : r.base_sha;
   if (!base) throw new Error("the pull request's base is not known yet: its next event records it");
   const entry = readConfig(await readSetting(ctx, "code_review")).repos.find((x) => x.repo === r.repo);
@@ -102,7 +103,9 @@ export async function startQueued(ctx: HostApi, position?: string): Promise<{ he
       const started = await ctx.host("checks.run", { check: CHECK, repo: r.repo, sha: r.head, spec });
       if (!isMap(started) || typeof started.id !== "string" || typeof started.hash !== "string") throw new Error("the kernel did not start the check");
       check = { id: started.id, hash: started.hash };
-      await ctx.db.tx((tx) => tx.query("update runs set check_id = $2, check_hash = $3 where id = $1", [r.id, check.id, check.hash]));
+      const linked = await ctx.db.tx((tx) => tx.query("update runs set check_id = $2, check_hash = $3 where id = $1 returning status", [r.id, check.id, check.hash]));
+      // A newer head superseded this run while its box was being laid: nobody will read it, so it stops now.
+      if (linked.rows[0]?.status === "skipped") await ctx.host("checks.stop", { id: check.id });
     } catch (e) {
       await ctx.db.tx((tx) => failRun(tx, r.id, `the review could not start: ${e instanceof Error ? e.message : String(e)}`));
       heads.push(r);
