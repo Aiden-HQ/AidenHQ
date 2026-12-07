@@ -42,7 +42,7 @@ const HOUR_MS = 3_600_000;
 const PER_MINUTE = 5;
 const strangers = {
   told: new Map<string, number>(),
-  recent: [] as number[],
+  recent: new Array<number>(),
   allow(chat: string, now: number): boolean {
     for (const [c, at] of this.told) if (now - at >= HOUR_MS) this.told.delete(c);
     this.recent = this.recent.filter((at) => now - at < 60_000);
@@ -85,15 +85,16 @@ export async function webhook(input: unknown, ctx: HostApi): Promise<{ account: 
   const owner = await ctx.host("pairing.owner", { connection: CONNECTION });
   // Anyone else's private chat (or the owner's before pairing) hears once an hour that the bot is private, under a small
   // limit for the whole bot, decided here before anything is recorded.
-  if (!isMap(owner) || owner.identity !== chatId) return strangers.allow(chatId, Date.now()) ? { ...none, items: [{ at: new Date().toISOString(), events: [{ id: `unpaired:${str(u.update_id)}`, kind: "unpaired", resource: chatId, author: chatId, text: "(an unpaired chat)" }] }] } : none;
+  const sent = typeof msg.date === "number" ? new Date(msg.date * 1000).toISOString() : new Date().toISOString();
+  if (!isMap(owner) || owner.identity !== chatId) return strangers.allow(chatId, Date.now()) ? { ...none, items: [{ at: sent, events: [{ id: `unpaired:${str(u.update_id)}`, kind: "unpaired", resource: chatId, author: chatId, text: "(an unpaired chat)" }] }] } : none;
   if (!text) return none;
   // A forward, or an inline bot's result sent from the owner's chat, is someone else's text.
   const f = isMap(msg.forward_origin) ? msg.forward_origin : isMap(msg.via_bot) ? { sender_user: msg.via_bot } : undefined;
-  const at = typeof msg.date === "number" ? new Date(msg.date * 1000).toISOString() : new Date().toISOString();
+  const at = sent;
   // A reply to one of the bot's own messages answers the notice that message was: the kernel says which task, from the
   // send it recorded (never from the message's own words).
   const to = isMap(msg.reply_to_message) ? msg.reply_to_message : undefined;
-  const answered = to && isMap(to.from) && to.from.is_bot === true && !f ? await ctx.host("notices.answered", { connection: CONNECTION, at: "/result/message_id", value: str(to.message_id) }) : undefined;
+  const answered = to && isMap(to.from) && to.from.is_bot === true && !f ? await ctx.host("notices.answered", { connection: CONNECTION, match: { "/result/message_id": str(to.message_id), "/result/chat/id": chatId } }) : undefined;
   const thread = isMap(answered) && typeof answered.task === "string" ? { task: answered.task, ...(typeof answered.wait === "string" ? { wait: answered.wait } : {}) } : undefined;
   const from = isMap(msg.from) ? str(msg.from.id) : chatId;
   return {

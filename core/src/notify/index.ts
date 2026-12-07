@@ -140,12 +140,14 @@ export function createNotices(d: Deps) {
   }
 
   // A channel's own small sends the log asks for, each once (keyed by its event): "typing…" when a chat run starts on
-  // the owner's word from that connection, and the private line for a chat that isn't the owner's. Sent after the
-  // intake commits; a failure is logged and never retried (both are cosmetic).
-  const chores: { connection: string; tool: string; args: Record<string, unknown>; run: string }[] = [];
-  function choresOf(rows: { kind: string; source: string; sourceId: string; actor: { kind: string; connection?: string }; body: unknown }[], all: Channel[]) {
+  // the owner's word from that connection, and the private line for a chat that isn't the owner's. They go one at a
+  // time on their own path after the intake commits, never holding up the notice queue; a failure is logged and never
+  // retried (both are cosmetic).
+  type Chore = { connection: string; tool: string; args: Record<string, unknown>; run: string };
+  const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+  function choresOf(rows: { kind: string; source: string; sourceId: string; actor: { kind: string; connection?: string }; body: unknown }[], all: Channel[]): Chore[] {
     return rows.flatMap((e) => {
-      const body = typeof e.body === "object" && e.body !== null ? (e.body as Record<string, unknown>) : {};
+      const body = isRecord(e.body) ? e.body : {};
       if (e.kind === "chat.working" && e.source === "core") {
         const c = all.find((x) => x.connection === body.connection && x.typing);
         return c?.typing ? [{ connection: c.connection, tool: c.typing, args: {}, run: `typing:${e.sourceId}` }] : [];
@@ -157,17 +159,21 @@ export function createNotices(d: Deps) {
       return [];
     });
   }
-  async function sendChores() {
-    for (const c of chores.splice(0)) {
-      const r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args: c.args, run: c.run, name: "send", claim: c.run }).catch((err: unknown) => ({ kind: "failed", error: String(err) }) as const);
-      if (r.kind !== "ok") console.error(`notify: ${c.connection} ${c.tool} (${c.run}) did not go: ${JSON.stringify(r).slice(0, 300)}`);
-    }
-  }
+  let chores: Promise<void> = Promise.resolve();
+  const sendChores = (list: Chore[]) => {
+    chores = chores.then(async () => {
+      for (const c of list) {
+        const r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args: c.args, run: c.run, name: "send", claim: c.run }).catch((err: unknown) => ({ kind: "failed" as const, error: String(err) }));
+        if (r.kind !== "ok") console.error(`notify: ${c.connection} ${c.tool} (${c.run}) did not go: ${JSON.stringify(r).slice(0, 300)}`);
+      }
+    });
+  };
 
   // Follows the log from its own cursor, in the cursor's transaction: each `notice.owner` event becomes a notice, and
   // each message from the owner (attested by its connection) marks the channel module they last wrote from.
   async function intake(): Promise<boolean> {
-    return d.store.tx(async (tx) => {
+    const found: Chore[] = [];
+    const more = await d.store.tx(async (tx) => {
       await tx.query("insert into core.notice_cursor (workspace_id) values ($1) on conflict do nothing", [d.ws]);
       const locked = await tx.query("select position, last_channel from core.notice_cursor where workspace_id = $1 for update skip locked", [d.ws]);
       if (!locked.rowCount) return false;
@@ -175,7 +181,7 @@ export function createNotices(d: Deps) {
       const { rows, gap, prunedThrough } = await read(tx, d.ws, Cursor.parse(locked.rows[0]?.position), { limit: BATCH });
       // Every channel is kept in the notice's order, connected now or not: one that comes back later still gets it.
       const all = await d.channels();
-      chores.push(...choresOf(rows, all));
+      found.push(...choresOf(rows, all));
       if (gap) console.error(`notify: events up to ${prunedThrough} were pruned before the notice intake read them`);
       for (const e of rows) {
         if (e.actor.kind === "connector" && e.actor.attestedOwner) last = d.moduleOf(e.actor.connection) ?? last;
@@ -191,6 +197,9 @@ export function createNotices(d: Deps) {
       if (to !== undefined) await tx.query("update core.notice_cursor set position = $2, last_channel = $3 where workspace_id = $1", [d.ws, to.toString(), last]);
       return rows.length === BATCH;
     });
+    // Only what a committed intake read.
+    if (found.length) sendChores(found);
+    return more;
   }
 
   // Once a day at 9:00 owner-local, the routine notices held since the last digest go as one or more digest notices
@@ -288,7 +297,6 @@ export function createNotices(d: Deps) {
 
   const pass = async () => {
     while (await intake());
-    await sendChores();
     await digest();
     await deliver();
   };

@@ -161,7 +161,7 @@ test("a reply to one of the bot's notices goes to that notice's task and answers
   await w.db.owner.pool.query("select pg_notify('core_settings', $1)", [w.ws]);
   await w.agent("chief-of-staff");
   let mid = 100;
-  v.state.answer = (r) => (r.path.endsWith("/sendMessage") ? { status: 200, body: { ok: true, result: { message_id: ++mid } } } : { status: 200, body: { ok: true, result: [] } });
+  v.state.answer = (r) => (r.path.endsWith("/sendMessage") ? { status: 200, body: { ok: true, result: { message_id: ++mid, chat: { id: 4242, type: "private" } } } } : { status: 200, body: { ok: true, result: [] } });
   await w.q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'telegram_bot', 'default', '2020-01-01') on conflict (workspace_id, source, account) do update set live_since = excluded.live_since", [w.ws]);
   let id = 0;
   const say = (text: string, replyTo?: { message_id: number; is_bot: boolean }) =>
@@ -177,8 +177,10 @@ test("a reply to one of the bot's notices goes to that notice's task and answers
   });
   const task = await w.task(worker, { title: "Deploy" });
   await until("the task asks", async () => (await w.core.pass(), (await w.q("select status from core.tasks where id = $1", [task]))[0]?.status === "waiting_owner"), 20_000);
-  await w.db.store.tx((tx) => recordNotice(tx, w.ws, { source: "core", key: "ask:deploy", actor: { kind: "system" }, task, notice: { kind: "decision", text: "Staging or production?" } }));
-  await until("the question reaches Telegram", async () => (await w.core.notices?.pass(), (await w.q("select state from core.notices where source = 'core:ask:deploy'"))[0]?.state === "delivered"), 20_000);
+  // The owner asked the task directly, so no notice goes out by itself: record the one a delegated task's ask makes.
+  const wait = String((await w.q("select waiting_on->>'wait' as wait from core.tasks where id = $1", [task]))[0]?.wait);
+  await w.db.store.tx((tx) => recordNotice(tx, w.ws, { source: "core", key: `requester:${wait}`, actor: { kind: "system" }, task, notice: { kind: "decision", text: "Staging or production?" } }));
+  await until("the question reaches Telegram", async () => (await w.core.notices?.pass(), (await w.q("select state from core.notices where source = $1", [`core:requester:${wait}`]))[0]?.state === "delivered"), 20_000);
   const asked = mid;
   // Replying to a message the bot never sent, or to the owner's own message: a plain message to Aiden.
   await say("not this", { message_id: 5, is_bot: true });
