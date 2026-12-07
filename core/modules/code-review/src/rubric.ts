@@ -48,7 +48,9 @@ export function waitsOn(cfg: TierCfg, rounds: number, runs: Run[], head: string)
   const standing = openOnlyPr(cfg, rounds);
   const atHead = newest(runs.filter((r) => r.head === head));
   const open = opening.map((c) => ({ c, r: newest(runs.filter((r) => r.moment === "open" && sameCombo(r, c)))[0] }));
-  const kept = standing ? open.flatMap((o) => (o.r ? [o.r] : [])) : [];
+  // An opening review still running or being posted holds the head even when push rounds remain: its findings gate once posted.
+  const unsettled = (r: Run) => r.status === "queued" || r.status === "running" || (r.status === "done" && r.posted !== "posted");
+  const kept = open.flatMap((o) => (o.r && (standing || unsettled(o.r)) ? [o.r] : []));
   const out = [...kept, ...atHead.filter((r) => !kept.includes(r))];
   // Without a standing opening review, the opening combos count only where they ran (at this head) or never ran at all.
   return { runs: out, missing: open.filter((o) => !o.r).map((o) => o.c) };

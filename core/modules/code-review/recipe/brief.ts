@@ -1,6 +1,6 @@
 // Shared by review.ts and self-review.ts, so both judge by the same rules.
 import { randomBytes } from "node:crypto";
-import type { EngineResult } from "./engines.ts";
+import type { EngineResult } from "./engine-types.ts";
 
 export interface Excluded { path: string; why: string; gap: boolean }
 /** Marks a docs-only PR's qualifying finding: shown, never gating. */

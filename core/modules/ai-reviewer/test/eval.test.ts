@@ -2,14 +2,13 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { padCase } from "../recipe/case-pad.ts";
-import { evidenceOf, verdictOf, wanted, type Case } from "../recipe/judge.ts";
+import { evidenceOf, parseCase, verdictOf, wanted, type Case } from "../recipe/judge.ts";
 import { missKind, passes } from "../recipe/pass-rule.ts";
 import { retiredCases } from "../recipe/reviewer-eval.ts";
 
 const dir = join(import.meta.dirname, "../cases");
 const files = readdirSync(dir).filter((f) => f.endsWith(".json")).sort();
-const load = (f: string): Case => padCase(JSON.parse(readFileSync(join(dir, f), "utf8")));
+const load = (f: string): Case => parseCase(JSON.parse(readFileSync(join(dir, f), "utf8")), f);
 const cases = files.map((f) => ({ file: f, c: load(f) }));
 
 const servers: { stop(close?: boolean): unknown }[] = [];

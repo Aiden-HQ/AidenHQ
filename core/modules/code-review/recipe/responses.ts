@@ -16,7 +16,7 @@ const VENDOR_CODES: Record<string, ErrorKind> = {
 
 export type Item = Record<string, unknown>;
 export type FnTool = { name: string; description: string; parameters: object; run(a: Record<string, unknown>): string | Promise<string> };
-export type RespondOpts = {
+type RespondOpts = {
   url: string; headers: Record<string, string>; model: string; effort?: string | undefined; instructions?: string | undefined;
   input: Item[]; tools?: FnTool[] | undefined; schema?: { name: string; schema: object }; images?: string[] | undefined; maxOutputTokens?: number | undefined;
   signal?: AbortSignal | undefined; timeoutMs?: number | undefined; fetchFn?: typeof fetch;
@@ -24,7 +24,7 @@ export type RespondOpts = {
   retry?: boolean | undefined;
   onText?(text: string): void;
 };
-export type RespondResult = { text: string; calls: { id: string; name: string; arguments: string }[]; output: Item[]; usage: Usage; model: string;
+type RespondResult = { text: string; calls: { id: string; name: string; arguments: string }[]; output: Item[]; usage: Usage; model: string;
   /** Why the provider cut the answer off (its output limit, a content filter): the text is partial, never a finished answer. */
   incomplete?: string | undefined };
 

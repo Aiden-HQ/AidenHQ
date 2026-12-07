@@ -4,13 +4,14 @@ import type { HostApi } from "@aidenhq/core-sdk";
 import { ENGINES, readConfig, type Entry } from "./config.ts";
 import { answer, dismiss, FINDING_ID, SLUG } from "./findings.ts";
 import { verdict } from "./rubric.ts";
+import { readSetting } from "./settings.ts";
 import { factsFor, failRun, recordReview, settlePost } from "./state.ts";
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
 
 async function config(ctx: HostApi) {
-  return readConfig(await ctx.host("settings.get", { key: "code_review" }));
+  return readConfig(await readSetting(ctx, "code_review"));
 }
 function ref(a: unknown): { repo: string; number: number } {
   const repo = isMap(a) ? text(a.repo).toLowerCase() : "";

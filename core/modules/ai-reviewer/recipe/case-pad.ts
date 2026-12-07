@@ -19,7 +19,7 @@ const padDiff = (c0: Case) => {
   const c = padDeletions(c0);
   return c.lockfilePad ? { ...c, diff: c.diff.replace("@@LOCKFILE_PAD@@", Array.from({ length: c.lockfilePad }, (_, i) => lockEntry(i)).join("\n")) } : c;
 };
-export const padCase = <C extends Case>(c0: C): C => {
+export const padCase = (c0: Case): Case => {
   const c = padDiff(c0);
-  return (c.files ? { ...c, files: c.files.map(padFile) } : c) as C;
+  return c.files ? { ...c, files: c.files.map(padFile) } : c;
 };

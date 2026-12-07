@@ -56,9 +56,11 @@ settings:
     title: Reviewed repos
     type: object
     writers:
-      - reviewer-manager
+      - owner
     default:
       repos: []
+# The merge rule asks this module for the review gate (op review:gate), whichever module provides it.
+provides: [review_gate]
 migrations: true
 worker:
   entry: src/worker.ts

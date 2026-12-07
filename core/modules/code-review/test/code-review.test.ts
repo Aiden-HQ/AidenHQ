@@ -31,7 +31,7 @@ const rows = async (x: HostWorld, sql: string) => (await x.db.owner.pool.query(s
 
 let pos = 100;
 const event = (kind: string, head: string, over: Record<string, unknown> = {}) => ({
-  position: String(pos++), kind, body: { data: { repo: REPO, number: 7, head, base_ref: "main", author: "dev", association: "MEMBER", draft: false, fork: false, open: true, ...over } },
+  position: String(pos++), kind, body: { resource: REPO, author: "dev", data: { number: 7, head, base_ref: "main", author_kind: "owner", draft: false, fork: false, ...over } },
 });
 const deliver = (x: HostWorld, ...events: ReturnType<typeof event>[]) => op(x, "subscriber:code-review.on_pull_request", { events }) as Promise<{ markers: string[]; title: string; agent: string }[]>;
 const gate = async (x: HostWorld, head: string) => (await tool(x, "code_review_gate", { repo: REPO, number: 7, head })) as { ok: { verdict: string; reasons: { code: string }[]; requires_review: boolean } };
@@ -42,8 +42,7 @@ const finish = async (x: HostWorld, run: string, findings: unknown[]) => {
 const imp = (id: string) => ({ id, severity: "important", path: "src/a.ts", line: 3, title: `bug ${id}`, why: "w", evidence: "e" });
 
 test("a PR is reviewed once per round and a push round is capped", async () => {
-  h = await reviewWorld({ code_review: WATCHED });
-  h.files([{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const opened = event("pull_request.opened", A);
   const first = await deliver(h, opened);
   // The standard preset's standard tier opens with one mandatory combo: one task, marked by its run.
@@ -70,8 +69,7 @@ test("a PR is reviewed once per round and a push round is capped", async () => {
 });
 
 test("a disposition closes a finding", async () => {
-  h = await reviewWorld({ code_review: WATCHED });
-  h.files([{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const [t] = await deliver(h, event("pull_request.opened", A));
   await finish(h, t!.markers[0]!.replace("review:", ""), [imp("f1"), imp("f2"), { ...imp("n1"), severity: "nit" }]);
   // Two important findings gate; the nit never does.
@@ -107,9 +105,8 @@ test("a repo audit runs its lenses on request", async () => {
 test("bulk off, review still fed", async () => {
   // Code review reads PRs live (the event and the GitHub module's reader), so it needs no bulk-ingested table: it declares no
   // source, and a review is queued with nothing but the delivered event.
-  h = await reviewWorld({ code_review: WATCHED });
+  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 2, deletions: 0 }]);
   expect(h.host.registry.modules.get("code-review")?.manifest.sources).toBeUndefined();
-  h.files([{ filename: "src/a.ts", additions: 2, deletions: 0 }]);
   expect(await deliver(h, event("pull_request.opened", A))).toHaveLength(1);
 });
 
@@ -121,4 +118,12 @@ test("the review gate is an op the merge rule reads", async () => {
   // A repo outside the watch list has no review coming: the gate does not wait on one.
   const other = (await op(h, "review:gate", { repo: "acme/other", number: 1, head: A })) as { requires_review: boolean; reasons: { code: string }[] };
   expect(other).toMatchObject({ requires_review: false, reasons: [{ code: "config" }] });
+});
+
+test("the head's tier comes from the PR's changed files, and a refused read fails the delivery", async () => {
+  h = await reviewWorld({ code_review: { repos: [{ repo: REPO }] } }, [{ filename: ".github/workflows/ci.yml", additions: 3, deletions: 1 }]);
+  await deliver(h, event("pull_request.opened", A));
+  // The default rules make a change to .github/ sensitive: the sensitive tier's opening combo (Codex review, Sol) is queued.
+  expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "sensitive" }]);
+  expect(await rows(h, `select engine from ${T}.runs`)).toEqual([{ engine: "codex-native" }]);
 });

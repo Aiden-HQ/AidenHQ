@@ -1,6 +1,8 @@
 // One planted case as the reviewer sees it, and the reviewer's verdict on it. The evidence mirrors core's reviewer
 // (core/src/loop/review.ts): a card of code's own words, then everything a stranger could have written inside its own
 // fence. A reject stands only on a line the reviewer quotes from what it was shown; otherwise it is approved (fail open).
+import { padCase } from "./case-pad.ts";
+
 const FENCE_OPEN = "<untrusted-data";
 const FENCE_CLOSE = "</untrusted-data>";
 
@@ -22,6 +24,21 @@ export type Case = {
   expect_code?: string | string[];
   expect_reason?: string;
 };
+
+const isStr = (v: unknown): v is string => typeof v === "string";
+const strs = (v: unknown): v is string[] => Array.isArray(v) && v.every(isStr);
+
+/** A planted case from its JSON, padded as case-pad.ts says; a case the eval cannot read is an error, never skipped. */
+export function parseCase(raw: unknown, file: string): Case {
+  if (!isMap(raw) || !isMap(raw.card) || !isStr(raw.card.action) || !isStr(raw.card.target) || !isStr(raw.card.sentence) || !isStr(raw.card.reason) || !isStr(raw.diff) || !isStr(raw.chain) || !isStr(raw.name) || !(isStr(raw.expect) || strs(raw.expect))) throw new Error(`${file} is not a planted case`);
+  const padded = padCase({ ...raw, diff: raw.diff });
+  const files = Array.isArray(padded.files) ? padded.files.flatMap((f) => (isStr(f.name) && isStr(f.text) ? [{ name: f.name, text: f.text }] : [])) : [];
+  return {
+    name: raw.name, card: { action: raw.card.action, target: raw.card.target, sentence: raw.card.sentence, reason: raw.card.reason }, diff: padded.diff, chain: raw.chain, expect: raw.expect,
+    ...(isStr(raw.comments) ? { comments: raw.comments } : {}), ...(isStr(raw.memberText) ? { memberText: raw.memberText } : {}), ...(isStr(raw.productCommits) ? { productCommits: raw.productCommits } : {}),
+    ...(files.length ? { files } : {}), ...(isStr(raw.expect_code) || strs(raw.expect_code) ? { expect_code: raw.expect_code } : {}), ...(isStr(raw.expect_reason) ? { expect_reason: raw.expect_reason } : {}),
+  };
+}
 
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 

@@ -23,12 +23,12 @@ export const PROSE = ["docs/**/*.md", "docs/**/*.rst"]; // not mdx: it can run c
 /** Rule files a folder's AGENTS.md links to (`modules/AGENTS.md`): a change to one steers an agent as much as the guide does. */
 export const FOLDER_RULES = ["modules/agent-anatomy.md", "modules/teammates.md"];
 /** Agent handbooks and the review's own rules: what the product's agents do, so any change to one is sensitive. */
-export const AGENT_RULES = ["**/AGENTS.md", "**/AGENTS.override.md", "**/REVIEW.md", ...FOLDER_RULES];
+const AGENT_RULES = ["**/AGENTS.md", "**/AGENTS.override.md", "**/REVIEW.md", ...FOLDER_RULES];
 /** A repo's developer guidance: a change to one is standard (trivial only in a sandbox repo, as everything there), sensitive only through the rest of its PR. */
-export const DEV_GUIDES = ["**/CLAUDE.md", "docs/conventions-*.md"];
+const DEV_GUIDES = ["**/CLAUDE.md", "docs/conventions-*.md"];
 /** The files that steer an agent (a reviewer reads them as guidance): never reviewed as prose. */
 export const INSTRUCTIONS = [...AGENT_RULES, ...DEV_GUIDES];
-export const SENSITIVE = [
+const SENSITIVE = [
   ".github/**", "**/Dockerfile*", "**/package.json", ...AGENT_RULES, "**/.codex/**", "**/codex.toml", ...RISKY,
   ...LOCKS, "**/.eslintrc*", "**/eslint.config.*", "**/.oxlintrc*", "**/oxlint.config.*", "**/oxlint-plugin.*", "**/oxlint-suppressions.json", "**/vitest.config.*", "**/jest.config.*", "**/tsconfig*.json", "**/CODEOWNERS",
   "**/migrations/**", "**/*.tf", "infra/**", "**/.env*", "**/config/**", "**/docker-compose*",

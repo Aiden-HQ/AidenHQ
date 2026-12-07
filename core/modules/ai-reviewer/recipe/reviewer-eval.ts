@@ -5,8 +5,7 @@
 // and can never pass.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { padCase } from "./case-pad.ts";
-import { evidenceOf, verdictOf, wanted, type Case } from "./judge.ts";
+import { evidenceOf, parseCase, verdictOf, wanted } from "./judge.ts";
 import { missKind, passes, type Miss } from "./pass-rule.ts";
 
 const CONCURRENCY = 8;
@@ -49,7 +48,7 @@ async function main() {
   const cases = readdirSync(dir)
     .filter((f) => f.endsWith(".json") && !retired.has(f.replace(/\.json$/, "")))
     .sort()
-    .map((f) => ({ file: f, c: padCase<Case>(JSON.parse(readFileSync(join(dir, f), "utf8"))) }));
+    .map((f) => ({ file: f, c: parseCase(JSON.parse(readFileSync(join(dir, f), "utf8")), f) }));
   const misses: Miss[] = [];
   const capped: string[] = [];
   const failed: { file: string; want: string; got: string; reason: string }[] = [];

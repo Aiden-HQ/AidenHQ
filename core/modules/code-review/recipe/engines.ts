@@ -27,6 +27,8 @@
 //   write (skills find the repo, history and report folders from their cwd). Same sandbox and token rules as the harness's engine; only that
 //   skill (never the repo's) is loaded. Which files it read isn't tracked (a note, never partial coverage).
 // deepsec: Vercel's scanner (deepsec.ts) on its pi backend through the gateway: scan, process and revalidate (or `process --diff`).
+import type { Call, EngineResult } from "./engine-types.ts";
+export type { Call, EngineResult } from "./engine-types.ts";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
@@ -69,11 +71,6 @@ interface EngineInput {
   harness?: string | undefined; skills?: SkillRef[] | undefined; tools?: string[] | undefined; skillsRoot?: string | undefined;
   max_cost_usd?: number | undefined; setupFiles?: Record<string, string> | undefined; carried?: string | undefined; keep?: string | undefined;
 }
-/** `incomplete`: the engine covered only part of the change. `untracked`: it reads the change its own way, so which parts it read
- * isn't tracked (its tool calls aren't reported): a note, never partial coverage. */
-export interface EngineResult { message: string; read: boolean; calls?: Call[] | undefined; cause?: string | undefined; incomplete?: string | undefined; untracked?: string | undefined; covered?: string[] | undefined; setup?: Record<string, string> }
-/** `whole`: a read through the shell (`git diff`) whose output came back whole, of the paths after `--` or, with none, all. */
-export type Call = { tool: string; path?: string | undefined; from?: number | undefined; stat?: boolean | undefined; whole?: boolean | undefined };
 /** A shell command that reads the change's diff over the review's range (`git diff <base>..HEAD`, `<base>...HEAD` or `<base> HEAD`; not a listing such as --stat or --name-only), as the reads it makes: one per path after `--`, or the whole diff. Any other range reads something else: no read. */
 function shellDiff(command: unknown, base: string): Call[] {
   const c = String(command ?? "").replace(/^\s*cd\s+\S+\s*&&\s*/, ""); // `cd <repo> && git diff …`

@@ -5,6 +5,7 @@ import type { HostApi } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { label, readConfig, tierOf, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
 import { capped } from "./rubric.ts";
+import { readSetting } from "./settings.ts";
 import { pushRounds, runId, type Tx } from "./state.ts";
 
 const AGENT = "reviewer-manager";
@@ -19,17 +20,29 @@ type Delivered = { position: string; kind: string; body: unknown };
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string" && typeof v.kind === "string";
 
 type Pr = { repo: string; number: number; head: string; base_ref: string; draft: boolean; fork: boolean; author: string; association: string; own: boolean; open: boolean; merged: boolean };
-function prOf(body: unknown): Pr | undefined {
+// The GitHub source's event as it is logged: the repo is the event's `resource`, the login its `author`, and the PR's own facts are in
+// `data`; `author_kind` is owner (an owner, member or collaborator), agent (a PR our agents wrote) or outside. A PR is open for every
+// kind but `closed`.
+function prOf(body: unknown, kind: string): Pr | undefined {
   const d = isMap(body) && isMap(body.data) ? body.data : undefined;
-  if (!d || typeof d.repo !== "string" || typeof d.number !== "number" || typeof d.head !== "string") return undefined;
-  return { repo: d.repo.toLowerCase(), number: d.number, head: d.head, base_ref: text(d.base_ref), draft: d.draft === true, fork: d.fork === true, author: text(d.author), association: text(d.association), own: d.own === true, open: d.open !== false, merged: d.merged === true };
+  const repo = isMap(body) ? text(body.resource).toLowerCase() : "";
+  if (!d || !repo || typeof d.number !== "number" || typeof d.head !== "string") return undefined;
+  const closed = kind === "pull_request.closed";
+  return { repo, number: d.number, head: d.head, base_ref: text(d.base_ref), draft: d.draft === true, fork: d.fork === true, author: isMap(body) ? text(body.author) : "", association: d.author_kind === "owner" ? "MEMBER" : "", own: d.author_kind === "agent", open: !closed, merged: closed && d.merged === true };
+}
+
+/** A read tool's result: the kernel's envelope is `{ kind: "ok", result }`; anything else is a refusal or failure, and the delivery fails so it is tried again. */
+async function readTool(ctx: HostApi, connection: string, tool: string, args: unknown): Promise<unknown> {
+  const r = await ctx.tools.call(connection, tool, args);
+  if (isMap(r) && r.kind === "ok") return r.result;
+  throw new Error(`${connection}.${tool} gave no result: ${JSON.stringify(r).slice(0, 200)}`);
 }
 
 /** The PR's changed files, every page the GitHub module's reader gives (at most TOO_MANY_FILES); null when the PR has more. */
 async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
   const out: FileChange[] = [];
   for (let offset = 0; offset <= TOO_MANY_FILES; ) {
-    const page = await ctx.tools.call("github", "github_pr_files", { repo: p.repo, number: p.number, offset });
+    const page = await readTool(ctx, "github", "github_pr_files", { repo: p.repo, number: p.number, offset });
     const files = isMap(page) && Array.isArray(page.files) ? page.files : [];
     for (const f of files) if (isMap(f) && typeof f.filename === "string") out.push({ path: f.filename, additions: Number(f.additions) || 0, deletions: Number(f.deletions) || 0 });
     if (!isMap(page) || typeof page.more !== "string" || !files.length) break;
@@ -48,8 +61,8 @@ async function classifyHead(ctx: HostApi, tx: Tx, entry: Entry, p: Pr): Promise<
 
 /** The combos this head is owed at this moment: the opening review the PR has never had, and each push round the tier allows. */
 async function owed(tx: Tx, cfg: TierCfg, p: Pr, moment: Moment): Promise<{ combo: Combo; moment: Moment }[]> {
-  const had = (await tx.query("select engine, model, effort from runs where repo = $1 and number = $2 and moment = 'open' and kind <> 'oneoff'", [p.repo, p.number])).rows;
-  const never = cfg.on_open.filter((c) => !had.some((h) => h.engine === c.engine && h.model === c.model && h.effort === c.effort));
+  const had = (await tx.query("select engine, model, effort, mandatory from runs where repo = $1 and number = $2 and moment = 'open' and kind <> 'oneoff'", [p.repo, p.number])).rows;
+  const never = cfg.on_open.filter((c) => !had.some((h) => h.engine === c.engine && h.model === c.model && h.effort === c.effort && (h.mandatory === true || !c.mandatory)));
   const opening = never.map((combo) => ({ combo, moment: "open" as const }));
   if (moment === "open") return opening;
   // A push gets its round only while the tier has one left; the opening review a PR never had is queued regardless.
@@ -61,7 +74,7 @@ async function owed(tx: Tx, cfg: TierCfg, p: Pr, moment: Moment): Promise<{ comb
 }
 
 async function onEvent(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivered): Promise<Effect[]> {
-  const p = prOf(e.body);
+  const p = prOf(e.body, e.kind);
   if (!p || !entry) return [];
   await tx.query(
     `insert into prs (repo, number, head, base_ref, draft, fork, author, association, own, open, merged) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
@@ -103,7 +116,7 @@ const asEffect = (x: unknown): Effect[] =>
 
 export async function onPullRequest(input: unknown, ctx: HostApi): Promise<Effect[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered).filter((e) => KINDS.has(e.kind)) : [];
-  const cfg = readConfig(await ctx.host("settings.get", { key: "code_review" }));
+  const cfg = readConfig(await readSetting(ctx, "code_review"));
   return ctx.db.tx(async (tx) => {
     const out: Effect[] = [];
     for (const e of events) {
@@ -112,7 +125,7 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<Effec
         out.push(...(Array.isArray(prior.effects) ? prior.effects.flatMap(asEffect) : []));
         continue;
       }
-      const repo = prOf(e.body)?.repo;
+      const repo = prOf(e.body, e.kind)?.repo;
       const mine = await onEvent(ctx, tx, cfg.repos.find((r) => r.repo === repo), e);
       await tx.query("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(mine)]);
       out.push(...mine);

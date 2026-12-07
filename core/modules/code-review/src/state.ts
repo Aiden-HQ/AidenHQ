@@ -12,8 +12,8 @@ const num = (v: unknown): number => (typeof v === "number" ? v : Number(v));
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** One review run's id: the same head, moment and combo give the same id, so a replayed event queues nothing twice. */
-export const runId = (r: Ref & { head: string; moment: Moment; kind: string }, c: Pick<Combo, "engine" | "model" | "effort">) =>
-  `cr-${createHash("sha256").update(JSON.stringify([r.repo, r.number, r.head, r.moment, r.kind, label(c)])).digest("hex").slice(0, 16)}`;
+export const runId = (r: Ref & { head: string; moment: Moment; kind: string }, c: Pick<Combo, "engine" | "model" | "effort"> & { mandatory?: boolean }) =>
+  `cr-${createHash("sha256").update(JSON.stringify([r.repo, r.number, r.head, r.moment, r.kind, label(c), c.mandatory === true])).digest("hex").slice(0, 16)}`;
 
 function runOf(r: Record<string, unknown>): Run {
   const posted = r.posted === "pending" || r.posted === "posted" || r.posted === "refused" ? r.posted : null;
@@ -69,18 +69,20 @@ export async function recordReview(tx: Tx, run: string, review: unknown): Promis
   if (r.status === "done") return { filed: 0, fixed: 0 };
   if (!isMap(review) || !Array.isArray(review.findings)) throw new Error("a review result has a findings list");
   const at = { repo: text(r.repo), number: num(r.number) };
+  const mandatory = (await tx.query("select mandatory from runs where id = $1", [run])).rows[0]?.mandatory === true;
   let filed = 0;
   for (const f of review.findings.flatMap((x) => finding(x) ?? [])) {
     const n = await tx.query(
       `insert into findings (repo, number, id, run, severity, path, line, title, why, evidence) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-       on conflict (repo, number, id) do update set run = excluded.run, severity = excluded.severity, path = excluded.path, line = excluded.line
+       on conflict (repo, number, id) do update set run = case when $11 then excluded.run else findings.run end, severity = excluded.severity, path = excluded.path, line = excluded.line
          where findings.outcome is null`,
-      [at.repo, at.number, f.id, run, f.severity, f.path, f.line, f.title, f.why ?? null, f.evidence ?? null],
+      [at.repo, at.number, f.id, run, f.severity, f.path, f.line, f.title, f.why ?? null, f.evidence ?? null, mandatory],
     );
     filed += n.rowCount;
   }
   const ids = Array.isArray(review.fixed) ? review.fixed.filter((x): x is string => typeof x === "string") : [];
-  const closed = ids.length ? await tx.query("update findings set outcome = 'fixed', outcome_at = now(), outcome_reason = 'the review found it gone at the head', outcome_by = 'review' where repo = $1 and number = $2 and id = any($3) and outcome is null", [at.repo, at.number, ids]) : { rowCount: 0 };
+  // Only a mandatory recheck closes a finding by seeing it gone: an advisory review never lifts a blocker.
+  const closed = ids.length && mandatory ? await tx.query("update findings set outcome = 'fixed', outcome_at = now(), outcome_reason = 'the review found it gone at the head', outcome_by = 'review' where repo = $1 and number = $2 and id = any($3) and outcome is null", [at.repo, at.number, ids]) : { rowCount: 0 };
   await tx.query("update runs set status = 'done', posted = 'pending', ended_at = now() where id = $1", [run]);
   return { filed, fixed: closed.rowCount };
 }
