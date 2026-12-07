@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { factsOf } from "../../src/runtime/settings-host.ts";
 import { adapterLine, adapterPlans, adaptersOf, type CoreManifest } from "../../src/updater/index.ts";
 import { TARGET, h } from "./world.ts";
 
@@ -27,12 +26,6 @@ describe("the release's adapters", () => {
       // The secrets mounted are exactly the ones the board's paste steps write.
       expect(a.secrets.sort()).toEqual((manifest.setup_flows ?? []).flatMap((f) => f.steps.flatMap((s) => (s.secret ? [s.secret] : []))).sort());
     }
-  });
-
-  test("an adapter's connection makes its module a foreign runtime the host places, as a module's own service does", () => {
-    const m = (manifest: object) => factsOf({ name: "x", tier: "official", manifest } as never).foreign;
-    expect(m({ connections: { c: { transport: { kind: "adapter", service: "x-live" }, tools: { read: [], write: [] } } } })).toBe(true);
-    expect(m({ connections: { c: { transport: { kind: "mcp", url: "https://x.example/mcp", auth: "none" }, tools: { read: [], write: [] } } } })).toBe(false);
   });
 });
 

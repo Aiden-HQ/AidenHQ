@@ -18,7 +18,7 @@ const Read = z.strictObject({ keys: z.array(z.string().min(1)).max(100) });
 const Save = z.strictObject({ changes: z.array(z.strictObject({ key: z.string().min(1), value: z.unknown(), base: z.number().int().min(0).optional() })).min(1).max(50) });
 
 
-export function factsOf(m: LoadedModule): ModuleFacts {
+function factsOf(m: LoadedModule): ModuleFacts {
   const connections = Object.entries(m.manifest.connections ?? {});
   return {
     name: m.name,
