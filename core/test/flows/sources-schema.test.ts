@@ -161,3 +161,13 @@ test("a view over a table the source does not declare is refused", () =>
   inDb(async (w) => {
     await expect(w.apply(testDecl({ views: [{ name: "ghosts", table: "ghost" }] }))).rejects.toThrow(/view ghosts: table ghost is not declared/);
   }));
+
+test("a table-declared view follows a table that gains a column, and a column named like a keyword", () =>
+  inDb(async (w) => {
+    const users = { name: "users", key: ["user"], cols: { user: "text" }, tracked: [] };
+    const views = [{ name: "people", table: "users" }];
+    await w.apply(testDecl({ tables: [users], views }));
+    await w.apply(testDecl({ tables: [{ ...users, cols: { user: "text", handle: "text" } }], views }));
+    const cols = await w.db.owner.pool.query("select column_name from information_schema.columns where table_schema = 'src_test' and table_name = 'people' order by ordinal_position");
+    expect(cols.rows.map((r) => r.column_name)).toEqual(["user", "handle", "baseline", "first_seen_at", "ingested_at", "seq"]);
+  }));

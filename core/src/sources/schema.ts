@@ -182,7 +182,9 @@ async function asSchemaRole(databaseUrl: string, role: string, password: string,
     }
     for (const v of decl.views) {
       // The select goes last, after a newline, so a trailing comment in it can swallow nothing the kernel wrote.
-      await run(`CREATE OR REPLACE VIEW ${ident(schema)}.${ident(v.name)} AS\n${v.select}`);
+      // Dropped first: CREATE OR REPLACE refuses a view whose columns moved, as when a table gains a column ahead of the host's.
+      await run(`DROP VIEW IF EXISTS ${ident(schema)}.${ident(v.name)}`);
+      await run(`CREATE VIEW ${ident(schema)}.${ident(v.name)} AS\n${v.select}`);
       if (v.comment !== undefined) await run(`COMMENT ON VIEW ${ident(schema)}.${ident(v.name)} IS ${lit(v.comment)}`);
     }
     // Nothing a module supplied may run later with another role's rights: no trigger, rule or function in the schema.

@@ -56,8 +56,9 @@ const HOST_VIEW_COLUMNS = ["baseline", "first_seen_at", "ingested_at", "seq"];
 
 /** The `select` of the default view over a table. */
 export function tableViewSelect(source: string, t: Table): string {
-  const cols = [...Object.keys(t.cols), ...HOST_VIEW_COLUMNS, ...(t.search?.length ? ["tsv"] : [])];
-  return `SELECT ${cols.join(", ")} FROM src_${source}.${t.name}`;
+  const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
+  const cols = [...Object.keys(t.cols).map(quote), ...HOST_VIEW_COLUMNS, ...(t.search?.length ? ["tsv"] : [])];
+  return `SELECT ${cols.join(", ")} FROM ${quote(`src_${source}`)}.${quote(t.name)}`;
 }
 
 // The static half of a source, fixed at load: what the kernel creates and how it schedules passes.
