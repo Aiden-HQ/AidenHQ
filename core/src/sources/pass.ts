@@ -20,7 +20,8 @@ export type SourceCalls = {
   scopes(src: LoadedSource, account: string, deadlineMs: number): Promise<unknown>;
   // `now` is the instant the kernel took as "now" (a new scope's `live_since`): a module times a cursor from now by it.
   start(src: LoadedSource, account: string, scope: string, since: Date | "now", deadlineMs: number, now: Date): Promise<unknown>;
-  fetch(src: LoadedSource, account: string, scope: string, from: FetchFrom, mode: Walk, state: Record<string, unknown>, deadlineMs: number): Promise<unknown>;
+  // `now` is the instant the kernel took the read at: a module times what it reads by it (an event's time, its own ids).
+  fetch(src: LoadedSource, account: string, scope: string, from: FetchFrom, mode: Walk, state: Record<string, unknown>, deadlineMs: number, now: Date): Promise<unknown>;
   // Routing's settle run: whether the source excludes the summoned conversation (`ok` or `excluded`).
   summonCheck(src: LoadedSource, account: string, input: { conversation: string; message: string }, deadlineMs: number): Promise<unknown>;
   webhook(src: LoadedSource, envelope: Envelope, deadlineMs: number): Promise<unknown>;
@@ -196,7 +197,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     if (!walk) return stop;
     const readCursor = walk === "live" ? s.live : s.history;
     const fetchedAt = deps.now();
-    const raw = await leased(ctx, () => deps.calls.fetch(src, key.account, key.scope, fetchFrom(s, src.decl, walk), walk, s.moduleState, deadline()));
+    const raw = await leased(ctx, () => deps.calls.fetch(src, key.account, key.scope, fetchFrom(s, src.decl, walk), walk, s.moduleState, deadline(), fetchedAt));
     const res = FetchResult.safeParse(raw);
     if (!res.success) return fail(`fetch answered something that is not a page: ${res.error.issues[0]?.message ?? "invalid"}`);
     const r = res.data;

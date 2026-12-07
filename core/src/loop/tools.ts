@@ -4,7 +4,7 @@ import { z } from "zod";
 import { AgentNotice, recordNotice } from "../events/index.ts";
 import { Actor, AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { forget, note, view as memoryView } from "../memory/index.ts";
-import { NOTICE_CURSOR, recentNotices } from "../notify/index.ts";
+import { NOTICE_CURSOR, notifyBrake, recentNotices } from "../notify/index.ts";
 import { ModelError, modelCall, Turn, type Models, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, PolicyRefused, releaseUnstarted, stampGeneration, TASK_USD, type BilledOpts } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -103,7 +103,7 @@ const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fence
   notify: {
     access: "write",
     fenced: false,
-    text: "Tell the owner directly, on the first of their channels that delivers it. `kind`: `decision` needs their call, `alert` something wrong now, `report` one they scheduled (these go at once); `done` a finished result and `info` news wait for their 9:00 digest. The same words about the same task within 10 minutes go once (`dedupe_key` names that sameness yourself, on the same task). `questions`: up to 5 options for a decision, the recommended one first.",
+    text: "Tell the owner directly, on the first of their channels that delivers it. `kind`: `decision` needs their call, `alert` something wrong now, `report` one they scheduled (these go at once); `done` a finished result and `info` news wait for their 9:00 digest. The same words about the same task within 10 minutes go once (`dedupe_key` names that sameness yourself, on the same task). At most 5 notices about one task go until the owner writes there (a decision always goes): batch the rest into one. `questions`: up to 5 options for a decision, the recommended one first.",
   },
   notify_recent: { access: "read", fenced: true, text: "What the owner was told in the last 14 days, from any agent or task, and what waits in their next digest: each notice's time, kind, text, task and state, newest first. A long history comes in pages: pass `more_before` back as `before`." },
   task_assign: { access: "write", fenced: false, text: "Reassign this task, or a task under it, to another agent by key. The fleet's settler may move any open agent task." },
@@ -122,7 +122,7 @@ const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fence
   fleet_status: {
     access: "read",
     fenced: true,
-    text: "The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, and paused routines (each with its schedule id and the revision of its `paused` field, for change_settings). With `agent` (a key): that agent's handbook, skills, grants, latest 20 runs and memory, to review it.",
+    text: "The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, paused routines (each with its schedule id and the revision of its `paused` field, for change_settings), and connected sources that failed 3 passes in a row or need a resync. With `agent` (a key): that agent's handbook, skills, grants, latest 20 runs and memory, to review it.",
   },
 };
 
@@ -277,13 +277,17 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
     }
     case "notify": {
       const p = Schemas.notify.parse(raw);
-      await a.step(name, () =>
+      // The brake is checked inside the step, so a replay of a notice already recorded is not counted against itself.
+      const held = await a.step(name, () =>
         store.tx(async (tx) => {
           if (!(await holds(tx, refOf(a)))) throw stale();
+          const limit = await notifyBrake(tx, ws, { agent: a.agent, task: a.task, kind: p.kind, now: e.now(), timezone: e.facts().timezone, key: { source: "core", id: a.effectKey(name) } });
+          if (limit) return limit;
           await recordNotice(tx, ws, { source: "core", key: a.effectKey(name), actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, task: a.task, notice: p });
-          return true;
+          return null;
         }),
       );
+      if (held) return error("notify_limit", held);
       return ok(p.kind === "done" || p.kind === "info" ? "queued for the owner's next digest" : "queued for the owner's channels");
     }
     case "notify_recent": {

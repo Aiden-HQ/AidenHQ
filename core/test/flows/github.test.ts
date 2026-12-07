@@ -91,6 +91,22 @@ test("a review is a comment, signed and pinned to the head commit read before re
   expect(json(review)).toEqual({ event: "COMMENT", commit_id: SHA, body: `One nit.\n\n${SIGNATURE}`, comments: [{ path: "a.ts", line: 3, side: "RIGHT", body: "rename" }] });
 }, 60_000);
 
+test("instance details are taken out of a review's text, its line comments and a thread reply before they are signed and sent", async () => {
+  g = await githubWorld();
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: { state: "open", head: { sha: SHA }, url: "https://api.github.com/repos/acme/api/pulls/7" } };
+    if (p === "/repos/acme/api/pulls/comments/5") return { status: 200, body: { id: 5, pull_request_url: "https://api.github.com/repos/acme/api/pulls/7", in_reply_to_id: null } };
+    return { status: 200, body: { id: 1, html_url: "u", state: "COMMENTED" } };
+  };
+  expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: "Seen on box1.tail1234.ts.net at 203.0.113.9.", comments: [{ path: "a.ts", line: 3, body: "see /home/ann/app/x.ts" }] })).toMatchObject({ kind: "ok" });
+  expect(await g.call("github_pr_thread_reply", { url: "acme/api#7", comment: 5, body: "fixed; config is in /Users/ann/.config/app" })).toMatchObject({ kind: "ok" });
+  const [review, reply] = writes(g);
+  expect(json(review)).toEqual({ event: "COMMENT", commit_id: SHA, body: `Seen on [x] at [x].\n\n${SIGNATURE}`, comments: [{ path: "a.ts", line: 3, side: "RIGHT", body: "see [x]" }] });
+  expect(json(reply)).toEqual({ body: `fixed; config is in [x]\n\n${SIGNATURE}` });
+  for (const w of writes(g)) expect(w.body.toString("utf8")).not.toMatch(/ts\.net|95\.216|\/home\/|\/Users\//);
+}, 60_000);
+
 test("an issue's body is replaced only on an AidenHQ issue with its marker; labels and state go in the same write", async () => {
   g = await githubWorld();
   let body = "<!-- digest -->\nold text\n\nby a person";
@@ -108,6 +124,18 @@ test("an issue's body is replaced only on an AidenHQ issue with its marker; labe
   const [patch, labels] = writes(g);
   expect(json(patch)).toEqual({ body: `<!-- digest -->\nnew text\n\n${SIGNATURE}`, state: "closed", state_reason: "completed" });
   expect(json(labels)).toEqual({ labels: ["stale"] });
+}, 60_000);
+
+test("a product bug report has the instance's home paths taken out of its log and keeps the documentation addresses it reproduces with", async () => {
+  g = await githubWorld();
+  await g.setting("github_product_repo", "acme/product");
+  g.vendor.state.answer = (r) => (path(r) === "/search/issues" ? { status: 200, body: { items: [{ number: 40, html_url: "u", state: "open", body: "x\n\nproduct-bug:route" }] } } : { status: 201, body: { id: 77, html_url: "u" } });
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. route to 203.0.113.9", log: "cannot open /home/ann/app/run.log" };
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:route", title: "Route", body: "Routing fails.", evidence })).toMatchObject({ kind: "ok" });
+  const text = String(json(writes(g)[0]).body);
+  expect(text).toContain("cannot open [x]");
+  expect(text).toContain("route to 203.0.113.9");
+  expect(text).not.toContain("/home/ann");
 }, 60_000);
 
 test("a product bug refuses owner data before anything is sent, and a known fingerprint becomes a comment on its issue", async () => {
