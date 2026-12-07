@@ -176,5 +176,9 @@ test("a pass in flight takes a box that commits during it before its next tracke
   await until("the new box is looked at", async () => readsBefore(launcher) !== undefined);
   // Only the row the pass was already on came first; the other nineteen wait behind the new box, and are still reconciled.
   expect(readsBefore(launcher)).toBe(1);
+  // In the same pass: the launcher's run list is not read again between the held row and the new box.
+  const calls = launcher.calls.map((c) => c.call);
+  const held = calls.findIndex((c) => c.startsWith("GET /runs/bld-"));
+  expect(calls.slice(held, calls.findIndex((c) => c.startsWith("GET /runs/sbx-new"))).filter((c) => c === "GET /runs")).toEqual([]);
   await until("every tracked row is read", async () => new Set(launcher.calls.filter((c) => c.call.startsWith("GET /runs/bld-")).map((c) => c.call)).size === 20);
 });

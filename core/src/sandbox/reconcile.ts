@@ -444,8 +444,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       if (!(await lock.query(LOCK)).rows[0]?.ok) return;
       try {
         // A bounded batch per hold of the lock, so a backlog never keeps stops and launches waiting.
-        await reclaimVolumes(store, d.launcher, d.now(), RETAIN_BATCH);
         await sandboxRetention(store, d.launcher, d.now(), RETAIN_BATCH);
+        await reclaimVolumes(store, d.launcher, d.now(), RETAIN_BATCH);
       } finally {
         await lock.query(UNLOCK).catch(() => undefined);
       }
@@ -514,14 +514,18 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
     );
   for (const r of (await due(store.pool)).rows) {
     const volume = z.string().parse(r.volume);
-    await store.tx(async (tx) => {
-      await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [volume]);
-      // A task reopened or a box queued since the batch was read keeps its volume.
-      if (!(await due(tx, volume, 1)).rowCount) return;
-      // Docker keeps a volume a container still mounts: left for the next pass.
-      if (!(await launcher.removeVolume(volume))) return;
-      await tx.query("update core.sandboxes set volume = null where volume = $1", [volume]);
-    });
+    try {
+      await store.tx(async (tx) => {
+        await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [volume]);
+        // A task reopened or a box queued since the batch was read keeps its volume.
+        if (!(await due(tx, volume, 1)).rowCount) return;
+        // Docker keeps a volume a container still mounts: left for the next pass.
+        if (!(await launcher.removeVolume(volume))) return;
+        await tx.query("update core.sandboxes set volume = null where volume = $1", [volume]);
+      });
+    } catch (e) {
+      console.error(`sandbox: volume ${volume} could not be reclaimed`, e);
+    }
   }
 }
 
