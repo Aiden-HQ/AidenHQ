@@ -29,7 +29,8 @@ export interface CoreSide {
   /** The kernel started held (it opens only at `open`). */
   startHeld(release: CoreManifest): Promise<void>;
   /** `aidenhq <args>` on the release image beside the held kernel, with legacy's checkout and vault mounted read-only and its
-   * warehouse reachable; its output, or a throw naming the verb. */
+   * warehouse reachable, named by `AIDENHQ_LEGACY_WAREHOUSE_URL` in the environment (never argv: it carries a password); its
+   * output, or a throw naming the verb. */
   kernel(args: string[]): Promise<string>;
   /** Paperclip's dump restored into the scratch schema `cutover_pc` (replaced whole, so a repeat converges). */
   restorePaperclip(file: string): Promise<void>;
