@@ -74,9 +74,16 @@ export async function withSqlite<T>(root: string, rels: readonly string[], fn: (
 }
 
 const STORE_FILE = /\.(db|sqlite)$/;
-// A `.db` file without the SQLite header is not a store (some services keep other formats under that name).
+// A `.db` file without the SQLite header is not a store (some services keep other formats under that name). One this user cannot
+// read counts as one: the census then names it (an unnamed one is archived by the cutover, which reads it as root).
 function isSqlite(path: string): boolean {
-  const fd = openSync(path, "r");
+  let fd: number;
+  try {
+    fd = openSync(path, "r");
+  } catch (e) {
+    if (e instanceof Error && "code" in e && e.code === "EACCES") return true;
+    throw e;
+  }
   try {
     const head = Buffer.alloc(16);
     readSync(fd, head, 0, 16, 0);
@@ -90,14 +97,15 @@ function isSqlite(path: string): boolean {
 // user's files (a Postgres data directory), so the walks never enter it.
 const ASIDE = /^\.pre-restore-/;
 
-export function sqliteFiles(root: string): string[] {
+/** `skip`: folders (by path under the root, with a trailing `/`) never entered, such as a module folder archived whole. */
+export function sqliteFiles(root: string, skip: (dir: string) => boolean = () => false): string[] {
   const out: string[] = [];
   const walk = (dir: string) => {
     for (const name of readdirSync(dir)) {
       const p = join(dir, name);
       const st = statSync(p, { throwIfNoEntry: false });
       if (!st) continue;
-      if (st.isDirectory()) { if (!ASIDE.test(name)) walk(p); }
+      if (st.isDirectory()) { if (!ASIDE.test(name) && !skip(`${relative(root, p)}/`)) walk(p); }
       else if (st.isFile() && STORE_FILE.test(name) && isSqlite(p)) out.push(relative(root, p));
     }
   };
@@ -107,13 +115,13 @@ export function sqliteFiles(root: string): string[] {
 }
 
 /** Every JSON file under `data/`, relative to the root: the JSON state some legacy services keep instead of a store. */
-export function jsonFiles(root: string): string[] {
+export function jsonFiles(root: string, skip: (dir: string) => boolean = () => false): string[] {
   const out: string[] = [];
   const walk = (dir: string) => {
     for (const name of readdirSync(dir)) {
       const p = join(dir, name);
       const st = statSync(p, { throwIfNoEntry: false });
-      if (st?.isDirectory()) { if (!ASIDE.test(name)) walk(p); }
+      if (st?.isDirectory()) { if (!ASIDE.test(name) && !skip(`${relative(root, p)}/`)) walk(p); }
       else if (st?.isFile() && name.endsWith(".json")) out.push(relative(root, p));
     }
   };

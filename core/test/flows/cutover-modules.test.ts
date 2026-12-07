@@ -167,7 +167,7 @@ describe("cutover module imports", () => {
     const found = await census(s.ctx.src, { declares: (m) => (m === "intake" ? [INTAKE] : m === "fleet-steward" ? [STEWARD] : undefined) });
     // Ship owns its file and declares nothing; the Steward declares its own; an unmapped one is archived.
     expect(found.unclassified).toContainEqual({ store: "data/modules/ship/ship/state.json", table: "legacy_import:ship" });
-    expect(found.archive).toContainEqual({ rel: "data/modules/other/other/state.json" });
+    expect(found.archive).toContainEqual({ rel: "data/modules/other/" });
     expect(found.unclassified.filter((u) => u.store.includes("fleet-steward"))).toEqual([]);
     const staged: string[] = [];
     s.ctx.modules = {

@@ -29,14 +29,14 @@ describe("census", () => {
     }
   });
 
-  test("a store the map does not name is archived whole", async () => {
+  test("a module folder the map names nothing in is archived whole", async () => {
     const mini = buildLegacyMini({ stores: ["data/kernel/kernel.db"] });
     try {
       const { DatabaseSync } = await import("node:sqlite");
       const { mkdirSync } = await import("node:fs");
       mkdirSync(`${mini.root}/data/modules/novel/svc`, { recursive: true });
       new DatabaseSync(`${mini.root}/data/modules/novel/svc/novel.sqlite`).exec("create table t (id text)");
-      expect(await run(mini)).toMatchObject({ unclassified: [], archive: [{ rel: "data/modules/novel/svc/novel.sqlite" }] });
+      expect(await run(mini)).toMatchObject({ unclassified: [], archive: [{ rel: "data/modules/novel/" }] });
     } finally {
       mini.close();
     }

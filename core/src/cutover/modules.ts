@@ -74,7 +74,9 @@ export function snapshot(from: string, to: string, tables: string[] | "all"): vo
       const rows = read.all();
       const first = rows[0];
       if (!first) continue;
-      const cols = Object.keys(first);
+      // A generated column is computed again by the copied table's own definition, and SQLite refuses a value for one.
+      const generated = new Set(z.array(z.object({ name: z.string(), hidden: z.number() })).parse(src.prepare(`select name, hidden from pragma_table_xinfo('${t.name.replaceAll("'", "''")}')`).all()).filter((c) => c.hidden === 2 || c.hidden === 3).map((c) => c.name));
+      const cols = Object.keys(first).filter((c) => !generated.has(c));
       const insert = dest.prepare(`insert into "${t.name}" (${cols.map((c) => `"${c}"`).join(", ")}) values (${cols.map(() => "?").join(", ")})`);
       dest.exec("begin");
       for (const r of rows) insert.run(...cols.map((c) => z.union([z.null(), z.number(), z.bigint(), z.string(), z.instanceof(Uint8Array)]).parse(r[c])));

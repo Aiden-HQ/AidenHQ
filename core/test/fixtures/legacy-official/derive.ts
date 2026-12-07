@@ -86,7 +86,7 @@ function moduleStores(): { stores: Map<string, string[]>; json: Set<string> } {
       // A name beside the data folder (`${dataDir}/x.sqlite`, `join(dir, "x.sqlite")`) belongs to the service's one mount.
       if (mounts.length === 1)
         for (const t of text)
-          for (const m of t.matchAll(/(?:\}\/|join\([^,)]+,\s*")([\w-]+\.(?:sqlite|db))["'`)]/g)) hosts.push(`data/modules/${module}/${mounts[0]!.folder}/${m[1]!}`);
+          for (const m of t.matchAll(/(?:\}\/|join\([^,)]+,\s*")([\w-]+\.(?:sqlite|db|json))["'`)]/g)) hosts.push(`data/modules/${module}/${mounts[0]!.folder}/${m[1]!}`);
       const dbs = [...new Set(hosts.filter((h) => /\.(sqlite|db)$/.test(h)))];
       for (const h of hosts) if (h.endsWith(".json")) json.add(h);
       if (!dbs.length) continue;

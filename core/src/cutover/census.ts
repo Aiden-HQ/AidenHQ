@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { declares as covers, DRAINED, EVENT_RELEASES, importStop, JSON_STATE, moduleOwners, READER, REQUESTER_KINDS, STORE_PREFIXES, STORES, WAREHOUSE_IGNORED, WAREHOUSE_SCHEMAS } from "./map.ts";
@@ -100,8 +100,8 @@ function undeclared(dbs: Map<string, Sqlite>, declares?: (module: string) => rea
 }
 
 // A JSON state file handed to a module must be declared like a store, and an event queue must be empty.
-function jsonCensus(root: string, declares?: (module: string) => readonly string[] | undefined): Unclassified[] {
-  const named = jsonFiles(root).filter((f) => f in JSON_STATE);
+function jsonCensus(root: string, folders: string[], declares?: (module: string) => readonly string[] | undefined): Unclassified[] {
+  const named = jsonFiles(root, (d) => folders.includes(d)).filter((f) => f in JSON_STATE);
   const undrained = drained(root).flatMap((d) =>
     d.count === undefined ? [{ store: d.store, table: "*", why: "is not the queue legacy writes there: check it by hand" }]
     : d.count ? [{ store: d.store, table: "*", why: `holds ${d.count} event(s) legacy has not delivered yet: let it deliver them, then check again` }] : [],
@@ -110,7 +110,18 @@ function jsonCensus(root: string, declares?: (module: string) => readonly string
 }
 
 const named = (rel: string) => fatesOf(rel) !== undefined || rel in JSON_STATE;
-// Legacy's compiled catalog marks each module's tier; a local module's data folder is archived whole under its name.
+// Every legacy path the map names, as written: a module folder none of them falls under is no official module's.
+const MAPPED = [...Object.keys(STORES), ...Object.keys(JSON_STATE), ...Object.keys(DRAINED), ...STORE_PREFIXES.map((p) => p.prefix)];
+/** Each `data/modules/<name>/` folder the map names nothing in (a local or third-party module's): archived whole, never walked. */
+function unownedModules(root: string): string[] {
+  const dir = join(root, "data/modules");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && !MAPPED.some((m) => m.startsWith(`data/modules/${e.name}/`)))
+    .map((e) => `data/modules/${e.name}/`)
+    .sort();
+}
+// Legacy's compiled catalog marks each module's tier; a local module's folder is archived under its own name.
 const Catalog = z.array(z.object({ name: z.string(), tier: z.string().optional() }));
 function localModules(root: string): string[] {
   const file = join(root, "config/modules.json");
@@ -125,18 +136,18 @@ function localModules(root: string): string[] {
 }
 
 /**
- * What no official module owns: a store or JSON file the map does not name (by path, or by a folder it drops or hands over
- * whole), a table a named store holds that the map does not name, and each local module's whole data folder. The cutover
- * keeps each untouched in the archive (archive.ts); a module's `legacy_import` may read it from there later.
+ * What no official module owns: a module folder the map names nothing in (whole, whatever its files), a store or JSON file the
+ * map does not name (by path, or by a folder it drops or hands over whole), and a table a named store holds that the map does
+ * not name. The cutover keeps each untouched in the archive (archive.ts); a module's `legacy_import` may read it from there later.
  */
-function archiveCensus(root: string, dbs: Map<string, Sqlite>): Archived[] {
-  const locals = localModules(root).map((m) => `data/modules/${m}/`).filter((d) => existsSync(join(root, d)));
-  const inLocal = (rel: string) => locals.some((d) => rel.startsWith(d));
-  const files = [...sqliteFiles(root), ...jsonFiles(root)].filter((f) => !named(f) && !DRAINED[f] && !inLocal(f));
+function archiveCensus(root: string, dbs: Map<string, Sqlite>, folders: string[]): Archived[] {
+  const locals = new Set(localModules(root).map((m) => `data/modules/${m}/`));
+  const skip = (d: string) => folders.includes(d);
+  const files = [...sqliteFiles(root, skip), ...jsonFiles(root, skip)].filter((f) => !named(f) && !DRAINED[f]);
   return [
-    ...locals.map((rel): Archived => ({ rel, local: true })),
+    ...folders.map((rel): Archived => (locals.has(rel) ? { rel, local: true } : { rel })),
     ...files.map((rel): Archived => ({ rel })),
-    ...[...dbs.values()].filter((db) => !inLocal(db.path)).flatMap(unknownTables),
+    ...[...dbs.values()].flatMap(unknownTables),
   ].sort((a, b) => a.rel.localeCompare(b.rel));
 }
 
@@ -214,13 +225,15 @@ export async function census(src: LegacySources, o: { declares?(module: string):
 export function storeCensus(root: string, o: { declares?(module: string): readonly string[] | undefined } = {}): Census {
   const dbs = new Map<string, Sqlite>();
   try {
-    // Only a store the map names is opened: one it does not is archived as it is, read or not.
-    for (const rel of sqliteFiles(root).filter((r) => fatesOf(r) !== undefined)) {
+    // Only a store the map names is opened: one it does not is archived as it is, read or not, and a folder no official module
+    // owns is not even walked (its service may have written files this user cannot read).
+    const folders = unownedModules(root);
+    for (const rel of sqliteFiles(root, (d) => folders.includes(d)).filter((r) => fatesOf(r) !== undefined)) {
       const db = openSqlite(root, rel);
       if (db) dbs.set(rel, db);
     }
-    const unclassified = [...undeclared(dbs, o.declares), ...jsonCensus(root, o.declares), ...valueCensus(dbs)];
-    return { unclassified, archive: archiveCensus(root, dbs), obligations: [...owedCounts(dbs), ...drainedOwed(root)] };
+    const unclassified = [...undeclared(dbs, o.declares), ...jsonCensus(root, folders, o.declares), ...valueCensus(dbs)];
+    return { unclassified, archive: archiveCensus(root, dbs, folders), obligations: [...owedCounts(dbs), ...drainedOwed(root)] };
   } finally {
     for (const db of dbs.values()) db.close();
   }

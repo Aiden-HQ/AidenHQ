@@ -34,8 +34,11 @@ function withUnknowns(root: string) {
   writeFileSync(join(root, `${RELAY}-wal`), "");
   writeFileSync(join(root, "data/modules/relay/relay/notes.txt"), "kept as it is");
   chmodSync(join(root, RELAY), 0o640);
+  // A third-party module's folder, whatever its files.
+  mkdirSync(join(root, "data/modules/vendor/blobs"), { recursive: true });
+  writeFileSync(join(root, "data/modules/vendor/blobs/a.bin"), "opaque");
   const k = new DatabaseSync(join(root, KERNEL));
-  k.exec("create table brand_new (id text); insert into brand_new values ('b1')");
+  k.exec("create table brand_new (id text, up text generated always as (upper(id)) virtual); insert into brand_new (id) values ('b1')");
   k.close();
   chmodSync(join(root, KERNEL), 0o600);
 }
@@ -46,13 +49,15 @@ describe("the legacy archive", () => {
     withUnknowns(mini.root);
     const c = storeCensus(mini.root);
     expect(c.unclassified).toEqual([]);
-    expect(c.archive).toEqual([{ rel: KERNEL, tables: ["brand_new"] }, { rel: "data/modules/relay/", local: true }]);
+    expect(c.archive).toEqual([{ rel: KERNEL, tables: ["brand_new"] }, { rel: "data/modules/relay/", local: true }, { rel: "data/modules/vendor/" }]);
     const to = mkdtempSync(join(tmpdir(), "legacy-archive-"));
     const items = archiveLegacy(mini.root, to);
     expect(items.map((i) => [i.path, i.from, i.module])).toEqual([
       [KERNEL, KERNEL, null],
       ["local-modules/relay/data", "data/modules/relay/", "relay"],
+      ["data/modules/vendor", "data/modules/vendor/", "vendor"],
     ]);
+    expect(readFileSync(join(to, "data/modules/vendor/blobs/a.bin"), "utf8")).toBe("opaque");
     // The local module's folder whole, every file as it was, with its mode.
     const relay = join(to, "local-modules/relay/data/relay/relay.sqlite");
     expect(readFileSync(relay)).toEqual(readFileSync(join(mini.root, RELAY)));
@@ -62,7 +67,7 @@ describe("the legacy archive", () => {
     // Only the unknown table, in a store of its own with the legacy store's mode.
     const kept = new DatabaseSync(join(to, KERNEL), { readOnly: true });
     expect(kept.prepare("select name from sqlite_master where type = 'table'").all()).toEqual([{ name: "brand_new" }]);
-    expect(kept.prepare("select id from brand_new").all()).toEqual([{ id: "b1" }]);
+    expect(kept.prepare("select id, up from brand_new").all()).toEqual([{ id: "b1", up: "B1" }]);
     kept.close();
     expect(statSync(join(to, KERNEL)).mode & 0o777).toBe(0o600);
     expect(items.every((i) => i.size > 0)).toBe(true);
@@ -96,6 +101,7 @@ describe("the legacy archive", () => {
     const out = await tail();
     expect(out.listed.filter((l) => l.kind === "archive")).toEqual([
       { kind: "archive", ref: `legacy-archive/${KERNEL}`, why: expect.stringContaining("tables brand_new of data/kernel/kernel.db") },
+      { kind: "archive", ref: "legacy-archive/data/modules/vendor", why: expect.stringContaining("probably module vendor") },
       { kind: "archive", ref: "legacy-archive/local-modules/relay/data", why: expect.stringContaining("probably module relay") },
     ]);
     await tail();
@@ -111,7 +117,7 @@ describe("the legacy archive", () => {
     expect(body).not.toContain("h1");
     expect(body).not.toContain("b1");
     const text = await postReport(open.owner);
-    expect(text).toContain("2 items of legacy data no official module owns were kept untouched");
+    expect(text).toContain("3 items of legacy data no official module owns were kept untouched");
     expect(text).toContain("legacy-archive/local-modules/relay/data");
   });
 });

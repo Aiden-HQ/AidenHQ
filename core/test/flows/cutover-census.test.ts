@@ -45,7 +45,7 @@ test("the census over every legacy store we know finds nothing unmapped or undec
     db.exec("create table t (x)");
     db.close();
   }
-  expect(storeCensus(mini.root, { declares: (m) => declared.get(m) }).unclassified).toEqual([]);
+  expect(storeCensus(mini.root, { declares: (m) => declared.get(m) })).toMatchObject({ unclassified: [], archive: [] });
 });
 
 test("the census over every store and file any official legacy module can create finds nothing unmapped or undeclared", () => {

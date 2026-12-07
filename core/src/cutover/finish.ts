@@ -39,7 +39,7 @@ export async function postReport(store: Store): Promise<string> {
   const plural = (n: number) => `${n} item${n === 1 ? "" : "s"}`;
   const text = [
     `The move to the new core is done${carried ? `: ${carried} carried` : ""}. Sign in once with your password and authenticator.`,
-    kept.length ? `${plural(kept.length)} of legacy data no official module owns ${kept.length === 1 ? "was" : "were"} kept untouched in the AidenHQ data folder (a module's legacy import can read ${kept.length === 1 ? "it" : "them"} from there later), and Aiden reports ${kept.length === 1 ? "it" : "them"} to the product:\n${lines(kept, (l) => `${l.ref}: ${l.why}`)}` : "",
+    kept.length ? `${plural(kept.length)} of legacy data no official module owns ${kept.length === 1 ? "was" : "were"} kept untouched in the AidenHQ data folder (a module's legacy import can read ${kept.length === 1 ? "it" : "them"} from there later):\n${lines(kept, (l) => `${l.ref}: ${l.why}`)}` : "",
     listed.length ? `${plural(listed.length)} ${listed.length === 1 ? "was" : "were"} not carried as ${listed.length === 1 ? "it was" : "they were"}:\n${lines(listed, (l) => `${l.kind} ${l.ref}: ${l.why}`)}` : "",
   ].filter(Boolean).join("\n\n");
   await store.tx((tx) => recordNotice(tx, ws, { source: "import", key: "report", actor: { kind: "system" }, notice: { kind: "report", text } }));
