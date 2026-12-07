@@ -1,0 +1,423 @@
+import type { SourceCalls } from "../../../src/sources/index.ts";
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { world } from "../../../test/fixture.ts";
+import { memVault } from "../../../test/sources-fixture.ts";
+import { until } from "../../../test/until.ts";
+import { githubSource } from "../src/source.ts";
+import { config, fakeGithub } from "./fake-github.ts";
+
+const MIN = 60_000;
+const T = Date.parse("2026-12-01T12:00:00Z");
+const HOST = ["baseline", "first_seen_at", "ingested_at", "seq", "tsv"];
+const tape = (name: string) => JSON.parse(readFileSync(new URL(`./tapes/${name}`, import.meta.url), "utf8"));
+const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+
+type Opts = { bulk?: boolean; features?: string[]; orgs?: string[]; coverage?: string[]; repos?: string[]; page?: number; window?: number; searchPage?: number; searchPages?: number };
+async function setup(o: Opts = {}) {
+  const gh = fakeGithub();
+  const ref: { offsetMs: number } = { offsetMs: 0 };
+  const now = () => Date.now() + ref.offsetMs;
+  const source = githubSource({ http: gh.http, now, config: config({ orgs: o.orgs ?? [], coverage: o.coverage ?? [], repos: o.repos ?? [] }) }, { page: o.page ?? 25, window: o.window ?? 1000, searchPage: o.searchPage ?? 100, searchPages: o.searchPages ?? 10 });
+  const calls: SourceCalls = {
+    scopes: (_s, account) => source.scopes(account),
+    start: (_s, _a, scope, since) => source.start(scope, since),
+    fetch: (_s, _a, scope, from, mode, state) => source.fetch(scope, from, mode, state),
+    summonCheck: async () => "ok",
+    webhook: async () => {
+      throw new Error("github pushes nothing");
+    },
+    listen: async () => {
+      throw new Error("github holds no connection");
+    },
+  };
+  const needs = { bulk: o.bulk ?? true, features: o.features ?? [] };
+  const w = await world({
+    sources: { loaded: [{ module: "github", connection: "github", decl: source.decl }], calls, vault: memVault() },
+    sourceNeeds: { bulkIngest: async () => needs.bulk, enabled: async () => ({ features: needs.features, appSources: [] }) },
+  });
+  await w.db.owner.tx(async (tx) => {
+    await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded')", [w.ws]);
+    await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{}', 'connected')", [w.ws]);
+  });
+  // The clock reads the fixtures' day, so what they hold is history or news as it was.
+  w.clock.offsetMs = T - Date.now();
+  ref.offsetMs = w.clock.offsetMs;
+  const api = w.core.sources;
+  if (!api) throw new Error("the sources runner is not wired");
+  const scope = async (name: string) => (await w.q("select * from core.source_scopes where scope = $1", [name]))[0];
+  const idle = (name: string) =>
+    until(`scope ${name} is idle`, async () => {
+      const s = await scope(name);
+      return s && s.live_run === null && s.state === "live" && s.polled_at !== null && s;
+    });
+  const nextPass = async (name: string) => {
+    const before = Number((await scope(name)).runs);
+    w.clock.offsetMs += 20 * MIN;
+    ref.offsetMs = w.clock.offsetMs;
+    await until(`another pass of ${name}`, async () => {
+      const s = await scope(name);
+      return Number(s.runs) > before && s.live_run === null;
+    });
+  };
+  // The tables as the golden files hold them: vendor columns only, rows sorted by key.
+  const dump = async (names: string[]) => {
+    const out: Record<string, Record<string, unknown>[]> = {};
+    for (const t of source.decl.tables.filter((x) => names.includes(x.name))) {
+      out[t.name] = (await w.q(`select to_jsonb(t) - $1::text[] - 'workspace_id' as r from src_github.${t.name} t where workspace_id = $2`, [HOST, w.ws])).map((r) => r.r);
+    }
+    return out;
+  };
+  return { w, gh, source, api, scope, idle, nextPass, dump, ref, needs, connect: () => api.connect(w.ws, "github", "acct") };
+}
+type S = Awaited<ReturnType<typeof setup>>;
+async function run(o: Opts, fn: (s: S) => Promise<void>) {
+  const s = await setup(o);
+  try {
+    await fn(s);
+  } finally {
+    await s.w.close();
+  }
+}
+
+// The golden outputs (`<input>.legacy.json`) come from the legacy mappers at df9722227 on the same synthetic input. Complete key
+// sets per table and every vendor column: a missing key, an extra key and a differing column each fail, listed.
+type Golden = { tables: Record<string, { key: string[]; rows: Record<string, unknown>[] }> };
+// A time as an instant: the store prints it with an offset where the vendor wrote a Z.
+const norm = (v: unknown) => (typeof v === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/.test(v) ? new Date(v).toISOString() : (v ?? null));
+function differs(golden: Golden, got: Record<string, Record<string, unknown>[]>): string[] {
+  const out: string[] = [];
+  for (const [name, g] of Object.entries(golden.tables)) {
+    const rows = got[name] ?? [];
+    const keyOf = (r: Record<string, unknown>) => JSON.stringify(g.key.map((k) => r[k] ?? null));
+    const want = new Map(g.rows.map((r) => [keyOf(r), r]));
+    const have = new Map(rows.map((r) => [keyOf(r), r]));
+    for (const k of want.keys()) if (!have.has(k)) out.push(`${name}: missing ${k}`);
+    for (const k of have.keys()) if (!want.has(k)) out.push(`${name}: extra ${k}`);
+    for (const [k, w] of want) {
+      const h = have.get(k);
+      if (!h) continue;
+      for (const c of new Set([...Object.keys(w), ...Object.keys(h)])) if (JSON.stringify(norm(w[c])) !== JSON.stringify(norm(h[c]))) out.push(`${name} ${k} ${c}: legacy ${JSON.stringify(w[c] ?? null)} ported ${JSON.stringify(h[c] ?? null)}`);
+    }
+  }
+  return out;
+}
+
+// ---- the synthetic org and repo the goldens were made from
+const ORG_TABLES = ["issue", "project", "project_item", "users"];
+const PR_TABLES = ["pr_stat", "pr_review", "pr_event", "ci_check", "pr_comment", "pr_thread", "pr_file", "users", "repo_commit", "gh_release", "deployment"];
+
+// What search answers: the items inside the query's `updated:` window, oldest change first, a page at a time.
+const windowOf = (q: string) => {
+  const m = /updated:(?:>=(\S+)|(\S+?)\.\.(\S+))/.exec(q);
+  return { from: m?.[1] ?? m?.[2] ?? "", to: m?.[3] ?? "9999" };
+};
+function serveOrg(s: S, input: ReturnType<typeof tape>) {
+  s.gh.set("/users/o", { type: input.account.type });
+  s.gh.set("/orgs/o/repos?type=all", []);
+  s.gh.serve("/search/issues", (u) => {
+    const { from, to } = windowOf(u.searchParams.get("q") ?? "");
+    const page = Number(u.searchParams.get("page") ?? 1);
+    const size = Number(u.searchParams.get("per_page") ?? 100);
+    const items = input.search.filter((i: { updated_at: string }) => i.updated_at >= from && i.updated_at <= to).sort((a: { updated_at: string }, b: { updated_at: string }) => a.updated_at.localeCompare(b.updated_at));
+    return { total_count: items.length, items: items.slice((page - 1) * size, page * size) };
+  });
+  s.gh.gql("boards", () => ({ data: { organization: { projectsV2: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: input.boards } } } }));
+  s.gh.gql("board_items", (v) => ({ data: { organization: { projectV2: { items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: input.items[String(v["number"])] ?? [] } } } } }));
+}
+// A connection's page of a list, `first` at a time from the offset its cursor names.
+function connection(list: unknown[], v: Record<string, unknown>) {
+  const off = Number(v["after"] ?? 0);
+  const end = Math.min(list.length, off + Number(v["first"]));
+  return { pageInfo: { hasNextPage: end < list.length, endCursor: String(end) }, nodes: list.slice(off, end) };
+}
+function servePrs(s: S, nodes: () => Record<string, unknown>[], dead?: (v: Record<string, unknown>) => boolean) {
+  const parts = tape("velocity.input.json");
+  const newestFirst = (xs: Record<string, unknown>[], key: string) => [...xs].sort((a, b) => String(b[key]).localeCompare(String(a[key])));
+  s.gh.gql("commits", (v) => {
+    const list = newestFirst(parts.commits, "committedDate").filter((c) => String(c.committedDate) >= String(v["since"]) && String(c.committedDate) <= String(v["until"] ?? "9999"));
+    return { data: { repository: { defaultBranchRef: { target: { history: connection(list, v) } } } } };
+  });
+  s.gh.gql("releases", (v) => ({ data: { repository: { releases: connection(newestFirst(parts.releases, "createdAt"), v) } } }));
+  s.gh.gql("deployments", (v) => ({ data: { repository: { deployments: connection(newestFirst(parts.deployments, "createdAt"), v) } } }));
+  // No workflow runs unless a test serves some.
+  s.gh.serve("/repos/o/r/actions/runs", () => ({ workflow_runs: [] }));
+  // The tape's renamed file has no old path in the golden: REST names none.
+  s.gh.serve("/repos/o/r/pulls/5/files", () => []);
+  s.gh.gql("pr_window", (v) => {
+    if (dead?.(v)) return { errors: [{ type: "INVALID_CURSOR_ARGUMENTS", message: "`xyz` does not appear to be a valid cursor." }], data: null };
+    const { from, to } = windowOf(String(v["q"]));
+    const list = nodes().filter((n) => String(n["updatedAt"]) >= from && String(n["updatedAt"]) <= to).sort((a, b) => String(a["updatedAt"]).localeCompare(String(b["updatedAt"])));
+    const first = Number(v["first"]);
+    const off = Number(v["after"] ?? 0);
+    const end = Math.min(list.length, off + first);
+    return { data: { search: { pageInfo: { hasNextPage: end < list.length, endCursor: String(end) }, nodes: list.slice(off, end).map((n) => ({ __typename: "PullRequest", ...n })) } } };
+  });
+}
+
+// The REST workflow runs of o/r, newest first, filtered the way GitHub filters a list: `created` range, `status`, `branch`, a page at a time.
+function serveRuns(s: S, input: { runs: Record<string, unknown>[]; jobs: Record<string, unknown[]> }): string[] {
+  const asked: string[] = [];
+  s.gh.serve("/repos/o/r/actions/runs", (u) => {
+    asked.push(`${u.search}`);
+    const [from = "", to = "9999"] = (u.searchParams.get("created") ?? "").split("..");
+    const size = Number(u.searchParams.get("per_page") ?? 30);
+    const page = Number(u.searchParams.get("page") ?? 1);
+    const runs = input.runs
+      .filter((r) => String(r["created_at"]) >= from && String(r["created_at"]) <= to && (!u.searchParams.get("status") || r["status"] === u.searchParams.get("status")) && (!u.searchParams.get("branch") || r["head_branch"] === u.searchParams.get("branch")))
+      .sort((a, b) => String(b["created_at"]).localeCompare(String(a["created_at"])));
+    return { total_count: runs.length, workflow_runs: runs.slice((page - 1) * size, page * size) };
+  });
+  for (const r of input.runs) {
+    s.gh.serve(`/repos/o/r/actions/runs/${String(r["id"])}/attempts/${String(r["run_attempt"] ?? 1)}/jobs`, () => ({ total_count: 0, jobs: input.jobs[String(r["id"])] ?? [] }));
+  }
+  return asked;
+}
+
+test("relations match legacy", () =>
+  run({}, async (s) => {
+    const golden = tape("legacy-relations.json");
+    const { rows } = await s.w.db.owner.pool.query(
+      `select c.relname as rel, c.relkind as kind, a.attname as col, format_type(a.atttypid, a.atttypmod) as type from pg_class c join pg_namespace n on n.oid = c.relnamespace
+       join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped where n.nspname = 'src_github' and c.relkind in ('r', 'v') order by c.relname, a.attnum`,
+    );
+    const got: Record<string, { kind: string; columns: [string, string][] }> = {};
+    for (const r of rows) (got[r.rel] ??= { kind: r.kind === "v" ? "view" : "table", columns: [] }).columns.push([r.col, r.type]);
+    // The only differences: the leading workspace_id on each table, and the per-schema `scope` table (cursors live in core.source_scopes).
+    // The host's `change` table keeps its sequence first.
+    const lead = (name: string, cols: [string, string][]): [string, string][] => (name === "change" ? [cols[0] ?? ["seq", "bigint"], ["workspace_id", "uuid"], ...cols.slice(1)] : [["workspace_id", "uuid"], ...cols]);
+    const want = Object.fromEntries(Object.entries(golden.relations as Record<string, { kind: string; columns: [string, string][] }>).map(([name, r]) => [name, r.kind === "table" ? { ...r, columns: lead(name, r.columns) } : r]));
+    const { scope: _scope, ...ported } = got;
+    expect(ported).toEqual(want);
+    const comments = (await s.w.db.owner.pool.query("select c.relname as rel, d.description as text from pg_class c join pg_namespace n on n.oid = c.relnamespace join pg_description d on d.objoid = c.oid and d.objsubid = 0 where n.nspname = 'src_github' and c.relkind = 'v'")).rows;
+    expect(Object.fromEntries(comments.map((r) => [r.rel, r.text]))).toEqual(golden.viewComments);
+  }));
+
+test("org: same input, same rows as legacy; a second replay changes nothing", () =>
+  run({ orgs: ["o"] }, async (s) => {
+    serveOrg(s, tape("org.input.json"));
+    await s.connect();
+    await s.idle("org:o");
+    expect(differs(tape("org.legacy.json"), await s.dump(ORG_TABLES))).toEqual([]);
+    const seq = (await s.w.q("select max(seq) as n from src_github.issue"))[0].n;
+    const changes = (await s.w.q("select count(*)::int as n from src_github.change"))[0].n;
+    // The cursor rewound over the whole window: every item is read again, and nothing is written.
+    await s.w.q(`update core.source_scopes set live = $1 where scope = 'org:o'`, [JSON.stringify({ kind: "time", high: iso(T - 20 * 86_400_000) })]);
+    await s.nextPass("org:o");
+    expect((await s.w.q("select max(seq) as n from src_github.issue"))[0].n).toBe(seq);
+    expect((await s.w.q("select count(*)::int as n from src_github.change"))[0].n).toBe(changes);
+    expect(differs(tape("org.legacy.json"), await s.dump(ORG_TABLES))).toEqual([]);
+    // The board read again, an item gone from it is removed, not deleted.
+    const input = tape("org.input.json");
+    input.items["1"] = input.items["1"].slice(0, 2);
+    serveOrg(s, input);
+    await s.w.q(`update core.source_scopes set live = $1 where scope = 'org:o'`, [JSON.stringify({ kind: "time", high: iso(T) })]);
+    s.ref.offsetMs += 2 * 3_600_000;
+    s.w.clock.offsetMs = s.ref.offsetMs;
+    await s.nextPass("org:o");
+    const items = await s.w.q("select item_id, removed from src_github.project_item order by item_id");
+    expect(items).toEqual([{ item_id: "PVTI_1", removed: false }, { item_id: "PVTI_2", removed: false }, { item_id: "PVTI_3", removed: true }]);
+  }));
+
+test("velocity: same input, same rows as legacy", () =>
+  run({ coverage: ["o/r"] }, async (s) => {
+    const input = tape("velocity.input.json");
+    s.gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });
+    servePrs(s, () => input.nodes);
+    await s.connect();
+    await s.idle("velocity:o/r");
+    expect(differs(tape("velocity.legacy.json"), await s.dump(PR_TABLES))).toEqual([]);
+  }));
+
+test("workflow runs and jobs: the same rows as legacy, jobs only for completed default-branch runs of the last 30 days", () =>
+  run({ coverage: ["o/r"] }, async (s) => {
+    s.gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });
+    servePrs(s, () => []);
+    const asked = serveRuns(s, tape("runs.input.json"));
+    await s.connect();
+    await s.idle("velocity:o/r");
+    expect(differs(tape("runs.legacy.json"), await s.dump(["wf_run", "wf_job"]))).toEqual([]);
+    // Runs are listed over the 147 days behind the walk's end, jobs over 30 days of one branch and completed runs only.
+    const runs = asked.filter((q) => !q.includes("branch="));
+    const jobs = asked.filter((q) => q.includes("branch=main"));
+    expect(runs.length).toBeGreaterThan(0);
+    const lowerOf = (q: string) => /created=([^.&]+)\.\./.exec(decodeURIComponent(q))?.[1] ?? "";
+    expect(runs.every((q) => lowerOf(q) >= iso(T - 147 * 86_400_000))).toBe(true);
+    expect(jobs.length).toBeGreaterThan(0);
+    expect(jobs.every((q) => q.includes("status=completed") && lowerOf(q) >= iso(T - 30 * 86_400_000))).toBe(true);
+    // The jobs view joins on the attempt the jobs were read for.
+    expect((await s.w.db.owner.pool.query("select job_id from src_github.workflow_jobs order by job_id")).rows.map((r) => r.job_id)).toEqual(["9001", "9002"]);
+  }));
+
+test("velocity dead page cursor resumes from the committed window, never restarts the year", () =>
+  run({ coverage: ["o/r"], page: 1, window: 2 }, async (s) => {
+    const nodes = tape("velocity.input.json").nodes;
+    // Five pull requests across the year, a page of one and a window of two pages: a history walk of several windows.
+    const stat = (n: number, updated: string) => ({ ...nodes[1], number: n, updatedAt: updated, createdAt: "2026-01-01T00:00:00Z", headRefOid: String(n).repeat(40).slice(0, 40), hc: { nodes: [] } });
+    const prs = [stat(11, "2026-02-01T00:00:00Z"), stat(12, "2026-03-01T00:00:00Z"), stat(13, "2026-05-01T00:00:00Z"), stat(14, "2026-08-01T00:00:00Z"), stat(15, "2026-11-01T00:00:00Z")];
+    s.gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });
+    const startOf = (v: Record<string, unknown>) => /updated:(\S+?)\.\./.exec(String(v["q"]))?.[1] ?? "";
+    let year = "";
+    let killed = "";
+    // The page cursor of the second window's second page dies (GitHub answers INVALID_CURSOR_ARGUMENTS).
+    servePrs(s, () => prs, (v) => {
+      if (!startOf(v)) return false;
+      year ||= startOf(v);
+      const die = !killed && String(v["after"] ?? "") === "1" && startOf(v) !== year;
+      if (die) killed = startOf(v);
+      return die;
+    });
+    await s.connect();
+    await s.idle("velocity:o/r");
+    expect(killed).not.toBe("");
+    const history = s.gh.queries.filter((q) => startOf(q.vars));
+    const failed = history.findIndex((q) => startOf(q.vars) === killed && String(q.vars["after"] ?? "") === "1");
+    expect(failed).toBeGreaterThan(0);
+    // Every read after the failure starts at the window the failed page belonged to, committed with its first page: none goes back to the year's start.
+    expect(killed > year).toBe(true);
+    expect(startOf(history[failed + 1]?.vars ?? {})).toBe(killed);
+    expect(history.slice(failed + 1).every((q) => startOf(q.vars) >= killed)).toBe(true);
+    expect((await s.dump(["pr_stat"]))["pr_stat"]?.map((r) => r["pr_number"]).sort()).toEqual([11, 12, 13, 14, 15]);
+    expect((await s.w.q("select outcome from core.dispositions where outcome = 'repaired'")).length).toBe(1);
+    // The walk's state is cleared once it ends.
+    expect((await s.scope("velocity:o/r")).module_state).toEqual({});
+  }));
+
+test("a file that disappears after a push is removed; a refresh that read a list partly removes nothing", () =>
+  run({ coverage: ["o/r"] }, async (s) => {
+    const base = tape("velocity.input.json").nodes[0];
+    const pushed = (updated: string, files: string[], comments: string[], threads: string[], more = false) => ({
+      ...base, updatedAt: updated, files: { pageInfo: { hasNextPage: more, endCursor: more ? "x" : null }, nodes: files.map((path) => ({ path, additions: 1, deletions: 0, changeType: "MODIFIED" })) },
+      comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: comments.map((id) => ({ id, createdAt: "2026-12-01T12:00:30Z", author: { login: "dev", __typename: "User" } })) },
+      reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: threads.map((id) => ({ id, isResolved: false, isOutdated: false, path: "a", resolvedBy: null, comments: { totalCount: 0, nodes: [] } })) },
+    });
+    // A list GitHub never stops paging is read to its limit and stays partly read.
+    s.gh.gql("pr_files", () => ({ data: { repository: { pullRequest: { files: { pageInfo: { hasNextPage: true, endCursor: "x" }, nodes: [] } } } } }));
+    let current = pushed("2026-12-01T12:01:00Z", ["a", "b"], ["IC_1", "IC_2"], ["PRT_1", "PRT_2"]);
+    s.gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });
+    servePrs(s, () => [current]);
+    await s.connect();
+    await s.idle("velocity:o/r");
+    // The first read is a live one (the PR changed after the scope started), so its rows are there.
+    const paths = async () => (await s.w.q("select path from src_github.pr_file order by path")).map((r) => r.path);
+    expect(await paths()).toEqual(["a", "b"]);
+    // A force-push dropped file b; a comment was deleted and a thread resolved away.
+    current = pushed("2026-12-01T12:03:00Z", ["a"], ["IC_1"], ["PRT_1"]);
+    await s.nextPass("velocity:o/r");
+    expect(await paths()).toEqual(["a"]);
+    expect((await s.w.q("select comment_id from src_github.pr_comment order by comment_id")).map((r) => r.comment_id)).toEqual(["IC_1"]);
+    expect((await s.w.q("select thread_id from src_github.pr_thread order by thread_id")).map((r) => r.thread_id)).toEqual(["PRT_1"]);
+    // The next read gets the files in two pages and sees only the first: it removes nothing, and adds what it saw.
+    current = pushed("2026-12-01T12:05:00Z", ["a", "c"], ["IC_1"], ["PRT_1"], true);
+    await s.nextPass("velocity:o/r");
+    expect(await paths()).toEqual(["a", "c"]);
+    current = pushed("2026-12-01T12:07:00Z", ["z"], ["IC_1"], ["PRT_1"], true);
+    await s.nextPass("velocity:o/r");
+    expect(await paths()).toEqual(["a", "c", "z"]);
+  }));
+
+test("a pull request's files and comments past their first page are all written, and a later full refresh removes exactly what is gone", () =>
+  run({ coverage: ["o/r"] }, async (s) => {
+    const base = tape("velocity.input.json").nodes[0];
+    const files = Array.from({ length: 230 }, (_, i) => ({ path: `f-${String(i).padStart(3, "0")}`, additions: 1, deletions: 0, changeType: i === 0 ? "RENAMED" : "MODIFIED" }));
+    const comments = Array.from({ length: 230 }, (_, i) => ({ id: `IC_${i}`, createdAt: "2026-12-01T12:00:30Z", author: { login: "dev", __typename: "User" } }));
+    const pushed = (updated: string, fs: typeof files) => ({ ...base, updatedAt: updated, files: connection(fs, { first: 100 }), comments: connection(comments, { first: 100 }) });
+    let list = files;
+    let current = pushed("2026-12-01T12:01:00Z", list);
+    s.gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });
+    servePrs(s, () => [current]);
+    // GraphQL has no old path: a renamed file's comes from REST.
+    s.gh.serve("/repos/o/r/pulls/5/files", () => [{ filename: "f-000", previous_filename: "old-name" }]);
+    s.gh.gql("pr_files", (v) => ({ data: { repository: { pullRequest: { files: connection(list, { ...v, first: 100 }) } } } }));
+    s.gh.gql("pr_comments", (v) => ({ data: { repository: { pullRequest: { comments: connection(comments, { ...v, first: 100 }) } } } }));
+    await s.connect();
+    await s.idle("velocity:o/r");
+    const count = async (sql: string) => Number((await s.w.q(sql))[0]?.n);
+    expect(await count("select count(*)::int as n from src_github.pr_file")).toBe(230);
+    expect(await count("select count(*)::int as n from src_github.pr_comment where kind = 'issue'")).toBe(230);
+    expect((await s.w.q("select previous_path from src_github.pr_file where path = 'f-000'"))[0]?.previous_path).toBe("old-name");
+    // A later refresh reads every page again; one file is gone.
+    list = files.filter((f) => f.path !== "f-150");
+    current = pushed("2026-12-01T12:03:00Z", list);
+    await s.nextPass("velocity:o/r");
+    expect(await count("select count(*)::int as n from src_github.pr_file")).toBe(229);
+    expect(await count("select count(*)::int as n from src_github.pr_file where path = 'f-150'")).toBe(0);
+    expect(await count("select count(*)::int as n from src_github.pr_comment where kind = 'issue'")).toBe(230);
+  }));
+
+test("bulk ingest off keeps only the scopes a feature needs", () =>
+  run({ bulk: false, features: ["ship"], orgs: ["o"], coverage: ["o/r"], repos: ["o/r"] }, async (s) => {
+    s.gh.set("/users/o", { type: "Organization" });
+    s.gh.set("/orgs/o/repos?type=all", []);
+    s.gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });
+    await s.connect();
+    expect((await s.w.q("select scope from core.source_scopes where state <> 'retired' order by scope")).map((r) => r.scope)).toEqual(["feed:o/r"]);
+    s.needs.bulk = true;
+    await s.api.connect(s.w.ws, "github", "acct");
+    expect((await s.w.q("select scope from core.source_scopes where state <> 'retired' order by scope")).map((r) => r.scope)).toEqual(["feed:o/r", "org:o", "velocity:o/r"]);
+  }));
+
+test("a feed scope announces what changed on the repo, once", () =>
+  run({ bulk: false, features: ["ship"], repos: ["o/r"] }, async (s) => {
+    s.gh.quietRepo("o/r");
+    s.gh.head("o/r", "a".repeat(40), 0);
+    await s.connect();
+    await s.idle("feed:o/r");
+    expect((await s.w.q("select kind from events.log where source = 'github' order by position")).map((r) => r.kind)).toEqual(["github.resync"]);
+    s.gh.set("/repos/o/r/pulls?state=open", [{ number: 1, title: "A change", body: "", draft: false, user: { login: "dev" }, author_association: "MEMBER", created_at: iso(T), html_url: "https://github.com/o/r/pull/1", head: { sha: "b".repeat(40), ref: "x", repo: { full_name: "o/r" } }, base: { sha: "c".repeat(40), ref: "main" }, labels: [] }]);
+    s.gh.head("o/r", "b".repeat(40), 1);
+    s.gh.head("o/r", "a".repeat(40), 0);
+    await s.nextPass("feed:o/r");
+    await s.nextPass("feed:o/r");
+    const evs = await s.w.q("select kind, source_id, body from events.log where source = 'github' order by position");
+    expect(evs.map((r) => r.kind)).toEqual(["github.resync", "pull_request.opened"]);
+    expect(evs[1]?.body).toMatchObject({ resource: "o/r", id: "o/r#1:opened", connection: "github", account: "acct", author: "dev" });
+  }));
+
+test("org: a window that fills what search lists moves up and reads the rest; one that cannot move fails loudly", () =>
+  run({ orgs: ["o"], searchPage: 2, searchPages: 2 }, async (s) => {
+    const input = tape("org.input.json");
+    const issue = (n: number, updated: string) => ({ ...input.search[0], id: 2000 + n, number: n, updated_at: updated, created_at: "2026-11-01T00:00:00Z" });
+    // Ten issues a day apart: windows of four (two pages of two), each starting where the last one's last page began.
+    input.search = Array.from({ length: 10 }, (_, i) => issue(i + 1, `2026-11-${String(10 + i).padStart(2, "0")}T09:00:00Z`));
+    input.boards = [];
+    serveOrg(s, input);
+    await s.connect();
+    await s.idle("org:o");
+    expect((await s.dump(["issue"]))["issue"]?.map((r) => r["number"]).sort((a, b) => Number(a) - Number(b))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    // Every window the search was asked for is in whole seconds, as GitHub's qualifiers are written.
+    const windows = s.gh.log.filter((l) => l.includes("/search/issues")).map((l) => decodeURIComponent(l).match(/updated:(\S+?)(?:&|$)/)?.[1] ?? "");
+    expect(windows.length).toBeGreaterThan(4);
+    for (const w of windows) expect(w).toMatch(/^(>=)?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ(\.\.\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)?$/);
+  }));
+
+test("org: a window of items all changed in one second cannot move and fails the pass", () =>
+  run({ orgs: ["o"], searchPage: 2, searchPages: 2 }, async (s) => {
+    const input = tape("org.input.json");
+    input.search = Array.from({ length: 6 }, (_, i) => ({ ...input.search[0], id: 3000 + i, number: i + 1, updated_at: "2026-11-20T09:00:00Z" }));
+    input.boards = [];
+    serveOrg(s, input);
+    await s.connect();
+    await until("the pass failed", async () => {
+      const e = (await s.scope("org:o"))?.last_error;
+      return typeof e === "string" ? e : false;
+    });
+    expect((await s.scope("org:o")).last_error).toMatch(/cannot move/);
+  }));
+
+test("a refused permission read or a repo that is gone does not fail the scopes or the feed", () =>
+  run({ bulk: false, features: ["ship"], repos: ["o/r"], coverage: ["o/gone", "o/r"], orgs: [] }, async (s) => {
+    s.gh.quietRepo("o/r", { pulls: [{ number: 1, title: "x", body: "", draft: false, user: { login: "ext" }, author_association: "NONE", created_at: iso(T), html_url: "https://github.com/o/r/pull/1", head: { sha: "b".repeat(40), ref: "x", repo: { full_name: "o/r" } }, base: { sha: "c".repeat(40), ref: "main" }, labels: [] }] });
+    s.gh.head("o/r", "b".repeat(40), 1);
+    s.gh.head("o/r", "a".repeat(40), 0);
+    // The permission read answers 403 (no right to list collaborators): the author reads as outside, the pass goes on.
+    s.gh.failures.push((req) => (req.url.includes("/collaborators/") ? { status: 403, headers: {}, body: JSON.stringify({ message: "Must have push access to view collaborator permission." }) } : undefined));
+    // A covered repo that is gone answers 404.
+    s.gh.failures.push((req) => (req.url.endsWith("/repos/o/gone") ? { status: 404, headers: {}, body: JSON.stringify({ message: "Not Found" }) } : undefined));
+    await s.connect();
+    await s.idle("feed:o/r");
+    s.needs.bulk = true;
+    await s.api.connect(s.w.ws, "github", "acct");
+    // The listing skipped what is gone and kept the rest.
+    expect((await s.w.q("select scope from core.source_scopes where state <> 'retired' order by scope")).map((r) => r.scope)).toEqual(["feed:o/r", "velocity:o/r"]);
+  }));

@@ -1,0 +1,130 @@
+import type { FetchFrom, FetchResult, Json, ScopeDecl, StartResult } from "@aidenhq/core-sdk";
+import { client, CursorRejected, RateLimited, type Deps, type Gh, type Read, type Tuning } from "./api.ts";
+import { DECL } from "./decl.ts";
+import { eventOf, feedPass, parseState, tokenOf } from "./feed.ts";
+import { dig, isRec, iso, list, str } from "./json.ts";
+import { orgFetch } from "./org.ts";
+import { velocityFetch } from "./velocity.ts";
+
+// The GitHub source (docs/design/sources.md): three kinds of scope on one connection.
+//   feed:<repo>      the change feed's events: a token cursor of ETags, the page cache and prior state in module state
+//   org:<org>        issues, pull requests and Projects boards: a time cursor
+//   velocity:<repo>  pull requests with reviews, timeline, size, checks, comments, threads and files: 365 days of history
+// Mapping only: the host owns the store, cursors, backoff and history. `config` says what to cover; `http` is the host's.
+
+// The feature modules whose enablement needs the feed: code review (repos listed for review), Ship and the Maintainer.
+// Everything else ingests only with the connection's bulk toggle on.
+const FEED_REQUIRED_BY = ["code-review", "ship", "maintainer"];
+const FEED_EVERY_MS = 30_000;
+const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
+const REPO = /^[\w.-]+\/[\w.-]+$/;
+const VELOCITY_DAYS = 365;
+
+
+
+export function githubSource(deps: Deps, tuning: Tuning = {}) {
+  const now = () => deps.now();
+  return {
+    decl: DECL,
+
+    async scopes(_account: string): Promise<ScopeDecl[]> {
+      const gh = client(deps);
+      const out: ScopeDecl[] = [];
+      for (const repo of await deps.config.repos()) if (REPO.test(repo)) out.push({ scope: `feed:${repo.toLowerCase()}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: FEED_REQUIRED_BY });
+      const orgs = (await deps.config.orgs()).filter((o) => NAME.test(o));
+      for (const org of orgs) out.push({ scope: `org:${org.toLowerCase()}`, retire: "keep" });
+      const owners = [...new Set([...orgs, ...(await deps.config.coverage()).map((e) => e.split("/")[0] ?? "")].filter((o) => NAME.test(o)))];
+      for (const owner of owners) for (const repo of await coveredRepos(gh, owner, await deps.config.coverage())) out.push({ scope: `velocity:${repo.toLowerCase()}`, retire: "keep", historyDays: VELOCITY_DAYS });
+      return out;
+    },
+
+    // A feed takes its first read as its baseline whatever the start; org and velocity scopes start a time cursor.
+    async start(scope: string, since: Date | "now"): Promise<StartResult> {
+      if (scope.startsWith("feed:")) return { kind: "token", token: "" };
+      return { kind: "time", high: iso(since === "now" ? now() : since.getTime()) };
+    },
+
+    // The kernel hands module state back as it stored it: JSON.
+    async fetch(scope: string, from: FetchFrom, mode: "live" | "history", stored: Record<string, unknown>): Promise<FetchResult> {
+      const gh = client(deps);
+      const state: Record<string, Json> = JSON.parse(JSON.stringify(stored));
+      try {
+        return await read(scope, { gh, from, mode, state, now: now() });
+      } catch (err) {
+        if (err instanceof RateLimited) return { rateLimited: err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs } };
+        if (err instanceof CursorRejected) return { cursorInvalid: true };
+        throw err;
+      }
+    },
+  };
+
+  async function read(scope: string, r: Read): Promise<FetchResult> {
+    const t = r.now;
+    const [kind = "", ...rest] = scope.split(":");
+    const name = rest.join(":");
+    if (kind === "org") return orgFetch(name, r, tuning);
+    if (kind === "velocity") return velocityFetch(name, r, tuning);
+    if (kind !== "feed") throw new Error(`unknown scope ${scope}`);
+    // A feed has no history: its first read is its baseline.
+    if (r.mode === "history") return { page: { items: [], done: true } };
+    const pass = await feedPass(r.gh, name, parseState(r.state["feed"]), t);
+    // The time of the read, with its milliseconds: an event is news only when it is not before the scope started.
+    const at = new Date(t).toISOString();
+    const lost = pass.loss ? { lost: { from: iso(pass.state.base), to: iso(t) } } : {};
+    return {
+      page: {
+        items: pass.events.map((e) => ({ at, events: [eventOf(e)] })),
+        next: { kind: "token", token: tokenOf(pass.state) },
+        done: true,
+        state: { set: { feed: json(pass.state) } },
+        ...lost,
+      },
+    };
+  }
+}
+
+// What a scope's module state holds is JSON by construction.
+const json = (v: unknown): Json => JSON.parse(JSON.stringify(v));
+
+// The repos of `owner` the velocity data covers: no entry for it (or an empty setting) means all of its repos (forks and
+// archived ones apart); named `owner/repo` entries only those (legacy velocity.ts coveredRepos).
+async function coveredRepos(gh: Gh, owner: string, coverage: string[]): Promise<string[]> {
+  const mine = coverage.map((e) => e.toLowerCase()).filter((e) => e === owner.toLowerCase() || e.startsWith(`${owner.toLowerCase()}/`));
+  const whole = !coverage.length || mine.includes(owner.toLowerCase());
+  const repos = new Map<string, string>();
+  const add = (r: unknown, named = false) => {
+    const full = str(dig(r, "full_name"));
+    if (!full || (dig(r, "archived") === true && !named) || dig(r, "disabled") === true) return;
+    const [o, n] = full.split("/");
+    if (o && n && NAME.test(o) && NAME.test(n)) repos.set(full.toLowerCase(), full);
+  };
+  async function listing(path: string, only?: (r: unknown) => boolean): Promise<number> {
+    let found = 0;
+    for (let page = 1; page <= 30; page++) {
+      const r = await gh.get(`${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`);
+      const rows = isRec(r.body) ? [] : list(r.body);
+      for (const row of rows) if (dig(row, "fork") !== true && (!only || only(row))) {
+        add(row);
+        found++;
+      }
+      if (rows.length < 100) break;
+    }
+    return found;
+  }
+  if (whole) {
+    const acct = await gh.read(`/users/${owner}`);
+    if (acct.status !== 200) throw new Error(`couldn't read the GitHub account ${owner} (GitHub said ${acct.status})`);
+    if (dig(acct.body, "type") !== "User") await listing(`/orgs/${owner}/repos?type=all`);
+    // /users/<login>/repos shows a user's public repos only, even to that user: the signed-in user's own account lists through /user/repos.
+    else if (!(await listing(`/user/repos?affiliation=owner`, (r) => str(dig(r, "owner", "login")).toLowerCase() === owner.toLowerCase()))) await listing(`/users/${owner}/repos?type=owner`);
+  }
+  for (const e of mine) {
+    if (e === owner.toLowerCase() || repos.has(e)) continue;
+    // A named repo that is gone (renamed, deleted, no longer visible) is skipped, not a failure of every other scope.
+    const r = await gh.read(`/repos/${e}`);
+    if (r.status === 404) continue;
+    if (r.status >= 300) throw new Error(`GitHub GET /repos/${e}: ${r.status}`);
+    add(r.body, true);
+  }
+  return [...repos.values()];
+}

@@ -232,9 +232,12 @@ test("replace removes only vanished rows in scope", () =>
     expect((await s.q("select path from src_test.file order by path")).map((r) => r.path)).toEqual(["a", "b", "c"]);
     await s.commit([replace]);
     expect((await s.q("select path from src_test.file order by path")).map((r) => r.path)).toEqual(["a", "c"]);
-    await s.commit([{ at: at(3000), replace: { table: "file", where: { size: 1 }, keys: [] } }]);
+    await s.commit([{ at: at(3000), replace: { table: "file", where: { nope: 1 }, keys: [] } }]);
     expect((await s.q("select path from src_test.file order by path")).map((r) => r.path)).toEqual(["a", "c"]);
-    expect((await s.q("select why from core.dispositions"))[0].why).toMatch(/key columns/);
+    expect((await s.q("select why from core.dispositions"))[0].why).toMatch(/declared columns/);
+    // A column that is not part of the key scopes it too (a comment is keyed by its id, scoped by its pull request).
+    await s.commit([{ at: at(4000), replace: { table: "file", where: { size: 1 }, keys: [{ repo: "r", pr: 2, path: "c" }] } }]);
+    expect((await s.q("select path from src_test.file order by path")).map((r) => r.path)).toEqual(["c"]);
   }));
 
 test("scoped reads stay in their schema and read only", () =>
