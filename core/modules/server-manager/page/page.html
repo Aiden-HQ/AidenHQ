@@ -196,7 +196,7 @@
     const tags = [fresh ? h("span", { className: "tag edit", textContent: problemsOf([{ name, ...d }]).length ? "Not saved yet: fill in address, user and key" : "Added on Save" }) : dirty(name) ? h("span", { className: "tag edit", textContent: "Edited" }) : null, gone ? h("span", { className: "tag failed", textContent: "Removed on Save" }) : null];
     const btn = (label, fn, cls = "") => { const b = h("button", { type: "button", textContent: label, className: cls }); b.addEventListener("click", fn); return b; };
     const checkBtn = () => { const b = btn(checking.has(name) ? "Checking…" : "Check now", () => checkNow(name), "check"); b.disabled = checking.has(name); return b; };
-    // The two install buttons file a patch run the schedule also asks for; the reboot button asks for a reboot run, which the owner approves;
+    // The two install buttons file a patch run the schedule also asks for; the reboot button asks for a reboot run; each press is the owner's own write;
     // every one of them is a fixed step: only a
     // machine name, a mode and a fingerprint reach the service. A re-pin is offered only while the machine is `host-key-changed`, with the fingerprint the page shows.
     const act = (label, fn, busyKey) => { const b = btn(acting.has(busyKey) ? `${label.replace(/ now$/, "")}…` : label, () => fn(), "act"); b.disabled = acting.has(busyKey); return b; };
@@ -259,7 +259,7 @@
     if (!c || !c.fingerprint || !c.plan) throw new Error(`${name}: the check did not read the machine (${(c && (c.detail || c.state)) || "no answer"}), so nothing was asked for.`);
     return c;
   }
-  // Install now: asks for one patch run on this machine, security only or full. The owner approves it before it runs, and the SSH service
+  // Install now: asks for one patch run on this machine, security only or full. The press is the owner's own write, and the SSH service
   // runs only its fixed steps. Nothing is installed from this frame.
   async function patchNow(name, mode) {
     const key = `${mode}:${name}`;
