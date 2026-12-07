@@ -16,6 +16,8 @@ const ctx = (o: Partial<Context> = {}): Context => ({
   now: new Date("2026-12-08T10:00:00Z"),
   memory: "",
   decisions: "",
+  sources: [],
+  down: [],
   task: { title: "Check the deploy", body: "Is it live?" },
   thread: [{ from: "self", label: "", sender: "", text: "Looking." }],
   inputs: [{ from: "owner", label: "", sender: "", text: "And the dashboard?" }],
@@ -45,4 +47,31 @@ test("no decisions, no block; a parent and the task asked about join the task bl
   expect(blocks).toHaveLength(3);
   expect(blocks[1]).toContain("Nothing yet.");
   for (const part of ["Title: Part", "Title: Whole", "Title: Other"]) expect(blocks[2]).toContain(part);
+});
+
+test("sources, connections down and the wake framing render only when they apply", () => {
+  const c = ctx({
+    sources: [{ connection: "glean", guide: "Start here for company facts." }, { connection: "github", guide: "Live PR state." }],
+    down: [
+      { connection: "hubspot", cause: "expired", since: "2026-12-01T08:00:00.000Z" },
+      { connection: "google", cause: "expired", since: null, account: "work@example.com" },
+    ],
+    inputs: [
+      { from: "other", label: "the system", sender: "", text: "{}", kind: "reminder" },
+      { from: "other", label: "the system", sender: "", text: "{}", kind: "reminder" },
+      { from: "other", label: "the system", sender: "", text: "{}", kind: "assigned" },
+    ],
+  });
+  const blocks = contextBlocks(c);
+  expect(blocks).toHaveLength(6);
+  expect(blocks[3]).toStartWith("## Your sources\n\n");
+  expect(blocks[3]).toContain("Start here for company facts.");
+  expect(blocks[3]?.indexOf("`glean`")).toBeLessThan(blocks[3]?.indexOf("`github`") ?? 0);
+  expect(blocks[3]).not.toMatch(/\n- `glean`: Start/);
+  expect(blocks[4]).toBe(
+    "## Connections down\n\n- hubspot: sign-in expired since 2026-12-01 (skip its tools)\n- google (account work@example.com): sign-in expired (skip that account, the others work)",
+  );
+  expect(blocks[5]).toStartWith("## Why you were woken\n\nA reminder you set on this task is due");
+  expect(blocks[5]?.match(/A reminder/g)).toHaveLength(1);
+  expect(contextBlocks(ctx())).toHaveLength(3);
 });
