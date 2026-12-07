@@ -82,7 +82,7 @@ test("the owner's Telegram message reaches the agent's chat, the answer goes bac
   await w.q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'telegram_bot', 'default', '2020-01-01') on conflict (workspace_id, source, account) do update set live_since = excluded.live_since", [w.ws]);
   let id = 0;
   const say = (text: string) => w.core.sources?.push(w.ws, { source: "telegram_bot", account: "default" }, { type: "update", payload: { account: "default", update: { update_id: ++id, message: { message_id: id, date: 1765000000, chat: { id: 4242, type: "private" }, from: { id: 4242 }, text } } } }, { via: "replay" });
-  const sent = () => v.seen.filter((r) => r.path.endsWith("/sendMessage")).map((r) => JSON.parse(r.body.toString("utf8")) as { chat_id: string; text: string });
+  const sent = () => v.seen.filter((r) => r.path.endsWith("/sendMessage")).map((r) => JSON.parse(r.body.toString("utf8")) as { chat_id: string; text: string; disable_web_page_preview?: boolean });
   const answered = (n: number) =>
     until(`${n} answer(s) on the chat`, async () => {
       await w.core.pass();

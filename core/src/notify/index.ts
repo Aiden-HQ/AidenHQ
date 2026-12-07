@@ -150,7 +150,8 @@ export function createNotices(d: Deps) {
         const b = OwnerNotice.safeParse(e.body);
         if (!b.success) console.error(`notify: event ${e.position} (${e.source}) is not a notice: ${b.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
         // Keyed by the id the recorder gave it, so the notice is the same one however often it was handed over.
-        else await record(tx, { ...b.data, source: `${e.source}:${e.sourceId}`, ...(e.taskId ? { task: e.taskId } : {}) }, last, all);
+        // A reply goes first to the channel it answers, not to wherever the owner wrote last.
+        else await record(tx, { ...b.data, source: `${e.source}:${e.sourceId}`, ...(e.taskId ? { task: e.taskId } : {}) }, (b.data.via ? d.moduleOf(b.data.via) : undefined) ?? last, all);
       }
       const end = rows.at(-1)?.position;
       const to = end !== undefined && end > prunedThrough ? end : gap ? prunedThrough : end;

@@ -34,10 +34,12 @@ export const OwnerNotice = z.strictObject({
   text: z.string().trim().min(1).max(4_000),
   dedupe_key: z.string().min(1).max(200).optional(),
   questions: z.array(z.string().trim().min(1).max(200)).min(1).max(5).optional(),
+  // A `reply`'s connection: the one the owner asked on, whose channel it goes to first.
+  via: z.string().min(1).max(200).optional(),
 });
 export type OwnerNotice = z.infer<typeof OwnerNotice>;
 /** What an agent's `notify` or a module's may say: every kind but the kernel's `reply`. */
-export const AgentNotice = OwnerNotice.extend({ kind: z.enum(["decision", "done", "info", "alert", "report"]) });
+export const AgentNotice = OwnerNotice.omit({ via: true }).extend({ kind: z.enum(["decision", "done", "info", "alert", "report"]) });
 
 /**
  * Records an owner notice under its producer's stable key: a retry records nothing new. Returns the notice's id, the

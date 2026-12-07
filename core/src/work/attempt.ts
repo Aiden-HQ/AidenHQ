@@ -453,19 +453,26 @@ const OwnerRow = z.object({
 
 const NOTICE_MAX = 4_000;
 // An agent's answer on its own chat goes back to the channel the owner asked on: when the owner's last word on that chat
-// came in through a channel (an attested connection), the answer is a `reply` notice, which the notice queue sends at
-// once, the owner's last channel first. A chat the owner keeps on the Board stays there. One notice per run.
+// before this run started came in through a channel (an attested connection), the answer is a `reply` notice to that
+// connection's channel first, sent at once. A chat the owner keeps on the Board stays there. One notice per run.
 async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: string }, reply: string, actor: Actor) {
   const { rows } = await w.tx.query(
-    `select t.number, (select c.author->>'kind' from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id
-        and (c.author->>'kind' = 'user' or (c.author->>'kind' = 'connector' and c.author->>'attestedOwner' = 'true')) order by c.at desc, c.id desc limit 1) as last
+    `select t.number, (select c.author from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.at <= r.started_at
+        and (c.author->>'kind' = 'user' or (c.author->>'kind' = 'connector' and c.author->>'attestedOwner' = 'true')) order by c.at desc, c.id desc limit 1) as asked
      from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.chat_task = t.id
+     join core.attempts r on r.workspace_id = t.workspace_id and r.id = $4
      where t.workspace_id = $1 and t.id = $2 and a.id = $3`,
-    [w.ws, r.task, r.agent],
+    [w.ws, r.task, r.agent, r.attempt],
   );
-  if (rows[0]?.last !== "connector") return;
-  const where = w.taskLink ? w.taskLink(z.coerce.number().parse(rows[0].number)) : "the Board";
+  const asked = z.object({ kind: z.literal("connector"), connection: z.string().min(1) }).safeParse(rows[0]?.asked);
+  if (!asked.success) return;
+  const where = w.taskLink ? w.taskLink(z.coerce.number().parse(rows[0]?.number)) : "the Board";
   const more = `\n\n… the rest is on ${where}`;
-  const text = reply.length > NOTICE_MAX ? `${reply.slice(0, NOTICE_MAX - more.length)}${more}` : reply;
-  await recordNotice(w.tx, w.ws, { source: "core", key: `chat.reply:${r.attempt}`, actor, task: r.task, notice: { kind: "reply", text } });
+  let cut = reply.slice(0, NOTICE_MAX - more.length);
+  // Never half a surrogate pair: the event's JSON would refuse it.
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+  const text = reply.length > NOTICE_MAX ? `${cut}${more}` : reply;
+  const key = `chat.reply:${r.attempt}`;
+  // Its own dedupe key: two turns answering the same words both reach the owner.
+  await recordNotice(w.tx, w.ws, { source: "core", key, actor, task: r.task, notice: { kind: "reply", text, dedupe_key: key, via: asked.data.connection } });
 }
