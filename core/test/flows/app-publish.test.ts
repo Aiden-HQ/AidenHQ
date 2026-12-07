@@ -30,9 +30,10 @@ test("a new app: its repository is made and given its settings, then the change 
   expect(await r.run()).toEqual({ repo: "acme-agents/tracker", branch: "build/x", number: 7, url: "https://github.com/acme-agents/tracker/pull/7" });
   expect(r.asked.map((a) => a.tool)).toEqual(["github.repo_create", "github.repo_settings", "code.publish_app"]);
   const publish = r.asked[2];
-  // The ticket is for exactly the arguments the write carries.
-  expect(r.tickets.holds(publish?.args)).toBe(true);
-  expect(r.tickets.holds({ ...(publish?.args as object), repo: "acme-agents/other" })).toBe(false);
+  // The ticket is for exactly the arguments the write carries, and spent by the first asking (a replay finds none).
+  expect(r.tickets.take({ ...(publish?.args as object), repo: "acme-agents/other" })).toBe(false);
+  expect(r.tickets.take(publish?.args)).toBe(true);
+  expect(r.tickets.take(publish?.args)).toBe(false);
   expect(publish?.args).toMatchObject({ repo: "acme-agents/tracker", seed: "5".repeat(40), files: [{ path: "a.ts", text: "a\n" }] });
   expect(String((publish?.args as { branch: string }).branch)).toMatch(/^build\/[0-9a-f]{12}$/);
 });
@@ -57,7 +58,8 @@ test("every refusal comes before the first write", async () => {
 test("a repository that could not be made stops the proposal, and a publication that did not deliver is sent again as a new write", async () => {
   const noRepo = rig({ answer: (tool) => (tool === "github.repo_create" ? { kind: "refused", code: "tool_refuses", why: "GitHub isn't connected" } : { kind: "ok", result: {} }) });
   expect(await noRepo.run()).toMatchObject({ kind: "refused", code: "tool_refuses" });
-  expect(noRepo.asked.map((a) => a.tool)).toEqual(["github.repo_create"]);
+  // Asked again as a new write (the first may have been stuck), and nothing after it.
+  expect(noRepo.asked.map((a) => a.tool)).toEqual(["github.repo_create", "github.repo_create"]);
   // The first attempt's answer was lost: the retry is its own write, so it never waits on the stored unknown.
   const lost = rig({ head: "7".repeat(40), changes: { files: [["a.ts", "a\n"]], delete: [] }, answer: (_t, n) => (n === 1 ? { kind: "unknown", why: "lost" } : { kind: "ok", result: { number: 3, url: "https://github.com/acme-agents/tracker/pull/3" } }) });
   expect(await lost.run()).toMatchObject({ repo: "acme-agents/tracker", number: 3 });

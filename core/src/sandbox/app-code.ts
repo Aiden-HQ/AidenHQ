@@ -13,7 +13,7 @@ import type { GitCache } from "./git.ts";
 /** A file's bound in a proposal (the apps' own: `publish-app.ts` LIMITS.file). */
 export const FILE_MAX = 400_000;
 /** A credential file by its name (an env file, a key, a netrc, a secrets or credentials config), whatever its text looks like; source is judged by its text. */
-export const SECRET_FILE = /(^|\/)(\.env[^/]*|[^/]*\.env|\.npmrc|\.netrc|\.git-credentials|[^/]*\.(pem|key|p12|pfx|jks)|id_(rsa|dsa|ecdsa|ed25519)|(secrets?|credentials)\.(json|ya?ml|toml|ini|txt))$/i;
+export const SECRET_FILE = /(^|\/)(\.env[^/]*|[^/]*\.env|\.npmrc|\.pypirc|\.netrc|\.git-credentials|[^/]*\.(pem|key|p12|pfx|jks)|id_(rsa|dsa|ecdsa|ed25519)|(secrets?|credentials)\.(json|ya?ml|toml|ini|txt))$|(^|\/)\.(docker|aws|kube|ssh|gnupg)(\/|$)/i;
 /** What the upload command leaves out (build-kit.ts), so never served and never deleted for its absence. */
 const LEFT_OUT = /(^|\/)(node_modules|dist|\.git|\.aidenhq|test-results)(\/|$)/;
 /** The repository's own bound on a download: the files it serves, and the characters in them. */

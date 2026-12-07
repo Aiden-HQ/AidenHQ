@@ -45,7 +45,7 @@ export type PublishArgs = z.infer<typeof PublishArgs>;
 export type PullApi = {
   /** Opens the pull request from the branch (the open one from this repository's own branch is the answer). */
   open(repo: string, o: { branch: string; base: string; title: string; body: string }): Promise<{ number: number; url: string }>;
-  /** Closes every other open `build/` pull request from this repository's own branches, each with a note naming `keep`. */
+  /** Closes every older open `build/` pull request from this repository's own branches, each with a note naming `keep` (a newer one is another proposal's). */
   supersede(repo: string, keep: number): Promise<void>;
 };
 
@@ -83,7 +83,9 @@ export function publishRefusal(a: PublishArgs, d: Scope): Refusal | undefined {
   const path = (p: string) => {
     if (p.includes("\\") || p.length > LIMITS.path || !APP_PATH.test(p)) return `app/${p.slice(0, 120)}: not a file path of a repository (a relative path of plain names; no .git, no .. segments)`;
     // What a download never carries: a credential's name, and a name that holds one.
-    if (SECRET_FILE.test(p) || secretIn(p)) return `app/${p.slice(0, 120)}: a file that holds secrets is never proposed`;
+    // A name that holds a credential is not quoted back.
+    if (secretIn(p)) return "a file name holds what looks like a credential: it is never proposed";
+    if (SECRET_FILE.test(p)) return `app/${p.slice(0, 120)}: a file that holds secrets is never proposed`;
     return undefined;
   };
   let total = 0;
@@ -106,7 +108,7 @@ export function publishRefusal(a: PublishArgs, d: Scope): Refusal | undefined {
   return undefined;
 }
 
-/** What the board issues for each app publication it files, and `prepare` checks: the owner's own action, not a task's or a module's. */
+/** What the board issues for each app publication it files, and `prepare` spends: the owner's own action, not a task's or a module's, and not a replay. */
 export function ownerTickets(max = 500) {
   const issued = new Set<string>();
   const key = (raw: unknown) => createHash("sha256").update(JSON.stringify(raw)).digest("hex");
@@ -120,7 +122,10 @@ export function ownerTickets(max = 500) {
         issued.delete(old);
       }
     },
-    holds: (raw: unknown) => issued.has(key(raw)),
+    /** Whether a ticket is held for exactly these arguments; it is spent by the asking, so a replay of the same write finds none. */
+    take(raw: unknown): boolean {
+      return issued.delete(key(raw));
+    },
   };
 }
 export type OwnerTickets = ReturnType<typeof ownerTickets>;
@@ -162,7 +167,7 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
   return {
     /** Checked before anything is written: the owner's own (a ticket the board issued), within legacy's bounds. */
     async prepare(ref: unknown, raw: unknown): Promise<{ args: PublishArgs } | Refusal> {
-      if (ref || !d.tickets.holds(raw)) return refuse("not_allowed", "an app's code is proposed by the owner's own Claude, through propose_module");
+      if (ref || !d.tickets.take(raw)) return refuse("not_allowed", "an app's code is proposed by the owner's own Claude, through propose_module");
       const a = PublishArgs.safeParse(raw);
       if (!a.success) return refuse("bad_args", "pass { repo, branch, title, body, files, base | seed }");
       const bad = publishRefusal(a.data, d);
@@ -189,8 +194,11 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
         if (!Object.keys(changed).length) return { outcome: "delivered", result: { repo: a.repo, note: `${a.repo} holds the app starter on ${def}; nothing of the app's own was proposed yet.` } };
         commit = await d.git.commitEdits(a.repo, base, changed, `${a.title}\n\nProposed by the owner's own Claude (propose_module).\n`, WHO);
         const tip = await d.git.remoteTip(a.repo, a.branch);
-        if (tip !== commit) {
-          const landed = await land(a.repo, commit, a.branch, await tokenFor(a.repo, Object.keys(changed)), tip);
+        // The branch already holds this commit, or work a maintainer added on top of it: left as it is. Anything else on it is not ours to replace.
+        const held = tip !== null && tip !== commit;
+        if (held && !(await d.git.descends(a.repo, commit, tip))) return { outcome: "failed", error: `the branch ${a.branch} of ${a.repo} already holds other work: delete it or change the proposal` };
+        if (tip === null) {
+          const landed = await land(a.repo, commit, a.branch, await tokenFor(a.repo, Object.keys(changed)), null);
           if ("failed" in landed) return { outcome: "failed", error: `the branch ${a.branch} could not be pushed to ${a.repo}: ${landed.failed}` };
           if ("unknown" in landed) return { outcome: "unknown", why: `the branch ${a.branch} may or may not be on ${a.repo}: ${landed.unknown}` };
         }
@@ -257,7 +265,7 @@ export function githubPulls(d: { codeHost: Pick<CodeHost, "token">; fetchImpl?: 
       return { number: pr.number, url: pr.html_url ?? `https://github.com/${owner}/${name}/pull/${pr.number}` };
     },
     async supersede(repo, keep) {
-      for (const old of (await ours(repo)).filter((p) => BRANCH.test(p.head.ref) && p.number !== keep)) {
+      for (const old of (await ours(repo)).filter((p) => BRANCH.test(p.head.ref) && p.number < keep)) {
         await call(repo, "POST", `/issues/${old.number}/comments`, { body: `superseded by #${keep}` }).catch(() => undefined);
         await call(repo, "PATCH", `/pulls/${old.number}`, { state: "closed" }).catch(() => undefined);
       }

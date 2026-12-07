@@ -34,9 +34,18 @@ export async function publishAppCode(
     if (r.kind === "unknown") return refuse("delivery_unknown", `${w.connection} ${w.tool} may or may not have been done: propose again`);
     return { result: r.result };
   };
+  // The same content is the same write: a delivered one is reused. One that did not deliver (a refusal, a failure, an answer that was
+  // lost) is sent again as a new write, since every step can be asked again. `ticket`: the owner's own action, spent by each asking.
+  const once = async (w: Parameters<OwnerWrite>[0], ticket?: unknown) => {
+    if (ticket) d.tickets.issue(ticket);
+    const first = await owned(w);
+    if (!("kind" in first)) return first;
+    if (ticket) d.tickets.issue(ticket);
+    return owned({ ...w, key: `${w.key}:${crypto.randomUUID()}` });
+  };
   // A new app's repository: private, with a README, opted in to deleting merged branches (the fleet's own). One that exists is left as it is.
   if (set.seed && !(await d.code.head(repo))) {
-    const made = await owned({ connection: "github", tool: "repo_create", args: { repo }, key: `mcp:repo_create:${hash}` });
+    const made = await once({ connection: "github", tool: "repo_create", args: { repo }, key: `mcp:repo_create:${hash}` });
     if ("kind" in made) return made;
     // ignore: the branch sweep's opt-in is best effort; the repository stands without it
     await owned({ connection: "github", tool: "repo_settings", args: { repo }, key: `mcp:repo_settings:${hash}` });
@@ -50,11 +59,7 @@ export async function publishAppCode(
     ...(set.delete.length ? { delete: set.delete } : {}),
     ...(set.seed ? { seed: set.seed } : { base: sent.base }),
   };
-  d.tickets.issue(args);
-  // The same content is the same write: a delivered publication is reused. One that did not deliver (a refusal, a failure, an answer
-  // that was lost) is sent again as a new write: every step can be asked again.
-  const first = await owned({ connection: "code", tool: "publish_app", args, key: `mcp:publish_app:${hash}` });
-  const done = "kind" in first ? await owned({ connection: "code", tool: "publish_app", args, key: `mcp:publish_app:${hash}:${crypto.randomUUID()}` }) : first;
+  const done = await once({ connection: "code", tool: "publish_app", args, key: `mcp:publish_app:${hash}` }, args);
   if ("kind" in done) return done;
   const out = Published.safeParse(done.result);
   return out.success ? { repo, ...out.data } : { repo };

@@ -185,6 +185,11 @@ test("only the owner's, only the agents org, within legacy's bounds", async () =
   expect(await bad({ files: [{ path: "a.ts", text: "const key = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH';\n" }] })).toBe("bad_proposal");
   expect(await bad({ files: [{ path: "a.ts", text: "bin\u0000ary" }] })).toBe("bad_proposal");
   expect(await bad({ delete: ["../x"] })).toBe("bad_proposal");
+  expect(await bad({ files: [{ path: ".docker/config.json", text: '{ "auths": { "r.example": { "auth": "dXNlcjpwdw==" } } }\n' }] })).toBe("bad_proposal");
+  // A name that holds a credential is refused without being quoted back.
+  const named = await r.prepare({ ...ok, files: [{ path: "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH.txt", text: "x" }] });
+  expect(named).toMatchObject({ kind: "refused", code: "bad_proposal" });
+  expect(JSON.stringify(named)).not.toContain("sk-ant");
   expect(await bad({ repo: "acme-agents/ghost" })).toBe("no_repo");
   expect(await bad({})).toBe("accepted");
   // An app's repository is on GitHub, never on this server.
@@ -260,4 +265,40 @@ test("an app's pull request is the repository's own: a fork's branch of the same
   await pulls.supersede("acme-agents/tracker", 9);
   const closed = calls.filter((c) => c.method === "PATCH").map((c) => c.path);
   expect(closed).toEqual(["/repos/acme-agents/tracker/pulls/5", "/repos/acme-agents/tracker/pulls/4"]);
+  // A newer proposal's pull request is never closed by an older one's.
+  calls.length = 0;
+  await pulls.supersede("acme-agents/tracker", 4);
+  expect(calls.filter((c) => c.method === "PATCH")).toEqual([]);
+});
+
+test("a ticket is spent by one asking, and a branch that holds other work is left alone", async () => {
+  const r = await rig();
+  await r.create("tracker");
+  const fresh = await r.code.start(undefined);
+  if ("kind" in fresh) throw new Error(fresh.why);
+  const args = await argsFor(r, "acme-agents/tracker", fresh.base, { ...Object.fromEntries(fresh.files.map((f) => [f.path, f.text])), "x.ts": "x\n" });
+  r.deps.tickets.issue(args);
+  expect(await r.publish.prepare(undefined, args)).toMatchObject({ args: { repo: "acme-agents/tracker" } });
+  // A replay of the same write (a module's) finds the ticket spent.
+  expect(await r.publish.prepare(undefined, args)).toMatchObject({ kind: "refused", code: "not_allowed" });
+  const a = await r.prepare(args);
+  if ("kind" in a) throw new Error(a.why);
+  expect(await r.publish.execute(a.args)).toMatchObject({ outcome: "delivered" });
+  // A maintainer adds a commit to the build branch; a retry leaves it, and opens (finds) the pull request.
+  const work = join(r.dir, "maint");
+  await sh(r.dir, "git", "clone", "-q", "-b", "build/0123456789ab", r.codeHost.remote("acme-agents/tracker"), work);
+  writeFileSync(join(work, "fix.txt"), "maintainer\n");
+  await sh(work, "git", "add", "-A");
+  await sh(work, "git", "commit", "-q", "-m", "maintainer fix");
+  await sh(work, "git", "push", "-q", "origin", "HEAD:build/0123456789ab");
+  expect(await r.publish.execute(a.args)).toMatchObject({ outcome: "delivered", result: { number: 1 } });
+  expect(await r.remoteFiles("acme-agents/tracker", "build/0123456789ab")).toContain("fix.txt");
+  // Another history on that branch name is not ours to replace.
+  await sh(work, "git", "checkout", "-q", "--orphan", "other");
+  await sh(work, "git", "rm", "-rfq", ".");
+  writeFileSync(join(work, "o.txt"), "o\n");
+  await sh(work, "git", "add", "-A");
+  await sh(work, "git", "commit", "-q", "-m", "other");
+  await sh(work, "git", "push", "-q", "-f", "origin", "HEAD:build/0123456789ab");
+  expect(await r.publish.execute(a.args)).toMatchObject({ outcome: "failed", error: expect.stringContaining("already holds other work") });
 });
