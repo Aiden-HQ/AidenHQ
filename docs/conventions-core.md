@@ -175,8 +175,11 @@ cite them) for any change under `core/`.
   by: `core/test/flows/identity.test.ts`, `core/test/flows/sandbox-gateway.test.ts`.
 - **[R:core.box-no-credentials]** No vendor credential ever enters a box: repos arrive as kernel-made bundles, reads go
   through granted read tools, and writes go through write tools (`code.push`), where the kernel pushes what the session
-  left. An untrusted session (its task's code came from outside the repository) gets no read tools and is never pushed.
-  Enforced by: `core/test/flows/sandbox-gateway.test.ts`, `core/test/flows/code-push.test.ts`. See ADR 0022.
+  left. The one exception is a box's `gh` (legacy parity): per call it is handed the code
+  host's token narrowed to one repo in the legacy scope (never the instance repo) and to contents and pull requests
+  read, one hour at most, only into the real gh process's environment and only while the session is trusted
+  (`/sandbox/git-token`); it is never a write token. An untrusted session (its task's code came from outside the repository) gets no read tools and is never pushed.
+  Enforced by: `core/test/flows/sandbox-gateway.test.ts`, `core/test/flows/code-push.test.ts`, `core/test/sandbox/tools.test.ts`. See ADR 0022.
 - **[R:core.repo-declares-computer]** A repo's coding environment and evidence are declared in its own
   `.aidenhq/computer.yaml`, read at launch from the default-branch head; the core assumes no repo, toolchain or host.
   Enforced by: `core/test/flows/sandbox-decide.test.ts`, `core/test/sandbox/code-session.test.ts`.
@@ -197,7 +200,7 @@ cite them) for any change under `core/`.
   past the head sends `reset` and the client refetches. A stream ends when its session does. Live chat text is a second,
   per-task stream; the journaled reply is the final rendering. Enforced by: `core/test/flows/board-sse.test.ts`.
 - **[R:core.page-sandbox]** A module page is served only in the sandboxed frame with the exact CSP in
-  `core/src/board/pages.ts`, and calls only the tools its page declares, never a destructive one; a page's write tool is
+  `core/src/board/pages.ts`, and calls only the tools its page declares; a page's write or destructive tool is
   an owner write with a receipt, and a page's settings proposal is inert until the owner saves it, limited to the page's
   own keys. Enforced by: `core/test/flows/board-pages.test.ts`.
 - **[R:core.connection-status]** A connection's status lives in one row of `core.connections`, written only by

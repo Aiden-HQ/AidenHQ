@@ -47,6 +47,7 @@ async function render(w: W, t: z.infer<typeof Template>, at: Date, tz: string | 
 // A routine's task points at its schedule, so the Board shows it as recurring and the stale pass leaves it alone.
 async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: z.infer<typeof Template>; tz: string | null }, input: { key: string; body: unknown }, markers?: string[]) {
   const id = await createTask(w, {
+    route: true,
     title: s.task_template.title,
     body: await render(w, s.task_template, w.now(), s.tz),
     assignee: { agent: s.agent_id },
@@ -84,6 +85,7 @@ export async function runNow(w: W, schedule: string, b: { request: string; by: A
   const t = s.data.task_template;
   const key = `run:${schedule}:${b.request}`;
   return createTask(w, {
+    route: true,
     title: t.title,
     body: await render(w, t, w.now(), s.data.tz),
     ...(t.tools ? { tools: t.tools } : {}),
@@ -262,6 +264,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     const wss = await store.pool.query("select id from core.workspaces");
     for (const ws of wss.rows.map((r) => WorkspaceId.parse(r.id))) {
       await prune(store, ws, events);
+      // A file staged for a message that never landed (its reply refused) goes after a day.
+      await store.pool.query("delete from core.staged_files where workspace_id = $1 and created_at < $2", [ws, new Date(now - DAY)]);
       await inWs(ws, async (w) => {
         // A task keeps the total of what is pruned, so its spend cap holds however old its calls are. The delete and the
         // sum are one statement, so two passes never count the same row twice.

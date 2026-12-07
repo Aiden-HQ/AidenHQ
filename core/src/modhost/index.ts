@@ -12,7 +12,7 @@ import { appsAccess, type Apps } from "./apps.ts";
 import type { AppMint } from "./app-account.ts";
 import { credentialStore, type CredentialStore } from "./credentials.ts";
 import { createExecutor } from "./executor.ts";
-import { hostFns, ownSourceRead, type Credentials } from "./host-api.ts";
+import { hostFns, ownSourceRead, localComputeRead, type Credentials } from "./host-api.ts";
 import { createMcp } from "./mcp.ts";
 import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
@@ -25,6 +25,7 @@ import type { AdapterPairing } from "./adapter-client.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
 import { answerFns } from "./answers.ts";
+import { stagedFns } from "./staged.ts";
 import { pairing, pairingFns, type Pairing } from "./pairing.ts";
 import { signins, type Signin } from "./signin.ts";
 import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
@@ -46,7 +47,7 @@ export { createMcp, type Mcp, type McpOutcome } from "./mcp.ts";
 export type { Vault } from "./moddb.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { ownerAction } from "./setup.ts";
-export { ceilingOf, seedGrants, WEB_SEARCH, type DeclOpts, type Seed, type Subject } from "./declarations.ts";
+export { ceilingOf, seedGrants, syncTeams, WEB_SEARCH, type DeclOpts, type Seed, type Subject } from "./declarations.ts";
 export { publishModule, treeDigest, type LoadedModule, type ModuleDirs, type PublishOpts, type Registry, type SettingsView } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
 export { KERNEL_DIGEST, loadModules, notReadOnly, seedKernelModule, type PinnedDir } from "./registry.ts";
@@ -150,7 +151,8 @@ export type ModuleHost = {
   stop(): Promise<void>;
 };
 
-const TOOL_MS = 60_000;
+// A tool call's bound unless its connection sets `timeout_s`: the manifest's own ceiling, so a slow vendor tool is not cut early.
+const TOOL_MS = 180_000;
 
 /** The secrets the owner may paste for a module: its host-bound `secrets`, its sign-in clients' values and its setup
  *  flows' paste steps. */
@@ -255,7 +257,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // The install's timezone as saved now: routines that name none (or `${settings.timezone}`) run in it.
   const decl = { seed: o.seed, ...(o.instance ? { instance: o.instance } : {}), timezone: await o.timezone(), now: o.now ?? (() => new Date()) };
   // A module's own setting only: as saved (`o.settings`), else its declared default.
-  const declared: SettingsView = {
+  const declaredSetting: SettingsView = {
     get(module, key) {
       const d = modules?.get(module)?.manifest.settings?.[key];
       if (!d) return undefined;
@@ -263,6 +265,21 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
   };
   let modules: Map<string, LoadedModule> | undefined;
+  // A destructive tool's `review: ${settings.x}` as the owner's setting reads now: owner or on (a "needs the owner" switch)
+  // is the owner's, none goes unreviewed, ai or off the AI reviewer's. Undefined for a fixed review (the tool row holds it)
+  // or a value it can't read, which keeps the row's strictest.
+  const liveReview = (connection: string, tool: string): "ai" | "owner" | "none" | undefined => {
+    for (const m of modules?.values() ?? []) {
+      // Only an official module's rule follows a setting: the loader keeps `none` for the product's own modules.
+      if (m.tier !== "official") continue;
+      const declared = m.manifest.connections?.[connection]?.tools.review?.[tool];
+      const key = declared === undefined ? undefined : /^\$\{settings\.([A-Za-z0-9_.-]+)\}$/.exec(declared)?.[1];
+      if (!key) continue;
+      const v = declaredSetting.get(m.name, key);
+      return v === "owner" || v === "on" ? "owner" : v === "none" ? "none" : v === "ai" || v === "off" ? "ai" : undefined;
+    }
+    return undefined;
+  };
   // A saved pin decides its module: it loads from its pinned source or is refused, ahead of any folder of the same name.
   // A third-party pin whose folder is gone is fetched again through its saved marketplace.
   const marketplaces = async (): Promise<Marketplace[]> => {
@@ -294,7 +311,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   );
   if (addedTaken) console.error(`modhost: ${addedTaken}`);
   const registry = await loadModules(store, o.ws, await dirsNow(), {
-    settings: declared,
+    settings: declaredSetting,
     bundles,
     sandbox,
     decl,
@@ -483,6 +500,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     if (ownSourceRead(registry, call, c) && call.bound) {
       return toolHost.readFor(undefined, { ...c, account: call.bound.account, uncapped: true }, call);
     }
+    if (localComputeRead(registry, call, c)) return toolHost.readFor(undefined, { ...c, account: "default", uncapped: true, ownTimeout: true }, call);
     const as = call.module.manifest.calls?.as;
     if (typeof as !== "string") return { kind: "refused", code: "no_identity", why: `module ${call.module.name} declares no calls.as agent for calls outside an attempt` };
     return readAs({ module: call.module.name, agent: as }, c, "external", call);
@@ -548,6 +566,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   for (const [k, f] of serviceFns({ urlOf: o.serviceUrl ?? defaultServiceUrl })) fns.set(k, f);
   for (const [k, f] of Object.entries(pairingFns({ store, ws: o.ws, registry }))) fns.set(k, f);
   for (const [k, f] of Object.entries(answerFns({ store, ws: o.ws }))) fns.set(k, f);
+  for (const [k, f] of Object.entries(stagedFns({ store, ws: o.ws }))) fns.set(k, f);
   // The entries other modules contribute to one of the calling module's own points.
   fns.set("points.read", {
     args: z.object({ point: z.string() }),
@@ -765,7 +784,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         "select t.review from core.writes w join core.tools t on t.workspace_id = w.workspace_id and t.connection = w.connection and t.tool = w.tool where w.workspace_id = $1 and w.id = $2",
         [o.ws, r.write.id],
       );
-      const review = z.enum(["ai", "owner", "none"]).catch("owner").parse(rows[0]?.review);
+      const review = (rows[0] ? liveReview(r.write.connection, r.write.tool) : undefined) ?? z.enum(["ai", "owner", "none"]).catch("owner").parse(rows[0]?.review);
       if (review === "owner") return { decision: "escalate", reason: "this tool always goes to the owner" };
       if (review === "none") return { decision: "approve", reason: "this tool is declared to need no review" };
       return inner(r);

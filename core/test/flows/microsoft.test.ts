@@ -17,16 +17,15 @@ const path = (r: Seen) => r.path.split("?")[0] ?? "";
 const json = (r: Seen | undefined): unknown => JSON.parse(r?.body.toString("utf8") || "null");
 const writes = (w: MicrosoftWorld) => w.vendor.seen.filter((r) => r.method !== "GET");
 
-// Mail sends wait for the owner until phase 5 binds microsoft_send_needs_owner (the strictest review meanwhile): the
-// owner approves, and the send goes out.
+// A mail send goes to the AI reviewer (microsoft_send_needs_owner is off by default, read live), never to an owner card.
 async function send(w: MicrosoftWorld, args: Record<string, unknown>): Promise<Seen> {
   const { h, agent } = w;
   const before = writes(w).length;
   h.bodies.set(agent, async (a) => (await a.tool("send", { connection: CONN, tool: "outlook_send", args }), {}));
   const task = await h.task(agent);
-  const dec = await until("the owner's decision", async () => (await h.q("select * from core.decisions where task_id = $1", [task]))[0]);
-  await h.tx((x) => h.core.writes.decide(x.tx, x.ws, dec.id, { via: "board", by: { user: h.ownerId }, digest: dec.digest, decision: "approve" }));
-  return until("the send to reach Graph", async () => writes(w)[before]);
+  const sent = await until("the send to reach Graph", async () => writes(w)[before]);
+  expect(await h.q("select count(*)::int as n from core.decisions where task_id = $1", [task])).toEqual([{ n: 0 }]);
+  return sent;
 }
 
 test("every tool is described with its input schema, and every write declares a checked send", async () => {

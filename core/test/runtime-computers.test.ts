@@ -30,4 +30,7 @@ test("the launcher's address and key, the box address, the image, the model key 
   expect(s.price("deepseek/flash")).toMatchObject({ id: "deepseek/flash" });
   expect(s.price("nobody/model")).toBe("unlisted");
   expect([s.scope.listed("local/scratch"), s.scope.listed("aidenhq-demo/app"), s.scope.listed("someone-else/app")]).toEqual([true, true, false]);
+  // The instance repo is outside the scope even inside an agents org: no bundle, no gh token.
+  const withInstance = computersOpts({ ...env, AIDENHQ_INSTANCE_REPO: "aidenhq-demo/aidenhq-instance" }, o);
+  expect([withInstance?.scope.listed("aidenhq-demo/aidenhq-instance"), withInstance?.scope.listed("AidenHQ-Demo/AidenHQ-Instance"), withInstance?.scope.listed("aidenhq-demo/app")]).toEqual([false, false, true]);
 });

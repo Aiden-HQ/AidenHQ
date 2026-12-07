@@ -16,7 +16,7 @@ const RENEW_MS = 20_000;
 // The one place a `LoadedSource` is built: the module, its manifest entry and the declaration the kernel applied.
 export function loadedSource(
   module: string,
-  entry: { connection: string; webhook?: SourceWebhook | undefined; reads?: string[] | undefined; summon?: { react?: string | undefined } | undefined },
+  entry: { connection: string; webhook?: SourceWebhook | undefined; reads?: string[] | undefined; summon?: { react?: string | undefined; by_entry?: Record<string, string> | undefined } | undefined },
   decl: LoadedSource["decl"],
   listen: boolean,
 ): LoadedSource {

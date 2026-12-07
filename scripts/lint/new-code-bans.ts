@@ -118,7 +118,7 @@ check("new code adds no any, unmarked as, ts directive or lint suppression", () 
     const found: string[] = [];
     if (copies.size) {
       const run = spawnSync(join(cwd, "node_modules/.bin/oxlint"), ["--disable-nested-config", "-c", join(cwd, "lint/new-code.oxlintrc.json"), "-f", "json", ...copies.keys()], { cwd, encoding: "utf8", maxBuffer: 1 << 28 });
-      if (!run.stdout) throw new Error(`oxlint did not run (${run.stderr.trim() || run.error?.message}): run bun install at the repo root`);
+      if (!run.stdout) throw new Error(`oxlint did not run (${run.stderr?.trim() || run.error?.message}): run bun install at the repo root`);
       for (const d of JSON.parse(run.stdout).diagnostics) {
         const f = copies.get(d.filename.startsWith("/") ? d.filename : join(cwd, d.filename));
         if (!f) continue;

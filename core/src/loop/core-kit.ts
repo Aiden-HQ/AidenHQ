@@ -30,7 +30,8 @@ export type ToolEnv = {
   counters: { created: number };
 };
 // `error` marks the core's own typed error, which is never fenced; anything else a fenced tool returns is.
-export type CoreResult = { text: string; error?: true; close?: Status; note?: string };
+// `images`: data URLs the model sees after this batch of calls (the Responses `input_image` part).
+export type CoreResult = { text: string; error?: true; close?: Status; note?: string; images?: string[] };
 
 export const error = (code: string, why: string): CoreResult => ({ text: `error: ${code}: ${why}`, error: true });
 export const ok = (text: string): CoreResult => ({ text });

@@ -79,6 +79,11 @@ describe("manifest", () => {
     // A summon with no reaction is allowed, but two sources on one connection may not both declare summon.
     expect(errorsOf(base({ sources: { demo: { connection: "demo", summon: {} } } }))).toEqual([]);
     expect(errorsOf(base({ sources: { one: { connection: "demo", summon: {} }, two: { connection: "demo", summon: { react: "post" } } } })).join("\n")).toContain("both declare summon on connection demo");
+    // A reaction may be a write tool of another connection of the module, as `<connection>.<tool>`; it must exist there.
+    const two = (react: string) => base({ connections: { demo: conn(), bot: conn({ tools: { read: [], write: ["react"], destructive: [] }, sends: { react: { none: "an emoji reaction, no text" } } }) }, sources: { demo: { connection: "demo", summon: { react } } } });
+    expect(errorsOf(two("bot.react"))).toEqual([]);
+    expect(errorsOf(two("bot.nope")).join("\n")).toContain("bot.nope is not a write tool of a connection of this module");
+    expect(errorsOf(two("ghost.react")).join("\n")).toContain("ghost.react is not a write tool");
   });
 
   test("an unfinished port step is refused naming the key and the fix", () => {

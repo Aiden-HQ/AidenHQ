@@ -5,6 +5,8 @@ description: "Talk to Aiden on Telegram: your voice notes are turned into text o
 connections:
   voice:
     transport: { kind: worker }
+    # Transcribe only turns the audio it is given into text, on this server: the Telegram bot's source may call it.
+    compute: true
     # A cold model load plus a long note can take minutes, as the legacy client allowed.
     timeout_s: 180
     tools: { read: [transcribe] }
