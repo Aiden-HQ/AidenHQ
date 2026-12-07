@@ -21,11 +21,12 @@ const writes = (w: MicrosoftWorld) => w.vendor.seen.filter((r) => r.method !== "
 // owner approves, and the send goes out.
 async function send(w: MicrosoftWorld, args: Record<string, unknown>): Promise<Seen> {
   const { h, agent } = w;
+  const before = writes(w).length;
   h.bodies.set(agent, async (a) => (await a.tool("send", { connection: CONN, tool: "outlook_send", args }), {}));
   const task = await h.task(agent);
   const dec = await until("the owner's decision", async () => (await h.q("select * from core.decisions where task_id = $1", [task]))[0]);
   await h.tx((x) => h.core.writes.decide(x.tx, x.ws, dec.id, { via: "board", by: { user: h.ownerId }, digest: dec.digest, decision: "approve" }));
-  return until("the send to reach Graph", async () => writes(w)[0]);
+  return until("the send to reach Graph", async () => writes(w)[before]);
 }
 
 test("every tool is described with its input schema, and every write declares a checked send", async () => {
@@ -85,6 +86,9 @@ test("a reply-all carries the call's own recipients, cc included, in one replyAl
   const body = json(sent) as { message: Record<string, unknown> };
   expect(body.message.ccRecipients).toEqual([{ emailAddress: { address: "bo@example.test" } }]);
   expect(body.message).not.toHaveProperty("subject");
+  // A reply naming no Cc says so (an empty list), so Graph doesn't copy the original's Cc in.
+  const bare = await send(m, { to: ["ann@example.test"], body: "Thanks.", reply_to: "msg-2" });
+  expect((json(bare) as { message: Record<string, unknown> }).message.ccRecipients).toEqual([]);
 }, 60_000);
 
 test("a new draft is the message itself, unsigned", async () => {
@@ -107,6 +111,13 @@ test("a calendar change is bound to the etag given, an online meeting's descript
   expect(await m.call("calendar_update_event", { id: "ev1", description: "New agenda" })).toMatchObject({ kind: "refused" });
   expect(await m.call("calendar_update_event", { id: "ev1" })).toMatchObject({ kind: "refused" });
   expect(writes(m)).toHaveLength(1);
+  // With no etag given, a description change is bound to the version whose meeting check passed.
+  m.vendor.state.answer = (r) => (r.method === "GET" ? { status: 200, body: { isOnlineMeeting: false, "@odata.etag": 'W/"e-9"' } } : { status: 200, body: { id: "ev1" } });
+  expect(await m.call("calendar_update_event", { id: "ev1", description: "New agenda" })).toMatchObject({ kind: "ok" });
+  expect(writes(m)[1]).toMatchObject({ method: "PATCH", headers: { "if-match": 'W/"e-9"' } });
+  // A version changed meanwhile is Graph's 412: nothing applied, a definite failure rather than an unknown send.
+  m.vendor.state.answer = (r) => (r.method === "GET" ? { status: 200, body: { isOnlineMeeting: false, "@odata.etag": 'W/"e-9"' } } : { status: 412, body: { error: { code: "ErrorIrresolvableConflict" } } });
+  expect(await m.call("calendar_update_event", { id: "ev1", description: "Newer agenda" })).not.toMatchObject({ kind: "ok" });
 }, 60_000);
 
 test("an invite answer signs its comment and always tells the organiser", async () => {

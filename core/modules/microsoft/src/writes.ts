@@ -25,19 +25,20 @@ const compose = z.object({
   reply_to: id.optional().describe("a message id: reply in its conversation (Outlook keeps the subject); to and cc are still yours to give, usually its sender and recipients"),
 });
 type Compose = z.infer<typeof compose>;
-// The recipients are always the call's own `to` and `cc`, a reply's too, so what the reviewer approves is who receives it.
+// The recipients are always the call's own `to` and `cc`, a reply's too, so what the reviewer approves is who receives it:
+// a reply-all always names its Cc (empty when none), since Graph fills an omitted one from the original message.
 const message = (a: Compose, header: boolean) => ({
   ...(a.reply_to ? {} : { subject: a.subject ?? "" }),
   body: { contentType: "Text", content: a.body },
   toRecipients: recipients(a.to),
-  ...(a.cc ? { ccRecipients: recipients(a.cc) } : {}),
+  ...(a.cc || a.reply_to ? { ccRecipients: recipients(a.cc) } : {}),
   ...(header ? { internetMessageHeaders: [{ name: AGENT_HEADER, value: "1" }] } : {}),
 });
 
 export type Write = { description: string; input: z.ZodType; plan(a: unknown, g: Graph): Promise<PlanResult> };
 const write = <S extends z.ZodType>(description: string, input: S, plan: (a: z.infer<S>, g: Graph) => Promise<PlanResult> | PlanResult): Write => ({ description, input, plan: async (a, g) => plan(input.parse(a), g) });
 
-const Online = z.object({ isOnlineMeeting: z.boolean().optional() }).loose();
+const Online = z.object({ isOnlineMeeting: z.boolean().optional(), "@odata.etag": z.string().optional() }).loose();
 
 export const writes: Record<string, Write> = {
   outlook_send: write(
@@ -82,8 +83,14 @@ export const writes: Record<string, Write> = {
     z.object({ id, etag: z.string().max(200).optional(), subject: z.string().min(1).max(500).optional(), start: time.optional(), end: time.optional(), attendees: emails.optional(), optional_attendees: emails.optional(), description: z.string().min(1).max(9000).optional(), location: z.string().max(500).optional() }),
     async (a, g) => {
       if ((a.attendees === undefined) !== (a.optional_attendees === undefined)) throw new Refused("attendees and optional_attendees replace the invitees together: pass both (an empty list for none)");
-      // The description of an online meeting holds the join details.
-      if (a.description !== undefined && (await g.get(Online, `/me/events/${encodeURIComponent(a.id)}?$select=isOnlineMeeting`)).isOnlineMeeting) throw new Refused("the description of an online meeting can't be changed here: it holds the join details");
+      // The description of an online meeting holds the join details. The change is bound to the version checked here, so an
+      // event made a meeting meanwhile is refused rather than overwritten.
+      let etag = a.etag;
+      if (a.description !== undefined) {
+        const now = await g.get(Online, `/me/events/${encodeURIComponent(a.id)}?$select=isOnlineMeeting`);
+        if (now.isOnlineMeeting) throw new Refused("the description of an online meeting can't be changed here: it holds the join details");
+        etag ??= now["@odata.etag"];
+      }
       const body = {
         ...(a.subject !== undefined ? { subject: a.subject } : {}),
         ...(a.start !== undefined ? { start: utc(a.start) } : {}),
@@ -93,7 +100,7 @@ export const writes: Record<string, Write> = {
         ...(a.attendees !== undefined ? { attendees: attendees(a.attendees, a.optional_attendees) } : {}),
       };
       if (!Object.keys(body).length) throw new Refused("nothing to change: pass at least one field");
-      return { requests: [request("PATCH", `/me/events/${encodeURIComponent(a.id)}`, { body, ...(a.etag ? { headers: { "if-match": a.etag } } : {}) })] };
+      return { requests: [request("PATCH", `/me/events/${encodeURIComponent(a.id)}`, { body, ...(etag ? { headers: { "if-match": etag } } : {}) })] };
     },
   ),
   calendar_delete_event: write(
