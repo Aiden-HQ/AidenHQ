@@ -273,7 +273,7 @@ export async function startCore(
   if (host) bindCodeHostFns(host, store, host.registry.ws, publish && sb ? { ...publish, holderTools, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs } : undefined);
   const git = sb ? gitCache(sb.dataDir, sb.codeHost) : undefined;
   if (host && git && sb) bindRepairFn(host, git, sb.scope.listed);
-  if (host && sb) bindSeedFn(host, publish?.instanceRepo ?? (() => undefined));
+  if (host && sb) bindSeedFn(host, publish?.instanceRepo);
   if (host) registerRunnerOps(host);
   const launcher = sb ? launcherClient({ url: sb.launcher.url, key: sb.launcher.key }) : undefined;
   const now = deps.now ?? (() => new Date());

@@ -264,13 +264,15 @@ export function seedFiles(root: string): SeedFile[] {
  * `codehost.seed_files`: what a new fleet repository starts with (see above). The code host's alone; it reads this kernel's own
  * module folders and writes nothing. Answers `ci` too, so the commit's message says what it holds.
  */
-export function bindSeedFn(host: ModuleHost, instanceRepo: () => string | undefined): void {
+export function bindSeedFn(host: ModuleHost, instanceRepo: (() => string | undefined) | undefined): void {
   // `codehost.create_check`: whether a repository may be created under this name: never the instance repository's (it changes only through apply).
   host.registerHostFn(
     "codehost.create_check",
     z.strictObject({ repo: z.string().min(3).max(201) }),
     async (_call, args) => {
       const { repo } = z.strictObject({ repo: z.string() }).parse(args);
+      // Without the install's publish settings the instance repository isn't known: nothing is created or shared.
+      if (!instanceRepo) return refuse("no_publish_settings", "this install has no publish settings, so no repository can be created or shared to");
       return instanceRepo()?.toLowerCase() === repo.toLowerCase() ? refuse("instance-repo", "the instance repo changes only through apply") : { ok: true };
     },
     (m) => m.manifest.provides?.includes("publish_facts") === true,

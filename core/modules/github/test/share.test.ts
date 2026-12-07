@@ -89,6 +89,8 @@ test("nothing is shared over a moved branch, someone else's folder or entry, a m
   await refused({ repo: "acme/product" }, "product repository");
   await refused({ repo: "me/instance" }, "instance repository");
   await refused({ repo: "local/x" }, "on this server");
+  g.vendor.state.answer = ((prev) => (r: Seen, n: number) => (r.method === "GET" && path(r) === "/repos/me/market" ? { status: 200, body: { private: true } } : prev(r, n)))(g.vendor.state.answer);
+  await refused({}, "not a public repository");
   await g.close();
   g = await world({ tree: [{ path: "notes/a.md", type: "blob" }, { path: "marketplace.json", type: "blob" }], market: JSON.stringify({ plugins: [{ name: "other", source: "./other" }] }) });
   await refused({}, "doesn't list as this module");

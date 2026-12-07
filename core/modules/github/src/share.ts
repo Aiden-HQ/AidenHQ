@@ -44,7 +44,7 @@ export function upsertMarketplace(text: string | undefined, module: string): str
   return `${JSON.stringify(parsed.data, null, 2)}\n`;
 }
 
-const Repo = z.looseObject({});
+const Repo = z.looseObject({ private: z.boolean().optional() });
 // One commit made by GitHub itself on the branch, only while it is still at `expectedHeadOid` (so a branch that moved since the
 // preview, even back onto an ancestor, is never rewritten), and signed where the branch's rules require signed commits.
 const COMMIT = "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }";
@@ -75,6 +75,8 @@ async function destination(a: z.infer<typeof input>, gh: GitHub, ctx: HostApi): 
   if (Buffer.byteLength(JSON.stringify(a.files)) > BYTES_MAX) throw new Refused(`a shared module is at most ${BYTES_MAX} bytes in all`);
   const found = await optional(() => gh.get(`/repos/${slug}`).then((r) => Repo.parse(r)));
   if (!found) throw new Refused(`${slug} isn't on GitHub (or your account can't see it)`);
+  // A share goes to a public repository (sharing.md): a private one, or one that can't be told, is refused.
+  if (found.private !== false) throw new Refused(`${slug} is not a public repository: a shared module goes to a public one`);
   const tip = (await optional(() => gh.get(`/repos/${slug}/git/ref/heads/${encodeRef(a.ref)}`).then((r) => RefAnswer.parse(r).object.sha)));
   if (tip === undefined) throw new Refused(`${slug} has no branch \`${a.ref}\``);
   if (tip !== a.base) throw new Refused(`${slug} \`${a.ref}\` moved since the preview: preview again`);
