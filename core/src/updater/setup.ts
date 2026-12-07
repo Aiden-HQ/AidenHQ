@@ -195,6 +195,7 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
         const xray = await ok(["gocryptfs-xray", "-dumpmasterkey", join(cipher, "gocryptfs.conf")], "deriving the recovery key", { stdinFile: pass });
         if (xray.out.replace(/\s/g, "").length !== 64) throw new Error("the recovery key has an unexpected length");
         writeFileSync(recovery, xray.out, { mode: 0o600 });
+        o.log(`Vault recovery key: ${recovery}. Store it, then: sudo shred -u ${recovery}`);
       } catch (e) {
         if (!(e instanceof SkipInit)) throw e;
       } finally {

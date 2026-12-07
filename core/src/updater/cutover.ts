@@ -302,10 +302,11 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
       },
       exposure: async () => {
         const mode = await legacy.exposureMode();
-        // Legacy served its tailnet board through `tailscale serve` (443 to the old board): retired first, so the board is only ever
-        // reached through the new route, or not at all.
-        if (mode === "tailscale") await legacy.retireServe();
+        // Legacy served its tailnet board through `tailscale serve` (443 to the old board): retired before the switch, so the board is
+        // only ever reached through the new route, or not at all.
+        // The guard comes first: a resume after the switch must not reset the new core's routes.
         if ((mode !== "tailscale" && mode !== "public") || w.expo.read().mode !== "local") return;
+        if (mode === "tailscale") await legacy.retireServe();
         const next = await install.exposure.resolve(mode, undefined);
         const r = await install.exposure.switch(w.expo.read(), next);
         if (!r.ok) throw new Error(`the board's ${mode} route did not verify (${r.hop}); it stays on local: run the installer with --exposure ${mode}`);
