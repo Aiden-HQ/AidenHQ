@@ -30,8 +30,9 @@ export async function serve(): Promise<void> {
     const others = boxes.filter(([, kind]) => kind !== "runner" && kind !== "app").map(([id]) => id ?? "");
     const rm = runners.length ? await w.ops.run(["docker", "rm", "-f", ...runners]) : { code: 0, err: "" };
     const stop = others.length ? await w.ops.run(["docker", "stop", ...others]) : { code: 0, err: "" };
-    if (ps.code !== 0 || rm.code !== 0 || stop.code !== 0) console.error("updater: the launcher's containers could not all be stopped", ps.err, rm.err, stop.err);
-    await w.store.alert(`firewall:${Date.now()}`, `The firewall rules that keep agent computers off the host and your network could not be loaded (${errText(e)}), so the launcher, its agent computers and the CI runners are stopped. Agent computers and self-hosted CI pause until this is fixed: check \`journalctl -u aidenhq-updater\`.`);
+    const stopped = ps.code === 0 && rm.code === 0 && stop.code === 0;
+    if (!stopped) console.error("updater: the launcher's containers could not all be stopped", ps.err, rm.err, stop.err);
+    await w.store.alert(`firewall:${Date.now()}`, `The firewall rules that keep agent computers off the host and your network could not be loaded (${errText(e)}), so ${stopped ? "the launcher, its agent computers and the CI runners are stopped. Agent computers and self-hosted CI pause" : "the launcher is stopped, but some agent computers or CI runners could not be stopped and may still run without the rules"} until this is fixed: check \`journalctl -u aidenhq-updater\`.`);
   });
   // Under the updater lock: a switch the root installer is making now is not an interrupted one.
   const undone = await withLock(w.dir, () => recoverExposure(w.ops, w.verifyExposure, w.expo)).catch((e: unknown) => {

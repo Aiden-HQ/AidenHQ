@@ -164,8 +164,12 @@ async function firewall(ops: ExposureOps, paths: Paths, e: Exposure): Promise<vo
     if (status.code === 0) {
       const r = await ops.run(["ufw", "delete", "allow", "443/tcp"]);
       if (r.code !== 0) {
-        if (!active) return;
-        if (/^443(\/tcp)?\s+ALLOW/m.test((await ops.run(["ufw", "status"])).out)) throw failed("removing the 443 rule from ufw", r);
+        // `ufw show added` lists the configured rules whether or not ufw is active.
+        const left = await ops.run(["ufw", "show", "added"]);
+        if (left.code !== 0 || /^ufw allow 443(\/tcp)?\s*$/m.test(left.out)) {
+          if (!active) return;
+          throw failed("removing the 443 rule from ufw", r);
+        }
       }
     }
     rmSync(marker, { force: true });
