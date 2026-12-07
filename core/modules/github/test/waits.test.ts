@@ -23,6 +23,7 @@ const closed = (position: string, kind: string, data: Record<string, unknown>, r
 test("an open PR arms the wait, its merge comments on the waiting task once, and a closed one answers at once", async () => {
   g = await githubWorld();
   const w = g;
+  await w.setting("github_repos", ["acme/api"]);
   let state = "open";
   w.vendor.state.answer = (r) => {
     if (path(r) === "/repos/acme/api/issues/7") return { status: 200, body: { state, pull_request: {} } };
@@ -50,8 +51,22 @@ test("an open PR arms the wait, its merge comments on the waiting task once, and
 test("an unmerged close and the code host's own close end a wait too", async () => {
   g = await githubWorld();
   const w = g;
+  await w.setting("github_repos", ["acme/api"]);
   w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/issues/9" ? { status: 200, body: { state: "open" } } : { status: 404, body: {} });
   await w.call("github_wait", { repo: "acme/api", number: 9 });
   const [e] = await deliver(w, [closed("5", "codehost.pr_changed", { number: 9, change: "closed" })]);
   expect(e?.body).toBe("GitHub: Acme/Api#9 closed without merging.");
+}, 120_000);
+
+test("a repo the feed does not watch is refused, and a late close from before the wait does not end it", async () => {
+  g = await githubWorld();
+  const w = g;
+  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/issues/5" ? { status: 200, body: { state: "open" } } : { status: 404, body: {} });
+  expect(await w.call("github_wait", { repo: "acme/api", number: 5 })).toMatchObject({ kind: "failed", error: expect.stringContaining("does not watch") });
+  expect((await w.h.db.owner.pool.query('select 1 from "mod_github".task_waits')).rowCount).toBe(0);
+  await w.setting("github_repos", ["acme/api"]);
+  await w.call("github_wait", { repo: "acme/api", number: 5 });
+  expect(await deliver(w, [closed("6", "issues.closed", { number: 5, closed_at: "2020-01-01T00:00:00Z", state_reason: "completed" }, "acme/api")])).toEqual([]);
+  const [e] = await deliver(w, [closed("7", "issues.closed", { number: 5, closed_at: "2999-01-01T00:00:00Z", state_reason: "not_planned" }, "acme/api")]);
+  expect(e?.body).toBe("GitHub: acme/api#5 closed (not_planned).");
 }, 120_000);
