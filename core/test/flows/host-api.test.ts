@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { netPolicy } from "../../src/modhost/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
+import { fleetStatus } from "../../src/work/index.ts";
 import { fixtures, hostWorld, linux, probe, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 
@@ -441,3 +442,18 @@ test("a module's notice is recorded once under its key and becomes one owner not
   const owner = await w.q("select source, text from core.notices where workspace_id = $1 and task_id = $2 order by created_at", [w.ws, task]);
   expect(owner).toEqual([{ source: `probe:notice:${task}:k1`, text: "Disk is full." }, { source: `probe:notice:${task}:k2`, text: "Fixed." }]);
 }, 30_000);
+
+// A module that is up but whose own work keeps failing (Ship's every PR pass) is loud: it reaches the fleet's
+// settler as `degraded_modules` in fleet_status (the Steward's `module:<name>`), and leaves it when it works again.
+test("a module reports itself degraded and recovered, and fleet_status carries it to the settler", async () => {
+  h = await hostWorld({ net: net() });
+  const degraded = () => h!.tx((w) => fleetStatus(w.tx, w.ws, new Date())).then((s) => s.degraded_modules.items.map((m) => `${m.module}: ${m.detail}`));
+  await results(probe(h, [{ fn: "module.health", args: { state: "degraded", detail: "acme/api#7: 3 passes failed, the latest: rate_limited" } }]));
+  expect(await degraded()).toEqual(["probe: acme/api#7: 3 passes failed, the latest: rate_limited"]);
+  const since = (await h.q("select since from core.module_health where module = 'probe'"))[0]?.since;
+  // A repeat keeps when it began.
+  await results(probe(h, [{ fn: "module.health", args: { state: "degraded", detail: "still failing" } }]));
+  expect(await h.q("select detail, since from core.module_health where module = 'probe'")).toEqual([{ detail: "still failing", since }]);
+  await results(probe(h, [{ fn: "module.health", args: { state: "ok" } }]));
+  expect(await degraded()).toEqual([]);
+});
