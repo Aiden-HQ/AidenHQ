@@ -1,0 +1,568 @@
+{
+ "repo": "o/r",
+ "nodes": [
+  {
+   "number": 5,
+   "url": "https://github.com/o/r/pull/5",
+   "title": "Speed up the cache",
+   "body": "Faster.\n\nGenerated with Claude Code",
+   "state": "MERGED",
+   "isDraft": false,
+   "createdAt": "2026-11-26T09:00:00Z",
+   "updatedAt": "2026-11-28T12:00:00Z",
+   "mergedAt": "2026-11-28T11:00:00Z",
+   "closedAt": "2026-11-28T11:00:00Z",
+   "additions": 120,
+   "deletions": 30,
+   "changedFiles": 3,
+   "headRefOid": "1111111111111111111111111111111111111111",
+   "baseRefName": "main",
+   "mergeCommit": {
+    "oid": "2222222222222222222222222222222222222222"
+   },
+   "author": {
+    "login": "dev",
+    "__typename": "User",
+    "databaseId": 11
+   },
+   "mergedBy": {
+    "login": "lead"
+   },
+   "labels": {
+    "nodes": [
+     {
+      "name": "perf"
+     },
+     {
+      "name": "backend"
+     }
+    ]
+   },
+   "fc": {
+    "totalCount": 4,
+    "nodes": [
+     {
+      "commit": {
+       "authoredDate": "2026-11-25T18:00:00Z",
+       "committedDate": "2026-11-25T18:05:00Z"
+      }
+     }
+    ]
+   },
+   "hc": {
+    "nodes": [
+     {
+      "commit": {
+       "oid": "1111111111111111111111111111111111111111",
+       "statusCheckRollup": {
+        "contexts": {
+         "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": null
+         },
+         "nodes": [
+          {
+           "__typename": "CheckRun",
+           "id": "CR_1",
+           "name": "build",
+           "status": "COMPLETED",
+           "conclusion": "SUCCESS",
+           "startedAt": "2026-11-26T10:00:00Z",
+           "completedAt": "2026-11-26T10:05:00Z",
+           "checkSuite": {
+            "app": {
+             "name": "GitHub Actions"
+            }
+           }
+          },
+          {
+           "__typename": "CheckRun",
+           "id": "CR_2",
+           "name": "lint",
+           "status": "IN_PROGRESS",
+           "conclusion": null,
+           "startedAt": "2026-11-26T10:00:00Z",
+           "completedAt": null,
+           "checkSuite": {
+            "app": null
+           }
+          },
+          {
+           "__typename": "StatusContext",
+           "context": "ci/legacy",
+           "state": "PENDING",
+           "createdAt": "2026-11-26T10:01:00Z"
+          },
+          {
+           "__typename": "StatusContext",
+           "context": "ci/deploy",
+           "state": "SUCCESS",
+           "createdAt": "2026-11-26T10:30:00Z"
+          }
+         ]
+        }
+       }
+      }
+     }
+    ]
+   },
+   "reviews": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": [
+     {
+      "id": "PRR_1",
+      "state": "APPROVED",
+      "submittedAt": "2026-11-27T09:00:00Z",
+      "author": {
+       "login": "lead",
+       "__typename": "User",
+       "databaseId": 13
+      },
+      "commit": {
+       "oid": "1111111111111111111111111111111111111111"
+      }
+     },
+     {
+      "id": "PRR_2",
+      "state": "PENDING",
+      "submittedAt": null,
+      "author": {
+       "login": "dev",
+       "__typename": "User",
+       "databaseId": 11
+      },
+      "commit": {
+       "oid": "1111111111111111111111111111111111111111"
+      }
+     },
+     {
+      "id": "PRR_3",
+      "state": "COMMENTED",
+      "submittedAt": "2026-11-27T10:00:00Z",
+      "author": {
+       "login": "review-bot[bot]",
+       "__typename": "Bot",
+       "databaseId": 14
+      },
+      "commit": null
+     }
+    ]
+   },
+   "timelineItems": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": [
+     {
+      "__typename": "ReviewRequestedEvent",
+      "id": "RRE_1",
+      "createdAt": "2026-11-27T11:00:00Z",
+      "actor": {
+       "login": "dev"
+      },
+      "requestedReviewer": {
+       "__typename": "User",
+       "login": "lead"
+      }
+     },
+     {
+      "__typename": "ReviewRequestedEvent",
+      "id": "RRE_2",
+      "createdAt": "2026-11-27T11:00:00Z",
+      "actor": {
+       "login": "dev"
+      },
+      "requestedReviewer": {
+       "__typename": "Team",
+       "slug": "core"
+      }
+     },
+     {
+      "__typename": "ReadyForReviewEvent",
+      "id": "RFR_1",
+      "createdAt": "2026-11-27T11:00:00Z",
+      "actor": {
+       "login": "dev"
+      }
+     },
+     {
+      "__typename": "MergedEvent",
+      "id": "ME_1",
+      "createdAt": "2026-11-27T11:00:00Z",
+      "actor": {
+       "login": "dev"
+      }
+     },
+     {
+      "__typename": "ClosedEvent",
+      "id": "CE_1",
+      "createdAt": "2026-11-27T11:00:00Z",
+      "actor": {
+       "login": "dev"
+      }
+     },
+     {
+      "__typename": "HeadRefForcePushedEvent",
+      "id": "HRF_1",
+      "createdAt": "2026-11-27T11:00:00Z",
+      "actor": {
+       "login": "dev"
+      },
+      "afterCommit": {
+       "oid": "1111111111111111111111111111111111111111"
+      }
+     },
+     {
+      "__typename": "LabeledEvent",
+      "id": "LE_1",
+      "createdAt": "2026-11-27T11:00:00Z",
+      "actor": {
+       "login": "dev"
+      },
+      "label": {
+       "name": "perf"
+      }
+     },
+     {
+      "__typename": "ReviewDismissedEvent",
+      "id": "RDE_1",
+      "createdAt": "2026-11-27T11:00:00Z",
+      "actor": {
+       "login": "dev"
+      },
+      "review": {
+       "author": {
+        "login": "lead"
+       }
+      }
+     },
+     {
+      "__typename": "BaseRefChangedEvent",
+      "id": "BRC_1",
+      "createdAt": "2026-11-27T11:00:00Z",
+      "actor": {
+       "login": "dev"
+      },
+      "previousRefName": "dev",
+      "currentRefName": "main"
+     },
+     {
+      "__typename": "AssignedEvent",
+      "id": "AE_1",
+      "createdAt": "2026-11-27T11:00:00Z",
+      "actor": {
+       "login": "dev"
+      },
+      "assignee": {
+       "login": "lead"
+      }
+     },
+     {
+      "__typename": "SubscribedEvent",
+      "id": "SE_1",
+      "createdAt": "2026-11-27T11:00:00Z"
+     }
+    ]
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": [
+     {
+      "id": "IC_1",
+      "createdAt": "2026-11-27T12:00:00Z",
+      "author": {
+       "login": "dev",
+       "__typename": "User"
+      }
+     },
+     {
+      "id": "IC_2",
+      "createdAt": "2026-11-27T13:00:00Z",
+      "author": {
+       "login": "dependabot[bot]",
+       "__typename": "Bot"
+      }
+     }
+    ]
+   },
+   "reviewThreads": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": [
+     {
+      "id": "PRT_1",
+      "isResolved": true,
+      "isOutdated": false,
+      "path": "src/cache.ts",
+      "resolvedBy": {
+       "login": "dev"
+      },
+      "comments": {
+       "totalCount": 12,
+       "nodes": [
+        {
+         "id": "RC_1",
+         "createdAt": "2026-11-27T09:30:00Z",
+         "path": "src/cache.ts",
+         "author": {
+          "login": "lead",
+          "__typename": "User"
+         },
+         "replyTo": null,
+         "pullRequestReview": {
+          "id": "PRR_1"
+         }
+        },
+        {
+         "id": "RC_2",
+         "createdAt": "2026-11-27T09:45:00Z",
+         "path": "src/cache.ts",
+         "author": {
+          "login": "dev",
+          "__typename": "User"
+         },
+         "replyTo": {
+          "id": "RC_1"
+         },
+         "pullRequestReview": null
+        }
+       ]
+      }
+     },
+     {
+      "id": "PRT_2",
+      "isResolved": false,
+      "isOutdated": true,
+      "path": null,
+      "resolvedBy": null,
+      "comments": {
+       "totalCount": 0,
+       "nodes": []
+      }
+     }
+    ]
+   },
+   "files": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": [
+     {
+      "path": "src/cache.ts",
+      "additions": 100,
+      "deletions": 20,
+      "changeType": "MODIFIED"
+     },
+     {
+      "path": "src/new.ts",
+      "additions": 20,
+      "deletions": 0,
+      "changeType": "ADDED"
+     },
+     {
+      "path": "src/renamed.ts",
+      "additions": 0,
+      "deletions": 0,
+      "changeType": "RENAMED"
+     },
+     {
+      "path": "src/old.ts",
+      "additions": 0,
+      "deletions": 10,
+      "changeType": "DELETED"
+     }
+    ]
+   }
+  },
+  {
+   "number": 6,
+   "url": "https://github.com/o/r/pull/6",
+   "title": "Draft idea",
+   "body": null,
+   "state": "OPEN",
+   "isDraft": true,
+   "createdAt": "2026-11-29T09:00:00Z",
+   "updatedAt": "2026-11-29T09:30:00Z",
+   "mergedAt": null,
+   "closedAt": null,
+   "additions": 1,
+   "deletions": 0,
+   "changedFiles": 1,
+   "headRefOid": "3333333333333333333333333333333333333333",
+   "baseRefName": "main",
+   "mergeCommit": null,
+   "author": {
+    "login": "ci-bot[bot]",
+    "__typename": "Bot"
+   },
+   "mergedBy": null,
+   "labels": {
+    "nodes": []
+   },
+   "fc": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "commit": {
+       "authoredDate": "2026-11-29T08:00:00Z",
+       "committedDate": "2026-11-29T08:00:00Z"
+      }
+     }
+    ]
+   },
+   "hc": {
+    "nodes": [
+     {
+      "commit": {
+       "oid": "3333333333333333333333333333333333333333",
+       "statusCheckRollup": null
+      }
+     }
+    ]
+   },
+   "reviews": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "timelineItems": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "reviewThreads": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "files": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": [
+     {
+      "path": "README.md",
+      "additions": 1,
+      "deletions": 0,
+      "changeType": "ADDED"
+     }
+    ]
+   }
+  }
+ ],
+ "commits": [
+  {
+   "oid": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "message": "Fix cache\n\nCo-authored-by: Copilot <copilot@github.com>",
+   "messageHeadline": "Fix cache",
+   "authoredDate": "2026-11-28T09:00:00Z",
+   "committedDate": "2026-11-28T10:00:00Z",
+   "additions": 5,
+   "deletions": 2,
+   "changedFilesIfAvailable": 1,
+   "author": {
+    "email": "Dev@Example.com",
+    "user": {
+     "login": "dev"
+    }
+   },
+   "associatedPullRequests": {
+    "nodes": [
+     {
+      "number": 5
+     }
+    ]
+   }
+  },
+  {
+   "oid": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+   "message": "Revert \"Fix cache\"\n\nThis reverts commit abc123.",
+   "messageHeadline": "Revert \"Fix cache\"",
+   "authoredDate": "2026-11-29T09:00:00Z",
+   "committedDate": "2026-11-29T09:00:00Z",
+   "additions": 2,
+   "deletions": 5,
+   "changedFilesIfAvailable": null,
+   "author": {
+    "email": "1234+dev@users.noreply.github.com",
+    "user": null
+   },
+   "associatedPullRequests": {
+    "nodes": []
+   }
+  }
+ ],
+ "releases": [
+  {
+   "id": "RE_2",
+   "tagName": "v1.1.0",
+   "name": null,
+   "isDraft": true,
+   "isPrerelease": false,
+   "createdAt": "2026-11-29T10:00:00Z",
+   "publishedAt": null,
+   "url": "https://github.com/o/r/releases/tag/untagged",
+   "tagCommit": null
+  },
+  {
+   "id": "RE_1",
+   "tagName": "v1.0.0",
+   "name": "One",
+   "isDraft": false,
+   "isPrerelease": true,
+   "createdAt": "2026-11-20T10:00:00Z",
+   "publishedAt": "2026-11-20T11:00:00Z",
+   "url": "https://github.com/o/r/releases/tag/v1.0.0",
+   "tagCommit": {
+    "oid": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+   }
+  }
+ ],
+ "deployments": [
+  {
+   "id": "DE_2",
+   "environment": "staging",
+   "createdAt": "2026-11-29T11:00:00Z",
+   "commit": {
+    "oid": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+   },
+   "latestStatus": null
+  },
+  {
+   "id": "DE_1",
+   "environment": "production",
+   "createdAt": "2026-11-28T11:00:00Z",
+   "commit": {
+    "oid": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+   },
+   "latestStatus": {
+    "state": "SUCCESS",
+    "createdAt": "2026-11-28T11:05:00Z"
+   }
+  }
+ ]
+}
