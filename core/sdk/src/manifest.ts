@@ -206,6 +206,9 @@ const Connection = z
     returns: z.enum(["trusted", "untrusted"]).default("untrusted"),
     read_hint: z.enum(["trust", "ignore"]).default("trust"),
     attests: z.boolean().optional(),
+    // With `attests`: a read tool that answers `{ link }`, the address the owner opens to send the pairing code from their own account
+    // (Telegram's `https://t.me/<bot>?start=`); the Board shows it with the code appended, and as a QR code.
+    pair_link: text.optional(),
     health: z.strictObject({ tool: text, args: z.record(z.string(), z.unknown()).optional() }).optional(),
     // The install's code-host App as this connection's account `app` (docs/design/github-identity.md): a request whose path
     // under the base names a `target` (its one capture group, whole match) and a `routes` entry (the first whose `path`
@@ -271,6 +274,7 @@ const Connection = z
       const t = c.channel?.[k];
       if (t !== undefined && !write.includes(t)) fail(["channel", k], `channel.${k} ${t} must be a write tool`);
     }
+    if (c.pair_link !== undefined && (c.attests !== true || !read.includes(c.pair_link))) fail(["pair_link"], `pair_link ${c.pair_link} must be a read tool of an attesting connection`);
     if (c.health && !read.includes(c.health.tool)) fail(["health", "tool"], `health.tool ${c.health.tool} must be a read tool: the owner's Check runs it`);
   });
 export type Connection = z.infer<typeof Connection>;
@@ -362,7 +366,9 @@ const SetupFlow = z.strictObject({
     // run: the host fills `{redirect_url}`, `{callback_note}` and `{scopes}` and marks a step's list items `{#id}`.
     title: text.max(120).optional(),
     text: z.string().min(1).max(6000).optional(),
-    secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional(), /** An action's fixed arguments; the press's own input adds to them. */ args: z.record(z.string(), z.unknown()).optional() })).min(1),
+    // A wait step with `pairs: <attesting connection>` shows that connection's owner pairing: a code to send from the owner's own account (with `pair_link`, its link and QR code); the step ends when the pairing lands.
+    pairs: text.optional(),
+    secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional(), /** An action's fixed arguments; the press's own input adds to them. A string `{signin_url}` becomes the board's sign-in address (dropped when the board has no https address). */ args: z.record(z.string(), z.unknown()).optional() })).min(1),
 });
 
 // `paused_by`: one of the module's own boolean settings; while it is true the kernel refuses the module's own writes, when they
@@ -716,6 +722,12 @@ export const Manifest = z.strictObject({
     if (a.reports_to === key) fail(["agents", key, "reports_to"], "an agent does not report to itself");
     if (RESERVED_AGENT_KEYS.has(key)) fail(["agents", key], `an agent key can't be one of the board's page names (${[...RESERVED_AGENT_KEYS].join(", ")})`);
   }
+  for (const [fi, f] of (m.setup_flows ?? []).entries())
+    for (const [si, st] of f.steps.entries()) {
+      if (st.pairs === undefined) continue;
+      if (st.kind !== "wait") fail(["setup_flows", fi, "steps", si, "pairs"], "pairs is for a wait step");
+      else if (m.connections?.[st.pairs]?.attests !== true) fail(["setup_flows", fi, "steps", si, "pairs"], `${st.pairs} must be one of this module's attesting connections`);
+    }
   const once = (path: string, ids: (string | undefined)[]) => {
     const seen = new Set<string>();
     for (const id of ids) {

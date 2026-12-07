@@ -6,6 +6,7 @@ import { HttpStatusError, SignInRequired } from "./kernel";
 import { connectionsApi, type SetupFlows } from "./kernel-connections";
 import { uuid } from "./kernel-chat";
 import { subscribe } from "./events";
+import { QrCode } from "./Connect";
 import { Markdown } from "./markdown";
 import { QUERIES, useQuery } from "./queries";
 import { Banner, Button, Field, Input, PageHeader, Segmented } from "./ui";
@@ -162,9 +163,69 @@ function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: 
         </div>
       )}
       {state === "open" && step.kind === "action" && <Button variant="primary" disabled={busy} onClick={() => void run()}>{words(step.id)}</Button>}
-      {state === "open" && step.kind === "wait" && <p className="devsign-wait" role="status"><span className="devsign-pulse" aria-hidden /> Waiting for the sign-in. <a href="#/connections">Connect it in Connections</a> if it hasn't started.</p>}
+      {state === "open" && step.kind === "wait" && step.pairs && <OwnerPairing connection={step.pairs} onDone={onDone} />}
+      {state === "open" && step.kind === "wait" && !step.pairs && <p className="devsign-wait" role="status"><span className="devsign-pulse" aria-hidden /> Waiting for the sign-in. <a href="#/connections">Connect it in Connections</a> if it hasn't started.</p>}
       {state === "open" && step.kind !== "paste" && error && <Banner tone="danger">{error}</Banner>}
     </Step>
+  );
+}
+
+/**
+ * A wait step that pairs the owner's own account (`pairs`): a code is minted as the step opens, shown with the link that sends it
+ * (and its QR code, for a phone), and the step ends once the pairing lands. The code works once and for 15 minutes; an expired one is
+ * replaced by a button. A pairing that was there before this code only counts when it changed.
+ */
+function OwnerPairing({ connection, onDone }: { connection: string; onDone: () => void }) {
+  const [pair, setPair] = useState<{ code: string; link?: string; ends: number; before?: string } | null>(null);
+  const [expired, setExpired] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const mint = useCallback(async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const before = (await connectionsApi.ownerPaired(connection)).paired_at;
+      const r = await connectionsApi.ownerPairMint(connection);
+      setExpired(false);
+      setPair({ code: r.code, ...(r.link ? { link: r.link } : {}), ends: Date.parse(r.expires_at), ...(before ? { before } : {}) });
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }, [connection]);
+  useEffect(() => void mint(), [mint]);
+  useEffect(() => {
+    if (!pair || expired) return;
+    const look = () =>
+      void connectionsApi.ownerPaired(connection).then(
+        (r) => r.paired && r.paired_at !== pair.before && onDone(),
+        () => {},
+      );
+    // The code is dead at its end: stop showing it, and let one last look show a pairing made right at the end.
+    const last = setTimeout(() => (setExpired(true), look()), Math.max(0, pair.ends - Date.now()));
+    const t = setInterval(look, 2000);
+    return () => (clearInterval(t), clearTimeout(last));
+  }, [pair, expired, connection, onDone]);
+  if (error) return <><Banner tone="danger">{error}</Banner><Button disabled={busy} onClick={() => void mint()}>Try again</Button></>;
+  if (!pair) return <p className="setup-hint" role="status">Getting your pairing code…</p>;
+  if (expired) return <div className="setup-actions"><p className="setup-hint">That code expired.</p><Button variant="primary" disabled={busy} onClick={() => void mint()}>Get a new code</Button></div>;
+  return (
+    <div className="setup-pair">
+      {pair.link ? (
+        <div className="setup-pair-link">
+          <QrCode text={pair.link} label="Scan to open the pairing link on your phone" />
+          <div>
+            <p className="setup-hint">Scan it with your phone's camera, or open the link here.</p>
+            <a className="btn primary" href={pair.link} target="_blank" rel="noreferrer">Open the link</a>
+          </div>
+        </div>
+      ) : (
+        <p className="setup-hint">Send this code to the bot from your own account:</p>
+      )}
+      <div className="setup-code">{pair.code}</div>
+      <p className="devsign-wait" role="status"><span className="devsign-pulse" aria-hidden /> Waiting for you to pair. The code works once, for 15 minutes.</p>
+    </div>
   );
 }
 

@@ -13,10 +13,13 @@ export const PAIR_CODE_MS = 15 * 60_000;
 const hash = (code: string) => createHash("sha256").update(code).digest("hex");
 
 export type Pairing = {
-  mint(connection: string): Promise<{ code: string; expires_at: string } | Refusal>;
+  /** `link`: the address that opens the pairing from the owner's phone, when the connection declares `pair_link`. */
+  mint(connection: string): Promise<{ code: string; expires_at: string; link?: string } | Refusal>;
+  /** Whether the owner is paired on the connection, and when they last were. */
+  status(connection: string): Promise<{ paired: boolean; paired_at?: string } | Refusal>;
 };
 
-export function pairing(d: { store: Store; ws: WorkspaceId; registry: Registry }): Pairing {
+export function pairing(d: { store: Store; ws: WorkspaceId; registry: Registry; linkBase?: (connection: string, tool: string) => Promise<string | undefined> }): Pairing {
   return {
     async mint(connection) {
       if (!d.registry.ownerOf(connection)) return refuse("unknown_connection", `no loaded module serves ${connection}`);
@@ -29,7 +32,16 @@ export function pairing(d: { store: Store; ws: WorkspaceId; registry: Registry }
          on conflict (workspace_id, connection) where used_at is null do update set hash = excluded.hash, expires_at = excluded.expires_at`,
         [d.ws, hash(code), connection, expires],
       );
-      return { code, expires_at: expires.toISOString() };
+      // A link that can't be made (the bot's token is not saved yet) leaves the code alone: the owner can still send it by hand.
+      const tool = d.registry.ownerOf(connection)?.manifest.connections?.[connection]?.pair_link;
+      const base = tool ? await d.linkBase?.(connection, tool).catch(() => undefined) : undefined;
+      return { code, expires_at: expires.toISOString(), ...(base ? { link: `${base}${code}` } : {}) };
+    },
+    async status(connection) {
+      if (!d.registry.ownerOf(connection)) return refuse("unknown_connection", `no loaded module serves ${connection}`);
+      if (!d.registry.attests(connection)) return refuse("no_pairing", `${connection} does not attest its sender, so it has no owner to pair`);
+      const { rows } = await d.store.pool.query("select paired_at from core.connection_owners where workspace_id = $1 and connection = $2", [d.ws, connection]);
+      return rows[0] ? { paired: true, paired_at: new Date(String(rows[0].paired_at)).toISOString() } : { paired: false };
     },
   };
 }

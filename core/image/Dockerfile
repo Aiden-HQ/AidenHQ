@@ -204,7 +204,7 @@ COPY --chmod=755 core/image/bin/gh /usr/local/bin/gh
 # On the image's own PATH: a check's entrypoint resolves there, not through a login shell.
 COPY --chmod=755 core/image/bin/aidenhq-sbom /usr/local/bin/aidenhq-sbom
 # The product's supply-chain checks, run by a local change's check (codehost-local `checks/tests.sh`) from copies the change can't edit.
-COPY modules/ci/template/.github/supply-chain/npm-age.ts modules/ci/template/.github/supply-chain/pins.ts modules/ci/template/.github/supply-chain/best-version.ts /opt/aidenhq/supply-chain/
+COPY core/modules/ci/template/.github/supply-chain/npm-age.ts core/modules/ci/template/.github/supply-chain/pins.ts core/modules/ci/template/.github/supply-chain/best-version.ts /opt/aidenhq/supply-chain/
 COPY core/launcher/protocol.ts /opt/aidenhq/launcher/protocol.ts
 COPY core/image/runner /opt/aidenhq/image/runner
 COPY core/image/preamble.md /opt/aidenhq/image/preamble.md

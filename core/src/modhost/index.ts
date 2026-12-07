@@ -828,7 +828,18 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       // Only an explicit disconnect forgets the account: a connection a recovering module put back to needs_connect keeps it, and its link stands.
       return r.data.status === "needs_connect" && r.data.account === null ? [] : undefined;
     },
-    pairing: pairing({ store, ws: o.ws, registry }),
+    pairing: pairing({
+      store,
+      ws: o.ws,
+      registry,
+      // The connection's own read tool, run as the owner's page reads run: it answers the address that opens the pairing, less the code.
+      linkBase: async (connection, tool) => {
+        const m = registry.ownerOf(connection);
+        const r = await toolHost.readFor(undefined, { connection, tool, args: {} }, undefined, m ? { module: m.name, agent: OWNER_CALL } : undefined);
+        const link = r.kind === "ok" && typeof r.result === "object" && r.result !== null ? (r.result as { link?: unknown }).link : undefined;
+        return typeof link === "string" ? link : undefined;
+      },
+    }),
     review: (inner) => async (r) => {
       // This host's workspace only; a write it can't find there goes to the owner, the strictest rule.
       const { rows } = await store.pool.query(

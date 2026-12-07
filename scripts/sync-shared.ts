@@ -22,8 +22,8 @@
 //   modules/engine-opencode/{plugins.json,package.json,bun.lock,bunfig.toml}  opencode's curated, locked plugin set, in the computer image
 //   modules/github/checks/{tests,history}.sh  a change's tests, in codehost-local's `change` check job
 //   node scripts/sync-shared.ts
-import { copyFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, type Dirent } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -78,8 +78,15 @@ function sharedCopies(root = repo) {
   "kernel/src/public-issue-scrub.ts": ["modules/github/connections/github-mcp/src/public-issue-scrub.ts", "core/modules/github/src/public-issue-scrub.ts"],
   // The changed files' shaping: the code host's plan shapes them for the reviewer, which (and its eval) reads this copy.
   "services/shared/review-files.ts": ["modules/ai-reviewer/service/src/review-files.ts", "modules/github/service/src/review-files.ts"],
+  // The app CI template (the workflow and the supply-chain checks every app repo starts from) in the new core: the module carries its own copy, so it stands once the legacy tree is gone.
+  ...Object.fromEntries(
+    (readdirSync(join(root, "modules/ci/template"), { recursive: true, withFileTypes: true }) as Dirent[])
+      .filter((d) => d.isFile())
+      .map((d) => relative(root, join(d.parentPath, d.name)))
+      .map((f) => [f, [`core/${f}`]]),
+  ),
   // The version picker (canonical in the app CI template, with the supply-chain checks): the engineering skill and the code host run the same file.
-  "modules/ci/template/.github/supply-chain/best-version.ts": ["modules/engineering/skills/supply-chain/best-version.ts", "modules/github/service/src/best-version.ts"],
+  "modules/ci/template/.github/supply-chain/best-version.ts": ["modules/engineering/skills/supply-chain/best-version.ts", "modules/github/service/src/best-version.ts", "core/modules/engineering/skills/supply-chain/best-version.ts", "core/modules/ci/template/.github/supply-chain/best-version.ts"],
   // The engineering rules every agent reads, in the standards skill (agents in other repositories have no product checkout). The only copies of rule text outside docs/conventions-*.md (the design rules write-code cites apply in every repository); the rule-ids check skips them.
   // write-code carries them too: an agent granted write-code only through an instance override still gets the rules it cites.
   ...Object.fromEntries(["code", "design"].map((p) => [`docs/conventions-${p}.md`, ["engineering-standards", "write-code"].map((s) => `modules/engineering/skills/${s}/references/conventions-${p}.md`)])),

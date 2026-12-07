@@ -448,6 +448,7 @@ setup_flows:
         op: setup:slack_config.create_app
         args:
           part: basic
+          board_url: "{signin_url}"
       - id: slack_client_id
         kind: paste
         secret: slack_client_id
@@ -462,6 +463,8 @@ setup_flows:
       - id: update_app
         kind: action
         op: setup:slack_config.update_app
+        args:
+          board_url: "{signin_url}"
   - id: slack-bot
     label: Aiden's Slack bot
     steps:
