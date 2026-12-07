@@ -7,6 +7,7 @@ const SELF = { workspace: { id: "w1", name: "Acme" }, user: { id: "ABCD-1234", t
 export function notionVendor() {
   let pages: Obj[] = [{ id: "p1", title: "Plan", url: "https://n.so/p1", type: "page" }];
   let recent: "ok" | "gone" = "ok";
+  let paged = false;
   const bodies: Record<string, string> = {
     "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee": "",
     p1: '<comment by-you="true" user-url="user://ABCD-1234/sam@example.com">my note</comment>',
@@ -24,13 +25,18 @@ export function notionVendor() {
           return { results: pages };
         case "notion-list-recent-pages":
           if (recent === "gone") throw new Error("notion doesn't offer notion-list-recent-pages on this connection");
-          return { results: [{ type: "page", url: "https://app.notion.com/p/aaaaaaaabbbbccccddddeeeeeeeeeeee?pvs=4", title: "Marketing" }] };
+          if (paged && args.cursor === "c2") return { results: [{ type: "page", url: "https://app.notion.com/p/Roadmap-11111111222233334444555555555555", title: "Roadmap" }] };
+          return { results: [{ type: "page", url: "https://app.notion.com/p/aaaaaaaabbbbccccddddeeeeeeeeeeee?pvs=4", title: "Marketing" }], ...(paged ? { nextCursor: "c2" } : {}) };
         case "notion-get-comments":
           this.asked.push(String(args.page_id));
           return { suggested_edits_status: "upgrade_required", text: bodies[String(args.page_id)] };
         default:
           throw new Error(`unexpected ${tool}`);
       }
+    },
+    // The recent list continues on a second page (`nextCursor`).
+    paged() {
+      paged = true;
     },
     // `n` watched pages, more than one pass reads comments for.
     many(n: number) {
