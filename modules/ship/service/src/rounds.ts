@@ -153,13 +153,16 @@ export function repairPlan(s: ShipSettings, d?: Discovered) {
 }
 
 /** The adoption's branch writes on its tasks, of its generation: whether a push or repair is still being written, and GitHub's reason for refusing its last fix at `head` (a write the code host reported as `ship-refused:`; `partial`: it left the branch part-way). */
-async function branchWrites(kernel: RoundDeps["kernel"], tasks: string[], generation: number, pr: PrView): Promise<{ writing: boolean; refused?: { why: string; partial: boolean } }> {
-  type Row = { kind?: string; state?: string; ok?: boolean | null; args?: { generation?: number; expected?: string; repo?: string; number?: number; pr?: { repo?: string; number?: number } } | null; outcome_text?: string | null };
+async function branchWrites(kernel: RoundDeps["kernel"], tasks: string[], generation: number, pr: PrView): Promise<{ writing: boolean; repair?: string; refused?: { why: string; partial: boolean } }> {
+  type Row = { id?: string; kind?: string; state?: string; ok?: boolean | null; args?: { generation?: number; expected?: string; repo?: string; number?: number; pr?: { repo?: string; number?: number } } | null; outcome_text?: string | null };
   const head = pr.head;
   // This PR's writes only (a task may hold several PRs, each from generation 1): a push names it in `pr`, a repair directly.
   const mine = (r: Row) => { const p = r.args?.pr ?? r.args; return String(p?.repo ?? "").toLowerCase() === pr.repo.toLowerCase() && Number(p?.number) === pr.number; };
   const rows = (await Promise.all(tasks.map((t) => kernel.call("GET", `/v1/work?task=${encodeURIComponent(t)}`)))).flatMap((w) => (w?.records ?? []) as Row[])
     .filter((r) => (r.kind === "github.push" || r.kind === "github.repair") && r.args?.generation === generation && mine(r));
+  // A repair at this head still in hand is its record, which is how a lost filing's write is found again (its answer never named one).
+  const pending = rows.find((r) => r.kind === "github.repair" && (r.state === "approved" || r.state === "claimed") && r.args?.head === pr.head);
+  if (pending?.id) return { writing: true, repair: pending.id };
   if (rows.some((r) => r.state === "approved" || r.state === "claimed")) return { writing: true };
   const text = rows.map((r) => String(r.outcome_text ?? "")).find((t, i) => rows[i]!.ok === false && /^ship-refused: /.test(t)
     && ((rows[i]!.kind === "github.push" && rows[i]!.args?.expected === head) || t.includes(`\`${head}\``)));
@@ -267,15 +270,27 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
     return "acted" as const;
   };
 
+  /** A lost filing's write, read back from the task's work list: its answer never named a record, but the write is there. */
+  const findFiling = async (file: { head: string; at: string }): Promise<string | undefined> => {
+    const writers = [a!.task, a!.holder].filter((t): t is string => Boolean(t));
+    if (!writers.length) return undefined;
+    try { return (await branchWrites(d.kernel, writers, a!.generation, { ...pr, head: file.head })).repair; }
+    catch (e) { d.log("lost filing unread", { pr: pr.url, err: String(e instanceof Error ? e.message : e).slice(0, 200) }); return undefined; }
+  };
   // A repair record unfinished, or a filing that never returned a record, past REPAIR_WAIT_MS made no progress: hold the PR for
   // a person, exactly as a failed repair does, and clear its own in-flight state so nothing waits on it again. This runs before
   // the branch-write guard: an open repair record there reads as "still writing" and would otherwise return "nothing" every pass.
   const stalled = async (): Promise<"acted" | undefined> => {
-    // Only a repair the PR still needs is timed: a filing left from before the base moved, or a record whose conflict cleared, is
-    // not a repair to give up on, so its stamp is dropped and the round decides afresh. The branch's own conflict is the test, not
-    // the decision: review changes can be requested while it is still dirty, when the gate says fix_review instead of repair.
+    // Only a repair the PR still needs is timed. The branch's own conflict is the test, not the decision: review changes can be
+    // requested while it is still dirty, when the gate says fix_review instead of repair. A confirmed clean read drops the timer,
+    // but first looks the filing's write up so a record it became is still read against the generated-file workflow.
     if (!f.dirty) {
-      if (a!.repairFile?.head === pr.head) { a = { ...a!, repairFile: undefined }; d.state.put(a); }
+      const file = a!.repairFile;
+      if (file?.head === pr.head) {
+        const found = s.generated?.ci ? await findFiling(file) : undefined;
+        a = { ...a!, repairFile: undefined, ...(found ? { repairDone: { head: file.head, record: found, filedAt: file.at } } : {}) };
+        d.state.put(a);
+      }
       return undefined;
     }
     const minutes = Math.round(REPAIR_WAIT_MS / 60_000);
@@ -291,12 +306,16 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
         if (UNFINISHED.includes(state)) why = `its record stayed ${state}`;
       }
     }
-    let filedLost = false;
-    if (!why && a!.repairFile && a!.repairFile.head === pr.head && Date.now() - Date.parse(a!.repairFile.at) >= REPAIR_WAIT_MS) { why = "its filing returned no record"; filedLost = true; }
+    if (!why && a!.repairFile && a!.repairFile.head === pr.head && Date.now() - Date.parse(a!.repairFile.at) >= REPAIR_WAIT_MS) {
+      // The write may have landed even though its filing never answered: adopt it as the record rather than hold a live repair.
+      const found = await findFiling(a!.repairFile);
+      if (found) { a = { ...a!, repair: { head: a!.repairFile.head, record: found, filedAt: a!.repairFile.at }, repairFile: undefined }; d.state.put(a); return "nothing"; }
+      why = "its filing returned no record";
+    }
     if (!why) return undefined;
     // Under `generated.ci` the record may still land a push after this hold (a slow job, a queued check): keep it in `repairDone`
     // so a new head it makes is read against the generated-file workflow below, not taken for ordinary code. Elsewhere nothing needs it.
-    a = { ...a!, repair: undefined, repairFile: undefined, ...(!filedLost && repair && s.generated?.ci ? { repairDone: repair } : {}), did: [...(a!.did ?? []), `ship's repair made no progress at \`${pr.head.slice(0, 12)}\``] };
+    a = { ...a!, repair: undefined, repairFile: undefined, ...(repair && s.generated?.ci ? { repairDone: repair } : {}), did: [...(a!.did ?? []), `ship's repair made no progress at \`${pr.head.slice(0, 12)}\``] };
     return hold(`ship's repair made no progress (${why}) for ${minutes} minutes`, HOLD.repairStalled(minutes));
   };
   const stalledFirst = await stalled();
@@ -305,9 +324,14 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
   // The adoption's own branch writes, read on a head's first round and while a wake at it is out. A push or repair still being written moves the branch more than once, so nothing is decided on its in-between heads. A fix GitHub refused (a repository rule) holds the PR with GitHub's reason, as a refused enqueue does. A failed read decides nothing this pass.
   const writers = [a.task, a.holder].filter((t): t is string => Boolean(t));
   if (writers.length && (c.wakes > 0 || !String(c.lastRound ?? "").startsWith(pr.head))) {
-    let w: { writing: boolean; refused?: { why: string; partial: boolean } };
+    let w: { writing: boolean; repair?: string; refused?: { why: string; partial: boolean } };
     try { w = await branchWrites(d.kernel, writers, a.generation, pr); }
     catch (e) { d.log("branch writes unread", { pr: pr.url, err: String((e as Error).message).slice(0, 200) }); return "nothing"; }
+    // A lost filing's repair turns up here by its write: that is its record, so a hold keeps it for the generated-file wait.
+    if (w.repair && a!.repairFile?.head === pr.head && !a!.repair) {
+      a = { ...a!, repair: { head: pr.head, record: w.repair, filedAt: a!.repairFile.at }, repairFile: undefined };
+      d.state.put(a);
+    }
     if (w.writing) return "nothing";
     if (w.refused) return hold(`GitHub refused the push of ship's fix: ${w.refused.why}`, w.refused.partial ? HOLD.pushPartial : HOLD.pushRefused(w.refused.why));
   }

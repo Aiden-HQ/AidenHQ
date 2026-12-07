@@ -195,6 +195,16 @@ test("a repair filing that never returned a record holds the PR after the bound 
   assert.equal(await round(r.deps, r.pr(), { do: "repair", why: "it conflicts with `main`" }, { dirty: true }), "acted");
   assert.equal(r.state.get("a/b", 7)!.hold?.kind, "stalled");
   assert.match(r.sent.at(-1)!.body, /made no progress for 5 minutes/);
+
+  // A lost filing whose write did land is not held: the work list names the record, and the repair goes on as normal.
+  const landed = world();
+  landed.deps.kernel = withRaw({ call: async (_m: string, path: string) => (path === "/v1/writes/rec-9" ? { id: "rec-9", state: "claimed" } : path.startsWith("/v1/work?task=") ? { records: [{ id: "rec-9", kind: "github.repair", state: "claimed", args: { generation: 1, repo: "a/b", number: 7, head: H1 } }] } : path === "/v1/writes" ? { no: "id" } : {}) });
+  landed.records;
+  landed.state.put({ ...landed.state.get("a/b", 7)!, repairFile: { head: H1, at: new Date(Date.now() - 6 * MIN).toISOString() } } as any);
+  assert.equal(await round(landed.deps, landed.pr(), { do: "repair", why: "it conflicts with `main`" }, { dirty: true }), "nothing");
+  assert.equal(landed.state.get("a/b", 7)!.hold, null, "a live repair is not a stalled one");
+  assert.equal(landed.state.get("a/b", 7)!.repair?.record, "rec-9", "its write became the record");
+  assert.equal(landed.state.get("a/b", 7)!.repairFile, undefined);
 });
 
 test("a generated-file repair held past the bound keeps its record, so a late push waits for the repo's workflow, not merges as code", async () => {
