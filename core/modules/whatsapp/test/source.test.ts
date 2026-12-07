@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { HostApi } from "@aidenhq/core-sdk";
 import { readGolden } from "../../../test/fixtures/compare-mappers.ts";
 import { portSuite, withWorld, type PortSuite } from "../../../test/fixtures/port-suite.ts";
 import relations from "./tapes/relations.legacy.json" with { type: "json" };
@@ -50,3 +51,14 @@ test("a session notice is raised to the owner under its key", () =>
     await suite.play(w, v);
     expect(w.notices.at(-1)).toEqual({ text: "WhatsApp ended the link.", key: "whatsapp:session:1", kind: "alert" });
   }), 120_000);
+
+// A revoke reaches the LID a message was stored under in the same page, which no read of the warehouse can see before the page commits.
+test("a revoke after a message under a LID in the same page blanks that address too", async () => {
+  const lid = { jid: "lid9@lid", type: "dm", name: null, muted: false, archived: false, member_count: null };
+  const phone = { ...lid, jid: "5559@s.whatsapp.net" };
+  const msg = { seq: 1, kind: "message", chat: lid, message_id: "X1", at: T0.toISOString(), sender: lid.jid, sender_name: null, outgoing: false, from_owner: false, text: "synthetic", media_kind: null, reply_to_message_id: null, thread_root_id: null, mentions_me: false, replies_to_me: false, history: false, agent_sent: false };
+  const revoke = { seq: 2, kind: "revoke", chat: phone, message_id: "X1", lids: [lid.jid] };
+  const ctx = { tools: { call: async (_c: string, tool: string) => ({ kind: "ok", result: tool === "whatsapp_notices" ? { notices: [] } : { updates: [msg, revoke], next: "2" } }) }, host: async () => ({ rows: [] }), notify: async () => undefined } as unknown as HostApi; // as: only the host functions the source calls are scripted
+  const p = await whatsapp().fetch({ account: "a", scope: "chats" }, { token: "0" }, "live", {}, ctx);
+  expect(p.items.filter((i) => i.tombstone).map((i) => i.row?.chat_jid)).toEqual([phone.jid, lid.jid]);
+});

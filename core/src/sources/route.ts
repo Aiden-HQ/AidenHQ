@@ -18,7 +18,7 @@ export type RouterDeps = WorkDeps & {
   summonOf(connection: string): { src: LoadedSource; react: string | undefined } | undefined;
   // The workspace's agent signature template (an echo ends with it).
   signature(ws: WorkspaceId): string;
-  // A sign-in saved or removed on a connection (`connection.account`): its sources' accounts follow. Absent when no
+  // A sign-in saved or removed on a connection (`connection.account`), or its link recorded (`connection.status`): its sources' accounts follow. Absent when no
   // source runs.
   accountsChanged?(tx: Tx, ws: WorkspaceId, connection: string, position: bigint): Promise<void>;
 };
@@ -84,7 +84,8 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     if (rel.rowCount) await setRoute(tx, ws, e.position, "released");
     return;
   }
-  if (e.kind === "connection.account" && e.source === "connections" && e.actor.kind === "system") {
+  // An adapter link is a status change (the Board records it as the pairing finishes or ends), a saved sign-in an account event.
+  if ((e.kind === "connection.account" || e.kind === "connection.status") && e.source === "connections" && e.actor.kind === "system") {
     const c = z.object({ connection: z.string() }).safeParse(e.body);
     if (c.success) await d.accountsChanged?.(tx, ws, c.data.connection, e.position);
     return;

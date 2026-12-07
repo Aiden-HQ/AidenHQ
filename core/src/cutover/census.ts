@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { EVENT_RELEASES, READER, REQUESTER_KINDS, STORE_PREFIXES, STORES, WAREHOUSE_IGNORED, WAREHOUSE_SCHEMAS } from "./map.ts";
+import { declares as covers, EVENT_RELEASES, moduleOwners, READER, REQUESTER_KINDS, STORE_PREFIXES, STORES, WAREHOUSE_IGNORED, WAREHOUSE_SCHEMAS } from "./map.ts";
 import { openSqlite, readOnlyPg, sqliteFiles, type LegacySources, type Sqlite } from "./legacy.ts";
 
 export type Unclassified = { store: string; table: string };
@@ -17,7 +17,7 @@ const OWED: { store: string; state: string; sql: string }[] = [
   { store: "data/kernel/kernel.db", state: "wakes.claimed", sql: "select count(*) n from wakes where state = 'claimed'" },
   { store: "data/kernel/kernel.db", state: "wait_parks", sql: "select count(*) n from wait_parks" },
   { store: "data/kernel/kernel.db", state: "wait_holds", sql: "select count(*) n from wait_holds" },
-  { store: "data/kernel/kernel.db", state: "owner_notify.unsent", sql: "select count(*) n from owner_notify where taken is null" },
+  { store: "data/kernel/kernel.db", state: "owner_notify.unsent", sql: "select count(*) n from owner_notify where taken is null or taken < (cast(strftime('%s', 'now') as integer) * 1000 - 120000)" },
   { store: "data/kernel/kernel.db", state: "summons.claimed", sql: "select count(*) n from summons where state = 'claimed'" },
   { store: "data/kernel/kernel.db", state: "summon_lines.pending", sql: "select count(*) n from summon_lines where state = 'pending'" },
   { store: "data/board/board.sqlite", state: "scheduled_moves", sql: "select count(*) n from scheduled_moves" },
@@ -65,6 +65,17 @@ function valueCensus(dbs: Map<string, Sqlite>): Unclassified[] {
   return out;
 }
 
+// A store the map hands to a module must be one that module's manifest declares in `legacy_import.files` (plan Task 7), or
+// nobody carries it.
+function undeclared(dbs: Map<string, Sqlite>, declares?: (module: string) => readonly string[] | undefined): Unclassified[] {
+  if (!declares) return [];
+  return [...dbs.keys()].flatMap((store) =>
+    moduleOwners(store)
+      .filter((o) => !covers(declares(o.module), store))
+      .map((o) => ({ store, table: `legacy_import:${o.module}` })),
+  );
+}
+
 function owedCounts(dbs: Map<string, Sqlite>): Owed[] {
   return OWED.flatMap((o) => {
     const db = dbs.get(o.store);
@@ -96,14 +107,14 @@ async function warehouseCensus(url: string): Promise<Unclassified[]> {
  * Lists every table of every legacy SQLite store, every event reader and release value, every record requester kind and
  * every warehouse schema, and diffs them against the map; and counts every owed state, for verification to compare.
  */
-export async function census(src: LegacySources): Promise<Census> {
+export async function census(src: LegacySources, o: { declares?(module: string): readonly string[] | undefined } = {}): Promise<Census> {
   const dbs = new Map<string, Sqlite>();
   try {
     for (const rel of sqliteFiles(src.root)) {
       const db = openSqlite(src.root, rel);
       if (db) dbs.set(rel, db);
     }
-    const unclassified = [...[...dbs.values()].flatMap(sqliteCensus), ...valueCensus(dbs), ...(await warehouseCensus(src.warehouseUrl))];
+    const unclassified = [...[...dbs.values()].flatMap(sqliteCensus), ...undeclared(dbs, o.declares), ...valueCensus(dbs), ...(await warehouseCensus(src.warehouseUrl))];
     return { unclassified, obligations: owedCounts(dbs) };
   } finally {
     for (const db of dbs.values()) db.close();

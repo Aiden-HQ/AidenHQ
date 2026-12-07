@@ -137,11 +137,14 @@ export function sender(d: { wa: () => WaClient | undefined; store: Store; aliase
             d.agentSends?.add(`${chat}:${mid}`);
             try {
               await wa.call("send", { chat, id: mid, text: rendered, ...(quoted ? { quoted, ...(quotedSender ? { quoted_sender: quotedSender } : {}) } : {}) });
-              // Kept now, so the message can be read, edited or deleted at once; wa's own echo of it changes nothing (insert or ignore).
-              q.chat.run(chat, kindOf(chat));
+              // Kept now, so the message can be read, edited or deleted at once, and queued for the source in the same transaction (a crash between
+              // would leave a stored message the feed never had, which its echo cannot repair); wa's own echo of it changes nothing (insert or ignore).
               const sender = d.me()?.jid ? canon(d.me()!.jid) : null;
-              // An echo that came first stored it already: the feed has it then.
-              if (q.own.run(chat, mid, sender, now(), rendered ?? null, quoted ?? null).changes) d.onSent?.(chat, { id: mid, sender, ts: now(), text: rendered ?? null, quoted: quoted ?? null });
+              d.store.tx(() => {
+                q.chat.run(chat, kindOf(chat));
+                // An echo that came first stored it already: the feed has it then.
+                if (q.own.run(chat, mid, sender, now(), rendered ?? null, quoted ?? null).changes) d.onSent?.(chat, { id: mid, sender, ts: now(), text: rendered ?? null, quoted: quoted ?? null });
+              });
             } finally {
               d.agentSends?.delete(`${chat}:${mid}`);
             }

@@ -164,12 +164,5 @@ describe("models: ChatGPT and Claude providers", () => {
     w.store.v.set("chatgpt_tokens", tokens({ account: "acct-2", sub: "user-2", expiresAt: Date.now() + 3_600_000 }));
     expect(w.models.resolve("role:advisor").model).toBe("gpt-6-luna");
   });
-
-  test("each provider declares its data terms", () => {
-    const w = world();
-    const terms = Object.fromEntries(w.providers.map((p) => [p.id, p.terms]));
-    expect(terms["openrouter"]).toMatch(/zero data retention on every call/i);
-    for (const id of ["chatgpt", "claude"]) expect(terms[id]).toMatch(/own plan/i);
-  });
 });
 

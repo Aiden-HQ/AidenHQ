@@ -412,6 +412,8 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     async pairDevice(code: string, name: string): Promise<{ deviceKey: string } | Refusal> {
       const deviceKey = `ahqd_${randomBytes(32).toString("base64url")}`;
       const paired = await store.tx(async (tx) => {
+        // The person's row first, as a disable takes it, so the two never wait on each other in opposite orders.
+        await tx.query("select 1 from core.users u join core.pair_codes p on u.workspace_id = p.workspace_id and u.id = p.user_id where p.code_hash = $1 for share of u", [sha256(code)]);
         const { rows } = await tx.query(
           `update core.pair_codes p set used_at = now() from core.users u
            where p.code_hash = $1 and p.used_at is null and p.expires_at > now() and u.workspace_id = p.workspace_id and u.id = p.user_id and u.disabled_at is null
@@ -433,6 +435,15 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
         [sha256(key)],
       );
       return rows[0] === undefined ? undefined : DeviceRow.parse(rows[0]);
+    },
+
+    /** Everything an account holds, ended inside the caller's transaction: its sessions, MCP tokens, devices and unused pairing codes. */
+    async revokeAll(tx: Tx, ws: WorkspaceId, user: UserId): Promise<void> {
+      await tx.query(`delete from auth.session where "userId" = $1`, [user]);
+      await tx.query(`delete from auth.oauth_access_token where "userId" = $1`, [user]);
+      await tx.query(`delete from auth.oauth_refresh_token where "userId" = $1`, [user]);
+      await tx.query("update core.devices set revoked_at = now() where workspace_id = $1 and user_id = $2 and revoked_at is null", [ws, user]);
+      await tx.query("delete from core.pair_codes where workspace_id = $1 and user_id = $2 and used_at is null", [ws, user]);
     },
 
     async revokeDevice(ws: WorkspaceId, id: string): Promise<void> {

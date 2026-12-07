@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createIdentity } from "../../src/identity/index.ts";
-import { netPolicy, resolveRoute, SIGNIN_LOOPBACK, type RouteInput } from "../../src/modhost/index.ts";
+import { netPolicy, reportStatus, resolveRoute, SIGNIN_LOOPBACK, type RouteInput } from "../../src/modhost/index.ts";
 import { oauthServer } from "../fakes/oauth-server.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { z } from "zod";
@@ -326,6 +326,34 @@ test("a shipped public client signs in by device, and a sibling connection sends
   expect(await (await s.post("/c/sgn-public/auth/disconnect", { account: "default" })).json()).toEqual({ ok: true, revoked: true });
   expect(await s.status("sgn-borrow")).toEqual({ status: "needs_connect", problem: null });
   expect(await s.w.host.credentials.get("sgn-borrow")).toBeUndefined();
+});
+
+test("a shared sign-in's status waits for a row another report holds instead of deadlocking on the event head", async () => {
+  const s = await setup();
+  const ws = s.w.ws;
+  let release = () => {};
+  const released = new Promise<void>((r) => (release = r));
+  let locked = (_pid: number) => {};
+  const isLocked = new Promise<number>((r) => (locked = r));
+  // Another report holds the lender's row (after the borrower in name order), then appends its own event.
+  const other = s.w.core.store.tx(async (tx) => {
+    const { rows } = await tx.query("select pg_backend_pid() as pid from core.connections where workspace_id = $1 and name = 'sgn-public' for update", [ws]);
+    locked(Number(rows[0]?.pid));
+    await released;
+    await reportStatus(tx, ws, "sgn-public", { status: "problem", problem: "a racing check" });
+  });
+  const holder = await isLocked;
+  let shared: Promise<void> | undefined;
+  try {
+    shared = s.w.host.credentials.setStatus("sgn-public", "connected");
+    // Once the shared report waits on the lender's row, it must not hold the event head while it waits.
+    await until("the shared report waits on the lender's row", async () => (await s.w.q("select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid))", [holder])).length > 0);
+  } finally {
+    release();
+  }
+  await Promise.all([other, shared]);
+  expect(await s.status("sgn-borrow")).toEqual({ status: "connected", problem: null });
+  expect(await s.status("sgn-public")).toEqual({ status: "connected", problem: null });
 });
 
 test("a device endpoint found only in OpenID metadata, past a catch-all page, signs in", async () => {
