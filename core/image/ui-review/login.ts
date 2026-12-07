@@ -72,6 +72,7 @@ async function signIn(page: PwPage, url: string, user: string, password: string,
   const login = { loginPath: pathOf(new URL(page.url())), loginTitle: await page.title(), origin: new URL(page.url()).origin };
   const u = (await visible(page, USER)) ?? (await visible(page, "input[type=text]")) ?? fail("no user field on the sign-in page");
   const uh = await fillOwn(u, user);
+  await uh.evaluate((e) => e.setAttribute("data-ui-review-user", ""));
   let pw = await visible(page, "input[type=password]");
   if (!pw) { await uh.press("Enter"); await ready(page); onOwn(); pw = (await visible(page, "input[type=password]")) ?? fail("no password field on the sign-in page"); }
   // An error page (401, 403, …) is a refused sign-in, whatever inputs it shows.
@@ -80,7 +81,7 @@ async function signIn(page: PwPage, url: string, user: string, password: string,
   const pwh = await fillOwn(pw, password);
   // The one code field in the password's own form is filled before it is sent; a code step shown only after is handled below.
   const together = code && await pwh.evaluate((p, [codeSel, userSel]) => {
-    const hits = [...((p as HTMLInputElement).form?.elements ?? [])].filter((e) => e !== p && e.matches(codeSel) && !e.matches(userSel) && (e as HTMLInputElement).type !== "password" && e.checkVisibility({ visibilityProperty: true }));
+    const hits = [...((p as HTMLInputElement).form?.elements ?? [])].filter((e) => e !== p && e.matches(codeSel) && !e.matches(userSel) && !e.hasAttribute("data-ui-review-user") && (e as HTMLInputElement).type !== "password" && e.checkVisibility({ visibilityProperty: true }));
     if (hits.length !== 1) return false;
     hits[0].setAttribute("data-ui-review-code", "");
     return true;
