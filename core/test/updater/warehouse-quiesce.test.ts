@@ -1,0 +1,79 @@
+// The legacy warehouse's quiesce and its reset on real Postgres 18 (CI job core-pg), run through legacy-host's own shell
+// commands inside the container: once read-only, a fresh session there is read-only too, so the reset must still get through
+// (plan Review Focus 5: a rollback that leaves the warehouse read-only cannot restart legacy).
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import pg from "pg";
+import { exec, legacyHost, type Exec, type LegacyRecord } from "../../src/updater/index.ts";
+
+const devCompose = process.env.CORE_PG_COMPOSE ?? fileURLToPath(new URL("../../compose.dev.yaml", import.meta.url));
+const compose = ["docker", "compose", "-p", process.env.CORE_PG_PROJECT ?? "core", "-f", devCompose];
+const adminUrl = process.env.DATABASE_URL ?? "postgres://postgres:postgres@127.0.0.1:54318/postgres";
+const urlOf = (name: string) => {
+  const u = new URL(adminUrl);
+  u.pathname = `/${name}`;
+  return u.toString();
+};
+
+let db = "";
+let container = "";
+const admin = async (sql: string) => {
+  const c = new pg.Client({ connectionString: adminUrl });
+  await c.connect();
+  try {
+    await c.query(sql);
+  } finally {
+    await c.end();
+  }
+};
+const readOnlyDefault = async () => {
+  const c = new pg.Client({ connectionString: urlOf(db) });
+  await c.connect();
+  try {
+    return String((await c.query("show default_transaction_read_only")).rows[0]?.default_transaction_read_only);
+  } finally {
+    await c.end();
+  }
+};
+
+beforeEach(async () => {
+  db = `wh_${randomBytes(4).toString("hex")}`;
+  await admin(`create database ${db}`);
+  const r = await exec([...compose, "ps", "-q", "postgres"]);
+  container = r.out.trim();
+  if (!container) throw new Error("the dev Postgres is not running");
+});
+afterEach(async () => {
+  await admin(`drop database if exists ${db} with (force)`);
+});
+
+// The warehouse container's own database is the scratch one: POSTGRES_DB is what legacy-host's psql reads.
+const intoScratch: Exec = (argv, o) => exec(argv[0] === "docker" && argv[1] === "exec" ? ["docker", "exec", "-e", `POSTGRES_DB=${db}`, ...argv.slice(2)] : argv, o);
+const rec = (): LegacyRecord => ({ units: [], containers: [{ id: container, name: "app-warehouse-postgres-1", project: "app-warehouse", service: "postgres", running: true }] });
+
+test("quiesce makes the warehouse read-only and ends other sessions; reset undoes it from a fresh session", async () => {
+  const host = legacyHost({ root: "/nonexistent", exec: intoScratch, sleep: async () => undefined });
+  const other = new pg.Client({ connectionString: urlOf(db) });
+  await other.connect();
+  other.on("error", () => undefined);
+  await other.query("begin");
+  await other.query("create table t (x int)");
+
+  await host.quiesceWarehouse(rec());
+  expect(await readOnlyDefault()).toBe("on");
+  // The open transaction was ended, not left to commit later.
+  await expect(other.query("commit")).rejects.toThrow();
+  await other.end().catch(() => undefined);
+
+  // Twice, as a resumed rollback would; then once more on a warehouse that is no longer read-only.
+  await host.resetWarehouse(rec());
+  await host.resetWarehouse(rec());
+  expect(await readOnlyDefault()).toBe("off");
+  // A repeated quiesce (a resumed ingress_stopped) converges too.
+  await host.quiesceWarehouse(rec());
+  await host.quiesceWarehouse(rec());
+  expect(await readOnlyDefault()).toBe("on");
+  await host.resetWarehouse(rec());
+  expect(await readOnlyDefault()).toBe("off");
+});

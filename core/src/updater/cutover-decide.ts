@@ -1,0 +1,184 @@
+// The cutover's pure decisions (plan p8 Task 9 and "Cutover state machine"): the state file's shape, the step reducer, resume,
+// the legacy unit table and the `checked` rules. The shell (cutover.ts) records the state, calls the hosts and feeds results back.
+import { z } from "zod";
+import { CoreManifest, reserveBytes } from "./decide.ts";
+
+// Before the commit point: a failure rolls legacy back. From `reopening` on: only forward.
+const Before = z.enum(["checked", "installed", "precopied", "frozen", "imported", "ingress_stopped", "verified"]);
+type Before = z.infer<typeof Before>;
+export const CutoverPhase = z.enum([...Before.options, "reopening", "good", "rolled_back", "failed", "failed_forward", "failed_hard"]);
+export type CutoverPhase = z.infer<typeof CutoverPhase>;
+
+/** A legacy systemd unit as `checked` found it: rollback restores exactly this (enabled ones enabled, active ones started). */
+export const LegacyUnit = z.object({ name: z.string(), scope: z.enum(["user", "system"]), enabled: z.boolean(), active: z.boolean() });
+export type LegacyUnit = z.infer<typeof LegacyUnit>;
+/** A legacy container by id: names are not stable (the new core's `gate` takes legacy's `aidenhq-gate-1` at reopen). */
+export const LegacyContainer = z.object({ id: z.string(), name: z.string(), project: z.string(), service: z.string(), running: z.boolean() });
+export type LegacyContainer = z.infer<typeof LegacyContainer>;
+
+export const CutoverState = z.object({
+  phase: CutoverPhase,
+  legacyRoot: z.string(),
+  owner: z.string().nullable(),
+  to: CoreManifest,
+  manifestSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  /** When this attempt started: alert ids carry it, so a retry after a rollback is told again. */
+  attempt: z.string(),
+  /** What legacy ran at `checked`; a rollback restores exactly this set. */
+  legacy: z.object({ units: z.array(LegacyUnit), containers: z.array(LegacyContainer) }).nullable(),
+  /** Legacy jobs still running when the drain's bound passed: killed once the legacy kernel is stopped, imported as interrupted. */
+  interrupted: z.array(z.string()),
+  /** `good` and `rolled_back` are steps of their own: settled once they ran to the end. */
+  settled: z.boolean(),
+  /** The phase whose failure settled or started the rollback. */
+  last: Before.nullable(),
+  why: z.string().nullable(),
+  at: z.string(),
+});
+export type CutoverState = z.infer<typeof CutoverState>;
+
+export type CutoverResult =
+  | { ok: true; legacy?: CutoverState["legacy"]; interrupted?: string[] }
+  | { ok: false; why: string };
+
+const FORWARD: Record<Before | "reopening", CutoverPhase> = {
+  checked: "installed",
+  installed: "precopied",
+  precopied: "frozen",
+  frozen: "imported",
+  imported: "ingress_stopped",
+  ingress_stopped: "verified",
+  verified: "reopening",
+  reopening: "good",
+};
+
+const isBefore = (p: CutoverPhase): p is Before => Before.safeParse(p).success;
+
+/** Nothing is left to run for this state. */
+export const cutoverSettled = (s: CutoverState): boolean =>
+  s.phase === "failed" || s.phase === "failed_forward" || s.phase === "failed_hard" || ((s.phase === "good" || s.phase === "rolled_back") && s.settled);
+
+/** The state after the current phase's step returned `r`. */
+export function cutoverStep(s: CutoverState, r: CutoverResult): CutoverState {
+  if (cutoverSettled(s)) return s;
+  const why = (r: { why: string }) => (s.why ? `${s.why}; then ${s.phase} failed: ${r.why}` : `${s.phase}: ${r.why}`);
+  // A finish that did not complete stays unsettled: the next run repeats it.
+  if (s.phase === "good") return r.ok ? { ...s, settled: true } : s;
+  if (s.phase === "rolled_back") return r.ok ? { ...s, settled: true } : { ...s, phase: "failed_hard", why: why(r) };
+  if (s.phase === "reopening") return r.ok ? { ...s, phase: "good", settled: false } : { ...s, phase: "failed_forward", why: why(r) };
+  if (!isBefore(s.phase)) return s;
+  if (!r.ok) {
+    // `checked` changed nothing but the apply lock, which dies with this process.
+    if (s.phase === "checked") return { ...s, phase: "failed", why: why(r), last: "checked" };
+    return { ...s, phase: "rolled_back", settled: false, why: why(r), last: s.phase };
+  }
+  return { ...s, phase: FORWARD[s.phase], ...(r.legacy ? { legacy: r.legacy } : {}), ...(r.interrupted ? { interrupted: r.interrupted } : {}) };
+}
+
+export type Resume = { run: CutoverState } | { done: CutoverState } | { refused: string };
+
+/**
+ * What a restart (a reboot, a kill, the owner running the verb again) does with a recorded state. Before the commit point it
+ * continues, re-entering at the phase that set up the host state a reboot undoes (enabled legacy units and containers with a
+ * restart policy come back), or rolls back on `--rollback`. From `reopening` on it only recovers forward.
+ */
+export function cutoverResume(s: CutoverState, o: { rollback: boolean }): Resume {
+  const back = (): Resume => ({ run: { ...s, phase: "rolled_back", settled: false, why: s.why ?? "the owner asked for a rollback", last: s.last ?? (isBefore(s.phase) ? s.phase : null) } });
+  switch (s.phase) {
+    case "reopening":
+    case "good":
+    case "failed_forward":
+      if (o.rollback) return { refused: "the new core has reopened: legacy is never restarted after the commit point, fixes go forward" };
+      if (s.phase === "failed_forward" || (s.phase === "good" && s.settled)) return { done: s };
+      // Every reopening step is idempotent and a crash may have stopped between any two: all of them run again.
+      return { run: s };
+    case "rolled_back":
+      return s.settled && !o.rollback ? { done: s } : { run: { ...s, settled: false } };
+    case "failed_hard":
+      // The rollback itself failed: `--rollback` runs every rollback step again (each is idempotent).
+      return o.rollback ? { run: { ...s, phase: "rolled_back", settled: false } } : { done: s };
+    case "failed":
+      return o.rollback ? back() : { done: s };
+    case "imported":
+      return o.rollback ? back() : { run: { ...s, phase: "frozen" } };
+    case "verified":
+      return o.rollback ? back() : { run: { ...s, phase: "ingress_stopped" } };
+    default:
+      return o.rollback ? back() : { run: s };
+  }
+}
+
+// ---- the legacy host's units (phase 7 "Host units: keep or retire")
+
+/** Every legacy unit the cutover stops at `ingress_stopped`, disables at reopen and deletes at `good`. `@` matches a template's instances. */
+export const LEGACY_UNITS: readonly string[] = [
+  "aidenhq-kernel.service",
+  "aidenhq-computers.service",
+  "aidenhq-canary-net.service",
+  "aidenhq-apps-tools-net.service",
+  "aidenhq-ci-net.service",
+  // Folded into the updater (phase 6's computer-net.sh runs at every `serve` start): the legacy unit goes.
+  "aidenhq-computer-net.service",
+  "aidenhq-apply-recover.service",
+  "aidenhq-backup.service",
+  "aidenhq-backup.timer",
+  "aidenhq-host-metrics.service",
+  "aidenhq-host-metrics.timer",
+  "aidenhq-security-sbom.service",
+  "aidenhq-security-sbom.timer",
+  "prune-docker.service",
+  "prune-docker.timer",
+  "aidenhq-host-setup.path",
+  "aidenhq-host-setup.service",
+  "aidenhq-public-fw.path",
+  "aidenhq-public-fw.service",
+  "aidenhq-public-fw-reload.service",
+  "aidenhq-transcripts.path",
+  "aidenhq-transcripts.service",
+  "aidenhq-ci-runner@.service",
+  "aidenhq-thp.service",
+];
+
+/**
+ * Units the cutover never touches: the vault and the updater (kept by phase 7) and the distro's graduation VM
+ * (`/usr/local/bin/aidenhq-graduation`, a release-testing host's own unit, not part of the legacy install).
+ */
+export const KEPT_UNITS: readonly string[] = ["aidenhq-vault.service", "aidenhq-updater.service", "aidenhq-graduation-vm.service"];
+
+/** The table's name for a found unit: a template's instance (`aidenhq-ci-runner@3.service`) is its template. */
+const template = (name: string) => name.replace(/@[^.]+\./, "@.");
+
+/** Retired: the cutover stops, disables and deletes it. */
+export const isLegacyUnit = (name: string): boolean => LEGACY_UNITS.includes(template(name));
+
+/** Found units the tables do not name: each stops `checked`, by name. Transient apply units (`aidenhq-apply-<id>`) are runs, not units. */
+export function unknownUnits(found: readonly string[]): string[] {
+  return found.filter((n) => !isLegacyUnit(n) && !KEPT_UNITS.includes(n) && !/^aidenhq-apply-(?!recover\.)/.test(n)).sort();
+}
+
+// ---- `checked`
+
+type CheckedFacts = {
+  /** Unit names found on the host in either scope (unit files and loaded instances). */
+  units: string[];
+  disk: { free: number; total: number };
+  /** Bytes the import copies: the warehouse, Paperclip's database and legacy `data/`. */
+  sizes: { warehouse: number; paperclip: number; data: number };
+  /** A new-core install already holds this host and no earlier attempt of this cutover made it. */
+  coreInstalled: boolean;
+  /** Legacy compose services in the new core's project that hold a name the held core starts before reopen. */
+  clashes: string[];
+};
+
+/** The host-side reasons `checked` stops (the release and owner verdict comes from the importer). Empty: go on. */
+export function checkedProblems(f: CheckedFacts): string[] {
+  const out: string[] = [];
+  const unknown = unknownUnits(f.units);
+  if (unknown.length) out.push(`legacy units this cutover does not know: ${unknown.join(", ")}`);
+  const copy = f.sizes.warehouse + f.sizes.paperclip + f.sizes.data;
+  const need = Math.ceil((copy * 13) / 10) + reserveBytes(f.disk.total);
+  if (f.disk.free < need) out.push(`not enough disk: ${f.disk.free} bytes free, ${need} needed (1.3 x ${copy} copied + reserve ${reserveBytes(f.disk.total)})`);
+  if (f.coreInstalled) out.push("a new-core install already runs on this host");
+  if (f.clashes.length) out.push(`legacy compose services clash with the new core's: ${f.clashes.join(", ")}`);
+  return out;
+}
