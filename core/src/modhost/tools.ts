@@ -299,7 +299,7 @@ export function createToolHost(d: Deps): ToolHost {
         if (r.kind === "ok") out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: mcpText(r.result) } : { kind: "ok", result: isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result) };
         else if (r.kind === "too_big") return c.uncapped ? { kind: "failed", error: `oversized: ${c.connection}.${c.tool} answered ${r.bytes} bytes, too many for one read` } : { kind: "ok", result: oversized(c.connection, c.tool, r.bytes) };
         else if (r.kind === "rpc_error") out = { kind: "failed", error: `${c.connection} refused the call (${r.code}): ${r.message}` };
-        else if (r.kind === "http") out = { kind: "failed", error: `${c.connection} answered ${r.status}: ${r.body}` };
+        else if (r.kind === "http") out = { kind: "failed", error: `${c.connection} answered ${r.status}: ${r.body.slice(0, 2000)}` };
         else if (r.kind === "session_ended") out = { kind: "failed", error: `${c.connection} ended the session` };
         else out = { kind: "failed", error: `${c.connection}: ${r.why}` };
         break;
