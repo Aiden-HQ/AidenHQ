@@ -222,7 +222,7 @@ export function Consent() {
     <Screen title="Allow this app?" sub="An app is asking to use AidenHQ as you: it can read and act with your access, and you can revoke it under Settings › Accounts and devices.">
       {(client || host) && (
         <p className="small" aria-label="Which app">
-          {client && <>App {name && <strong>{name}</strong>} <code>{client}</code></>}
+          {client && <>App {name && <><bdi><strong>{name}</strong></bdi> (its own name for itself)</>} <code>{client}</code></>}
           {client && host && " · "}
           {host && <>sends you back to <code>{host}</code></>}
         </p>

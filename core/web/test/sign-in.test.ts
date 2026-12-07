@@ -159,6 +159,6 @@ describe("consent", () => {
     location.hash = "#/consent?client_id=abc&redirect_uri=https%3A%2F%2Fmcp.example.com%2Fcb&scope=mcp&sig=xyz";
     const { el, sent } = await mount(createElement(Consent), () => body({ name: "Claude" }));
     expect(sent[0]?.path).toBe("/api/consent-client?client_id=abc");
-    expect(el.querySelector("[aria-label='Which app']")?.textContent).toBe("App Claude abc · sends you back to mcp.example.com");
+    expect(el.querySelector("[aria-label='Which app']")?.textContent).toBe("App Claude (its own name for itself) abc · sends you back to mcp.example.com");
   });
 });
