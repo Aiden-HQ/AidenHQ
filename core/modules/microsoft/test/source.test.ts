@@ -13,6 +13,8 @@ const MAIL = "owner@example.com";
 const tape = (name: string) => join(import.meta.dir, "tapes", `${name}.ndjson`);
 const only = (s: SourceImpl, scopes: string[]): SourceImpl => ({ ...s, scopes: async (a, ctx) => (await s.scopes(a, ctx)).filter((x) => scopes.includes(x.scope)) });
 const hash = (...p: string[]) => new Bun.CryptoHasher("sha256").update(p.join("\0")).digest("hex").slice(0, 40);
+// A Graph delta feed position, as the feed writes it: the drive's link plus its `token` page.
+const deltaLink = (page: string) => `https://graph.microsoft.com/v1.0/me/drive/root/delta?token=${page}`;
 
 async function graph(name: string, scopes: string[] | undefined, fn: (s: SourceWorld) => Promise<void>, bulk = true) {
   const s = await sourceWorld({
@@ -44,7 +46,7 @@ test("microsoft: a first connect maps Inbox, Sent Items and OneDrive and posts n
     expect(by(file("F1", "e2"))).toMatchObject({ kind: "drive_file", text: "Plan.docx", data: { mime_type: "application/msword" } });
     // from_owner is data only, as legacy: Microsoft never marked it for the kernel.
     expect(ev.find((e) => e.id === msg("S1"))?.actor.attestedOwner).toBe(false);
-    expect((await scope(s, "drive")).live).toEqual({ kind: "token", token: "https://graph.microsoft.com/v1.0/me/drive/root/delta?token=d2" });
+    expect((await scope(s, "drive")).live).toEqual({ kind: "token", token: deltaLink("d2") });
   }), 30_000);
 
 test("microsoft: same input, same events as legacy, except an agent's own send", () =>
@@ -107,7 +109,7 @@ test("microsoft: an account with no `mail` is named by its sign-in address", asy
     http: async (req) => (req.url.includes("/me?") ? answer({ mail: null, userPrincipalName: "Owner@Example.onmicrosoft.com" }) : answer({ value: [], "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/drive/root/delta?token=n1" })),
   });
   try {
-    const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { token: "https://graph.microsoft.com/v1.0/me/drive/root/delta?token=n0" }, "live", {}, s.ctx);
+    const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { token: deltaLink("n0") }, "live", {}, s.ctx);
     expect(page.state?.set).toEqual({ email: "owner@example.onmicrosoft.com" });
   } finally {
     await s.close();

@@ -16,6 +16,9 @@ const SELECT = "id,receivedDateTime,sentDateTime,conversationId,subject,from,toR
 // Immutable ids keep a message's id when a rule or the owner moves it, which the event ids depend on; text bodies.
 const PREFER = 'IdType="ImmutableId", outlook.body-content-type="text", outlook.timezone="UTC", odata.maxpagesize=200';
 const SEND_HEADER = "X-AidenHQ-Token";
+// The delta feeds' positions: a first connect reads from `latest`; a repair lists the whole drive from its start.
+const DRIVE = "/me/drive/root/delta";
+const FROM_LATEST = "/me/drive/root/delta?token=latest";
 const TEXT_MAX = 2000;
 const FOLDERS = ["inbox", "sentitems"] as const;
 type Folder = (typeof FOLDERS)[number];
@@ -190,13 +193,14 @@ function microsoftFns(http: Http, { now }: Deps) {
         // `latest` is the feed's position now: a first connect posts no history. A repair lists the whole drive and keeps
         // what changed since; the delta link it ends on is the new position.
         if (since === "now") {
-          const r = await get(Latest, "/me/drive/root/delta?token=latest");
+          const r = await get(Latest, FROM_LATEST);
           return { kind: "token", token: r["@odata.deltaLink"] };
         }
-        return { kind: "token", token: "/me/drive/root/delta", repair: { since: since.toISOString() } };
+        return { kind: "token", token: DRIVE, repair: { since: since.toISOString() } };
       }
       // Mail asks for messages received from `since` on (now, on a first connect): reading that link ends on a delta link.
-      return { kind: "token", token: mailSince(folderOf(scope), (since === "now" ? (at ?? now()) : since).toISOString()) };
+      const delta = mailSince(folderOf(scope), (since === "now" ? (at ?? now()) : since).toISOString());
+      return { kind: "token", token: delta };
     },
     async fetch(_account: string, scope: string, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>): Promise<Page> {
       try {
