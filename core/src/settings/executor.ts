@@ -19,6 +19,11 @@ const ChangesIn = z.object({ changes: z.array(ChangeIn).min(1).max(50) });
 // One plain line each, so a decision can never add lines or headings to the profile.
 const Line = z.string().trim().max(500).regex(/^[^\n\r]*$/, "one line");
 const DecisionIn = z.object({ decision: Line.min(3), replaces: Line.optional() });
+// self_change: the caller's typed change to itself. Only its own rules today; a change naming another agent is refused in prepare.
+const SelfIn = z.object({
+  changes: z.array(z.object({ kind: z.literal("rules"), agent: z.string().optional(), text: z.string().max(120_000) })).min(1).max(1),
+  why: z.string().min(1).max(1000),
+});
 const Bound = z.object({ rating: z.enum(["plain", "authority", "owner_only"]), actor: AgentId, effective: z.unknown() });
 const Prepared = ChangesIn.extend({ bound: Bound });
 
@@ -51,6 +56,22 @@ const CORE_TOOLS = [
     needsOwner: false,
     description: "Change settings that widen authority (turn a module on, re-enable an agent, unpause a schedule, add tools to a grant, the timezone, an owner setting). The AI reviewer reads it, and the owner decides what is the owner's.",
     inputSchema: changesSchema,
+  },
+  {
+    tool: "self_change",
+    access: "write",
+    // An agent's own rules come from its own work and the owner's words, never from the call's sender: nothing here widens authority.
+    needsOwner: false,
+    description:
+      "Change yourself: `changes` is [{ kind: \"rules\", text }], your own rules, whole (an agent from a module: the instance rules added to its module handbook, at most 20,000 characters; an agent of your own making: its whole handbook, at most 120,000), and `why` one line naming the evidence. It applies at once with Undo. A change to another agent, a skill, your skill list or your routines is not a change this tool takes.",
+    inputSchema: {
+      type: "object",
+      required: ["changes", "why"],
+      properties: {
+        changes: { type: "array", minItems: 1, maxItems: 1, items: { type: "object", required: ["kind", "text"], properties: { kind: { type: "string", enum: ["rules"] }, agent: { type: "string", description: "your own key, or leave out" }, text: { type: "string" } } } },
+        why: { type: "string" },
+      },
+    },
   },
   {
     tool: "record_decision",
@@ -87,13 +108,31 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     return { changes: [{ subject: { kind: "setting", key: "owner_profile" }, value: next, base: row?.rev ?? 0 }] };
   }
 
+  // self_change: the caller's own rules as a save of its agent field at the revision read now (instance rules for a module's agent,
+  // the whole handbook for one made by hand).
+  async function selfChange(tx: Tx, ref: AttemptRef, args: unknown): Promise<z.infer<typeof ChangesIn> | Refusal> {
+    const a = SelfIn.safeParse(args);
+    if (!a.success) return refuse("bad_args", "pass { changes: [{ kind: \"rules\", text }], why }");
+    const change = a.data.changes[0];
+    const me = z.object({ key: z.string(), module: z.string().nullable() }).parse((await tx.query("select key, module from core.agents where workspace_id = $1 and id = $2", [ref.ws, ref.agent])).rows[0]);
+    if (change?.agent !== undefined && change.agent !== "" && change.agent !== me.key) return refuse("not_yourself", `self_change changes only yourself (${me.key}), not ${change.agent.slice(0, 60)}`);
+    const field = me.module === null ? ("handbook" as const) : ("rules" as const);
+    const text = change?.text ?? "";
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return refuse("bad_args", "text must be without control characters");
+    if (field === "handbook" && (!text.trim() || /^---\s*\n/.test(text))) return refuse("bad_args", "a handbook is plain Markdown with no frontmatter, and not empty");
+    if (field === "rules" && text.length > 20_000) return refuse("bad_args", "text must be at most 20,000 characters");
+    const subject = { kind: "agent" as const, agent: ref.agent, field };
+    const [row] = await read(tx, ref.ws, [subject], ctxOf(ref.ws, ports, now()));
+    return { changes: [{ subject, value: field === "rules" && !text.trim() ? null : text, base: row?.rev ?? 0 }] };
+  }
+
   // Binds `{ rating, actor, effective }` into the args before the digest, so the reviewer and the owner decide this exact
   // change by this exact agent.
   async function prepare(ref: AttemptRef | undefined, c: ToolCall): Promise<{ args: unknown } | Refusal> {
     if (!ref) return refuse("not_allowed", "a settings change is an agent's call");
     const ctx = ctxOf(ref.ws, ports, now());
     const out = await store.tx(async (tx): Promise<{ args: unknown } | Refusal> => {
-      const parsed = c.tool === "record_decision" ? await decision(tx, ref.ws, c.args) : ChangesIn.safeParse(c.args).data ?? refuse("bad_args", "pass { changes: [{ subject, value, base }] }");
+      const parsed = c.tool === "record_decision" ? await decision(tx, ref.ws, c.args) : c.tool === "self_change" ? await selfChange(tx, ref, c.args) : ChangesIn.safeParse(c.args).data ?? refuse("bad_args", "pass { changes: [{ subject, value, base }] }");
       if ("kind" in parsed) return parsed;
       const r = await rateFor(tx, ref.ws, c.tool, parsed.changes, ref.agent);
       if ("kind" in r) return r;
@@ -112,6 +151,7 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     if (tool === "record_decision") return { rating: "plain" as const, effective: changes };
     const r = await rate(tx, ws, changes, ctx, agent);
     if ("kind" in r) return r;
+    if (tool === "self_change" && r.rating !== "plain") return refuse("not_plain", "self_change takes only a change to your own rules");
     if (tool === "change_settings" && r.rating !== "plain") return refuse("needs_change_authority", `this change rates ${r.rating}: use core.change_authority, which the AI reviewer reads${r.rating === "owner_only" ? " and the owner decides" : ""}`);
     return r;
   }

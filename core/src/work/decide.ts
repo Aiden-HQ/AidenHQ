@@ -18,7 +18,8 @@ export type TaskState = { status: Status; assignee: Assignee; waiting: WaitOn | 
 
 export type TaskEvent =
   | { kind: "comment"; id?: string; from: Actor; fromTask?: TaskId; authority: Authority; ownerPrincipal: boolean; body: string }
-  | { kind: "assign"; to: Assignee; by: Actor; authority: Authority }
+  // `quiet`: a task parked on a team address no member can take wakes nobody.
+  | { kind: "assign"; to: Assignee; by: Actor; authority: Authority; quiet?: boolean }
   | { kind: "wait"; on: WaitOn }
   | { kind: "decided"; payload: unknown; detached?: Input }
   | { kind: "delivery_resolved"; payload: unknown; detached?: Input }
@@ -63,7 +64,7 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
       if (agent) effects.push({ kind: "retire_pending", agent });
       if (t.run) effects.push({ kind: "supersede", run: t.run });
       const next = agentOf(e.to);
-      if (next) effects.push({ kind: "enqueue", agent: next, input: { sender: e.by, authority: e.authority, body: { kind: "assigned" } } });
+      if (next && !e.quiet) effects.push({ kind: "enqueue", agent: next, input: { sender: e.by, authority: e.authority, body: { kind: "assigned" } } });
       effects.push({ kind: "event", event: "task.assigned" });
       const status = t.status === "waiting_owner" ? "open" : t.status;
       return { state: { status, assignee: e.to, waiting: null, run: null }, effects };

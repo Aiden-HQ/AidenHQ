@@ -7,6 +7,7 @@ import { Actor as ActorSchema, AgentId, Authority, refuse, TaskId, UserId, Works
 import { authorityOf, isOwnerPrincipal, scopeOf } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { TaskWaits } from "../writes/index.ts";
+import { tellRequester } from "./requester.ts";
 import { routeTo } from "./teams.ts";
 import { pendingStep, taskStep, type Assignee, type PendingEvent, type PendingState, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
 
@@ -428,8 +429,11 @@ export async function createTask(
   // The number people see and the markers a source conversation finds the task by, for subscribers that map them.
   await emit(w, "task.created", { actor: b.by, task: id, body: { number: z.coerce.number().parse(rows[0]?.number), markers: [...new Set(b.markers ?? [])] } });
   if (routed?.decision) await notice(w, id, { body: routed.decision, by: b.by, effectKey: `routed:${id}` });
+  if (routed?.placed && "agent" in assignee) await w.tx.query("insert into core.team_routes (workspace_id, task_id, member) values ($1, $2, $3)", [w.ws, id, assignee.agent]);
+  // No member can take it: it stays on the address, quiet, and whoever asked is told (legacy parked it blocked).
+  if (routed?.blocked) await tellBlocked(w, id, routed.decision ?? "");
   if (b.waiting) await emit(w, "task.waiting_owner", { actor: b.by, task: id });
-  else if ("agent" in assignee && !b.quiet) {
+  else if ("agent" in assignee && !b.quiet && !routed?.blocked) {
     const input = { sender: b.by, authority: b.authority, body: b.input?.body ?? { kind: "assigned" } };
     await enqueue(w, { agent: assignee.agent, task: id, ...(b.input?.key ? { key: b.input.key } : {}), ...(b.due ? { due: b.due } : {}), ...(b.hold ? { hold: true } : {}), input });
   }
@@ -550,15 +554,28 @@ async function userRole(w: W, user: UserId) {
 
 export const reopen = (w: W, task: TaskId, b: { by: Actor; authority: Authority }) => applyTask(w, task, { kind: "reopen", ...b }, b.by);
 export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; authority: Authority }) {
+  // A reassignment ends the router's placement; routing to a team's address makes a new one.
+  await w.tx.query("delete from core.team_routes where workspace_id = $1 and task_id = $2", [w.ws, task]);
   if (!("agent" in b.to)) return applyTask(w, task, { kind: "assign", ...b }, b.by);
   // Work given to a team's address goes to one of its members.
   const t = z.object({ title: z.string(), body: z.string(), parent_id: TaskId.nullable(), chat: z.boolean() }).parse((await w.tx.query("select title, body, parent_id, chat_agent is not null as chat from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]);
   // A chat stays with the agent it is with.
   if (t.chat) return applyTask(w, task, { kind: "assign", ...b }, b.by);
   const routed = await routeTo(w.tx, w.ws, b.to.agent, { title: t.title, body: t.body, parent: t.parent_id, task });
-  const out = await applyTask(w, task, { kind: "assign", ...b, to: { agent: routed.agent } }, b.by);
+  const out = await applyTask(w, task, { kind: "assign", ...b, to: { agent: routed.agent }, ...(routed.blocked ? { quiet: true } : {}) }, b.by);
   if (routed.decision) await notice(w, task, { body: routed.decision, by: b.by, effectKey: `routed:${task}:${routed.agent}` });
+  if (routed.placed) await w.tx.query("insert into core.team_routes (workspace_id, task_id, member) values ($1, $2, $3)", [w.ws, task, routed.agent]);
+  if (routed.blocked) await tellBlocked(w, task, routed.decision ?? "");
   return out;
+}
+
+/** A task no team member can take: the requester hears it once (the agent that asked, else the settler or the owner), as legacy told its delegator. */
+async function tellBlocked(w: W, task: TaskId, record: string): Promise<void> {
+  const { rows } = await w.tx.query("select number, title from core.tasks where workspace_id = $1 and id = $2", [w.ws, task]);
+  const number = z.coerce.number().parse(rows[0]?.number);
+  const why = record.split("\n")[0]?.replace(/\*\*/g, "") ?? "No member can take this task.";
+  const text = `Task #${number} is blocked: ${why.replace(/^Blocked: /, "")} Enable a member, or give it to someone else.`;
+  await tellRequester(w, task, { key: `team-blocked:${task}`, item: "", title: `Team has no member for task #${number}`, body: { kind: "child.blocked", child: task, number, why: text }, notice: { kind: "alert", text }, by: { kind: "system" }, authority: "external", noticeDirectOwner: true });
 }
 // Closes a task and supersedes its live run (A7). With `effect`, a rerun of the same step changes nothing.
 export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Actor, effect?: { key: string; item: string }): Promise<void> {

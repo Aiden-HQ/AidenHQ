@@ -56,15 +56,18 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   the files (`task_files`, `task_file_read`: text, a PDF as its text (poppler's pdftotext, run in the module workers' bwrap sandbox: no network, no vault, no kernel env), or a PNG/JPEG/GIF/WebP up to 5 MB the model sees as an `input_image` part after the call batch; `task_file_upload`), `task_block` (first-class blockers, `core.task_blockers`: the
   blocked task's agent runs again when the last one closes), `task_handoff`, `task_join` and `task_approvals`. The rest are granted
   per agent like any connection's tools (`core: [<tool>]`, rows written at start; `src/loop/core-sets.ts`): the chief of staff's
-  fleet reads and `fleet_control`, `chat_open`, `app_request_from_owner`, `task_stale`, and the Researcher's `task_recurring`,
+  fleet reads and `fleet_control`, `chat_open`, `app_request_from_owner` (files the owner's words as an in-app access request in the apps platform, `apps.request_owner`; the app builder answers it by id), `task_stale`, and the Researcher's `task_recurring`,
   `task_merge` and `task_pass_on`. A tool that carries the owner's words (`task_pass_on`, `chat_open`, `app_request_from_owner`,
   `fleet_control`'s quote) takes the id of the owner's own comment and copies it as theirs, never text from the agent.
+  `self_change` (every crew agent, a default grant of the tasks module) writes the caller's own rules (a module agent's instance rules, a hand-made agent's handbook) as a plain settings revision with Undo; skills, skill lists and routines have no core home yet.
   `test/flows/module-tool-names.test.ts` fails when a handbook, skill or routine names a tool its agent isn't offered.
 - Agent teams (the core setting `teams`): each member is an agent copied from its team's template (`core.agents.template`,
   written by `syncTeams` in `src/modhost/declarations.ts` when the template's module publishes and when the setting saves).
   A task created for or assigned to the template goes to one member (`routeTo` in `src/work/teams.ts`: repo, then
   continuity on the parent or the repo, then load), with the decision as a notice on it; its own chat and standing routine
-  tasks stay its own. The cutover saves instance.yaml `teams` before the agents, so members keep their open tasks.
+  tasks stay its own. With no enabled member the task stays on the address, quiet, with a "Blocked: no member of team X can take this task"
+  notice, and the requester is told (`tellRequester`); a router-placed task (`core.team_routes`) that never ran and waits on a busy member
+  moves to a free member that scores strictly higher (`rebalance` in `src/work/rebalance.ts`, from the scheduler's due pass). The cutover saves instance.yaml `teams` before the agents, so members keep their open tasks.
 - A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` and
   local and third-party ones as `module_services` (`ModuleServiceSpec` and `placement` in `src/kinds`, derived by
   `moduleServices` in `src/modhost/services.ts`); a worker reaches only its own module's service through `services.call`.

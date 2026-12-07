@@ -4,6 +4,9 @@ title: Tasks
 description: How agents hand work on, look before they create, and triage the owner's tasks, and how they write into chats.
 # Declaration only. Task tools are core's own (task_create, task_comment, task_assign, task_list, task_get, task_search,
 # task_close, team): nothing here serves a tool.
+# Every crew agent can change its own rules (core.self_change); a third-party agent's ceiling keeps it to read tools.
+default_grants:
+  - { id: self-change, tools: [core.self_change], when: { fields: { profile: crew } } }
 prompts:
   - id: chat-writing
     file: prompts/chat-writing.md

@@ -104,6 +104,7 @@ const repoMatches = (pattern: string, repo: string) => {
 
 type Candidate = { id: AgentId; key: string; repos: string[]; maxParallel: number; open: number; continuity: boolean };
 type Scored = { key: string; id: AgentId; score: number; repo: number; continuity: number; load: number };
+type Excluded = { key: string; why: string };
 
 /**
  * The member a team task goes to. Score = w.repo × repo match (0 or 1) + w.continuity × continuity (0 or 1) −
@@ -120,14 +121,17 @@ function pickMember(repos: string[], candidates: Candidate[], w: Weights): Score
 }
 
 const n = (x: number) => String(Math.round(x * 100) / 100);
-function decisionText(team: string, repos: string[], w: Weights, scored: Scored[]): string {
+/** The record on a routed task (legacy's fixed format): who it went to, or that no member could take it; `from`: the busy member a never-started task left. */
+function decisionText(team: string, repos: string[], w: Weights, scored: Scored[], excluded: Excluded[], from?: string): string {
   const pick = scored[0];
   return [
-    pick ? `**Routed to ${pick.key}** (team ${team}).` : `**No member of team ${team} can take this task:** its lead runs it.`,
+    !pick ? `**Blocked:** no member of team ${team} can take this task.` : from ? `**Re-routed to ${pick.key}** (team ${team}): it never started and ${from} is busy.` : `**Routed to ${pick.key}** (team ${team}).`,
     "",
     `- repos: ${repos.join(", ") || "none named"}`,
     `- weights: repo ${n(w.repo)}, continuity ${n(w.continuity)}, load ${n(w.load)}`,
     ...scored.map((s) => `- candidate ${s.key}: score ${n(s.score)} = repo ${s.repo} × ${n(w.repo)} + continuity ${s.continuity} × ${n(w.continuity)} − load ${n(s.load)} × ${n(w.load)}`),
+    ...excluded.map((e) => `- excluded ${e.key}: ${e.why}`),
+    `- pick: ${pick?.key ?? "none"}`,
   ].join("\n");
 }
 
@@ -142,38 +146,52 @@ async function namedRepos(tx: Tx, ws: WorkspaceId, text: string): Promise<string
   return rows.map((r) => String(r.r)).filter((r) => said.has(r)).sort();
 }
 
+export type Ranked = { team: string; repos: string[]; weights: Weights; scored: Scored[]; excluded: Excluded[] };
+
 /**
- * Where work given to `agent` goes: a member of the team `agent` is the address of, else `agent` itself. Called where a
- * task is created or assigned to an agent; serialized per team, so two tasks routed at once each see the other's load.
- * `decision` is the record for the task (a notice); none when `agent` is no team's address.
+ * The team `agent` is the address of, with its members scored for a task (`t.task`: the task being placed, counted as nobody's
+ * load), or undefined when `agent` is no team's address. A member that is disabled cannot take work (legacy: paused). Takes
+ * the task-number lock first, the order createTask takes it in, so routing work for two teams never deadlocks.
  */
-export async function routeTo(tx: Tx, ws: WorkspaceId, agent: AgentId, t: { title: string; body: string; parent: TaskId | null; task?: TaskId }): Promise<{ agent: AgentId; decision?: string }> {
+export async function rank(tx: Tx, ws: WorkspaceId, agent: AgentId, t: { title: string; body: string; parent: TaskId | null; task?: TaskId }): Promise<Ranked | undefined> {
   const teams = await readTeams(tx, ws);
-  if (!Object.keys(teams).length) return { agent };
+  if (!Object.keys(teams).length) return undefined;
   const a = z.object({ key: z.string(), module: z.string().nullable() }).optional().parse((await tx.query("select key, module from core.agents where workspace_id = $1 and id = $2 and template is null", [ws, agent])).rows[0]);
   const found = a && Object.entries(teams).find(([, x]) => x.template === `${a.module}.${a.key}`);
-  if (!a || !found) return { agent };
+  if (!a || !found) return undefined;
   const [name, team] = found;
-  // The task-number lock first, the order createTask takes it in, so routing work for two teams never deadlocks.
   await tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [ws]);
   await tx.query("select pg_advisory_xact_lock(hashtext('core.team:' || $1 || ':' || $2))", [ws, name]);
   const repos = await namedRepos(tx, ws, `${t.title}\n${t.body}`);
   const { rows } = await tx.query(
-    `select m.id, m.key, m.max_parallel,
+    `select m.id, m.key, m.max_parallel, m.enabled,
        (select count(*)::int from core.tasks x where x.workspace_id = m.workspace_id and x.assignee_agent_id = m.id and x.status in ('open', 'waiting_owner') and x.id is distinct from $5) as open,
        ($4::uuid is not null and exists (select 1 from core.tasks x where x.workspace_id = m.workspace_id and x.assignee_agent_id = m.id and (x.id = $4 or x.parent_id = $4)
           and x.id is distinct from $5 and x.updated_at > now() - make_interval(days => $7)))
        or (cardinality($6::text[]) > 0 and exists (select 1 from core.tasks x where x.workspace_id = m.workspace_id and x.assignee_agent_id = m.id and x.status = 'done'
           and x.updated_at > now() - make_interval(days => $7) and lower(x.title || ' ' || x.body) like any (select '%' || r || '%' from unnest($6::text[]) r))) as continuity
-     from core.agents m where m.workspace_id = $1 and m.template = $2 and m.module = $3 and m.enabled order by m.key`,
+     from core.agents m where m.workspace_id = $1 and m.template = $2 and m.module = $3 order by m.key`,
     [ws, a.key, a.module, t.parent, t.task ?? null, repos, CONTINUITY_DAYS],
   );
-  const candidates = rows.filter((r) => Object.hasOwn(team.members, String(r.key))).map((r) => {
-    const m = z.object({ id: AgentId, key: z.string(), max_parallel: z.coerce.number(), open: z.coerce.number(), continuity: z.boolean() }).parse(r);
-    return { id: m.id, key: m.key, repos: [...(team.members[m.key]?.repos ?? team.defaults?.repos ?? [])], maxParallel: m.max_parallel, open: m.open, continuity: m.continuity };
-  });
+  const members = rows.filter((r) => Object.hasOwn(team.members, String(r.key))).map((r) => ({ enabled: r.enabled === true, c: z.object({ id: AgentId, key: z.string(), max_parallel: z.coerce.number(), open: z.coerce.number(), continuity: z.boolean() }).parse(r) }));
+  const candidates = members.filter((m) => m.enabled).map(({ c }) => ({ id: c.id, key: c.key, repos: [...(team.members[c.key]?.repos ?? team.defaults?.repos ?? [])], maxParallel: c.max_parallel, open: c.open, continuity: c.continuity }));
   const set = team.routing?.weights;
   const weights: Weights = { repo: set?.repo ?? DEFAULT_WEIGHTS.repo, continuity: set?.continuity ?? DEFAULT_WEIGHTS.continuity, load: set?.load ?? DEFAULT_WEIGHTS.load };
-  const scored = pickMember(repos, candidates, weights);
-  return { agent: scored[0]?.id ?? agent, decision: decisionText(name, repos, weights, scored) };
+  return { team: name, repos, weights, scored: pickMember(repos, candidates, weights), excluded: members.filter((m) => !m.enabled).map((m) => ({ key: m.c.key, why: "disabled" })) };
+}
+
+/** The record a ranking makes (`from`: the busy member a never-started task leaves). */
+export const recordOf = (r: Ranked, from?: string) => decisionText(r.team, r.repos, r.weights, r.scored, r.excluded, from);
+
+/**
+ * Where work given to `agent` goes: a member of the team `agent` is the address of, else `agent` itself. Called where a
+ * task is created or assigned to an agent; serialized per team, so two tasks routed at once each see the other's load.
+ * `decision` is the record for the task (a notice); none when `agent` is no team's address. `blocked`: no member can take
+ * it, so it stays on the address, parked and told to whoever asked (legacy never ran the team record).
+ */
+export async function routeTo(tx: Tx, ws: WorkspaceId, agent: AgentId, t: { title: string; body: string; parent: TaskId | null; task?: TaskId }): Promise<{ agent: AgentId; decision?: string; blocked?: true; placed?: true }> {
+  const ranked = await rank(tx, ws, agent, t);
+  if (!ranked) return { agent };
+  const pick = ranked.scored[0];
+  return pick ? { agent: pick.id, decision: recordOf(ranked), placed: true } : { agent, decision: recordOf(ranked), blocked: true };
 }

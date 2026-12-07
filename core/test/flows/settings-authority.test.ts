@@ -69,6 +69,32 @@ test("agent plain change applies through change_settings", async () => {
   expect((await x.q("select state from core.writes where task_id = $1", [task]))[0].state).toBe("delivered");
 });
 
+test("self_change writes the caller's own rules or handbook, plain, and never another agent's", async () => {
+  const { x } = await open();
+  const mine = await x.agent("scout");
+  const made = await x.agent("made");
+  await x.q("update core.agents set module = 'engineering' where id = $1", [mine]);
+  await x.grantTools(mine, "core", ["self_change"]);
+  await x.grantTools(made, "core", ["self_change"]);
+  const ruled = await call(x, mine, "self_change", { changes: [{ kind: "rules", text: "Cite the task ids." }], why: "the owner corrected me twice (#4, #9)" });
+  await x.settled(ruled.task);
+  expect(ruled.results[0]).toMatchObject({ kind: "ok" });
+  // A module's agent keeps its handbook and gains instance rules; an agent of the owner's own making has its whole handbook changed.
+  expect((await x.q("select rules, handbook from core.agents where id = $1", [mine]))[0]).toMatchObject({ rules: "Cite the task ids.", handbook: "" });
+  const handbook = await call(x, made, "self_change", { changes: [{ kind: "rules", agent: "made", text: "You triage mail." }], why: "evidence" });
+  await x.settled(handbook.task);
+  expect(handbook.results[0]).toMatchObject({ kind: "ok" });
+  expect((await x.q("select handbook from core.agents where id = $1", [made]))[0]?.handbook).toBe("You triage mail.");
+  expect((await x.q("select via from core.revisions order by at"))[0]?.via).toBe("agent");
+  // Another agent's rules, a longer text and any other kind are refused before anything is written.
+  for (const [who, changes] of [[made, [{ kind: "rules", agent: "scout", text: "x" }]], [mine, [{ kind: "rules", text: "x".repeat(20_001) }]], [made, [{ kind: "skill", name: "n", text: "x" }]]] as const) {
+    const r = await call(x, who, "self_change", { changes, why: "evidence" });
+    await x.settled(r.task);
+    expect(r.results[0]).toMatchObject({ kind: "refused" });
+  }
+  expect((await x.q("select handbook from core.agents where id = $1", [made]))[0]?.handbook).toBe("You triage mail.");
+});
+
 test("agent grant widening goes to the AI reviewer, not the owner", async () => {
   const { x, box } = await open();
   const agent = await agentWith(x);

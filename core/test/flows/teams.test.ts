@@ -3,6 +3,8 @@ import { z } from "zod";
 import { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { assign, chatTask, close, createTask } from "../../src/work/index.ts";
+import { rebalance } from "../../src/work/rebalance.ts";
+import { until } from "../until.ts";
 import { world, type World } from "../fixture.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 
@@ -120,4 +122,72 @@ test("work given to the team goes to the repo's owner, else the member with cont
   const owners = await x.task(AgentId.parse(tomas), { title: "owner's ask" });
   await x.tx((t) => assign(t, owners, { to: { agent: engineer }, by: system, authority: "owner" }));
   expect(await assignee(x, owners)).toBe(amara);
+}, 60_000);
+
+const engineDeps = (x: World) => ({ engine: x.core.engine, now: () => new Date(), attests: () => false });
+
+test("a task no member can take stays on the address, parked, and the requester is told", async () => {
+  w = await world();
+  const x = w;
+  const settings = createSettings(x.core.store, NO_MODULES);
+  const engineer = await x.agent("engineer", false, "engineering");
+  expect(await saveTeams(settings, x.ws, ENGINEERING({ kenji: { name: "Kenji" }, amara: { name: "Amara" } }))).toMatchObject({ revision: expect.any(String) });
+  await x.q("update core.agents set enabled = false where key in ('kenji', 'amara')");
+  const parked = await x.tx((t) => createTask(t, { title: "Nobody home", assignee: { agent: engineer }, by: system, authority: "owner", route: true }));
+  // It stays on the address and wakes nobody: legacy parked it blocked and never ran the team record.
+  expect(await assignee(x, parked)).toBe(engineer);
+  expect(await x.q("select 1 from core.inputs where task_id = $1", [parked])).toHaveLength(0);
+  const record = String((await x.q("select body from core.comments where task_id = $1 and kind = 'notice'", [parked]))[0]?.body);
+  expect(record).toContain("**Blocked:** no member of team engineering can take this task.");
+  expect(record).toContain("- excluded amara: disabled");
+  expect(record).toContain("- pick: none");
+  // Whoever asked hears it once (here the owner: nobody delegated it).
+  const told = await x.q("select body from events.log where task_id = $1 and kind = 'notice.owner'", [parked]);
+  expect(JSON.stringify(told)).toContain("is blocked: no member of team engineering can take this task");
+  // Re-routing it once a member is enabled places it afresh and runs it.
+  await x.q("update core.agents set enabled = true where key = 'amara'");
+  const amara = String((await agentRow(x, "amara"))?.id);
+  await x.tx((t) => assign(t, parked, { to: { agent: engineer }, by: system, authority: "owner" }));
+  expect(await assignee(x, parked)).toBe(amara);
+}, 60_000);
+
+test("a never-started task on a busy member moves to a free one that scores higher", async () => {
+  w = await world();
+  const x = w;
+  const settings = createSettings(x.core.store, NO_MODULES);
+  const engineer = await x.agent("engineer", false, "engineering");
+  await x.q("insert into core.projects (workspace_id, name, repos) values ($1, 'Product', '{acme/api}')", [x.ws]);
+  const team = (weights: { repo: number; continuity: number; load: number }) => ({ engineering: { template: "engineering.engineer", defaults: { max_parallel: 1 }, routing: { weights }, members: { kenji: { name: "Kenji", repos: ["acme/api"] }, amara: { name: "Amara" } } } });
+  expect(await saveTeams(settings, x.ws, team({ repo: 3, continuity: 1, load: 1 }))).toMatchObject({ revision: expect.any(String) });
+  const kenji = AgentId.parse((await agentRow(x, "kenji"))?.id);
+  const amara = AgentId.parse((await agentRow(x, "amara"))?.id);
+  const release: (() => void)[] = [];
+  x.bodies.set(kenji, async () => {
+    const hold = Promise.withResolvers<void>();
+    release.push(hold.resolve);
+    await hold.promise;
+    return {};
+  });
+  try {
+    // Kenji is busy with a task given straight to him (never moved), and the repo's task lands behind it by the router.
+    const running = await x.tx((t) => createTask(t, { title: "long job", assignee: { agent: kenji }, by: system, authority: "owner" }));
+    await until("kenji runs", async () => release.length === 1);
+    const behind = await x.tx((t) => createTask(t, { title: "Fix acme/api login", assignee: { agent: engineer }, by: system, authority: "owner", route: true }));
+    expect(await assignee(x, behind)).toBe(kenji);
+    // Nothing moves while the repo still scores Kenji higher, or while nobody else is free.
+    expect(await rebalance(x.core.store, engineDeps(x))).toBe(0);
+    // The team's weights change: the repo no longer outweighs his load.
+    expect(await saveTeams(settings, x.ws, team({ repo: 0, continuity: 0, load: 1 }))).toMatchObject({ revision: expect.any(String) });
+    expect(await rebalance(x.core.store, engineDeps(x))).toBe(1);
+    expect(await assignee(x, behind)).toBe(amara);
+    const notes = await x.q("select body from core.comments where task_id = $1 and kind = 'notice' order by at", [behind]);
+    expect(String(notes.at(-1)?.body)).toContain("**Re-routed to amara** (team engineering): it never started and kenji is busy.");
+    expect(await x.q("select member from core.team_routes where task_id = $1", [behind])).toEqual([{ member: amara }]);
+    // Once placed it stays: a second pass moves nothing, and the task given straight to Kenji never moved.
+    expect(await rebalance(x.core.store, engineDeps(x))).toBe(0);
+    expect(await assignee(x, running)).toBe(kenji);
+    await until("amara runs it", async () => (await x.attempts(behind)).length > 0);
+  } finally {
+    for (const r of release) r();
+  }
 }, 60_000);
