@@ -324,6 +324,18 @@ esac
     printf 'Package: linux*\nPin: release o=%s,%s\nPin-Priority: 990\n\n' "$distro" "$pocket"
   done
 } >/etc/apt/preferences.d/52aidenhq-kernel-updates
+# The timer's own view (ops/vm/kernel-updates.sh reads it as its only preferences file): the same 990 lifts, then every origin
+# at -1, so a linux* candidate can only come from the host's own pockets. The 990 rules rank versions but never exclude one, so
+# without the last block a vendor kernel the host does not carry (Liquorix and the like) would still upgrade from its repo at
+# 500. The negative pin is in this file only: the host's own apt keeps 52aidenhq-kernel-updates, so a deliberate
+# `apt-get install` of a vendor kernel is unaffected. The -1 block must stay after the 990 blocks: apt applies the first
+# matching rule, so a catch-all written first would take every version, the host's own included.
+{
+  for pocket in $kernel_pockets; do
+    printf 'Package: linux*\nPin: release o=%s,%s\nPin-Priority: 990\n\n' "$distro" "$pocket"
+  done
+  printf 'Package: linux*\nPin: release *\nPin-Priority: -1\n'
+} >/etc/apt/aidenhq-kernel-updates.preferences
 install -m 0755 "$src/kernel-updates.sh" /usr/local/sbin/aidenhq-kernel-updates
 install -m 0644 "$src/../units/aidenhq-kernel-updates.service" /etc/systemd/system/aidenhq-kernel-updates.service
 install -m 0644 "$src/../units/aidenhq-kernel-updates.timer" /etc/systemd/system/aidenhq-kernel-updates.timer

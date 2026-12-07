@@ -174,12 +174,18 @@ It is idempotent. The Engineer runs it for you after you approve a change.
   lifts the host's own release of `linux*` (its base, `-updates` and `-security` pockets, per distro: Ubuntu by Suite, Debian by
   Codename) above any other repo, `-backports`/`-proposed` and another release of the same Origin (990, below 1000, so a newer
   installed kernel is never downgraded); a kernel published only to `-security` still wins, and every other package stays on
-  the default policy. The timer runs daily
-  (`OnCalendar=04:30`, `Persistent=true`): it refreshes the package lists, runs `apt-get install --only-upgrade` for the
-  installed `linux*` packages, so a kernel published only to the `-updates` pocket arrives without a manual apt run, then
-  `apt-get autoremove --purge`, so a kernel the new one supersedes is pruned (apt's own kernel protection keeps the running and
-  latest kernel; the held vendor pins are untouched). A package the operator has held is left out of the upgrade (apt would
-  otherwise refuse the whole `-y` transaction), so it keeps its version and the rest of the kernel update still lands. Each step
+  the default policy. setup also writes `/etc/apt/aidenhq-kernel-updates.preferences`, the timer's own finer view: the same 990
+  lifts, then `Pin: release *` at `-1`, so a `linux*` candidate can come only from the host's own pockets. The 990 pins rank
+  versions and never exclude one, so that catch-all is what keeps a vendor kernel the operator installed (Liquorix and the
+  like) from upgrading out of its own repo; it is read only by the timer, so the host's own `apt-get install` of a vendor
+  kernel still works. The timer runs daily
+  (`OnCalendar=04:30`, `Persistent=true`): it refreshes the package lists, runs `apt-get install --only-upgrade` (with
+  `--mark-auto`, so an upgraded kernel image stays autoremovable) for the installable `linux*` packages, so a kernel published
+  only to the `-updates` pocket arrives without a manual apt run, then `apt-get autoremove --purge`, so a kernel the new one
+  supersedes is pruned (apt's own kernel protection keeps the running and latest kernel; the held vendor pins are untouched). A
+  package the operator has held, and a vendor-only kernel with no candidate in the timer's view, are left out of the upgrade
+  (apt would otherwise refuse the whole `-y` transaction), so they keep their version and the rest of the kernel update still
+  lands. Each step
   runs whatever the ones before it did and a failure fails the unit; a failed list refresh skips that day's install. It never
   reboots: `Automatic-Reboot` stays `"false"`, and the operator reboots when `/var/run/reboot-required` appears, as before.
   A migrated host keeps both units (the new core has no kernel update of its own).

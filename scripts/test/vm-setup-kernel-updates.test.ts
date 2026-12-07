@@ -15,16 +15,23 @@ const setup = readFileSync(join(repo, "ops/vm/setup.sh"), "utf8");
 const service = readFileSync(join(repo, "ops/units/aidenhq-kernel-updates.service"), "utf8");
 const timer = readFileSync(join(repo, "ops/units/aidenhq-kernel-updates.timer"), "utf8");
 
-// The script with stub apt-get and dpkg-query: apt-get logs its argv (one call per line) and exits what `fails` names;
-// `installed` is the host's linux* packages, each `status:name` or a bare name for an installed `ii ` one: `rc:name` is a
-// kernel `apt remove` left configured only, `hi:name` one held with `apt-mark hold`. So the run's steps, its order, its
-// targets and its failure semantics are all observable without root or a real dpkg database.
-function run(opts: { fails?: string[]; installed?: string[] } = {}) {
+// The script with stub apt-get, dpkg-query and apt-cache: apt-get logs its argv (one call per line) and exits what `fails`
+// names; `installed` is the host's linux* packages, each `status:name` or a bare name for an installed `ii ` one: `rc:name` is
+// a kernel `apt remove` left configured only, `hi:name` one held with `apt-mark hold`. apt-cache answers `policy` for the
+// scoped view: `candidate` names the packages with a linux* candidate there, every other target gets "(none)" (a vendor-only
+// kernel). So the run's steps, its order, its targets and its failure semantics are all observable without root, a real dpkg
+// database or real package mirrors.
+function run(opts: { fails?: string[]; installed?: string[]; candidate?: string[]; policyFails?: boolean } = {}) {
   const fails = opts.fails ?? [];
   const installed = opts.installed ?? ["linux-image-test", "linux-meta", "linux-tools-common"];
+  // Every installed linux* package has a candidate in the scoped view unless the test names the ones that do not.
+  const candidate = opts.candidate ?? installed.map((e) => e.replace(/^[a-z]+:/, ""));
   // dpkg-query's ${db:Status-Abbrev} is three chars (desired, status, error): `ii `, `hi `, `rc `.
   const dpkgLines = installed.map((e) => {
-    const [s, name] = e.includes(":") ? e.split(":") : ["ii", e];
+    // Split at the FIRST colon only: the status prefix, then the package name as dpkg prints it (`linux-libc-dev:amd64`
+    // keeps its architecture, which the target must keep too).
+    const at = e.indexOf(":");
+    const [s, name] = at < 0 ? ["ii", e] : [e.slice(0, at), e.slice(at + 1)];
     return `${s} \t${name}`;
   });
   const dir = mkdtempSync(join(tmpdir(), "kernel-updates-"));
@@ -46,6 +53,23 @@ exit 0
     { mode: 0o755 },
   );
   writeFileSync(join(bin, "dpkg-query"), `#!/usr/bin/env bash\nprintf '%s\\n' ${dpkgLines.map((l) => `'${l}'`).join(" ") || "''"}\n`, { mode: 0o755 });
+  // apt-cache policy, one stanza per requested package: the script asks once, for the installed linux* names, and drops the
+  // ones this stub calls "(none)" — apt-get would refuse the whole install for any such explicit target.
+  writeFileSync(
+    join(bin, "apt-cache"),
+    `#!/usr/bin/env bash
+${opts.policyFails ? "echo 'apt-cache: boom' >&2\nexit 1" : ""}
+# apt-cache prints a Multi-Arch package by its bare name even when asked for linux-x:amd64, as real apt does.
+for p in "$@"; do
+  bare="\${p%%:*}"
+  case " ${candidate.map((c) => c.replace(/:[^:]*$/, "")).join(" ")} " in
+    *" $bare "*) printf '%s:\\n  Installed: 1\\n  Candidate: 2\\n  Version table:\\n' "$bare" ;;
+    *) printf '%s:\\n  Installed: 1\\n  Candidate: (none)\\n  Version table:\\n' "$bare" ;;
+  esac
+done
+`,
+    { mode: 0o755 },
+  );
   const r = spawnSync("bash", [join(repo, "ops/vm/kernel-updates.sh")], {
     encoding: "utf8",
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
@@ -58,7 +82,7 @@ test("one run refreshes the lists, upgrades the installed linux* packages only, 
   assert.equal(r.status, 0, r.out);
   assert.deepEqual(r.calls, [
     "-o DPkg::Lock::Timeout=600 update --error-on=any",
-    "-o DPkg::Lock::Timeout=600 -y --no-remove -o Dpkg::Options::=--force-confold install --only-upgrade linux-image-test linux-meta linux-tools-common",
+    "-o DPkg::Lock::Timeout=600 -o Dir::Etc::preferences=/etc/apt/aidenhq-kernel-updates.preferences -o Dir::Etc::preferencesparts= -y --no-remove --mark-auto -o Dpkg::Options::=--force-confold install --only-upgrade linux-image-test linux-meta linux-tools-common",
     "-o DPkg::Lock::Timeout=600 -y autoremove --purge",
   ]);
   // A package-changing apt call waits out a concurrent run rather than failing the day's work, and a conffile prompt
@@ -79,7 +103,7 @@ test("a failed list refresh skips the install but still prunes, and a failing st
   assert.equal(r.status, 1, r.out);
   assert.deepEqual(r.calls, [
     "-o DPkg::Lock::Timeout=600 update --error-on=any",
-    "-o DPkg::Lock::Timeout=600 -y --no-remove -o Dpkg::Options::=--force-confold install --only-upgrade linux-image-test linux-meta linux-tools-common",
+    "-o DPkg::Lock::Timeout=600 -o Dir::Etc::preferences=/etc/apt/aidenhq-kernel-updates.preferences -o Dir::Etc::preferencesparts= -y --no-remove --mark-auto -o Dpkg::Options::=--force-confold install --only-upgrade linux-image-test linux-meta linux-tools-common",
     "-o DPkg::Lock::Timeout=600 -y autoremove --purge",
   ]);
 
@@ -97,7 +121,7 @@ test("a held linux* package is left out of the upgrade, so it never fails the wh
   assert.equal(r.status, 0, r.out);
   assert.deepEqual(r.calls, [
     "-o DPkg::Lock::Timeout=600 update --error-on=any",
-    "-o DPkg::Lock::Timeout=600 -y --no-remove -o Dpkg::Options::=--force-confold install --only-upgrade linux-image-test linux-meta",
+    "-o DPkg::Lock::Timeout=600 -o Dir::Etc::preferences=/etc/apt/aidenhq-kernel-updates.preferences -o Dir::Etc::preferencesparts= -y --no-remove --mark-auto -o Dpkg::Options::=--force-confold install --only-upgrade linux-image-test linux-meta",
     "-o DPkg::Lock::Timeout=600 -y autoremove --purge",
   ]);
   // Nothing to upgrade is not an error: an apt-get install with no targets would change no kernel and could fail the unit.
@@ -114,12 +138,60 @@ test("a configured-only kernel and a Multi-Arch hold are both read from dpkg sta
   assert.equal(r.status, 0, r.out);
   assert.ok(!r.calls[1].includes("linux-image-7.0.0-40-generic"), r.calls[1]);
   assert.match(r.calls[1], / install --only-upgrade linux-image-test linux-meta$/);
+  assert.ok(r.calls[1].includes("--mark-auto"), "an explicit target must keep APT's automatic-install marks");
+  assert.match(r.calls[1], /-o Dir::Etc::preferences=\/etc\/apt\/aidenhq-kernel-updates\.preferences/);
   // A Multi-Arch hold is read from dpkg's own status, not matched by name against apt-mark: dpkg lists the held package as
   // `linux-libc-dev:amd64` with `hi `, apt-mark would name the bare `linux-libc-dev`, and an exact name match would miss it
   // and ask apt-get to change it (which refuses the whole transaction). The status filter drops it by the `h`.
   const held = run({ installed: ["linux-image-test", "hi:linux-libc-dev:amd64"] });
   assert.equal(held.status, 0, held.out);
   assert.match(held.calls[1], / install --only-upgrade linux-image-test$/);
+});
+
+test("a Multi-Arch kernel target keeps its architecture through the candidate check", () => {
+  // dpkg says `linux-libc-dev:amd64`; apt-cache prints it bare, and the name that reaches apt-get must still be the full
+  // `:amd64` one: taking apt-cache's form would drop the architecture from the upgrade.
+  const r = run({ installed: ["linux-image-test", "ii:linux-libc-dev:amd64"], candidate: ["linux-image-test", "linux-libc-dev"] });
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.calls[1], / install --only-upgrade linux-image-test linux-libc-dev:amd64$/);
+});
+
+test("a vendor-only kernel is not requested, and a failed policy read fails the run", () => {
+  // A kernel the host's distro does not carry (Liquorix and the like, Origin LP-PPA-…) has no 990 version, and the 990 pins
+  // only rank versions; the scoped view's `Pin: release *` at -1 is what leaves it without a candidate. naming it an explicit
+  // target would make apt-get refuse the whole install ("has no installation candidate"), so it is dropped like a held name.
+  const r = run({ installed: ["linux-image-test", "linux-image-liquorix-amd64"], candidate: ["linux-image-test"] });
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.calls[1], / install --only-upgrade linux-image-test$/);
+  assert.ok(!r.calls[1].includes("liquorix"), r.calls[1]);
+  // A host whose only linux* kernel is one the distro does not carry does no install at all, but still prunes.
+  const vendor = run({ installed: ["linux-image-liquorix-amd64"], candidate: [] });
+  assert.equal(vendor.status, 0, vendor.out);
+  assert.deepEqual(vendor.calls, ["-o DPkg::Lock::Timeout=600 update --error-on=any", "-o DPkg::Lock::Timeout=600 -y autoremove --purge"]);
+  assert.match(vendor.out, /no linux\* package has a candidate/);
+  // A failing apt-cache is a broken apt, not "nothing to upgrade": it fails the run (the unit is visible) and the prune runs.
+  const broken = run({ policyFails: true });
+  assert.equal(broken.status, 1, broken.out);
+  assert.match(broken.out, /apt-cache policy failed/);
+  assert.ok(!broken.calls.some((c) => c.includes("install")), broken.calls.join("\n"));
+  assert.match(broken.calls.at(-1)!, / autoremove --purge$/);
+});
+
+test("setup writes the timer's scoped preference, whose catch-all comes after the 990 lifts", () => {
+  // The timer reads this file as its only preferences file, so only the host's own pockets can supply a linux* candidate.
+  assert.match(setup, />\/etc\/apt\/aidenhq-kernel-updates\.preferences$/m);
+  assert.match(script, /^prefs=\/etc\/apt\/aidenhq-kernel-updates\.preferences$/m);
+  assert.match(script, /^scoped=\(-o "Dir::Etc::preferences=\$prefs" -o Dir::Etc::preferencesparts=\)$/m, "the host's preferences.d must not leak into the scoped view");
+  // apt applies the first matching rule: a catch-all before the 990 lifts would take every version, the host's own included.
+  const redirect = setup.indexOf(">/etc/apt/aidenhq-kernel-updates.preferences");
+  assert.ok(redirect > 0, "setup writes the scoped file");
+  const scoped = setup.slice(setup.lastIndexOf("{", redirect), redirect);
+  assert.match(scoped, /Pin: release o=%s,%s\\nPin-Priority: 990/, "the 990 lifts are written");
+  const catchAll = scoped.indexOf("Pin: release *");
+  assert.ok(catchAll > 0, "the scoped file needs its catch-all");
+  assert.ok(scoped.indexOf("Pin-Priority: -1", catchAll) > 0, "the catch-all excludes every other origin from a linux* candidate");
+  // The prune is never run under the scoped view: it looks at what is installed, not at what could be installed.
+  assert.match(script, /^run apt_get -y autoremove --purge$/m);
 });
 
 test("setup installs the script and both units, enables the timer, and keeps the manual reboot", () => {
@@ -143,6 +215,8 @@ test("setup installs the script and both units, enables the timer, and keeps the
   assert.match(setup, /\*\) kernel_pockets="n=\$\{codename\} n=\$\{codename\}-updates n=\$\{codename\}-security" ;;/m);
   assert.match(setup, /^\s*printf 'Package: linux\*\\nPin: release o=%s,%s\\nPin-Priority: 990\\n\\n'/m);
   assert.doesNotMatch(setup, /^Pin-Priority: 10\d\d$/m, "at 1000+ apt would downgrade a newer installed kernel");
+  // The install keeps APT's automatic-install marks and reads the scoped view, so an upgraded kernel image stays autoremovable.
+  assert.match(script, /--mark-auto/);
   assert.match(timer, /^OnCalendar=\*-\*-\* 04:30$/m);
   assert.match(timer, /^Persistent=true$/m);
   assert.match(timer, /^WantedBy=timers\.target$/m);
