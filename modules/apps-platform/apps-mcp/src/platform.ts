@@ -145,21 +145,18 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
 
   /** Could the platform's Docker client reach the daemon just now? Asked only when a failed probe printed no class of its own. */
   const daemonAnswers = (): Promise<boolean> => exec(["version", "--format", "{{.Server.Version}}"], { timeout: 5000 }).then(() => true, () => false);
+  /** The platform-fault reason for a failure that isn't the app's (`probe could not run: <error>`). */
+  const faultReason = (err: unknown) => `probe could not run: ${String(err instanceof Error ? err.message : err).trim().slice(0, 200)}`;
   /**
-   * A docker call the probe needed failed. The probe printed its own class when it ran (a refused connection, no status in
-   * time); nothing printed and no daemon answering means the platform's Docker client is broken: a platform fault, never
-   * the app's. Wording-free on purpose: what decides is the probe's own output and whether the daemon answers.
+   * Whether the platform itself couldn't run a probe. The probe printed its own class when it ran (a refused connection, no
+   * status in time), so only a failure with none of that is the platform's; hosted, the probe reaches the pod with no Docker
+   * call at all, so a hosted failure without a class is the platform's too.
    */
-  const couldNotRun = async (err: unknown): Promise<string | undefined> => {
-    const said = /^PROBE (\S+)$/m.test(probeSignal(err).stdout);
-    return said || (await daemonAnswers()) ? undefined : `probe could not run: ${String(err instanceof Error ? err.message : err).trim().slice(0, 200)}`;
+  const couldNotRun = async (err: unknown): Promise<boolean> => {
+    if (/^PROBE (\S+)$/m.test(probeSignal(err).stdout)) return false;
+    return cfg.kube ? true : !(await daemonAnswers());
   };
 
-  /**
-   * One health probe: healthy or not, and how long it took. A failed probe always records why, as a class from the closed set
-   * (quality.ts probeFailure): a refused connection, a DNS failure, a helper that never started and a timeout no longer read
-   * as the same silent non-answer. Exit 2 keeps `health answered HTTP <status>`, the app's own answer.
-   */
   const probe = async (app: App): Promise<ProbeOutcome> => {
     const started = Date.now();
     let ok = false;
@@ -176,13 +173,11 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
             // The probe's own exit 2 with `HTTP <status>`: the app answered with an error (never app text: a status code only).
             const status = code === 2 ? /^HTTP ([45]\d\d)$/.exec(stdout.trim())?.[1] : undefined;
             if (status) failures.set(app.name, { why: `health answered HTTP ${status}`, appSide: true });
-            else {
-              const f = await couldNotRun(err);
-              if (f) {
-                fault = f; // a failed Docker call, not an app answer: records no `ok = false`
-                failures.set(app.name, { why: f, appSide: false });
-                return undefined;
-              }
+            else if (await couldNotRun(err)) {
+              fault = faultReason(err); // not an app answer: records no `ok = false`
+              failures.set(app.name, { why: fault, appSide: false });
+              return undefined;
+            } else {
               // A refused connection names the port it tried: an app listening elsewhere inside its container is the usual cause.
               const why = probeFailure({ stdout, exit: code, killed });
               failures.set(app.name, { why: why.endsWith("connection-refused") ? `${why} on port ${new URL(app.health.url!).port || 80}: nothing listens there inside the app's container (health.url names the container's port, not \`port:\`)` : why, appSide: false });
@@ -204,13 +199,11 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
         ok = await engine.containersHealthy(app);
       }
     } catch (err) {
-      // The platform's own Docker call failed: a platform fault, never the app's, so `healthy` keeps its last reading and
-      // status reads unknown. A call that failed with the daemon answering is an older failure, kept as it was.
-      fault = await couldNotRun(err);
-      if (fault && app.health.url) {
-        failures.set(app.name, { why: fault, appSide: false });
-        quality.set(app.name, { state: "unknown", why: fault });
-      } else failures.set(app.name, { why: probeFailure({}), appSide: false });
+      // The platform's own call failed: a platform fault, never the app's, so `healthy` keeps its last reading and status reads
+      // unknown. A call that failed with the daemon answering is an older failure, recorded as the class it is.
+      if (await couldNotRun(err)) fault = faultReason(err);
+      failures.set(app.name, { why: fault ?? probeFailure({}), appSide: false });
+      if (fault && app.health.url) quality.set(app.name, { state: "unknown", why: fault });
       log.warn({ app: app.name, err: String(err) }, "health probe failed");
     }
     if (fault) {
