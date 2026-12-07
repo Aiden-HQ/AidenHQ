@@ -355,7 +355,8 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
     aiden,
     { title: "Prepare daily brief", body: "Brief." },
   ]);
-  await l.q("insert into core.apps (workspace_id, name, module, owner, decl) values ($1, 'roadmap', 'apps-platform', 'app-maintainer', '{}')", [l.ws]);
+  await l.q("insert into core.apps (workspace_id, name, module, owner, decl) values ($1, 'roadmap', 'apps-platform', 'app-maintainer', '{}'), ($1, 'ledger', 'apps-platform', 'app-maintainer', '{}')", [l.ws]);
+  await l.q("insert into core.app_access (workspace_id, app, host, default_role) values ($1, 'roadmap', 'roadmap.team.example.com', 'member')", [l.ws]);
   const chat = await agentTask(l, aiden, { title: "chat" });
   await l.settled(chat);
   await l.q("update core.agents set chat_task = $2 where id = $1", [aiden, chat]);
@@ -370,6 +371,7 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
   const access = await say("make ann@x.test an editor of roadmap");
   await say("Don't trigger the daily brief tonight");
   const longer = await say("make bob@x.test an editor of roadmap.example.com");
+  const emailed = await say("give roadmap@x.test member access to the ledger app");
   const huge = await say(`make bob@x.test an editor of roadmap ${"x".repeat(8_001)}`);
   const r = await run(
     l,
@@ -388,6 +390,8 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
     ["fleet_control", { action: "run_routine", routine: "daily brief", quote: "trigger the daily brief tonight" }],
     ["app_request_from_owner", { comment: longer, app: "roadmap" }],
     ["app_request_from_owner", { comment: huge, app: "roadmap" }],
+    ["app_request_from_owner", { comment: emailed, app: "roadmap" }],
+    ["app_request_from_owner", { comment: emailed, app: "ledger" }],
   );
   expect(r.out[0]).toContain('"agent":"chief-of-staff"');
   expect(r.out[1]).toContain("chief-of-staff.daily-brief");
@@ -414,6 +418,9 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
   // A longer host that only starts with the app's name is another app; a message too long to file whole is never cut.
   expect(r.out[10]).toContain("app_not_named");
   expect(r.out[11]).toContain("too_long");
+  // An email's local part is no mention of an app; an app that is not shared has no roles to change.
+  expect(r.out[12]).toContain("app_not_named");
+  expect(r.out[13]).toContain("not_shared");
   expect(filed).toHaveLength(1);
 }, 60_000);
 

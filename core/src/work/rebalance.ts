@@ -47,16 +47,14 @@ async function moveOne(w: W, task: TaskId): Promise<boolean> {
   const { rows } = await w.tx.query(
     `select t.title, t.body, t.parent_id, r.member, m.key as member_key, (select p.due_at from core.pending p where p.workspace_id = r.workspace_id and p.agent_id = r.member and p.task_id = r.task_id) as due_at,
             (select id from core.agents g where g.workspace_id = m.workspace_id and g.key = m.template and g.module = m.module and g.template is null) as template_id
-     ${FROM} where r.workspace_id = $1 and r.task_id = $2 and ${MOVABLE}`,
+     ${FROM} where r.workspace_id = $1 and r.task_id = $2 and ${MOVABLE} for no key update of r, t`,
     [w.ws, task],
   );
+  // The task and its route are locked before the routing locks, the order an assignment takes them in.
   if (!rows[0]) return false;
   const t = Task.parse(rows[0]);
   const ranked = await rank(w.tx, w.ws, t.template_id, { title: t.title, body: t.body, parent: t.parent_id, task });
   if (!ranked) return false;
-  // The scoring took the routing locks; a job that started or a slot that filled while it waited is read again, with the route row locked.
-  const still = await w.tx.query(`select 1 ${FROM} where r.workspace_id = $1 and r.task_id = $2 and ${MOVABLE} for no key update of r, t`, [w.ws, task]);
-  if (!still.rowCount) return false;
   // Only a member with a free slot is somewhere the task can start now.
   const free = new Set((await w.tx.query(`select o.id from core.agents o where o.workspace_id = $1 and o.template = (select template from core.agents where workspace_id = $1 and id = $2) and o.enabled and ${SLOTS("o")} < o.max_parallel`, [w.ws, t.member])).rows.map((x) => String(x.id)));
   const pick = ranked.scored.find((s) => s.id !== t.member && free.has(s.id));

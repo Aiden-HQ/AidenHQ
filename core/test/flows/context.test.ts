@@ -258,6 +258,16 @@ test("thread follows revisions, not clocks", async () => {
   expect(seen[3]?.input.map(content).at(-1)).toBe("message C");
 });
 
+test("an agent's saved rules follow its handbook in the next work item's context", async () => {
+  w = await world();
+  const { agent, seen } = await recorder("ruled");
+  await w.q("update core.agents set rules = 'Always cite the task ids.' where id = $1", [agent]);
+  const task = await w.task(agent);
+  await until("the item runs", async () => (await w.attempts(task)).some((r) => r.state === "done"));
+  const sent = text(seen[0] as Request);
+  expect(sent.indexOf("Always cite the task ids.")).toBeGreaterThan(sent.indexOf("Find the facts the owner asks for"));
+});
+
 test("replay renders the same bytes", async () => {
   const calls: unknown[] = [];
   const executor: Executor = { execute: async (c) => (calls.push(c.args), { outcome: "delivered", result: {} }) };

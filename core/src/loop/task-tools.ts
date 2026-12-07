@@ -253,8 +253,8 @@ async function deliver(w: W, words: { id: string; author: Actor; body: string },
 }
 
 // Whether the owner's words name an app (its name or host) as a word of their own, never inside a longer name.
-// A name followed by a dot and another label is a longer host, never this name.
-const namesApp = (words: string, name: string) => new RegExp(`(^|[^a-z0-9.-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9-]|\\.[a-z0-9])`, "i").test(words);
+// A name followed by a dot and another label is a longer host, and one beside an @ is part of an email address: never this name.
+const namesApp = (words: string, name: string) => new RegExp(`(^|[^a-z0-9.@-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9@-]|\\.[a-z0-9])`, "i").test(words);
 
 // One agent's part of one owner task at a time: two runs looking for it at once find, or make, the same one.
 const onePart = (w: W, parent: TaskId, agent: AgentId) => w.tx.query("select pg_advisory_xact_lock(hashtext('core.part:' || $1 || ':' || $2))", [parent, agent]);
@@ -696,6 +696,8 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
           );
           const app = z.object({ name: z.string(), host: z.string().nullable() }).optional().parse(apps[0]);
           if (!app) return refused("unknown_app", `no app ${p.app}`);
+          // An app that is not shared has no people roles to change: the request would only wait for a refusal.
+          if (!app.host) return refused("not_shared", `${p.app} isn't a shared app, so it has no people or roles to change: share it first`);
           // The owner's words name the app by name or host, so what they say about one app is never filed against another.
           if (!namesApp(words.body, app.name) && !(app.host && namesApp(words.body, app.host))) return refused("app_not_named", `the owner's message doesn't name ${p.app}: ask them which app`);
           const owner = z.string().optional().parse((await w.tx.query("select email from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null order by id limit 1", [ws])).rows[0]?.email);

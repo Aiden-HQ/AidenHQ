@@ -559,6 +559,8 @@ export const reopen = (w: W, task: TaskId, b: { by: Actor; authority: Authority 
 export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; authority: Authority }) {
   // A reassignment ends the router's placement (or its parking); routing to a team's address makes a new one. The routing locks
   // come before the route row's, the order the rebalance takes them in.
+  // The task's own lock first: its route and its assignee change under one lock, so a concurrent assignment never leaves a stale route.
+  await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
   const ended = () => w.tx.query("delete from core.team_routes where workspace_id = $1 and task_id = $2", [w.ws, task]);
   if (!("agent" in b.to)) {
     await ended();
