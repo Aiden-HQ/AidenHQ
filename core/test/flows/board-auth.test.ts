@@ -295,9 +295,6 @@ test("a committed switch to OIDC closes backup codes before the view catches up"
   // Nor is a password member added: they could never enrol or sign in.
   const added = await b.post("/api/people", cookie, { email: "sam@example.com", name: "Sam", password: "another long password" });
   expect([added.status, (await added.json()).code]).toEqual([403, "oidc_only"]);
-  // Nor is the owner role handed to another account: the provider's subject is bound to the owner.
-  const handover = await b.post(`/api/people/${crypto.randomUUID()}`, cookie, { role: "owner" });
-  expect([handover.status, (await handover.json()).code]).toEqual([403, "oidc_only"]);
 });
 
 test("an existing OIDC owner signs in", async () => {
@@ -609,18 +606,12 @@ test("the owner disables and re-enables a member, and can't disable themselves",
   expect((await b.post(`/api/people/${m.id}`, m.theirs, { disabled: true })).status).toBe(403);
 });
 
-test("making a member the owner hands the one owner role over", async () => {
+test("a person the owner demoted from owner can't change anyone", async () => {
   const b = await setup();
   const m = await member(b);
-  expect((await b.post(`/api/people/${m.id}`, m.owned, { role: "owner" })).status).toBe(200);
-  const roles = (await b.w.core.store.pool.query("select email, role from core.users order by email")).rows.map((r) => [r.email, r.role]);
-  expect(roles).toEqual([[owner.email, "member"], [m.who.email, "owner"]]);
-  // The old owner is a member now: the board is no longer theirs.
-  expect((await b.at("/api/people", { headers: { cookie: m.owned } })).status).toBe(403);
-  expect((await b.at("/api/people", { headers: { cookie: m.theirs } })).status).toBe(200);
-  // The demoted caller can no longer change anyone, even with a request the gate admitted before the handover.
-  const stale = await b.w.core.store.pool.query("select id from core.users where role = 'member'");
-  const r = await authRoutesOf(b, "POST", "/api/people/:id").handle({ ws: b.w.ws, user: stale.rows[0].id, via: "board", input: { disabled: true }, params: { id: m.id }, req: new Request("http://board.test/") });
+  // A request the gate admitted before the caller stopped being the owner is refused inside the change.
+  await b.w.db.owner.tx((tx) => tx.query("update core.users set role = 'member' where email = $1", [owner.email]));
+  const r = await authRoutesOf(b, "POST", "/api/people/:id").handle({ ws: b.w.ws, user: b.user, via: "board", input: { disabled: true }, params: { id: m.id }, req: new Request("http://board.test/") });
   expect(r).toMatchObject({ code: "not_owner" });
 });
 
@@ -640,7 +631,7 @@ test("an invitation link is one person's, once, and expires", async () => {
   const people = (await b.w.core.store.pool.query("select email, role from core.users order by email")).rows.map((r) => [r.email, r.role]);
   expect(people).toContainEqual(["pat@example.com", "member"]);
   // Spent: the address has its account.
-  expect((await b.post("/api/invites/accept", "", pat)).status).toBe(422);
+  expect(await (await b.post("/api/invites/accept", "", pat)).json()).toMatchObject({ code: "email_taken" });
   expect((await b.post("/api/invites/accept", "", { ...pat, code: `${code}x` })).status).toBe(422);
   const old = b.w.core.identity.invite(b.w.ws, "late@example.com", Date.now() - 4 * 86_400_000);
   if ("kind" in old) throw new Error(old.why);

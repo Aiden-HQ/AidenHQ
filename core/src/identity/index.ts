@@ -202,7 +202,9 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     async acceptInvite(ws: WorkspaceId, code: string, b: { name: string; password: string }, now = Date.now()): Promise<UserId | Refusal> {
       const claim = invites.read(code);
       if (!claim || claim.workspace !== ws || claim.until < now) return refuse("invalid_invite", "this invitation is wrong or has expired");
-      return this.signUp(claim.workspace, { email: claim.email, ...b }, "member");
+      // A spent invitation is refused before any password hashing, and the hashing shares sign-in's bound.
+      if (await exists(claim.email)) return refuse("email_taken", "that email already has an account");
+      return bounded(async () => this.signUp(claim.workspace, { email: claim.email, ...b }, "member"));
     },
 
     // Starts enrolment; the first signIn with a code from this authenticator confirms it. Refused once one is confirmed.

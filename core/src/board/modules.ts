@@ -2,7 +2,7 @@
 // once, with Undo); an install fetches the listed module at its pinned sha first. The module host starts or stops a
 // module from the `module.changed` event, never from here.
 import { z } from "zod";
-import { refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import { PIN_URL, refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { browse, fetchListed, KERNEL_DIGEST, marketplacesOf, resolveRef, type FetchOpts, type Marketplace, type Registry } from "../modhost/index.ts";
 import { urlProblem, type Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
@@ -100,7 +100,7 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       async handle(ctx): Promise<unknown> {
         if (!ctx.user) return noOwner;
         const bad = urlProblem(ctx.input.url);
-        if (bad || !ctx.input.url) return refuse("invalid", `url: ${bad ?? "an address starting https://"}`);
+        if (bad || !PIN_URL.test(ctx.input.url)) return refuse("invalid", `url: ${bad ?? "an address starting https://"}`);
         const got = await resolveRef(d.fetch, ctx.input.url, ctx.input.ref);
         return "refused" in got ? refuse("fetch_refused", got.refused) : got;
       },

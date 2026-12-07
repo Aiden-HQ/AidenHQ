@@ -77,6 +77,10 @@ test("an answer names the wait it answers, and one the task has moved past is re
   // A wait that isn't the task's is refused and nothing is posted.
   expect(await answer("w:some-earlier-ask")).toMatchObject({ status: 409, body: { code: "stale" } });
   expect((await x.q("select count(*)::int as n from core.comments where task_id = $1 and body = 'Acme'", [task]))[0].n).toBe(0);
+  // A wait of another kind (an approval's, a delivery's) can't be answered by a comment.
+  await x.q("update core.tasks set waiting_on = jsonb_set(waiting_on, '{kind}', '\"delivery\"') where id = $1", [task]);
+  expect((await answer(need?.wait)).status).toBe(409);
+  await x.q("update core.tasks set waiting_on = jsonb_set(waiting_on, '{kind}', '\"reply\"') where id = $1", [task]);
   expect((await answer(need?.wait)).status).toBe(200);
   await x.settled(task);
   // Answered: the same answer sent again (another tab) is refused, not applied twice.

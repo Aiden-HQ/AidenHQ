@@ -200,26 +200,19 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       auth: "session",
       input: PersonChange,
       output: Ok,
-      // Owner only (the gate admits no other role). The workspace has one owner, so `role: owner` hands that role to the
-      // member and makes the caller a member; a disabled account holds no session, device or pairing.
+      // Owner only. A disabled account holds no session, device or pairing; the workspace's one owner can't be disabled.
+      // (There is no role change: the workspace has exactly one owner, and handing that over needs its own design.)
       handle: async ({ ws, user, params, input }) => {
         if (!user) return refuse("not_owner", "sign in");
         const id = z.uuid().safeParse(params.id);
         if (!id.success) return refuse("not_found", "no such person");
-        if (input.role === "owner" && (await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         return d.store.tx(async (tx) => {
-          // The gate checked the caller before this transaction: lock and check again, so a concurrent handover can't leave a demoted caller acting.
+          // The gate checked the caller before this transaction: lock and check again.
           if (!(await tx.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null for update", [ws, user])).rowCount) return refuse("not_owner", "sign in as the owner");
-          const { rows } = await tx.query("select role, disabled_at is not null as disabled from core.users where workspace_id = $1 and id = $2 for update", [ws, id.data]);
-          const who = rows[0];
-          if (!who) return refuse("not_found", "no such person");
-          if (input.disabled !== undefined && who.role === "owner") return refuse("forbidden", "the owner can't be disabled");
-          if (input.role === "owner" && who.role !== "owner") {
-            if (who.disabled || input.disabled) return refuse("forbidden", "a disabled account can't become the owner");
-            await tx.query("update core.users set role = 'member', updated_at = now() where workspace_id = $1 and id = $2", [ws, user]);
-            await tx.query("update core.users set role = 'owner', updated_at = now() where workspace_id = $1 and id = $2", [ws, id.data]);
-          } else if (input.role === "member" && who.role === "owner") return refuse("forbidden", "the owner role moves by making another member the owner");
-          if (input.disabled !== undefined) await tx.query("update core.users set disabled_at = case when $3 then coalesce(disabled_at, now()) end, updated_at = now() where workspace_id = $1 and id = $2", [ws, id.data, input.disabled]);
+          const { rows } = await tx.query("select role from core.users where workspace_id = $1 and id = $2 for update", [ws, id.data]);
+          if (!rows[0]) return refuse("not_found", "no such person");
+          if (rows[0].role === "owner") return refuse("forbidden", "the owner can't be disabled");
+          await tx.query("update core.users set disabled_at = case when $3 then coalesce(disabled_at, now()) end, updated_at = now() where workspace_id = $1 and id = $2", [ws, id.data, input.disabled]);
           return { ok: true as const };
         });
       },

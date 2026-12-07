@@ -147,7 +147,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           if (!t) return notFound("task");
           // An answer names the wait it answers; one the task has moved past (answered, replaced) is refused, not applied.
           if (ctx.input.wait !== undefined) {
-            const on = await tx.query("select waiting_on->>'wait' as wait from core.tasks where workspace_id = $1 and id = $2 for no key update", [ctx.ws, t.id]);
+            const on = await tx.query("select waiting_on->>'wait' as wait from core.tasks where workspace_id = $1 and id = $2 and waiting_on->>'kind' = 'reply' and waiting_on->'requester'->>'kind' = 'owner' for no key update", [ctx.ws, t.id]);
             if (on.rows[0]?.wait !== ctx.input.wait) return refuse("stale", "this question was already answered or replaced");
           }
           return { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by }) };

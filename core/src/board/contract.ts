@@ -36,8 +36,8 @@ export const People = z.object({ people: z.array(Person) });
 // A second person, as a member: they enrol an authenticator, then sign in with the password and its code.
 export const PersonAdd = z.object({ email: z.string().max(320), name: z.string().trim().min(1).max(100), password: z.string().max(1024) });
 export const PersonAdded = z.object({ id: z.string() });
-/** `role: owner` hands the workspace's one owner role to this member (the caller becomes a member); `disabled` ends or restores their access. */
-export const PersonChange = z.object({ role: z.enum(["owner", "member"]).optional(), disabled: z.boolean().optional() }).refine((v) => v.role !== undefined || v.disabled !== undefined, "role or disabled");
+/** Ends (or restores) a member's access. */
+export const PersonChange = z.object({ disabled: z.boolean() });
 /** An invitation for one address: a link the owner passes on, which that person opens to choose their name and password, once, before it expires. */
 export const InviteCreate = z.object({ email: z.string().max(320) });
 export const Invite = z.object({ link: z.string(), expires: z.string() });
