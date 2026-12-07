@@ -45,7 +45,7 @@ agents:
         - pr_open
         - pr_update
         - pr_state
-        # A new app's repository, with the app starter as its first commit.
+        # A new app's repository (a private repo with a README; the app's own code is its first change).
         - repo_create
       # Repos of org `local` (no GitHub): its own change requests, merged once their check passed (the merge is AI-reviewed).
       codehost_local?:

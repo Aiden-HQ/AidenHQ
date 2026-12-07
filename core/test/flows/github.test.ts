@@ -23,9 +23,9 @@ test("every tool is described, every write declares a checked send, and a Mainta
   const rows = await g.h.q("select tool, access, sends from core.tools where connection = $1", [CONN]);
   expect(rows.map((r) => r.tool)).toEqual(expect.arrayContaining(["github_issue_read", "github_wait", "pr_merge"]));
   for (const r of rows) if (r.access !== "read") expect((r.sends as { verify?: unknown }).verify).toBeDefined();
-  // Only the irreversible ones are AI-reviewed; the merge and the repair are gated by their own rules, and the rest go with no review.
+  // Only the irreversible ones are AI-reviewed; the merge, the repair and the setup PR are gated by their own rules, and the rest go with no review.
   const reviewed = await g.h.q("select tool, review from core.tools where connection = $1 and access = 'destructive' and review <> 'none' order by tool", [CONN]);
-  expect(reviewed.map((r) => `${String(r.tool)}:${String(r.review)}`)).toEqual(["branch_delete:ai", "github_release_graduate:ai", "github_rerun_failed:ai", expect.stringMatching(/^pr_apply_repair:/), expect.stringMatching(/^pr_merge:/), "pr_rerun:ai", "pr_update_branch:ai"]);
+  expect(reviewed.map((r) => `${String(r.tool)}:${String(r.review)}`)).toEqual(["branch_delete:ai", "github_release_graduate:ai", "github_rerun_failed:ai", expect.stringMatching(/^pr_apply_repair:/), expect.stringMatching(/^pr_merge:/), "pr_rerun:ai", expect.stringMatching(/^pr_setup:/), "pr_update_branch:ai"]);
   expect(await g.call("github_repo_file", { repo: "acme/api", path: "README.md" })).toMatchObject({ kind: expect.stringMatching(/failed|refused/) });
   expect(await g.call("github_issue_label", { repo: "acme/api", number: 1, action: "add" })).toMatchObject({ kind: "refused", why: expect.stringContaining("maintainer_repos") });
   expect(g.vendor.seen).toHaveLength(0);
@@ -93,6 +93,27 @@ test("a review is a comment, signed and pinned to the head commit read before re
   const [review] = writes(g);
   expect(path(review!)).toBe("/repos/acme/api/pulls/7/reviews");
   expect(json(review)).toEqual({ event: "COMMENT", commit_id: SHA, body: `One nit.\n\n${SIGNATURE}`, comments: [{ path: "a.ts", line: 3, side: "RIGHT", body: "rename" }] });
+}, 60_000);
+
+test("a review posts on a merged pull request (a backtest) and is refused on one closed unmerged; a merged PR's read gives its base", async () => {
+  g = await githubWorld();
+  const PARENT = "d".repeat(40);
+  const MERGE = "c".repeat(40);
+  let state: Record<string, unknown> = { state: "closed", merged: true, head: { sha: SHA } };
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: { ...state, merge_commit_sha: MERGE, base: { ref: "main" } } };
+    if (p === `/repos/acme/api/commits/${MERGE}`) return { status: 200, body: { sha: MERGE, parents: [{ sha: PARENT }, { sha: "e".repeat(40) }] } };
+    if (p === "/repos/acme/api/issues/7") return { status: 200, body: { number: 7, html_url: "https://github.com/acme/api/pull/7", repository_url: "x", title: "Fix", state: "closed", labels: [], created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-02T10:00:00Z", comments: 0, pull_request: {} } };
+    if (r.method === "GET") return { status: 200, body: p.endsWith("/check-runs") ? { check_runs: [] } : p.endsWith("/status") ? { statuses: [] } : [] };
+    return { status: 200, body: { id: 1, html_url: "u", state: "COMMENTED" } };
+  };
+  expect(await g.call("github_issue_read", { url: "acme/api#7" })).toMatchObject({ kind: "ok", result: { pull_request: { merged: true, merge_commit_sha: MERGE, merge_parent: PARENT } } });
+  expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: "Backtest.", commit_id: SHA })).toMatchObject({ kind: "ok" });
+  expect(path(writes(g)[0]!)).toBe("/repos/acme/api/pulls/7/reviews");
+  state = { state: "closed", merged: false, head: { sha: SHA } };
+  expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: "Too late.", commit_id: SHA })).toMatchObject({ kind: "refused", why: expect.stringContaining("isn't open or merged") });
+  expect(writes(g)).toHaveLength(1);
 }, 60_000);
 
 test("instance details are taken out of a review's text, its line comments and a thread reply before they are signed and sent", async () => {

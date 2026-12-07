@@ -2,7 +2,7 @@
 // finds updates, has the installed reviewer read each one and asks the updater to run only an approved one. The updater never calls
 // the kernel; the kernel never runs a host command.
 import { z } from "zod";
-import { compareCore, inNightWindow } from "../updater/index.ts";
+import { NIGHT_RETRIES, compareCore, inNightWindow, retryDue } from "../updater/index.ts";
 import { HostResult, type HostConfig, type UpdaterClient } from "../settings/index.ts";
 import type { DeployPort } from "../loop/index.ts";
 import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
@@ -21,6 +21,9 @@ const UpdaterStatus = z.object({
   available: Available.nullable(),
   config: HostResult.nullable(),
   phase: z.string(),
+  // The release whose last run failed here, and the pull-only retry the night re-files it by: absent from an older updater's answer.
+  failed: z.string().nullable().default(null),
+  retry: z.object({ release: z.string(), attempts: z.number(), after: z.string() }).nullable().default(null),
   last_run: z.object({ phases: z.record(z.string(), z.number()), error: z.string().optional() }),
   disk: z.object({ free: z.number(), reserve: z.number() }),
   alerts: z.array(Alert),
@@ -30,7 +33,7 @@ type UpdaterStatus = z.infer<typeof UpdaterStatus>;
 export type FullClient = UpdaterClient & {
   state(): Promise<UpdaterStatus>;
   check(): Promise<UpdaterStatus>;
-  update(o: { release?: string; force?: boolean; review: { manifest_sha256: string; verdict: "approved" } }): Promise<{ started: string } | { refused: string }>;
+  update(o: { release?: string; force?: boolean; nightly?: boolean; review: { manifest_sha256: string; verdict: "approved" } }): Promise<{ started: string } | { refused: string }>;
   ack(ids: string[]): Promise<void>;
 };
 
@@ -92,6 +95,10 @@ export const socketCall = (path: string) => async (method: string, route: string
   return { status: res.status, body: (await res.json().catch(() => null)) as unknown };
 };
 
+/** The repository the product is built and deployed from: the compare links the update review reads and the `deploy.settled` event's `repo`. */
+export const PRODUCT_REPO = "Aiden-HQ/AidenHQ";
+export type Deployed = { release: string; product: string; previous: string | null; at: Date; repo: string };
+
 const HOUR_MS = 3_600_000;
 const POLL_MS = 60_000;
 
@@ -101,6 +108,8 @@ type UpdateLoopDeps = {
   owner: OwnerNotice;
   /** A stopped service, told to the fleet's operator (the `host.alert` event the monitoring module files a task from); answers whether a subscriber will file it. */
   host: { alert(id: string, text: string, core: boolean): Promise<boolean> };
+  /** A release that is running, settled and healthy, told to the fleet as the `deploy.settled` event (once per release: a repeat is a no-op). */
+  deployed(e: Deployed): Promise<void>;
   refusals: Refusals;
   autoUpdate(): boolean;
   timezone(): string;
@@ -115,7 +124,7 @@ type UpdateLoopDeps = {
 export function createUpdateLoop(d: UpdateLoopDeps) {
   const refused = new Set<string>();
   let lastCheck = Number.NEGATIVE_INFINITY;
-  const link = (running: string | null, kernel: string) => (running ? `https://github.com/Aiden-HQ/AidenHQ/compare/${running}...${kernel}` : `https://github.com/Aiden-HQ/AidenHQ/commit/${kernel}`);
+  const link = (running: string | null, kernel: string) => (running ? `https://github.com/${PRODUCT_REPO}/compare/${running}...${kernel}` : `https://github.com/${PRODUCT_REPO}/commit/${kernel}`);
   // A refusal the running release already superseded is not offered again: retrying it would only be refused as a downgrade.
   const current = (r: RefusedUpdate | undefined, s: UpdaterStatus) => (r && s.running && compareCore(r.release, s.running) <= 0 ? undefined : r);
 
@@ -143,6 +152,14 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     // (or Update now) re-runs that refusal through the review with the owner's own attribution (never a bypass), and only that one.
     if (!asked && (refused.has(digest) || (await d.refusals.has(digest)))) return `${a.release} was refused by the review`;
     if (!now && !asked && !(d.autoUpdate() && inNightWindow(d.now(), d.timezone()))) return "waiting for the night window";
+    // The night re-files on its own only a release that failed at the image pull with nothing switched, once its backoff has
+    // passed and while it is under the cap: any other failure, and one past the cap, waits for Update now. Update now is the
+    // owner's own request and never consults this.
+    if (!now && !asked && s.failed === a.release) {
+      if (s.retry?.release !== a.release) return `${a.release} waits for Update now: its last attempt here failed`;
+      if (s.retry.attempts >= NIGHT_RETRIES) return `${a.release} failed at the image pull ${s.retry.attempts} times: waiting for Update now`;
+      if (!retryDue(s.retry, d.now())) return "waiting for the retry backoff";
+    }
     const verdict = await reviewUpdate(d.review, d.owner, { release: a.release, manifestSha256: digest, compareUrl: link(s.running_kernel, kernel), running: { release: s.running ?? "none", kernel: s.running_kernel ?? "none" }, kernel, ...(a.manifest ? { manifest: a.manifest } : {}), ...(asked ? { ownerRequested: true } : {}) }, d.refusals);
     if (verdict !== "approved") {
       refused.add(digest);
@@ -150,7 +167,9 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     }
     // The owner may have turned automatic updates off, or the night ended, while the review ran: only "Update now" bypasses them.
     if (!now && !asked && !(d.autoUpdate() && inNightWindow(d.now(), d.timezone()))) return "waiting for the night window";
-    const r = await d.client.update({ release: a.release, review: { manifest_sha256: digest, verdict: "approved" } });
+    // `nightly` is the updater's own gate for an older kernel: the night's filing can be refused before its backoff or at the
+    // cap; Update now (`false`) always starts it.
+    const r = await d.client.update({ release: a.release, nightly: !now && !asked, review: { manifest_sha256: digest, verdict: "approved" } });
     // The owner's request settled the refusal: Settings offers no Retry for a release the updater has started.
     if ("started" in r) await d.refusals.clear?.(digest);
     return "started" in r ? `updating to ${r.started}` : `the updater did not start ${a.release}: ${r.refused}`;
@@ -161,6 +180,8 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     async tick(): Promise<void> {
       let s = await d.client.state();
       await alerts(s);
+      // The same test `deployPort` calls healthy; a failed or still-starting update says nothing.
+      if (s.phase === "good" && s.settled && s.running && s.running_kernel) await d.deployed({ release: s.running, product: s.running_kernel, previous: s.previous, at: d.now(), repo: PRODUCT_REPO });
       const t = d.now().getTime();
       if (t - lastCheck >= HOUR_MS) {
         lastCheck = t;

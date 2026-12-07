@@ -134,7 +134,8 @@ async function originOf(ctx: HostApi): Promise<string> {
   return `instance=${id(`aidenhq-instance:${r.ws}`)} agent=${id(`aidenhq-agent:${r.agent}`)}`;
 }
 
-const MAX_LINK = 7000;
+// Room for the link and a line about it inside one owner notice (core notices hold 4,000 characters).
+const MAX_LINK = 3500;
 const TRIM_NOTE = "\n\n[trimmed to fit a link]";
 
 function issueLink(repo: string, a: Report, terms: string[]): { url: string; trimmed: boolean } {

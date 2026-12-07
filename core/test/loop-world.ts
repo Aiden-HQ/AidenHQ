@@ -7,6 +7,8 @@ import type { Executor, ReviewHook, SendGate, ToolPorts, ToolResult } from "../s
 import { answer, fakeServer, fnCall, type Reply } from "./fake-openrouter.ts";
 import { world, type World } from "./fixture.ts";
 
+// An agent's calls go out on its routing session, or a fresh one the loop moved it to (`aidenhq:<agent>:<attempt>:<n>`).
+const ofAgent = (session: string, agent: string) => session === `aidenhq:${agent}` || session.startsWith(`aidenhq:${agent}:`);
 const CommentRow = z.object({ body: z.string(), kind: z.string(), author: z.looseObject({ kind: z.string() }) });
 
 // A running core whose agents run on the real loop, against a scripted OpenRouter.
@@ -57,6 +59,7 @@ export async function loopWorld(
     models,
     prompts: loadPrompts(PROMPTS_DIR),
     skills: () => o.skills ?? new Map(),
+    guides: () => new Map(),
     facts: () => ({ ownerName: "Owner", timezone: "Asia/Dubai", timeFormat: "12h", agentsOrgs: [] }),
     modules: () => [],
     attests: (c) => c === "attesting",
@@ -74,7 +77,7 @@ export async function loopWorld(
     read: async (_ref, c) => (o.reads ? o.reads(c) : { kind: "ok", result: `read ${c.connection}.${c.tool}` }),
   };
   const w = await world({
-    loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}) } } : {}) }),
+    loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), guides: () => new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}) } } : {}) }),
     tools,
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),
@@ -97,7 +100,7 @@ export async function loopWorld(
       await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4) on conflict do nothing", [w.ws, agent, connection, tool]);
     },
     comments: async (task: TaskId) => z.array(CommentRow).parse(await w.q("select body, kind, author from core.comments where task_id = $1 order by at, id", [task])),
-    bodies: (agent?: AgentId) => or.requests.filter((r) => r.path === "/responses" && (!agent || r.headers.get("x-session-id") === `aidenhq:${agent}`)).map((r) => r.body),
+    bodies: (agent?: AgentId) => or.requests.filter((r) => r.path === "/responses" && (!agent || ofAgent(r.headers.get("x-session-id") ?? "", agent))).map((r) => r.body),
     async close() {
       models.close();
       await close();

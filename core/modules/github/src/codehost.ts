@@ -20,6 +20,8 @@ import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 const SHA = /^[0-9a-f]{40}$/;
 const MARK = /^AidenHQ-Merge: [0-9a-f-]{36}$/;
 const repoArg = z.string().min(3).max(201).describe("owner/repo");
+// A repository exactly as GitHub names it (no trailing slash or extra segment): what a creation or setting change is checked and sent for.
+const plainRepo = z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/).describe("owner/repo");
 const number = z.number().int().min(1).max(9_999_999_999);
 // A branch name GitHub takes: no spaces, no `..`, no leading `-` or `/`.
 const branchArg = z.string().min(1).max(255).regex(/^(?!-|\/)(?!.*\.\.)[^\s~^:?*[\\]+$/, "a branch name");
@@ -356,6 +358,31 @@ export const codehostReads: Record<string, Read> = {
 };
 
 export const codehostWrites: Record<string, Write> = {
+  repo_create: write(
+    "Create a private repository, with a README, in an organization of the install: where the owner's Claude's new app's code goes (propose_module). It changes no code, settings or access elsewhere.",
+    z.object({ repo: plainRepo }),
+    async (a) => {
+      const { owner, name } = splitRepo(a.repo);
+      return { requests: [request("POST", `/orgs/${owner}/repos`, { name, private: true, auto_init: true })] };
+    },
+    async (a, { ctx }) => {
+      // Never the instance repo, and only an organization of the install's own (the kernel's check, as a push's).
+      await publishable(ctx, a.repo);
+      return a;
+    },
+  ),
+  repo_settings: write(
+    "Opt a repository in to deleting merged pull requests' branches (the fleet's own repositories are: Ship's branch sweep reads it).",
+    z.object({ repo: plainRepo }),
+    async (a) => {
+      const { owner, name } = splitRepo(a.repo);
+      return { requests: [request("PATCH", `/repos/${owner}/${name}`, { delete_branch_on_merge: true })] };
+    },
+    async (a, { ctx }) => {
+      await publishable(ctx, a.repo);
+      return a;
+    },
+  ),
   pr_open: write(
     "Open a pull request, signed by you, from a branch of the same repository (agent/<task number>/<topic>, already pushed with code.push) into its default branch, or `base`. Returns GitHub's PR (number, html_url). Once GitHub confirms it, this task is the PR's owner, so later pushes onto the branch land.",
     openInput,

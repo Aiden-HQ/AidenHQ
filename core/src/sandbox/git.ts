@@ -18,6 +18,8 @@ export type GitCache = {
   // Whether a commit is on one of the repo's own branches: a commit fetched only by its sha (a fork's PR head) is not.
   reachable(repo: string, sha: string): Promise<boolean>;
   readFile(repo: string, sha: string, path: string): Promise<Buffer | undefined>;
+  // A commit's full message (the cache holds it), or undefined.
+  message(repo: string, sha: string): Promise<string | undefined>;
   // Every entry under the folder `dir` at `sha` (fetched first if the cache lacks it), with its path inside `dir`, its
   // git mode, and its size and bytes when it is a regular file; undefined when the commit has no such folder. Past
   // `maxBytes` of files in all, no bytes are read.
@@ -55,6 +57,9 @@ export type GitCache = {
   // text, mode 100644): the same inputs always give the same commit (author and committer `who`, dated one second after
   // `base`).
   commitFolder(repo: string, base: string, dir: string, files: Record<string, string>, message: string, who: { name: string; email: string }): Promise<string>;
+  // One commit on `base` whose tree is base's with each edit applied: a path to its new text (mode 100644), or to null to remove
+  // it. Deterministic like `commitFolder` (author and committer `who`, dated one second after `base`).
+  commitEdits(repo: string, base: string, edits: Record<string, string | null>, message: string, who: { name: string; email: string }): Promise<string>;
   // `notAfter`: a push still queued then is not started (rejected, nothing sent). `gate`: run inside the repo's queue just
   // before git; a reason refuses the push with nothing sent.
   push(repo: string, sha: string, branch: string, token: string, expected: string | null, notAfter: number, gate?: () => Promise<string | undefined>): Promise<"pushed" | { refused: string } | { rejected: string } | { lost: string }>;
@@ -231,8 +236,9 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
     async tree(repo, sha, dir, maxBytes) {
       if (!SHA.test(sha) || dir.startsWith("-") || dir.startsWith("/") || dir.split("/").includes("..")) return undefined;
       if (!(await has(repo, sha))) await fetchRepo(repo, sha);
-      const prefix = `${dir.replace(/\/+$/, "")}/`;
-      const listed = await git(repo, ["--literal-pathspecs", "ls-tree", "-r", "-l", "-z", "--full-tree", sha, "--", prefix]);
+      // `dir` "" is the whole tree.
+      const prefix = dir === "" ? "" : `${dir.replace(/\/+$/, "")}/`;
+      const listed = await git(repo, ["--literal-pathspecs", "ls-tree", "-r", "-l", "-z", "--full-tree", sha, ...(prefix ? ["--", prefix] : [])]);
       if (listed.code !== 0) throw new Error(`git ls-tree on ${repo} failed: ${listed.err.trim().slice(0, 300)}`);
       const lines = listed.out.toString("utf8").split("\0").filter(Boolean);
       if (!lines.length) return undefined;
@@ -411,6 +417,36 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
           rmSync(d, { recursive: true, force: true });
         }
       }),
+    commitEdits: (repo, base, edits, message, who) =>
+      serial(repo, async () => {
+        if (!SHA.test(base)) throw new Error("not a commit");
+        const d = mkdtempSync(join(tmp, "e-"));
+        try {
+          const index = { GIT_INDEX_FILE: join(d, "index") };
+          await ok(repo, ["read-tree", base], undefined, index);
+          const sorted = Object.entries(edits).sort(([a], [b]) => (a < b ? -1 : 1));
+          // Removals first, so a directory replaced by a file of its name (or the other way) never collides in the index.
+          for (const [path] of sorted.filter(([, text]) => text === null)) await ok(repo, ["rm", "-q", "--cached", "--ignore-unmatch", "--", path], undefined, index);
+          for (const [path, text] of sorted) {
+            if (text === null) continue;
+            // An existing file keeps its mode (an executable script stays one).
+            const had = await ok(repo, ["ls-files", "--stage", "--", path], undefined, index);
+            const mode = /^100755 /.test(had) ? "100755" : "100644";
+            const f = join(d, "blob");
+            writeFileSync(f, text);
+            const oid = await ok(repo, ["hash-object", "-w", "--no-filters", f]);
+            await ok(repo, ["update-index", "--add", "--cacheinfo", `${mode},${oid},${path}`], undefined, index);
+          }
+          const tree = await ok(repo, ["write-tree"], undefined, index);
+          const at = `${Number(await ok(repo, ["log", "-1", "--format=%ct", base])) + 1} +0000`;
+          const id = { GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email, GIT_AUTHOR_DATE: at, GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email, GIT_COMMITTER_DATE: at };
+          const msg = join(d, "msg");
+          writeFileSync(msg, message);
+          return await ok(repo, ["commit-tree", tree, "-p", base, "-F", msg], undefined, id);
+        } finally {
+          rmSync(d, { recursive: true, force: true });
+        }
+      }),
     push: (repo, sha, branch, token, expected, notAfter, gate) =>
       serial(repo, async () => {
         if (!SHA.test(sha) || (expected !== null && !SHA.test(expected))) return { rejected: "not a commit" };
@@ -442,8 +478,14 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       if ((await git(repo, ["merge-base", "--is-ancestor", a.base, tip.out.toString("utf8").trim()])).code !== 0) return { kind: "refused", why: `${a.base.slice(0, 12)} is no longer on \`${baseRef}\`: nothing was changed` };
       return repairMerge((args, o) => git(repo, args, undefined, o?.env ?? {}, o?.input), tmp, a);
     },
+    async message(repo, sha) {
+      if (!SHA.test(sha)) return undefined;
+      const r = await git(repo, ["log", "-1", "--format=%B", sha]);
+      return r.code === 0 ? r.out.toString("utf8") : undefined;
+    },
     async readFile(repo, sha, path) {
-      if (!SHA.test(sha) || path.startsWith("-")) return undefined;
+      // `<sha>:<path>` names the blob whatever the path starts with (a leading dash cannot read as an option).
+      if (!SHA.test(sha)) return undefined;
       const r = await git(repo, ["cat-file", "blob", `${sha}:${path}`]);
       return r.code === 0 ? r.out : undefined;
     },

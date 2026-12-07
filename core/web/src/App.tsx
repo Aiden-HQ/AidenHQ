@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { SettingsView } from "./Settings";
 import { Invite } from "./Invite";
+import { PasswordReset } from "./PasswordReset";
 import { Consent, SignIn } from "./SignIn";
 import { isCategory, type Category } from "./settings-layout";
 import { clearCache, load, setAccount } from "./cache";
@@ -75,6 +76,7 @@ export type Route =
   | { kind: "sign-in" }
   | { kind: "consent" }
   | { kind: "invite"; code: string }
+  | { kind: "reset"; code: string }
   | { kind: "task"; ref: string; focus?: string }
   | { kind: "run"; id: string }
   | { kind: "brief" }
@@ -201,6 +203,8 @@ export function parseRoute(): Route {
   if (path === "consent") return { kind: "consent" };
   const invite = /^invite\/(ahqi_[\w-]+\.[\w-]+)$/.exec(path);
   if (invite) return { kind: "invite", code: invite[1]! };
+  const reset = /^reset\/(ahqi_[\w-]+\.[\w-]+)$/.exec(path);
+  if (reset) return { kind: "reset", code: reset[1]! };
   if (path === "brief") return { kind: "brief" };
   if (path === "help") return { kind: "help" };
   return { kind: "home" };
@@ -432,6 +436,7 @@ export function App() {
   useEvents(["settings", "fleet"], pagesQ.reload);
   if (route.kind === "consent") return <Consent />;
   if (route.kind === "invite") return <Invite code={route.code} />;
+  if (route.kind === "reset") return <PasswordReset code={route.code} />;
   if (needsSignIn || route.kind === "sign-in") return <SignIn />;
 
   // A member's session is real but the Board is the owner's: the kernel answers its reads 403 not_owner, so say so (never a connectivity splash).
@@ -577,6 +582,11 @@ function Help({ onClose }: { onClose: () => void }) {
     ["x", "Dismiss (it stays in history)"],
     ["a", "Tasks: assign the selected task. Elsewhere: Agents"],
     ["l", "Later"],
+    ["⇧J / ⇧K", "Rank the task one place down / up its column"],
+    ["← →", "Board: select the next column's task"],
+    ["o", "Open the task page"],
+    ["m", "Merge the task into another"],
+    ["d", "All: show or hide the Done column"],
     ["1 – 5", "Move the task to that column of the view, left to right"],
     ["c", "New task"],
     ["/", "Search tasks"],
@@ -598,7 +608,7 @@ function Help({ onClose }: { onClose: () => void }) {
             </div>
           ))}
         </dl>
-        <p className="muted small">In All, drag a card to another column to move it; Tomorrow moves into Today at the start of the next workday, below what's left over. Open a task to bring it back on a date or make it repeat.</p>
+        <p className="muted small">In All and Mine's board, drag a card to another column to move it, or between cards to rank it; Tomorrow moves into Today at the start of the next workday, below what's left over. Open a task to bring it back on a date or make it repeat.</p>
         <PoweredBy />
       </div>
     </div>

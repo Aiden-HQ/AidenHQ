@@ -701,7 +701,6 @@ const APP_DROPPED: Record<string, string> = {
   compose: "an app runs from its image on the launcher's app kind, not a compose file",
   host: "apps run on this server",
   internet: "an app's outbound network is the launcher's",
-  auto_deploy: "deploys follow the app's own repository",
   access: "people's roles are the gate's",
   share: "sharing is the owner's gate setting, not a module's",
   panel: "the Board's nav is the owner's",

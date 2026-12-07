@@ -17,6 +17,7 @@ import {
   EnrollInput,
   Invite,
   InviteAccept,
+  PasswordReset,
   InviteCreate,
   PasswordChange,
   People,
@@ -56,7 +57,7 @@ const SESSION_S = 30 * 86_400;
 const OIDC_ONLY = { ...refuse("oidc_only", "this install signs in with its OIDC provider only"), status: 403 };
 // The routes `login: oidc` closes: every way in that needs a password, an authenticator or the first-run token
 // (first run, TOTP enrolment included, is phase 7's `/v1/firstrun/*`).
-const PASSWORD_DOORS = new Set(["POST /api/sign-in", "POST /api/sign-in/enroll", "POST /api/backup-codes", "POST /api/password", "POST /api/invites/accept"]);
+const PASSWORD_DOORS = new Set(["POST /api/sign-in", "POST /api/sign-in/enroll", "POST /api/backup-codes", "POST /api/password", "POST /api/invites/accept", "POST /api/password/reset"]);
 // The provider returns here, or to a shared relay that forwards `code` and `state` here (docs/design/access.md).
 const OIDC_CALLBACK = "/auth/oidc/callback";
 const Str = z.string().min(1);
@@ -180,7 +181,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       output: People,
       handle: async ({ ws, user }) => {
         if (!user) return refuse("not_owner", "sign in");
-        const { rows } = await d.store.pool.query("select id, email, name, role, disabled_at is not null as disabled from core.users where workspace_id = $1 order by role desc, created_at", [ws]);
+        const { rows } = await d.store.pool.query("select id, email, name, role, disabled_at is not null as disabled, two_factor_enabled as enrolled from core.users where workspace_id = $1 order by role desc, created_at", [ws]);
         return { people: rows };
       },
     }),
@@ -197,6 +198,27 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         const id = await d.identity.signUp(ws, input, "member");
         return typeof id === "string" ? { id } : id;
+      },
+    }),
+    route({
+      // A member who lost their authenticator: their sessions end, the authenticator and backup codes go, and a sign-in lockout lifts.
+      // They enrol again at the sign-in page with their password. (The owner's own recovery is a setup link from the host.)
+      method: "POST",
+      path: "/api/people/:id/reset",
+      auth: "session",
+      input: NoInput,
+      output: Ok,
+      handle: async ({ ws, user, params }) => {
+        if (!user) return refuse("not_owner", "sign in");
+        if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
+        const id = z.uuid().safeParse(params.id);
+        if (!id.success) return refuse("not_found", "no such person");
+        const { rows } = await d.store.pool.query("select email, role from core.users where workspace_id = $1 and id = $2", [ws, id.data]);
+        if (!rows[0]) return refuse("not_found", "no such person");
+        if (rows[0].role === "owner") return refuse("forbidden", "the owner's authenticator is recovered with a setup link from the host");
+        await d.identity.resetAuthenticator(z.string().parse(rows[0].email));
+        d.identity.liftLockout(z.string().parse(rows[0].email));
+        return { ok: true as const };
       },
     }),
     route({
@@ -235,6 +257,37 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         const r = await d.identity.invite(ws, input.email);
         return "kind" in r ? r : { link: `${d.origin()}/#/invite/${r.code}`, expires: r.expires };
+      },
+    }),
+    route({
+      // A member who lost their password: the owner hands them a one-time link (it also replaces any older one).
+      method: "POST",
+      path: "/api/people/:id/link",
+      auth: "session",
+      input: NoInput,
+      output: Invite,
+      handle: async ({ ws, user, params }) => {
+        if (!user) return refuse("not_owner", "sign in");
+        if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
+        const id = z.uuid().safeParse(params.id);
+        if (!id.success) return refuse("not_found", "no such person");
+        const { rows } = await d.store.pool.query("select email, role from core.users where workspace_id = $1 and id = $2", [ws, id.data]);
+        if (!rows[0]) return refuse("not_found", "no such person");
+        if (rows[0].role === "owner") return refuse("forbidden", "the owner's way back in is a setup link from the host");
+        const r = await d.identity.resetLink(ws, z.string().parse(rows[0].email));
+        return "kind" in r ? r : { link: `${d.origin()}/#/reset/${r.code}`, expires: r.expires };
+      },
+    }),
+    route({
+      // The member's own page posts here, with no session: the signed code carries the workspace and the address.
+      method: "POST",
+      path: "/api/password/reset",
+      auth: "none",
+      input: PasswordReset,
+      output: Ok,
+      handle: async ({ ws, input }) => {
+        if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
+        return d.identity.acceptReset(ws, input.code, input.password);
       },
     }),
     route({

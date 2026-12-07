@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
-import { append, fileHostAlert, recordNotice } from "../events/index.ts";
+import { append, fileDeploySettled, fileHostAlert, recordNotice } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { modelCall, type Models } from "../models/index.ts";
@@ -15,7 +15,7 @@ import type { Store } from "../store/index.ts";
 import { Turn } from "../models/index.ts";
 import { type OwnerNotice, type Refusals, type UpdateTarget } from "./review.ts";
 import { createUpdateReviewer, githubDiff } from "./update-reviewer.ts";
-import { createUpdateLoop, socketCall, startUpdateLoop, updaterClient, type FullClient } from "./updater-client.ts";
+import { createUpdateLoop, socketCall, type Deployed, startUpdateLoop, updaterClient, type FullClient } from "./updater-client.ts";
 
 export const UPDATER_SOCKET = "/run/aidenhq/updater/updater.sock";
 const VERDICT_TOKENS = 2_000;
@@ -103,6 +103,7 @@ function loopDeps(d: Deps) {
     review,
     owner: ownerNotice(d.store, d.ws),
     host: hostAlert(d.store, d.ws, d.now ?? (() => new Date())),
+    deployed: (e: Deployed) => fileDeploySettled(d.store, d.ws, e),
     refusals: updateRefusals(d.store, d.ws),
     autoUpdate: () => d.view.get(d.ws, "auto_update") !== false && d.view.get(d.ws, "auto_update") !== "off",
     timezone: () => String(d.view.get(d.ws, "timezone") ?? "UTC"),

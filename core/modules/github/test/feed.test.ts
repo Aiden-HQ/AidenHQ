@@ -191,7 +191,7 @@ test("merge queue: a group commit is announced once with every entry up to it, a
 
 test("the feed also reads the repos approval-carry enabled, so the module receives their events", async () => {
   const settings: Record<string, unknown> = { github_repos: ["o/r"], approval_carry: { repos: { "o/enabled": { enabled: true, mode: "observe" }, "o/off": { enabled: false } } } };
-  const ctx = { http: { fetch: fakeGithub().http }, host: async (_fn: string, a: { keys: string[] }) => Object.fromEntries(a.keys.map((k) => [k, { value: settings[k] ?? [], rev: 0 }])) } as unknown as HostApi;
+  const ctx = { http: { fetch: fakeGithub().http }, host: async (fn: string, a: { keys: string[] }) => (fn === "codehost.deploy_branches" ? [] : Object.fromEntries(a.keys.map((k) => [k, { value: settings[k] ?? [], rev: 0 }]))) } as unknown as HostApi;
   const scopes = z.array(z.object({ scope: z.string(), requiredBy: z.array(z.string()).optional() })).parse(await sourceOp("github.scopes", { account: "a" }, ctx));
   expect(scopes.map((s) => s.scope).sort()).toEqual(["feed:o/enabled", "feed:o/r"]);
   expect(scopes.every((s) => s.requiredBy?.includes("approval-carry"))).toBe(true);

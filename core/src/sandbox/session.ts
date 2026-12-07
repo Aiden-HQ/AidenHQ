@@ -177,6 +177,21 @@ const LIBRARY_SCHEMA = {
   },
   additionalProperties: false,
 };
+const PUBLISH_SCHEMA = {
+  type: "object",
+  required: ["repo", "branch", "title", "body", "files"],
+  properties: {
+    repo: { type: "string" },
+    branch: { type: "string" },
+    title: { type: "string" },
+    body: { type: "string" },
+    files: { type: "array", items: { type: "object", required: ["path", "text"], properties: { path: { type: "string" }, text: { type: "string" } } } },
+    delete: { type: "array", items: { type: "string" } },
+    base: { type: "string" },
+    seed: { type: "string" },
+  },
+  additionalProperties: false,
+};
 const PUSH_SCHEMA = { type: "object", required: ["session"], properties: { session: { type: "string", description: "The finished session to push (CodeResult.session)" } }, additionalProperties: false };
 // The coding tool is granted, never a write; `push` is the one write; `push_reviewed` is the same push when it holds a
 // part the AI reviewer reads (a default-branch push in the agents org, a `.github/` change).
@@ -189,6 +204,13 @@ const CODE_TOOLS = [
     fenced: true,
     description: "Commit a module proposal (name, base, files under the module's folder, plan) onto the instance repository: one commit at base, only under modules/<name>/.",
     schema: PROPOSE_SCHEMA,
+  },
+  {
+    tool: "publish_app",
+    access: "write",
+    fenced: true,
+    description: "The owner's own Claude's app code: a change set as one commit on a new build/ branch of the app's own repository in the agents org, and a pull request. The owner's alone: only propose_module's own call is accepted.",
+    schema: PUBLISH_SCHEMA,
   },
   {
     tool: "library_change",

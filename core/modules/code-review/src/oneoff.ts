@@ -1,11 +1,11 @@
-// A one-off review of a pull request link (`code_review_run`), ported from the legacy engine's `oneoff`: any open PR the sign-in
-// can read (a merged one is refused: the github review write posts only to an open PR), by each combo asked (default the head's opening reviewers where its repo is watched and the head classified,
+// A one-off review of a pull request link (`code_review_run`), ported from the legacy engine's `oneoff`: any open or merged PR the
+// sign-in can read (a merged one is a backtest: its base is the first parent of its merge commit, and the review posts to it), by each combo asked (default the head's opening reviewers where its repo is watched and the head classified,
 // else one cheap review). Each run is the `code-review` check, posted to the PR like any review and never gating. The asker's task
 // hears one summary once every run of its ask has settled.
 import { randomBytes } from "node:crypto";
 import { text, type HostApi } from "@aidenhq/core-sdk";
-import { combos, label, PRESETS, readConfig, tierOf, type Combo } from "./config.ts";
-import { readSetting } from "./settings.ts";
+import { combos, label, entryOf, PRESETS, tierOf, type Combo } from "./config.ts";
+import { loadConfig } from "./settings.ts";
 import { startQueued } from "./runs.ts";
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -13,15 +13,16 @@ const PR_URL = /^https:\/\/github\.com\/([\w.-]{1,100}\/[\w.-]{1,100})\/pull\/(\
 // What a one-off runs where the head's tier names no opening reviewer: one cheap review, as advice.
 const ADVICE: Combo[] = PRESETS.standard.trivial.on_open.map((c) => ({ ...c, mandatory: false }));
 
-/** The PR as GitHub has it now: its head, base branch and state. */
-async function livePr(ctx: HostApi, repo: string, number: number): Promise<{ head: string; base_ref: string; open: boolean; merged: boolean }> {
+/** The PR as GitHub has it now: its head, base branch and state, and for a merged PR the base it merged onto (the merge commit's first parent). */
+async function livePr(ctx: HostApi, repo: string, number: number): Promise<{ head: string; base_ref: string; open: boolean; merged: boolean; merge_parent: string | null }> {
   const r = await ctx.tools.call("github", "github_issue_read", { repo, number });
   const v = isMap(r) && r.kind === "ok" ? r.result : undefined;
   const pr = isMap(v) && isMap(v.pull_request) ? v.pull_request : undefined;
   if (!isMap(v) || !pr) throw new Error(`that PR can't be read: ${JSON.stringify(r).slice(0, 200)}`);
   const head = text(pr.head_sha);
   if (!/^[0-9a-f]{40}$/.test(head)) throw new Error("that PR's head commit can't be read");
-  return { head, base_ref: text(pr.base), open: v.state === "open", merged: pr.merged === true };
+  const parent = text(pr.merge_parent);
+  return { head, base_ref: text(pr.base), open: v.state === "open", merged: pr.merged === true, merge_parent: /^[0-9a-f]{40}$/.test(parent) ? parent : null };
 }
 
 /** An agent's combo is an engine's offered model (a preset's, at any effort) or exactly a combo a watched repo runs: any other is the owner's to choose (legacy). */
@@ -39,16 +40,21 @@ export async function oneoff(input: unknown, ctx: HostApi) {
   if (!m) throw new Error("pr_url is a GitHub pull request link (https://github.com/owner/repo/pull/123)");
   const repo = (m[1] ?? "").toLowerCase(), number = Number(m[2]);
   if (a.focus !== undefined && (typeof a.focus !== "string" || a.focus.length > 300)) throw new Error("focus is a short text (at most 300 characters)");
+  if (a.head !== undefined && (typeof a.head !== "string" || !/^[0-9a-f]{40}$/.test(a.head))) throw new Error("head is a full commit sha");
   const focus = typeof a.focus === "string" ? a.focus.trim() : "";
   const asked = a.combos === undefined ? undefined : combos(a.combos, "combos");
   if (asked && "error" in asked) throw new Error(asked.error);
   if (asked && !asked.length) throw new Error("combos names at least one { engine, model, effort }");
-  const cfg = readConfig(await readSetting(ctx, "code_review"));
+  const cfg = await loadConfig(ctx);
   if (asked && ctx.call.ref) agentMayRun(asked, cfg.repos.flatMap((r) => Object.values(r.tiers).flatMap((t) => [...t.on_open, ...t.on_push])));
   const pr = await livePr(ctx, repo, number);
-  // A review posts to an open PR only (the github write refuses any other).
-  if (!pr.open) throw new Error(pr.merged ? "that PR is merged: a one-off reviews an open pull request" : "that PR was closed without merging");
-  const entry = cfg.repos.find((r) => r.repo === repo);
+  if (typeof a.head === "string" && a.head !== pr.head) throw new Error(`the pull request is at ${pr.head.slice(0, 12)}, not ${a.head.slice(0, 12)}`);
+  // A review posts to an open or merged PR (the github write refuses one closed unmerged).
+  if (!pr.open && !pr.merged) throw new Error("that PR was closed without merging");
+  // A merged PR's branch has since moved on: its change is read against the base it merged onto, never the base branch's tip now.
+  if (pr.merged && !pr.merge_parent) throw new Error("that merged PR's merge commit can't be read, so its base is unknown");
+  const base = pr.merged ? (pr.merge_parent ?? "") : pr.base_ref;
+  const entry = entryOf(cfg, repo);
   const asker = ctx.call.ref?.task ?? null;
   const out = await ctx.db.tx(async (tx) => {
     // A PR code review never saw gets its row, an unwatched one's kept to the live read (no feed moves it); a watched one's is
@@ -65,9 +71,9 @@ export async function oneoff(input: unknown, ctx: HostApi) {
     const ids: string[] = [];
     for (const c of list) {
       // The same ask (head, combo and focus) while its run is still waiting or running is that run: a second ask never pays twice.
-      const same = (await tx.query("select id from runs where repo = $1 and number = $2 and head = $3 and kind = 'oneoff' and engine = $4 and model = $5 and effort = $6 and coalesce(focus, '') = $7 and coalesce(base_ref, '') = $8 and status in ('queued', 'running') limit 1", [repo, number, pr.head, c.engine, c.model, c.effort, focus, pr.base_ref])).rows[0];
+      const same = (await tx.query("select id from runs where repo = $1 and number = $2 and head = $3 and kind = 'oneoff' and engine = $4 and model = $5 and effort = $6 and coalesce(focus, '') = $7 and coalesce(base_ref, '') = $8 and status in ('queued', 'running') limit 1", [repo, number, pr.head, c.engine, c.model, c.effort, focus, base])).rows[0];
       const id = same ? text(same.id) : `cr-${randomBytes(8).toString("hex")}`;
-      if (!same) await tx.query("insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, focus, base_ref) values ($1, $2, $3, $4, 'open', 'oneoff', $5, $6, $7, false, 'queued', $8, $9)", [id, repo, number, pr.head, c.engine, c.model, c.effort, focus || null, pr.base_ref || null]);
+      if (!same) await tx.query("insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, focus, base_ref) values ($1, $2, $3, $4, 'open', 'oneoff', $5, $6, $7, false, 'queued', $8, $9)", [id, repo, number, pr.head, c.engine, c.model, c.effort, focus || null, base || null]);
       ids.push(id);
     }
     // The same ask twice from one task (a retry, a double call) is one ask, told once.

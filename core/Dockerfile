@@ -43,7 +43,7 @@ COPY --from=deps /opt/aidenhq/core/sdk/node_modules sdk/node_modules
 COPY core/modules modules
 COPY core/launcher launcher
 COPY --from=web /src/core/web/dist web/dist
-# `aidenhq` execs bun, so a SIGTERM from `docker stop` reaches the kernel itself (it drains, then exits).
+# `aidenhq` execs bun, so a SIGTERM from `docker stop` reaches `aidenhq kernel` (its watchdog passes it to the kernel, which drains).
 RUN printf '#!/bin/sh\nexec /usr/local/bin/bun /opt/aidenhq/core/bin/aidenhq.ts "$@"\n' > /usr/local/bin/aidenhq && chmod 755 /usr/local/bin/aidenhq \
  && mkdir -p /var/lib/aidenhq /run/aidenhq && chown 10001:10001 /var/lib/aidenhq /run/aidenhq
 ARG REVISION=unknown

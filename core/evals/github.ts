@@ -72,6 +72,8 @@ export function callSubjects(tool: string, args: unknown): Subject[] {
   add("job", digits(a["job_id"] ?? a["jobId"]));
   add("run", digits(a["run_id"] ?? a["runId"]));
   if (found && /search/i.test(tool) && found.text) out.push({ kind: "search", repo: found.repo ?? repo ?? "", id: found.text });
+  // A list of a repo's pull requests or issues is a search with no words.
+  if (!found && at && /^list_(pull_requests|issues)$/.test(tool)) out.push({ kind: "search", repo: at, id: "" });
   return out;
 }
 
@@ -133,7 +135,11 @@ function ghSubjects(args: string[], envRepo: string | undefined): Subject[] {
     add("run", digits(target));
     add("job", digits(flags.get("--job") ?? flags.get("-j")));
   } else if (group === "search") search(pos.slice(2).join(" "));
-  else if ((group === "pr" || group === "issue") && verb === "list" && scope) search(flags.get("--search") ?? flags.get("-S"));
+  else if ((group === "pr" || group === "issue") && verb === "list" && scope) {
+    const q = flags.get("--search") ?? flags.get("-S");
+    if (q) search(q);
+    else out.push({ kind: "search", repo: scope, id: "" });
+  }
   return out;
 }
 
@@ -222,6 +228,34 @@ export function latestObject(list: readonly StoredGithub[] | undefined, at: numb
     if (s.at > at || s.at < at - within) continue;
     const rank = answers(s.read, connection, tool, want);
     if (rank !== undefined && (!best || rank < best.rank || (rank === best.rank && s.at > best.at))) best = { rank, at: s.at, result: s.result };
+  }
+  return best?.result;
+}
+
+// Words that only filter a search (state, type, order) say nothing about what it is about.
+const FILTER_ONLY = /^-?(is|state|sort|type|order|draft|archived|in):/;
+const termsOf = (q: string) => new Set(q.toLowerCase().split(/\s+/).map((w) => w.replace(/^"|"$/g, "")).filter((w) => w && !FILTER_ONLY.test(w)));
+
+/**
+ * A search of a repo the tape lacks, answered by the newest recorded search of the same repo in the window before `at` whose
+ * words overlap at least half (Jaccard, filter-only qualifiers dropped); else by the newest recorded list of that repo's pull
+ * requests or issues (no words), which holds what a search would find. Never a later recording.
+ */
+export function latestSearch(list: readonly StoredGithub[] | undefined, at: number, within: number, args: unknown): string | undefined {
+  const want = callSubjects("github_search_issues", args).find((s) => s.kind === "search");
+  if (!want?.repo) return undefined;
+  const mine = termsOf(want.id);
+  let best: { score: number; at: number; result: string } | undefined;
+  for (const s of list ?? []) {
+    if (s.at > at || s.at < at - within) continue;
+    for (const r of s.read.subjects) {
+      if (r.kind !== "search" || !sameRepo(r.repo, want.repo)) continue;
+      const theirs = termsOf(r.id);
+      const both = new Set([...mine, ...theirs]);
+      const score = both.size === 0 ? 1 : [...mine].filter((w) => theirs.has(w)).length / both.size;
+      if (score < 0.5 && !(theirs.size === 0 && mine.size > 0)) continue;
+      if (!best || score > best.score || (score === best.score && s.at > best.at)) best = { score, at: s.at, result: s.result };
+    }
   }
   return best?.result;
 }

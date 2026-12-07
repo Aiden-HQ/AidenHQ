@@ -1,5 +1,3 @@
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
 import { z } from "zod";
 import { refuse, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, type ModuleHost } from "../modhost/index.ts";
@@ -188,84 +186,27 @@ const Maintained = z.object({ repos: z.array(z.object({ repo: z.string(), securi
  * An answer that does not parse, or an error, says no (`false`), so unreadable settings never open a repo to security PRs.
  */
 export function securityPrsFrom(host: ModuleHost | undefined, base: PushScope["securityPrs"]): (repo: string) => Promise<boolean | undefined> {
+  const known = securityPrsKnown(host, base);
+  return async (repo) => known(repo).catch(() => false);
+}
+
+/** The same answer, but an unreadable setting rejects instead of saying no: a reader that must not mistake "unknown" for "off" (the scan's scope) waits and asks again. */
+export function securityPrsKnown(host: ModuleHost | undefined, base: PushScope["securityPrs"]): (repo: string) => Promise<boolean | undefined> {
   return async (repo) => {
     const m = [...(host?.registry.modules.values() ?? [])].find((x) => x.manifest.provides?.includes("security_prs"));
     if (!host || !m) return base(repo);
     const r = await host.workers.invoke(m.name, "maintained:security_prs", {}, FACTS_MS);
     const answer = "ok" in r ? Maintained.safeParse(r.value) : undefined;
-    if (!answer?.success) return false;
+    if (!answer?.success) throw new Error("the Maintainer's security-PR setting could not be read");
     return answer.data.repos.find((x) => x.repo === repo.toLowerCase())?.security_prs ?? (await base(repo));
   };
 }
 
-// A new fleet repository's first commit: the app starter and, while the ci module is loaded, its CI template (its self-hosted
-// runners exist only then), read from the module folders this kernel runs (legacy `seedApp`'s `git archive` of the product at
-// the instance's pin). Each folder's `.gitattributes` `export-ignore` leaves out what an app never carries.
-const SEEDS = [
-  { module: "apps-platform", folder: "starter", always: true },
-  { module: "ci", folder: "template", always: false },
-] as const;
-
-const glob = (pattern: string) => pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*");
 /**
- * The paths a folder leaves out of a new repository: what its `.gitattributes` marks `export-ignore` and what its `.gitignore`
- * names (build output a working copy may hold), each a name, a folder or a `*` glob over one segment; a name without a slash
- * matches at any depth, one with a slash from the folder's root. Negations are not read.
+ * `codehost.create_check`: whether a repository may be created or shared under this name: never the instance repository's
+ * (it changes only through apply). The code host's alone; it reads the install's settings and writes nothing.
  */
-function exportIgnored(root: string): (path: string) => boolean {
-  const lines = (name: string) => (existsSync(join(root, name)) ? readFileSync(join(root, name), "utf8").split("\n") : []).map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.startsWith("!"));
-  const patterns = [
-    ...lines(".gitattributes").flatMap((l) => {
-      const [pattern, ...attrs] = l.split(/\s+/);
-      return pattern && attrs.includes("export-ignore") ? [pattern] : [];
-    }),
-    ...lines(".gitignore"),
-  ];
-  // `name/` names a folder only: a regular file called `name` is kept (its tail needs the slash).
-  const rules = patterns.map((p) => {
-    const folder = p.endsWith("/");
-    const anchored = p.replace(/\/$/, "").includes("/");
-    return new RegExp(`^${anchored ? "" : "(?:.*/)?"}${glob(p.replace(/^\//, "").replace(/\/$/, ""))}${folder ? "/" : "(?:/|$)"}`);
-  });
-  return (path) => rules.some((r) => r.test(path));
-}
-
-type SeedFile = { path: string; mode: "100644" | "100755"; text: string };
-/** The files of `root`, UTF-8 text only (a binary file or a link can't ride a tree request, so a folder holding one refuses). */
-export function seedFiles(root: string): SeedFile[] {
-  const ignored = exportIgnored(root);
-  const out: SeedFile[] = [];
-  const decode = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  const walk = (dir: string) => {
-    for (const e of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
-      const p = join(dir, e.name);
-      const rel = relative(root, p);
-      if (e.name === ".git" || e.name === "node_modules" || ignored(rel)) continue;
-      const st = lstatSync(p);
-      if (st.isDirectory()) walk(p);
-      else if (st.isFile()) {
-        const bytes = readFileSync(p);
-        let text: string;
-        try {
-          text = decode.decode(bytes);
-        } catch {
-          throw new Error(`${rel} is not text`);
-        }
-        if (text.includes("\0")) throw new Error(`${rel} is not text`);
-        out.push({ path: rel, mode: st.mode & 0o111 ? "100755" : "100644", text });
-      } else throw new Error(`${rel} is not a plain file`);
-    }
-  };
-  walk(root);
-  return out;
-}
-
-/**
- * `codehost.seed_files`: what a new fleet repository starts with (see above). The code host's alone; it reads this kernel's own
- * module folders and writes nothing. Answers `ci` too, so the commit's message says what it holds.
- */
-export function bindSeedFn(host: ModuleHost, instanceRepo: (() => string | undefined) | undefined): void {
-  // `codehost.create_check`: whether a repository may be created under this name: never the instance repository's (it changes only through apply).
+export function bindCreateCheckFn(host: ModuleHost, instanceRepo: (() => string | undefined) | undefined): void {
   host.registerHostFn(
     "codehost.create_check",
     z.strictObject({ repo: z.string().min(3).max(201) }),
@@ -274,29 +215,6 @@ export function bindSeedFn(host: ModuleHost, instanceRepo: (() => string | undef
       // Without the install's publish settings the instance repository isn't known: nothing is created or shared.
       if (!instanceRepo) return refuse("no_publish_settings", "this install has no publish settings, so no repository can be created or shared to");
       return instanceRepo()?.toLowerCase() === repo.toLowerCase() ? refuse("instance-repo", "the instance repo changes only through apply") : { ok: true };
-    },
-    (m) => m.manifest.provides?.includes("publish_facts") === true,
-  );
-  host.registerHostFn(
-    "codehost.seed_files",
-    z.strictObject({}),
-    async () => {
-      const files: SeedFile[] = [];
-      let ci = false;
-      for (const s of SEEDS) {
-        const m = host.registry.modules.get(s.module);
-        if (!m) {
-          if (s.always) throw new HostRefused(`the ${s.module} module is not loaded, so there is no app starter to copy`);
-          continue;
-        }
-        try {
-          files.push(...seedFiles(join(m.dir, s.folder)));
-        } catch (e) {
-          throw new HostRefused(`the ${s.module} module's ${s.folder} cannot be copied: ${e instanceof Error ? e.message : String(e)}`);
-        }
-        if (s.module === "ci") ci = true;
-      }
-      return { files, ci };
     },
     (m) => m.manifest.provides?.includes("publish_facts") === true,
   );

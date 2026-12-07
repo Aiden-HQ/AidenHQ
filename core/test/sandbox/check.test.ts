@@ -73,6 +73,10 @@ const launcherEnv = () => ({
   LAUNCHER_NET_SUBNET: NET.subnet,
   LAUNCHER_NET_GATEWAY: NET.gateway,
   SANDBOX_RUNTIME: "runc",
+  // The check's own image is the release's (the product's) here.
+  LAUNCHER_PRODUCT_IMAGES: IMAGE,
+  // Room is not what these tests are about (a small runner must still scan); the floor has its own test.
+  LAUNCHER_SBOM_MIN_FREE_GB: "0",
   ...(linux ? {} : { LAUNCHER_BOX_LISTEN: `0.0.0.0:${boxPort}`, LAUNCHER_BOX_URL: `http://${hostIp}:${boxPort}` }),
 });
 const boxUrl = () => (linux ? `http://${NET.gateway}:8200` : `http://${hostIp}:${boxPort}`);
@@ -104,14 +108,16 @@ afterEach(async () => {
   w = undefined;
 });
 
-async function kernel() {
+// `orgs`: the install's agents orgs; the product repo is `local/demo`, so the product is in scan scope only when `local` is one.
+async function kernel(orgs = ["local"]) {
   const x = await world({
     http: { port: kernelPort },
     sandbox: {
       launcher: { url: `http://127.0.0.1:${controlPort}`, key: () => KEY, boxUrl: boxUrl() },
       codeHost: codeHostFor({ local: localCodeHost(join(data, "local")) }),
       dataDir: mkdtempSync(join(data, "kernel-")),
-      scope: { listed: (repo) => repo.startsWith("local/"), agentsOrgs: () => [] },
+      scope: { listed: (repo) => repo.startsWith("local/"), agentsOrgs: () => orgs },
+      publish: { instanceRepo: () => undefined, productRepo: () => "local/demo", platform: () => false, securityPrs: () => undefined },
       price: () => "unlisted",
       openrouterKey: () => undefined,
       image: () => IMAGE,
@@ -123,7 +129,7 @@ async function kernel() {
   return x;
 }
 const launcher = () => launcherClient({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY });
-const text = async (id: string, path: string) => new TextDecoder().decode((await launcher().file(id, path, 4 << 20)) ?? new Uint8Array());
+const text = async (id: string, path: string, max = 4 << 20) => new TextDecoder().decode((await launcher().file(id, path, max)) ?? new Uint8Array());
 
 async function check(x: World, command: string[], o: { timeoutMs?: number; readOnly?: boolean; judge?: boolean; images?: true } = {}) {
   const checks = x.core.sandbox?.checks;
@@ -270,9 +276,74 @@ test("the check box writes the SBOM batch the security scan reads", async () => 
   const doc = z.object({ source: z.object({ name: z.string() }), artifacts: z.array(z.object({ name: z.string() })) }).parse(JSON.parse(await text(id, "sbom/001.json")));
   expect(doc.source.name).toBe("repo:local/demo");
   expect(doc.artifacts.map((a) => a.name)).toContain("left-pad");
+  // The host's own OS packages are the `host` target (legacy's): one line, with its SBOM (which names its target and lists the
+  // installed packages) or its error. A Linux host's scan must succeed.
+  const host = lines.filter((l) => l[0] === "host");
+  expect(host).toHaveLength(1);
+  const file = host[0]?.[1] ?? "-";
+  if (file === "-") {
+    expect((host[0]?.[2] ?? "").length).toBeGreaterThan(0);
+    expect(linux).toBe(false);
+  } else {
+    const hostDoc = z.object({ source: z.object({ name: z.string() }), artifacts: z.array(z.object({ name: z.string() })) }).parse(JSON.parse(await text(id, `sbom/${file}`, 512 << 20)));
+    expect(hostDoc.source.name).toBe("host");
+    if (linux) expect(hostDoc.artifacts.map((a) => a.name)).toContain("dpkg");
+  }
   // Every image the launcher staged is a line: its own image at least, scanned or with its error.
   const images = lines.filter((l) => l[0]?.startsWith("image:"));
   expect(images.map((l) => l[0])).toContain(`image:${IMAGE}`);
   for (const l of images) expect(l[1] === "-" ? (l[2] ?? "").length > 0 : /^\d{3}\.json$/.test(l[1] ?? "")).toBe(true);
   expect(await launcher().file(id, "sbom/images.complete", 16)).toBeDefined();
+}, 25 * 60_000);
+
+test("an install that cannot push to the product source scans none of the product's own targets, and still scans its host", async () => {
+  const x = await kernel([]);
+  const { id, view } = await check(x, ["aidenhq-sbom", "true"], { images: true, timeoutMs: 15 * 60_000 });
+  expect(view.receipt).toMatchObject({ verdict: "pass" });
+  const lines = (await text(id, "sbom/targets.tsv")).split("\n").filter(Boolean).map((l) => l.split("\t"));
+  const reason = "product: shipped by the product, whose fixes this instance gets by upgrading (it opens no security PRs on the product repo)";
+  // The reason is the fifth column, with no file and no error: a left-out target, never a failed scan.
+  expect(lines.find((l) => l[0] === "repo:local/demo")).toEqual(["repo:local/demo", "-", "", head, reason]);
+  expect(lines.find((l) => l[0] === `image:${IMAGE}`)).toEqual([`image:${IMAGE}`, "-", "", "", reason]);
+  expect(lines.filter((l) => l[0] === "host")).toHaveLength(1);
+  expect(lines.some((l) => l[0] === "host" && l[1] !== "-") || !linux).toBe(true);
+}, 25 * 60_000);
+
+test("an image the owner also runs outside the release's stack stays in scope", async () => {
+  const x = await kernel([]);
+  const own = sh("docker", ["run", "-d", "--entrypoint", "sleep", IMAGE, "600"]).trim();
+  try {
+    const { id } = await check(x, ["aidenhq-sbom", "true"], { images: true, timeoutMs: 15 * 60_000 });
+    const lines = (await text(id, "sbom/targets.tsv")).split("\n").filter(Boolean).map((l) => l.split("\t"));
+    expect(lines.find((l) => l[0] === `image:${IMAGE}`)?.slice(1)).toEqual([expect.stringMatching(/^\d{3}\.json$/), "", ""]);
+  } finally {
+    sh("docker", ["rm", "-f", own]);
+  }
+}, 25 * 60_000);
+
+test("a launcher whose disk is under the free-space floor leaves the host and every image out as skipped lines", async () => {
+  // The box listener's address is fixed on Linux, so the usual launcher steps aside for this one and comes back after.
+  proc?.kill();
+  await proc?.exited;
+  const start = async (extra: Record<string, string>) => {
+    const p = Bun.spawn(["bun", "launcher/main.ts"], { cwd: core, env: { ...launcherEnv(), ...extra }, stdout: "ignore", stderr: "inherit" });
+    await until("the launcher's health", async () => (await fetch(`http://127.0.0.1:${controlPort}/health`).catch(() => undefined))?.ok, 30_000);
+    return p;
+  };
+  proc = await start({ LAUNCHER_SBOM_MIN_FREE_GB: "100000000" });
+  try {
+    const x = await kernel();
+    const { id } = await check(x, ["aidenhq-sbom", "true"], { images: true });
+    const lines = (await text(id, "sbom/targets.tsv")).split("\n").filter(Boolean).map((l) => l.split("\t"));
+    expect(lines.find((l) => l[0] === "host")?.slice(0, 3)).toEqual(["host", "-", expect.stringMatching(/^skipped: \d+ GB free, under the 100000000 GB floor$/)]);
+    expect(lines.find((l) => l[0] === `image:${IMAGE}`)?.[2]).toMatch(/^skipped: \d+ GB free, and the \d+ GB image does not leave room to save and unpack it above the 100000000 GB floor$/);
+    // The repo is the checkout, which needs no room.
+    expect(lines.find((l) => l[0] === "repo:local/demo")?.[1]).toBe("001.json");
+  } finally {
+    await w?.close();
+    w = undefined;
+    proc.kill();
+    await proc.exited;
+    proc = await start({});
+  }
 }, 25 * 60_000);

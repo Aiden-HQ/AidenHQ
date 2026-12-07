@@ -59,7 +59,8 @@ worker: { entry: src/main.ts }`,
   branch_delete: () => ({}), pr_retarget: () => ({}), pr_update: () => ({}), pr_note: () => ({}), pr_assign: () => ({}),
 } } };`,
   },
-  "code-review": { manifest: "" },
+  // The one-off review Ship asks of a fork's PR; the test plays the call's outcome.
+  "code-review": { manifest: `connections:\n  code_review:\n    transport: { kind: worker }\n    tools:\n      read: [code_review_runs]\n      write: [code_review_run]\n    sends:\n      code_review_run: { none: "queues a one-off review" }\nmigrations: true\nworker: { entry: src/main.ts }`, main: "export default { tools: { code_review: { code_review_run: () => ({ runs: [] }), code_review_runs: async (_a, ctx) => (await ctx.db.query('select f from answers')).rows[0].f } } };\n" },
   engineering: { manifest: `agents:\n  engineer: { name: Engineer }`, agent: "engineer" },
   board: { manifest: "" },
   apps: { manifest: `connections:\n  apps:\n    transport: { kind: worker }\n    tools: { read: [app_view, web_view] }\nworker: { entry: src/main.ts }`, main: "export default { tools: { apps: { app_view: () => ({}), web_view: () => ({}) } } };" },
@@ -114,6 +115,9 @@ export async function shipWorld(o: { carry?: boolean } = {}): Promise<ShipWorld>
   // The stand-in's own state is in its schema (a worker may be sandboxed away from the host's files): the facts the test sets and the pr_state reads it was asked.
   mkdirSync(join(dir, "github", "migrations"), { recursive: true });
   writeFileSync(join(dir, "github", "migrations", "0001_stub.sql"), "create table facts (f jsonb not null);\ncreate table asked (args jsonb not null, at timestamptz not null default clock_timestamp());\ncreate table resolves (args jsonb not null);\n");
+  // Code review's runs of a PR as the fork review reads them: running at h1 until the test says otherwise.
+  mkdirSync(join(dir, "code-review", "migrations"), { recursive: true });
+  writeFileSync(join(dir, "code-review", "migrations", "0001_stub.sql"), `create table answers (f jsonb not null);\ninsert into answers (f) values ('{"runs":[{"head":"h1","status":"running"},{"head":"h2","status":"running"}]}');`);
   if (o.carry) {
     mkdirSync(join(dir, "approval-carry", "migrations"), { recursive: true });
     writeFileSync(join(dir, "approval-carry", "migrations", "0001_stub.sql"), "create table answers (f jsonb not null);\ncreate table verifies (args jsonb not null);\ncreate table dismissals (args jsonb not null);\ninsert into answers (f) values ('{}');\n");

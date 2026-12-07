@@ -3,7 +3,7 @@ import type { GitHubAccess } from "../../connections/github-mcp/src/client.ts";
 
 export type Gh = GitHubAccess["rest"];
 
-export { trailer, withTrailer, hasTrailer, footer, withFooter, hasFooter } from "@aidenhq/sdk/attribution";
+export { FOOTER_LINK, trailer, withTrailer, hasTrailer, footer, withFooter, hasFooter } from "@aidenhq/sdk/attribution";
 
 /** The typed need a GitHub failure carries (client.ts GitHubNeed), read by shape: this code doesn't load github-mcp's code. */
 export const needOf = (e: unknown): { cause: string } | undefined => {

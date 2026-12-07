@@ -2,6 +2,8 @@
 # aidenhq-sbom [command...]: a check run's inventory. Writes an SBOM batch in the shape legacy ops/security-sbom.sh wrote and
 # the security scan recipe reads, then runs the command with SBOM_DIR naming it. Targets:
 #   repo:<AIDENHQ_REPO>  the check's workspace, inventoried here (its commit column is AIDENHQ_HEAD)
+#   host                 the host's OS packages, inventoried by the launcher (/aidenhq-images/host.json, or host.err saying why not)
+#                        (the product's own repo and images are a line with their reason in the fifth column, never a scan, unless the install may push to the product source)
 #   image:<ref>          each image the launcher inventoried for a check with `images` (/aidenhq-images: its SBOMs, never layers)
 # targets.tsv (target, file, error, commit, out-of-scope reason) gets one line per target: its syft-json file, or `-` and the
 # error, never a silent gap. It is written last, so its mtime is the batch's time. images.complete marks a batch whose image
@@ -15,7 +17,9 @@ index="$out/.targets.tsv"
 n=0
 clean() { printf '%s' "${1:-failed}" | tr '\t\n' '  ' | tail -c 300; }
 next() { n=$((n + 1)); f="$(printf '%03d.json' "$n")"; }
-if [ -n "${AIDENHQ_REPO:-}" ]; then
+if [ -n "${AIDENHQ_REPO:-}" ] && [ -n "${AIDENHQ_REPO_OUT_OF_SCOPE:-}" ]; then
+  printf 'repo:%s\t-\t\t%s\t%s\n' "$AIDENHQ_REPO" "${AIDENHQ_HEAD:-}" "$(clean "$AIDENHQ_REPO_OUT_OF_SCOPE")" >> "$index"
+elif [ -n "${AIDENHQ_REPO:-}" ]; then
   next
   # From a folder of ours with an empty config of ours: the repo's own .syft.yaml never shapes its inventory.
   cfg="$(mktemp -d)/syft.yaml"
@@ -28,8 +32,19 @@ if [ -n "${AIDENHQ_REPO:-}" ]; then
   fi
 fi
 if [ -f /aidenhq-images/index.tsv ]; then
-  while IFS=$'\t' read -r file ref err; do
+  if [ -f /aidenhq-images/host.json ]; then
+    next
+    if cp /aidenhq-images/host.json "$out/$f"; then printf 'host\t%s\t\t\n' "$f" >> "$index"
+    else printf 'host\t-\t%s\t\n' "its SBOM could not be read" >> "$index"; fi
+  elif [ -f /aidenhq-images/host.err ]; then
+    printf 'host\t-\t%s\t\n' "$(clean "$(cat /aidenhq-images/host.err)")" >> "$index"
+  fi
+  # index.tsv: file, ref, error, out-of-scope reason; `-` stands for an empty one (read would fold empty tab fields).
+  while IFS=$'\t' read -r file ref err reason; do
     [ -n "$ref" ] || continue
+    [ "$err" = "-" ] && err=""
+    [ "$reason" = "-" ] && reason=""
+    if [ -n "$reason" ]; then printf 'image:%s\t-\t\t\t%s\n' "$ref" "$reason" >> "$index"; continue; fi
     if [ "$file" = "-" ]; then printf 'image:%s\t-\t%s\t\n' "$ref" "$(clean "$err")" >> "$index"; continue; fi
     next
     if cp "/aidenhq-images/$file" "$out/$f"; then printf 'image:%s\t%s\t\t\n' "$ref" "$f" >> "$index"

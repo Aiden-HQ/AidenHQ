@@ -4,9 +4,9 @@
 import { createHash } from "node:crypto";
 import { deliverOnce, isMap, readTool, text, type HostApi } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
-import { readConfig, tierOf, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
+import { entryOf, tierOf, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
 import { capped, openOnlyPr } from "./rubric.ts";
-import { readSetting } from "./settings.ts";
+import { loadConfig } from "./settings.ts";
 import { LINE, postOf, unplacedOf } from "./post.ts";
 import { headOf, isCall, statusCall, type CallEffect } from "./status.ts";
 import { startQueued, statusFor } from "./runs.ts";
@@ -118,8 +118,9 @@ async function owed(tx: Tx, cfg: TierCfg, p: Pr, moment: Moment): Promise<{ comb
  * The PR moved to a new head: its reviews of older heads still queued or running are superseded (legacy). Each is skipped, so it
  * never posts over the new head and holds no push round. Only an automatic mandatory opening review that the new head's tier still
  * opens with, while the PR has push rounds left, runs on: it stands as the PR's opening review, and the new head gets the push review.
+ * A superseded run's check box is stopped too, so a review nobody will read stops spending (a stop of a box that already ended changes nothing).
  */
-async function supersede(tx: Tx, p: Pr, cfg: TierCfg | undefined): Promise<void> {
+async function supersede(ctx: HostApi, tx: Tx, p: Pr, cfg: TierCfg | undefined): Promise<void> {
   const { rows } = await tx.query("select id, kind, moment, mandatory, engine, model, effort, status from runs where repo = $1 and number = $2 and head <> $3 and status in ('queued', 'running')", [p.repo, p.number, p.head]);
   if (!rows.length) return;
   const rounds = await pushRounds(tx, p);
@@ -127,7 +128,10 @@ async function supersede(tx: Tx, p: Pr, cfg: TierCfg | undefined): Promise<void>
     const stands = r.status === "running" && r.kind === "auto" && r.moment === "open" && r.mandatory === true && cfg !== undefined && !openOnlyPr(cfg, rounds) && cfg.on_open.some((c) => c.mandatory && c.engine === r.engine && c.model === r.model && c.effort === r.effort);
     if (stands) continue;
     const why = r.status === "queued" ? "superseded: a newer push" : "superseded: a newer head is being reviewed";
-    await tx.query("update runs set status = 'skipped', why = $2, ended_at = now() where id = $1 and status in ('queued', 'running')", [r.id, why]);
+    // The guarded update names the box to stop: a check linked meanwhile is stopped by whichever of this and the starter sees the skip.
+    const skipped = await tx.query("update runs set status = 'skipped', why = $2, ended_at = now() where id = $1 and status in ('queued', 'running') returning check_id", [r.id, why]);
+    const box = skipped.rows[0]?.check_id;
+    if (typeof box === "string") await ctx.host("checks.stop", { id: box });
   }
 }
 
@@ -152,7 +156,7 @@ async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivere
   const tier = (await tx.query("select tier from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0]?.tier;
   const found = tierOf(entry, typeof tier === "string" ? tier : "");
   // Only a new head supersedes: an edit or a draft toggle at the same head leaves its reviews running.
-  if (typeof was === "string" && was !== p.head) await supersede(tx, p, found?.cfg);
+  if (typeof was === "string" && was !== p.head) await supersede(ctx, tx, p, found?.cfg);
   // A draft, and a fork's PR until someone with write access asks, are classified but not reviewed.
   if ((p.draft && !entry.drafts) || (p.fork && entry.forks === "manual")) return [];
   if (!found) return [];
@@ -245,14 +249,14 @@ function overtaken(events: Delivered[], e: Delivered): boolean {
 export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect | Comment)[]> {
   const delivered = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
   const events = delivered.filter((e) => KINDS.has(e.kind));
-  const cfg = readConfig(await readSetting(ctx, "code_review"));
+  const cfg = await loadConfig(ctx);
   const out = await ctx.db.tx(async (tx) => {
     const out: (Effect | CallEffect)[] = [];
     for (const e of events) {
       const stored = (effects: unknown) => (Array.isArray(effects) ? effects.flatMap(asEffect) : []);
       const mine = await deliverOnce(tx.query, e.position, stored, async () => {
         const repo = COMMENTS.has(e.kind) ? (isMap(e.body) ? text(e.body.resource).toLowerCase() : "") : prOf(e.body, e.kind)?.repo;
-        const entry = cfg.repos.find((r) => r.repo === repo);
+        const entry = entryOf(cfg, repo ?? "");
         return COMMENTS.has(e.kind) ? onComment(tx, entry, e) : onEvent(ctx, tx, entry, e, overtaken(events, e));
       });
       out.push(...mine);
@@ -316,7 +320,7 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<(Call
 
 export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect)[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events : [];
-  const cfg = readConfig(await readSetting(ctx, "code_review"));
+  const cfg = await loadConfig(ctx);
   const out = await ctx.db.tx(async (tx) => {
     const out: (Effect | CallEffect)[] = [];
     for (const e of events) {
@@ -325,7 +329,7 @@ export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effe
       if (!position || !d || typeof d.number !== "number") continue;
       const at = { repo: text(d.repo).toLowerCase(), number: d.number, head: text(d.head) };
       const prior = (await tx.query("select effects from deliveries where position = $1", [position])).rows[0];
-      const entry = cfg.repos.find((r) => r.repo === at.repo);
+      const entry = entryOf(cfg, at.repo);
       // The opening reviews the head newly owes (a combo the owner added since) are queued first, so its status says they are to come.
       if (!prior) await queueOwedOpening(tx, entry, at);
       const mine: (Effect | CallEffect)[] = prior ? [] : await statusCall(tx, entry, at, position);

@@ -26,6 +26,7 @@ const Row = z.object({
   labels: z.array(z.string()),
   priority: z.enum(PRIORITIES),
   merged_into: TaskId.nullable(),
+  status: z.string(),
 });
 // A real calendar day, YYYY-MM-DD: the format alone lets 2026-02-30 reach the date column.
 const isDay = (s: string) => z.iso.date().safeParse(s).success;
@@ -43,7 +44,7 @@ async function ownerToday(w: W): Promise<string> {
 
 async function lockTasks(w: W, ids: string[]) {
   const { rows } = await w.tx.query(
-    `select id, number, assignee_user_id, bucket, bucket_rank, bucket_since::text, plan_on::text, labels, priority, merged_into
+    `select id, number, assignee_user_id, bucket, bucket_rank, bucket_since::text, plan_on::text, labels, priority, merged_into, status
      from core.tasks where workspace_id = $1 and id = any($2::uuid[]) order by id for no key update`,
     [w.ws, ids],
   );
@@ -75,6 +76,36 @@ export async function plan(w: W, task: TaskId, b: Plan, by: Actor): Promise<{ un
   );
   await emit(w, "task.planned", { actor: by, task, body: { from: before } });
   return { undo: before };
+}
+
+/**
+ * Puts the owner's tasks in `ids` in that order: rank 0, 1, 2… The Board reads one order per owner and splits it by bucket, so a list
+ * need not share a stored bucket. `move` plans `task` first (a drop from another column), in the same write: a refusal of either leaves nothing.
+ * Answers what the move replaced (the web's Undo), or null.
+ */
+export async function order(w: W, ids: TaskId[], by: Actor, move?: { task: TaskId; plan: Plan }): Promise<{ undo: Planned | null } | Refusal> {
+  if (new Set(ids).size !== ids.length) return refuse("bad_order", "a task is listed once");
+  if (move && !ids.includes(move.task)) return refuse("bad_order", "the moved task is in the list");
+  const rows = await lockTasks(w, ids);
+  if (rows.length !== ids.length) return refuse("not_found", "no such task");
+  if (rows.some((r) => r.assignee_user_id === null || r.merged_into !== null || (r.status !== "open" && r.status !== "waiting_owner"))) return refuse("bad_order", "only the owner's own open tasks can be ranked");
+  let undo: Planned | null = null;
+  if (move) {
+    const moved = await plan(w, move.task, move.plan, by);
+    if ("kind" in moved) return moved;
+    undo = moved.undo;
+  }
+  const was = new Map(rows.map((r) => [r.id, r]));
+  await w.tx.query(
+    `update core.tasks t set bucket_rank = o.pos - 1, updated_at = now() from unnest($2::uuid[]) with ordinality as o(id, pos)
+     where t.workspace_id = $1 and t.id = o.id and t.bucket_rank is distinct from (o.pos - 1)`,
+    [w.ws, ids],
+  );
+  for (const [i, id] of ids.entries()) {
+    const r = was.get(id);
+    if (r && r.bucket_rank !== i && id !== move?.task) await emit(w, "task.planned", { actor: by, task: id, body: { from: { bucket: r.bucket, planOn: r.plan_on, rank: r.bucket_rank, labels: r.labels, priority: r.priority, since: r.bucket_since } } });
+  }
+  return { undo };
 }
 
 /** A task's own words, project and model: `title`, `body`, `project` (a project's name; null clears it) and `executor` (the model and effort this task runs on instead of its agent's; null clears it) as given, the rest kept. */
@@ -164,6 +195,19 @@ export async function seen(w: W, user: UserId, position: bigint): Promise<{ ok: 
 }
 
 // A Get started step the user set aside (or brought back); the model step can't be skipped.
+/** Home's Tips: `hidden` hides (or brings back) the whole card, `dismiss` retires one tip by its id. */
+export async function tips(w: W, user: UserId, b: { hidden?: boolean | undefined; dismiss?: string | undefined }): Promise<{ ok: true } | Refusal> {
+  if (!(await ownUser(w, user))) return refuse("not_found", "no such user");
+  if (b.dismiss !== undefined && !/^[a-z][a-z0-9-]{0,30}$/.test(b.dismiss)) return refuse("bad_tip", "a tip id is lowercase letters, digits and dashes");
+  await w.tx.query(
+    `insert into core.get_started (workspace_id, user_id, tips_hidden, tips_dismissed) values ($1, $2, coalesce($3, false), case when $4::text is null then '{}' else array[$4::text] end)
+     on conflict (workspace_id, user_id) do update set tips_hidden = coalesce($3, core.get_started.tips_hidden),
+       tips_dismissed = case when $4::text is null then core.get_started.tips_dismissed else array(select distinct t from unnest(core.get_started.tips_dismissed || $4::text) t order by t) end`,
+    [w.ws, user, b.hidden ?? null, b.dismiss ?? null],
+  );
+  return { ok: true };
+}
+
 export async function skipStep(w: W, user: UserId, step: "teammate" | "reach", skipped: boolean): Promise<{ ok: true } | Refusal> {
   if (!(await ownUser(w, user))) return refuse("not_found", "no such user");
   await w.tx.query(

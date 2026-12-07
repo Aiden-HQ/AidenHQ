@@ -1,4 +1,5 @@
 import { CLAIM_STALE_S, close, raise } from "./incidents.ts";
+import { failedTry, isAuto, stillAuto } from "./reconcile.ts";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { LIVE_KEPT_MS } from "./builds.ts";
 import { summary } from "./checks.ts";
@@ -15,7 +16,8 @@ type Kind = "deploy" | "restart" | "rollback";
 // `full`: a hard finding of any post-deploy check fails the generation (a deploy). `identity`: health decides and only the
 // identity gate acts (a rollback target, whose pages may predate a newer check). `none`: health alone (a restart).
 type Checks = "full" | "identity" | "none";
-type Gen = { image: string; sha: string | null; kind: Kind; checks: Checks; shorter?: number | undefined; endsAt: number; reserveS: number };
+// `autoAsk`: the reconcile pass's ask the generation serves, recorded with it so a started one settles the ask.
+type Gen = { image: string; sha: string | null; kind: Kind; checks: Checks; shorter?: number | undefined; endsAt: number; reserveS: number; autoAsk?: string | null };
 // `hold`: a rollback target the identity gate refused: it answered without the platform's sign-in (or only with errors), so it is
 // stopped and never a target again. A probe that could not run refuses nothing: the target is routed and recorded "not checked".
 type Outcome = { gen: number; image: string; healthy: boolean; started: boolean; detail?: string; hold?: "unsafe" };
@@ -96,7 +98,10 @@ export async function list(ctx: HostApi): Promise<unknown> {
 export async function show(input: unknown, ctx: HostApi): Promise<unknown> {
   const name = nameOf(input);
   // Its open PRs' previews: reviewers may open them; nothing depends on them.
-  const now = await status(ctx, name);
+  // With its CPU and memory now (legacy app_status's stats).
+  const raw = await ctx.host("apps.status", { name, stats: true });
+  const now = statusOf(raw);
+  if (now && isMap(raw) && isMap(raw.stats)) Object.assign(now, { stats: { cpu_pct: num(raw.stats.cpu_pct), mem_bytes: num(raw.stats.mem_bytes), mem_limit_bytes: num(raw.stats.mem_limit_bytes) } });
   const live = await ctx.host("apps.previews", {});
   const previews = (isMap(live) && Array.isArray(live.previews) ? live.previews : []).flatMap((p) => (isMap(p) && p.app === name ? [{ pr: p.pr, sha: p.sha, state: p.state, ...(p.url ? { url: p.url } : {}), ...(p.reason ? { reason: p.reason } : {}) }] : []));
   return { name, status: now, deploys: await history(ctx, name), ...(previews.length ? { previews } : {}) };
@@ -107,7 +112,7 @@ export async function logs(input: unknown, ctx: HostApi): Promise<unknown> {
 }
 
 // Starts `image` as the app's next generation and waits for it to prove itself: recorded either way, routed when healthy.
-async function run(ctx: HostApi, name: string, { image, sha, kind, checks, shorter, endsAt, reserveS }: Gen): Promise<Outcome> {
+async function run(ctx: HostApi, name: string, { image, sha, kind, checks, shorter, endsAt, reserveS, autoAsk = null }: Gen): Promise<Outcome> {
   const { rows } = await ctx.db.query("select coalesce(max(gen), 0) + 1 as gen from deploys where app = $1", [name]);
   let running: Status | null;
   try {
@@ -117,9 +122,9 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, checks, short
   }
   // The running generation may be ahead of this table (a start whose record was lost): never reuse a generation.
   const gen = Math.max(num(rows[0]?.gen ?? 1), (running?.gen ?? 0) + 1);
-  await ctx.db.query("insert into deploys (app, gen, image, sha, kind, state) values ($1, $2, $3, $4, $5, 'starting')", [name, gen, image, sha, kind]);
+  await ctx.db.query("insert into deploys (app, gen, image, sha, kind, state, auto_token) values ($1, $2, $3, $4, $5, 'starting', $6)", [name, gen, image, sha, kind, autoAsk]);
   const fail = async (detail: string, started = true, hold?: Outcome["hold"]): Promise<Outcome> => {
-    await ctx.db.query("update deploys set state = 'failed', detail = $3 where app = $1 and gen = $2", [name, gen, detail.slice(0, 2000)]);
+    await ctx.db.query("update deploys set state = 'failed', detail = $3, started = $4 where app = $1 and gen = $2", [name, gen, detail.slice(0, 2000), started]);
     return { gen, image, healthy: false, started, detail, ...(hold ? { hold } : {}) };
   };
   let started: unknown;
@@ -296,20 +301,33 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
     if (waited) await ctx.db.query("update pending_deploys set tries = tries + 1 where app = $1 and req = $2", [name, req]);
     return { ok: false, app: name, detail: message(err) };
   }
+  // The reconcile pass's own ask (its token, carried through any build hand-off): what the post-deploy watch may roll back.
+  let autoAsk: string | null = null;
   if (waited) {
-    if (!(await ctx.db.query("select 1 from pending_deploys where app = $1 and req = $2", [name, req])).rows[0]) return superseded;
+    const ask = (await ctx.db.query("select auto from pending_deploys where app = $1 and req = $2", [name, req])).rows[0];
+    if (!ask) return superseded;
+    autoAsk = strOrNull(ask.auto);
   } else {
+    const asked = isMap(input) && typeof input.auto === "string" ? input.auto : null;
+    // The pass's filing of an ask a newer push (or the app's leaving auto-deploy) replaced since: it touches nothing.
+    if (asked !== null && !(await isAuto(ctx.db.query, name, asked))) return superseded;
+    autoAsk = asked;
     await ctx.db.query(
-      "insert into pending_deploys (app, req, sha, grace) values ($1, $2, null, $3) on conflict (app) do update set req = excluded.req, sha = null, grace = excluded.grace, handed = false, since = now()",
-      [name, req, shorter ?? null],
+      "insert into pending_deploys (app, req, sha, grace, auto) values ($1, $2, null, $3, $4) on conflict (app) do update set req = excluded.req, sha = null, grace = excluded.grace, auto = excluded.auto, handed = false, since = now()",
+      [name, req, shorter ?? null, autoAsk],
     );
   }
   let image = given;
   let commit = sha ?? null;
   // A build that failed, and any waited deploy that didn't run (no agent reads its answer), is the app's incident: open
   // until a healthy deploy closes it, where the app builder looks. An ask a newer one replaced says nothing.
+  // An auto-deploy's failure counts against its ask instead: the reconcile pass raises it after its last try.
   const failed = async (kind: string, detail: string) => {
-    if ((await drop()) && (waited || kind === "build_failed")) await raise(ctx, name, kind, detail);
+    const counted = await failedTry(ctx.db.query, name, autoAsk);
+    const mine = await drop();
+    // A superseded auto ask's failure says nothing: the newer ask runs.
+    if (autoAsk && !counted) return superseded;
+    if (mine && !counted && (waited || kind === "build_failed")) await raise(ctx, name, kind, detail);
     return { ok: false, app: name, detail };
   };
   // Handed to the kernel: deployed once built, in a call of its own (a full budget for health and rollback).
@@ -347,9 +365,21 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
   const out = await exclusive(ctx, name, async (endsAt) => {
     const image = built;
     // Under the claim: this ask must still be the app's newest.
-    if (!(await ctx.db.query("delete from pending_deploys where app = $1 and req = $2 returning app", [name, req])).rows[0]) return superseded;
-    const r = await run(ctx, name, { image, sha: commit, kind: "deploy", checks: "full", shorter, endsAt, reserveS: RESERVE_S });
-    if (!r.healthy) return recover(ctx, name, r, { shorter, endsAt });
+    const ask = (await ctx.db.query("delete from pending_deploys where app = $1 and req = $2 returning auto", [name, req])).rows[0];
+    if (!ask) return superseded;
+    // The reconcile pass's own deploy is what the post-deploy watch may roll back, unless its commit opts out. A trailer that
+    // can't be read keeps the watch off.
+    // An auto ask a newer push replaced (or whose app stopped auto-deploying) never goes live.
+    if (autoAsk && !(await stillAuto(ctx, name, autoAsk))) return superseded;
+    const auto = autoAsk !== null;
+    const opt = auto && commit ? await ctx.host("apps.no_auto_rollback", { name, sha: commit }).catch((err: unknown) => (console.error(`apps: reading ${name}'s commit trailers failed`, err), { no_auto_rollback: true })) : undefined;
+    const r = await run(ctx, name, { image, sha: commit, kind: "deploy", checks: "full", shorter, endsAt, reserveS: RESERVE_S, autoAsk });
+    if (!r.healthy) {
+      // A start the launcher refused counts against the auto ask like a failed build (a started one settles it).
+      if (!r.started) await failedTry(ctx.db.query, name, autoAsk);
+      return recover(ctx, name, r, { shorter, endsAt });
+    }
+    if (auto) await ctx.db.query("update deploys set auto = true, no_auto_rollback = $3 where app = $1 and gen = $2", [name, r.gen, isMap(opt) && opt.no_auto_rollback === true]);
     // A deploy that proves healthy is the fix an open incident waits for.
     await close(ctx, name);
     await ctx.events.append({ kind: "app.deployed", sourceId: `deployed:${name}:${r.gen}`, body: { app: name, gen: r.gen, image, sha: commit } });
@@ -378,13 +408,32 @@ export async function restart(input: unknown, ctx: HostApi): Promise<unknown> {
 export async function rollback(input: unknown, ctx: HostApi): Promise<unknown> {
   const name = nameOf(input);
   const shorter = shorterGrace(input);
+  const expected = isMap(input) && typeof input.gen === "number" ? input.gen : undefined;
+  const byWatch = isMap(input) && input.watch === true;
   return exclusive(ctx, name, async (endsAt) => {
     const current = await healthy(ctx, name);
+    // `gen`: roll back only while that generation is the one serving (the post-deploy watch names the one it judged, so a fix
+    // that landed since is never undone).
+    if (expected !== undefined && current?.gen !== expected) return { ok: false, app: name, detail: `app ${name} no longer serves generation ${expected}: nothing to roll back` };
     const before = current ? await healthy(ctx, name, current.gen, current.image) : undefined;
-    if (!before) return { ok: false, app: name, detail: `app ${name} has no earlier healthy image to roll back to` };
+    if (!before || !current) return { ok: false, app: name, detail: `app ${name} has no earlier healthy image to roll back to` };
+    // The post-deploy watch's rollback (health.ts): its streak on the generation serving now.
+    const watch = byWatch && expected !== undefined ? (await ctx.db.query("select why, count, extract(epoch from now() - first) as span from watch_streaks where app = $1 and gen = $2 and filed_at is not null", [name, current.gen])).rows[0] : undefined;
+    // The watch's filing whose streak a healthy look cleared since: the app recovered, nothing is rolled back.
+    if (byWatch && !watch) return { ok: false, app: name, detail: `app ${name}'s generation ${expected} looked healthy since the watch filed its rollback: nothing to roll back` };
+    const at = (s: string | null) => (s ? s.slice(0, 12) : "its image");
+    // Never a rollback target again, nor what a failed rollback recovers to; its commit stays deployable (the next one on its
+    // branch deploys as usual, app_deploy redeploys it).
+    if (watch) await ctx.db.query("update deploys set state = 'rolled_back', detail = $3 where app = $1 and image = $2 and state = 'healthy'", [name, current.image, `rolled back by the post-deploy watch to ${at(before.sha)}`]);
     const r = await run(ctx, name, { image: before.image, sha: before.sha, kind: "rollback", checks: "identity", shorter, endsAt, reserveS: RESERVE_S });
+    // A rollback the launcher refused before it started replaced nothing: the judged generation still serves, recorded as it was.
+    if (watch && !r.started) await ctx.db.query("update deploys set state = 'healthy', detail = null where app = $1 and image = $2 and state = 'rolled_back' and detail like 'rolled back by the post-deploy watch%'", [name, current.image]);
     if (!r.healthy) return recover(ctx, name, r, { shorter, endsAt });
     await close(ctx, name);
+    if (watch) {
+      const what = `${at(current.sha)}: ${String(watch.why)} on ${String(watch.count)} looks over ${Math.max(1, Math.round(Number(watch.span) / 60))} min after its auto-deploy`;
+      await incident(ctx, name, r.gen, "rolled_back", `${what}; rolled back to ${at(before.sha)} (app_deploy redeploys it)`);
+    }
     return { ok: true, app: name, gen: r.gen, image: before.image };
   });
 }

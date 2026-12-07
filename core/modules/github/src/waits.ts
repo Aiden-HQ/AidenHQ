@@ -1,10 +1,11 @@
 import { z, type HostApi } from "@aidenhq/core-sdk";
-import { parseRef, ref, Refused, splitRepo, type GitHub } from "./client.ts";
+import { parseRef, ref, Refused, splitRepo } from "./client.ts";
+import { armDeployed, contains, wakeFlipped } from "./deploys.ts";
 import { configOf } from "./source-op.ts";
 import { read, type Read } from "./tool.ts";
 
-// `github_wait`: the task waits for a pull request or issue to close (a merge is a close), or for a commit to reach the
-// default branch. The feed event that ends it (a close, or the default branch's move that brought the commit) comes to
+// `github_wait`: the task waits for a pull request or issue to close (a merge is a close), for a commit to reach the
+// default branch, or (`until: "deployed"`, deploys.ts) for the live deploy to carry a commit or a merged pull request. The feed event that ends it (a close, or the default branch's move that brought the commit) comes to
 // `onWait`, which comments on the task with what happened: that comment wakes its agent, as any comment does. A wait on
 // something already done answers at once and arms nothing; one on a repo the change feed does not watch is refused, since
 // nothing would report it.
@@ -12,17 +13,12 @@ import { read, type Read } from "./tool.ts";
 type Item = { state: string; state_reason?: string | null; pull_request?: unknown };
 type Seen = { merged: boolean; reason?: string | null | undefined; pr: boolean };
 const landed = (repo: string, sha: string) => `GitHub: ${sha} is on ${repo}'s default branch.`;
-/** Whether `sha` is in `tip`'s history (GitHub's compare: the tip is ahead of it, or is it). */
-async function contains(gh: GitHub, repo: string, sha: string, tip: string): Promise<boolean> {
-  const c = await gh.get<{ status: string }>(`/repos/${repo}/compare/${sha}...${tip}`);
-  return c.status === "ahead" || c.status === "identical";
-}
 const said = (repo: string, n: number, s: Seen) => `GitHub: ${repo}#${n} ${s.pr ? (s.merged ? "merged" : "closed without merging") : `closed (${s.reason || "closed"})`}.`;
 
 export const waitReads: Record<string, Read> = {
   github_wait: read(
-    "Wait for a pull request or issue to close or merge (its URL, or owner/repo#number), or for a commit to land on the repository's default branch (`repo` and `sha`): you run again on this task when it does, with a comment saying which. If it already has, the answer says so now and nothing is armed. For a repo the change feed does not watch it says so; read it again on a reminder (remind_at) there. After arming, end your turn.",
-    z.object({ ...ref, sha: z.string().regex(/^[0-9a-fA-F]{7,40}$/, "sha is a commit, 7 to 40 hex characters").transform((s) => s.toLowerCase()).optional() }),
+    "Wait for a pull request or issue to close or merge (its URL, or owner/repo#number), a commit to land on the repository's default branch (`repo` and `sha`), or (`until: \"deployed\"`) for the live deploy to carry a commit or a merged pull request: you run again on this task when it does, with a comment saying which. If it already does, the answer says so now and nothing is armed (this is also how to ask whether a commit is live). Only the repository that deploys here can be waited on for a deploy, and only an install that updates itself has deploys. A repo the change feed does not watch is refused unless you wait for a deploy; read it again on a reminder (remind_at) there. After arming, end your turn.",
+    z.object({ ...ref, sha: z.string().regex(/^[0-9a-fA-F]{7,40}$/, "sha is a commit, 7 to 40 hex characters").transform((s) => s.toLowerCase()).optional(), until: z.literal("deployed").optional() }),
     async (a, { gh, ctx }) => {
       const task = ctx.call.ref?.task;
       if (!task) throw new Error("github_wait waits a task: call it from a task's run");
@@ -30,6 +26,7 @@ export const waitReads: Record<string, Read> = {
       const r = sha ? { ...splitRepo(a.repo ?? ""), number: 0 } : (({ owner, repo, number }) => ({ owner, name: repo, number }))(parseRef(a));
       const full = `${r.owner}/${r.name}`;
       const key = full.toLowerCase();
+      if (a.until === "deployed") return armDeployed({ full, key, ...(sha ? { sha } : { number: r.number }) }, { gh, ctx }, task);
       const watched = (await configOf(ctx).repos()).some((x) => x.toLowerCase() === key);
       const what = sha ? `${full}@${sha}` : `${full}#${r.number}`;
       if (!watched) throw new Refused(`the change feed does not watch ${full}, so nothing would wake this task: read ${what} again at a time you pick (remind_at), or add the repo to the GitHub connection's repos.`);
@@ -106,12 +103,24 @@ export async function onWait(input: unknown, ctx: HostApi): Promise<Effect[]> {
         const when = [d.closed_at, e.at].map((t) => (t && !Number.isNaN(Date.parse(t)) ? new Date(t) : null)).find((t) => t !== null) ?? null;
         const rows = (await q("delete from task_waits where repo = $1 and number = $2 and ($3::timestamptz is null or date_trunc('second', armed_at) <= $3) returning task", [repo, d.number, when])).rows;
         for (const r of rows) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: said(e.body.resource, d.number, { merged, reason: d.state_reason, pr }) });
+        // A pull request waited on for its deploy: a merge makes the next settled deploy worth asking about (no comment: the deploy wakes it); a close without one ends it.
+        if (pr && merged) {
+          const flipped = (await q("update task_deploy_waits set ready = true where repo = $1 and ref = $2 and not ready and ($3::timestamptz is null or date_trunc('second', armed_at) <= $3) returning task, ref", [repo, `#${d.number}`, when])).rows;
+          effects.push(...(await wakeFlipped(q, e.position, e.body.resource, flipped.map((f) => ({ task: String(f.task), ref: String(f.ref) })))));
+        }
+        else if (pr) {
+          const gone = (await q("delete from task_deploy_waits where repo = $1 and ref = $2 and ($3::timestamptz is null or date_trunc('second', armed_at) <= $3) returning task", [repo, `#${d.number}`, when])).rows;
+          for (const r of gone) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: `${said(e.body.resource, d.number, { merged, reason: d.state_reason, pr })} No deploy will carry it.` });
+        }
       }
       if (e.kind === "push" && d?.after) {
         // Any move that brought it ends the wait, whenever the feed logged it: a commit on the default branch stays there.
         const brought = [...new Set([...(d.commits ?? []), d.after].map((c) => c.toLowerCase()))];
         const rows = (await q("delete from task_sha_waits w where repo = $1 and exists (select 1 from unnest($2::text[]) c where c like w.sha || '%') returning task, sha", [e.body.resource.toLowerCase(), brought])).rows;
         for (const r of rows) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: landed(e.body.resource, String(r.sha)) });
+        // A commit waited on for its deploy is now on the default branch: the next settled deploy is worth asking about.
+        const flipped = (await q("update task_deploy_waits w set ready = true where repo = $1 and not ready and ref not like '#%' and exists (select 1 from unnest($2::text[]) c where c like w.ref || '%') returning task, ref", [e.body.resource.toLowerCase(), brought])).rows;
+        effects.push(...(await wakeFlipped(q, e.position, e.body.resource, flipped.map((f) => ({ task: String(f.task), ref: String(f.ref) })))));
       }
       await q("insert into wait_deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(effects)]);
       out.push(...effects);
