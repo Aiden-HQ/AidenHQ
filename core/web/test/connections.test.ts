@@ -444,7 +444,7 @@ describe("Connect asks what the product may do", () => {
 });
 
 describe("the pairing step of a setup flow", () => {
-  const flows = { module: "slack", flows: [{ id: "bot", label: "Bot", steps: [{ id: "slack_live_bot_token", kind: "paste", secret: "slack_live_bot_token", title: "Bot token" }, { id: "pair", kind: "wait", pairs: "slack", title: "Pair with the bot", check: ["A workspace admin has approved the install"] }] }] };
+  const flows = { module: "slack", flows: [{ id: "bot", label: "Bot", steps: [{ id: "slack_live_bot_token", kind: "paste", secret: "slack_live_bot_token", title: "Bot token", saved: true }, { id: "pair", kind: "wait", pairs: "slack", title: "Pair with the bot", check: ["A workspace admin has approved the install"] }] }] };
   const tiles = (pairing: { paired: boolean }) => ({ ...list, tiles: [tile("slack", { state: "connected", label: "Connected" }, { pairing })] });
   const code = { code: "c0de-c0de", expires_at: new Date(Date.now() + 900_000).toISOString(), link: "https://slack.com/app_redirect?app=A1&team=T1&tab=messages", link_label: "Open the DM with @aiden" };
 
@@ -491,12 +491,50 @@ describe("the pairing step of a setup flow", () => {
     }
   });
 
-  it("a connected, paired connection offers Pair again in its details, to the way that holds its pairing", async () => {
+  // Two ways to receive: the first needs an app-level token, the second a signing secret; each ends at the same pairing step.
+  const ways = (saved: string[]) => ({
+    module: "slack",
+    flows: ["socket", "http"].map((id) => ({
+      id, label: id,
+      steps: [
+        { id: "bot", kind: "paste", secret: "bot", title: "Bot token", ...(saved.includes("bot") ? { saved: true } : {}) },
+        { id: "own", kind: "paste", secret: id === "socket" ? "app" : "sign", title: id === "socket" ? "App-level token" : "Signing secret", ...(saved.includes(id === "socket" ? "app" : "sign") ? { saved: true } : {}) },
+        { id: "pair", kind: "wait", pairs: "slack", title: "Pair with the bot" },
+      ],
+    })),
+  });
+  const open = async (saved: string[], paired: boolean) => {
+    location.hash = "#/connections/setup/slack?pair";
+    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
+      "GET /api/connections": () => tiles({ paired }),
+      "GET /api/connections/setup/slack": () => ways(saved),
+      "GET /api/connections/slack/owner-pairing": () => ({ paired }),
+      "POST /api/connections/slack/owner-pairing": () => code,
+    });
+    location.hash = "";
+    return el;
+  };
+
+  it("opens at the first secret still to be saved before the pairing step, in the way this owner set up", async () => {
+    // Only the bot token is saved: the first way asks for its app-level token, and pairing waits.
+    let el = await open(["bot"], false);
+    expect(el.textContent).toContain("App-level token");
+    expect(el.querySelector("input")).not.toBeNull();
+    expect(el.textContent).not.toContain("c0de-c0de");
+    document.body.innerHTML = "";
+    // The signing secret is saved: that way is this owner's, and it opens at the pairing step.
+    el = await open(["bot", "sign"], true);
+    expect(el.textContent).toContain("Paired.");
+    expect(el.textContent).not.toContain("App-level token");
+    expect(el.querySelector("input")).toBeNull();
+  });
+
+  it("a connected, paired connection offers Pair again in its details", async () => {
     const bot = tile("slack_bot", { state: "connected", label: "Connected" }, { module: "slack", title: "Slack bot", signin: null, setup: { flow: "slack-bot", done: false }, pairing: { paired: true } });
     const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => ({ ...list, tiles: [bot] }) });
     await act(async () => button(el, "Slack bot").click());
     await settle();
     const link = [...document.querySelectorAll<HTMLAnchorElement>("dialog[aria-label='Slack bot'] a.btn")].find((a) => a.textContent === "Pair again");
-    expect(link?.getAttribute("href")).toBe("#/connections/setup/slack?flow=slack-bot");
+    expect(link?.getAttribute("href")).toBe("#/connections/setup/slack?pair");
   });
 });

@@ -60,8 +60,11 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
 }
 
 function Ways({ module, flows, done, pairing, inline, onDone, onSignIn }: { module: string; flows: Flow[]; done: boolean; pairing?: { paired: boolean }; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
-  // A link or an error that names a step (`?step=audience`) opens the way whose instructions hold it; "Finish pairing" opens the way that pairs.
-  const [way, setWay] = useState((flows.find((f) => f.id === requestedFlow()) ?? flows.find((f) => f.steps.some((s) => names(s, requestedStep()))) ?? (pairing?.paired === false ? flows.find((f) => f.steps.some((s) => s.pairs)) : undefined) ?? flows[0])?.id ?? "");
+  // A link or an error that names a step (`?step=audience`) opens the way whose instructions hold it; "Finish pairing" and "Pair again"
+  // (`?pair`) open the way that pairs: of several, the one whose secrets are all saved (the way this owner set up), else the first.
+  const pairingWays = flows.filter((f) => f.steps.some((s) => s.pairs));
+  const wantsPair = pairing?.paired === false || new URLSearchParams(location.hash.split("?")[1] ?? "").has("pair");
+  const [way, setWay] = useState((flows.find((f) => f.id === requestedFlow()) ?? flows.find((f) => f.steps.some((s) => names(s, requestedStep()))) ?? (wantsPair ? (pairingWays.find((f) => f.steps.every((s) => s.kind !== "paste" || s.saved)) ?? pairingWays[0]) : undefined) ?? flows[0])?.id ?? "");
   const flow = flows.find((f) => f.id === way) ?? flows[0];
   // A recovery link inside the page (`?step=audience`) keeps this page mounted: it switches to the way holding the step and shows it.
   const [, jumped] = useState(0);
@@ -76,8 +79,13 @@ function Ways({ module, flows, done, pairing, inline, onDone, onSignIn }: { modu
     addEventListener("hashchange", go);
     return () => removeEventListener("hashchange", go);
   }, [flows, way]);
-  // The connection works (its token is saved), so the page opens at the pairing step, not at the token prompt: to finish pairing, or to pair again.
-  const [finished, setFinished] = useState<Record<string, number>>(() => (pairing ? Object.fromEntries(flows.map((f) => [f.id, Math.max(0, f.steps.findIndex((s) => s.pairs))])) : {}));
+  // The connection works, so the page opens at its pairing step (to finish pairing, or to pair again), or at the first secret still to be saved before it.
+  const resume = (f: Flow) => {
+    const at = f.steps.findIndex((s) => s.pairs);
+    const unsaved = f.steps.findIndex((s) => s.kind === "paste" && !s.saved);
+    return at < 0 ? 0 : unsaved >= 0 && unsaved < at ? unsaved : at;
+  };
+  const [finished, setFinished] = useState<Record<string, number>>(() => (pairing ? Object.fromEntries(flows.map((f) => [f.id, resume(f)])) : {}));
   const n = finished[way] ?? 0;
   if (!flow) return <p className="setup-hint">This module has no setup.</p>;
   const complete = done || n >= flow.steps.length;

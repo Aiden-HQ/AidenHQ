@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { netPolicy } from "../../../src/modhost/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
-import { declsOf } from "../../../src/runtime/board.ts";
+import { declsOf, setupFlows } from "../../../src/runtime/board.ts";
 import { noteEvent } from "../src/pair.ts";
 
 // The owner pairs with the bot by sending it a code in a DM. The setup page gets the link that opens that DM (no code in it), and,
@@ -42,7 +42,11 @@ test("the pairing link opens the bot's DM without the code, and a stalled code s
   if (!("expires_at" in bare)) throw new Error(bare.why);
   expect(bare.link).toBeUndefined();
 
+  const saved = () => (setupFlows(h!.host, "slack") ?? []).flatMap((f) => f.steps.filter((x) => "saved" in x && x.saved).map((x) => `${f.id}.${x.id}`));
+  expect(saved()).toEqual([]);
   h.vault.put("secrets/slack/slack_live_bot_token", "xoxb-bot-token");
+  // The setup page opens past the steps whose secret is saved (a value is never sent, only that there is one).
+  expect(saved()).toEqual(["slack-bot.slack_live_bot_token", "slack-bot-http.slack_live_bot_token"]);
   const minted = await h.host.pairing.mint("slack");
   if (!("expires_at" in minted)) throw new Error(minted.why);
   expect(minted.link).toBe("https://slack.com/app_redirect?app=A1&team=T1&tab=messages");
@@ -51,28 +55,40 @@ test("the pairing link opens the bot's DM without the code, and a stalled code s
   // A fresh code is not stalled.
   expect(await h.host.pairing.status("slack")).toEqual({ paired: false });
 
-  // A minute on, nothing has reached the bot.
-  await h.db.owner.pool.query("update core.pairing_codes set expires_at = expires_at - interval '2 minutes' where connection = 'slack' and used_at is null");
-  const status = await h.host.pairing.status("slack");
-  if ("kind" in status) throw new Error(status.why);
-  expect(status.stalled?.observed).toEqual([
+  // A minute on, nothing has reached the bot. Each look below is a new code that has gone a minute unused (what the module saw is
+  // asked again only every 15 seconds for one code).
+  const stalled = async () => {
+    const m = await h!.host.pairing.mint("slack");
+    if (!("expires_at" in m)) throw new Error(m.why);
+    await h!.db.owner.pool.query("update core.pairing_codes set expires_at = expires_at - interval '2 minutes' where connection = 'slack' and used_at is null");
+    const s = await h!.host.pairing.status("slack");
+    if ("kind" in s) throw new Error(s.why);
+    return s.stalled?.observed;
+  };
+  expect(await stalled()).toEqual([
     "Slack accepts the bot token (@aiden, workspace T1)",
     "The app-level token isn't saved yet: the bot's setup asks for it before the code can arrive",
     "Slack (your account) isn't connected to the bot's workspace: the bot takes its events through that sign-in",
     "The socket to Slack is not connected",
     "No Slack event has reached the bot since the code was shown",
   ]);
+  // The same code asked again at once answers from what was seen, not from a new call to Slack.
+  await h.db.owner.pool.query("update mod_slack.pair_watch set event_at = now()");
+  const again = await h.host.pairing.status("slack");
+  expect("stalled" in again ? again.stalled?.observed.at(-1) : undefined).toBe("No Slack event has reached the bot since the code was shown");
+  await h.db.owner.pool.query("update mod_slack.pair_watch set event_at = null");
 
   // With the app-level token saved and the workspace signed in, those two lines go; a socket flag whose holder went quiet is not "connected".
   h.vault.put("secrets/slack/slack_live_app_token", "xapp-1-test-app-level-token");
   await h.db.owner.pool.query("insert into mod_slack.teams (account, team) values ('default', 'T1')");
   await h.db.owner.pool.query("update mod_slack.pair_watch set socket_up = true");
-  const quiet = await h.host.pairing.status("slack");
-  if ("kind" in quiet) throw new Error(quiet.why);
-  expect(quiet.stalled?.observed).toEqual(["Slack accepts the bot token (@aiden, workspace T1)", "The socket to Slack is not connected", "No Slack event has reached the bot since the code was shown"]);
+  expect(await stalled()).toEqual(["Slack accepts the bot token (@aiden, workspace T1)", "The socket to Slack is not connected", "No Slack event has reached the bot since the code was shown"]);
+  // A sign-in mapping not renewed for an hour has no account behind it.
+  await h.db.owner.pool.query("update mod_slack.teams set learned_at = now() - interval '2 hours'");
+  expect((await stalled())?.[1]).toBe("Slack (your account) isn't connected to the bot's workspace: the bot takes its events through that sign-in");
+  await h.db.owner.pool.query("update mod_slack.teams set learned_at = now()");
   await h.db.owner.pool.query("insert into mod_slack.socket_holder (team, account, beat_at) values ('T1', 'default', now())");
-  const held = await h.host.pairing.status("slack");
-  expect("stalled" in held ? held.stalled?.observed[1] : undefined).toBe("The socket to Slack is connected");
+  expect((await stalled())?.[1]).toBe("The socket to Slack is connected");
 
   // Slack events reached it, but no DM; then a DM; the bot never receives what was in them.
   const watch = { db: { query: async (sql: string, p?: unknown[]) => {
@@ -80,10 +96,7 @@ test("the pairing link opens the bot's DM without the code, and a stalled code s
         return { rows: r.rows, rowCount: r.rowCount ?? 0 };
       } } };
   await noteEvent(watch, { event: { type: "app_mention", channel_type: "channel" } });
-  const seen = async () => {
-    const s = await h!.host.pairing.status("slack");
-    return "stalled" in s ? s.stalled?.observed.at(-1) : undefined;
-  };
+  const seen = async () => (await stalled())?.at(-1);
   expect(await seen()).toBe("Slack events reached the bot since the code was shown, but none was a DM");
   await noteEvent(watch, { event: { type: "message", channel_type: "im", text: "secret words" } });
   expect(await seen()).toBe("A DM reached the bot since the code was shown");

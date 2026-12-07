@@ -47,7 +47,8 @@ export async function pairStalled(input: unknown, ctx: HostApi): Promise<{ obser
   // Socket Mode needs the app-level token, and a signed-in account of the bot's workspace to take the events through.
   const noAppToken = await ctx.http.fetch({ url: "https://slack.com/api/auth.test", secret: "slack_live_app_token" }).then(() => false, (err: unknown) => err instanceof Error && /is not set$/.test(err.message));
   const team = typeof me === "string" ? undefined : str(me.team_id);
-  const signedIn = team === undefined || (await ctx.db.query("select 1 from teams where team = $1", [team])).rowCount > 0;
+  // Every reconcile of a signed-in account learns its team again (at least every 15 minutes), so a mapping not renewed for an hour has no account behind it.
+  const signedIn = team === undefined || (await ctx.db.query("select 1 from teams where team = $1 and learned_at > now() - interval '1 hour'", [team])).rowCount > 0;
   const w = (await ctx.db.query(`select event_at > $1 as event, dm_at > $1 as dm, refused_at > $1 as refused, socket_up and ${HELD} as up, socket_problem from pair_watch`, [since])).rows[0] ?? {};
   const events = w.refused === true
     ? "The bot got a code that didn't work: make a new code and paste it alone, exactly as shown"

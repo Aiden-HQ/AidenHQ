@@ -145,6 +145,8 @@ export type ModuleHost = {
   // Writes one of a loaded module's pasteable secrets (`pasteableSecrets`); an empty value clears it. A secret a
   // connection signs with (its header key or path token) goes to the credential store, bound to that connection.
   saveSecret(module: string, name: string, value: string): Promise<{ ok: true } | Refusal>;
+  // Whether a pasteable secret holds a value (never the value): the setup page opens past the steps whose secret is saved.
+  secretSaved(module: string, name: string): boolean;
   // The organisations catalogue (`organisations.json` beside the official modules) as the loaded modules resolve it.
   organisations(): OrgEntry[];
   // An organisation's shared values over the owner's own, all or nothing: `set` keeps the owner's value aside the first
@@ -790,6 +792,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       o.vault.remove(asideOf(module, name));
       return writeSecret(module, name, value);
     },
+    secretSaved: (module, name) => (o.vault.get(`secrets/${module}/${name}`) ?? "") !== "",
     organisations: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()),
     async shareSecrets(set, unset) {
       for (const c of [...set, ...unset]) {

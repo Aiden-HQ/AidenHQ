@@ -12,6 +12,7 @@ import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
 const PAIR_CODE_MS = 15 * 60_000;
 // A code that has gone this long unused is stalled: the owner is shown what the connection can see of why (`pair_stalled`).
 const STALL_MS = 60_000;
+const OBSERVED_MS = 15_000;
 const PairLink = z.object({ link: z.string().min(1), label: z.string().min(1).optional() });
 const Observed = z.object({ observed: z.array(z.string().min(1).max(300)).max(8) });
 const hash = (code: string) => createHash("sha256").update(code).digest("hex");
@@ -30,6 +31,8 @@ export function pairing(d: {
   /** The connection's own read tool (`tool`, or `connection.tool` of another connection of its module), run as the owner's page reads run; undefined when it fails. */
   read?: (connection: string, ref: string, args: Record<string, unknown>) => Promise<unknown>;
 }): Pairing {
+  // The board asks every two seconds; what a module saw is asked again only every so often (it may call the vendor).
+  const seen = new Map<string, { code: string; at: number; observed: string[] }>();
   return {
     async mint(connection) {
       if (!d.registry.ownerOf(connection)) return refuse("unknown_connection", `no loaded module serves ${connection}`);
@@ -60,13 +63,18 @@ export function pairing(d: {
       const { rows } = await d.store.pool.query("select paired_at from core.connection_owners where workspace_id = $1 and connection = $2", [d.ws, connection]);
       const owner = rows[0] ? { paired: true, paired_at: new Date(String(rows[0].paired_at)).toISOString() } : { paired: false };
       // A live code that is still unused after a minute: what the connection can see of why (its own read, given when the code was shown).
-      const live = await d.store.pool.query("select expires_at from core.pairing_codes where workspace_id = $1 and connection = $2 and used_at is null and expires_at > now()", [d.ws, connection]);
+      const live = await d.store.pool.query("select expires_at, hash from core.pairing_codes where workspace_id = $1 and connection = $2 and used_at is null and expires_at > now()", [d.ws, connection]);
       if (!live.rows[0]) return owner;
       const since = new Date(new Date(String(live.rows[0].expires_at)).getTime() - PAIR_CODE_MS);
       if (Date.now() - since.getTime() < STALL_MS) return owner;
       const tool = d.registry.ownerOf(connection)?.manifest.connections?.[connection]?.pair_stalled;
-      const seen = tool ? Observed.safeParse(await d.read?.(connection, tool, { since: since.toISOString() }).catch(() => undefined)) : undefined;
-      return { ...owner, stalled: { observed: seen?.success ? seen.data.observed : [] } };
+      const asked = since.toISOString();
+      const known = seen.get(connection);
+      if (known && known.code === String(live.rows[0].hash) && Date.now() - known.at < OBSERVED_MS) return { ...owner, stalled: { observed: known.observed } };
+      const got = tool ? Observed.safeParse(await d.read?.(connection, tool, { since: asked }).catch(() => undefined)) : undefined;
+      const observed = got?.success ? got.data.observed : [];
+      seen.set(connection, { code: String(live.rows[0].hash), at: Date.now(), observed });
+      return { ...owner, stalled: { observed } };
     },
   };
 }

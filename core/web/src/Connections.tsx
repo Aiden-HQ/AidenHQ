@@ -153,7 +153,7 @@ function Detail({ t, addedTile, onClose, reload, onSignIn }: { t: ConnectionTile
         {result && <p className="setup-ok-line" role="status">{result}</p>}
         <div className="conn-actions">
           {actionOf(t, t.view.state !== "connected")}
-          {t.pairing?.paired && <a className="btn" href={`#/connections/setup/${t.module}${t.setup ? `?flow=${t.setup.flow}` : ""}`}>Pair again</a>}
+          {t.pairing?.paired && <a className="btn" href={`#/connections/setup/${t.module}?pair`}>Pair again</a>}
           {canSignIn(t) && <Button disabled={busy} onClick={() => void act(() => connectionsApi.test(t.name).then((r) => setResult(r.problem ? `Not working: ${r.problem}` : r.status === "connected" ? "Working." : `Checked: ${r.status ?? r.state}`)))}>Test</Button>}
           {canSignIn(t) && connectedAny && (confirm ? (
             <>
