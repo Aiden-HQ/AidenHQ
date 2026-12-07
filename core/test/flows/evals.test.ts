@@ -53,9 +53,9 @@ beforeAll(() => {
   day("2030-01-01", [
     ...handbooks("2030-01-01"),
     intakeRun("run-1", "2030-01-01", 9, [{ item: "itm-one", conv: "conv-alpha", text: "Can you confirm the date?" }], [
-      // Recorded twice, as the capture sometimes does: the last decision stands, scored once.
-      { item: "itm-one", key: "k1", outcome: "nothing" },
+      // Recorded twice, as a retry is: the first decision is the one kept, scored once.
       { item: "itm-one", key: "k1", outcome: "owner" },
+      { item: "itm-one", key: "k1", outcome: "nothing" },
     ], [
       tool(0, "paperclip_tasks.routine_events", {}),
       tool(1, "intake.intake_items", { batch: "b1" }, '[{"item":"itm-one"}]'),
@@ -271,10 +271,11 @@ test("the tool map and the prompt parser", () => {
   // Both sides' task calls are judged alike: a board move is listed on neither.
   expect([effectful("paperclip_tasks.task_schedule", {}), effectful("core.task_schedule", {}), effectful("core.task_create", {})]).toEqual([false, false, true]);
   expect(action("paperclip_tasks.task_wait", { until: "x" })).toBe('core.remind_at {"until":"x"}');
-  expect([toolMap("paperclip_tasks.task_wait", { on: { task: "WOR-2" } }), toolMap("paperclip_tasks.task_wait", { for: "owner" }), toolMap("paperclip_tasks.task_wait", { on: { ref: "o/r#3" } })]).toEqual([
+  expect([toolMap("paperclip_tasks.task_wait", { on: { task: "WOR-2" } }), toolMap("paperclip_tasks.task_wait", { for: "owner" }), toolMap("paperclip_tasks.task_wait", { on: { ref: "o/r#3" } }), toolMap("paperclip_tasks.task_wait", { on: "later" })]).toEqual([
     { kind: "core", tool: "task_block" },
     { kind: "core", tool: "ask" },
     { kind: "unmapped", why: "paperclip_tasks.task_wait_on_github" },
+    { kind: "core", tool: "remind_at" },
   ]);
   expect(toolMap("paperclip_tasks.memory_rewrite", {})).toEqual({ kind: "unmapped", why: "paperclip_tasks.memory_rewrite" });
   expect(toolMap("paperclip_tasks.memory_read", {})).toEqual({ kind: "none" });
