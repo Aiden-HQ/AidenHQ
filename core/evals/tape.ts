@@ -13,7 +13,7 @@ import { assign, comment, createAgent, createTask, enqueue, type W } from "../sr
 import type { Executor, ToolPorts, ToolResult } from "../src/writes/index.ts";
 import { createdBy, legacyNumber, sized, tapeTasks, taskAt, type EvalCase, type Store, type StoreRead, type TapeCall, type TaskSeen } from "./cases.ts";
 import type { ModuleTool, ShippedAgent } from "./schemas.ts";
-import { answers, callSubjects, GITHUB_CONNECTIONS, latestObject, recordedRead, type StoredGithub } from "./github.ts";
+import { answers, callSubjects, GITHUB_CONNECTIONS, latestObject, latestSearch, recordedRead, type StoredGithub } from "./github.ts";
 import { action, readsOnly, sideEffect, toolMap, writes } from "./tool-map.ts";
 
 // Tape replay: the real loop on a disposable Postgres through `startCore`, with connection reads served from the
@@ -233,6 +233,36 @@ export function deployOf(recorded: string): Deploy | undefined {
   };
 }
 
+const TABLES = /\b(?:from|join)\s+("?[\w]+"?\."?[\w]+"?|"?[\w]+"?)/gi;
+/** The tables a SQL reads (what follows FROM or JOIN, lower-cased, unquoted): a regex, not a parser. */
+export const tablesOf = (sql: string): string[] => [...new Set([...sql.matchAll(TABLES)].map((m) => (m[1] ?? "").replaceAll('"', "").toLowerCase()))].sort();
+const sqlOf = (args: unknown) => z.looseObject({ sql: z.string().optional(), query: z.string().optional(), cursor: z.unknown().optional() }).catch({}).parse(args);
+/** A warehouse SQL the tape lacks, answered by the newest recording in the hour before `at` that reads the same tables. */
+export function latestWarehouse(list: readonly StoreRead[] | undefined, at: number, args: unknown): string | undefined {
+  const a = sqlOf(args);
+  const want = tablesOf(a.sql ?? a.query ?? "");
+  if (!want.length || a.cursor !== undefined) return undefined;
+  const key = want.join(",");
+  return (list ?? [])
+    .filter((s) => s.at <= at && s.at >= at - FRESH_MS)
+    .filter((s) => {
+      const r = sqlOf(JSON.parse(s.args));
+      return r.cursor === undefined && tablesOf(r.sql ?? r.query ?? "").join(",") === key;
+    })
+    .reduce<StoreRead | undefined>((best, s) => (!best || s.at > best.at ? s : best), undefined)?.result;
+}
+
+const WAIT_ARGS = z.looseObject({ repo: z.string().optional(), url: z.string().optional(), ref: z.string().optional(), number: z.union([z.number(), z.string()]).optional(), sha: z.string().optional(), until: z.string().optional() });
+/** A wait as the github module answers one that arms: the task runs again when the thing ends. */
+function armed(args: unknown): string {
+  const a = WAIT_ARGS.catch({}).parse(args);
+  const what = a.sha ? `${a.repo ?? ""}@${a.sha}` : (a.url ?? a.ref ?? `${a.repo ?? ""}#${a.number ?? ""}`);
+  const [state, ends] = a.until === "deployed" ? ["is not live yet", "is live"] : a.sha ? ["is not on the default branch yet", "lands on the default branch"] : ["is open", "closes or merges"];
+  return JSON.stringify({ armed: true, now: `${what} ${state}: this task runs again when it ${ends}. End your turn.` });
+}
+/** The legacy generation a recorded read lists as live with this product (first seven hex characters), if any. */
+const carried = (recorded: string, sha: string) => [...recorded.matchAll(GENERATION)].find((m) => m[4] === "good" && (m[3] ?? "").slice(0, 7) === sha)?.[1];
+
 /** A running replay world: one database, one core, one replayed agent, its standing or case tasks. */
 async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; clock: { at: number } }) {
   const db = await d.databases.create();
@@ -304,7 +334,12 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     // The legacy agent read its batch by id; the new core delivers it inline, and these reads return that delivery.
     const inline = await INLINE_READS[`${c.connection}.${c.tool}`]?.(current.batch, q);
     if (inline !== undefined) return { kind: "ok", result: inline };
-    const stored = hit ? undefined : latest(d.reads?.get(`${c.connection}.${c.tool}`), o.clock.at, c.tool, c.args);
+    const github = GITHUB_CONNECTIONS.has(c.connection);
+    const stored = hit
+      ? undefined
+      : (latest(d.reads?.get(`${c.connection}.${c.tool}`), o.clock.at, c.tool, c.args) ??
+        (github && c.tool === "github_search_issues" ? (latestObject(d.github, o.clock.at, FRESH_MS, c.connection, c.tool, c.args) ?? latestSearch(d.github, o.clock.at, FRESH_MS, c.args)) : undefined) ??
+        (c.tool === "warehouse_query" ? latestWarehouse(d.reads?.get(`${c.connection}.${c.tool}`), o.clock.at, c.args) : undefined));
     if (stored !== undefined) return { kind: "ok", result: stored };
     const name = `${c.connection}.${c.tool}`;
     if (!hit) {
@@ -314,6 +349,14 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     }
     if (hit.error) await unanswered(name, "failed");
     return hit.error ? { kind: "failed", error: hit.error } : { kind: "ok", result: hit.result ?? "" };
+  };
+  const waited = (args: unknown): string => {
+    const w = WAIT_ARGS.catch({}).parse(args);
+    const sha = /^[0-9a-f]{7,40}$/i.test(w.sha ?? "") ? (w.sha ?? "").toLowerCase().slice(0, 7) : undefined;
+    // Legacy generations at or before the case: one that carries the product is live now.
+    const seen = [...(d.reads?.get(LEGACY_DEPLOY) ?? []).filter((r) => r.at <= o.clock.at).map((r) => r.result), ...current.tape.filter((t) => t.tool === LEGACY_DEPLOY && t.result !== undefined).map((t) => t.result ?? "")];
+    const n = w.until === "deployed" && sha ? seen.map((r) => carried(r, sha)).find((x) => x !== undefined) : undefined;
+    return n ? JSON.stringify({ armed: false, now: `${sha} is live: release generation ${n} carries it.` }) : armed(args);
   };
   const ports: ToolPorts = {
     prepare: async (_ref, c) => ({ args: c.args }),
@@ -328,7 +371,8 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
       }
       current.writes.push({ connection: w.connection, tool: w.tool, args: w.args });
       const hit = served(w.connection, w.tool, w.args, false);
-      return { outcome: "delivered", result: hit?.result ?? "recorded" };
+      // A wait is the agent's own arming: what the tape did not record is answered as the github module answers.
+      return { outcome: "delivered", result: hit?.result ?? (GITHUB_CONNECTIONS.has(w.connection) && w.tool === "github_wait" ? waited(w.args) : "recorded") };
     },
   };
   const loop = createLoop({
