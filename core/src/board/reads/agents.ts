@@ -143,6 +143,17 @@ export async function attention(tx: Tx, ws: WorkspaceId, now: Date): Promise<Att
   };
 }
 
+// A quiet routine run found nothing to do: a routine's attempt that ended done having only closed its own task. It filed
+// no task, comment, write or notice, so its events (`l`) are left out of the agent's Activity and a routine that found
+// nothing doesn't fill the timeline. A run that did anything, or was not a routine's, always shows.
+const QUIET_RUN_EVENT = `exists (
+  select 1 from core.attempts q join core.tasks qt on qt.workspace_id = q.workspace_id and qt.id = q.task_id
+  where q.workspace_id = l.workspace_id and q.id::text = l.actor->>'attempt' and q.state = 'done'
+    and (qt.schedule_id is not null or exists (select 1 from core.subscriptions s where s.workspace_id = qt.workspace_id and s.task_id = qt.id and s.routine is not null))
+    and not exists (select 1 from events.log e where e.workspace_id = q.workspace_id and e.actor->>'attempt' = q.id::text and e.kind not in ('attempt.started', 'attempt.done', 'task.done', 'task.cancelled'))
+    and not exists (select 1 from core.comments c where c.workspace_id = q.workspace_id and c.author->>'attempt' = q.id::text)
+    and not exists (select 1 from core.writes x where x.workspace_id = q.workspace_id and x.attempt_id = q.id))`;
+
 type PageRest = Omit<AgentPage, "settings">;
 export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: Registry): Promise<PageRest | undefined> {
   const [profile] = await roster(tx, ws, key, reg);
@@ -164,7 +175,7 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: 
   }
   const events = await tx.query(
     `select l.kind, l.at, t.id, t.number, t.title from events.log l left join core.tasks t on t.workspace_id = l.workspace_id and t.id = l.task_id
-     where l.workspace_id = $1 and (l.actor->>'agent' = $2 or t.assignee_agent_id::text = $2) order by l.position desc limit 30`,
+     where l.workspace_id = $1 and (l.actor->>'agent' = $2 or t.assignee_agent_id::text = $2) and not ${QUIET_RUN_EVENT} order by l.position desc limit 30`,
     [ws, profile.id],
   );
   const activity: ActivityItem[] = events.rows.map((x) => {

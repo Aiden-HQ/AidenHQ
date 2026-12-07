@@ -1,0 +1,24 @@
+import type { AgentId, TaskId, WorkspaceId } from "../kinds/index.ts";
+import type { Tx } from "../store/index.ts";
+import { startOfDay } from "./day.ts";
+
+// The per-task brake on what an agent tells the owner: an agent may send at most NOTIFY_LIMIT notices about one task since the
+// owner last wrote there (or since the owner's midnight), so a looping agent cannot flood the owner. A decision always
+// passes, and still counts. Checked in the same transaction that records the notice, so two notices cannot both take the last place.
+
+export const NOTIFY_LIMIT = 5;
+
+/** The refusal that tells the agent what to do instead, or undefined when the notice may go. */
+export async function notifyBrake(tx: Tx, ws: WorkspaceId, o: { agent: AgentId; task: TaskId; kind: string; now: Date; timezone: string }): Promise<string | undefined> {
+  if (o.kind === "decision") return undefined;
+  // One writer per agent and task at a time, so the count below is the count at the moment this notice is recorded.
+  await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`core.notify_brake:${ws}:${o.agent}:${o.task}`]);
+  const { rows } = await tx.query(
+    `select count(*)::int as n from events.log l
+      where l.workspace_id = $1 and l.kind = 'notice.owner' and l.task_id = $2 and l.actor->>'agent' = $3::text
+        and l.at >= greatest($4::timestamptz, coalesce((select max(c.at) from core.comments c where c.workspace_id = $1 and c.task_id = $2 and c.authority = 'owner' and c.author->>'kind' in ('user', 'connector')), $4::timestamptz))`,
+    [ws, o.task, o.agent, startOfDay(o.now, o.timezone)],
+  );
+  if (Number(rows[0]?.n) < NOTIFY_LIMIT) return undefined;
+  return `Limit reached: ${NOTIFY_LIMIT} messages about this task since the owner last wrote there (or since midnight in their timezone). Nothing was sent; batch it into your next update, after they reply or tomorrow.`;
+}

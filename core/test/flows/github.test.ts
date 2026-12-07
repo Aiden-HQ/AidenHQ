@@ -91,6 +91,22 @@ test("a review is a comment, signed and pinned to the head commit read before re
   expect(json(review)).toEqual({ event: "COMMENT", commit_id: SHA, body: `One nit.\n\n${SIGNATURE}`, comments: [{ path: "a.ts", line: 3, side: "RIGHT", body: "rename" }] });
 }, 60_000);
 
+test("instance details are taken out of a review's text, its line comments and a thread reply before they are signed and sent", async () => {
+  g = await githubWorld();
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: { state: "open", head: { sha: SHA }, url: "https://api.github.com/repos/acme/api/pulls/7" } };
+    if (p === "/repos/acme/api/pulls/comments/5") return { status: 200, body: { id: 5, pull_request_url: "https://api.github.com/repos/acme/api/pulls/7", in_reply_to_id: null } };
+    return { status: 200, body: { id: 1, html_url: "u", state: "COMMENTED" } };
+  };
+  expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: "Seen on box1.tail1234.ts.net at 95.216.21.102.", comments: [{ path: "a.ts", line: 3, body: "see /home/mudit/aidenhq/x.ts" }] })).toMatchObject({ kind: "ok" });
+  expect(await g.call("github_pr_thread_reply", { url: "acme/api#7", comment: 5, body: "fixed; config is in /Users/mudit/.config/aidenhq" })).toMatchObject({ kind: "ok" });
+  const [review, reply] = writes(g);
+  expect(json(review)).toEqual({ event: "COMMENT", commit_id: SHA, body: `Seen on [x] at [x].\n\n${SIGNATURE}`, comments: [{ path: "a.ts", line: 3, side: "RIGHT", body: "see [x]" }] });
+  expect(json(reply)).toEqual({ body: `fixed; config is in [x]\n\n${SIGNATURE}` });
+  for (const w of writes(g)) expect(w.body.toString("utf8")).not.toMatch(/ts\.net|95\.216|\/home\/|\/Users\//);
+}, 60_000);
+
 test("an issue's body is replaced only on an AidenHQ issue with its marker; labels and state go in the same write", async () => {
   g = await githubWorld();
   let body = "<!-- digest -->\nold text\n\nby a person";
