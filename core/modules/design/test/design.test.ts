@@ -182,7 +182,7 @@ function fakeJobs(reply: (input: Record<string, string>) => { output: unknown; l
 // The box asking: its session on the app's repo, from its default branch's head unless said otherwise.
 const box = (o: { repo?: string; defaultBase?: boolean } = {}) => ({ sandbox: "sbx_0123456789abcdef01234567" as never, gen: 1, repo: o.repo ?? "acme/web", defaultBase: o.defaultBase ?? true });
 // A password a JSON or URL encoder changes, so every form of it is looked for.
-const PASSWORD = 'pw-7f3c9a "quoted" \\ never-shown';
+const PASSWORD = 'p7 "q" \\ w9';
 const SEED = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
 const signedInState = (extra: { cookies?: unknown[]; origins?: unknown[] } = {}) => ({
   state: {
