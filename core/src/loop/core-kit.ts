@@ -13,6 +13,8 @@ import type { IsolatedRun } from "./pdf.ts";
 
 export type BilledCall = <T>(ref: AttemptRef, step: string, o: BilledOpts<T>) => Promise<T>;
 export type Status = "done" | "cancelled";
+// Files the owner's own words as an in-app access request in the apps platform's store; throws when none is loaded.
+export type AppRequestPort = (a: { id: string; app: string; email: string; text: string }) => Promise<{ id: string }>;
 export type ToolEnv = {
   a: AttemptCtx;
   store: Store;
@@ -28,6 +30,7 @@ export type ToolEnv = {
   scope: string[] | null;
   taskSince?: Date;
   isolated?: IsolatedRun;
+  appRequest?: AppRequestPort;
   // Rebuilt in the same order on every replay, so they count what the journal holds.
   counters: { created: number };
 };

@@ -24,7 +24,7 @@ import type { SandboxOpts } from "./computers.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 import { bindAppHostFns, retireApps, type AppsHost } from "./apps.ts";
 import { bindAppDataHostFns } from "./apps-data.ts";
-import { mountAppRequests } from "./app-requests.ts";
+import { mountAppRequests, ownerAppRequest } from "./app-requests.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
 import { bindCodeHostFns, moduleFacts, securityPrsFrom } from "./codehost.ts";
@@ -256,7 +256,7 @@ export async function startCore(
     const { rows } = await store.pool.query("select id from core.workspaces");
     for (const r of rows) await store.tx((tx) => installCodeTools(tx, WorkspaceId.parse(r.id)));
   }
-  const loop = deps.loop?.({ store, billing, ...(host ? { host: { modules: host.loaded, skills: host.skills } } : {}), ...(code ? { code } : {}) });
+  const loop = deps.loop?.({ store, billing, ...(host ? { host: { modules: host.loaded, skills: host.skills, appRequest: ownerAppRequest(host) } } : {}), ...(code ? { code } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
   // An imported write's self-task runs its obligation, every other task the loop.

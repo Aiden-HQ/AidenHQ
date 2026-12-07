@@ -343,7 +343,8 @@ test("task_pass_on carries the owner's own words to another agent once, and refu
 }, 30_000);
 
 test("the chief of staff's fleet tools: costs, catalog, running a routine on the owner's quoted words, a chat opened on their message, an app request filed", async () => {
-  w = await loopWorld();
+  const filed: { id: string; app: string; email: string; text: string }[] = [];
+  w = await loopWorld({ appRequest: async (a) => (filed.push(a), { id: a.id }) });
   const l = w;
   const aiden = await l.agent("chief-of-staff");
   const architect = await l.agent("architect");
@@ -395,9 +396,12 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
   const archChat = TaskId.parse((await l.q("select chat_task from core.agents where id = $1", [architect]))[0]?.chat_task);
   expect((await l.q("select author, authority from core.comments where task_id = $1", [archChat]))[0]).toEqual({ author: l.owner, authority: "owner" });
   expect(r.out[5]).toContain("unknown_agent");
-  expect(r.out[6]).toContain("for app-maintainer");
-  const req = TaskId.parse((await l.q("select id from core.tasks where assignee_agent_id = $1", [maint]))[0]?.id);
-  expect(String((await l.q("select body from core.comments where task_id = $1", [req]))[0]?.body)).toStartWith("make ann@x.test an editor of roadmap");
+  // The request lands in the apps platform's store (the port), as the owner's own words from the owner's email; no task is made.
+  expect(r.out[6]).toContain(`filed as request ${filed[0]?.id}`);
+  expect(filed).toHaveLength(1);
+  expect(filed[0]).toMatchObject({ app: "roadmap", email: String((await l.q("select email from core.users where role = 'owner'"))[0]?.email).toLowerCase(), text: "make ann@x.test an editor of roadmap" });
+  expect(filed[0]?.id).toMatch(/^req_[0-9a-f]{12}$/);
+  expect(await l.q("select id from core.tasks where assignee_agent_id = $1", [maint])).toHaveLength(0);
   expect(r.out[7]).toContain("stuck");
   // A refusal or a mention is no request to run it.
   expect(r.out[8]).toContain("not_a_request");
