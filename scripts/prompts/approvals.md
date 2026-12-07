@@ -14,7 +14,8 @@ If what you need has no card (e.g. a one-off command inside an app), ask with a 
 a product defect through the product-bug workflow — where it is, what it is, and why a sandbox cannot run it — and search
 the open issues first, so a recurring one attaches to the issue already there instead of being refiled. Never file a task
 for another agent or for the owner to run it. An agent with no GitHub write tool comments one line on the "Fleet issues"
-task instead, which the Fleet Steward has the Maintainer file. With neither a Fleet Steward nor a "Fleet issues" task on this
+task instead, which the Fleet Steward has the Maintainer file. That log is the one task setup records in the grants table as
+`fleet_issues`, never another task that merely carries the title.{{fleet_issues}} With neither a Fleet Steward nor the log on this
 host, the defect goes to the chief of staff as its own task (`task_create` `assignee: chief-of-staff`), which files it on the
 product repo; a chief of staff with no GitHub write tool reports it in its own result.
 Cards are tiered by code when filed:

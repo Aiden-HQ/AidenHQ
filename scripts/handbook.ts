@@ -51,7 +51,12 @@ function outcomesSection(cfg: Obj) {
 }
 const profileSection = (cfg: Obj) => (cfg.owner_profile ? `${section("profile")}\n${cfg.owner_profile}\n` : "");
 const WEB_SECTION = section("web");
-const APPROVALS_SECTION = section("approvals");
+// The Approvals section names the shared Fleet issues log by the identifier setup records (grants `fleet_issues`), so an agent
+// comments on that one task and not another carrying the title. An instance with no heartbeat agents has no log: the note
+// around the placeholder is a trailing sentence, so an empty value still reads and leaves no slot behind.
+const APPROVALS_TEXT = section("approvals");
+const approvalsSection = (fleetIssues?: string) =>
+  APPROVALS_TEXT.replace("{{fleet_issues}}", fleetIssues ? ` On this instance the log is \`${fleetIssues}\`.` : "");
 // For agents that own apps and can wake themselves later (app_logs, wake_at): check an app change live an hour and a day after deploy.
 const appFollowupSection = (a: Obj) => (a.enabled_tools?.apps?.includes("app_logs") && a.enabled_tools?.chat_lane?.includes("wake_at") ? section("app-followup", "") : "");
 
@@ -80,7 +85,7 @@ export function handbookParts(cfg: Obj, key: string, a: Obj, { repo, instanceDir
     ["outcomes", codex ? outcomesSection(cfg) : ""],
     ["handoff", codex ? HANDOFF_SECTION : ""],
     ["own-part", codex && a.enabled_tools?.paperclip_tasks?.includes("task_handoff") ? OWN_PART_SECTION : ""],
-    ["approvals", codex ? APPROVALS_SECTION : ""],
+    ["approvals", codex ? approvalsSection(fleetIssues) : ""],
     ["web", !codex ? "" : a.web_search === "disabled" ? WEB_SECTION.replace("You have live web search, `web_view`", "You have `web_view`") : WEB_SECTION],
     ["app-followup", codex ? appFollowupSection(a) : ""],
     ["sources", sourcesSection(a, cfg.mcp_servers ?? {})],
