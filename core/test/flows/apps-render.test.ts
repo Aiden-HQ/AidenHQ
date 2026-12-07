@@ -360,28 +360,25 @@ test("a deploy whose page check finds a hard problem fails and rolls back; a war
   expect((await statuses(w)).filter((x) => x.includes("healthy"))).toEqual(["1 deploy healthy 1", "3 rollback healthy 1"]);
 }, 90_000);
 
-test("a rollback is judged by its identity gate only: a broken page does not fail it, an open target is stopped, one that couldn't be probed stays up", async () => {
+test("a rollback is judged by its identity gate only: a broken page does not fail it, an open target is stopped, one that couldn't be probed is routed", async () => {
   const w = await world();
   h = w;
   await w.write("app_deploy", { name: "site", image: IMG("2") });
   // The older image's pages are not judged: a 502 front page still rolls back.
   w.fake.answer((_job, input) => refusing(input, { path: "/", status: 502 }));
   expect(await w.write("app_rollback", { name: "site" })).toEqual({ ok: true, app: "site", gen: 3, image: IMG("1") });
-  // The next target (image 2) is probed: a probe that never answers fails the attempt and leaves it running.
+  // The next target (image 2) is probed: a probe that never answers could not run, so it is routed and recorded "not checked".
   w.fake.answer(() => undefined);
-  const before = await w.q("select address from core.apps where workspace_id = $1 and name = 'site'", [w.ws]);
-  expect(await w.write("app_rollback", { name: "site" })).toMatchObject({ ok: false, detail: expect.stringContaining("left running") });
-  // Never routed: the target is checked first, and a check that could not run is no pass.
-  expect(before).toEqual([{ address: "10.232.0.2:8080" }]);
-  expect(await w.q("select address from core.apps where workspace_id = $1 and name = 'site'", [w.ws])).toEqual([{ address: null }]);
-  expect(await w.events("app.incident")).toHaveLength(1);
+  expect(await w.write("app_rollback", { name: "site" })).toEqual({ ok: true, app: "site", gen: 4, image: IMG("2") });
+  expect(await w.q("select address from core.apps where workspace_id = $1 and name = 'site'", [w.ws])).toEqual([{ address: ADDRESS }]);
+  expect(await inDeploys(w, "gen, state, detail")).toContainEqual({ gen: 4, state: "healthy", detail: expect.stringContaining("not checked") });
+  expect(await w.events("app.incident")).toHaveLength(0);
   // One that answers without sign-in is stopped, and its image is no rollback target any more.
   w.fake.answer((_job, input) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 200 })), quality: null, pages: [] }));
   const stopped = await w.write("app_rollback", { name: "site" });
   expect(stopped).toMatchObject({ ok: false, detail: expect.stringContaining("stopped") });
   expect(await w.q("select address from core.apps where workspace_id = $1 and name = 'site'", [w.ws])).toEqual([{ address: null }]);
-  expect(await w.events("app.incident")).toHaveLength(2);
-  expect(await w.write("app_rollback", { name: "site" })).toMatchObject({ ok: false, detail: expect.stringContaining("no earlier healthy image") });
+  expect(await w.events("app.incident")).toHaveLength(1);
 }, 90_000);
 
 test("a candidate that answers without sign-in is checked at its own address and never routed", async () => {
