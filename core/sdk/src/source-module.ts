@@ -1,18 +1,27 @@
 import { z } from "zod";
 import type { HostApi, Json, ModuleDef } from "./module.ts";
-import { JsonSchema, type FetchFrom, type FetchResult, type Page, type ScopeDecl, type SourceDecl, type StartResult, type Table } from "./source.ts";
+import { Envelope, JsonSchema, type FetchFrom, type FetchResult, type Page, type ScopeDecl, type SourceDecl, type StartResult, type Table, type WebhookResult } from "./source.ts";
 
 // What a module's source implements, and the one adapter that serves it as the `source` ops the kernel invokes. A
 // source maps vendor answers to items; the kernel owns cursors, history, the store and events.
 
-export type SourceScope = { account: string; scope: string };
+// `now`: the kernel's clock for a `start` (the runner sends it, so a first cursor and the time scope `live_since` agree).
+export type SourceScope = { account: string; scope: string; now?: Date };
 
 export type SourceImpl = {
   decl: SourceDecl;
   scopes(account: string, ctx: HostApi): Promise<ScopeDecl[]>;
   start(at: SourceScope, since: Date | "now", ctx: HostApi): Promise<StartResult>;
   fetch(at: SourceScope, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>, ctx: HostApi): Promise<Page>;
+  // A pushed source maps one delivery (a verified request, or a frame its `listen` pushed) to its account, scope and items.
+  webhook?(envelope: Envelope): Promise<WebhookResult>;
+  // A held vendor connection: runs while the lease holds, pushes each frame through the host's `sources.push` (which
+  // answers after the commit), and returns when its call is cancelled.
+  listen?(at: { account: string; position: string | null }, ctx: ListenCtx): Promise<void>;
 };
+
+// The part of a call's host API a `listen` uses: its cancellation, the stream it holds and the host's functions.
+export type ListenCtx = { call: { signal: AbortSignal }; stream: HostApi["stream"]; host: HostApi["host"] };
 
 // Thrown by a `fetch`: the vendor no longer knows the cursor (S4), or asks the caller to wait.
 export class CursorInvalid extends Error {}
@@ -29,8 +38,7 @@ export class ShapeError extends Error {}
 
 const Account = z.strictObject({ account: z.string().min(1) });
 const Scoped = Account.extend({ scope: z.string().min(1) });
-// `now` is the kernel clock the host sends with every start (core/src/runtime/sources.ts workerSourceCalls).
-const Start = Scoped.extend({ since: z.union([z.literal("now"), z.iso.datetime({ offset: true })]), now: z.iso.datetime({ offset: true }).exactOptional() });
+const Start = Scoped.extend({ since: z.union([z.literal("now"), z.iso.datetime({ offset: true })]), now: z.iso.datetime({ offset: true }).optional() });
 const From = z.union([
   z.strictObject({ since: z.string(), until: z.string(), page: z.string().exactOptional() }),
   z.strictObject({ since: z.string(), page: z.string().exactOptional() }),
@@ -54,12 +62,12 @@ export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<Modu
     if (!impl) throw new Error(`no source ${source}`);
     switch (op) {
       case "decl":
-        return { decl: impl.decl, listen: false };
+        return { decl: impl.decl, listen: impl.listen !== undefined };
       case "scopes":
         return impl.scopes(Account.parse(input).account, ctx);
       case "start": {
         const a = Start.parse(input);
-        return impl.start(a, a.since === "now" ? "now" : new Date(a.since), ctx);
+        return impl.start({ account: a.account, scope: a.scope, ...(a.now === undefined ? {} : { now: new Date(a.now) }) }, a.since === "now" ? "now" : new Date(a.since), ctx);
       }
       case "fetch": {
         const a = Fetch.parse(input);
@@ -72,6 +80,14 @@ export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<Modu
           if (err instanceof RateLimited) return { rateLimited: err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs } } satisfies FetchResult;
           throw err;
         }
+      }
+      case "webhook": {
+        if (!impl.webhook) throw new Error(`source ${source} has no webhook`);
+        return impl.webhook(z.strictObject({ envelope: Envelope }).parse(input).envelope);
+      }
+      case "listen": {
+        if (!impl.listen) throw new Error(`source ${source} does not listen`);
+        return impl.listen(Account.extend({ position: z.string().nullable().default(null) }).parse(input), ctx);
       }
       default:
         throw new Error(`source ${source} has no op ${op}`);

@@ -1,0 +1,121 @@
+{
+ "tables": {
+  "doc": {
+   "key": [
+    "source",
+    "doc_id"
+   ],
+   "rows": [
+    {
+     "url": "https://docs.google.com/document/d/f1",
+     "title": "Roadmap",
+     "doc_id": "f1",
+     "source": "drive",
+     "summary": null,
+     "trashed": false,
+     "revision": "1906506000",
+     "container": "folderA",
+     "mime_type": "application/vnd.google-apps.document",
+     "owner_name": "Owner",
+     "owner_email": "owner@example.com",
+     "summary_rev": null,
+     "summarized_at": null,
+     "summary_error": null,
+     "summary_model": null,
+     "created_at_src": "2030-05-31T01:00:00+00:00",
+     "summary_prompt": null,
+     "last_modified_by": "alice@corp.test",
+     "source_updated_at": "2030-06-01T01:00:00+00:00"
+    },
+    {
+     "url": "https://docs.google.com/document/d/f3",
+     "title": "Old plan",
+     "doc_id": "f3",
+     "source": "drive",
+     "summary": null,
+     "trashed": true,
+     "revision": "1906506100",
+     "container": "folderA",
+     "mime_type": "application/vnd.google-apps.document",
+     "owner_name": "Owner",
+     "owner_email": "owner@example.com",
+     "summary_rev": null,
+     "summarized_at": null,
+     "summary_error": null,
+     "summary_model": null,
+     "created_at_src": "2030-05-31T01:01:40+00:00",
+     "summary_prompt": null,
+     "last_modified_by": "alice@corp.test",
+     "source_updated_at": "2030-06-01T01:01:40+00:00"
+    },
+    {
+     "url": "https://docs.google.com/document/d/h1",
+     "title": "History one",
+     "doc_id": "h1",
+     "source": "drive",
+     "summary": null,
+     "trashed": false,
+     "revision": "1906329600",
+     "container": "folderA",
+     "mime_type": "application/vnd.google-apps.document",
+     "owner_name": "Owner",
+     "owner_email": "owner@example.com",
+     "summary_rev": null,
+     "summarized_at": null,
+     "summary_error": null,
+     "summary_model": null,
+     "created_at_src": "2030-05-29T00:00:00+00:00",
+     "summary_prompt": null,
+     "last_modified_by": "alice@corp.test",
+     "source_updated_at": "2030-05-30T00:00:00+00:00"
+    },
+    {
+     "url": "https://docs.google.com/document/d/h2",
+     "title": "History two",
+     "doc_id": "h2",
+     "source": "drive",
+     "summary": null,
+     "trashed": false,
+     "revision": "1904774400",
+     "container": "folderA",
+     "mime_type": "application/vnd.google-apps.document",
+     "owner_name": "Owner",
+     "owner_email": "owner@example.com",
+     "summary_rev": null,
+     "summarized_at": null,
+     "summary_error": null,
+     "summary_model": null,
+     "created_at_src": "2030-05-11T00:00:00+00:00",
+     "summary_prompt": null,
+     "last_modified_by": "alice@corp.test",
+     "source_updated_at": "2030-05-12T00:00:00+00:00"
+    },
+    {
+     "url": "https://docs.google.com/document/d/late",
+     "title": "Shared late",
+     "doc_id": "late",
+     "source": "drive",
+     "summary": null,
+     "trashed": false,
+     "revision": "1577836800",
+     "container": "folderA",
+     "mime_type": "application/vnd.google-apps.document",
+     "owner_name": "Owner",
+     "owner_email": "owner@example.com",
+     "summary_rev": null,
+     "summarized_at": null,
+     "summary_error": null,
+     "summary_model": null,
+     "created_at_src": "2019-12-31T00:00:00+00:00",
+     "summary_prompt": null,
+     "last_modified_by": "alice@corp.test",
+     "source_updated_at": "2020-01-01T00:00:00+00:00"
+    }
+   ]
+  }
+ },
+ "events": [
+  "google_workspace:drive:owner@example.com:f1:1906506000:1906506000",
+  "google_workspace:drive:owner@example.com:late:1577836800:1577836800"
+ ]
+}

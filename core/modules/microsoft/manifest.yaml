@@ -120,6 +120,12 @@ connections:
           fixed:
             /sendResponse: true
     attests: true
+sources:
+  microsoft:
+    connection: microsoft_365
+    reads:
+      - outlook_read_thread
+      - onedrive_read_file
 settings:
   microsoft_send_needs_owner:
     title: Outlook sends need your approval

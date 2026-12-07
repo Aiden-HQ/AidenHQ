@@ -1,4 +1,4 @@
-// Loads the real Meetings module beside stand-ins for the modules it names (google and the chief of staff), whose own
+// Loads the real Meetings module beside the real tasks module and stand-ins for the others it names (google and the chief of staff), whose own
 // ports land in their phases. Google's stand-in serves synthetic Meet documents: `doc-1` in two pages, and `doc-rev`,
 // whose text changes after its first read.
 import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -59,6 +59,7 @@ worker: { entry: src/main.ts }`,
 function root(): string {
   const dir = mkdtempSync(join(tmpdir(), "ahq-meetings-"));
   cpSync(here, join(dir, "meetings"), { recursive: true, filter: (p) => !p.includes("/test") });
+  cpSync(join(here, "../tasks"), join(dir, "tasks"), { recursive: true });
   for (const [name, s] of Object.entries(STUBS)) {
     mkdirSync(join(dir, name, "src"), { recursive: true });
     writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);

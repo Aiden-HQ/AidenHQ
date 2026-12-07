@@ -1,0 +1,21 @@
+# The check runs and statuses of a pull request's head commit past the first page of pr_window, a hundred at a time. The head is
+# named by its oid, so a push between pages never mixes in another commit's checks.
+query PrChecks($owner: String!, $name: String!, $oid: GitObjectID!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) {
+      ... on Commit {
+        statusCheckRollup {
+          contexts(first: 100, after: $after) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              __typename
+              ... on CheckRun { id name status conclusion startedAt completedAt checkSuite { app { name } } }
+              ... on StatusContext { context state createdAt }
+            }
+          }
+        }
+      }
+    }
+  }
+  rateLimit { cost remaining }
+}

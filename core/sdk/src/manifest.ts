@@ -138,6 +138,11 @@ const Tools = z.strictObject({
 
 const Connection = z
   .strictObject({
+    // What the owner sees on the Connections page when the module's own title would repeat (`Slack (your account)`): the
+    // vendor's own words.
+    title: z.string().min(1).max(60).optional(),
+    // One line on what the connection is for while it is not set up.
+    why: z.string().min(1).max(200).optional(),
     transport: Transport,
     accounts: z.enum(["one", "many"]).default("one"),
     hosts: z.array(Host).optional(),
@@ -468,6 +473,8 @@ export const Manifest = z.strictObject({
   events: z.strictObject({ kinds: z.array(text) }).optional(),
   calls: Calls.optional(),
   migrations: z.boolean().optional(),
+  // The cutover (phase 8): the legacy files this module's `legacy_import` op reads, relative to the legacy root.
+  legacy_import: z.strictObject({ files: z.array(text).min(1) }).optional(),
   worker: z.strictObject({ entry: text }).optional(),
   license: text.optional(),
   replaces: z.array(name).optional(),
