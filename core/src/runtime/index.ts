@@ -96,16 +96,16 @@ type CoreDeps = {
   // Kernel-composed receipts allowed as system writes, such as the summon reaction.
   systemTools?: readonly { connection?: string; tool: string }[];
   // The source runner without the module host (tests): the loaded sources (their declarations are applied as schemas at
-  // start), the port that runs their ops, and what decides bulk-off streams (default: bulk off, every loaded module
-  // enabled, no app sources). With the module host and no `sources`, every source a loaded module declares runs on its
-  // worker. Absent both, no source runs.
+  // start) and the port that runs their ops. With the module host and no `sources`, every source a loaded module declares
+  // runs on its worker. Absent both, no source runs.
   sources?: {
     ws: WorkspaceId;
     loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: { react: string } }[];
     calls: SourceCalls;
     vault: Vault;
-    needs?: SourceNeeds;
   };
+  // What decides bulk-off streams (default: bulk off, every loaded module enabled, no app sources).
+  sourceNeeds?: SourceNeeds;
   // Module subscriber code and `calls` lists for a build without the module host (tests, with `sources`, whose workspace
   // they serve); absent, the host's.
   consumer?: Pick<ConsumerPorts, "subscribers" | "callsOf">;
@@ -321,7 +321,7 @@ export async function startCore(
       );
       const summon = settleSummon({ ...work, store, summonOf, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x) });
       if (!runSources) return { attempt, summon };
-      const s: SourcesDeps = { store, engine, calls: runSources.calls, needs: deps.sources?.needs ?? loadedModules, now: base.now, attests, source: (n) => sourceList.get(n), loaded: () => [...sourceList.values()] };
+      const s: SourcesDeps = { store, engine, calls: runSources.calls, needs: deps.sourceNeeds ?? loadedModules, now: base.now, attests, source: (n) => sourceList.get(n), loaded: () => [...sourceList.values()] };
       sourcesDeps = s;
       return { attempt, summon, source: sourceHandler(s) };
     },

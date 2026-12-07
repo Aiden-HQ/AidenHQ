@@ -21,7 +21,7 @@ export interface Host {
   migrate(image: string): Promise<void>;
   /** Returns once no migrator this updater started is still running (it outlives a killed updater or a lost reply). */
   migrationEnded(): Promise<void>;
-  /** The highest id in core_meta.migrations (0 when the table is absent). */
+  /** How many migrations core_meta.migrations holds (0 when the table is absent). */
   installedSchema(): Promise<number>;
   /** Render compose with this release's digests and start it. */
   up(release: CoreManifest): Promise<void>;

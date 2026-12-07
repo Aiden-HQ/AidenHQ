@@ -209,7 +209,7 @@ async function recipeNeeds({ admitted }: Load, man: Manifest): Promise<string[]>
   return out;
 }
 
-const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), model: z.string().optional(), settings: z.record(z.string(), z.unknown()).optional() });
+const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), model: z.string().optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional() });
 
 // Each of the module's own settings a routine's description names, with its declared default (the scheduler reads the
 // saved value). A key the module does not declare is never filled in: a routine reads only its own module's settings.
@@ -318,7 +318,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     const agentId = Row.parse(agent.rows[0]).id;
     const tools = await recipeTools(c, man, agentId);
     const settings = settingDefaults(man, r.description);
-    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(r.model ? { model: r.model } : {}), ...(settings ? { settings } : {}) });
+    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(r.model ? { model: r.model } : {}), ...(settings ? { settings } : {}), ...(r.concurrency ? { concurrency: r.concurrency } : {}) });
     const lines: { cron: string | null; tz: string | null }[] = [];
     for (const s of r.schedules ?? []) {
       const p = parseSchedule(s.schedule, "24h");

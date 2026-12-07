@@ -76,7 +76,7 @@ export const HostCall = z.object({ cap: z.string().min(1).max(512), call: CallId
 export type HostCall = z.infer<typeof HostCall>;
 export const WorkerRequest = z.object({ jsonrpc: v, id, method: z.literal("host"), params: HostCall });
 
-export const RpcError = z.object({ code: z.number().int(), message: z.string(), data: z.unknown().optional() });
+const RpcError = z.object({ code: z.number().int(), message: z.string(), data: z.unknown().optional() });
 export const Response = z.union([
   z.object({ jsonrpc: v, id, result: z.unknown() }).strict(),
   z.object({ jsonrpc: v, id, error: RpcError }).strict(),
