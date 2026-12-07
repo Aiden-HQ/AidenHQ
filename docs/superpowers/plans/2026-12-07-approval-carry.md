@@ -71,6 +71,7 @@
 | `checker_reviews` | read | `{ repo, number }` | `{ reviews: [{ id, reviewer, state: "APPROVED"\|"CHANGES_REQUESTED"\|"COMMENTED"\|"DISMISSED", commit, at, writer: boolean }] }` (`writer`: admin, maintain or write permission, and not a bot) |
 | `checker_commits` | read | `{ repo, number }` | `{ commits: [{ sha, message }] }` |
 | `checker_threads` | read | `{ repo, number }` | `{ comments: [{ id, reviewer, path, body, in_reply_to }] }` |
+| `checker_open_prs` | read | `{ repo }` | `{ prs: [{ number, head }] }` (open PRs, REST `/pulls?state=open`, all pages) |
 | `checker_compare` | read | `{ repo, base, head }` | `{ status: "ahead"\|"behind"\|"diverged"\|"identical", merge_base: sha }` |
 | `checker_check_run` | write | `{ repo, sha, name, conclusion: "success"\|"failure"\|"neutral"\|null, title, summary }` (null means `in_progress`) | `{ id }` |
 | `checker_request_reviewers` | write | `{ repo, number, reviewers: string[] }` | `{}` |
@@ -192,6 +193,9 @@ core/modules/ship/{manifest.yaml, src/round.ts, src/codehost.ts, src/subscriber.
   - The box layout is fixed by the kernel:
     - The workspace is the current head `H` (the run's `sha`).
     - The trees of the `sha` fields are at `/aidenhq-out/<field>/`. There is no `.git`; build history as `ship/recipe/repair.ts` does.
+    - The kernel lays each commit once, under the first field naming it. A field equal to the head is the workspace (see `core/AGENTS.md` "Check runs" and `core/src/sandbox/check.ts`; confirm against that code).
+    - The recipe resolves each field through `treeOf(field, spec, ws, out): string`: the workspace when the sha equals `AIDENHQ_HEAD`, else `/aidenhq-out/<first spec field (in manifest order) with the same sha>/`.
+    - The common fix push with no base merge has `approved_base === base_merged`.
   ```ts
   type JudgeSpec = {
     approved: string;       // sha: A, the approval's commit
@@ -215,6 +219,7 @@ core/modules/ship/{manifest.yaml, src/round.ts, src/codehost.ts, src/subscriber.
   - `protected path changed by the PR → { kind: "protected", paths: [".github/workflows/ci.yml"] }`.
   - `protected path brought in from the base only → not protected`: `H[p] === B'[p]`, so the result is rated or clean.
   - `a renumbered migration → the model is called once and its "same_intent" is returned`. The request body contains the rubric, the PR title as fenced data, the approved diff (M..A), and the change since A.
+  - `deduplicated trees`: with `approved_base === base_merged` (one folder laid) and with `approved === head` (no folder), `treeOf` finds each tree and the result is unchanged.
   - `a model answer that fails the schema → { kind: "error" }`, and a model HTTP 500 gives `{ kind: "error" }`, never `clean`.
 
 - [ ] **Step 2: Run them to make sure they fail.** `~/.local/bin/tmo 600 bun test modules/approvals/test/judge-recipe.test.ts`. Expected: FAIL.
@@ -257,6 +262,8 @@ core/modules/ship/{manifest.yaml, src/round.ts, src/codehost.ts, src/subscriber.
       - `github`, handler `on_github`, kinds: `pull_request.opened`, `.synchronize`, `.reopened`, `.edited`, `.closed`, `pull_request_review.submitted`, `pull_request_review.dismissed`, `merge_group.checks_requested`, `github.resync`.
       - `core`, handler `on_check`, kinds: `check.finished`.
       - `approvals`, handler `on_dismiss`, kinds: `approvals.dismiss_requested`.
+  - Agent `approval-holds` (name "Approval checker") holds the module's grants and is the module's `calls.as`, like code review's `review-status`. No task is ever filed for it, and it reads no untrusted text: the judge reads PR text in its box.
+  - `subscribes.core` also takes `settings.changed`, handled by `on_settings`. For each repo newly enabled, or whose mode or model changed, read `checker_open_prs` and `evaluate` every open PR, so switching to enforce never leaves a PR at "Expected".
   - `src/settings.ts`: `export type RepoSetting = { enabled: boolean; mode: Mode; model: string }`, `export function repoSetting(raw: unknown, repo: string): RepoSetting | null`, `export function validate(raw: unknown): string[]`.
   - `src/evaluate.ts`: `export async function evaluate(ctx: HostApi, repo: string, number: number, position: string): Promise<CallEffect[]>` and `export async function settle(ctx: HostApi, checkId: string, position: string): Promise<CallEffect[]>`.
   - `CallEffect = { position: string; kind: "call"; connection: "github_checker"; tool: string; args: Record<string, unknown> }`.
@@ -290,6 +297,7 @@ core/modules/ship/{manifest.yaml, src/round.ts, src/codehost.ts, src/subscriber.
     - Never posts `checker_request_reviewers`.
     - The recorded rating carries `model`.
   - `a replayed event returns the same effects` (the `deliveries` row).
+  - `enabling a repo, or switching it to enforce, evaluates its open PRs at once`: `settings.changed` gives one `checker_check_run` per open PR from `checker_open_prs`.
   - `the base moved, head unchanged → no new judge run and the same verdict` (Review Focus 3: `base_merged` is unchanged).
 
 - [ ] **Step 3: Run them to make sure they fail.** `~/.local/bin/tmo 600 bun test modules/approvals/test/approvals.test.ts`. Expected: FAIL.
@@ -323,7 +331,7 @@ core/modules/ship/{manifest.yaml, src/round.ts, src/codehost.ts, src/subscriber.
 - Produces:
   - Connection `approvals` (`transport: worker`). Its tools:
     - `read: [approvals_status, approvals_report]`.
-    - `write: [approvals_dismiss]`, with `sends.approvals_dismiss: { none: "records a dismissal request in approvals' own store; its own subscriber dismisses through the checker App" }`.
+    - `write: [approvals_dismiss]`. A Board page `approvals` (`pages:`, like code review's, with `src/page.html`) shows each enabled repo's open PRs with their verdicts. It offers people the dismiss action and edits the `approvals` setting. Any agent the owner grants `approvals.approvals_dismiss` may use it. Draw a mockup and screenshot it before merge ([R:delivery.board-ui]). with `sends.approvals_dismiss: { none: "records a dismissal request in approvals' own store; its own subscriber dismisses through the checker App" }`.
   - `approvals_dismiss { repo, number, head }`:
     - Returns `{ requested: number[] }`, the uncovered review ids of the current failing enforce verdict at `head`.
     - Refuses in observe mode, and when the current verdict is not failing at that head.
@@ -477,6 +485,11 @@ core/modules/ship/{manifest.yaml, src/round.ts, src/codehost.ts, src/subscriber.
 
 - [ ] **Step 3: Implement it.**
   - In `decide`, the `holds === "fail"` route comes before the `rerun` ask and the generic `ci` fix. It is within the existing caps.
+  - The merge needs no new code to re-read the verdict before writing. The gated `pr_merge` re-runs github's merge rule (`merge-rule.ts` `decide`) at intent and right before sending:
+    - A failed `aidenhq/approval-holds` is a red check, so the rule answers fail.
+    - A pending one answers wait.
+    - An absent one that the ruleset requires shows as GitHub's BLOCKED.
+  - So `holds: "pending" | "absent"` needs no Ship route: `f.ready` is false and Ship idles. Add one assertion: no `pr_merge` while `holds === "fail"`.
   - `reapprove` returns a `call` effect `{ connection: "approvals", tool: "approvals_dismiss", args: { repo, number, head } }` and sets `state = 'held'` with that reason. Ship's existing hold notice reaches the owner's channel.
 
 - [ ] **Step 4: Run the tests to make sure they pass.** `~/.local/bin/tmo 600 bun test modules/ship/`, then `bun run check`. Expected: PASS.
@@ -493,12 +506,13 @@ core/modules/ship/{manifest.yaml, src/round.ts, src/codehost.ts, src/subscriber.
 
 - [ ] **Step 1: Write `README.md`** with these sections, using the spec's wording:
   1. **What it does.**
-  2. **Create the checker App:** permissions checks:write, pull_requests:write, contents:read, metadata:read. Install it on the repo, and paste its id and key through the github module's `checker-app` setup flow.
-  3. **Enable observe** for one repo (setting `approvals`). Read `approvals_report` before switching.
-  4. **The ruleset change** (spec §7, verbatim): turn off "dismiss stale approvals" and "require approval of the most recent reviewable push"; require `aidenhq/approval-holds` with the checker App as its source; keep everything else. The App needs the repo's review-dismissal grant (Final fix 2).
-  5. **Switch to enforce.**
-  6. **Teardown order:** stop requiring the check, then turn the module off, then remove the App (fail-closed).
-  7. **New installs:** off by default; nothing changes until a repo is enabled; the residual risk the owner accepted, stated plainly.
+  2. **Prerequisite:** the repo must already be covered by the install's GitHub App, because the kernel lays the judge's trees with it, and `checks.run` needs the repo in the install's scope.
+  3. **Create the checker App:** permissions checks:write, pull_requests:write, contents:read, metadata:read. Install it on the repo, and paste its id and key through the github module's `checker-app` setup flow.
+  4. **Enable observe** for one repo (setting `approvals`). Read `approvals_report` before switching.
+  5. **The ruleset change** (spec §7, verbatim): turn off "dismiss stale approvals" and "require approval of the most recent reviewable push"; require `aidenhq/approval-holds` with the checker App as its source; keep everything else. The App needs the repo's review-dismissal grant (Final fix 2).
+  6. **Switch to enforce.**
+  7. **Teardown order:** stop requiring the check, then turn the module off, then remove the App (fail-closed).
+  8. **New installs:** off by default; nothing changes until a repo is enabled; the residual risk the owner accepted, stated plainly.
 
 - [ ] **Step 2: Verify.** `~/.local/bin/tmo 600 bun test test/flows/module-tool-names.test.ts`, which fails when a doc or handbook names a tool nobody is offered. Then `bun run test:modules`. Expected: PASS.
 
