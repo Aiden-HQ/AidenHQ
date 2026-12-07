@@ -31,6 +31,8 @@ export type Kept = Adoption & {
   /** The latest report comment's id, how many report comments Ship has posted (the next one's sequence is one more), and the words of the last one (a same text is never posted again; every status change is a new comment). */
   report?: number;
   posts?: number;
+  /** A report whose post failed: its sequence and words. The write may have landed, so that sequence is never used for other words; the same words retry it. */
+  pending?: { seq: number; text: string };
   said?: string;
   /** The head and facts of a report that failed to post or edit: the next pass at that head posts it again (the code host finds a comment a lost answer made). */
   reportStale?: { head: string; facts: import("./report.ts").Facts };
@@ -170,6 +172,9 @@ export async function intake(d: HandoffDeps, pr: PrView, task?: string, bump?: b
   return undefined;
 }
 
+/** A report's sequence: the failed post's own when the words are the same (it may have landed), else one past every sequence used or possibly used. */
+export const nextSeq = (a: Pick<Kept, "posts" | "pending">, text: string) => a.pending?.text === text ? a.pending.seq : Math.max(a.posts ?? 0, a.pending?.seq ?? 0) + 1;
+
 async function adopt(d: HandoffDeps, pr: PrView, was: Kept | undefined, trigger: Kept["trigger"], late = false): Promise<Kept> {
   const generation = (was?.generation ?? 0) + 1;
   for (const t of was ? tasksOf(was) : []) await closeTask(d, t, `${pr.url} was handed over again (generation ${generation}).`);
@@ -194,14 +199,15 @@ async function adopt(d: HandoffDeps, pr: PrView, was: Kept | undefined, trigger:
 async function acknowledge(d: HandoffDeps, pr: PrView, a: Kept): Promise<Kept> {
   if (a.report && a.said === ACK) return a;
   try {
-    const seq = (a.posts ?? 0) + 1;
+    const seq = nextSeq(a, ACK);
     const id = await d.comment(pr.repo, pr.number, renderReport(ACK, seq), seq);
-    const next: Kept = { ...a, report: id, posts: seq, said: ACK };
+    const { pending: _p, ...clean } = a;
+    const next: Kept = { ...clean, report: id, posts: seq, said: ACK };
     d.state.put(next);
     return next;
   } catch (e) {
     d.log("hand-off acknowledgement failed; posted again next pass", { pr: pr.url, err: String((e as Error).message).slice(0, 200) });
-    const next: Kept = { ...a, reportStale: { head: pr.head, facts: { kind: "active" } } };
+    const next: Kept = { ...a, pending: { seq: nextSeq(a, ACK), text: ACK }, reportStale: { head: pr.head, facts: { kind: "active" } } };
     d.state.put(next);
     return next;
   }

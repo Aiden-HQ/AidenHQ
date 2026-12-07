@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { advance, discovered, stageOf, suggestLines, type Gh } from "./actions.ts";
 import type { Discovered } from "./discover.ts";
-import { fileTask, recordTask, tasksOf, type Kept, type PrView } from "./handoff.ts";
+import { fileTask, nextSeq, recordTask, tasksOf, type Kept, type PrView } from "./handoff.ts";
 import { queueNext, type QueueFacts, type QueueNext, type Queued } from "./queue.ts";
 import { HOLD, UPDATED, renderReport, say, waitFacts, type Facts } from "./report.ts";
 import { staleApproval, type Judged, type Risk } from "./safe.ts";
@@ -745,16 +745,17 @@ export async function report(d: RoundDeps, a: Kept, pr: PrView, f: Facts): Promi
     return stale ? kept : a;
   }
   try {
-    const seq = (a.posts ?? 0) + 1;
+    const seq = nextSeq(a, text);
     const id = await d.comment(pr.repo, pr.number, renderReport(text, seq), seq);
-    const next = { ...kept, report: id, posts: seq, said: text };
+    const { pending: _p, ...clean } = kept;
+    const next = { ...clean, report: id, posts: seq, said: text };
     d.state.put(next);
     return next;
   } catch (e) {
     d.log("report failed", { pr: pr.url, err: String((e as Error).message).slice(0, 200) });
     // What the comment says is unknown now (the write may have landed): the next write is never skipped as already said.
     const { said: _, ...unsure } = a;
-    const next = { ...unsure, reportStale: { head: pr.head, facts: f } };
+    const next = { ...unsure, pending: { seq: nextSeq(a, text), text }, reportStale: { head: pr.head, facts: f } };
     d.state.put(next);
     return next;
   }

@@ -269,5 +269,21 @@ test("the code host is asked for a new comment: the sequence marker goes along a
   const fx = shipEffects({ call: async (m: string, p: string, b: any) => (calls.push({ m, p, b }), { id: 77 }) } as any, { codeReview: "http://x", key: () => "k" });
   assert.equal(await fx.comment("a/b", 7, `${marker(3)}\nhi`, 3), 77);
   assert.equal(calls[0].b.marker, marker(3));
+  assert.equal(calls[0].b.once, true, "a marker hit is answered, never edited");
   assert.equal("id" in calls[0].b, false);
+});
+
+test("a failed post never lets another status reuse its sequence: the same words retry it, other words take the next", async () => {
+  const w = world("all");
+  w.failOnce();
+  await round(w.deps, w.pr(), { do: "wait", why: "checks are still running on its head" });
+  assert.deepEqual(w.state.get("a/b", 7)!.pending, { seq: 1, text: "Waiting for checks to finish." });
+  // The status moves on while the first post is unresolved (a lost answer: it may have landed): its sequence is not reused.
+  await round(w.deps, w.pr(), { do: "wait", why: "waiting for required review" });
+  assert.deepEqual(w.sent.map((s) => s.seq), [1, 2], "the unresolved one is posted again under its own sequence, then the new status under the next");
+  assert.equal(w.state.get("a/b", 7)!.pending, undefined);
+  assert.equal(w.state.get("a/b", 7)!.posts, 2);
+  const { nextSeq } = await import("../service/src/handoff.ts");
+  assert.equal(nextSeq({ posts: 1, pending: { seq: 2, text: "a" } }, "a"), 2);
+  assert.equal(nextSeq({ posts: 1, pending: { seq: 2, text: "a" } }, "b"), 3, "other words never take a possibly landed sequence");
 });
