@@ -254,8 +254,11 @@ export function placeModuleServices(raw: unknown[], o: { paths: { data: string }
       cpus: spec.limits.cpus,
       pids_limit: spec.limits.pids,
       restart: "unless-stopped",
-      // The kernel reaches it at its derived name; outbound internet is the network's default.
-      networks: { [network]: { aliases: [spec.service] } },
+      // The kernel reaches it at its derived name (the compose service's own); no alias a module chose, which could shadow a core name
+      // such as postgres in the kernel's view once it joins the network. Outbound internet is the network's default; docker's embedded
+      // resolver fails under gVisor, so a runsc service resolves through public ones (the launcher's boxes do too).
+      networks: [network],
+      ...(where.runtime === "runsc" ? { dns: ["1.1.1.1", "8.8.8.8"] } : {}),
       logging: o.log,
     };
   }

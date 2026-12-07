@@ -166,6 +166,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     } finally {
       staged = undefined;
       stagedFront = undefined;
+      // An exposure switch (or any `up`) may have recreated the kernel, which starts without its module networks.
+      await host.joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
     }
   };
   let available: Available | null = null;
@@ -221,7 +223,6 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         await host.rerender(expo.read(), enabled, env, services);
         const r = await exec([...compose, "up", "-d", "--remove-orphans"]);
         if (r.code !== 0) throw new Error(`starting the foreign modules failed: ${(r.err || r.out).trim().slice(0, 300)}`);
-        await host.joinModuleNetworks();
       },
       front: async (front) => {
         stagedFront = { front };
@@ -229,7 +230,6 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         // The front door's own Caddy: created, recreated for a new address, or removed when unset.
         const f = await exec([...compose, "up", "-d", "--remove-orphans"]);
         if (f.code !== 0) throw new Error(`starting the front door's listener failed: ${(f.err || f.out).trim().slice(0, 300)}`);
-        await host.joinModuleNetworks();
         if (!front) return;
         // Up only once the gate answers through it, on the address the front door uses.
         const url = `http://${front.address}:${front.port}/.aidenhq/live`;
@@ -269,8 +269,19 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     live: async () => good(await probe().get("http://127.0.0.1:3121/live")),
     ready: async () => good(await probe().get("http://127.0.0.1:3121/ready")),
     deadman: async () => cfg.read().deadman_url,
-    // A kernel the compose file recreated (a new release, an exposure switch) starts without its module networks: joined again here.
-    networks: () => host.joinModuleNetworks(),
+    // Every minute: services placed without runsc are placed again once the host has it, and a kernel the compose file recreated
+    // (a new release, an exposure switch) joins its module networks again. Under the lock: a busy one skips the round.
+    networks: () =>
+      withLock(dir, async () => {
+        if (await host.placementStale()) {
+          await host.rerender(expo.read());
+          const r = await exec([...compose, "up", "-d", "--remove-orphans"]);
+          if (r.code !== 0) throw new Error(`placing the module services failed: ${(r.err || r.out).trim().slice(0, 300)}`);
+        }
+        await host.joinModuleNetworks();
+      }).catch((e: unknown) => {
+        if (!(e instanceof Busy)) throw e;
+      }),
     services: async () => {
       const r = await exec([...compose, "ps", "--all", "--format", "json"]);
       if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(0, 300));

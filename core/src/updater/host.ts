@@ -149,7 +149,7 @@ const Services = z.object({ services: z.object({ kernel: z.object({ image: z.str
 const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
-export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; render(release: CoreManifest): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
+export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; render(release: CoreManifest): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; placementStale(): Promise<boolean>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
   // The host daemon's build cache (app images build there, core/launcher/appbuild.ts), as legacy ops/prune-docker.sh: what no
@@ -289,9 +289,12 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     // A module's own containers: runsc where the host has it. Their data folders exist (world-writable: the image's user is the module's
     // own, whoever that is, and the folder is bind-mounted into that one container) before compose could make them root's.
     const runsc = modules.length ? await hasRunsc() : false;
+    renderedRunsc = modules.length ? runsc : undefined;
     const placed = placeModuleServices(modules, { paths, runsc, log: null });
     for (const dir of placed.dirs) {
       mkdirSync(dir, { recursive: true });
+      // Only root reaches it through the host: the folders above it are root's alone, and the folder is the image user's.
+      for (let d = dirname(dir), i = 0; i < 2; d = dirname(d), i++) chmodSync(d, 0o700);
       chmodSync(dir, 0o777);
     }
     const compose_ = renderCompose(release, exposure, { launcher, foreignEnabled: enabled, foreignEnv: env, moduleServices: modules, runsc, ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
@@ -307,10 +310,13 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
   }
 
   // Whether docker has the gVisor runtime registered (the installer's daemon.json does it when runsc is installed).
+  // A daemon that does not answer is not a host without runsc: that would drop every third-party service from the next render.
   const hasRunsc = async () => {
-    const r = await run(["docker", "info", "-f", "{{json .Runtimes}}"], { timeoutMs: 15_000 });
-    return r.code === 0 && /"runsc"\s*:/.test(r.out);
+    const r = await ok(["docker", "info", "-f", "{{json .Runtimes}}"], "reading docker's runtimes", { timeoutMs: 15_000 });
+    return /"runsc"\s*:/.test(r.out);
   };
+  // Whether the last render of these services saw runsc (undefined: none yet, or no services).
+  let renderedRunsc: boolean | undefined;
 
   /**
    * The kernel joins each placed module network after `up`, never through compose: a network added to the kernel's own entry would
@@ -321,15 +327,29 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
   async function joinModuleNetworks() {
     const s = await o.state();
     const modules = s.moduleServices ?? [];
-    if (!modules.length) return;
-    const placed = placeModuleServices(modules, { paths, runsc: await hasRunsc(), log: null });
-    if (!placed.networks.length) return;
+    const placed = modules.length ? placeModuleServices(modules, { paths, runsc: await hasRunsc(), log: null }) : undefined;
+    const want = placed?.networks ?? [];
     const id = (await run([...compose, "ps", "-q", "kernel"])).out.trim().split("\n")[0];
-    if (!id) return;
-    for (const net of placed.networks) {
+    for (const net of want) {
+      if (!id) break;
       const r = await run(["docker", "network", "connect", net, id]);
       if (r.code !== 0 && !/already exists|already connected/i.test(r.err)) throw failure(`joining the kernel to ${net}`, r);
     }
+    // A retired module's network (compose removes its containers as orphans, never the network): the kernel leaves it and it goes, but
+    // only an updater-owned one of this project, and one still in use stays (the removal then fails, which is no matter).
+    const owned = await run(["docker", "network", "ls", "--filter", `label=com.docker.compose.project=${project}`, "--filter", "name=aidenhq-mod-", "--format", "{{.Name}}"]);
+    if (owned.code !== 0) return;
+    for (const net of owned.out.split("\n").map((l) => l.trim()).filter((n) => n.startsWith("aidenhq-mod-") && !want.includes(n))) {
+      if (id) await run(["docker", "network", "disconnect", net, id]);
+      await run(["docker", "network", "rm", net]);
+    }
+  }
+
+  // Whether the services' runtime was chosen without runsc and the host has it now (or nothing is known of the last render): they are placed again.
+  async function placementStale(): Promise<boolean> {
+    const s = await o.state();
+    if (!(s.moduleServices ?? []).length) return false;
+    return renderedRunsc === undefined || renderedRunsc !== (await hasRunsc());
   }
 
   // The install's one workspace row, read inside the postgres container.
@@ -481,7 +501,8 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       await loadProfiles();
       if (s.launcher) await networkUp();
       await ok([...compose, "up", "-d", ...(o.mirror ? ["--pull", "never"] : []), "--remove-orphans"], `starting ${release.release}`);
-      await joinModuleNetworks();
+      // The health tick joins again within a minute, so an upgrade is not held on it.
+      await joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
     },
 
     /** A clean host (or one whose containers are gone): the compose file written and Postgres running, so the upgrade's preflight can
@@ -504,6 +525,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       await render(running, e, foreignEnabled ?? s.foreignEnabled ?? [], s.launcher, s.front, foreignEnv ?? s.foreignEnv ?? {}, moduleServices ?? s.moduleServices ?? []);
     },
     joinModuleNetworks,
+    placementStale,
 
     async prepared(timeoutMs) {
       await poll("the held kernel to report prepared", timeoutMs, async () => (await run([...compose, "exec", "-T", "kernel", "aidenhq", "prepared"])).code === 0);

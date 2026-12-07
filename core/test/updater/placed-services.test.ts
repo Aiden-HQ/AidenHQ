@@ -19,8 +19,11 @@ test("a local and a third-party service are placed under the kernel's derived na
   const d = render([spec("alpha", "echo", { env: { A: "1" }, volume: true }), spec("beta", "tool", { tier: "third-party" })], true);
   const alpha = d.services[serviceName("alpha", "echo")];
   const beta = d.services[serviceName("beta", "tool")];
-  expect(alpha).toMatchObject({ runtime: "runsc", networks: { "aidenhq-mod-alpha": { aliases: ["echo"] } }, mem_limit: "256m", cpus: 1.5, pids_limit: 300, environment: { A: "1" }, volumes: [`${Paths.data}/modules/alpha/echo:/data`], cap_drop: ["ALL"], read_only: true });
-  expect(beta).toMatchObject({ runtime: "runsc", networks: { "aidenhq-mod-beta": { aliases: ["tool"] } } });
+  expect(alpha).toMatchObject({ runtime: "runsc", networks: ["aidenhq-mod-alpha"], mem_limit: "256m", cpus: 1.5, pids_limit: 300, environment: { A: "1" }, volumes: [`${Paths.data}/modules/alpha/echo:/data`], cap_drop: ["ALL"], read_only: true });
+  expect(beta).toMatchObject({ runtime: "runsc", networks: ["aidenhq-mod-beta"] });
+  // No alias a module chose: once the kernel joins the network, `postgres` or `gate` named there would shadow a core name for it.
+  expect(JSON.stringify([alpha, beta])).not.toContain("aliases");
+  expect(alpha?.dns).toEqual(["1.1.1.1", "8.8.8.8"]);
   expect(beta?.volumes).toBeUndefined();
   expect(d.networks["aidenhq-mod-alpha"]).toEqual({ name: "aidenhq-mod-alpha" });
   // No Docker socket, vault, secrets directory, updater socket, privilege or host port, and the only mount is its own data folder.
@@ -34,6 +37,8 @@ test("a local and a third-party service are placed under the kernel's derived na
 test("runc is for a local service only: a host without runsc runs it, and a third-party one is not placed", () => {
   const d = render([spec("alpha", "echo"), spec("beta", "tool", { tier: "third-party" })], false);
   expect(d.services[serviceName("alpha", "echo")]?.runtime).toBe("runc");
+  // Docker's own resolver works for runc, so a local service keeps it (and reaches its module's other services by name).
+  expect(d.services[serviceName("alpha", "echo")]?.dns).toBeUndefined();
   expect(d.services[serviceName("beta", "tool")]).toBeUndefined();
   expect(d.networks["aidenhq-mod-beta"]).toBeUndefined();
 });
@@ -59,7 +64,7 @@ test("a repeated service, an unpinned image and a mount the spec cannot say are 
 });
 
 // The host: what a render writes, the data folder it makes, who is told, and how the kernel joins the module networks.
-function host(o: { runsc: boolean; services: ModuleServiceSpec[]; kernel?: string; connect?: (net: string) => { code: number; err: string } }) {
+function host(o: { runsc: boolean | "unanswered"; services: ModuleServiceSpec[]; kernel?: string; connect?: (net: string) => { code: number; err: string }; networks?: string[] }) {
   const dir = mkdtempSync(join(tmpdir(), "ahq-placed-"));
   const paths = { ...Paths, opt: dir, data: join(dir, "data"), secrets: join(dir, "secrets"), dumps: join(dir, "dumps"), run: join(dir, "run") };
   mkdirSync(paths.secrets, { recursive: true });
@@ -68,6 +73,8 @@ function host(o: { runsc: boolean; services: ModuleServiceSpec[]; kernel?: strin
   const exec: Exec = async (argv) => {
     const line = argv.join(" ");
     calls.push(line);
+    if (argv[0] === "docker" && argv[1] === "info" && o.runsc === "unanswered") return { code: 1, out: "", err: "context deadline exceeded" };
+    if (argv[1] === "network" && argv[2] === "ls") return { code: 0, out: `${(o.networks ?? []).join("\n")}\n`, err: "" };
     if (argv[0] === "docker" && argv[1] === "info") return { code: 0, out: o.runsc ? '{"runc":{"path":"runc"},"runsc":{"path":"/usr/bin/runsc"}}' : '{"runc":{"path":"runc"}}', err: "" };
     if (line.endsWith("ps -q kernel")) return { code: 0, out: o.kernel ?? "k1\n", err: "" };
     if (argv[1] === "network" && argv[2] === "connect") return { out: "", ...(o.connect?.(argv[3] ?? "") ?? { code: 0, err: "" }) };
@@ -85,6 +92,8 @@ test("every render of the running release carries the stored services, so an unr
   expect(Object.keys(w.file().services)).toContain(serviceName("alpha", "echo"));
   // The data folder exists before compose could make it root's, and is the image user's to write.
   expect(statSync(join(w.paths.data, "modules/alpha/echo")).mode & 0o777).toBe(0o777);
+  // ...while the folders above it are root's alone, so no host account reaches it.
+  for (const above of ["modules", "modules/alpha"]) expect(statSync(join(w.paths.data, above)).mode & 0o777).toBe(0o700);
   // Another list pushed in the same call is the one rendered.
   await w.h.rerender({ mode: "local", lan: false }, [], {}, []);
   expect(Object.keys(w.file().services)).not.toContain(serviceName("alpha", "echo"));
@@ -112,5 +121,42 @@ test("the kernel joins each placed module network after up, again harmlessly, an
   expect(down.calls.some((c) => c.includes("network connect"))).toBe(false);
   const none = host({ runsc: true, services: [] });
   await none.h.joinModuleNetworks();
-  expect(none.calls).toEqual([]);
+  expect(none.calls.some((c) => c.includes("network connect"))).toBe(false);
+});
+
+test("a retired module's network is left and removed, and only updater-owned ones of the project are looked at", async () => {
+  const w = host({ runsc: true, services: [spec("alpha", "echo")], networks: ["aidenhq-mod-alpha", "aidenhq-mod-gone", "aidenhq-mod-also-gone", "other-net"] });
+  await w.h.joinModuleNetworks();
+  expect(w.calls.filter((c) => c.includes("network disconnect") || c.includes("network rm"))).toEqual(["docker network disconnect aidenhq-mod-gone k1", "docker network rm aidenhq-mod-gone", "docker network disconnect aidenhq-mod-also-gone k1", "docker network rm aidenhq-mod-also-gone"]);
+  expect(w.calls.find((c) => c.includes("network ls"))).toContain("label=com.docker.compose.project=aidenhq");
+  // Every module gone: all of them are retired.
+  const empty = host({ runsc: true, services: [], networks: ["aidenhq-mod-gone"] });
+  await empty.h.joinModuleNetworks();
+  expect(empty.calls).toContain("docker network rm aidenhq-mod-gone");
+});
+
+test("a docker that does not answer is not a host without runsc: nothing is dropped from the render", async () => {
+  const w = host({ runsc: "unanswered", services: [spec("beta", "tool", { tier: "third-party" })] });
+  await expect(w.h.rerender({ mode: "local", lan: false })).rejects.toThrow("reading docker's runtimes");
+  expect(w.told).toEqual([]);
+  await expect(w.h.joinModuleNetworks()).rejects.toThrow("reading docker's runtimes");
+});
+
+test("services placed without runsc are placed again once the host has it", async () => {
+  let runsc = false;
+  const dir = mkdtempSync(join(tmpdir(), "ahq-placed-"));
+  const paths = { ...Paths, opt: dir, data: join(dir, "data"), secrets: join(dir, "secrets"), dumps: join(dir, "dumps"), run: join(dir, "run") };
+  mkdirSync(paths.secrets, { recursive: true });
+  writeFileSync(join(paths.opt, "manifest.json"), `${JSON.stringify(m)}\n`);
+  const exec: Exec = async (argv) => ({ code: 0, out: argv[1] === "info" ? (runsc ? '{"runsc":{}}' : '{"runc":{}}') : "", err: "" });
+  const h = dockerHost({ paths, exec, compose: ["docker", "compose"], state: async () => ({ exposure: local, launcher: false, moduleServices: [spec("beta", "tool", { tier: "third-party" })] }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  // Nothing rendered yet (an updater just started): placed once, then it is settled.
+  expect(await h.placementStale()).toBe(true);
+  await h.rerender(local);
+  expect(await h.placementStale()).toBe(false);
+  runsc = true;
+  expect(await h.placementStale()).toBe(true);
+  await h.rerender(local);
+  expect(await h.placementStale()).toBe(false);
+  expect(Object.keys(doc(readFileSync(join(paths.opt, "compose.yaml"), "utf8")).services)).toContain(serviceName("beta", "tool"));
 });
