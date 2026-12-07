@@ -161,6 +161,9 @@ test("each head's aidenhq/review status is set when its verdict changes, and onl
   expect(later.filter((e) => e.tool === "github_pr_review")).toEqual([]);
   await postOutcome(h, run);
   expect(await rows(h, `select posted from ${T}.runs`)).toEqual([{ posted: "posted" }]);
+  // Replaying the original event after the outcome is recorded sends nothing again.
+  const again = (await op(h, "subscriber:code-review.on_check_finished", { events: [{ position: post.position, kind: "check.finished", body: { sandbox: check, verdict: "pass" } }] })) as { tool?: string }[];
+  expect(again.filter((e) => e.tool === "github_pr_review")).toEqual([]);
   expect(await last("failure")).toEqual({ state: "failure", description: "1 important finding open" });
   expect(await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "f1", word: "fixed", reason: "moved the check before the write" })).toEqual({ ok: { resolved: "f1" } });
   expect(await last("success")).toEqual({ state: "success", description: "code review passed" });

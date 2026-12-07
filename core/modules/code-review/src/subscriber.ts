@@ -7,7 +7,7 @@ import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange
 import { readConfig, tierOf, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
 import { capped } from "./rubric.ts";
 import { readSetting } from "./settings.ts";
-import { isCall, statusCall, type CallEffect } from "./status.ts";
+import { headOf, isCall, statusCall, type CallEffect } from "./status.ts";
 import { startQueued, statusFor } from "./runs.ts";
 import { reservedRounds, runHead, runId, settlePost, type Tx } from "./state.ts";
 
@@ -270,7 +270,9 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<CallE
       return runHead(tx, ref);
     });
     // A refused post holds the head as not posted: its status follows what the run came to.
-    if (at && at.number > 0 && text(e.position)) out.push(...(await statusFor(ctx, [at], text(e.position))));
+    // The PR's current head too: the settled run may have been what its status waited on.
+    const current = at && at.number > 0 ? await ctx.db.tx((tx) => headOf(tx, at)) : undefined;
+    if (at && at.number > 0 && text(e.position)) out.push(...(await statusFor(ctx, current && current !== at.head ? [at, { ...at, head: current }] : [at], text(e.position))));
   }
   return out;
 }

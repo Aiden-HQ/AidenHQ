@@ -89,7 +89,7 @@ export function render(r: { repo: string; number: number; head: string; run: str
 }
 
 /** The new-side lines of each changed file with a patch, read as the github reader gives them; a read that fails leaves every finding in the body, which still posts. */
-export async function changedLines(ctx: HostApi, repo: string, number: number): Promise<Map<string, Set<number>>> {
+async function changedLines(ctx: HostApi, repo: string, number: number): Promise<Map<string, Set<number>>> {
   const out = new Map<string, Set<number>>();
   try {
     for (let offset = 0, page = 0; page < 10; page++) {
