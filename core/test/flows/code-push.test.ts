@@ -455,10 +455,16 @@ test("the proposal credential check: literals refused, references and the module
   expect(proposalRefusal({ name: "hubspot", base, files: { "manifest.yaml": await Bun.file(join(import.meta.dir, "../../modules/hubspot/manifest.yaml")).text() }, plan: "x" })).toBeUndefined();
   for (const lit of [`const password = "correct_horse_battery";`, "secret: slack_live_bot_token_value", `token = "AbCdEfGh.IjKlMnOpQr"`, `Authorization: Bearer ${"q".repeat(24)}`]) expect(secretIn(lit)).toBe(true);
   for (const ref of ["token = page.nextPageToken", "Token: z.string().optional()", "secret: ${process.env.X}", `token: "{{ .Values.token }}"`]) expect(secretIn(ref)).toBe(false);
+  // In a manifest only a secret's name or an endpoint is exempt: a literal under a credential name in a setting's default is not.
+  expect(secretIn("settings:\n  hub:\n    default:\n      password: Hunter2Hunter2Hunter2\n", { manifest: true })).toBe(true);
+  expect(secretIn("secret: slack_live_bot_token\ntoken: https://oauth2.googleapis.com/token\nsecrets:\n  slack_live_bot_token:\n", { manifest: true })).toBe(false);
+  expect(secretIn(`token: https://x:${"p".repeat(20)}@h.io/t`, { manifest: true })).toBe(true);
   for (const f of new Bun.Glob("modules/*/**/*.{ts,yaml,md,json}").scanSync({ cwd: join(import.meta.dir, "../.."), onlyFiles: true })) {
     if (f.includes("node_modules")) continue;
     const text = await Bun.file(join(import.meta.dir, "../..", f)).text();
-    expect([f, secretIn(text, { assignments: !f.endsWith("/manifest.yaml") })]).toEqual([f, false]);
+    const name = f.split("/")[1] ?? "";
+    const why = f.endsWith("/manifest.yaml") ? (proposalRefusal({ name, base, files: { "manifest.yaml": text }, plan: "x" })?.why ?? "") : secretIn(text) ? "credential" : "";
+    expect([f, why.includes("credential")]).toEqual([f, false]);
   }
   const fill = (unit: string) => unit.repeat(Math.ceil(400_000 / unit.length));
   const started = performance.now();

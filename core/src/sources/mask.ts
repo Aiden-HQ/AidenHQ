@@ -96,12 +96,16 @@ function jwtIn(text: string): boolean {
   return false;
 }
 
+// What a manifest's credential-named fields hold: a secret's name (`secret: slack_bot_token`, or `secrets:` then
+// `slack_bot_token:` as the next key) or an endpoint with no credential in it (no user info, query or fragment).
+const MANIFEST_NAME = /^(?:[a-z][a-z0-9]*(?:_[a-z0-9]+)+:?|https?:\/\/[^\s@?#]+)$/;
+
 /** Whether text holds a literal credential (legacy's gate on proposed code): a known key shape, a bearer or basic value, or
- *  (unless `assignments` is false) an assignment to a credential name whose value is not a reference. A module manifest is
- *  scanned without assignments: its credential-named fields hold secret names and endpoints by contract. */
-export function secretIn(text: string, o: { assignments?: boolean } = {}): boolean {
+ *  an assignment to a credential name whose value is not a reference. In a module `manifest`, a secret's name or an
+ *  endpoint is a reference too. */
+export function secretIn(text: string, o: { manifest?: boolean } = {}): boolean {
   if (jwtIn(text) || PATTERNS.some((p) => p !== JWT && new RegExp(p.source, p.flags.replace("g", "")).test(text))) return true;
   for (const m of text.matchAll(BEARER)) if (!isReference(m[2] ?? "")) return true;
-  if (o.assignments !== false) for (const v of assignedValues(text)) if (!isReference(v)) return true;
+  for (const v of assignedValues(text)) if (!isReference(v) && !(o.manifest && MANIFEST_NAME.test(/^["'`]/.test(v) ? v.slice(1, -1) : v))) return true;
   return false;
 }

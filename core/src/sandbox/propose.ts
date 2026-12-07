@@ -38,24 +38,23 @@ export function proposalRefusal(p: z.infer<typeof ProposeArgs>): Refusal | undef
   if (secretIn(p.plan)) return refuse("bad_proposal", "plan: holds what looks like a credential: the plan is written into the module and shown on the card");
   const paths = Object.keys(p.files);
   if (!paths.length || paths.length > LIMITS.files) return refuse("bad_proposal", `files: one to ${LIMITS.files} files`);
-  // Shape and size first, so every scan below runs on bounded text.
+  // Size first, so every scan runs on bounded text, and the names scanned before any refusal quotes one.
+  if (paths.some((rel) => rel.length > LIMITS.path)) return refuse("bad_proposal", `files: a file name over ${LIMITS.path} characters`);
+  if (secretIn(paths.join("\n"))) return refuse("bad_proposal", "files: a file name holds what looks like a credential");
   let total = 0;
   for (const rel of paths) {
     const text = p.files[rel] ?? "";
-    if (rel.length > LIMITS.path || rel.includes("\\") || rel.startsWith("/") || !MODULE_FILE.test(`modules/${p.name}/${rel}`)) return refuse("bad_proposal", `${rel.slice(0, 120)}: not a file of a module (a relative path of plain names; no hidden file, node_modules or dist)`);
+    if (rel.includes("\\") || rel.startsWith("/") || !MODULE_FILE.test(`modules/${p.name}/${rel}`)) return refuse("bad_proposal", `${rel}: not a file of a module (a relative path of plain names; no hidden file, node_modules or dist)`);
     if (!TEXT.test(text)) return refuse("bad_proposal", `${rel}: text only (a binary file can't be proposed)`);
     if (text.length > LIMITS.file) return refuse("bad_proposal", `${rel}: over ${LIMITS.file} characters`);
     total += text.length;
   }
   if (total > LIMITS.total) return refuse("bad_proposal", `files: ${total} characters in all, over ${LIMITS.total}`);
   if (PLAN_FILE in p.files) return refuse("bad_proposal", `${PLAN_FILE}: the plan is written there; send it as plan`);
-  // A name can carry a credential its text doesn't: refused without echoing it.
-  if (secretIn(paths.join("\n"))) return refuse("bad_proposal", "files: a file name holds what looks like a credential");
-  // A manifest's credential-named fields hold secret names and endpoints, so only key shapes count there.
-  for (const rel of paths) if (secretIn(p.files[rel] ?? "", { assignments: rel !== MANIFEST })) return refuse("bad_proposal", `${rel}: holds what looks like a credential. Keep secrets out of code: the module declares a secret by name and the owner sets its value on the board`);
-  // A module the core loads: its protocol 2 manifest, named as its folder. Parsed only once scanned: its errors quote it.
   const yaml = p.files[MANIFEST];
   if (typeof yaml !== "string") return refuse("bad_proposal", "files: a module has a manifest.yaml");
+  for (const rel of paths) if (secretIn(p.files[rel] ?? "", { manifest: rel === MANIFEST })) return refuse("bad_proposal", `${rel}: holds what looks like a credential. Keep secrets out of code: the module declares a secret by name and the owner sets its value on the board`);
+  // A module the core loads: its protocol 2 manifest, named as its folder. Parsed only once scanned: its errors quote it.
   let raw: unknown;
   try {
     raw = Bun.YAML.parse(yaml);
