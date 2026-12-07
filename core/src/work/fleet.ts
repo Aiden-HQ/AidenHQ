@@ -19,8 +19,10 @@ const MISSED_MS = 15 * 60_000;
 const SOURCE_FAILS = 3;
 // A shortfall or a cut is listed while it is this recent (the legacy detector's window).
 const INCOMPLETE_MS = 8 * 24 * HOUR;
-/** No finished pass from any connected source for this long is a fleet-wide stop: the `all-sources-silent` key. */
+/** No finished pass from any connected source for this long, with a poll overdue, is a fleet-wide stop: `all-sources-silent`. */
 const SILENT_MS = 10 * 60_000;
+/** A closed gap stays listed this long so the hourly Steward can read it (the row then leaves the list). */
+const GAP_KEEP_MS = 2 * HOUR;
 /** The owner's open tasks untouched this long (and not snoozed on Home) are rechecked against their sources. */
 const OWNER_STALE_MS = 48 * HOUR;
 /** The last this many ended runs all failed: an agent or a routine that keeps failing. */
@@ -220,17 +222,18 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
        order by l.source, l.scope`,
       [ws, before(INCOMPLETE_MS)],
     ),
-    // One row when no connected scope finished an error-free pass in the last 10 minutes, or when the gap that just closed
-    // ran that long (so it reads once). The kernel's own heartbeat says whether the host slept or restarted through the gap,
-    // which makes it a note rather than an incident; a kernel that ticked straight through leaves `expected` false. An
-    // install with no connected source has no silence. `applied_at` is an apply the kernel opened inside the gap
-    // (`core_meta.reopened`), recorded as evidence, not used to decide `expected`.
+    // One row per all-sources stop: a poll is overdue and no connected source finished an error-free pass for 10 minutes,
+    // or a gap that long closed within the last two hours (so the hourly Steward reads it; the row then leaves). The
+    // kernel's own heartbeat says whether the host slept or restarted through the gap, which makes it a note rather than an
+    // incident; while the host is up and ticking, 10 minutes of silence with a poll due is a stall. `applied_at` is an
+    // apply the kernel opened inside the gap (`core_meta.reopened`), evidence only.
     all_sources_silent: await list(
       tx,
       Silent,
-      `with hb as (select at, boot, uptime_ms, jumped_at from core.kernel_heartbeat where workspace_id = $1),
-       conn as (select count(*) > 0 as has from core.source_scopes s join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
-                where s.workspace_id = $1 and a.disconnected_at is null and s.state <> 'retired'),
+      `with hb as (select at, boot, jumped_at from core.kernel_heartbeat where workspace_id = $1),
+       conn as (select min(coalesce(s.live_since, s.polled_at)) as first_at, bool_or(s.next_at <= $2::timestamptz) as due
+                from core.source_scopes s join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
+                where s.workspace_id = $1 and a.disconnected_at is null and s.state in ('starting', 'history', 'live', 'needs_authorization')),
        retired as (select source, scope, max(finished_at) as at from src_meta.ingest_run where workspace_id = $1 and status = 'retired' group by source, scope),
        runs as (select i.finished_at from src_meta.ingest_run i
                 join core.source_scopes s on s.workspace_id = i.workspace_id and s.source = i.source and i.scope = s.account || '/' || s.scope
@@ -239,25 +242,33 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
                 where i.workspace_id = $1 and i.status is null and i.error is null and i.finished is true and i.finished_at > coalesce(x.at, '-infinity')
                   and a.disconnected_at is null and s.state <> 'retired'),
        last as (select max(finished_at) as at from runs),
-       prev as (select max(finished_at) as at from runs where finished_at < (select at from last)),
-       gaps as (select l.at as starts, null::timestamptz as ends from last l, conn c where c.has and l.at is not null and l.at <= $3
+       gaps as (select coalesce(l.at, c.first_at) as starts, null::timestamptz as ends from last l, conn c
+                  where c.due and coalesce(l.at, c.first_at) is not null and coalesce(l.at, c.first_at) <= $3::timestamptz
                 union all
-                select p.at, l.at from last l, prev p, conn c where c.has and l.at is not null and l.at > $3 and p.at is not null and l.at - p.at >= make_interval(secs => $4)),
+                select p.starts, p.ends from (select lag(finished_at) over (order by finished_at) as starts, finished_at as ends from runs) p
+                  where p.starts is not null and p.ends - p.starts >= make_interval(secs => $4) and p.ends > $2::timestamptz - make_interval(secs => $5)),
        pg as (select pg_postmaster_start_time() as started),
-       gen as (select max(at) as at from core_meta.reopened)
-       select g.starts as since, g.ends as until, floor(extract(epoch from coalesce(g.ends, $2::timestamptz) - g.starts) * 1000)::bigint as gap_ms,
-         case when h.at is null or h.at < g.starts or (h.boot > g.starts and h.boot <= coalesce(g.ends, $2::timestamptz))
-                   or (pg.started > g.starts and pg.started <= coalesce(g.ends, $2::timestamptz))
-                   or (h.jumped_at is not null and h.jumped_at > g.starts and h.jumped_at <= coalesce(g.ends, $2::timestamptz)) then true else false end as expected,
-         case when h.at is null or h.at < g.starts then 'no kernel heartbeat since the gap began'
-              when h.boot > g.starts and h.boot <= coalesce(g.ends, $2::timestamptz) then 'the kernel started inside the gap'
-              when pg.started > g.starts and pg.started <= coalesce(g.ends, $2::timestamptz) then 'postgres started inside the gap'
-              when h.jumped_at is not null and h.jumped_at > g.starts and h.jumped_at <= coalesce(g.ends, $2::timestamptz) then 'the host was suspended: the kernel saw wall time pass that its monotonic clock did not'
+       applied as (select max(at) as at from core_meta.reopened),
+       marker as (select greatest(h.boot, pg.started, coalesce(h.jumped_at, '-infinity')) as at from hb h cross join pg),
+       stop as (select g.starts, g.ends,
+                       case when g.ends is null then m.at between g.starts and $2::timestamptz and m.at >= $2::timestamptz - interval '10 minutes'
+                            else m.at between g.starts and g.ends end as disturbed,
+                       case when g.ends is null then h.at is null or h.at < $2::timestamptz - interval '2 minutes'
+                            else h.at is null or h.at < g.starts end as silent
+                from gaps g left join hb h on true cross join marker m)
+       select s.starts as since, s.ends as until, floor(extract(epoch from coalesce(s.ends, $2::timestamptz) - s.starts) * 1000)::bigint as gap_ms,
+         s.disturbed or s.silent as expected,
+         case when s.silent and s.ends is null then 'the kernel is not ticking: the host is down or asleep'
+              when s.silent then 'no kernel heartbeat through the gap'
+              when s.disturbed and m.at = pg.started and pg.started > s.starts then 'postgres started inside the gap'
+              when s.disturbed and m.at = h.boot and h.boot > s.starts then 'the kernel started inside the gap'
+              when s.disturbed then 'the host was suspended: the kernel saw wall time pass that its monotonic clock did not'
               else null end as reason,
          h.boot as kernel_boot, h.at as heartbeat_at, pg.started as postgres_started_at,
-         case when n.at > g.starts and n.at <= coalesce(g.ends, $2::timestamptz) then n.at end as applied_at
-       from gaps g left join hb h on true cross join pg cross join gen n`,
-      [ws, now, before(SILENT_MS), SILENT_MS / 1000],
+         case when a.at > s.starts and a.at <= coalesce(s.ends, $2::timestamptz) then a.at end as applied_at
+       from stop s left join hb h on true cross join pg cross join applied a cross join marker m
+       order by s.starts`,
+      [ws, now, before(SILENT_MS), SILENT_MS / 1000, GAP_KEEP_MS / 1000],
     ),
     degraded_modules: await list(tx, Degraded, "select h.module, left(h.detail, 300) as detail, h.since from core.module_health h join core.modules m on m.workspace_id = h.workspace_id and m.name = h.module and m.state = 'loaded' and m.enabled where h.workspace_id = $1 order by h.since", [ws]),
   };

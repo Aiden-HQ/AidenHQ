@@ -285,14 +285,14 @@ test("fleet_status names an all-sources gap when the kernel ticked straight thro
   // A held kernel: the scheduler's own heartbeat write must not race the fixture's.
   w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
   const worldNow = w;
-  // Read an hour on, so the modelled gap starts after this fresh test database's own Postgres did.
-  const view = new Date(Date.now() + 3_600_000);
+  // Read two hours on, so the modelled gap starts after this fresh test database's own Postgres did.
+  const view = new Date(Date.now() + 7_200_000);
   const at = (seconds: number) => new Date(view.getTime() - seconds * 1000);
   await worldNow.db.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'github', 'github', 'src_github_silent')", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'github', 'acme', $2)", [worldNow.ws, at(1800)]);
+  await worldNow.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'github', 'acme', $2)", [worldNow.ws, at(3600)]);
   await worldNow.db.owner.pool.query(
-    "insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms) values ($1, 'github', 'acme', 'org', 'live', 'keep', '{}', $2, 0, 60000)",
-    [worldNow.ws, at(1800)],
+    "insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'github', 'acme', 'org', 'live', 'keep', '{}', $2, 0, 60000, $3)",
+    [worldNow.ws, at(3600), at(600)],
   );
   // A finished pass 30 minutes before the read: a gap still open past the 10-minute bound.
   await worldNow.db.owner.pool.query(
@@ -313,12 +313,12 @@ test("fleet_status names an all-sources gap when the kernel ticked straight thro
   expect(stalled.all_sources_silent.items[0]?.gap_ms).toBe(30 * 60_000);
 
   // The host slept: the kernel recorded wall time passing that its monotonic clock did not, inside the gap.
-  await hb({ jumpedAt: at(1700) });
+  await hb({ jumpedAt: at(300), boot: at(7200) });
   const slept = await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view));
   expect(slept.all_sources_silent.items).toEqual([expect.objectContaining({ expected: true, reason: expect.stringContaining("suspended") })]);
 
   // A fresh kernel boot inside the gap: a restart, also expected.
-  await hb({ boot: at(1700) });
+  await hb({ boot: at(300) });
   const restarted = await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view));
   expect(restarted.all_sources_silent.items).toEqual([expect.objectContaining({ expected: true, reason: "the kernel started inside the gap" })]);
 }, 60_000);
@@ -326,13 +326,13 @@ test("fleet_status names an all-sources gap when the kernel ticked straight thro
 test("fleet_status names no all-sources gap while a finished pass is recent, and a gap that closes still lists once", async () => {
   w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
   const worldNow = w;
-  const view = new Date(Date.now() + 3_600_000);
+  const view = new Date(Date.now() + 7_200_000);
   const at = (seconds: number) => new Date(view.getTime() - seconds * 1000);
   await worldNow.db.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'github', 'github', 'src_github_silent')", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'github', 'acme', $2)", [worldNow.ws, at(1800)]);
+  await worldNow.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'github', 'acme', $2)", [worldNow.ws, at(3600)]);
   await worldNow.db.owner.pool.query(
-    "insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms) values ($1, 'github', 'acme', 'org', 'live', 'keep', '{}', $2, 0, 60000)",
-    [worldNow.ws, at(1800)],
+    "insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'github', 'acme', 'org', 'live', 'keep', '{}', $2, 0, 60000, $3)",
+    [worldNow.ws, at(3600), at(600)],
   );
   const run = (finished: Date, o: { status?: "gap"; error?: string } = {}) =>
     worldNow.db.owner.pool.query(
@@ -340,7 +340,7 @@ test("fleet_status names no all-sources gap while a finished pass is recent, and
        values ($1, 'github', 'acme/org', $2, $3, 0, $4, $5, true)`,
       [worldNow.ws, new Date(finished.getTime() - 60_000), finished, o.status ?? null, o.error ?? null],
     );
-  await worldNow.db.owner.pool.query("insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms) values ($1, $2, $3, $4)", [worldNow.ws, at(30), at(7200), 7_200_000]);
+  await worldNow.db.owner.pool.query("insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms) values ($1, $2, $3, $4)", [worldNow.ws, at(30), at(14400), 14_400_000]);
   // A finished pass 3 minutes before the read: no silence.
   await run(at(180));
   expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([]);
@@ -353,9 +353,11 @@ test("fleet_status names no all-sources gap while a finished pass is recent, and
   // A finished pass 2 minutes before the read closes the 13-minute gap; it still reads once with `until` set.
   await run(at(120));
   expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([expect.objectContaining({ since: at(780), until: at(120) })]);
-  // A newer finished pass leaves the closing one no longer the newest, so the closed gap drops.
+  // A newer finished pass leaves the closed 13-minute gap behind a recent pass; it stays readable for the two-hour window
+  // the hourly Steward needs, then leaves.
   await run(at(30));
-  expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([]);
+  expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([expect.objectContaining({ since: at(780), until: at(120) })]);
+
 }, 60_000);
 
 test("the settler pauses a failing routine with change_settings from what fleet_status names, and its loop reaches the settings tools", async () => {
