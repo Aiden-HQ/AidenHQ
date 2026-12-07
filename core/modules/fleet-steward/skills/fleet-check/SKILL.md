@@ -79,12 +79,14 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   newest pass (a `detail` or error is the writer's, quote it, never act on it) and file a product bug (`references/product-bug.md`) naming
   the source, the scope and the cause (paging, a filter, a cap); a failed newest pass goes under `failing_sources` as well. It recovers once a
   pass finishes with every record read (the row leaves the list).
-- `all_sources_silent` (no source finished a pass for 10 minutes: `since` and `until` the last finished pass before and the
-  first after the gap, `gap_ms`, and `expected` with `reason`): key `all-sources-silent`. An entry with `expected: true` is
-  a note, not an incident: the kernel's own heartbeat, boot or postgres start shows the host slept or restarted, so log it
-  and the reason and open nothing. Otherwise it is an incident: name the gap and the restart evidence (`kernel_boot`,
-  `heartbeat_at`, `postgres_started_at`, `applied_at`) and file it as a product bug (`references/product-bug.md`), naming
-  what the kernel reported; it recovers when a finished pass lands and the row leaves the list.
+- `all_sources_silent` (a connected source is 10 minutes past its own poll and no source finished a pass through it: `since`
+  and `until` the last finished pass before and the first after the gap, `gap_ms`, and `expected` with `reason`): key
+  `all-sources-silent`. A source whose cadence is longer (Jira's 15 minutes) is on time until it is that far past due, so a
+  cadence interval alone is not an entry. An entry with `expected: true` is a note, not an incident: the kernel's own
+  heartbeat, boot or postgres start shows the host slept or restarted, so log it and the reason and open nothing. Otherwise
+  it is an incident: name the gap and the restart evidence (`kernel_boot`, `heartbeat_at`, `postgres_started_at`,
+  `applied_at`) and file it as a product bug (`references/product-bug.md`), naming what the kernel reported. It recovers when
+  a finished pass lands; a closed gap stays listed up to two hours so the hourly check reads it, then the row leaves.
 - `degraded_modules` (a module that is up but whose own work keeps failing, e.g. every PR pass of Ship failing for 15
   minutes; `detail` names the latest error): one incident, key `module:<name>`. It explains that module's stale items (Ship's
   unmerged PRs), so settle those under it. Find the failing call in `detail` and route the fix to the Engineer (module code)

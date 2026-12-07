@@ -289,6 +289,8 @@ test("fleet_status names an all-sources gap when the kernel ticked straight thro
   const view = new Date(Date.now() + 7_200_000);
   const at = (seconds: number) => new Date(view.getTime() - seconds * 1000);
   await worldNow.db.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'github', 'github', 'src_github_silent')", [worldNow.ws]);
+  await worldNow.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded') on conflict do nothing", [worldNow.ws]);
+  await worldNow.db.owner.pool.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{}', 'connected') on conflict do nothing", [worldNow.ws]);
   await worldNow.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'github', 'acme', $2)", [worldNow.ws, at(3600)]);
   await worldNow.db.owner.pool.query(
     "insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'github', 'acme', 'org', 'live', 'keep', '{}', $2, 0, 60000, $3)",
@@ -303,9 +305,10 @@ test("fleet_status names an all-sources gap when the kernel ticked straight thro
   // A long-running host: the kernel ran through the gap, so nothing in its heartbeat marks it as a stop.
   const hb = (options: { at?: Date; boot?: Date; uptimeMs?: number; jumpedAt?: Date } = {}) =>
     worldNow.db.owner.pool.query(
-      `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, jumped_at) values ($1, $2, $3, $4, $5)
-       on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, jumped_at = excluded.jumped_at`,
-      [worldNow.ws, options.at ?? at(30), options.boot ?? at(7200), options.uptimeMs ?? 7_200_000, options.jumpedAt ?? null],
+      `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events) values ($1, $2, $3, $4, $5)
+       on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events`,
+      [worldNow.ws, options.at ?? at(30), options.boot ?? at(7200), options.uptimeMs ?? 7_200_000,
+       JSON.stringify(options.jumpedAt ? [{ at: options.jumpedAt.toISOString(), kind: "suspend" }] : [])],
     );
   await hb();
   const stalled = await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view));
@@ -329,6 +332,8 @@ test("fleet_status names no all-sources gap while a finished pass is recent, and
   const view = new Date(Date.now() + 7_200_000);
   const at = (seconds: number) => new Date(view.getTime() - seconds * 1000);
   await worldNow.db.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'github', 'github', 'src_github_silent')", [worldNow.ws]);
+  await worldNow.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded') on conflict do nothing", [worldNow.ws]);
+  await worldNow.db.owner.pool.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{}', 'connected') on conflict do nothing", [worldNow.ws]);
   await worldNow.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'github', 'acme', $2)", [worldNow.ws, at(3600)]);
   await worldNow.db.owner.pool.query(
     "insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'github', 'acme', 'org', 'live', 'keep', '{}', $2, 0, 60000, $3)",
@@ -357,7 +362,44 @@ test("fleet_status names no all-sources gap while a finished pass is recent, and
   // the hourly Steward needs, then leaves.
   await run(at(30));
   expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([expect.objectContaining({ since: at(780), until: at(120) })]);
+}, 60_000);
 
+test("fleet_status reads a source polling every 15 minutes as on time, not as an all-sources gap", async () => {
+  w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
+  const worldNow = w;
+  const view = new Date(Date.now() + 7_200_000);
+  const at = (seconds: number) => new Date(view.getTime() - seconds * 1000);
+  await worldNow.db.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'jira', 'jira', 'src_jira_silent')", [worldNow.ws]);
+  await worldNow.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'jira', 'official', 'd', 'loaded') on conflict do nothing", [worldNow.ws]);
+  await worldNow.db.owner.pool.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'jira', 'jira', '{}', 'connected') on conflict do nothing", [worldNow.ws]);
+  await worldNow.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'jira', 'acme', $2)", [worldNow.ws, at(3600)]);
+  await worldNow.db.owner.pool.query(
+    "insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'jira', 'acme', 'issues', 'live', 'keep', '{}', $2, 0, 900000, $3)",
+    [worldNow.ws, at(3600), at(-120)],
+  );
+  await worldNow.db.owner.pool.query(
+    `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, status, finished)
+     values ($1, 'jira', 'acme/issues', $2, $3, 0, null, true)`,
+    [worldNow.ws, at(960), at(900)],
+  );
+  // The kernel ticks up to the read, so only the source's silence is under test.
+  const beat = (readAt: Date) =>
+    worldNow.db.owner.pool.query(
+      `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events) values ($1, $2, $3, $4, '[]'::jsonb)
+       on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events`,
+      [worldNow.ws, new Date(readAt.getTime() - 30_000), new Date(readAt.getTime() - 7_200_000), 7_200_000],
+    );
+  // Twelve minutes since the pass is normal for a 15-minute scope; it is not overdue yet.
+  await beat(view);
+  expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([]);
+  // Five more minutes: the scope is 5 minutes past due, under the 10-minute bound: still no gap.
+  const later = new Date(view.getTime() + 5 * 60_000);
+  await beat(later);
+  expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, later))).all_sources_silent.items).toEqual([]);
+  // Fifteen minutes past due (25 since the pass): a stall, named from the pass it follows.
+  const stalled = new Date(view.getTime() + 15 * 60_000);
+  await beat(stalled);
+  expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, stalled))).all_sources_silent.items).toEqual([expect.objectContaining({ since: at(900), expected: false })]);
 }, 60_000);
 
 test("the settler pauses a failing routine with change_settings from what fleet_status names, and its loop reaches the settings tools", async () => {

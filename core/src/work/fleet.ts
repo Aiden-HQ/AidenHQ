@@ -222,54 +222,67 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
        order by l.source, l.scope`,
       [ws, before(INCOMPLETE_MS)],
     ),
-    // One row per all-sources stop: a poll is overdue and no connected source finished an error-free pass for 10 minutes,
-    // or a gap that long closed within the last two hours (so the hourly Steward reads it; the row then leaves). The
-    // kernel's own heartbeat says whether the host slept or restarted through the gap, which makes it a note rather than an
-    // incident; while the host is up and ticking, 10 minutes of silence with a poll due is a stall. `applied_at` is an
-    // apply the kernel opened inside the gap (`core_meta.reopened`), evidence only.
-    all_sources_silent: await list(
+    // One row per all-sources stop: a connected, enabled source has been overdue its own poll by 10 minutes (so a 15-minute
+    // cadence is not read as silence) and no connected source finished an error-free pass for 10 minutes, or such a gap closed
+    // within the last two hours (the hourly Steward reads it; the row then leaves). The kernel's own heartbeat says whether the
+    // host slept or restarted through the gap, which makes it a note rather than an incident; a kernel that ticked straight
+    // through leaves `expected` false. Passes count whoever ran them, so a source disconnected after the gap still explains it.
+    // `applied_at` is the latest apply the kernel opened inside the gap (`core_meta.reopened`), evidence only.
+    // A workspace with no source schema (no source ever connected) reads no silence, as the failing-source join already leaves it out.
+    all_sources_silent: (await tx.query("select to_regclass('src_meta.ingest_run') is not null as present")).rows[0]?.present
+      ? await list(
       tx,
       Silent,
-      `with hb as (select at, boot, jumped_at from core.kernel_heartbeat where workspace_id = $1),
-       conn as (select min(coalesce(s.live_since, s.polled_at)) as first_at, bool_or(s.next_at <= $2::timestamptz) as due
-                from core.source_scopes s join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
-                where s.workspace_id = $1 and a.disconnected_at is null and s.state in ('starting', 'history', 'live', 'needs_authorization')),
+      `with hb as (select at, boot, coalesce(events, '[]'::jsonb) as events from core.kernel_heartbeat where workspace_id = $1),
        retired as (select source, scope, max(finished_at) as at from src_meta.ingest_run where workspace_id = $1 and status = 'retired' group by source, scope),
-       runs as (select i.finished_at from src_meta.ingest_run i
-                join core.source_scopes s on s.workspace_id = i.workspace_id and s.source = i.source and i.scope = s.account || '/' || s.scope
-                join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
-                left join retired x on x.source = i.source and x.scope = i.scope
-                where i.workspace_id = $1 and i.status is null and i.error is null and i.finished is true and i.finished_at > coalesce(x.at, '-infinity')
-                  and a.disconnected_at is null and s.state <> 'retired'),
-       last as (select max(finished_at) as at from runs),
-       gaps as (select coalesce(l.at, c.first_at) as starts, null::timestamptz as ends from last l, conn c
-                  where c.due and coalesce(l.at, c.first_at) is not null and coalesce(l.at, c.first_at) <= $3::timestamptz
+       passes as (select i.source, i.scope, i.finished_at from src_meta.ingest_run i left join retired x on x.source = i.source and x.scope = i.scope
+                  where i.workspace_id = $1 and i.status is null and i.error is null and i.finished is true and i.finished_at > coalesce(x.at, '-infinity')),
+       last_scope as (select source, scope, max(finished_at) as at from passes group by source, scope),
+       eligible as (select s.source, s.account, s.scope, s.every_ms,
+                           greatest(coalesce(l.at, '-infinity'), coalesce(s.live_since, a.live_since)) as base
+                    from core.source_scopes s
+                    join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
+                    join core.source_schemas ss on ss.workspace_id = s.workspace_id and ss.source = s.source
+                    join core.modules m on m.workspace_id = ss.workspace_id and m.name = ss.module and m.state = 'loaded' and m.enabled
+                    left join last_scope l on l.source = s.source and l.scope = s.account || '/' || s.scope
+                    where s.workspace_id = $1 and s.state in ('starting', 'history', 'live', 'needs_authorization')
+                      and s.every_ms > 0 and a.live and a.disconnected_at is null
+                      and exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.module = ss.module and c.status = 'connected')),
+       last as (select max(finished_at) as at from passes),
+       cadence as (select min(every_ms) as every_ms, min(base) as first_at from eligible),
+       gaps as (select coalesce(l.at, c.first_at) as starts, null::timestamptz as ends from last l, cadence c
+                  where c.every_ms is not null and coalesce(l.at, c.first_at) is not null
+                    and coalesce(l.at, c.first_at) <= $3::timestamptz
+                    and exists (select 1 from eligible e where $2::timestamptz >= e.base + make_interval(secs => e.every_ms::double precision / 1000.0) + make_interval(secs => $4::double precision))
                 union all
-                select p.starts, p.ends from (select lag(finished_at) over (order by finished_at) as starts, finished_at as ends from runs) p
-                  where p.starts is not null and p.ends - p.starts >= make_interval(secs => $4) and p.ends > $2::timestamptz - make_interval(secs => $5)),
+                select p.starts, p.ends from (select lag(finished_at) over (order by finished_at) as starts, finished_at as ends from passes) p, cadence c
+                  where p.starts is not null and c.every_ms is not null and p.ends > $2::timestamptz - make_interval(secs => $5::double precision)
+                    and p.ends - p.starts >= make_interval(secs => c.every_ms::double precision / 1000.0 + $4::double precision)),
        pg as (select pg_postmaster_start_time() as started),
-       applied as (select max(at) as at from core_meta.reopened),
-       marker as (select greatest(h.boot, pg.started, coalesce(h.jumped_at, '-infinity')) as at from hb h cross join pg),
+       marks as (select (e->>'at')::timestamptz as at, e->>'kind' as kind from hb cross join lateral jsonb_array_elements(hb.events) e),
        stop as (select g.starts, g.ends,
-                       case when g.ends is null then m.at between g.starts and $2::timestamptz and m.at >= $2::timestamptz - interval '10 minutes'
-                            else m.at between g.starts and g.ends end as disturbed,
-                       case when g.ends is null then h.at is null or h.at < $2::timestamptz - interval '2 minutes'
-                            else h.at is null or h.at < g.starts end as silent
-                from gaps g left join hb h on true cross join marker m)
+                       exists (select 1 from marks m where m.kind = 'boot' and m.at between g.starts and coalesce(g.ends, $2::timestamptz)) as booted,
+                       exists (select 1 from marks m where m.kind = 'suspend' and m.at between g.starts and coalesce(g.ends, $2::timestamptz)) as slept,
+                       h.boot between g.starts and coalesce(g.ends, $2::timestamptz) as boot_now,
+                       pg.started between g.starts and coalesce(g.ends, $2::timestamptz) as pg_now,
+                       g.ends is null and (h.at is null or h.at < $2::timestamptz - interval '2 minutes') as stuck,
+                       g.ends is null and (h.at is null or h.at < g.starts) as unheard
+                from gaps g left join hb h on true cross join pg)
        select s.starts as since, s.ends as until, floor(extract(epoch from coalesce(s.ends, $2::timestamptz) - s.starts) * 1000)::bigint as gap_ms,
-         s.disturbed or s.silent as expected,
-         case when s.silent and s.ends is null then 'the kernel is not ticking: the host is down or asleep'
-              when s.silent then 'no kernel heartbeat through the gap'
-              when s.disturbed and m.at = pg.started and pg.started > s.starts then 'postgres started inside the gap'
-              when s.disturbed and m.at = h.boot and h.boot > s.starts then 'the kernel started inside the gap'
-              when s.disturbed then 'the host was suspended: the kernel saw wall time pass that its monotonic clock did not'
+         s.stuck or s.unheard or s.pg_now or s.boot_now or s.booted or s.slept as expected,
+         case when s.stuck then 'the kernel is not ticking: the host is down or asleep'
+              when s.unheard then 'no kernel heartbeat through the gap'
+              when s.pg_now then 'postgres started inside the gap'
+              when s.boot_now or s.booted then 'the kernel started inside the gap'
+              when s.slept then 'the host was suspended: the kernel saw wall time pass that its monotonic clock did not'
               else null end as reason,
          h.boot as kernel_boot, h.at as heartbeat_at, pg.started as postgres_started_at,
-         case when a.at > s.starts and a.at <= coalesce(s.ends, $2::timestamptz) then a.at end as applied_at
-       from stop s left join hb h on true cross join pg cross join applied a cross join marker m
+         (select max(r.at) from core_meta.reopened r where r.at between s.starts and coalesce(s.ends, $2::timestamptz)) as applied_at
+       from stop s left join hb h on true cross join pg
        order by s.starts`,
       [ws, now, before(SILENT_MS), SILENT_MS / 1000, GAP_KEEP_MS / 1000],
-    ),
+    )
+      : { items: [], more: false },
     degraded_modules: await list(tx, Degraded, "select h.module, left(h.detail, 300) as detail, h.since from core.module_health h join core.modules m on m.workspace_id = h.workspace_id and m.name = h.module and m.state = 'loaded' and m.enabled where h.workspace_id = $1 order by h.since", [ws]),
   };
 }

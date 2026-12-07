@@ -158,7 +158,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
   let lastBeat = 0;
   let reconciling: Promise<void> | undefined;
   // The kernel's own liveness, one row per workspace at most a minute apart: `boot` and `uptime_ms` let a fleet read see a
-  // suspend (wall time grew while monotonic time did not) or a restart past the gap it is explaining.
+  // suspend (wall time grew while monotonic time did not) or a restart past the gap it is explaining. The two hours of
+  // `events` keep that evidence for a gap the Steward reads late, after a later restart moved `boot` on.
   const boot = new Date(deps.now().getTime() - process.uptime() * 1000);
   const beat = async () => {
     const now = deps.now();
@@ -166,13 +167,23 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     lastBeat = now.getTime();
     const uptime = Math.round(process.uptime() * 1000);
     await store.pool.query(
-      `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms)
-       select id, $1, $2, $3 from core.workspaces
+      `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events)
+       select w.id, $1::timestamptz, $2::timestamptz, $3::bigint, jsonb_build_array(jsonb_build_object('at', $1::timestamptz, 'kind', 'boot'))
+       from core.workspaces w
        on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms,
-         jumped_at = case when excluded.boot <> core.kernel_heartbeat.boot then null
-                          when (excluded.at - core.kernel_heartbeat.at) - make_interval(secs => (excluded.uptime_ms - core.kernel_heartbeat.uptime_ms) / 1000.0) > interval '2 minutes'
-                          then excluded.at else core.kernel_heartbeat.jumped_at end
-       where core.kernel_heartbeat.at < excluded.at - interval '1 minute' or core.kernel_heartbeat.boot <> excluded.boot`,
+         events = (
+           with kept as (select e from jsonb_array_elements(core.kernel_heartbeat.events) e where (e->>'at')::timestamptz > excluded.at - interval '2 hours'),
+                added as (select jsonb_build_object('at', excluded.at, 'kind', 'boot') as e
+                          where excluded.boot > core.kernel_heartbeat.boot + interval '1 minute'
+                          union all
+                          -- A sleep moves boot back by the time the monotonic clock did not see; a clock the host set back
+                          -- would too, and both are host-side, not the fleet stalling. Wall time outrunning uptime is the same fact.
+                          select jsonb_build_object('at', excluded.at, 'kind', 'suspend')
+                          where excluded.boot < core.kernel_heartbeat.boot - interval '1 minute'
+                             or (excluded.at - core.kernel_heartbeat.at) - make_interval(secs => ((excluded.uptime_ms - core.kernel_heartbeat.uptime_ms) / 1000.0)::double precision) > interval '2 minutes')
+           select coalesce(jsonb_agg(e order by e->>'at'), '[]'::jsonb) from (select e from kept union all select e from added) u
+         )
+       where core.kernel_heartbeat.at < excluded.at - interval '1 minute'`,
       [now, boot, uptime],
     );
   };
