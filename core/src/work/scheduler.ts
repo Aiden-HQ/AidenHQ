@@ -1,12 +1,13 @@
 import pg from "pg";
 import { z } from "zod";
-import { prune } from "../events/index.ts";
+import { append, prune } from "../events/index.ts";
 import { AgentId, AttemptId, Authority, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import { lowest } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import { nextSlot } from "../schedule/index.ts";
+import { lastSlot, nextSlot } from "../schedule/index.ts";
 import { end } from "./attempt.ts";
 import { serialPass } from "./loop.ts";
+import { TICK } from "./subscribe.ts";
 import { plan } from "./board.ts";
 import { rebalance } from "./rebalance.ts";
 import { applyPending, authorityFor, createTask, emit, fireWake, type W, type WorkDeps } from "./tasks.ts";
@@ -320,6 +321,29 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     if (o.owner) await partitionUpkeep(o.owner);
   };
 
+  // A loaded module's due ticks: one `<module>.tick` per tick, at its latest due slot (a tick says "now", so missed slots
+  // are not caught up), keyed by tick and slot so a pass that runs twice posts it once.
+  const ticks = async () => {
+    const now = deps.now();
+    const Due = z.object({ workspace_id: WorkspaceId, module: z.string(), name: z.string() });
+    const { rows } = await store.pool.query(
+      "select t.workspace_id, t.module, t.name from core.module_ticks t join core.modules m on m.workspace_id = t.workspace_id and m.name = t.module and m.state = 'loaded' where t.next_at <= $1 limit 500",
+      [now],
+    );
+    for (const r of rows.map((x) => Due.parse(x))) {
+      await inWs(r.workspace_id, async (w) => {
+        const locked = await w.tx.query("select cron, tz, next_at from core.module_ticks where workspace_id = $1 and module = $2 and name = $3 and next_at <= $4 for update skip locked", [w.ws, r.module, r.name, now]);
+        const t = z.object({ cron: z.string(), tz: z.string(), next_at: z.date() }).safeParse(locked.rows[0]);
+        if (!t.success) return;
+        // The latest due slot, never before the stored cursor.
+        const latest = lastSlot(t.data.cron, t.data.tz, now);
+        const slot = latest && latest > t.data.next_at ? latest : t.data.next_at;
+        await append(w.tx, w.ws, { source: r.module, sourceId: `${TICK}${r.name}:${slot.toISOString()}`, kind: `${r.module}.tick`, actor: { kind: "system" }, body: { name: r.name, slot: slot.toISOString() } });
+        await w.tx.query("update core.module_ticks set next_at = $4 where workspace_id = $1 and module = $2 and name = $3", [w.ws, r.module, r.name, nextSlot(t.data.cron, t.data.tz, slot)]);
+      });
+    }
+  };
+
   // Timed wakes due now become input on their tasks, before the due pass starts runs.
   const wakes = async () => {
     const now = deps.now();
@@ -333,6 +357,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
       await wakes();
       await due();
       await schedules();
+      await ticks();
       if (Date.now() - lastStale >= 3_600_000) {
         lastStale = Date.now();
         await stale();
@@ -357,6 +382,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
   );
   return {
     pass: loop.run,
+    ticks,
     retention,
     stale,
     async close() {

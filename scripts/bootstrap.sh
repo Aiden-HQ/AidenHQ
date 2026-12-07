@@ -92,6 +92,21 @@ grep -q 'names: \[\]' "$config_dir/system.yaml" && say "edit self.names/self.ema
 echo "Data"
 data="${AIDENHQ_DATA_DIR:-./data}"
 mkdir -p "$data/paperclip/instances/default/companies" "$data/modules/meetings/ops-mcp" "$data/board" "$data/kernel/auth" "$data/apps" "$data/apps-mcp" "$data/apps-edge/state" "$data/apps-edge/serve"   # as you, so Docker never creates them as root
+# apps-mcp's Docker socket proxy (ops/units/aidenhq-docker-proxy.socket): compose mounts this directory, so it must exist as you
+# before any `docker compose up`, or Docker makes it as root. apps-mcp reaches the daemon only through the proxy, so install and
+# start it here too: a direct compose up after bootstrap then finds the socket listening.
+if [ -z "$hosted" ]; then
+  mkdir -p -m 0700 "$HOME/.local/state/aidenhq/docker-proxy"
+  mkdir -p "$HOME/.config/systemd/user"
+  cp ops/units/aidenhq-docker-proxy.socket ops/units/aidenhq-docker-proxy.service "$HOME/.config/systemd/user/"
+  if systemctl --user show-environment >/dev/null 2>&1; then
+    systemctl --user daemon-reload
+    systemctl --user enable --now --quiet aidenhq-docker-proxy.socket
+    say "started aidenhq-docker-proxy.socket"
+  else
+    say "no user systemd here: start aidenhq-docker-proxy.socket before 'docker compose up' (docs/setup.md, By hand)"
+  fi
+fi
 # (the board mounts Paperclip's companies folder: made by Docker as root, Paperclip itself could no longer write its home)
 umask 022
 # Hosted: the image carries the dependencies, and there is no compose to validate.
@@ -108,5 +123,6 @@ docker compose --env-file "$env_file" -f compose.yaml config --quiet
 echo "Done. Next:"
 echo "  1. set AIDENHQ_INSTANCE_DIR in $env_file (your instance repo checkout)"
 echo "  2. node scripts/compile.ts"
-echo "  3. node scripts/service-base.ts && docker compose up -d --build"
-echo "  4. node scripts/paperclip-setup.ts   (or ops/apply-config.sh)"
+echo "  3. make sure aidenhq-docker-proxy.socket is active (this script starts it when user systemd is available)"
+echo "  4. node scripts/service-base.ts && docker compose up -d --build"
+echo "  5. node scripts/paperclip-setup.ts   (or ops/apply-config.sh)"

@@ -136,6 +136,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     doc: "The shared host that lists the apps a signed-in person can open, as { host, aud? } (host: a lowercase DNS name, such as aidenhq-apps.app.example.com; aud: its audience under Cloudflare Access or the front door, needed with app_login access or header-jwt). Signing in is the same as on an app's host. Unset: no My apps page.",
     type: "object",
     writers: ["owner"],
+    apply: "host",
   },
   app_front: {
     title: "Front door address",

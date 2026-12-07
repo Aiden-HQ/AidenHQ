@@ -1,10 +1,11 @@
 // Ship's per-repo settings (the one `ship` setting): presets, a repo's effective settings, validation, and what a change
 // loosens. Every knob is per repo with no floor in code; a `null` cap is unlimited. Ported from the legacy service's
-// settings.ts. Not carried over: the repo's own workflow `actions` and the App's `approve` per tier (the code host and code
-// review own those now).
+// settings.ts. Not carried over: the repo's own workflow `actions`, the App's `approve` per tier (the code host and code
+// review own those now) and the caps `same_check_heads`, `usd` and `requeue_on_timeout`; a saved value is read without them.
 import { z } from "@aidenhq/core-sdk";
 
-export const CAP_KEYS = ["wakes_per_head", "ci_rounds", "same_check_heads", "rounds", "usd", "requeue_on_timeout"] as const;
+export const CAP_KEYS = ["wakes_per_head", "ci_rounds", "rounds"] as const;
+const RETIRED_CAPS = ["same_check_heads", "usd", "requeue_on_timeout"];
 export const TIERS = ["skip", "trivial", "standard", "sensitive"] as const;
 export const FIX = ["conflicts", "ci", "review"] as const;
 const HANDOFF = ["none", "label", "all"] as const;
@@ -15,6 +16,7 @@ const WORKFLOW = /^[\w.-]{1,100}\.ya?ml$/;
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(\[bot\])?$/;
 const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 
+const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const count = z.union([z.null(), z.number().int().min(0)]);
 const Caps = z.strictObject(Object.fromEntries(CAP_KEYS.map((k) => [k, count.optional()])));
 const Tier = z.strictObject({ merge: z.enum(MERGE).optional() });
@@ -38,7 +40,13 @@ const Entry = z.strictObject({
   dependabot: z.enum(DEPENDABOT).optional(),
   quiet_pr_days: z.union([z.null(), z.number().int().min(1).max(365)]).optional(),
 });
-const EntryOrPreset = z.union([z.enum(["cautious", "full"]), Entry]);
+// A value saved before the cut keeps working: its retired keys are dropped before it is read.
+const retired = (e: unknown): unknown => {
+  if (!isMap(e)) return e;
+  const { actions: _actions, ...rest } = e;
+  return isMap(rest.caps) ? { ...rest, caps: Object.fromEntries(Object.entries(rest.caps).filter(([k]) => !RETIRED_CAPS.includes(k))) } : rest;
+};
+const EntryOrPreset = z.preprocess(retired, z.union([z.enum(["cautious", "full"]), Entry]));
 const Raw = z.strictObject({ defaults: EntryOrPreset.optional(), repos: z.record(z.string(), EntryOrPreset).optional() });
 
 export type Tier = (typeof TIERS)[number];
@@ -68,7 +76,7 @@ const CAUTIOUS: Settings = {
   generated: null,
   fix: ["conflicts", "ci", "review"],
   protected: PROTECTED,
-  caps: { wakes_per_head: 3, ci_rounds: 3, same_check_heads: 2, rounds: 30, usd: 5, requeue_on_timeout: 1 },
+  caps: { wakes_per_head: 3, ci_rounds: 3, rounds: 30 },
   by_tier: { skip: ready, trivial: ready, standard: ready, sensitive: ready },
   unwatched: ready,
   stop_label: "ship:stop",
@@ -78,7 +86,7 @@ const CAUTIOUS: Settings = {
 };
 // Unguarded at Ship's own policy layer once handed a PR (a person's PR still waits for `ship` or `/ship`); host rules,
 // code-owner reviews and kernel authority still apply.
-const FULL: Settings = { ...CAUTIOUS, protected: [], caps: { wakes_per_head: null, ci_rounds: null, same_check_heads: null, rounds: null, usd: null, requeue_on_timeout: null } };
+const FULL: Settings = { ...CAUTIOUS, protected: [], caps: { wakes_per_head: null, ci_rounds: null, rounds: null } };
 export const PRESETS = { cautious: CAUTIOUS, full: FULL };
 
 type Entry = z.infer<typeof Entry>;
@@ -131,7 +139,6 @@ export function validate(raw: unknown): string[] {
   const bad = Object.keys(isMap(raw) && isMap(raw.repos) ? raw.repos : {}).filter((k) => !REPO.test(k)).map((k) => `${k.slice(0, 100)} isn't owner/name`);
   return [...(r.success ? [] : r.error.issues.map((i) => `${i.path.join(".") || "ship"}: ${i.message}`)), ...bad];
 }
-const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 const rank = (list: readonly string[], v: string) => list.indexOf(v);
 const raised = (a: number | null, b: number | null) => (b === null ? a !== null : a !== null && b > a);

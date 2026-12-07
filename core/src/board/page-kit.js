@@ -154,6 +154,8 @@ const editor = (k) => {
     // What is typed is proposed with the list as you type (no redraw, so the caret stays): Save always carries it, with or without Enter.
     const typing = () => { if (inp.isConnected) k.set(pending(), true); };
     inp.addEventListener("input", () => { if (inp.value.trim() !== taken) taken = null; later(typing, 200); });
+    // Leaving the box commits what is typed to the draft at once: the control that took focus may redraw the page before the pause ends.
+    inp.addEventListener("blur", () => { unlater(typing); typing(); });
     // Removing a chip keeps what is typed but not yet added: it is a chip of the same draft, so a save after the click does not drop it,
     // and `taken` keeps a second removal or a late debounce from adding it again.
     return h("div", { className: "chips" }, ...items.map((x, i) => { const b = h("button", { type: "button", className: "x", ariaLabel: `Remove ${x}`, textContent: "\u00d7" }); b.addEventListener("click", () => { const v = inp.value.trim(), list = pending(); if (v && list.length > items.length) taken = v; put(list.filter((_, j) => j !== i)); }); return h("span", { className: "chip", title: x }, h("span", { textContent: x }), b); }), inp);

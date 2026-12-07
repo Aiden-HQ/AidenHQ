@@ -1,0 +1,13 @@
+[Unit]
+Description=AidenHQ Docker socket proxy (systemd-socket-proxyd): the daemon's current /run/docker.sock, opened per connection
+Requires=aidenhq-docker-proxy.socket
+After=aidenhq-docker-proxy.socket
+
+[Service]
+# Each accepted connection is forwarded to a socket opened now, so a daemon restart or upgrade (which replaces
+# /run/docker.sock) is followed, where a bind mount of the file or of /var/run would keep the dead inode or carry the host's
+# other sockets. The instance user is in the docker group, so it reaches the daemon's socket.
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd /run/docker.sock
+Type=notify
+Restart=on-failure
+RestartSec=2

@@ -365,6 +365,11 @@ test("consecutive authorization refusals back off into one needs-authorization s
     const doubled = new Date((await s.scope()).next_at).getTime() - s.now().getTime();
     expect(doubled).toBeGreaterThan(59 * MIN);
     expect(doubled).toBeLessThan(61 * MIN);
+    // A page its module read nothing for (the module held its own read back) is no answer: the scope still waits.
+    v.script.push(() => ({ page: { items: [], done: true, unread: true, retryAfterMs: 30 * MIN } }));
+    await duePass();
+    expect((await s.scope()).state).toBe("needs_authorization");
+    expect((await s.scope()).auth).toMatchObject({ cause: "sso", fails: 4 });
     // One good pass returns it to its normal cadence and clears the state.
     await duePass();
     const healthy = await s.scope();

@@ -49,7 +49,8 @@ work. The check runs in github-mcp, so trust is the tool's verdict, never your o
   `github_issue_state` (close `completed` or `not_planned`, or reopen). A close carries its citation in `note`, posted on
   the issue so close and evidence are reviewed together: for `completed`, `Fixed by <owner>/<repo>#<n> (merge <40-hex sha>)`;
   for `not_planned`, `Not fixing: <reason>` (the line or path that disproves it, or where it belongs) or
-  `Duplicate of <owner>/<repo>#<n>`, each on its own line. On an issue already closed, a `note` only posts the comment.
+  `Duplicate of <owner>/<repo>#<n>`, each on its own line. `github_issue_state` refuses an issue already in the requested state
+  (it neither changes a closed issue's reason nor posts a note alone): comment on such an issue with `github_issue_comment`.
   Write each PR as `owner/name#number` or its full URL (a bare `PR #N` is refused). A fix PR's body carries
   `Fixes <owner>/<repo>#N` (the brief asks for it), so the merge closes the issue and counts as the cited close: verify it,
   comment the evidence, and leave it closed.
@@ -104,8 +105,8 @@ Name the issue `owner/name#number` everywhere: issue numbers repeat across repos
    issue's GitHub state already shows the resolution (a merged fixing PR closed it, it is closed with the `Fixed by` line,
    or a `not_planned` or duplicate close carries its `Not fixing:` or `Duplicate of` comment), a refused comment is no
    reason to wait on the owner, ask for a relabel or reopen: record the line and finish. An issue closed any other way
-   keeps its state and is never closed again; it takes the same `Fixed by` line with `github_issue_comment` first (a
-   `github_issue_state` note on a closed issue patches its close reason, so it can overwrite a `not_planned` close), and is
+   keeps its state and is never closed again; it takes the same `Fixed by` line with `github_issue_comment` (`github_issue_state` refuses an
+   issue that is already closed), and is
    unresolved until its state shows a close as above. An issue still open
    after its PR merged means the PR lacked the `Fixes` line (unless it is a bundle, whose PR says `Refs`: comment the
    `Fixed by` line, take the fix label off and leave it open on its decision; where that decision has since been decided and

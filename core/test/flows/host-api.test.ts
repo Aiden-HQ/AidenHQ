@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { netPolicy } from "../../src/modhost/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
+import { fleetStatus } from "../../src/work/index.ts";
 import { fixtures, hostWorld, linux, probe, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 
@@ -234,6 +235,8 @@ export default { tools: { hearer: { look: () => "looked" } }, ops: { source: asy
   expect(await steps([stage(Buffer.from("one").toString("base64")), stage(Buffer.from("two").toString("base64"))])).toEqual([{ ok: { key: "message:7:0" } }, { ok: { key: "message:7:0" } }]);
   expect(await h.q("select module, key, name, convert_from(bytes, 'UTF8') as text from core.staged_files")).toEqual([{ module: "hearer", key: "message:7:0", name: "photo-7.jpg", text: "two" }]);
   expect(await steps([stage(Buffer.from("x").toString("base64"))], false)).toEqual([{ error: expect.stringContaining("only a module's own bound source run stages a file") }]);
+  // The keys of check inputs (`checks.input`) are the kernel's alone.
+  expect(await steps([{ fn: "files.stage", args: { key: "check-input:" + "a".repeat(64), name: "x", mime: "text/plain", data_base64: "eA==" } }])).toEqual([{ error: expect.stringContaining("check input") }]);
   expect(await steps([stage(Buffer.alloc(10 * 1024 * 1024 + 1).toString("base64"))])).toEqual([{ error: expect.stringContaining("a staged file is 1 byte to") }]);
 }, 60_000);
 
@@ -441,3 +444,27 @@ test("a module's notice is recorded once under its key and becomes one owner not
   const owner = await w.q("select source, text from core.notices where workspace_id = $1 and task_id = $2 order by created_at", [w.ws, task]);
   expect(owner).toEqual([{ source: `probe:notice:${task}:k1`, text: "Disk is full." }, { source: `probe:notice:${task}:k2`, text: "Fixed." }]);
 }, 30_000);
+
+// A module that is up but whose own work keeps failing (Ship's every PR pass) is loud: it reaches the fleet's
+// settler as `degraded_modules` in fleet_status (the Steward's `module:<name>`), and leaves it when it works again.
+test("a module reports itself degraded and recovered, and fleet_status carries it to the settler", async () => {
+  h = await hostWorld({ net: net() });
+  const degraded = () => h!.tx((w) => fleetStatus(w.tx, w.ws, new Date())).then((s) => s.degraded_modules.items.map((m) => `${m.module}: ${m.detail}`));
+  await results(probe(h, [{ fn: "module.health", args: { state: "degraded", detail: "acme/api#7: 3 passes failed, the latest: rate_limited" } }]));
+  expect(await degraded()).toEqual(["probe: acme/api#7: 3 passes failed, the latest: rate_limited"]);
+  const since = (await h.q("select since from core.module_health where module = 'probe'"))[0]?.since;
+  // A repeat keeps when it began.
+  await results(probe(h, [{ fn: "module.health", args: { state: "degraded", detail: "still failing" } }]));
+  expect(await h.q("select detail, since from core.module_health where module = 'probe'")).toEqual([{ detail: "still failing", since }]);
+  await results(probe(h, [{ fn: "module.health", args: { state: "ok" } }]));
+  expect(await degraded()).toEqual([]);
+});
+
+test("a module that is turned off leaves the degraded list, though its health row stays", async () => {
+  h = await hostWorld({ net: net() });
+  const degraded = () => h!.tx((w) => fleetStatus(w.tx, w.ws, new Date())).then((s) => s.degraded_modules.items.map((m) => m.module));
+  await results(probe(h, [{ fn: "module.health", args: { state: "degraded", detail: "failing" } }]));
+  expect(await degraded()).toEqual(["probe"]);
+  await h.q("update core.modules set enabled = false where name = 'probe'");
+  expect(await degraded()).toEqual([]);
+});
