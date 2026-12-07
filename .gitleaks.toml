@@ -18,6 +18,7 @@ regexes = [
   '''^key-0123456789abcdef-secret$''',
   '''^9e4b17c2a0d35f86b1c2e403$''',
   '''^5c1e0a9d7b3f42e8a61d0c77$''',
+  '''^receipt-secret-0123456789-0123456789$''',
   '''^BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U$''',
 ]
 
