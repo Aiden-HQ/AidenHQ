@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { connectionDir } from "../../src/modhost/credentials.ts";
+import { connectionDir } from "../../src/modhost/index.ts";
 import { verifyImport, writeVerifyReport } from "../../src/cutover/index.ts";
 import { append } from "../../src/events/index.ts";
+import { comment } from "../../src/work/index.ts";
 import { importedWorld, INTAKE, KERNEL, type Imported } from "../cutover-world.ts";
 
 setDefaultTimeout(60_000);
@@ -55,6 +56,35 @@ describe("import verification", () => {
     await breaks(open, "permissions", "sessions are not carried");
   });
 
+  test("an expired credential that holds only a refresh token cannot be refreshed", async () => {
+    open = await importedWorld();
+    open.vault.put(`${connectionDir(open.w.ws, "chat")}/me.json`, JSON.stringify({ access_token: "tok", refresh_token: "r", expires_at: 1 }));
+    await breaks(open, "credentials", "expired and cannot be refreshed");
+  });
+
+  test("a changed password, a lost Web Push subscription and a lost pairing fail permissions", async () => {
+    open = await importedWorld();
+    await open.q(`update auth.account set password = 'changed'`);
+    await open.q("delete from core.push_subscriptions");
+    await open.q("delete from core.connection_owners");
+    const detail = (await verify(open)).checks.find((c) => c.name === "permissions")?.detail ?? "";
+    for (const part of ["differs from legacy", "web push https://push.example.test/d1", "channel pairing USLACK"]) expect(detail).toContain(part);
+  });
+
+  test("a reader that moved off its translated position fails offsets", async () => {
+    open = await importedWorld();
+    await open.q("update core.subscriptions set position = 3 where owner_kind = 'module'");
+    await breaks(open, "offsets", "translates to 2");
+  });
+
+  test("a held line the import commented is not an event that acts", async () => {
+    open = await importedWorld();
+    const { w } = open;
+    const [task] = await w.q("select id from core.tasks limit 1");
+    await w.tx((x) => comment(x, task.id, { body: "held", by: { kind: "system" }, effect: { key: "import:summon-line:1:x", item: "import:summon-line:1" }, hold: true }));
+    expect((await verify(open)).checks.find((c) => c.name === "history")).toEqual({ name: "history", ok: true, detail: "ok" });
+  });
+
   test("an undisposed wake fails obligations", async () => {
     open = await importedWorld();
     open.mini.insert(KERNEL, "wakes", { key: "w2", task: open.pc.issue, agent: open.pc.eng, cause: "late", at: Date.now(), state: "open" });
@@ -95,7 +125,7 @@ describe("import verification", () => {
   test("an expired credential with no refresh token fails credentials", async () => {
     open = await importedWorld();
     open.vault.put(`${connectionDir(open.w.ws, "chat")}/me.json`, JSON.stringify({ access_token: "tok", expires_at: 1 }));
-    await breaks(open, "credentials", "expired and holds no refresh token");
+    await breaks(open, "credentials", "expired and cannot be refreshed");
   });
 
   test("a drop reason off the allow-list fails counts", async () => {

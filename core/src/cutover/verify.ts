@@ -3,10 +3,10 @@ import { symmetricDecrypt } from "better-auth/crypto";
 import pg from "pg";
 import { z } from "zod";
 import { WorkspaceId } from "../kinds/index.ts";
-import { connectionDir } from "../modhost/credentials.ts";
-import { StoredToken } from "../modhost/oauth.ts";
+import { canRefresh, connectionDir, StoredToken } from "../modhost/index.ts";
 import type { Store } from "../store/index.ts";
 import { census } from "./census.ts";
+import { legacyReaders, translatedPosition } from "./cursors.ts";
 import { withSqlite, type LegacySources } from "./legacy.ts";
 import { DROP_REASONS } from "./map.ts";
 import { GrantsJson, legacyConnections, readJson, renamed } from "./settings.ts";
@@ -27,7 +27,7 @@ const PUSH = "data/modules/channel-push/push/push.sqlite";
 const PAIRING = "data/modules/slack/slack-live/slack-live.sqlite";
 // The steps whose counts are one legacy row to one imported or dropped row. The others report effects (a grant saved, a
 // setting kept as the manifest has it, a module's counts) whose drops are listed in the report instead.
-const ROW_FOR_ROW = ["identity", "agents", "tasks", "events", "routing", "readers", "scopes", "warehouse"];
+const ROW_FOR_ROW = ["pre.warehouse", "final.identity", "final.agents", "final.tasks", "tail.events", "tail.routing", "tail.readers", "tail.scopes", "tail.warehouse"];
 const MAX_LISTED = 20;
 
 type Ctx = { store: Store; ws: WorkspaceId; src: LegacySources; deps: VerifyDeps; rows<T>(schema: z.ZodType<T>, sql: string, params?: unknown[]): Promise<T[]> };
@@ -41,12 +41,16 @@ const Counts = z.record(z.string(), z.object({ legacy: z.number(), imported: z.n
 // Every stage ran, and each row-for-row step accounted for every legacy row, with only decided drop reasons.
 const counts: Check = async (c) => {
   const runs = await c.rows(z.object({ stage: z.string(), counts: Counts }), "select stage, counts from cutover.runs where workspace_id = $1 and ended_at is not null order by started_at", [c.ws]);
-  const problems = ["pre", "final", "tail"].filter((s) => !runs.some((r) => r.stage === s)).map((s) => `stage ${s} never ran`);
-  // A step run again (`only`) replaces its earlier counts.
+  // A step run again (`only`) replaces its earlier counts; a step that never completed is a problem.
   const latest = new Map<string, z.infer<typeof Counts>[string]>();
   for (const r of runs) for (const [step, n] of Object.entries(r.counts)) latest.set(`${r.stage}.${step}`, n);
-  for (const [name, n] of latest) {
-    if (!ROW_FOR_ROW.includes(name.split(".")[1] ?? "")) continue;
+  const problems: string[] = [];
+  for (const name of ROW_FOR_ROW) {
+    const n = latest.get(name);
+    if (!n) {
+      problems.push(`${name}: never completed`);
+      continue;
+    }
     const dropped = Object.values(n.dropped).reduce((a, b) => a + b, 0);
     if (n.legacy !== n.imported + dropped) problems.push(`${name}: legacy ${n.legacy} is not imported ${n.imported} + dropped ${dropped}`);
     for (const why of Object.keys(n.dropped)) if (!DROP_REASONS.includes(why)) problems.push(`${name}: drop reason "${why}" is not on the allow-list`);
@@ -90,8 +94,9 @@ const permissions: Check = async (c) => {
   const problems: string[] = [];
   const legacy = await withSqlite(c.src.root, [AUTH, PUSH, PAIRING], async (dbs) => ({
     owners: dbs.get(AUTH)?.rows(Id, `select id from "user" where owner = 1`) ?? [],
+    passwords: dbs.get(AUTH)?.rows(z.object({ id: z.string(), password: z.string() }), `select userId as id, password from account where providerId = 'credential' and password is not null`) ?? [],
     endpoints: dbs.get(PUSH)?.rows(z.object({ endpoint: z.string() }), "select endpoint from device").map((d) => d.endpoint) ?? [],
-    pairings: dbs.get(PAIRING)?.rows(Num, "select count(*) as n from pair_owner")[0]?.n ?? 0,
+    paired: dbs.get(PAIRING)?.rows(z.object({ user_id: z.string() }), "select user_id from pair_owner").map((p) => p.user_id) ?? [],
   }));
   const owners = await c.rows(Id, "select id::text as id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null", [c.ws]);
   const legacyOwner = legacy.owners[0];
@@ -99,20 +104,31 @@ const permissions: Check = async (c) => {
   else {
     const [mapped] = await c.rows(Id, "select new_id as id from cutover.idmap where workspace_id = $1 and kind = 'user' and legacy_id = $2", [c.ws, legacyOwner.id]);
     if (mapped?.id !== owners[0]?.id) problems.push(`owner: ${owners[0]?.id} is not the legacy owner ${legacyOwner.id}`);
-    const key = c.deps.vault?.get("auth_secret");
-    const [secret] = await c.rows(z.object({ secret: z.string() }), `select secret from auth.two_factor where "userId"::text = $1`, [owners[0]?.id ?? ""]);
-    if (!key) problems.push("totp: no auth_secret in the vault");
-    else if (!secret) problems.push(`totp: owner ${owners[0]?.id} has no authenticator`);
-    else if (!(await symmetricDecrypt({ key, data: secret.secret }).catch(() => ""))) problems.push(`totp: owner ${owners[0]?.id}'s secret does not decrypt with the vault's auth_secret`);
+    problems.push(...(await signInProblems(c, owners[0]?.id ?? "", legacy.passwords.find((p) => p.id === legacyOwner.id)?.password)));
   }
   const have = new Set((await c.rows(z.object({ endpoint: z.string() }), "select endpoint from core.push_subscriptions where workspace_id = $1", [c.ws])).map((r) => r.endpoint));
   problems.push(...legacy.endpoints.filter((e) => !have.has(e)).map((e) => `web push ${e}: no subscription in the new core`));
-  const [paired] = await c.rows(Num, "select count(*) as n from core.connection_owners where workspace_id = $1", [c.ws]);
-  if ((paired?.n ?? 0) < legacy.pairings) problems.push(`channel pairing: legacy has ${legacy.pairings}, the new core ${paired?.n ?? 0}`);
+  const principals = new Set((await c.rows(Id, "select identity as id from core.connection_owners where workspace_id = $1", [c.ws])).map((r) => r.id));
+  problems.push(...legacy.paired.filter((p) => !principals.has(p)).map((p) => `channel pairing ${p}: no paired owner with that identity`));
   problems.push(...(await c.rows(Id, `select id::text as id from auth.session`)).map((s) => `session ${s.id}: sessions are not carried`));
   problems.push(...(await grantProblems(c)));
   return problems;
 };
+
+// The imported owner signs in as the legacy owner did: the same password hash, an enrolled authenticator that is verified
+// and decrypts with the vault's `auth_secret`.
+async function signInProblems(c: Ctx, user: string, legacyPassword: string | undefined): Promise<string[]> {
+  const [account] = await c.rows(z.object({ password: z.string().nullable() }), `select password from auth.account where "userId"::text = $1 and "providerId" = 'credential'`, [user]);
+  const [factor] = await c.rows(z.object({ secret: z.string(), verified: z.boolean().nullable(), enabled: z.boolean() }), `select f.secret, f.verified, u.two_factor_enabled as enabled from auth.two_factor f join core.users u on u.id = f."userId" where f."userId"::text = $1`, [user]);
+  const problems: string[] = [];
+  if (!account?.password || account.password !== legacyPassword) problems.push(`password: owner ${user}'s credential is missing or differs from legacy`);
+  if (!factor) return [...problems, `totp: owner ${user} has no authenticator`];
+  if (!factor.enabled || factor.verified === false) problems.push(`totp: owner ${user}'s authenticator is not enrolled and verified`);
+  const key = c.deps.vault?.get("auth_secret");
+  if (!key) problems.push("totp: no auth_secret in the vault");
+  else if (!(await symmetricDecrypt({ key, data: factor.secret }).catch(() => ""))) problems.push(`totp: owner ${user}'s secret does not decrypt with the vault's auth_secret`);
+  return problems;
+}
 
 // Each agent's effective tools on the connections legacy had are no more than its mapped legacy grants. Narrower is fine
 // (the import report lists it); wider fails.
@@ -136,27 +152,31 @@ async function grantProblems(c: Ctx): Promise<string[]> {
 }
 
 // An input is the import's own when its key is an obligation's (a summons' opening words are its claim's), or it sits on
-// a task the import made for an obligation: the obligation's task or its child, unless that task was itself imported.
+// a task the import made for an obligation (the obligation's task or its child, unless that task was itself imported) or
+// that it commented on to hold a line.
 const OWNED = `
   with imported as (select new_id::uuid as id from cutover.idmap where workspace_id = $1 and kind = 'task'),
        owed as (select task_id as id from cutover.obligations where workspace_id = $1 and task_id is not null),
        made as (select id from owed union select t.id from core.tasks t where t.workspace_id = $1 and t.parent_id in (select id from owed)),
        selfs as (select id from made except select id from imported),
+       held as (select c.task_id as id from core.comments c join core.effects e on e.workspace_id = c.workspace_id and e.ref_id = c.id::text and e.effect_key like 'import:%' where c.workspace_id = $1),
+       mine as (select id from selfs union select id from held),
        keyed as (select i.id, i.agent_id, i.task_id from core.inputs i where i.workspace_id = $1 and i.key is not null and exists (
          select 1 from cutover.obligations o where o.workspace_id = $1 and o.key in (i.key, replace(i.key, 'import:summon-ask:', 'import:summons:'))))`;
 
 // Nothing the import wrote acts by itself: every input, queued item and event is owed work or a notice.
 const history: Check = async (c) => {
   const problems: string[] = [];
-  const inputs = await c.rows(Id, `${OWNED} select i.id::text as id from core.inputs i where i.workspace_id = $1 and i.id not in (select id from keyed) and i.task_id not in (select id from selfs)`, [c.ws]);
+  const inputs = await c.rows(Id, `${OWNED} select i.id::text as id from core.inputs i where i.workspace_id = $1 and i.id not in (select id from keyed) and i.task_id not in (select id from mine)`, [c.ws]);
   problems.push(...inputs.map((i) => `input ${i.id}: no obligation owns it`));
-  const queued = await c.rows(Id, `${OWNED} select p.task_id::text as id from core.pending p where p.workspace_id = $1 and p.revision > p.acked and p.task_id not in (select id from selfs) and not exists (select 1 from keyed k where k.agent_id = p.agent_id and k.task_id = p.task_id)`, [c.ws]);
+  const queued = await c.rows(Id, `${OWNED} select p.task_id::text as id from core.pending p where p.workspace_id = $1 and p.revision > p.acked and p.task_id not in (select id from mine) and not exists (select 1 from keyed k where k.agent_id = p.agent_id and k.task_id = p.task_id)`, [c.ws]);
   problems.push(...queued.map((p) => `task ${p.id}: queued with no obligation`));
   // Imported events carry their route; the rest are owner notices, settings revisions and the import's own self-tasks.
   const events = await c.rows(Pair, `${OWNED} select l.position::text as a, l.kind as b from events.log l where l.workspace_id = $1 and l.source <> 'import' and l.kind <> 'settings.changed'
     and not exists (select 1 from core.event_routes r where r.workspace_id = l.workspace_id and r.position = l.position)
-    and not (l.kind in ('task.created', 'task.waiting_owner') and l.task_id in (select id from selfs))`, [c.ws]);
-  problems.push(...events.map((e) => `event ${e.a} (${e.b}): not an imported event, a notice or a self-task's`));
+    and not (l.kind in ('task.created', 'task.waiting_owner') and l.task_id in (select id from selfs))
+    and not (l.kind = 'comment.added' and exists (select 1 from core.effects e where e.workspace_id = l.workspace_id and e.effect_key like 'import:%' and e.ref_id = l.body->>'comment'))`, [c.ws]);
+  problems.push(...events.map((e) => `event ${e.a} (${e.b}): not an imported event, a notice, a held line or a self-task's`));
   return problems;
 };
 
@@ -197,6 +217,13 @@ const offsets: Check = async (c) => {
   const problems: string[] = [];
   const [head] = await c.rows(Num, "select coalesce((select position from events.heads where workspace_id = $1), 0) as n", [c.ws]);
   problems.push(...(await c.rows(Id, "select id::text as id from core.subscriptions where workspace_id = $1 and position > $2", [c.ws, head?.n ?? 0])).map((s) => `subscription ${s.id}: position is past the head ${head?.n ?? 0}`));
+  const readers = legacyReaders(c.src.root);
+  for (const r of readers?.readers ?? []) {
+    const [sub] = await c.rows(Pair, "select m.new_id as a, s.position::text as b from cutover.idmap m join core.subscriptions s on s.workspace_id = m.workspace_id and s.id::text = m.new_id where m.workspace_id = $1 and m.kind = 'reader' and m.legacy_id = $2", [c.ws, r.reader]);
+    const want = await c.store.tx((tx) => translatedPosition(tx, c.ws, r.acked, readers ?? { pruned: 0, tailSeq: 0 }));
+    if (!sub) problems.push(`reader ${r.reader}: no subscription carries it`);
+    else if (BigInt(sub.b) !== want.position) problems.push(`reader ${r.reader}: subscription at ${sub.b}, its checkpoint ${r.acked} translates to ${want.position}`);
+  }
   const [routed] = await c.rows(Num, "select coalesce(max(position), 0) as n from core.event_routes where workspace_id = $1", [c.ws]);
   const [router] = await c.rows(Num, "select coalesce(min(position), -1) as n from core.subscriptions where workspace_id = $1 and owner_kind = 'router'", [c.ws]);
   if ((router?.n ?? -1) < (routed?.n ?? 0)) problems.push(`router: at ${router?.n ?? "no position"}, behind the imported event ${routed?.n ?? 0}`);
@@ -213,7 +240,7 @@ const offsets: Check = async (c) => {
 // Every carried table equals legacy, read from the quiesced warehouse.
 const warehouse: Check = async (c) => (await warehouseDiff(c.store, c.ws, c.src.warehouseUrl)).map((d) => (d.missing < 0 ? `${d.table}: no such table in the new core` : `${d.table}: ${d.missing} missing, ${d.changed} changed, ${d.extra} extra rows`));
 
-// Every account the new core holds has a token in the vault that parses and is live or can be refreshed.
+// Every account the new core holds has a token in the vault that parses and is live or can be refreshed (the runtime's own rule).
 const credentials: Check = async (c) => {
   const vault = c.deps.vault;
   if (!vault) return ["credentials: no vault to read"];
@@ -229,7 +256,7 @@ const credentials: Check = async (c) => {
       }
     })();
     if (!token?.success) problems.push(`${a.a}/${a.b}: ${raw ? "its credential does not parse" : "no credential in the vault"}`);
-    else if (token.data.expires_at !== undefined && token.data.expires_at <= now && !token.data.refresh_token) problems.push(`${a.a}/${a.b}: its credential expired and holds no refresh token`);
+    else if (token.data.expires_at !== undefined && token.data.expires_at <= now && !canRefresh(token.data)) problems.push(`${a.a}/${a.b}: its credential expired and cannot be refreshed`);
   }
   return problems;
 };

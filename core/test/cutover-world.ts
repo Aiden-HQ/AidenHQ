@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { symmetricEncrypt } from "better-auth/crypto";
-import { connectionDir } from "../src/modhost/credentials.ts";
+import { connectionDir } from "../src/modhost/index.ts";
 import { importLegacy, pgDumpSchema, type ModuleImports } from "../src/cutover/index.ts";
 import { createSettings, NO_MODULES } from "../src/settings/index.ts";
 import { tableDdl } from "../src/sources/index.ts";
@@ -22,7 +22,9 @@ export const EVENTS = "data/kernel/events.db";
 export const AUTH = "data/kernel/auth/auth.db";
 export const INTAKE = "data/modules/intake/intake/intake.db";
 export const LANE = "data/modules/chat-lane/lane/lane.sqlite";
-const STORES = [KERNEL, EVENTS, AUTH, INTAKE, LANE];
+const PUSH = "data/modules/channel-push/push/push.sqlite";
+const SLACK = "data/modules/slack/slack-live/slack-live.sqlite";
+const STORES = [KERNEL, EVENTS, AUTH, INTAKE, LANE, PUSH, SLACK];
 export const LEGACY_SECRET = "legacy-auth-secret-0123456789abcdefghijklmno";
 export const TOTP_SECRET = "abcdefghijklmnopqrstuvwxyz012345";
 export const CONN = "attesting";
@@ -96,6 +98,8 @@ export async function importedWorld() {
     });
   mini.insert(EVENTS, "readers", { reader: `module:watcher:${CONN}`, sel: "{}", acked: 11, at: Date.now() });
   mini.insert(LANE, "lane_wakes", { agent: "engineer", due_at: Date.now() + 3_600_000, note: "check back", conversation: "c", task: null, created_at: Date.now() });
+  mini.insert(PUSH, "device", { id: "d1", endpoint: "https://push.example.test/d1", p256dh: "k", auth: "a", label: "phone", created: at });
+  mini.insert(SLACK, "pair_owner", { id: 1, user_id: "USLACK", channel: "D1", paired_at: Date.now() });
   mini.insert(INTAKE, "pending", { id: "p1", conv: "slack:C1:1.0", refs: "[]", bytes: 1, low: 0, state: "offered", at: Date.now() });
 
   // The module host: every store goes to a module that declares it; Intake reports its offered item as an owed obligation
@@ -134,6 +138,8 @@ export async function importedWorld() {
 
   // A connected account whose token the vault holds.
   await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'watcher', 'official', 'd', 'loaded') on conflict do nothing", [w.ws]);
+  await w.q("insert into core.push_subscriptions (workspace_id, id, endpoint, p256dh, auth) values ($1, 'd1', 'https://push.example.test/d1', 'k', 'a')", [w.ws]);
+  await w.q("insert into core.connection_owners (workspace_id, connection, identity) values ($1, 'slack', 'USLACK')", [w.ws]);
   await w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'chat', 'watcher', '{}', 'connected')", [w.ws]);
   await w.q("insert into core.connection_accounts (workspace_id, connection, account, is_default) values ($1, 'chat', 'me', true)", [w.ws]);
   const vault = memVault();

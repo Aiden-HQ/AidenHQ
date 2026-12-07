@@ -31,7 +31,8 @@ import { HostRefused, opNamespaces, startWorkers, type HostFn, type LiveCall, ty
 export { adapterClient, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts, type AdapterPairing } from "./adapter-client.ts";
 export { ADDED_CALLBACK, ADDED_MODULE, ADDED_NAME, propose, type Added, type AddedAuth, type AddedDef, type AddedRow, type AddedSecrets, type AddedTool, type DraftTest } from "./added.ts";
 export { appSchema, appSources, appTokenSecret, mountAppCalls, type AppCaller, type AppCalls, type Apps } from "./apps.ts";
-export type { Credential, CredentialStore } from "./credentials.ts";
+export { connectionDir, type Credential, type CredentialStore } from "./credentials.ts";
+export { canRefresh, StoredToken } from "./oauth.ts";
 export { hostMatches, type Credentials } from "./host-api.ts";
 export { createMcp, type Mcp, type McpOutcome } from "./mcp.ts";
 export type { Vault } from "./moddb.ts";
