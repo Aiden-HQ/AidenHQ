@@ -11,7 +11,8 @@ show the fixes and work the clicking pass as above, at that depth; the steps bel
 
 1. **Resume.** Every capture of a pass names what it captures: `--commit <the checked-out sha>` for a repo app,
    `--commit live` for an app reviewed at its url. When the task says "resume from <previous run>", the session restores
-   `queue.json` and `run.json` of that run into `review/` with its `design_image` tool (session.md "Files to the run"). When
+   `queue.json` and `run.json` of that run into `review/` with `ui-review get --run <previous run> --out review queue.json
+   run.json` (session.md "Files to the run"). When
    that fails (the run was swept or kept no queue), or `review/run.json`'s `base` is not this pass's address, or its `commit` is
    not this pass's, the app changed since: delete `review/`, start a new cycle (no `--resume`) and say so in the notes.
    Otherwise `ui-review capture … --resume` takes the pages the earlier passes left; when it still refuses (it names the
@@ -28,15 +29,10 @@ show the fixes and work the clicking pass as above, at that depth; the steps bel
    browser with `kill <its pid>` when the clicking pass ends, then wait for it to exit
    (`while kill -0 <its pid> 2>/dev/null; do sleep 1; done`): it writes `recordings.json` as it stops.
 5. **Evidence:** the session puts the report's cited captures, each fix's before|after pair under its own names, its diff,
-   `report.json` and, with recording on, `review/recordings/*.webm review/recordings/recordings.json` on the run, with the job
-   tool `evidence-put` (at most 8 MB per call, a recording alone; names are letters, digits, `. _ -` ending .png .jpg .webp
-   .json .md .diff or .webm):
-   ```sh
-   jq -n --arg run <run> --arg name home.png --rawfile data <(base64 -w0 review/home.png) '{run: $run, files: [{name: $name, data: $data}]}' \
-     | curl -sf -X POST "$AIDENHQ_GATEWAY_URL/v1/jobtools/module/design/evidence-put" -H "authorization: Bearer $AIDENHQ_SANDBOX_TOKEN" \
-         -H 'content-type: application/json' --data-binary @-
-   ```
-   It answers `{ stored }`; it puts only onto a running run you started.
+   `report.json` and, with recording on, `review/recordings/*.webm review/recordings/recordings.json` on the run with
+   `ui-review put --run <run> <file>[=<name>]...` (the job tool `evidence-put`: it groups the files into calls of at most 8 MB,
+   a recording alone; names are letters, digits, `. _ -` ending .png .jpg .webp .json .md .diff or .webm).
+   It puts only onto a running run you started.
 6. **Issues**, before you finish the run (a finished run takes no more writes). The session runs `ui-review issue-body review
    --app <app> --run <run>` (add `--run-url <the board's UI testing page>` when you know the board's address) into
    `issues.json` and puts it on the run; read it with `design_image`: the design issue and one issue per verified bug, each with
@@ -56,5 +52,6 @@ show the fixes and work the clicking pass as above, at that depth; the steps bel
    No repo in the task, GitHub not connected, or a write refused: the run's page is the report. Record the outcome in
    `report.json` as `issues: { design: <url>, bugs: [<urls>] }`, or `issues: { unavailable: "<reason>" }`, and go on; one
    try is enough.
-7. **Finish:** `design_run_finish { run, report }`, then one comment on the task with the headline improvements, the bugs,
-   the issue links (or the reason there are none) and the run id, then `task_close`.
+7. **Finish:** `design_run_finish { run, report }`; the session attaches each fix's before|after pair to the task with
+   `ui-review attach --run <run> <names>` (no image passes through you); then one comment on the task with the headline
+   improvements, the bugs, the issue links (or the reason there are none) and the run id, then `task_close`.

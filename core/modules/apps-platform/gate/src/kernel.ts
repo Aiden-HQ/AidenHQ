@@ -33,7 +33,11 @@ const Refused = z.object({ why: z.string() }).catch({ why: "forbidden" });
 type WhoAnswer = Who | { status: 401 | 403; why: string };
 const Mine = z.object({ email: z.string(), name: z.string(), apps: z.array(z.object({ host: z.string(), app: z.string(), role: z.string() })) });
 export type Mine = z.infer<typeof Mine>;
-const AppSession = z.object({ email: z.string(), name: z.string(), role: z.string(), origin: z.string(), until: z.number() });
+// The owner's own Claude (a person and role, signed here), or a box's read-only session (`read_only`: the identity the kernel signed).
+const AppSession = z.union([
+  z.object({ email: z.string(), name: z.string(), role: z.string(), origin: z.string(), until: z.number() }),
+  z.object({ identity: z.string().min(1).max(4000), origin: z.string(), until: z.number(), read_only: z.literal(true) }),
+]);
 export type AppSession = z.infer<typeof AppSession>;
 // A canary's test-user session: what it may do on the live app (`read` or `test-write`), and until when.
 const TestSession = z.object({ email: z.string(), app: z.string(), expires: z.string(), mode: z.enum(["read", "test-write"]).catch("read") });

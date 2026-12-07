@@ -19,6 +19,6 @@ const secret = () => readFileSync(secretFile, "utf8").trim();
 const key = signer(readFileSync(keyFile, "utf8"));
 const kernel = kernelClient({ url: kernelUrl, secret });
 const log = (msg: string, port: number) => console.log(JSON.stringify({ msg, port }));
-createGate({ kernel, signer: () => key, pool }).listen(3130, "0.0.0.0", () => log("gate listening (visitors)", 3130));
+createGate({ kernel, signer: () => key, pool, secret }).listen(3130, "0.0.0.0", () => log("gate listening (visitors)", 3130));
 createAppDoor({ kernel: kernelUrl, secret, pool }).listen(3131, "0.0.0.0", () => log("gate listening (apps)", 3131));
 createTestDoor({ kernel, signer: () => key, pool }).listen(TEST_DOOR_PORT, "0.0.0.0", () => log("gate listening (canary)", TEST_DOOR_PORT));
