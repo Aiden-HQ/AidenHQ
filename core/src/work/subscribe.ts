@@ -56,7 +56,9 @@ export const Effect = z.discriminatedUnion("kind", [
   // (`{ position, task, outcome: "stopped" | "idle" | "refused", why? }`).
   z.strictObject({ kind: z.literal("stop"), position, agent: z.string().min(1) }),
   z.strictObject({ kind: z.literal("emit"), position, event: z.string().min(1).max(200), body: z.unknown() }),
-  z.strictObject({ kind: z.literal("call"), position, connection: z.string().min(1), tool: z.string().min(1), args: z.unknown() }),
+  // With `ref`, how the call ended comes back to the module alone, as its own `call.outcome` event (`{ position, ref, connection,
+  // tool, outcome: "delivered" | "failed" | "refused" | "unknown", why? }`), so the module records the outcome of that call.
+  z.strictObject({ kind: z.literal("call"), position, connection: z.string().min(1), tool: z.string().min(1), args: z.unknown(), ref: z.string().min(1).max(200).optional() }),
 ]);
 export type Effect = z.infer<typeof Effect>;
 
@@ -92,10 +94,11 @@ const BATCH = 100;
 // The kernel events a subscriber may read: the task lifecycle, with its public body, and a check run's end (its id and
 // verdict only: its record is read through `checks.result`, by the module that started it).
 const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.done", "task.cancelled", "check.finished"]);
-// A module's reply and stop receipts reach only that module's own subscriptions.
+// A module's reply, stop and call receipts reach only that module's own subscriptions.
 const RECEIPT = "reply.outcome";
 const STOP_RECEIPT = "stop.outcome";
-const receipt = (e: Pick<Logged, "kind" | "actor" | "sourceId">) => (e.kind === RECEIPT || e.kind === STOP_RECEIPT) && emitted(e);
+const CALL_RECEIPT = "call.outcome";
+const receipt = (e: Pick<Logged, "kind" | "actor" | "sourceId">) => (e.kind === RECEIPT || e.kind === STOP_RECEIPT || e.kind === CALL_RECEIPT) && emitted(e);
 
 // An event routine runs only while its schedule row allows: not paused, its agent enabled, every connection it needs
 // connected. Its events batch to the earliest cron slot of its lines (none: as they arrive). `s` is the subscription.
@@ -703,6 +706,12 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         break;
       case "call":
         if (result && result.kind !== "ok") await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: ${e.connection} ${e.tool} ${result.kind === "refused" ? `refused (${result.code}): ${result.why}` : result.kind === "failed" ? `failed: ${result.error}` : "delivery unknown"}`, position: BigInt(e.position) });
+        // The module hears how a call it named (`ref`) ended: its own emitted event, once per effect.
+        if (result && e.ref !== undefined) {
+          const outcome = result.kind === "ok" ? "delivered" : result.kind;
+          const why = result.kind === "refused" ? result.why : result.kind === "failed" ? result.error : undefined;
+          await append(w.tx, w.ws, { source: s.module, sourceId: `${k}:call.outcome`, kind: CALL_RECEIPT, actor: { kind: "system" }, body: { position: e.position, ref: e.ref, connection: e.connection, tool: e.tool, outcome, ...(why ? { why: why.slice(0, 500) } : {}) } });
+        }
         break;
       default: {
         const never: never = e;

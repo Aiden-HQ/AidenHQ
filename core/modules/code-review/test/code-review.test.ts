@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
-import { finishCheck, newRuns, reviewWorld, type ReviewWorld } from "./world.ts";
+import { finishCheck, newRuns, postOutcome, reviewWorld, type ReviewWorld } from "./world.ts";
 
 let h: ReviewWorld | undefined;
 afterEach(async () => {
@@ -42,7 +42,7 @@ const deliver = async (x: HostWorld, ...events: { position: string; kind: string
 const gate = async (x: HostWorld, head: string) => (await tool(x, "code_review_gate", { repo: REPO, number: 7, head })) as { ok: { verdict: string; reasons: { code: string }[]; requires_review: boolean } };
 const finish = async (x: HostWorld, run: string, findings: unknown[]) => {
   await finishCheck(x, run, { findings });
-  await tool(x, "code_review_posted", { run, state: "posted" });
+  await postOutcome(x, run);
 };
 const imp = (id: string) => ({ id, severity: "important", path: "src/a.ts", line: 3, title: `bug ${id}`, why: "w", evidence: "e" });
 
@@ -147,8 +147,17 @@ test("each head's aidenhq/review status is set when its verdict changes, and onl
   expect(status[0]).toMatchObject({ tool: "github_commit_status", args: { sha: A, context: "aidenhq/review", state: "pending", description: "code review is running" } });
   // A state change announces the head, and the module's own subscriber turns it into the next status (through the event log).
   const last = async (state: string) => until(`status ${state}`, async () => (await h!.db.owner.pool.query("select args->>'state' as state, args->>'description' as description from core.writes where tool = 'github_commit_status' order by created_at desc")).rows.find((r) => r.state === state));
-  expect(await finishCheck(h, run, { findings: [imp("f1")] })).toContainEqual(expect.objectContaining({ kind: "create_task", agent: "reviewer-manager", markers: [`post:${run}`] }));
-  expect(await tool(h, "code_review_posted", { run, state: "posted" })).toMatchObject({ ok: { state: "posted" } });
+  const filed = (await finishCheck(h, run, { findings: [imp("f1")] })) as { kind: string; position: string; tool?: string; ref?: string; args: { commit_id: string; event: string; body: string; comments: { path: string; line: number; body: string }[] } }[];
+  // The verified review is posted by one call effect rendered from its stored findings: no task is filed for anyone.
+  expect(filed.filter((e) => e.kind === "create_task")).toEqual([]);
+  const post = filed.find((e) => e.tool === "github_pr_review")!;
+  expect(post).toMatchObject({ kind: "call", ref: run, args: { commit_id: A, event: "comment", repo: REPO, number: 7 } });
+  expect(post.args.body).toContain("1 important");
+  // A replayed delivery returns the same effects.
+  const check = (await rows(h, `select check_id from ${T}.runs where id = '${run}'`))[0]!.check_id;
+  expect(await op(h, "subscriber:code-review.on_check_finished", { events: [{ position: post.position, kind: "check.finished", body: { sandbox: check, verdict: "pass" } }] })).toEqual(filed);
+  await postOutcome(h, run);
+  expect(await rows(h, `select posted from ${T}.runs`)).toEqual([{ posted: "posted" }]);
   expect(await last("failure")).toEqual({ state: "failure", description: "1 important finding open" });
   expect(await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "f1", word: "fixed", reason: "moved the check before the write" })).toEqual({ ok: { resolved: "f1" } });
   expect(await last("success")).toEqual({ state: "success", description: "code review passed" });
@@ -177,7 +186,7 @@ test("a review that left part of the change unread passes the head, said as part
   const [t] = await deliver(h, event("pull_request.opened", A));
   const run = t!.markers[0]!.replace("review:", "");
   await finishCheck(h, run, { findings: [], coverage: { reviewed: [], excluded: [], incomplete: "src/a.ts was not read" } });
-  await tool(h, "code_review_posted", { run, state: "posted" });
+  await postOutcome(h, run);
   expect((await gate(h, A)).ok).toMatchObject({ verdict: "pass" });
   const status = await until("the partial status", async () => (await rows(h!, "select args->>'description' as d from core.writes where tool = 'github_commit_status' order by created_at desc"))[0]?.d.includes("partial") || undefined);
   expect(status).toBe(true);

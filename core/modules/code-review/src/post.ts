@@ -1,0 +1,117 @@
+// A recorded review as one GitHub review post, rendered in code from the run's own stored findings: nothing an agent says
+// reaches the post. The findings came from a model that read untrusted pull request text, so every string goes through
+// `plain`, and only this file writes the markers (run, finding, counts) that other code reads back. The github tool's own
+// args step scrubs credentials and instance details and appends the signature.
+import { text, type HostApi } from "@aidenhq/core-sdk";
+import type { CallEffect } from "./status.ts";
+
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const ICON = { important: "\u{1F534}", nit: "\u{1F7E1}", pre_existing: "\u{1F7E3}" } as const;
+// The github tool takes at most 50 line comments.
+const COMMENTS_MAX = 50;
+const LISTED_MAX = 4;
+
+type Sev = keyof typeof ICON;
+export type Stored = { id: string; severity: Sev; path: string; line: number; title: string; why: string; evidence: string };
+export type PostArgs = { repo: string; number: number; commit_id: string; event: "comment"; body: string; comments?: { path: string; line: number; body: string }[] };
+
+/** Model text made inert in a GitHub comment: control characters dropped, `<` escaped (no forged marker or tag), images and links as code, every `@name` broken so nobody is pinged. */
+export function plain(s: string, max: number): string {
+  const t = s
+    .replace(/[\p{Cc}\p{Cf}]/gu, (c) => (c === "\n" || c === "\t" ? c : ""))
+    .replace(/</g, "&lt;")
+    .replace(/!\[[^\]]{0,200}\]\([^)]{0,500}\)/g, "[image removed]")
+    .replace(/\[([^\]]{0,200})\]\(([^)\s]{1,500})[^)]*\)/g, (_m, label: string, url: string) => `${label} (\`${url.replace(/`/g, "")}\`)`)
+    .replace(/@(?=[A-Za-z0-9_-])/g, "@​")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}
+const code = (s: string) => `\`${s.replace(/[`\r\n]/g, "")}\``;
+const fence = (s: string) => {
+  const f = "`".repeat(Math.max(3, ...[...s.matchAll(/`+/g)].map((m) => m[0].length + 1)));
+  return `${f}\n${s}\n${f}`;
+};
+
+/** The new-side line numbers a patch shows (where a line comment may land). */
+export function diffLines(patch: string): Set<number> {
+  const out = new Set<number>();
+  let at = 0;
+  for (const l of patch.split("\n")) {
+    const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l);
+    if (h) at = Number(h[1]);
+    else if (at && (l.startsWith("+") || l.startsWith(" "))) out.add(at++);
+  }
+  return out;
+}
+
+function comment(f: Stored, run: string): string {
+  const evidence = f.evidence.slice(0, 500);
+  return [
+    `<!-- aidenhq-review-run: ${run} -->`,
+    `<!-- aidenhq-finding: ${f.id} -->`,
+    `${ICON[f.severity]} **Important:** ${plain(f.title, 200)}`,
+    "",
+    `<details><summary>Why flagged</summary>\n\n${plain(f.why, 800)}${evidence ? `\n\n${fence(plain(evidence, 500))}` : ""}\n\n</details>`,
+  ].join("\n");
+}
+
+/** The review's one post: the important findings on a changed line are line comments, the rest sit in the body, and the smaller notes are counted (they stay on the board). */
+export function render(r: { repo: string; number: number; head: string; run: string; partial: string | null; gated: boolean }, findings: Stored[], lines: ReadonlyMap<string, ReadonlySet<number>>): PostArgs {
+  const important = findings.filter((f) => f.severity === "important");
+  const placed = important.filter((f) => lines.get(f.path)?.has(f.line)).slice(0, COMMENTS_MAX);
+  const ids = new Set(placed.map((f) => f.id));
+  const loose = important.filter((f) => !ids.has(f.id));
+  const smaller = findings.length - important.length;
+  const counts = { important: important.length, nit: findings.filter((f) => f.severity === "nit").length, pre_existing: findings.filter((f) => f.severity === "pre_existing").length };
+  const headline = important.length ? `${ICON.important} ${important.length} important` : r.partial ? "⚠️ Incomplete review" : "✅ No important findings";
+  const blocks = !r.gated ? "" : important.length ? " · **blocks the merge** until each important one is fixed or answered" : " · doesn't block the merge";
+  const block = (f: Stored) => `<details><summary>${ICON.important} ${plain(f.title, 160)} ${code(`${f.path}:${f.line}`)}</summary>\n\n${plain(f.why, 800)}\n\n</details>`;
+  const body = [
+    `<!-- aidenhq-review: ${JSON.stringify(counts)} -->`,
+    `<!-- aidenhq-review-run: ${r.run} -->`,
+    "### Aiden review",
+    "",
+    `${headline}${blocks}`,
+    ...(placed.length ? ["", `${placed.length} important ${placed.length === 1 ? "finding is" : "findings are"} commented on its line.`] : []),
+    ...(smaller ? ["", `${smaller} smaller ${smaller === 1 ? "note" : "notes"} on the board's Reviews page, not posted here.`] : []),
+    ...(r.partial ? ["", `> **Partial review:** ${plain(r.partial, 300)}. Comment \`aiden review full\` to review the whole pull request again.`] : []),
+    ...loose.slice(0, LISTED_MAX).flatMap((f) => ["", block(f)]),
+    ...(loose.length > LISTED_MAX ? ["", `${loose.length - LISTED_MAX} more: ${loose.slice(LISTED_MAX).map((f) => `${plain(f.title, 100)} ${code(`${f.path}:${f.line}`)}`).join(" · ")}`] : []),
+    "",
+    `<sub>${code(r.head.slice(0, 7))}</sub>`,
+  ].join("\n");
+  return { repo: r.repo, number: r.number, commit_id: r.head, event: "comment", body, ...(placed.length ? { comments: placed.map((f) => ({ path: f.path, line: f.line, body: comment(f, r.run) })) } : {}) };
+}
+
+/** The new-side lines of each changed file with a patch, read as the github reader gives them; a read that fails leaves every finding in the body, which still posts. */
+export async function changedLines(ctx: HostApi, repo: string, number: number): Promise<Map<string, Set<number>>> {
+  const out = new Map<string, Set<number>>();
+  try {
+    for (let offset = 0, page = 0; page < 10; page++) {
+      const got = await ctx.tools.call("github", "github_pr_files", { repo, number, patches: true, offset });
+      const res = isMap(got) && got.kind === "ok" ? got.result : undefined;
+      const files = isMap(res) && Array.isArray(res.files) ? res.files : [];
+      for (const f of files) if (isMap(f) && typeof f.filename === "string" && typeof f.patch === "string" && f.patch_clipped === undefined) out.set(f.filename, diffLines(f.patch));
+      if (!isMap(res) || typeof res.more !== "string" || !files.length) break;
+      offset += files.length;
+    }
+  } catch {
+    out.clear();
+  }
+  return out;
+}
+
+/** The post a finished PR review owes, read from the run's own rows (undefined for an audit or an unknown run). */
+export async function postOf(ctx: HostApi, run: string, position: string): Promise<CallEffect | undefined> {
+  const got = await ctx.db.tx(async (tx) => ({
+    r: (await tx.query("select repo, number, head, partial, mandatory from runs where id = $1", [run])).rows[0],
+    rows: (await tx.query("select id, severity, path, line, title, why, evidence from run_findings where run = $1 order by id", [run])).rows,
+  }));
+  const { r, rows } = got;
+  if (!r || Number(r.number) < 1) return undefined;
+  const repo = text(r.repo), number = Number(r.number), head = text(r.head);
+  const findings = rows.map((x): Stored => ({ id: text(x.id), severity: x.severity === "nit" || x.severity === "pre_existing" ? x.severity : "important", path: text(x.path), line: Number(x.line), title: text(x.title), why: text(x.why), evidence: text(x.evidence) }));
+  const lines = findings.some((f) => f.severity === "important") ? await changedLines(ctx, repo, number) : new Map<string, Set<number>>();
+  return { position, kind: "call", connection: "github", tool: "github_pr_review", ref: run, args: render({ repo, number, head, run, partial: typeof r.partial === "string" ? r.partial : null, gated: r.mandatory === true }, findings, lines) };
+}
