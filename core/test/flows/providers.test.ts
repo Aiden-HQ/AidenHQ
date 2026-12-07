@@ -97,6 +97,18 @@ describe("models: ChatGPT and Claude providers", () => {
     expect(sent[2]?.body["reasoning"]).toEqual({ effort: "xhigh" });
   });
 
+  test("a web search goes to ChatGPT as its own hosted tool, and Claude on a plan refuses it before anything runs", async () => {
+    const w = world({ active: "chatgpt" });
+    await w.models.refresh();
+    await w.models.turn(req("gpt-6-luna", "", { web: true }), ports().x);
+    expect(w.codex.requests.find((r) => r.path === "/responses")?.body["tools"]).toEqual([{ type: "web_search" }]);
+    w.use("claude");
+    const p = ports();
+    expect(await kindOf(w.models, req("sonnet", "medium", { web: true }), p.x)).toBe("refused");
+    expect(p.log).toEqual(["release"]);
+    expect(w.box.runs).toHaveLength(0);
+  });
+
   test("ChatGPT refresh never crosses accounts", async () => {
     const w = world({
       active: "chatgpt",

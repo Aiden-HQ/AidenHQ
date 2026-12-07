@@ -40,7 +40,7 @@ export function failingScopes(rows: FailingScope[]): { key: string; reason: stri
 
 interface TriggerRow { kind?: string; enabled?: boolean; label?: string | null; nextRunAt?: string | null; lastFiredAt?: string | null }
 interface RoutineRow { id: string; title: string; status: string; triggers?: TriggerRow[] }
-type Reader = { reader: string; connection: string; routine?: string; routine_id?: string; live?: boolean; seen_at?: string; after: number | null; read_at: string | null; read?: boolean; unknown?: boolean; waiting: number; oldest: string | null; skipped?: number; gap?: { at: string; why: string } };
+type Reader = { reader: string; connection: string; routine?: string; routine_id?: string; live?: boolean; seen_at?: string; after: number | null; read_at: string | null; read?: boolean; unknown?: boolean; waiting: number; oldest: string | null; skipped?: number; skipped_acked?: number; gap?: { at: string; why: string } };
 const LAG_MS = 10 * MIN;
 const iso = (ms: number) => new Date(ms).toISOString();
 /**
@@ -77,14 +77,17 @@ export function feedLag(readers: Reader[], t: number, routines: RoutineRow[] = [
     const fire = nextFire(routine);
     const missed = fire.last !== null && r.oldest !== null && fire.last > Date.parse(r.oldest);
     const held = !r.live && routine?.status === "active" && fire.scheduled && fire.at !== null && fire.at > t && !missed;
+    // Skips past the reader's last acknowledged page are the only ones still open (the rest stay counted for audit).
+    const open = (r.skipped ?? 0) - (r.skipped_acked ?? 0);
     return [
       ...(r.waiting > 0 && !held && age(r.oldest, t) > LAG_MS
         ? [{ key: r.reader, reason: r.routine
           ? `${r.reader} hasn't acknowledged ${r.connection} events for ${mins(age(r.oldest, t))} (${r.waiting} waiting; ${readPosition(r, fire, missed)})`
           : `${r.reader} hasn't acknowledged ${r.connection} events for ${mins(age(r.oldest, t))} (${r.waiting} waiting${r.read_at ? `; last read ${mins(age(r.read_at, t))} ago` : ""})` }]
         : []),
-      // Keyed by the count, so each further skipped range is its own finding (the count only grows).
-      ...((r.skipped ?? 0) > 0 ? [{ key: `${r.reader}:skipped:${r.skipped}`, reason: `${r.reader} skipped ${r.skipped} ${r.connection} event range${r.skipped === 1 ? "" : "s"} after its tries: those events were never acknowledged` }] : []),
+      // Only the skips since the reader last acknowledged a page are open: a skip stays counted for audit, but a reader that read
+      // on is not still reporting it. Keyed by the total count, so the next skip after an acknowledged one is a new incident.
+      ...(open > 0 ? [{ key: `${r.reader}:skipped:${r.skipped}`, reason: `${r.reader} skipped ${open} ${r.connection} event range${open === 1 ? "" : "s"} after its tries: those events were never acknowledged` }] : []),
       ...(r.gap && r.seen_at && age(r.gap.at, t) < DAY_MS && !(r.gap.why === "retention" && r.read === false && !r.unknown && !r.routine && !(r.skipped ?? 0)) ? [{ key: `${r.reader}:gap`, reason: `${r.reader} missed ${r.connection} events: ${r.gap.why} (${r.gap.at})` }] : []),
     ];
   });

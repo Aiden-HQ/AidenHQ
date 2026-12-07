@@ -186,7 +186,7 @@ test("a recipe run is held to its uses on every route", async () => {
   h = await world({ local: root({ kit, peer: join(decl, "peer"), "kit-recipe": join(decl, "kit-recipe") }) });
   const x = h;
   const [s] = await h.q("select task_template, needs from core.schedules where key = 'kit-recipe.kit-digest'");
-  expect(s?.task_template.tools).toEqual(["core.task_create", "kit.kit_list", "web.search"]);
+  expect(s?.task_template.tools).toEqual(["core.task_create", "kit.kit_list", "web.fetch", "web.search"]);
   expect(s?.needs).toEqual(["kit"]);
   const bot = await agentId(h, "kit-bot");
   const peer = await agentId(h, "peer-bot");
@@ -225,12 +225,12 @@ test("a recipe run is held to its uses on every route", async () => {
   expect(results.child).toMatchObject(refused);
   expect(results.other2).toMatchObject(refused);
   expect(results.list).toEqual({ kind: "ok", result: ["first note"] });
-  expect((await h.q("select tools from core.tasks where id = $1", [child]))[0]?.tools).toEqual(["core.task_create", "kit.kit_list", "web.search"]);
+  expect((await h.q("select tools from core.tasks where id = $1", [child]))[0]?.tools).toEqual(["core.task_create", "kit.kit_list", "web.fetch", "web.search"]);
   // `write` expands as a grant does, to the write tools the agent holds.
   const recipe = mod(h, "kit-recipe");
   expect(await h.host.publish({ ...recipe, manifest: { ...recipe.manifest, uses: { kit: "write" } } })).toEqual({ ok: true });
   const [w] = await h.q("select task_template from core.schedules where key = 'kit-recipe.kit-digest'");
-  expect(w?.task_template.tools).toEqual(["kit.kit_list", "kit.kit_note", "kit.kit_points", "web.search"]);
+  expect(w?.task_template.tools).toEqual(["kit.kit_list", "kit.kit_note", "kit.kit_points", "web.fetch", "web.search"]);
   // A revision that narrows its uses narrows the recipe's open runs too.
   await h.q("update core.tasks set status = 'open' where workspace_id = $1 and created_by->>'kind' = 'schedule'", [h.ws]);
   const { web_search: _web, ...plain } = recipe.manifest;
@@ -254,7 +254,7 @@ test("a routine in the install's timezone moves when the timezone changes", asyn
   const x = h;
   const m = mod(x, "kit");
   const routine = m.manifest.routines?.["kit-daily"] ?? fail("no routine");
-  expect(await x.host.publish({ ...m, manifest: { ...m.manifest, routines: { "kit-daily": { ...routine, schedules: [{ schedule: "every day at 9:00", timezone: "${settings.timezone}" }] } } } })).toEqual({ ok: true });
+  expect(await x.host.publish({ ...m, manifest: { ...m.manifest, routines: { "kit-daily": { ...routine, schedules: [{ schedule: "0 9 * * *", timezone: "${settings.timezone}" }] } } } })).toEqual({ ok: true });
   const slot = async () => (await x.q("select tz, next_at from core.schedules where key = 'kit.kit-daily'"))[0];
   const before = await slot();
   expect(before?.tz).toBe("UTC");
@@ -431,3 +431,20 @@ test("a local module's agent_skills reach another module's agent, and go when th
   expect(await h.host.publish({ ...m, manifest: { ...m.manifest, agent_skills: undefined } })).toEqual({ ok: true });
   expect((await h.q("select skills from core.agents where key = 'kit-bot'"))[0]?.skills).toEqual(["kit.kit-howto"]);
 }, 120_000);
+
+test("every agent searches and reads the web unless its declaration turns it off", async () => {
+  const pair = mkdtempSync(join(tmpdir(), "ahq-web-"));
+  writeFileSync(
+    join(pair, "manifest.yaml"),
+    ["protocol: 2", "name: pair", "title: Pair", "description: One agent with the web, one without.", "agents:", "  open-bot: { name: Open }", "  closed-bot: { name: Closed, web_search: disabled }", ""].join("\n"),
+  );
+  for (const a of ["open-bot", "closed-bot"]) {
+    mkdirSync(join(pair, "agents", a), { recursive: true });
+    writeFileSync(join(pair, "agents", a, "AGENTS.md"), "You test the web grant.\n");
+  }
+  h = await world({ official: root({ "model-tools": join(import.meta.dir, "../../modules/model-tools"), pair }) });
+  expect(await grantsOf(h, "open-bot")).toEqual(["web.fetch", "web.search"]);
+  expect(await grantsOf(h, "closed-bot")).toEqual([]);
+  // The web prompt reaches the agents that hold the tools.
+  expect((await h.q("select applies from core.module_prompts where module = 'model-tools' and id = 'web'"))[0]?.applies).toEqual({ when: { tools_any: ["web.search", "web.fetch"] } });
+}, 60_000);

@@ -19,7 +19,7 @@ export type Grant = { connection: string; resources: string[] | "*" };
  */
 export type PageArgs = { reader?: string; after: number; through?: number; grants: Grant[]; kinds?: string[]; sel: Selector; code: boolean; scan: number; events: number; bytes: number };
 export type PageOut = { rows: Row[]; next: number; more: boolean; tail: number; scanned: number; matched_bytes: number };
-export type ReaderRow = { reader: string; sel: string | null; acked: number; at: number; gap_at: number | null; gap_why: string | null; skipped: number; read_at: number | null };
+export type ReaderRow = { reader: string; sel: string | null; acked: number; at: number; gap_at: number | null; gap_why: string | null; skipped: number; skipped_acked: number; read_at: number | null };
 export type RangeRow = { id: string; reader: string; from_seq: number; to_seq: number; acked: number; served: number; task: string | null; tries: number; state: string; at: number; why: string | null };
 export type DispatchRow = { key: string; range: string; attempt: number; state: string; issue: string | null; at: number };
 
@@ -34,7 +34,7 @@ const db = new DatabaseSync(file);
 db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;
   CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, connection TEXT NOT NULL, resource TEXT NOT NULL, id TEXT NOT NULL, object TEXT NOT NULL, kind TEXT NOT NULL, author TEXT, bot INTEGER NOT NULL, held INTEGER NOT NULL, release TEXT NOT NULL DEFAULT '', body TEXT NOT NULL, at INTEGER NOT NULL, UNIQUE (connection, id, release));
   CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v);
-  CREATE TABLE IF NOT EXISTS readers (reader TEXT PRIMARY KEY, sel TEXT, acked INTEGER NOT NULL, at INTEGER NOT NULL, gap_at INTEGER, gap_why TEXT, skipped INTEGER NOT NULL DEFAULT 0, read_at INTEGER);
+  CREATE TABLE IF NOT EXISTS readers (reader TEXT PRIMARY KEY, sel TEXT, acked INTEGER NOT NULL, at INTEGER NOT NULL, gap_at INTEGER, gap_why TEXT, skipped INTEGER NOT NULL DEFAULT 0, skipped_acked INTEGER NOT NULL DEFAULT 0, read_at INTEGER);
   CREATE TABLE IF NOT EXISTS ranges (id TEXT PRIMARY KEY, reader TEXT NOT NULL, from_seq INTEGER NOT NULL, to_seq INTEGER NOT NULL, acked INTEGER NOT NULL, served INTEGER NOT NULL, task TEXT, tries INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, at INTEGER NOT NULL, why TEXT);
   CREATE UNIQUE INDEX IF NOT EXISTS ranges_live ON ranges (reader) WHERE state IN ('open', 'dispatching', 'fired');
   CREATE INDEX IF NOT EXISTS ranges_task ON ranges (task);
@@ -60,6 +60,11 @@ if (ensureColumns(db, "readers", { read_at: "INTEGER" }).length) {
   // Every remaining row predates read tracking and has no evidence of a read: unknown (0), not never-read.
   db.exec("UPDATE readers SET read_at = 0 WHERE read_at IS NULL");
 }
+
+// An existing readers table gains `skipped_acked`: the reader's skip count as of its last acknowledged page. `skipped` keeps every
+// skip for audit; the Steward reports only the skips above this baseline, so an incident recovers when a later page is
+// acknowledged. A row an earlier release wrote gains 0, so every skip it already counted still reports (as it did before).
+ensureColumns(db, "readers", { skipped_acked: "INTEGER NOT NULL DEFAULT 0" });
 
 const meta = (k: string) => (db.prepare("SELECT v FROM meta WHERE k = ?").get(k) as { v: unknown } | undefined)?.v;
 const setMeta = (k: string, v: unknown) => db.prepare("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v").run(k, v as never);
@@ -189,9 +194,17 @@ const ops: Record<string, (a: any) => unknown> = {
   "reader.list": () => db.prepare("SELECT * FROM readers ORDER BY reader").all(),
   /** Creates the row when it is missing (with `acked`), else sets the given fields; `skip` adds one skipped range. */
   "reader.put": (a: { reader: string; set: Partial<ReaderRow>; skip?: true }) => {
-    if (!reader(a.reader)) db.prepare("INSERT INTO readers (reader, sel, acked, at) VALUES (?, ?, ?, ?)").run(a.reader, a.set.sel ?? null, a.set.acked ?? tail(), a.set.at ?? now());
+    const cur = reader(a.reader);
+    if (!cur) db.prepare("INSERT INTO readers (reader, sel, acked, at) VALUES (?, ?, ?, ?)").run(a.reader, a.set.sel ?? null, a.set.acked ?? tail(), a.set.at ?? now());
+    // A write that acknowledges a page also baselines `skipped_acked`: every skip up to this acknowledgement is behind the
+    // reader, so only a later one is reported. Those are the writes that stamp `read_at` and the ones that move the cursor
+    // (a selector or grants re-anchor, a retention reset, a past-tail reset): the reader resumed past the skips. A row created
+    // here acknowledges nothing and keeps its 0.
+    const acks = cur !== undefined && (a.set.read_at !== undefined || a.set.acked !== undefined);
     const f = fields(a.set, READER_FIELDS);
-    if (f.length) db.prepare(`UPDATE readers SET ${f.map(([k]) => `${k} = ?`).join(", ")} WHERE reader = ?`).run(...f.map(([, v]) => v as never), a.reader);
+    const sets = [...f.map(([k]) => `${k} = ?`), ...(acks ? ["skipped_acked = skipped"] : [])];
+    // as: the values are a reader's own fields, already narrowed to ReaderRow's types by the call's Partial<ReaderRow>
+    if (sets.length) db.prepare(`UPDATE readers SET ${sets.join(", ")} WHERE reader = ?`).run(...f.map(([, v]) => v as never), a.reader);
     if (a.skip) db.prepare("UPDATE readers SET skipped = skipped + 1 WHERE reader = ?").run(a.reader);
     return reader(a.reader);
   },
@@ -247,7 +260,7 @@ const ops: Record<string, (a: any) => unknown> = {
     const r = range(a.id)!;
     const through = Math.max(r.acked, Math.min(a.through, r.to_seq)), t = now();
     db.prepare("UPDATE ranges SET acked = ? WHERE id = ?").run(through, a.id);
-    db.prepare("UPDATE readers SET acked = max(acked, ?), at = ?, read_at = ? WHERE reader = ?").run(through, t, t, r.reader);
+    db.prepare("UPDATE readers SET acked = max(acked, ?), at = ?, read_at = ?, skipped_acked = skipped WHERE reader = ?").run(through, t, t, r.reader);
     return range(a.id);
   }),
   /** The range gives up: its reader's cursor moves past it, one skip counted, why kept. Nothing was acknowledged, so `read_at` is untouched. */

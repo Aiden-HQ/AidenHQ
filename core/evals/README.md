@@ -1,7 +1,8 @@
 # Recorded-task evals
 
-Replays recorded Intake batches and chief-of-staff jobs on the new loop and scores them against today (ADR 0020,
-`[R:core.evals-on-recorded-tasks]`). It runs only on the owner's Mac.
+Replays recorded Intake batches and any agent's recorded jobs on the new loop and scores them against today (ADR 0020,
+`[R:core.evals-on-recorded-tasks]`), and replays recorded GitHub events into code review's and the Maintainer's own code. It
+runs only on the owner's Mac, by hand: no CI job runs it.
 
 ## Run
 
@@ -10,7 +11,26 @@ bun run db                                    # Postgres 18 for the throwaway re
 export OPENROUTER_EVAL_KEY_FILE=…/openrouter_eval_key   # the capped eval key, chmod 600; never openrouter_key
 bun run eval --workload intake --from 2026-12-05 --to 2026-12-09
 bun run eval --workload aiden --from 2026-12-05 --to 2026-12-09 --model role:default,~z-ai/glm-flash-latest,~openai/gpt-luna-latest
+bun run eval --workload fleet-steward --from 2026-12-06 --to 2026-12-07 --limit 60   # any agent key
 ```
+
+`--workload` is `intake` (Intake's batches), `aiden` (the chief of staff) or any agent's key: one replay and one judge for every
+agent, from its own jobs, handbook and memory in the store.
+
+## Every agent's eval
+
+| Who | Eval | Run |
+| --- | --- | --- |
+| Intake | batch replay, decision agreement + judge | `bun run eval --workload intake` |
+| Aiden, Fleet Steward, Maintainer (its runs), Meetings, App Maintainer, Security Watch, Aria, Architect, Server Manager, UI Designer, Red Teamer, Open Loops, Reviewer Manager, local-module agents (velocity, roadmap) | job replay + pairwise judge | `bun run eval --workload <agent key>` |
+| Code review (which heads get which reviews, each head's risk tier) | recorded PR events into the real module, no model | `bun run evals/code-review.ts --from … --to … --settings <code_review.json>` |
+| Maintainer (which issues get a fix, build, triage or decision task) | recorded issue events into the real module, no model | `bun run evals/maintainer.ts --from … --to …` |
+| Engineers (coding) | `coding/` (a throwaway VM) | `coding/README.md` |
+| Code review findings, Ship | not replayed: findings need the reviewer engines in a computer box; Ship's rounds read live PR state (mergeability, the merge verdict) that no capture records | |
+
+Both decision replays need only `bun run db` (`DATABASE_URL`), print counts, and write the per-head or per-issue pairs (ids,
+no text) with `--dump`. The private baselines for later reworks (the day files' sha256, the setting used, each report and a
+short summary) are in `~/Development/Aiden/.private/core-rebuild-fixtures/evals/<agent>/`, never in the repository.
 
 Every recorded day is run (and counts in coverage), scored against the recorded outcome unless the owner's correction
 in the days read overrides it, with no waiting period; with fewer than 2 such
@@ -38,20 +58,27 @@ replay in parallel (`--concurrency`, default 4); Intake replays its window in or
   `rate_strict`). A write is recorded as an outcome and never sent. Core tools run for real.
 - The agent runs as its module ships it: the module's handbook (`agents/<key>/AGENTS.md`, plus the instance repo's
   `agents/<key>.md` with `--instance <checkout>`), its skills, every module's prompts, and the tools its manifest grants on
-  each connection the install had connected (one any recorded run called), never the recorded legacy handbook. A tool
-  gets the module's declared schema when one exists, else one inferred from the shape most recorded calls used. With no
-  module defining the agent, the recorded handbook and the tools its tapes called run instead. A tool name's verb decides
-  read or write until phase 3a's manifests carry access tags.
+  each connection the install had connected (one any recorded run called, or one a module serves itself, whose grant
+  expands as the module host expands it), never the recorded legacy handbook. A tool gets the module's declared schema when
+  one exists, else one inferred from the shape most recorded calls used. With no module defining the agent (a local
+  module's), the recorded handbook and the tools its tapes called run instead. A tool is a write when a module declares it
+  write or destructive on that connection, when legacy recorded it as a write, or when its name has a write verb.
 - What started the legacy job reaches the agent as the core delivers it: a due wait is the agent's own reminder (its
   note), a module's notice a comment from outside, a closed blocker `unblocked`, a scheduled run or a module's task the
-  one handing the task over. Notes only the legacy kernel wrote (an armed wait ending at every job start, a parked task)
+  one handing the task over. A legacy `heartbeat-<key>` job replays as the agent's own `<key>-check-in` routine run when its
+  module declares one: a fresh task with the routine's title and description, handed over by that schedule. Notes only the legacy kernel wrote (an armed wait ending at every job start, a parked task)
   are dropped and listed per case.
 - The legacy-to-core mapping is one table, `tool-map.ts`. `paperclip_tasks` calls map to the core task tools (`task_cancel`
   to `task_close`; `fleet_status`, `fleet_catalog`, `task_approvals`, `task_schedule`, `task_update`, `task_stale`,
   `self_change` and `change_settings` to the core tools of the same name; `memory_read` needs no call, the memory is in
   the context). `owner_channel.notify_recent` is the core's. A `gh` read in a shell call (`gh pr view`, `gh run view
   --log-failed`, `gh api repos/…`) maps to the github module's read tool for the same question: the new agent's call to
-  that tool gets the recorded output, whatever its arguments. A shell read of the agent's own skill files (by path, through
+  that tool gets the recorded output, whatever its arguments. Every GitHub read (a `gh` shell read, a `github` or
+  `github_official` tool call) is also keyed by the object it is about (repo and PR/issue number, sha, run or job id, file
+  path, or a search's repo and words; repo case, `owner`+`repo`, URLs and a loop's listed values are normalised), and any
+  GitHub read tool on either connection is answered from a recording of the same object: the same call first, then the
+  same object (the same tool, a shell read, any other tool), from the case's tape, then from the store within the hour. A
+  search answers from a recorded search of the same repo whose words contain, or are contained in, its own. A shell read of the agent's own skill files (by path, through
   a redirect, or from inside the skill's folder) is `skill_read`, and the legacy CLI's task commands are the core task tools.
   Shell plumbing around them (`cd`, `which`, `date`, env assignments, `for` loops, pipes, redirects) is ignored.
 - A case whose tape needs a tool the new core lacks (`gh` writes, repository greps, `git` and `curl` in a checkout) is

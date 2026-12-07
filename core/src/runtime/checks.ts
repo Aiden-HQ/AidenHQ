@@ -3,7 +3,7 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "no
 import { join, relative, sep } from "node:path";
 import { z } from "zod";
 import type { CheckRecipe } from "@aidenhq/core-sdk";
-import { SandboxId, TaskId, checkInputKey, type WorkspaceId } from "../kinds/index.ts";
+import { checkInputKey, errText, SandboxId, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { CHECK_INPUT_MAX, HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import { CheckSpec, LocalRefused, publishScopeRefusal, repoScope, type PushScope, type Binding, type CheckRequest, type CheckView, type CodeHost, type LocalChanges } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -97,7 +97,7 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
       const parsed = CheckSpec.safeParse({ module: call.module.name, recipe, repo: a.repo, sha: a.sha, run: a.check, judge: null, policy: null, spec });
       if (!parsed.success) throw new HostRefused(parsed.error.issues.map((i) => i.message).join("; ").slice(0, 500));
       const id = await d.checks.run({ ws: d.ws, module: call.module.name, recipe: { ...recipe, judgeDir: dir }, repo: a.repo, sha: a.sha, run: a.check, spec }).catch((e: unknown) => {
-        throw new HostRefused(e instanceof Error ? e.message : String(e));
+        throw new HostRefused(errText(e));
       });
       return { id, hash };
     },

@@ -8,7 +8,7 @@ import { Cursor } from "./source.ts";
 
 const Input = z.object({
   files: z.array(z.object({ rel: z.string(), path: z.string() })),
-  idmap: z.object({ tasks: z.record(z.string(), z.string()), numbers: z.record(z.string(), z.string()), agents: z.record(z.string(), z.string()), markers: z.record(z.string(), z.string()).default({}), keys: z.record(z.string(), z.string()).default({}) }),
+  idmap: z.object({ tasks: z.record(z.string(), z.string()), numbers: z.record(z.string(), z.string()), agents: z.record(z.string(), z.string()), markers: z.record(z.string(), z.string()).default({}), keys: z.record(z.string(), z.string()).default({}), identifiers: z.record(z.string(), z.string()).default({}) }),
 });
 
 /** What an import returns: rows carried per table, source cursors, tables dropped with why, and the work still owed. */
@@ -31,8 +31,8 @@ type LegacyStore = {
 type LegacyRun = {
   db: HostApi["db"];
   call: HostApi["call"];
-  /** Legacy task and agent ids to the new ones; `numbers` gives a task's number, by its legacy id; `markers` the number of the imported task carrying each marker (closed tasks too); `keys` an agent's new id by its key (legacy modules named agents by key). */
-  idmap: { tasks: Record<string, string>; numbers: Record<string, string>; agents: Record<string, string>; markers: Record<string, string>; keys: Record<string, string> };
+  /** Legacy task and agent ids to the new ones; `numbers` gives a task's number, by its legacy id; `markers` the number of the imported task carrying each marker (closed tasks too); `keys` an agent's new id by its key (legacy modules named agents by key); `identifiers` a task's new id by its legacy identifier (`<prefix>-<number>`). */
+  idmap: { tasks: Record<string, string>; numbers: Record<string, string>; agents: Record<string, string>; markers: Record<string, string>; keys: Record<string, string>; identifiers: Record<string, string> };
   /** The staged store for a declared legacy file, or none when the install never had it. */
   store(rel: string): LegacyStore | undefined;
   /** The text of a staged state file (a module whose legacy state is a JSON file), or none when the install never had it. */

@@ -1,6 +1,8 @@
+import { join } from "node:path";
 import { z } from "zod";
+import { connectionTools } from "./schemas.ts";
 
-// Legacy tool → what it is in the new core, for a recorded tape. Pure.
+// Legacy tool → what it is in the new core, for a recorded tape. Pure, but for the modules' declared tool access read once.
 //
 // - `core`: a core tool the new loop runs for real on the replay's database (no recorded result is needed);
 // - `connection`: a connection tool under the same name, served its recorded result when it is a read;
@@ -99,10 +101,10 @@ const GH_API: [RegExp, string, string][] = [
   [/^search\/code/, OFFICIAL, "search_code"],
 ];
 // Flags of `gh` that take a value (so the value is not read as the path or the verb).
-const GH_VALUE_FLAGS = new Set(["-R", "--repo", "-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "-q", "--jq", "-t", "--template", "--input", "--hostname", "--cache", "--state", "--limit", "--json", "-L", "-s", "--search", "-A", "--author", "-l", "--label", "-B", "--base", "--head", "-b", "--branch", "-w", "--workflow"]);
+export const GH_VALUE_FLAGS = new Set(["-R", "--repo", "-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "-q", "--jq", "-t", "--template", "--input", "--hostname", "--cache", "--state", "--limit", "--json", "-L", "-s", "--search", "-A", "--author", "-l", "--label", "-B", "--base", "--head", "-b", "--branch", "-w", "--workflow"]);
 
 /** One shell line as its simple commands' words, quotes removed; redirects and `$(` are dropped. A pipe's later stage is its own command, led by `|`. */
-function commands(line: string): string[][] {
+export function commands(line: string): string[][] {
   const out: string[][] = [];
   let words: string[] = [];
   let word: string | undefined;
@@ -196,6 +198,15 @@ function simpleMap(all: string[], inSkills = false, skillVars: ReadonlySet<strin
   return { kind: "unmapped", why: SHELL_BUCKETS.has(first) ? `shell:${first}` : "shell:other" };
 }
 
+// The github module's own reads that answer what a github_official read does: a handbook sends the agent to these first, so
+// the recorded `gh` output answers whichever of them it calls (once per read the legacy run made, per tool).
+export const SAME_ANSWER: Record<string, string[]> = {
+  pull_request_read: ["pr_state", "github_issue_read"],
+  list_pull_requests: ["github_search_issues"],
+  issue_read: ["github_issue_read"],
+  list_issues: ["github_search_issues"],
+};
+
 // The legacy checkout's reads, by command, and the github_official tool the chief of staff now reads that with.
 const REPO_READS: Record<string, string> = { rg: "search_code", grep: "search_code", git: "list_commits" };
 
@@ -214,7 +225,9 @@ function ghMap(args: string[], text: string): Mapped {
     } else positional.push(a);
   }
   const unmapped = (why: string): Mapped => ({ kind: "unmapped", why });
-  const found = (c: string, t: string): Mapped => ({ kind: "shell_read", reads: [{ connection: c, tool: t }] });
+  // A view or list's output is what the github module's equivalent read answers; a diff's or checks' is not.
+  const same = (t: string) => (/^(pr|issue) (view|list)$/.test(`${positional[0] ?? ""} ${positional[1] ?? ""}`) ? (SAME_ANSWER[t] ?? []).map((x) => ({ connection: GITHUB, tool: x })) : []);
+  const found = (c: string, t: string): Mapped => ({ kind: "shell_read", reads: [{ connection: c, tool: t }, ...(c === OFFICIAL ? same(t) : [])] });
   if (positional[0] === "api") {
     const method = (flags.get("-X") ?? flags.get("--method") ?? "").toUpperCase();
     const path = (positional[1] ?? "").replace(/^\//, "");
@@ -299,15 +312,22 @@ export function toolMap(name: string, args: unknown): Mapped {
 
 // A tool name's verb says whether it writes: the eval has no manifest access tags until phase 3a brings them.
 const WRITE_VERB = /(^|_)(wait|decide|send|post|reply|create|update|delete|remove|add|set|ack|react|mark|move|archive|label|close|edit|write|upload|publish|invite|schedule|cancel|forward|draft|pin|unpin|share)(_|$)/;
-export const writes = (tool: string) => WRITE_VERB.test(tool);
+// Each connection's tools as the core's modules tag them (`connectionTools`). A tool no module tags is judged by its verb; a
+// tagged read with a write verb (a wait) still arms something. A write the replay took for a read was answered
+// `not_recorded` (a comment, a filed issue).
+const TAGGED = connectionTools(join(import.meta.dirname, "../modules"));
+/** A call that only reads through an HTTP-style tool that also writes (`app_api` with GET or HEAD). */
+export const readsOnly = (args: unknown) => /^(GET|HEAD)$/i.test(z.looseObject({ method: z.string().catch("") }).catch({ method: "" }).parse(args).method);
+/** Whether a tool writes; with the call's arguments, a GET through such a tool does not. */
+export const writes = (connection: string, tool: string, args?: unknown) => !(args !== undefined && readsOnly(args)) && ((TAGGED.get(connection) ?? []).some((t) => t.tool === tool && t.access !== "read") || WRITE_VERB.test(tool));
 // Only changes the replay reports on its side too (filed tasks, comments, closes, notices): a board move or a settings change
 // is listed on neither side.
-const CORE_WRITES = new Set(["task_create", "task_comment", "task_close", "notify", "remind_at", "ask", "task_block", "memory_note", "memory_forget"]);
+const CORE_WRITES = new Set(["task_create", "task_comment", "task_close", "notify", "remind_at", "ask", "task_block", "memory_note", "memory_forget", "report"]);
 
 /** Whether a recorded call changed something: what the judge lists as done, on both sides (reads are never listed). */
 export function effectful(tool: string, args: unknown): boolean {
   const m = toolMap(tool, args);
-  return (m.kind === "connection" && writes(m.tool)) || (m.kind === "core" && CORE_WRITES.has(m.tool));
+  return (m.kind === "connection" && writes(m.connection, m.tool, args)) || (m.kind === "core" && CORE_WRITES.has(m.tool));
 }
 
 /** One action as the judge reads it: the tool and its arguments, capped. */
@@ -342,7 +362,7 @@ const argsOf = (args: unknown): unknown => {
 export function sideEffect(tool: string, args: unknown): boolean {
   const a = argsOf(args);
   const m = toolMap(tool, a);
-  if (m.kind === "connection") return writes(m.tool);
+  if (m.kind === "connection") return writes(m.connection, m.tool);
   if (m.kind !== "core") return false;
   if (OWNER_ASKS.has(m.tool)) return true;
   return m.tool === "task_create" && /"assignee"\s*:\s*(?:"owner"|\{\s*"user")/.test(JSON.stringify(a ?? {}));

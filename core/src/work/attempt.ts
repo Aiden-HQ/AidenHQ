@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
-import { Actor, AgentId, AttemptId, Authority, Input, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, AttemptId, type AttemptRef, Authority, errText, Input, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { admit, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
@@ -78,7 +78,7 @@ export type AttemptCtx = {
 // `reply` is posted once by finish, and reaches an agent requester as `child.done`; `close` closes the attempt's own task
 // at finish, the only point where that cannot refuse its own outcome.
 export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; close?: "done" | "cancelled" }>;
-export type AttemptDeps = WorkDeps & {
+type AttemptDeps = WorkDeps & {
   store: Store;
   mint(attempt: AttemptId, fence: number): string;
   replyExpiryMs?: number;
@@ -445,7 +445,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         if (err instanceof Stale || (err instanceof PolicyRefused && err.code === "stale_authority")) return tx(async (w) => ((await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "fenced" } : end(w, ref, { state: "refused", why: "stale_authority", actor })));
         // A6 only after the engine's last retry: nothing retries silently, and a failed item waits for input or retry.
         if (!ctx.final) throw err;
-        return tx((w) => end(w, ref, { state: "failed", why: err instanceof Error ? err.message : String(err), actor }));
+        return tx((w) => end(w, ref, { state: "failed", why: errText(err), actor }));
       }
     },
   });

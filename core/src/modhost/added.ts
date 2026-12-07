@@ -22,7 +22,7 @@ import { KERNEL_DIGEST, type LoadedModule } from "./registry.ts";
 export { ADDED_MODULE } from "./raw-http.ts";
 /** The one path every owner-added sign-in returns to: the single-use state names the connection. */
 export const ADDED_CALLBACK = "/connection/callback";
-export const ADDED_NAME = /^[a-z][a-z0-9_]{1,30}$/;
+const ADDED_NAME = /^[a-z][a-z0-9_]{1,30}$/;
 const WRITE_WHY = "a tool the owner added: no field is known to carry a signature";
 const RAW_WHY = "a raw API request the owner added; every one is reviewed";
 
@@ -47,11 +47,11 @@ export const AddedDef = z.strictObject({
   testPath: z.string().regex(/^\/\S{0,500}$/).optional(),
 });
 export type AddedDef = z.infer<typeof AddedDef>;
-export type AddedRow = AddedDef & { name: string; revision: number };
+type AddedRow = AddedDef & { name: string; revision: number };
 /** What a save may also carry, written to the credential store or the vault and never stored in the row. */
-export type AddedSecrets = { value?: string; clientId?: string; clientSecret?: string };
+type AddedSecrets = { value?: string; clientId?: string; clientSecret?: string };
 export type AddedTool = { name: string; description: string; proposed: z.infer<typeof Access>; known?: boolean };
-export type DraftTest = { ok: true; signin?: true; tools?: AddedTool[]; status?: number; sample?: string } | { ok: false; error: string };
+type DraftTest = { ok: true; signin?: true; tools?: AddedTool[]; status?: number; sample?: string } | { ok: false; error: string };
 
 /** An https address with no user or password in it (plain http only where the net policy allows it: a test's vendor). */
 const badUrl = (u: string, allowHttp: boolean): string | undefined => {

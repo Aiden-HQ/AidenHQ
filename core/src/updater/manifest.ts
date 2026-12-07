@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { CORE_NAME, CoreManifest, FORMAT, UpdaterDigests, untrustedImage } from "./decide.ts";
+import { isMap } from "../kinds/index.ts";
 
 const DISTRO = "Aiden-HQ/aidenhq-distro";
 const PRODUCT = "Aiden-HQ/AidenHQ";
@@ -13,7 +14,6 @@ const RUN_URL = /^https:\/\/github\.com\/Aiden-HQ\/aidenhq-distro\/actions\/runs
 
 export class Refused extends Error {}
 
-const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const short = (sha: string) => sha.slice(0, 12);
 
 /** A workflow run and the conclusion of each of its jobs, by job name. */
@@ -56,7 +56,7 @@ export type VerifyCtx = {
 };
 
 /** A release in a format newer than this binary reads: the updater replaces itself from it first, then verifies it again. */
-export type NeedsSelfUpdate = { needsSelfUpdate: true; release: string; updater: CoreManifest["updater"] };
+type NeedsSelfUpdate = { needsSelfUpdate: true; release: string; updater: CoreManifest["updater"] };
 // The fields every format keeps: what a self-update needs proven before a newer binary runs.
 const Stable = z.object({ kernel: z.string().regex(/^[0-9a-f]{40}$/), updater: UpdaterDigests });
 
@@ -70,13 +70,13 @@ export async function fetchPublished(source: ReleaseSource, release: string): Pr
   } catch {
     throw new Refused(`${release}'s published manifest is not JSON`);
   }
-  if (!isRecord(raw) || raw.release !== release) throw new Refused(`the manifest published as ${release} names another release`);
+  if (!isMap(raw) || raw.release !== release) throw new Refused(`the manifest published as ${release} names another release`);
   return { raw, sha256: createHash("sha256").update(bytes).digest("hex") };
 }
 
 /** The checks every release passes before anything is pulled, in the order cheapest first. */
 export async function verifyManifest(raw: unknown, ctx: VerifyCtx): Promise<CoreManifest | NeedsSelfUpdate> {
-  if (!isRecord(raw)) throw new Refused("the published manifest is not a JSON object");
+  if (!isMap(raw)) throw new Refused("the published manifest is not a JSON object");
   const name = raw.release;
   if (typeof name !== "string" || !CORE_NAME.test(name)) throw new Refused("the published manifest does not name a core release");
   if (ctx.origin === "kernel") {
@@ -136,7 +136,7 @@ export function github(get: typeof fetch = fetch): ReleaseSource {
     const r = await call(`https://api.github.com/${path}`, "application/vnd.github+json");
     if (!r) return null;
     const v: unknown = await r.json();
-    if (!isRecord(v)) throw new Error(`GET ${path}: not a JSON object`);
+    if (!isMap(v)) throw new Error(`GET ${path}: not a JSON object`);
     return v;
   };
   const found = async (path: string) => {
@@ -152,11 +152,11 @@ export function github(get: typeof fetch = fetch): ReleaseSource {
   return {
     async tagCommit(name) {
       const ref = await json(`repos/${DISTRO}/git/ref/tags/${name}`);
-      const obj = ref && isRecord(ref.object) ? ref.object : null;
+      const obj = ref && isMap(ref.object) ? ref.object : null;
       if (!obj || typeof obj.sha !== "string") return null;
       if (obj.type !== "tag") return obj.sha;
       const tag = await found(`repos/${DISTRO}/git/tags/${obj.sha}`);
-      return isRecord(tag.object) && typeof tag.object.sha === "string" ? tag.object.sha : null;
+      return isMap(tag.object) && typeof tag.object.sha === "string" ? tag.object.sha : null;
     },
     onMain: (repo, sha) => ahead(repo === "distro" ? DISTRO : PRODUCT, sha, "main"),
     descends: (from, to) => ahead(PRODUCT, from, to),
@@ -174,20 +174,20 @@ export function github(get: typeof fetch = fetch): ReleaseSource {
       const list = await found(`repos/${DISTRO}/actions/runs/${id}/jobs?filter=all&per_page=100`);
       const attempt = (j: Record<string, unknown>) => (typeof j.run_attempt === "number" ? j.run_attempt : 0);
       const jobs: Record<string, string | null> = {};
-      for (const j of (Array.isArray(list.jobs) ? list.jobs : []).filter(isRecord).sort((a, b) => attempt(a) - attempt(b))) jobs[str(j.name)] = typeof j.conclusion === "string" ? j.conclusion : null;
+      for (const j of (Array.isArray(list.jobs) ? list.jobs : []).filter(isMap).sort((a, b) => attempt(a) - attempt(b))) jobs[str(j.name)] = typeof j.conclusion === "string" ? j.conclusion : null;
       return { path: str(r.path), head_sha: str(r.head_sha), head_branch: typeof r.head_branch === "string" ? r.head_branch : null, event: str(r.event), status: str(r.status), conclusion: typeof r.conclusion === "string" ? r.conclusion : null, jobs };
     },
     async ciGreen(sha) {
       const r = await found(`repos/${PRODUCT}/commits/${sha}/check-runs?check_name=ci-required&per_page=20`);
       // Only GitHub Actions' own run counts: another app may post a check with the same name.
-      const runs = (Array.isArray(r.check_runs) ? r.check_runs : []).filter(isRecord).filter((c) => isRecord(c.app) && c.app.slug === "github-actions");
+      const runs = (Array.isArray(r.check_runs) ? r.check_runs : []).filter(isMap).filter((c) => isMap(c.app) && c.app.slug === "github-actions");
       const latest = runs.sort((a, b) => str(b.started_at).localeCompare(str(a.started_at)))[0];
       return latest?.status === "completed" && latest.conclusion === "success";
     },
     async graduated() {
       const r = await call(`https://api.github.com/repos/${DISTRO}/releases?per_page=30`, "application/vnd.github+json");
       const list: unknown = r ? await r.json() : [];
-      return (Array.isArray(list) ? list : []).filter(isRecord).filter((x) => x.draft === false && x.prerelease === false && typeof x.tag_name === "string" && /^core-/.test(x.tag_name)).map((x) => String(x.tag_name));
+      return (Array.isArray(list) ? list : []).filter(isMap).filter((x) => x.draft === false && x.prerelease === false && typeof x.tag_name === "string" && /^core-/.test(x.tag_name)).map((x) => String(x.tag_name));
     },
     async asset(release, file) {
       const r = await call(`https://github.com/${DISTRO}/releases/download/${release}/${file}`, "application/octet-stream");

@@ -14,8 +14,9 @@ export function buildRequest(r: TurnRequest): { body: RequestBody; affinity: str
       input: r.input,
       ...(r.maxOutput > 0 ? { max_output_tokens: r.maxOutput } : {}),
       ...(r.effort ? { reasoning: { effort: r.effort } } : {}),
-      ...(r.tools.length
-        ? { tools: r.tools.map((t) => ({ type: "function", name: t.name, description: t.description, parameters: t.parameters })) }
+      // The hosted search is the Responses API's own `web_search` tool; a provider whose vendor names it otherwise renames it.
+      ...(r.tools.length || r.web
+        ? { tools: [...r.tools.map((t) => ({ type: "function", name: t.name, description: t.description, parameters: t.parameters })), ...(r.web ? [{ type: "web_search" }] : [])] }
         : {}),
     },
   };

@@ -8,6 +8,7 @@ import type { AttemptRef } from "../kinds/index.ts";
 import { SILENT, supervise, type Supervised } from "../proc/index.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
+import { errText } from "../kinds/index.ts";
 
 // `no_handler`: the module defines nothing for the op, which an optional hook may leave out.
 type InvokeError = "timeout" | "worker_restarted" | "refused" | "cancelled" | "failed" | "no_handler";
@@ -181,7 +182,7 @@ export function startWorkers(d: WorkersDeps): Workers {
       return { ok: out === undefined ? null : out };
     } catch (err) {
       if (err instanceof HostRefused) return { error: { code: ERR.refused, message: err.message } };
-      return { error: { code: ERR.failed, message: err instanceof Error ? err.message : String(err) } };
+      return { error: { code: ERR.failed, message: errText(err) } };
     }
   }
 

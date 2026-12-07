@@ -1,3 +1,4 @@
+import { NOTICE_CHANNELS } from "../kinds/index.ts";
 import type { SettingDecl } from "./decide.ts";
 
 /** The core's own settings, kept from the kernel's settings.json (company_name, backup_repository and admin_hostname are retired). */
@@ -33,6 +34,13 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     title: "Instance name",
     doc: "Short name of this AidenHQ.",
     install: true,
+  },
+  instance_repo: {
+    title: "Instance repository",
+    doc: "The owner's private instance repository (owner/name): where local modules live and where the library and module proposals commit. It changes only through apply, never through an agent's push, and no session reaches it. A fresh install starts at `local/aidenhq-instance` (legacy setup's default); the cutover carries a legacy install's own. Empty: this install has no instance repository, and what needs one refuses.",
+    pattern: "^([A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100})?$",
+    default: "local/aidenhq-instance",
+    writers: ["owner"],
   },
   autonomy: {
     title: "Autonomy",
@@ -248,7 +256,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   channels: {
     title: "Message channels",
     doc: "The channel modules a notice to the owner tries, in order: the first connected one that delivers it gets it, and the one the owner last wrote from goes first. Unconnected ones are skipped; a silent channel (one that never rings, like WhatsApp on the owner's own account) goes last for decisions and alerts.",
-    default: ["slack", "channel-telegram", "channel-push", "whatsapp"],
+    default: [...NOTICE_CHANNELS],
     pattern: "^[a-z][a-z0-9-]{0,62}$",
     // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
     authority: true,

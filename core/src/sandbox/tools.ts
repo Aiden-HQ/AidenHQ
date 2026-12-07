@@ -11,7 +11,7 @@ import type { SandboxCaller } from "./token.ts";
 // A box's read tools: the parent agent's granted reads, offered over MCP at `/mcp`. There are no write tools by
 // construction: the list keeps only `access = 'read'` and never the core connections, so a box can never start a session.
 
-export type ReadTool = { name: string; connection: string; tool: string; description: string; inputSchema: Record<string, unknown>; fenced: boolean };
+type ReadTool = { name: string; connection: string; tool: string; description: string; inputSchema: Record<string, unknown>; fenced: boolean };
 // How a result reads to a model: the loop's own rendering (capped, fenced when the tool's output is untrusted), bound by
 // the runtime, so a harness reads a granted tool's result exactly as the agent would. [R:core.fence-untrusted]
 export type RenderResult = (r: ToolResult, tool: Pick<ReadTool, "connection" | "tool" | "fenced">) => string;
@@ -20,8 +20,9 @@ export type ReadTools = {
   call(ref: AttemptRef, connection: string, tool: string, args: unknown): Promise<ToolResult>;
 };
 
-// The connections a box never reaches: the agent's own core tools and the coding tool itself.
-const CORE = ["core", "code"];
+// The connections a box never reaches: the agent's own core tools, the coding tool itself and the loop's web tools (a box
+// has its own browser).
+const CORE = ["core", "code", "web"];
 const Row = z.object({ connection: z.string(), tool: z.string(), description: z.string().nullable(), input_schema: z.unknown(), fenced: z.boolean() });
 const lockTask = (tx: Tx, ref: AttemptRef) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ref.ws, ref.task]);
 
