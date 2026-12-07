@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { fence } from "../../src/loop/index.ts";
-import type { Models } from "../../src/models/index.ts";
+import { ModelError, type Models } from "../../src/models/index.ts";
 import { pool } from "../run.ts";
 import type { ItemRun } from "./run.ts";
 import type { Item } from "./build-set.ts";
@@ -31,7 +31,10 @@ async function request(models: Models, pick: ReturnType<Models["resolve"]>, inpu
         { signal: AbortSignal.timeout(300_000), effectKey, stamp: async () => undefined, release: async () => undefined },
       );
     } catch (e) {
-      console.error(`grader request failed (${e instanceof Error ? e.name : "error"}), attempt ${attempt + 1}`);
+      // Only a transient failure or a timeout is worth another try: a bad key, no credit or a refused request will fail again.
+      const again = !(e instanceof ModelError) || e.kind === "transient";
+      console.error(`grader request failed (${e instanceof Error ? e.name : "error"}${e instanceof ModelError ? ` ${e.kind}` : ""}), attempt ${attempt + 1}`);
+      if (!again || attempt === RETRIES - 1) return undefined;
       await new Promise((r) => setTimeout(r, 2_000 * 2 ** attempt));
     }
   }
@@ -44,7 +47,8 @@ async function vote(models: Models, text: string, key: string): Promise<z.infer<
   for (const again of [false, true]) {
     const input = [{ role: "user", content: text }, ...(again ? [{ role: "user", content: "Answer with the JSON object only." }] : [])];
     const r = await request(models, pick, input, key + (again ? ":again" : ""));
-    if (!r) continue;
+    // The provider failed: the format reminder cannot fix that.
+    if (!r) return undefined;
     try {
       const v = Verdict.safeParse(JSON.parse(r.value.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, "")));
       if (v.success) return v.data;

@@ -79,7 +79,7 @@ bun evals/coding/build-set.ts --mirror <bare clone of the product repo, with +re
 
 # On the VM (Docker with runsc, 16 vCPU or more), the image built (`bun run image`), Postgres on 54318 (`bun run db`):
 sudo bash evals/coding/net.sh                                   # as root: the egress rule
-# then as an unprivileged user in the docker group (the launcher runs boxes as its own uid; Claude Code refuses root):
+# then as a user in the docker group (the launcher runs boxes as its own uid; production's is root, and the harness sets IS_SANDBOX):
 cat <eval key file> | bun evals/coding/run.ts --set set.json --split dev --mirror aidenhq.git --image <tag> --out out-dev
 cat <eval key file> | bun evals/coding/report.ts --set set.json --split dev --mirror aidenhq.git --out out-dev
 ```
