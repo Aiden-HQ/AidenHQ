@@ -126,6 +126,19 @@ const validCron = (cron: string) => {
 const SCAN_FROM = new Date("2028-01-01T00:00:00Z");
 const cronOf = (cron: string) => new Cron(cron, { timezone: "UTC", domAndDow: true, paused: true });
 
+/** Whether two of the cron lines fire at the same moment: a routine files one task per line and slot, so that moment would run it twice.
+ * The rarer line's next runs (its sample reaches further) are each matched against the other. */
+export function coincide(crons: string[]): boolean {
+  const lines = crons.map(cronOf);
+  const runs = lines.map((l) => l.nextRuns(500, SCAN_FROM));
+  for (let i = 0; i < lines.length; i++)
+    for (let k = i + 1; k < lines.length; k++) {
+      const [rare, often] = (runs[i]!.at(-1)?.getTime() ?? Infinity) >= (runs[k]!.at(-1)?.getTime() ?? Infinity) ? [i, k] : [k, i];
+      if (runs[rare]!.some((t) => lines[often]!.match(t))) return true;
+    }
+  return false;
+}
+
 function checked(crons: string[], words: string): Parsed | Refusal {
   if (!crons.length || !crons.every(validCron)) return refuse("that isn't a schedule a cron line can say");
   return { crons, words };

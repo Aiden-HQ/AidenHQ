@@ -2,7 +2,7 @@
 // found inside a chat message.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { describeCron, isScheduleRefusal as isRefusal, parseSchedule } from "../src/modhost/index.ts";
+import { coincide, describeCron, isScheduleRefusal as isRefusal, parseSchedule } from "../src/modhost/index.ts";
 
 const okParse = (text: string, fmt: "12h" | "24h" = "12h") => {
   const p = parseSchedule(text, fmt);
@@ -105,6 +105,14 @@ test("'8am or 9am' is ambiguous and refused; a weekday list with a repeat is not
   assert.deepEqual(crons("every Monday, Tuesday, Wednesday, Thursday, Friday, Saturday and Sunday at 9"), ["0 9 * * *"]);
 });
 
+
+test("lines that fire at the same moment are found, lines that only come close are not", () => {
+  assert.equal(coincide(["0 9 1 * *", "0 9 * * 1"]), true, "a 1st that falls on a Monday fires both lines at once");
+  assert.equal(coincide(["0 9 * * *", "0 9 * * 1"]), true);
+  assert.equal(coincide(["50 23 * * *", "0 0 * * *"]), false);
+  assert.equal(coincide(["*/15 * * * *", "1 0 1 7 *"]), false);
+  assert.equal(coincide(["0 9 * * 1"]), false);
+});
 
 test("a date no month has never fires", () => {
   assert.ok(isRefusal(parseSchedule("0 9 31 2 *")), "a date no month has never fires");
