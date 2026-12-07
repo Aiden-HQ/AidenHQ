@@ -55,9 +55,9 @@ Start from the closest template in `modules/agent-builder/templates/` (its `READ
 - **Seeing its work:** every agent gets `apps: [web_view, app_view]`: an agent that owns or maintains an app looks at it with
   `app_view` before and after each change and reports what it saw. (An app with `access.roles` is viewable only by agents
   holding one of those roles.)
-- **Heartbeat:** an agent that coordinates multi-step work (delegates, waits on cards, merges or deploys) gets
-  `heartbeat: true`: the board wakes it when what it waits on changes, and a heartbeat every few hours picks up anything
-  missed; it uses `task_list`, `task_get`, `task_approvals`, `task_comment` and `task_close`, which every agent has.
+- **Check-in:** an agent that coordinates multi-step work (delegates, waits on cards, merges or deploys) declares a routine
+  `<key>-check-in` every 4 hours with `concurrency: skip_if_active`, whose description names the shared "Check-ins"
+  section: events wake it when what it waits on moves, and the check-in catches a wake it missed.
 - **UI or user-facing messages:** an agent that builds UI or writes messages people read gets, in its handbook, a pointer to
   the design system's `guidelines.md` "Clarity" floors (plain words, AA contrast, one visible primary action, low noise).
 - **Builder:** an agent that builds or designs software, apps or agents lists `engineering.engineering-standards`,

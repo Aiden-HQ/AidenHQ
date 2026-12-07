@@ -53,7 +53,7 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       maintained: async (rest, _input, ctx) => (rest === "security_prs" ? securityPrRepos(ctx) : Promise.reject(new Error(`github has no op maintained:${rest}`))),
       // The github source (source-op.ts): decl, scopes, start, fetch.
       source: sourceOp,
-      // `subscriber:github.on_wait`: the feed's closes end the waits `github_wait` armed (waits.ts).
+      // `subscriber:github.on_wait`: the feed's closes and default-branch pushes end the waits `github_wait` armed (waits.ts).
       subscriber: (rest, input, ctx) => {
         if (rest !== "github.on_wait" && rest !== "on_wait") throw new Error(`github has no subscriber ${rest}`);
         return onWait(input, ctx);

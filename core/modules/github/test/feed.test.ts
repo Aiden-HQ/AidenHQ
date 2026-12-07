@@ -117,6 +117,12 @@ test("the feed's events match the legacy feed's on three reads of one repo", asy
     }
     // Beyond legacy, an edit says what changed (title or base).
     for (const e of got) if (e.kind === "pull_request.edited" && e.data) delete e.data.changed, delete e.data.base_ref_before;
+    // Beyond legacy, a push lists the commits the branch's move brought (a commit wait ends on any of them).
+    const push = got.find((e) => e.kind === "push");
+    if (push?.data) {
+      expect(push.data.commits).toEqual(["c".repeat(40), "e".repeat(40)]);
+      delete push.data.commits;
+    }
     expect(got.map(norm)).toEqual((golden[i] ?? []).map(norm));
   }
 });
@@ -189,6 +195,8 @@ test("the feed also reads the repos approval-carry enabled, so the module receiv
   const scopes = z.array(z.object({ scope: z.string(), requiredBy: z.array(z.string()).optional() })).parse(await sourceOp("github.scopes", { account: "a" }, ctx));
   expect(scopes.map((s) => s.scope).sort()).toEqual(["feed:o/enabled", "feed:o/r"]);
   expect(scopes.every((s) => s.requiredBy?.includes("approval-carry"))).toBe(true);
+  // The chief of staff's github_wait ends on the feed, so the feed runs while it is on.
+  expect(scopes.every((s) => s.requiredBy?.includes("chief-of-staff"))).toBe(true);
 });
 
 test("a change of approval-carry's settings for a repo is announced as a resync, once, so the module judges its open PRs again", async () => {
@@ -217,4 +225,21 @@ test("a change of approval-carry's settings for a repo is announced as a resync,
   key = null;
   clock.now += 30_000;
   expect(await resyncs()).toEqual([]);
+});
+
+test("a push lists every commit the move brought, page by page", async () => {
+  const s = setup();
+  s.gh.quietRepo(s.repo, { branchSha: "a".repeat(40) });
+  s.gh.head(s.repo, "a".repeat(40), 0);
+  await s.scope.pass();
+  s.clock.now += 60_000;
+  s.gh.quietRepo(s.repo, { branchSha: "b".repeat(40) });
+  s.gh.head(s.repo, "b".repeat(40), 0);
+  const all = Array.from({ length: 150 }, (_, i) => i.toString(16).padStart(40, "0"));
+  s.gh.serve(`/repos/${s.repo}/compare/${"a".repeat(40)}...${"b".repeat(40)}`, (u) => {
+    const page = Number(u.searchParams.get("page") ?? 1);
+    return { total_commits: all.length, commits: all.slice((page - 1) * 100, page * 100).map((sha) => ({ sha })) };
+  });
+  const push = events(await s.scope.pass()).find((e) => e.kind === "push");
+  expect(push?.data?.commits).toEqual(all);
 });

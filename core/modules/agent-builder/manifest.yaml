@@ -96,3 +96,11 @@ agents:
         hair_color: 7
         palette: 7
     effort: high
+routines:
+  architect-check-in:
+    title: Check in on open work
+    agent: architect
+    description: A scheduled check-in on your open work (how you work, "Check-ins").
+    concurrency: skip_if_active
+    schedules:
+      - { schedule: "7 */4 * * *", timezone: "${settings.timezone}", label: every 4 hours }

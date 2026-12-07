@@ -607,12 +607,13 @@ connections:
         - search_users
       write: []
       destructive: []
-# `github_wait`'s end: a pull request or issue the feed saw close or merge comments on the task waiting on it.
+# `github_wait`'s end: a pull request or issue the feed saw close or merge, or the default branch's move that brought a
+# commit, comments on the task waiting on it.
 subscribes:
   github:
     handler: on_wait
     filter:
-      kind: [pull_request.closed, issues.closed, codehost.pr_changed]
+      kind: [pull_request.closed, issues.closed, codehost.pr_changed, push]
       resource: "*"
 # The fleet's own PR changes (merged, closed, retargeted), said at once (codehost.ts `announce`).
 events:
