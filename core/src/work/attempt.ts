@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
 import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, TaskId, type WorkspaceId } from "../kinds/index.ts";
-import { admit, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
+import { admit, boxHolds, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { ToolAttempt, ToolStep } from "../writes/index.ts";
@@ -45,6 +45,8 @@ export type AttemptCtx = {
   item: string;
   effectKey(name: string): string;
   authority: Authority;
+  // Set when an agent box acts for the attempt (ADR 0024): every authority check also needs the box at this generation.
+  box?: AttemptRef["box"];
   inputs: Input[];
   token: string;
   step: StepCtx["step"];
@@ -116,7 +118,7 @@ async function auth(tx: Tx, ref: AttemptRef): Promise<void> {
        and t.assignee_agent_id = a.agent_id and t.status not in ('done', 'cancelled') and g.enabled`,
     [ref.ws, ref.attempt, ref.fence],
   );
-  if (!rowCount) throw new Stale("stale_authority");
+  if (!rowCount || !(await boxHolds(tx, ref))) throw new Stale("stale_authority");
 }
 
 // A4 and A6, then P4: the item stays retryable, and the requester hears once when this run still owned the row.
@@ -314,6 +316,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     item: i.item,
     effectKey: (name) => effectKey(i.item, name),
     authority: ref.authority,
+    ...(ref.box ? { box: ref.box } : {}),
     inputs: inputs,
     token: deps.mint(ref.attempt, ref.fence),
     step: (name, fn) => ctx.step(name, fn),
@@ -486,6 +489,8 @@ export function boxAttempt(deps: AttemptDeps): (ref: AttemptRef, item: string, s
       const wait = waitName(origKey ?? "", "sandbox", sandbox);
       const waiting = z.string().nullable().optional().parse(meta.rows[0]?.waiting);
       if (!origKey || (waiting !== wait && waiting !== `${wait}:late`)) return undefined;
+      // And only to the box's generation that asked: a relaunch retires the old one, reads included.
+      if (!(await boxHolds(tx, ref))) return undefined;
       const { rows } = await tx.query(`${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2 order by n.revision`, [ref.ws, item]);
       return { inputs: rows.map((x) => Input.parse(x)), origKey, name: z.string().parse(meta.rows[0]?.name) };
     });

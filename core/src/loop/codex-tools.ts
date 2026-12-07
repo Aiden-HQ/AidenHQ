@@ -42,8 +42,9 @@ export type CodexCallsDeps = EnvDeps & {
 export function codexCalls(d: CodexCallsDeps): AgentCalls {
   const { store } = d;
   // The attempt the box's token resolves to, while it waits on this box; else the box acts for no one.
-  const offered = async (caller: { ref: AttemptRef; item: string | null; sandbox: string; untrusted: boolean }) => {
-    const a = caller.item ? await d.attempt(caller.ref, caller.item, caller.sandbox) : undefined;
+  const offered = async (caller: { ref: AttemptRef; item: string | null; sandbox: string; gen: number; untrusted: boolean }) => {
+    // The box's generation rides on the attempt's ref, so every authority check down to a write's claim rechecks it.
+    const a = caller.item ? await d.attempt({ ...caller.ref, box: { sandbox: caller.sandbox, gen: caller.gen } }, caller.item, caller.sandbox) : undefined;
     if (!a) return undefined;
     const ctx = await store.tx((tx) => readContext(tx, a));
     return { a, tools: codexTools(ctx.tools, caller.untrusted) };

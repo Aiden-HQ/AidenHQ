@@ -29,7 +29,7 @@ import {
   type W,
 } from "../work/index.ts";
 import { isPdf, pdfText } from "./pdf.ts";
-import { coreTool, error, formMarker, Num, ok, Questions, taskByNumber, type CoreCall, type CoreResult, type CoreTool, type CoreToolDecl, type SetupGuide } from "./core-kit.ts";
+import { choicesText, coreTool, error, formMarker, Num, ok, Questions, taskByNumber, type CoreCall, type CoreResult, type CoreTool, type CoreToolDecl, type SetupGuide } from "./core-kit.ts";
 import { cap, FENCE_OPEN, stripHidden } from "./fence.ts";
 
 // The core's task tools beyond create, comment, assign, list, get, search and close: editing and planning a task, its
@@ -375,7 +375,8 @@ export const TASK_TOOLS = {
           if (ownerFiled && !parent?.owner_held && t.id === a.task) {
             const owner = z.string().optional().parse((await w.tx.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null order by id limit 1", [ws])).rows[0]?.id);
             if (!owner) return refused("no_owner", "this install has no owner to hand it to");
-            await comment(w, t.id, { body: p.comment, by: by.actor });
+            // The task leaves the agent, so no answer form waits on it: the choices are written out where the owner reads.
+            await comment(w, t.id, { body: `${raw.comment}${choicesText(raw.questions)}`, by: by.actor });
             await assign(w, t.id, { to: { user: UserId.parse(owner) }, by: by.actor, authority: by.authority });
             return { text: `task #${t.number} is back with the owner` };
           }

@@ -41,7 +41,8 @@ export const isMap = (v: unknown): v is Record<string, unknown> => typeof v === 
 /** What a caught value says: an Error's message, anything else as text. */
 export const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-export type AttemptRef = { ws: WorkspaceId; agent: AgentId; task: TaskId; attempt: AttemptId; fence: number; authority: Authority };
+// `box`: the call comes from an agent box (ADR 0024), which acts for the attempt only while it is at that generation.
+export type AttemptRef = { ws: WorkspaceId; agent: AgentId; task: TaskId; attempt: AttemptId; fence: number; authority: Authority; box?: { sandbox: string; gen: number } };
 
 // One source scope: the source (its `src_<source>` schema), the connection it reads with, the account and the scope.
 export type SourceKey = { source: string; connection: string; account: string; scope: string };

@@ -205,13 +205,13 @@ test("task_handoff: an owner's task goes back to them, the agent's part waits fo
   const owners = await ownerTask(l, "Plan the offsite");
   // The owner's own task, handed to the agent: it goes back to the owner.
   // The run ends there, superseded quietly: the task is no longer its agent's.
-  // Its choices ride on the comment as the Board's one-tap form, as `ask`'s do.
+  // No answer form waits on a task the owner now holds: its choices are written out in the comment.
   const questions = [{ question: "Which venue?", options: ["Hilltop", "Lakeside"] }];
   l.replyAs(rhea, { events: calls(call("h", "core__task_handoff", { comment: "Two venues fit; pick one.", questions })) });
   const given = await agentTask(l, rhea, { title: "Book the venue" });
   await l.settled(given);
   expect(await l.q("select assignee_agent_id, assignee_user_id from core.tasks where id = $1", [given])).toEqual([{ assignee_agent_id: null, assignee_user_id: l.ownerId }]);
-  expect((await l.comments(given)).map((c) => c.body)).toEqual([`Two venues fit; pick one.\n<!-- aidenhq-questions:${JSON.stringify(questions)} -->`]);
+  expect((await l.comments(given)).map((c) => c.body)).toEqual(["Two venues fit; pick one.\n\n**Which venue?**\n- Hilltop (recommended)\n- Lakeside"]);
   expect((await l.attempts(given)).map((x) => x.state)).toEqual(["superseded"]);
   // The agent's part of the owner's task stays its own and waits for the owner's reply, which wakes it.
   const part = await run(l, rhea, () => agentTask(l, rhea, { title: "my part", parent: owners, by: { kind: "agent", agent: rhea, attempt: AttemptId.parse("x") }, authority: "owner" }), ["task_handoff", { comment: "Drafted; send it?" }]);

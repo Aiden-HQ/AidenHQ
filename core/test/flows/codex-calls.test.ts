@@ -84,13 +84,25 @@ test("a box's calls run the loop's tools as the attempt, detach writes, and keep
 }, 30_000);
 
 test("an untrusted run gets only the core's tools, and a run that lost its task acts on nothing", async () => {
-  w = await loopWorld({ executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) } });
+  const sent: string[] = [];
+  w = await loopWorld({ executor: { execute: async (x) => (sent.push(x.tool), { outcome: "delivered", result: "ok" }) } });
   const l = w;
   const { ac, caller, task, agent, onBox } = await waiting(l);
   await onBox();
   const untrusted = (await ac.tools(caller(true)))?.map((t) => t.name) ?? [];
   expect(untrusted.every((n) => n.startsWith("core__"))).toBe(true);
   expect((await ac.call(caller(true), "gh__pr_read", { q: "x" })).text).toContain("unknown_tool");
+
+  // A relaunch retires the box's old generation: a call it still makes writes nothing, though the attempt is unchanged.
+  await l.q("update core.sandboxes set gen = 2 where id = $1", [SBX]);
+  const retired = await ac.call(caller(), "core__task_comment", { body: "from a retired box" });
+  expect(retired.isError).toBe(true);
+  expect((await l.comments(task as TaskId)).map((x) => x.body)).not.toContain("from a retired box");
+  expect((await ac.call(caller(), "gh__pr_comment", { q: "hi" })).isError).toBe(true);
+  expect(sent).toEqual([]);
+  // Reads too: a retired generation is offered nothing.
+  expect(await ac.tools(caller())).toBeUndefined();
+  await l.q("update core.sandboxes set gen = 1 where id = $1", [SBX]);
 
   // Reassigned away: the attempt no longer holds the task.
   const other = await l.agent("other");

@@ -70,7 +70,7 @@ export async function taskByNumber(tx: Tx, ws: string, n: number) {
   const { rows } = await tx.query("select id, number, status, parent_id from core.tasks where workspace_id = $1 and number = $2", [ws, n]);
   return rows[0] ? TaskRef.parse(rows[0]) : undefined;
 }
-export const refOf = (a: AttemptCtx): AttemptRef => ({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority });
+export const refOf = (a: AttemptCtx): AttemptRef => ({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority, ...(a.box ? { box: a.box } : {}) });
 // Thrown inside a local step when the attempt lost its task: the run ends as superseded, and nothing acts.
 export const stale = () => new PolicyRefused("stale_authority", "this attempt no longer holds the task");
 export const Num = z.number().int().positive();
@@ -112,5 +112,8 @@ export type CoreToolView = { view: ToolView; granted: boolean; settler: boolean;
 
 // Choices a question offers for one tap (recommended option first); the answer may always be in the person's own words.
 export const Questions = z.array(z.object({ question: z.string().min(1).max(300), options: z.array(z.string().min(1).max(100)).min(1).max(5), multi: z.boolean().optional() })).min(1).max(4);
+/** The choices as plain text, for a question whose task carries no answer form (an owner's task handed back to them). */
+export const choicesText = (q: z.infer<typeof Questions> | undefined): string =>
+  q ? q.map((x) => `\n\n**${x.question}**${x.multi ? " (pick any)" : ""}\n${x.options.map((o, i) => `- ${o}${i === 0 ? " (recommended)" : ""}`).join("\n")}`).join("") : "";
 /** The choices as the Board's form marker on the question's comment: one line, unable to close the comment early. */
 export const formMarker = (q: z.infer<typeof Questions> | undefined): string => (q ? `\n<!-- aidenhq-questions:${JSON.stringify(q).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->` : "");
