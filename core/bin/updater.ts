@@ -33,9 +33,10 @@ if (cmd === "selftest") {
     process.exit(2);
   }
   const owner = flag("--owner");
-  const { resolve } = await import("node:path");
+  const { isAbsolute, resolve } = await import("node:path");
   const given = flag("--connections");
-  const connections = given ? resolve(given) : undefined;
+  // Made absolute as written (no `..` collapsed before a symlink is followed).
+  const connections = given && !isAbsolute(given) ? `${process.cwd()}/${given}` : given;
   // Its children run as legacy's owner (`runuser`), who may not enter the operator's directory (root's home): there `find` exits 1
   // and the vault listing was dropped (cutover rehearsal, 2026-12-07). Paths are resolved first, then the verb works from `/`.
   const legacyRoot = resolve(root);
