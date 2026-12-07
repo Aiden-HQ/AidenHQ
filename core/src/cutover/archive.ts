@@ -69,9 +69,10 @@ export function archiveLegacy(from: string, to: string): Item[] {
       // A store's write-ahead log and shared memory go with it (legacy's writers were stopped, not checkpointed); an earlier copy's
       // are removed first, so a retry never pairs a store with a log it no longer has.
       const SIDECARS = ["-wal", "-shm", "-journal"];
-      for (const s of ["", ...SIDECARS]) rmSync(dest + s, { recursive: true, force: true });
+      const folder = a.rel.endsWith("/");
+      for (const s of ["", ...(folder ? [] : SIDECARS)]) rmSync(dest + s, { recursive: true, force: true });
       let size = 0;
-      for (const s of ["", ...SIDECARS.filter((x) => !a.rel.endsWith("/") && existsSync(src + x))]) size += keep(src + s, dest + s);
+      for (const s of ["", ...(folder ? [] : SIDECARS.filter((x) => existsSync(src + x)))]) size += keep(src + s, dest + s);
       return { path, from: a.rel, size, module };
     });
   } finally {

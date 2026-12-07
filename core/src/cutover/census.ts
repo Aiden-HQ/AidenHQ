@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { declares as covers, DRAINED, EVENT_RELEASES, importStop, JSON_STATE, moduleOwners, READER, REQUESTER_KINDS, STORE_PREFIXES, STORES, WAREHOUSE_IGNORED, WAREHOUSE_SCHEMAS } from "./map.ts";
@@ -117,7 +117,8 @@ function unownedModules(root: string): string[] {
   const dir = join(root, "data/modules");
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && !MAPPED.some((m) => m.startsWith(`data/modules/${e.name}/`)))
+    // A folder that is a link counts too: it is archived as the link it is.
+    .filter((e) => (e.isDirectory() || (e.isSymbolicLink() && statSync(join(dir, e.name), { throwIfNoEntry: false })?.isDirectory() === true)) && !MAPPED.some((m) => m.startsWith(`data/modules/${e.name}/`)))
     .map((e) => `data/modules/${e.name}/`)
     .sort();
 }
