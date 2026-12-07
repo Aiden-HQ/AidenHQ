@@ -512,9 +512,10 @@ test("an app deploys itself once declared and whenever its branch moves; a commi
   const a = await runWorld({ images });
   h = a;
   const tick = await healthTicks(a);
-  // A stateful app deploys only when asked: dash waits. Turned to auto-deploy, its first deploy is filed once.
-  expect(await tick()).toEqual([]);
+  // A stateful app gets no first deploy, even with auto_deploy on (legacy): dash waits. Made stateless, its first deploy is filed once.
   await a.q(`update core.apps set decl = decl || '{"auto_deploy": true}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
+  expect(await tick()).toEqual([]);
+  await a.q(`update core.apps set decl = decl || '{"stateful": false}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
   expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
   expect(await mod(a, "select sha, auto from <m>.deploys order by gen")).toEqual([{ sha: "a".repeat(40), auto: true }]);
   expect(await tick()).toEqual([]);

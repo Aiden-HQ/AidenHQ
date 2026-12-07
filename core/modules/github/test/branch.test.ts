@@ -6,7 +6,8 @@ import { config, fakeGithub } from "./fake-github.ts";
 test("an app's deploy branch is its own scope: the first read is a baseline, a move is one push, an unchanged branch says nothing", async () => {
   const gh = fakeGithub();
   const source = githubSource({ http: gh.http, now: () => Date.parse("2026-12-01T12:00:00Z"), config: config({ deployBranches: [{ repo: "acme/dash", branch: "release/v2" }, { repo: "bad repo", branch: "main" }, { repo: "acme/dash", branch: "bad name" }] }) });
-  expect((await source.scopes("default")).map((s) => s.scope)).toEqual(["branch:acme/dash@release/v2"]);
+  // Kept while the apps platform is loaded (a loaded module's name is a feature), whatever the bulk ingest toggle says.
+  expect((await source.scopes("default")).map((s) => ({ scope: s.scope, requiredBy: s.requiredBy }))).toEqual([{ scope: "branch:acme/dash@release/v2", requiredBy: ["apps-platform"] }]);
   const scope = "branch:acme/dash@release/v2";
   gh.set("/repos/acme/dash/branches/release%2Fv2", { commit: { sha: "a".repeat(40) } });
   let state: Record<string, unknown> = {};

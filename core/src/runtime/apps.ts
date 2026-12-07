@@ -244,9 +244,10 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     const check = images().noAutoRollback;
     return { no_auto_rollback: check ? await check(await sourceOf(a.name, decl), a.sha) : false };
   });
-  // The apps that deploy themselves (the platform's own reconcile pass, for no agent): every enabled app with a repository
-  // to build from, not a third-party module's, whose `auto_deploy` is on (default: unless stateful), with its repository
-  // (lowercase, as the change feed names it) and branch.
+  // The apps the platform's own reconcile pass deploys (for no agent), as legacy's reconcileTick: every enabled app with a
+  // repository to build from, not a third-party module's, with its repository (lowercase, as the change feed names it) and
+  // branch. `auto`: it deploys when its branch moves (`auto_deploy`, default unless stateful); `first`: it gets its first
+  // deploy once declared (every stateless app).
   const autoDeploying = async () => {
     const { rows } = await d.store.pool.query(
       `select a.name, a.decl from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled and m.tier <> 'third-party'
@@ -256,15 +257,17 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     return rows.flatMap((r) => {
       const decl = Decl.safeParse(r.decl);
       const repo = decl.success ? (decl.data.own_repo ?? decl.data.repo) : undefined;
-      if (!decl.success || !repo || !(decl.data.auto_deploy ?? decl.data.stateful !== true)) return [];
-      return [{ app: String(r.name), repo: repo.toLowerCase(), branch: decl.data.branch ?? "main" }];
+      if (!decl.success || !repo) return [];
+      const auto = decl.data.auto_deploy ?? decl.data.stateful !== true;
+      const first = decl.data.stateful !== true;
+      return auto || first ? [{ app: String(r.name), repo: repo.toLowerCase(), branch: decl.data.branch ?? "main", auto, first }] : [];
     });
   };
   add("apps.auto_deploying", z.strictObject({}), autoDeploying);
   // The branches a code host announces moves of for the apps' auto-deploy (its `push` events), whatever repositories it
   // watches otherwise: each auto-deploying app's repository and branch.
   // The local code host announces its own merges: only the other repositories' branches are named.
-  deployBranches(host, async () => [...new Map((await autoDeploying()).filter((a) => !a.repo.startsWith("local/")).map((a) => [`${a.repo}@${a.branch}`, { repo: a.repo, branch: a.branch }])).values()]);
+  deployBranches(host, async () => [...new Map((await autoDeploying()).filter((a) => a.auto && !a.repo.startsWith("local/")).map((a) => [`${a.repo}@${a.branch}`, { repo: a.repo, branch: a.branch }])).values()]);
   // Files one of the module's own `apps` calls in the background, as its `calls.as` agent, once per key: a subscriber pass
   // never waits on a deploy's build and health checks. Filed before and not in flight now: that filing ended, or a restart
   // cut it off mid-send (never sent again).

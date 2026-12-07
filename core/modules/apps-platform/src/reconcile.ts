@@ -14,7 +14,7 @@ export const BUILD_ATTEMPTS = 3;
 // A filed deploy's call lasts at most five minutes (the tool cap); it is filed again only after that.
 const REFILE_MIN = 6;
 
-const Auto = z.array(z.object({ app: z.string(), repo: z.string(), branch: z.string() }));
+const Auto = z.array(z.object({ app: z.string(), repo: z.string(), branch: z.string(), auto: z.boolean(), first: z.boolean() }));
 const Push = z.object({ position: z.string(), kind: z.literal("push"), body: z.object({ resource: z.string(), data: z.object({ ref: z.string(), after: z.string().regex(/^[0-9a-f]{40}$/) }).loose() }).loose() });
 
 /** The code hosts' branch moves: each app built from that repository and branch asks to deploy the new head (a newer move
@@ -31,7 +31,7 @@ export async function onPush(events: unknown[], ctx: HostApi): Promise<void> {
     await q("select pg_advisory_xact_lock(hashtext('apps-platform:reconcile'))");
     for (const p of pushes) {
       const repo = p.body.resource.toLowerCase();
-      for (const a of apps.filter((x) => x.repo === repo && `refs/heads/${x.branch}` === p.body.data.ref)) {
+      for (const a of apps.filter((x) => x.auto && x.repo === repo && `refs/heads/${x.branch}` === p.body.data.ref)) {
         // The commit the app's newest deploy runs already (the same move announced twice): nothing to ask.
         const newest = (await q("select sha from deploys where app = $1 and kind = 'deploy' and started order by gen desc limit 1", [a.app])).rows[0];
         if (newest?.sha === p.body.data.after) continue;
@@ -55,13 +55,14 @@ export async function reconcileTick(ctx: HostApi): Promise<void> {
     await q("select pg_advisory_xact_lock(hashtext('apps-platform:reconcile'))");
     const names = apps.map((a) => a.app);
     // An app no longer auto-deploying (switched off, removed, made stateful) keeps no ask.
-    await q("delete from auto_deploys where not (app = any($1::text[]))", [names]);
-    // First deploy: declared, never deployed, no deploy asked for now.
+    // A branch move's ask goes too once the app stops deploying on moves; a first deploy's stays while the app is stateless.
+    await q("delete from auto_deploys where not (app = any($1::text[])) or (sha is not null and not (app = any($2::text[])))", [names, apps.filter((a) => a.auto).map((a) => a.app)]);
+    // First deploy (every stateless app, as legacy): declared, never deployed, no deploy asked for now.
     await q(
       `insert into auto_deploys (app, sha, token) select x, null, gen_random_uuid()::text from unnest($1::text[]) x
        where not exists (select 1 from deploys d where d.app = x) and not exists (select 1 from pending_deploys p where p.app = x)
        on conflict (app) do nothing`,
-      [names],
+      [apps.filter((a) => a.first).map((a) => a.app)],
     );
     const out: { tool: string; args: Record<string, unknown>; key: string }[] = [];
     const { rows } = await q("select app, sha, token, tries, filed_at is not null and filed_at > now() - make_interval(mins => $1) as recent from auto_deploys order by app", [REFILE_MIN]);
@@ -100,8 +101,10 @@ export async function reconcileTick(ctx: HostApi): Promise<void> {
 
 /** Whether a deploy ask is still the pass's: its token is the app's current ask's, and the app still deploys itself. */
 export async function stillAuto(ctx: HostApi, app: string, token: string): Promise<boolean> {
-  if (!(await isAuto(ctx.db.query, app, token))) return false;
-  return Auto.parse(await ctx.host("apps.auto_deploying", {})).some((a) => a.app === app);
+  const ask = (await ctx.db.query("select sha from auto_deploys where app = $1 and token = $2", [app, token])).rows[0];
+  if (!ask) return false;
+  const now = Auto.parse(await ctx.host("apps.auto_deploying", {})).find((a) => a.app === app);
+  return now !== undefined && (ask.sha === null ? now.first : now.auto);
 }
 
 /** A failed auto-deploy that never got running (a build or host error), counted against its ask; true when the ask was the pass's. */

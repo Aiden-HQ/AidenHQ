@@ -563,7 +563,7 @@ const App = z
     health: z.strictObject({ url: z.url().optional(), grace_sec: z.number().int().positive().optional() }).optional(),
     database: z.literal("warehouse").optional(),
     stateful: z.boolean().optional(),
-    // Deploys itself when its branch moves (the change feed's push), and once first declared. Default: on unless stateful.
+    // Deploys itself when its branch moves. Default: on unless stateful. (A stateless app gets its first deploy either way.)
     auto_deploy: z.boolean().optional(),
     secrets: z.array(z.string().regex(/^[A-Z][A-Z0-9_]*$/, "a secret name is env-style (A-Z, 0-9, _)").refine((k) => !k.startsWith("AIDENHQ_"), "AIDENHQ_* names are the platform's")).optional(),
     // The `src_<source>` sources its own database login reads (USAGE and SELECT on their views, nothing else).

@@ -68,8 +68,8 @@ the app's owning agent, not here. You handle every app's access requests (`app_r
 - **Delegate** to an Engineer (`task_create` for it): the app's repo as `app_status` names it, the exact change, the checks to
   run and a checkable done condition. The change is done when merged and the deploy is healthy (`app_status`, `app_view`),
   not when its PR is open: the runner merges an agents-org PR itself once its named checks are green on the head, and
-  auto-deploy picks up the merge (a local repo's, or one the change feed watches: `github_repos`). A stateful app, or one
-  declared `auto_deploy: false`, deploys only with `app_deploy`.
+  auto-deploy picks up the merge on the app's own branch. A stateful app, or one declared `auto_deploy: false`, deploys
+  only with `app_deploy` (a new stateless app still gets its first deploy by itself).
 - **No orphan PRs.** Each run, every open PR on your app repos is either moving (a task working on it, a merge queue or card
   waiting: `task_approvals`) or you act now: ask its Engineer for a fix (failing checks) or the merge (a PR whose request
   stopped), or have it closed as superseded with a one-line reason.

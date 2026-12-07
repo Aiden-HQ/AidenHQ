@@ -56,7 +56,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   - The reconcile pass (`src/reconcile.ts`). A code host's `push` event leaves an ask for each app built from that repo and branch
     (`apps.auto_deploying`: `auto_deploy`, default on unless stateful). The events come from the local code host when a change merges, and from the
     github module, which reads every auto-deploying app's branch on a scope of its own (`codehost.deploy_branches`, no setting needed) besides the
-    change feed's default branches. A declared app never deployed asks for its first deploy. The tick files each ask as the module's own `app_deploy`
+    change feed's default branches. A stateless app never deployed asks for its first deploy (whatever its `auto_deploy`, as legacy). The tick files each ask as the module's own `app_deploy`
     through `apps.file` (the kernel files it in the background, once per key, so no subscriber pass waits on a build); the deploy takes the branch's
     head as it is then. A started deploy of the ask settles it; each that failed before getting running counts against the ask, and after 3 the ask
     is raised once as `build_failed`. An auto ask a newer push replaced, or whose app stopped auto-deploying, never goes live.
