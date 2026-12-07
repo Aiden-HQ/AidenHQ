@@ -59,6 +59,8 @@ export async function runPorted(o: RunOpts): Promise<{ output: Output; unused: s
     if (d.listen && "record" in o.tape) throw new Error(`source ${o.source} holds a vendor connection (listen): record its envelopes, not a tape`);
     const decl = SourceDecl.parse(d.decl);
     await h.db.owner.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = $2", [h.ws, connection]);
+    // The account is signed in, as a sign-in would leave it, so the kernel's account sync keeps it connected.
+    await h.db.owner.pool.query("insert into core.connection_accounts (workspace_id, connection, account, is_default) values ($1, $2, $3, true) on conflict do nothing", [h.ws, connection, o.account]);
     const r = await api.connect(h.ws, o.source, o.account);
     if (r) throw new Error(`connect ${o.source}/${o.account}: ${r.why}`);
     await until(

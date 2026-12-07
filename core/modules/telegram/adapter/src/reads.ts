@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { fence } from "@aidenhq/core-sdk/fence";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { chatKind, formatted, isMuted, SCOPE_TD, scopeOf, type Scope } from "./filter.js";
+import { chatKind, formatted, fromService, isMuted, SCOPE_TD, scopeOf, type Scope } from "./filter.js";
 import { fullContent } from "./rich.js";
 import type { Me, TdClient } from "./td.js";
 import type * as Td from "./tdlib-types.js";
@@ -24,10 +24,6 @@ export const messageText = z.string().min(1).max(8192);
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const iso = (s: number) => new Date(s * 1000).toISOString();
 const contentText = (c: Td.MessageContent): string => formatted(c)?.text ?? "";
-
-// Telegram's service account: it sends login codes. A code read by an agent would let a second session sign in as the owner outside every gate.
-const SERVICE_NOTIFICATIONS = 777000;
-const fromService = (m: Msg) => m.sender_id._ === "messageSenderUser" && m.sender_id.user_id === SERVICE_NOTIFICATIONS;
 
 async function fmtMsg(td: TdClient, message: Msg) {
   const content = await fullContent(td, message, message.content);
