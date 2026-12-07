@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { compile } from "../modules.ts";
+import { section } from "../prompts.ts";
 import { forRun, handbookParts, publishHandbooks, RUNS } from "../handbook.ts";
 
 const product = join(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -46,12 +47,13 @@ test("publishHandbooks writes each crew agent's handbook per kind of run under t
   // Without one (no heartbeat agents, so no log) the section still reads: no throw, no empty slot, no raw token.
   rmSync(join(out, "handbooks"), { recursive: true, force: true });
   publishHandbooks(cfg, { configDir: out, by: (key) => `pc-${key}`, repo: product, instanceDir: dir });
-  const section = (book: string) => /## Approvals\n([\s\S]*?)(?=\n## )/.exec(book)?.[1] ?? "";
-  const approvals = section(written("pc-assistant.task.md"));
+  const approvalsOf = (book: string) => /## Approvals\n([\s\S]*?)(?=\n## )/.exec(book)?.[1] ?? "";
+  const approvals = approvalsOf(written("pc-assistant.task.md"));
   assert.ok(approvals, "the Approvals section is in the handbook");
   assert.ok(!approvals.includes("{{"), "no raw placeholder is left");
-  assert.match(approvals, /never another task that merely carries the title\. With neither a Fleet Steward nor the log on this host/, "the sentence reads with no empty slot");
-  assert.doesNotMatch(approvals, /the log is\s*[.`(]/, "no empty identifier slot");
+  // No identifier: the section is the template with the placeholder and its note removed, so no raw token or empty slot is left.
+  const template = section("approvals").replace("{{fleet_issues}}", "");
+  assert.equal(approvals.trim(), template.slice(template.indexOf("Approvals are")).trim(), "the section is the template, with no identifier and no note");
   // A handbook whose section needs the Fleet issues task this run does not know is skipped, not written half-built; setup, which
   // has the identifier, writes it.
   rmSync(join(out, "handbooks"), { recursive: true, force: true });
