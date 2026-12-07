@@ -17,14 +17,14 @@ test("provision makes the adapter's bearer, the send key pair and the gate's two
   expect(["adapter_telegram-live_key", "send_auth_key", "send_auth_key.pub", "gate/secret", "identity/gate.pem"].map((n) => [n, v.get(n)])).toEqual(before);
   expect(() => runProvision(env, { gate: false, adapters: ["Bad Name"] })).toThrow("bad adapter service name");
   // The credentials the owner pastes later exist as empty files (a single-file mount needs one) that read as unset, and a pasted value survives a rerun.
-  runProvision(env, { gate: false, adapters: ["telegram-live:telegram_api_id,telegram_api_hash:telegram_tdlib_key"] });
-  expect(readFileSync(join(dir, "telegram_api_id"), "utf8")).toBe("");
-  expect(v.get("telegram_api_id")).toBeUndefined();
-  v.put("telegram_api_id", "12345");
+  runProvision(env, { gate: false, adapters: ["telegram-live:secrets/telegram/telegram_api_id,secrets/telegram/telegram_api_hash:telegram_tdlib_key"] });
+  expect(readFileSync(join(dir, "secrets/telegram/telegram_api_id"), "utf8")).toBe("");
+  expect(v.get("secrets/telegram/telegram_api_id")).toBeUndefined();
+  v.put("secrets/telegram/telegram_api_id", "12345");
   const tdlib = v.get("telegram_tdlib_key");
   expect(String(tdlib).length).toBeGreaterThanOrEqual(40);
-  runProvision(env, { gate: false, adapters: ["telegram-live:telegram_api_id,telegram_api_hash:telegram_tdlib_key"] });
-  expect(v.get("telegram_api_id")).toBe("12345");
+  runProvision(env, { gate: false, adapters: ["telegram-live:secrets/telegram/telegram_api_id,secrets/telegram/telegram_api_hash:telegram_tdlib_key"] });
+  expect(v.get("secrets/telegram/telegram_api_id")).toBe("12345");
   expect(v.get("telegram_tdlib_key")).toBe(tdlib);
 });
 

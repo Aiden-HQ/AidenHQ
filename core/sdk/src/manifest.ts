@@ -646,6 +646,8 @@ export const Manifest = z.strictObject({
   // The apps platform's host powers: run the declared apps on the launcher (start, stop, status, logs, images).
   apps_host: z.literal(true).optional(),
   services: z.record(name, Service).optional(),
+  // An official adapter's environment from its module's settings (`NAME: ${settings.<key>}`): the host-apply body carries the values and the updater puts them in the adapter's container (a chat exclusion list).
+  adapter_env: z.record(z.string().regex(ENV_NAME, "an environment name is letters, digits and _"), z.string().regex(/^\$\{settings\.[A-Za-z0-9_.-]+\}$/, "a single ${settings.<key>}")).optional(),
   apps: z.array(App).optional(),
   pages: Pages.optional(),
   provides: Provides.optional(),
@@ -682,6 +684,10 @@ export const Manifest = z.strictObject({
       seen.add(id);
     }
   };
+  for (const [k, v] of Object.entries(m.adapter_env ?? {})) {
+    const key = /^\$\{settings\.(.+)\}$/.exec(v)?.[1] ?? "";
+    if (!m.settings || !Object.hasOwn(m.settings, key)) fail(["adapter_env", k], `${v} names no setting of this module: declare it under settings`);
+  }
   for (const [svc, def] of Object.entries(m.services ?? {})) {
     for (const [k, v] of Object.entries(def.env ?? {})) {
       for (const [, key = ""] of v.matchAll(/\$\{settings\.([A-Za-z0-9_.-]+)\}/g)) {

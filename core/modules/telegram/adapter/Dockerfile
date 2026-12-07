@@ -27,6 +27,8 @@ ARG REVISION=unknown
 LABEL org.opencontainers.image.source=https://github.com/Aiden-HQ/AidenHQ org.opencontainers.image.revision=$REVISION
 USER 10001:10001
 ENV NODE_ENV=production
+# The build fails here when libtdjson does not load in this image (as the user that runs it), not in an owner's first session.
+RUN --mount=type=bind,source=modules/telegram/adapter/smoke.cjs,target=/tmp/smoke.cjs NODE_PATH=/app/modules/telegram/adapter/node_modules node /tmp/smoke.cjs
 EXPOSE 8090
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --start-interval=2s --retries=3 CMD ["node", "-e", "fetch('http://127.0.0.1:8090/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 CMD ["node", "dist/main.js"]

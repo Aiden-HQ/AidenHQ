@@ -55,6 +55,9 @@ connections:
       send: send_notice
       silent: true
     attests: true
+# What the release puts in the adapter's container from this module's settings: chats never stored, read or sent to.
+adapter_env:
+  WHATSAPP_EXCLUDE_CHATS: ${settings.whatsapp_exclude_chats}
 signins:
   - { id: whatsapp, label: WhatsApp, connection: whatsapp_account, route: {}, missing: "The agents can't read or send your WhatsApp until it is linked.", stopped: "The agents can't reach your WhatsApp.", disconnect: true, phone: true }
 settings:

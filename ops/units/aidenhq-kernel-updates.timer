@@ -1,0 +1,12 @@
+[Unit]
+Description=AidenHQ kernel updates once a day (installed linux* packages from -updates, superseded kernels pruned)
+
+[Timer]
+# A quiet window at night; Persistent=true catches up a host that was off at the scheduled time. It refreshes the lists
+# itself, so it does not depend on when the distro's or unattended-upgrades' own timers ran.
+OnCalendar=*-*-* 04:30
+RandomizedDelaySec=20min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

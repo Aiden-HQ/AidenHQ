@@ -13,6 +13,7 @@ export {
   openTaskSpend,
   PolicyRefused,
   reconcileSpend,
+  recordPlanCost,
   releaseChild,
   releaseUnstarted,
   reserveEnvelope,

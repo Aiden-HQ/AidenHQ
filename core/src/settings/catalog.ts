@@ -18,6 +18,8 @@ export type ModuleFacts = {
   // The module's own settings its local or third-party services read (`${settings.<key>}` in their env), so saving one is
   // pushed to the updater too.
   serviceSettings?: string[];
+  // An official adapter's environment from the module's settings (`adapter_env`): saving one is pushed to the updater, which puts the value in the adapter's container.
+  adapterEnv?: Record<string, string>;
   // Declares `hook:validate`, the module's own check of its settings and secrets.
   validates: boolean;
   secrets: Record<string, { shape?: SecretShape }>;

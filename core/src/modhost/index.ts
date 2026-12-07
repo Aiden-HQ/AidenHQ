@@ -39,7 +39,7 @@ import { HostRefused, opNamespaces, OWNER_CALL, startWorkers, type CallBy, type 
 export { adapterClient, adapterKeys, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts, type AdapterPairing } from "./adapter-client.ts";
 export { ADDED_CALLBACK, ADDED_MODULE, ADDED_NAME, propose, type Added, type AddedAuth, type AddedDef, type AddedRow, type AddedSecrets, type AddedTool, type DraftTest } from "./added.ts";
 export { appSchema, appSources, appTokenSecret, mountAppCalls, type AppCaller, type AppCalls, type Apps } from "./apps.ts";
-export { AppIdentity, appUrl, appUrls, createGate, gateSecret, gateTable, identityKeys, whoIs, GATE_HEADER, type Gate, type GateDeps, type GateTable } from "./gate.ts";
+export { AppIdentity, MyApps, appUrl, appUrls, createGate, gateSecret, gateTable, identityKeys, whoIs, myAppsFor, GATE_HEADER, type Gate, type GateDeps, type GateTable } from "./gate.ts";
 export { connectionDir, credentialStore, type Credential, type CredentialStore } from "./credentials.ts";
 export type { AppMint } from "./app-account.ts";
 export { planNeed } from "./app-account.ts";
@@ -711,7 +711,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     const signs = signingWith(module, name);
     // Read only by the kernel (a sign-in client, a host-bound header the worker's calls carry); never returned.
     if (value) o.vault.put(`secrets/${module}/${name}`, value);
-    else o.vault.remove(`secrets/${module}/${name}`);
+    // Cleared in place (an empty file reads as unset): a container that mounted the file keeps reading the same inode when a value is pasted again.
+    else if (o.vault.get(`secrets/${module}/${name}`) !== undefined) o.vault.put(`secrets/${module}/${name}`, "");
     // A connection signing with it holds it as its credential too, so it reads connected (or, cleared, signed out).
     for (const [connection] of signs) {
       if (value) await creds.put(connection, "default", { access_token: value });

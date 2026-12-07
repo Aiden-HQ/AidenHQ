@@ -26,3 +26,4 @@ export { importVault, LEGACY_VAPID } from "./vault.ts";
 export { APP_HOST_ENV, AppHost, AppPlan, AppsAnswer, appHostOf, appsPlan, importApps, legacyApps, manifestApps, planLine } from "./apps.ts";
 export { verifyImport, writeVerifyReport, type VerifyCheck, type VerifyDeps, type VerifyReport } from "./verify.ts";
 export { identityStep, importLegacy, pairingsStep } from "./import.ts";
+export { connectionHostOf, connectionsPlan } from "./connections-plan.ts";

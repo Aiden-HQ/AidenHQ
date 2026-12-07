@@ -13,7 +13,7 @@ import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Outg
 import { isIPv4 } from "node:net";
 import type { Duplex } from "node:stream";
 import { IDENTITY_HEADER, KeysUnavailable, mint, verifyFront, type FrontDoor, type Signer } from "./identity.ts";
-import { GATE_HEADER, KernelUnavailable, type Kernel, type Site, type Table } from "./kernel.ts";
+import { GATE_HEADER, KernelUnavailable, type Kernel, type Mine, type Site, type Table } from "./kernel.ts";
 import { cookieName, cookies, forwardable, proxyHttp, proxyUpgrade, refuseSocket, STRIP } from "./proxy.ts";
 
 const APP_SESSION_HOST = /^([a-z0-9][a-z0-9-]{0,39})\.app-session\.internal$/;
@@ -115,7 +115,7 @@ const callerPath = (url: string) => {
 type Refusal = { status: number; msg: string; location?: string; cookies?: string[] };
 type Pass = { app: string; at: { host: string; port: number }; token: string; host: string; proto: string; strip?: string };
 type Intake = { op: "new" | "one" | "mine"; id?: string; who: { host: string; session: string } | { host: string; email: string } };
-type Decision = { refuse: Refusal } | { handoff: URLSearchParams } | { signOut: string } | { intake: Intake } | { pass: Pass };
+type Decision = { refuse: Refusal } | { mine: Mine } | { handoff: URLSearchParams } | { signOut: string } | { intake: Intake } | { pass: Pass };
 const ASK_ONE = /^\/\.aidenhq\/ask\/(req_[0-9a-f]{12})$/;
 /** The gate's own intake paths on an app host: a visitor's ask or action, one of their own, and their own list. */
 const intakeOf = (method: string, path: string): { op: Intake["op"]; id?: string } | undefined => {
@@ -142,6 +142,14 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown> |
   } catch {
     return undefined;
   }
+}
+const esc = (v: string) => v.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+// The My apps page is the gate's own: no script, no frames, no referrer, never cached.
+const PAGE = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-frame-options": "DENY", "referrer-policy": "no-referrer", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'" };
+/** The My apps page: the apps this visitor may open, each with their role. */
+export function myAppsPage(m: Mine): string {
+  const items = m.apps.map((a) => `<li><a href="https://${esc(a.host)}/">${esc(a.app)}</a> <span class="muted">${esc(a.role)}</span></li>`).join("");
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>My apps</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:44rem;margin:2rem auto;padding:0 1rem}a{color:inherit}.muted{color:#777;font-size:14px}</style></head><body><h1>My apps</h1><p>Signed in as ${esc(m.email)}.</p>${items ? `<ul>${items}</ul>` : "<p>No apps are shared with you yet.</p>"}</body></html>\n`;
 }
 const no = (status: number, msg: string, extra: Omit<Refusal, "status" | "msg"> = {}): Decision => ({ refuse: { status, msg, ...extra } });
 export type Log = (o: Record<string, unknown>) => void;
@@ -191,7 +199,10 @@ export function createGate(d: GateDeps): Server {
     const t = await d.kernel.table();
     const sessionApp = APP_SESSION_HOST.exec(host)?.[1];
     if (sessionApp) return appSession(req, t, sessionApp, { norm, raw, read, upgrade });
-    const site = Object.hasOwn(t.hosts, host) ? t.hosts[host] : undefined;
+    // The My apps host (setting my_apps) signs in like an app's host and lists apps instead of serving one; an app's host wins.
+    const shared = Object.hasOwn(t.hosts, host) ? t.hosts[host] : undefined;
+    const mine = !shared && t.my_apps?.host === host;
+    const site: Site | undefined = shared ?? (mine && t.my_apps ? { app: "", origin: `https://${host}`, ...(t.my_apps.aud ? { aud: t.my_apps.aud } : {}) } : undefined);
     if (!site) return no(404, "not found");
     const origin = site.origin;
     const sessions = site.door === true || t.login === "password";
@@ -218,7 +229,17 @@ export function createGate(d: GateDeps): Server {
     if (sessions && !OPAQUE_SHAPE.test(session)) return toSignIn(false);
     if (!sessions && !fe) return no(503, "unavailable: misconfigured"); // access and header-jwt hosts always verify a token above
     const idp = sessions ? "password" : (fe?.idp ?? "access");
-    const who = await d.kernel.who({ host, idp, ...(sessions ? { session } : { email: fe?.email ?? "" }) });
+    const q = { host, ...(sessions ? { session } : { email: fe?.email ?? "" }) };
+    if (mine) {
+      const m = await d.kernel.mine(q);
+      if ("status" in m) {
+        log({ msg: "denied", host, why: m.why });
+        return m.status === 401 && sessions ? toSignIn(true) : no(m.status, m.why);
+      }
+      // One page, read only: nothing else lives here, and the gate's own /.aidenhq paths are an app host's.
+      return !read || upgrade || norm.pathname !== "/" ? no(404, "not found") : { mine: m };
+    }
+    const who = await d.kernel.who({ ...q, idp });
     if ("status" in who) {
       log({ msg: "denied", host, why: who.why });
       if (who.status === 401 && sessions) return toSignIn(true);
@@ -303,10 +324,11 @@ export function createGate(d: GateDeps): Server {
       // Caddy's on-demand TLS asks before ordering a certificate: only for a host the table names.
       const domain = (new URL(`http://gate${req.url}`).searchParams.get("domain") ?? "").toLowerCase();
       const t = await d.kernel.table();
-      return Object.hasOwn(t.hosts, domain) ? plain(res, 200, "ok") : plain(res, 404, "not found");
+      return Object.hasOwn(t.hosts, domain) || t.my_apps?.host === domain ? plain(res, 200, "ok") : plain(res, 404, "not found");
     }
     const a = await authorize(req, false);
     if ("refuse" in a) return answer(res, a.refuse);
+    if ("mine" in a) return void res.writeHead(200, PAGE).end(req.method === "HEAD" ? undefined : myAppsPage(a.mine));
     if ("handoff" in a) return handoff(req, res, a.handoff);
     if ("signOut" in a) return signOut(req, res, a.signOut);
     if ("intake" in a) return intake(req, res, a.intake);

@@ -1,0 +1,16 @@
+[Unit]
+Description=AidenHQ kernel updates: installed linux* packages from the distro's -updates pocket, then prune superseded kernels
+# The package mirrors must be reachable (a failed refresh skips the day's install); the timer's next run retries.
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Installed by ops/vm/setup.sh from the applied checkout: root's own copy, never the instance user's tree.
+ExecStart=/usr/local/sbin/aidenhq-kernel-updates
+# apt lists, an unpack of a kernel image and the initramfs rebuild take minutes; systemd's 90 s default would kill it mid-run.
+TimeoutStartSec=45min
+# Package state, /boot and /var/lib/apt are this run's job: the unit names no sandbox that would keep it from them.
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Nice=10
+IOSchedulingClass=idle

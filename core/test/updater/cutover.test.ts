@@ -2,10 +2,11 @@
 // the state a real host would (units enabled and running, the freeze marker, the warehouse's read-only default, the vault),
 // so each test checks where the host ends, not only which calls ran.
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { checkedProblems, DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
+import { bundledManifests, connectionsPlan, modulesDir } from "../../src/cutover/index.ts";
 import { TARGET, h, memFs } from "./world.ts";
 
 const ROOT = "/home/owner/aidenhq";
@@ -81,6 +82,7 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     units: () => call("legacy.units", () => L.units.filter((u) => u.present).map(({ present: _p, ...u }) => u)),
     containers: () => call("legacy.containers", live),
     appHost: () => call("legacy.appHost", () => ({ secrets: [], volumes: [] })),
+    connectionFacts: () => call("legacy.connectionFacts", () => ({ files: [], endpoints: {} })),
     sizes: () => call("legacy.sizes", () => ({ warehouse: 10e9, paperclip: 1e9, data: 5e9, logs: 2e9, volumes: 0 })),
     mounts: async () => ({ root: ROOT, uid: 1000, gid: 1000, instance: null, logs: null, data: null, notes: null }),
     retireServe: async () => undefined,
@@ -144,6 +146,9 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     connections: () => call("core.connections", () => undefined),
     stage: () => call("core.stage", () => undefined),
     legacyVault: () => call("core.legacyVault", () => undefined),
+    carryAdapters: () => call("core.carryAdapters", () => []),
+    mintGrafanaToken: () => call("core.mintGrafanaToken", () => "grafana: skipped"),
+    connectionsPlan: () => call("core.connectionsPlan", () => []),
     unstage: () => call("core.unstage", () => undefined),
     exposure: () => call("core.exposure", () => undefined),
     disk: () => call("core.disk", () => ({ free: 500e9, total: 1000e9, dev: 1 })),
@@ -213,7 +218,7 @@ function setup(w = world()) {
 }
 const opts = { release: TARGET, manifestSha256: h("9"), owner: "owner@example.com" };
 // The calls `checked` and the dry run make that only read.
-const READS = /^(legacy\.(containers|unitNames|sizes|status|warehouseReadOnly|appHost)|core\.(disk|dockerDisk|installed|layoutMark|appsPlan))$/;
+const READS = /^(legacy\.(containers|unitNames|sizes|status|warehouseReadOnly|appHost|connectionFacts)|core\.(disk|dockerDisk|installed|layoutMark|appsPlan|connectionsPlan))$/;
 const PHASES_BEFORE = ["installed", "precopied", "frozen", "imported", "ingress_stopped", "verified"] as const;
 // The call each phase makes that a test fails to force a rollback from that phase.
 const FAIL_IN: Record<(typeof PHASES_BEFORE)[number], string> = {
@@ -573,6 +578,44 @@ describe("cutover", () => {
     expect(await cutoverDryRun({ ...t.deps(), say }, ROOT, TARGET)).toEqual([expect.stringContaining("aidenhq-mystery.service")]);
   });
 
+  test("--dry-run lists the adapters' sessions and every sign-in, key and address legacy held as carried, none as to reconnect", async () => {
+    const t = setup();
+    // The release as it ships: the adapters its pins name, on images it pins.
+    const pins = JSON.parse(readFileSync(new URL("../../release-pins.json", import.meta.url), "utf8")) as { foreign: Record<string, unknown> };
+    const release = { ...TARGET, images: { ...TARGET.images, "telegram-adapter": `ghcr.io/aiden-hq/aidenhq-telegram-adapter@sha256:${h("a")}`, "whatsapp-adapter": `ghcr.io/aiden-hq/aidenhq-whatsapp-adapter@sha256:${h("b")}` }, foreign: pins.foreign };
+    // A legacy install that ran Telegram and WhatsApp, a hosted Primer, a ClickHouse and a Jira at addresses of their own.
+    const root = mkdtempSync(join(tmpdir(), "legacy-root-"));
+    for (const d of ["modules/telegram/telegram-live/tdlib", "modules/whatsapp/whatsapp-live/wa"]) mkdirSync(join(root, "data", d), { recursive: true });
+    const facts = {
+      files: ["grafana_admin_password", "telegram_api_hash", "telegram_api_id", "telegram_tdlib_key", "primer_mcp_url", "modules/primer/token.json", "modules/connections/clickhouse/token.json", "modules/connections/jira/token.json"],
+      endpoints: {
+        "modules/primer/token.json": "https://primer.example.com/mcp",
+        "modules/connections/clickhouse/token.json": "https://eu.mcp.clickhouse.cloud/mcp",
+        "modules/connections/jira/token.json": "https://mcp.atlassian.com/v1/sse",
+      },
+    };
+    const said: string[] = [];
+    const d = t.deps();
+    const manifests = bundledManifests(modulesDir({})).manifests;
+    const deps = {
+      ...d,
+      say: (l: string) => void said.push(l),
+      legacy: { ...d.legacy, connectionFacts: async () => facts, mounts: async () => ({ root, uid: 1000, gid: 1000, instance: null, logs: null, data: null, notes: null }) },
+      core: { ...d.core, connectionsPlan: async () => connectionsPlan(manifests, facts) },
+    };
+    expect(await cutoverDryRun(deps, root, release)).toEqual([]);
+    const text = said.join("\n");
+    expect(said).toContain("dry run: telegram (adapter): carries its session (tdlib) into the adapter's volume; key telegram_tdlib_key; secrets telegram_api_id, telegram_api_hash");
+    expect(said).toContain("dry run: whatsapp (adapter): carries its session (wa) into the adapter's volume");
+    expect(said).toContain("dry run: connection primer (module primer): carries its sign-in; its address https://primer.example.com/mcp is saved as setting primer_mcp_url");
+    expect(said).toContain("dry run: connection clickhouse (module clickhouse): carries its sign-in; its address https://eu.mcp.clickhouse.cloud/mcp is saved as setting clickhouse_mcp_url");
+    expect(said).toContain("dry run: connection jira (module jira): carries its sign-in; its address https://mcp.atlassian.com/v1/sse is saved as setting atlassian_mcp_url");
+    expect(said).toContain("dry run: grafana: legacy's database is not carried; once the release has placed monitoring's Grafana, a Viewer service-account token is minted through its API with the admin password (carried) and stored in the vault (grafana_service_account_token)");
+    expect(text).not.toContain("reconnect");
+    expect(text).not.toContain("Not carried");
+    expect(said.filter((l) => l.startsWith("dry run: connection ")).join("\n")).not.toContain("not carried");
+  });
+
   test("no secret reaches the state file, the alerts or the call log", async () => {
     const t = setup();
     await cutover(t.deps(), ROOT, opts);
@@ -615,6 +658,14 @@ describe("legacy units", () => {
     for (const k of KEPT_UNITS) expect(LEGACY_UNITS).not.toContain(k);
     expect(unknownUnits([...KEPT_UNITS, "aidenhq-ci-runner@4.service", "aidenhq-apply-1733.service", "aidenhq-apply-recover.service"])).toEqual([]);
     expect(unknownUnits(["aidenhq-graduation-core.service"])).toEqual(["aidenhq-graduation-core.service"]);
+  });
+
+  test("a host's kernel updates are kept: setup installs them, so checked must not refuse them as unknown units", () => {
+    // `checked` refuses a host holding an aidenhq* unit neither table names, so a missing entry would block the migration.
+    for (const n of ["aidenhq-kernel-updates.service", "aidenhq-kernel-updates.timer"]) {
+      expect(KEPT_UNITS).toContain(n);
+      expect(LEGACY_UNITS).not.toContain(n);
+    }
   });
 });
 
