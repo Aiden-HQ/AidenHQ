@@ -13,6 +13,8 @@ function fakeStore(upsertFailures: unknown[] = []) {
   const clock = { t: 0 }; // what a save is stamped with (the real store uses the database's now())
   const writes: { table: string; row: Record<string, any>; baseline: boolean }[] = [];
   const gaps: { source: string; scope: string; why: string }[] = [];
+  // The message rows the store holds as tombstones: what `writeMessage` reads before it writes a non-deleted row.
+  const tombstones = new Set<string>();
   const runs: { source: string; scope: string; rows: number; finished: boolean }[] = [];
   const store = {
     migrate: async () => undefined,
@@ -43,15 +45,21 @@ function fakeStore(upsertFailures: unknown[] = []) {
     pool: {
       query: async (sql: string, params?: unknown[]) => {
         const s = String(sql);
-        if (!s.includes("FROM src_slack.message") || !s.includes("thread_ts IS NULL") || !params) return { rows: [] };
+        if (!s.includes("FROM src_slack.message") || !params) return { rows: [] };
         const named = (col: string) => Number(new RegExp(`${col} = \\$(\\d+)`).exec(s)?.[1] ?? 0);
         const team = params[named("team_id") - 1];
         const channel = params[named("channel_id") - 1];
+        // The tombstone check `writeMessage` makes before a live or history write of a non-deleted row.
+        if (s.includes(" AND deleted")) {
+          const ts = params[named("ts") - 1];
+          return { rows: tombstones.has(`${team}/${channel}/${ts}`) ? [{ "?column?": 1 }] : [], rowCount: tombstones.has(`${team}/${channel}/${ts}`) ? 1 : 0 };
+        }
+        if (!s.includes("thread_ts IS NULL")) return { rows: [] };
         return { rows: (store as any).parents.filter((r: any) => r.team_id === team && r.channel_id === channel) };
       },
     },
   };
-  return { store: store as unknown as SourceStore, writes, scopes, clock, gaps, runs };
+  return { store: store as unknown as SourceStore, writes, scopes, clock, gaps, runs, tombstones };
 }
 
 describe("src_slack", () => {
@@ -641,6 +649,54 @@ describe("src_slack", () => {
         { table: "message", row: { team_id: "T1", channel_id: "C1", ts: "1000.0", deleted: true, text: null } },
         { table: "message", row: { team_id: "T1", channel_id: "C1", ts: "2000.0", text: "after" } },
       ]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("a held edit does not revive a message the reconcile tombstoned while it waited", async () => {
+    const refused = Object.assign(new Error("warehouse unreachable (EAI_AGAIN); next probe in 60 s"), { code: "EAI_AGAIN" });
+    const { store, writes, tombstones } = fakeStore([refused]);
+    const log = { warn: () => undefined } as never;
+    const tee = slackTee(store, log, async () => A);
+    await ready(store, A);
+    jest.useFakeTimers();
+    try {
+      // An edit is refused and held; meanwhile the gap sync's reconcile tombstones the same message (a delete it saw instead).
+      tee({ team_id: "T1", event: { type: "message", subtype: "message_changed", channel: "C1", channel_type: "channel", message: { ts: "3000.0", text: "edited", user: "U1" } } });
+      const settle = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
+      await settle();
+      tombstones.add("T1/C1/3000.0");
+      jest.advanceTimersByTime(60_000);
+      await settle();
+      // The retry sees the tombstone and leaves it: Slack never undeletes, so the edited text is not written back.
+      expect(writes).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("an event arriving over the full backlog still nudges a held write, so a recovered store drains it", async () => {
+    const refused = Object.assign(new Error("warehouse unreachable (ECONNREFUSED); next probe in 60 s"), { code: "ECONNREFUSED" });
+    const { store, writes } = fakeStore([refused]);
+    const log = { warn: () => undefined } as never;
+    const tee = slackTee(store, log, async () => A);
+    await ready(store, A);
+    jest.useFakeTimers();
+    try {
+      const ev = (i: number) => ({ team_id: "T1", event: { type: "message", channel: "C1", channel_type: "channel", ts: `${5000 + i}.0`, text: `m${i}`, user: "U1" } });
+      const settle = async () => { for (let i = 0; i < 80_000; i++) await Promise.resolve(); };
+      // 5000 events fill MAX_PENDING; the first is refused and held, the other 4999 wait on the chain behind it.
+      for (let i = 0; i < 5000; i++) tee(ev(i));
+      await settle();
+      expect(writes).toEqual([]); // still refusing: the held write waits on the clock
+      // The 5001st meets a full backlog and is dropped, but its arrival still nudges the held write: the store answers now.
+      tee(ev(5000));
+      await settle();
+      // The wake retried the held write without the 60 s probe, so the queued events drained behind it.
+      expect(writes).toHaveLength(5000);
+      expect(writes[0]).toMatchObject({ row: { ts: "5000.0" } });
+      expect(writes.at(-1)).toMatchObject({ row: { ts: "9999.0" } });
     } finally {
       jest.useRealTimers();
     }

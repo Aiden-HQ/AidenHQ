@@ -130,10 +130,11 @@ export function eventWrite(body: unknown, team: Team): { table: Table; row: Row 
   return messageWrite(team, channel, m, type, mayBeDirect);
 }
 
-/** Writes one message row; a tombstone also blanks the message's earlier revisions in the change log, so deleted content stays readable nowhere. */
-async function writeMessage(store: SourceStore, t: Table, row: Row, baseline: boolean, history = false): Promise<"new" | "changed" | "same"> {
-  // A history read can be older than a delete the live feed already recorded; Slack never undeletes, so it never revives the row.
-  if (history && !row.deleted && (await store.pool.query(`SELECT 1 FROM src_slack.message WHERE team_id = $1 AND channel_id = $2 AND ts = $3 AND deleted`, [row.team_id, row.channel_id, row.ts])).rowCount) return "same";
+/** Writes one message row; a tombstone also blanks the message's earlier revisions in the change log, so deleted content stays readable nowhere.
+ * `mayPrecedeDelete` marks a write read or held before a delete the store may since have recorded: Slack never undeletes, so it never revives the row. */
+async function writeMessage(store: SourceStore, t: Table, row: Row, baseline: boolean, mayPrecedeDelete = false): Promise<"new" | "changed" | "same"> {
+  // A history read or a retried live event can be older than a delete already recorded (by the live feed or the gap sync's reconcile); the tombstone wins.
+  if (mayPrecedeDelete && !row.deleted && (await store.pool.query(`SELECT 1 FROM src_slack.message WHERE team_id = $1 AND channel_id = $2 AND ts = $3 AND deleted`, [row.team_id, row.channel_id, row.ts])).rowCount) return "same";
   const r = await store.upsert(t, row, { baseline });
   if (row.deleted)
     await store.pool.query(`UPDATE src_slack.change SET old_value = NULL, new_value = NULL WHERE entity = 'message' AND entity_id = $1 AND field = 'text' AND (old_value IS NOT NULL OR new_value IS NOT NULL)`, [`${row.team_id}/${row.channel_id}/${row.ts}`]);
@@ -249,7 +250,7 @@ export function slackTee(store: SourceStore, log: Logger, bot: () => Promise<Tea
     timer.unref?.();
     wake = done;
   });
-  const write = async (body: unknown) => {
+  const write = async (body: unknown, held = false) => {
     const team = await bot();
     if (!team) return warn("src_slack: the bot's workspace isn't known yet; the gap sync fills it in");
     // The bot's workspace is what a live row needs; only a store still to migrate asks slack-mcp for the legacy home, so a ready store never waits on a relay round trip. A relay that can't answer leaves the home unnamed rather than the event unwritten.
@@ -257,23 +258,27 @@ export function slackTee(store: SourceStore, log: Logger, bot: () => Promise<Tea
     if (!isReady(store)) await ready(store, await legacy().catch(() => undefined));
     if (rec(body)?.team_id !== team.team) return warn("src_slack: a live event not of the bot's workspace; the gap sync fills it in");
     const w = eventWrite(body, team);
-    if (w) await writeMessage(store, w.table, w.row, false);
+    // A held event was read before the backoff: the gap sync's reconcile may have tombstoned the message meanwhile, so it must not revive it.
+    if (w) await writeMessage(store, w.table, w.row, false, held);
   };
   return (body) => {
     try {
       if (rec(rec(body)?.event)?.type !== "message") return;
+      // Even an event the full queue can't take nudges a held write: the backlog may have drained by now.
+      wake?.();
       if (pending >= MAX_PENDING) return warn("src_slack backlog full; dropping events (the gap sync fills them in)");
       pending++;
-      wake?.(); // a steady event stream retries a held write without waiting for the probe
       chain = chain
         .then(async () => {
+          let held = false;
           for (;;) {
             try {
-              return await write(body);
+              return await write(body, held);
             } catch (err) {
               const code = connectCode(err);
               if (!code) return warn("src_slack write failed (the gap sync fills it in)", err);
               warn(`src_slack warehouse unreachable (${code}); holding the event for its next probe`, err);
+              held = true;
               await backoff();
             }
           }
