@@ -512,7 +512,20 @@ function mapContributes(L: Obj, conns: Obj, moduleName: string, f: Findings, out
       out.signins = mapSignins(items, conns, moduleName, f);
     } else if (key === "board.setup_flows") out.setup_flows = mapSetupFlows(items, f);
     else if (key === "board.pages") {
-      out.pages = Object.fromEntries(items.flatMap((p, i) => (isObj(p) ? [[str(p.id) ?? `page-${i}`, Object.fromEntries(Object.entries(p).filter(([k]) => k !== "id"))]] : [])));
+      out.pages = Object.fromEntries(
+        items.flatMap((p, i) => {
+          if (!isObj(p)) return [];
+          const id = str(p.id) ?? `page-${i}`;
+          const entry: Obj = { ...Object.fromEntries(Object.entries(p).filter(([k]) => k !== "id")) };
+          // A page the manifest schema accepts names its icon and its place in the sidebar.
+          for (const [k, v] of [["icon", "list"], ["order", (i + 1) * 10]] as const) {
+            if (entry[k] !== undefined) continue;
+            entry[k] = v;
+            f.note(["contributes", key, i], `page ${id} had no ${k}: ${String(v)} is its ${k}`, `set the page's ${k} in pages.${id}`);
+          }
+          return [[id, entry]];
+        }),
+      );
     } else if (key === "warehouse.sources") {
       f.note(["contributes", key], "a warehouse source is declared as a source now (phase 4)", `declare ${items.map((s) => (isObj(s) ? str(s.schema) : undefined)).filter(Boolean).join(", ")} under sources: with its tables and scopes`);
     } else {
