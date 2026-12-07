@@ -90,3 +90,21 @@ test("legacy state imports and re-imports idempotently", async () => {
   await run(h, mini.root);
   expect(await state(h)).toEqual(after);
 });
+
+test("a draft kept on a revision after a failed vault write is carried to its meeting", async () => {
+  h = await meetingsWorld();
+  const mini = buildLegacyMini({ stores: [MEETINGS_DB] });
+  close = () => mini.close();
+  const ins = (table: string, row: Record<string, string | number | null>) => mini.insert(MEETINGS_DB, table, row);
+  ins("drive_registrations", { file_id: "doc-9", revision: "r1", content: TEXT, updated_at: at });
+  // The envelope holds the extraction as a JSON string, as the legacy migration kept it.
+  ins("sources", {
+    id: "s9", source_type: "google_drive", external_id: "doc-9", content_hash: sha(TEXT), revision: 1, modified_at: at, first_seen_at: at, status: "matched",
+    metadata_json: JSON.stringify({ filename: "Retry", drive: { version: "r1" }, pending_extraction: { extraction: JSON.stringify(EXTRACTION), hash: "h" } }),
+  });
+  ins("meetings", { id: "m9", calendar_provider: "google", calendar_event_id: "evt-9", title: "Retry", start_at: at, end_at: at, attendees_json: "[]", match_status: "matched", created_at: at, updated_at: at });
+  ins("meeting_sources", { meeting_id: "m9", source_id: "s9", linked_at: at, link_method: "auto" });
+  expect(await legacyInvoke(h, "meetings", mini.root, [MEETINGS_DB])).toMatchObject({ ok: true });
+  const [m] = await store(h, "select extraction->>'summary' as summary, note from mod_meetings.meetings where id = 'evt-9'");
+  expect(m).toEqual({ summary: "Budget agreed.", note: null });
+});
