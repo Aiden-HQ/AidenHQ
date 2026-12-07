@@ -65,7 +65,7 @@ const PcRun = z.object({
   stderr_excerpt: z.string().nullable(),
   usage_json: z.unknown(),
   // An issue-recovery run names its task only in its context.
-  context_snapshot: z.object({ issueId: z.string().optional() }).loose().nullable(),
+  context_snapshot: z.object({ issueId: z.string().nullish() }).loose().nullable(),
 });
 
 /** The first day the import carries: 30 days before the first `final` stage began, so every stage and verification agree. */

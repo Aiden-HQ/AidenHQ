@@ -33,7 +33,7 @@ describe("run history and the vault map", () => {
     const { pc } = open;
     await open.owner.pool.query(`create table cutover_pc.heartbeat_runs (id uuid primary key, agent_id uuid, issue_id uuid, status text, started_at timestamptz, finished_at timestamptz, created_at timestamptz, error text, stdout_excerpt text, stderr_excerpt text, usage_json jsonb, context_snapshot jsonb)`);
     // An issue-recovery run names its task only in its context.
-    await open.owner.pool.query("insert into cutover_pc.heartbeat_runs values (gen_random_uuid(), $1, null, 'failed', now() - interval '2 hours', now() - interval '1 hour', now() - interval '2 hours', 'boom', 'said this', null, null, $3), (gen_random_uuid(), $1, $2, 'running', now(), null, now(), null, null, null, null, null)", [pc.eng, pc.issue, JSON.stringify({ issueId: pc.issue })]);
+    await open.owner.pool.query("insert into cutover_pc.heartbeat_runs values (gen_random_uuid(), $1, null, 'failed', now() - interval '2 hours', now() - interval '1 hour', now() - interval '2 hours', 'boom', 'said this', null, null, $3), (gen_random_uuid(), $1, $2, 'running', now(), null, now(), null, null, null, null, null), (gen_random_uuid(), $1, null, 'succeeded', now() - interval '3 hours', now() - interval '3 hours', now() - interval '3 hours', null, null, null, null, $4)", [pc.eng, pc.issue, JSON.stringify({ issueId: pc.issue }), JSON.stringify({ issueId: null })]);
     await importLegacy(open.w.core.store, open.owner, open.src, "tail", { now: () => new Date(), settings: createSettings(open.w.core.store, NO_MODULES), only: ["runs"] });
     const runs = await open.q("select state, why from core.attempts where id like 'import-pc-%'");
     expect(runs).toEqual([{ state: "failed", why: "boom" }]);
