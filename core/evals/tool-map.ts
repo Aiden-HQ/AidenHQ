@@ -354,7 +354,7 @@ export function coverage(tape: readonly { tool: string; args: unknown }[]): { co
 }
 
 // The core tools that ask or tell the owner, or change what the agents know of them: a side effect as an external write is.
-const OWNER_ASKS = new Set(["notify", "ask", "app_request_from_owner", "record_decision", "change_settings"]);
+const OWNER_ASKS = new Set(["notify", "ask", "record_decision", "change_settings"]);
 const argsOf = (args: unknown): unknown => {
   if (typeof args !== "string") return args;
   try {

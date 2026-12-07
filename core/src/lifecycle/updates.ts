@@ -127,8 +127,12 @@ export function retryRefusedUpdate(d: Deps): (manifestSha256?: string) => Promis
 
 type Refused = { release: string; manifestSha256: string; reason: string; at: Date };
 /** The update loop's owner entry points for the Board: Update now, Retry, and the refusal Retry offers. */
-export function ownerUpdates(d: Deps): { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<Refused | undefined> } {
+export function ownerUpdates(d: Deps): { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<Refused | undefined>; status(): Promise<{ running: string | null; available: { release: string; notes: string[] } | null; phase: string; settled: boolean; error: string | null }> } {
   return {
+    status: async () => {
+      const s = await d.client.state();
+      return { running: s.running, available: s.available ? { release: s.available.release, notes: s.available.notes } : null, phase: s.phase, settled: s.phase === "good" || s.phase === "none" || s.phase.startsWith("failed"), error: s.last_run.error ?? null };
+    },
     updateNow: () => createUpdateLoop(loopDeps(d)).updateNow(),
     retryRefused: (manifestSha256?: string) => createUpdateLoop(loopDeps(d)).retryRefused(manifestSha256),
     refused: () => refusedUpdate(d),

@@ -4,9 +4,9 @@ import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type Wo
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
-import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, stop, stopRun, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, stop, stopRun, type Plan, type W } from "../work/index.ts";
 import {
-  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
+  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskEdit, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   ChatsPage, ChatSettle, ChatSettled, NewChat, NewChatOut, SideChat, SideChatAsk, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
   AgentMemory, AgentStop, AgentStopped, ConnectionAccess, ModuleContents, Scorecard, Teammates, TeammateStarted,
 } from "./contract.ts";
@@ -260,6 +260,20 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
             ...(i.since !== undefined ? { since: i.since } : {}),
           };
           return plan(w(tx, ctx.ws), t.id, b, o.by);
+        }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/tasks/:id/edit",
+      auth: "session",
+      input: TaskEdit,
+      output: Ok,
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const t = await taskIn(tx, ctx.ws, ctx.params.id);
+          if (!t) return notFound("task");
+          const i = ctx.input;
+          return edit(w(tx, ctx.ws), t.id, { ...(i.title !== undefined ? { title: i.title } : {}), ...(i.description !== undefined ? { body: i.description } : {}), ...(i.project !== undefined ? { project: i.project } : {}), ...(i.executor !== undefined ? { executor: i.executor } : {}) }, o.by);
         }),
     }),
     route({

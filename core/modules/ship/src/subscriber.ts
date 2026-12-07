@@ -14,7 +14,7 @@ import { deliverOnce, z } from "@aidenhq/core-sdk";
 import { repairConflict } from "./repair.ts";
 import { ASSIGN, carryVerify, carryWhy, DISMISS, isMember, MERGE, NOTE, readFacts, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
-import { decide, statusLine, wantedAll, type Ask, type Book, type Decision, type Fix } from "./round.ts";
+import { decide, HELD, PAUSED, statusLine, wantedAll, type Ask, type Book, type Decision, type Fix } from "./round.ts";
 import { effective, type Settings } from "./settings.ts";
 
 export type Query = HostApi["db"]["query"];
@@ -113,7 +113,7 @@ async function adopt(q: Query, e: Ev, n: number, via: string, by: string | null,
   await q(
     `insert into adoptions (repo, number, state, via, head, handed_by, author, fork, can_modify, head_repo) values ($1, $2, 'active', $3, $4, $5, $6, $7, $8, $9)
      on conflict (repo, number) do update set state = 'active', via = excluded.via, handed_by = excluded.handed_by, generation = adoptions.generation + 1, head = excluded.head, regen = false, carry_head = null, held_for = null,
-       wakes = 0, rounds = 0, merge_asked = null, held_why = null, held_kind = null, at = now(), fork = excluded.fork or adoptions.fork,
+       wakes = 0, rounds = 0, merge_asked = null, held_why = null, held_kind = null, said = null, at = now(), fork = excluded.fork or adoptions.fork,
        can_modify = excluded.can_modify, head_repo = coalesce(excluded.head_repo, adoptions.head_repo), author = coalesce(excluded.author, adoptions.author)`,
     [e.repo.toLowerCase(), n, via, e.data.head ?? "", by, author, pr?.fork === true, pr?.fork === true && pr.canModify, pr?.fork ? pr.headRepo : null],
   );  // A new hand-off tries again each code-made write a hold may have come from (one that did not land); the head's one re-run stays spent.
@@ -399,7 +399,9 @@ function askEffect(e: Ev, n: number, f: Facts, d: Extract<Decision, { kind: "ask
  *  here, so an unchanged status posts nothing, and nothing is ever edited); a fleet PR only a hold. */
 async function note(q: Query, e: Ev, n: number, r: Row, d: Decision | { kind: "stopped" }): Promise<Effect[]> {
   if (!member(r) && d.kind !== "hold") return [];
-  const line = statusLine(d) ?? (r.said === null && member(r) ? statusLine({ kind: "adopted" }) : undefined);
+  // The hand-off line once, and again only when Ship works a PR it had said was held or paused.
+  const resumed = r.said === null || r.said === PAUSED || r.said.startsWith(HELD);
+  const line = statusLine(d) ?? (resumed && member(r) ? statusLine({ kind: "adopted" }) : undefined);
   if (!line || line === r.said) return [];
   await q("update adoptions set said = $3 where repo = $1 and number = $2", [e.repo.toLowerCase(), n, line]);
   return [call(e.position, NOTE, { repo: e.repo, number: n, marker: STATUS_MARKER, body: line })];

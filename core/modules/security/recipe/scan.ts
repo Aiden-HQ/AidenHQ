@@ -8,6 +8,7 @@ import { writeFileSync } from "node:fs";
 import { promisify } from "node:util";
 import { readSbomBatch, type Batch } from "./batch.ts";
 import { mergeRow, parseGrype, type Finding } from "./grype.ts";
+import { grypeScan } from "./grype-run.ts";
 import { fetchFeed, parseFeed, type Briefing } from "./zerowire.ts";
 
 const run = promisify(execFile);
@@ -76,10 +77,9 @@ async function main(): Promise<void> {
       console.error(`zero wire pass failed: ${message(err)}`);
       return [];
     });
-    const grype = async (file: string, timeoutMs: number): Promise<unknown> => {
-      const { stdout } = await run("grype", [`sbom:${file}`, "-o", "json", "-q"], { env, timeout: timeoutMs, maxBuffer: 512 * 1024 * 1024 });
-      return JSON.parse(stdout);
-    };
+    // No -q: grype logs its own errors to stderr only while logging is on, and a failure is told from them; the report is stdout.
+    const exec = async (file: string, timeoutMs: number): Promise<string> => (await run("grype", [`sbom:${file}`, "-o", "json"], { env, timeout: timeoutMs, maxBuffer: 512 * 1024 * 1024 })).stdout;
+    const grype = (file: string, timeoutMs: number): Promise<unknown> => grypeScan(file, timeoutMs, exec);
     writeFileSync(process.env.OUT_FILE ?? "/aidenhq-out/result.json", JSON.stringify(await scanBatch(batch, { grype, now: Date.now }, { briefings, startedAt })));
   } finally {
     batch.close?.();
