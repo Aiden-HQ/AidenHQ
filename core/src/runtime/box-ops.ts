@@ -5,6 +5,7 @@ import type { ModuleHost, Vault } from "../modhost/index.ts";
 import { authorize, type LimitsOf } from "../policy/index.ts";
 import type { JobPort } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
+import { attach } from "../work/index.ts";
 import type { BoxAppSessions } from "./app-sessions.ts";
 
 // A module's box ops (legacy's job tools): a session's box asks its module for something bound to the work it runs, such as
@@ -20,6 +21,7 @@ import type { BoxAppSessions } from "./app-sessions.ts";
 //                           login's own site; no field the owner's panel hides (a password, a key, a TOTP seed) ever reaches the
 //                           box, a log or a row, and module code never holds the entry. The module is asked again before the
 //                           state leaves.
+//   attach + grant          files onto the asking attempt's own task (the module's bytes, never the model's), under `grant`.
 //   app_session             a read-only member session at one of the apps for this box (app-sessions.ts), when the attempt's
 //                           agent may look at apps with app_view: the box gets only the session's cookie, and the module is
 //                           asked again every half minute while it is used.
@@ -27,6 +29,8 @@ import type { BoxAppSessions } from "./app-sessions.ts";
 const OP_MS = 20_000;
 const MAP_KEY = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 const SIGNIN_RESULT_MAX = 2 * 1024 * 1024;
+// What one attach may put on a task (the Board's own upload limit).
+const ATTACH_MAX = 25 * 1024 * 1024;
 // The computer image's own sign-in program and the most it may take (Chrome's start and a two-step login).
 const SIGNIN = { command: ["node", "/opt/aidenhq/ui-review/main.ts", "login", "job"], timeoutMs: 180_000 };
 const Grant = z.strictObject({ connection: z.string().min(1).max(100), tool: z.string().min(1).max(100) });
@@ -34,6 +38,10 @@ const Answer = z.union([
   z.strictObject({ refused: z.string().min(1).max(500) }),
   z.strictObject({ answer: z.record(z.string(), z.unknown()), grant: Grant.optional() }),
   z.strictObject({ signin: z.strictObject({ secret: z.string().min(1).max(100), key: z.string().regex(MAP_KEY) }) }),
+  z.strictObject({
+    attach: z.array(z.strictObject({ name: z.string().min(1).max(200), mime: z.string().regex(/^[a-z]+\/[a-z0-9.+-]+$/), data: z.string().min(1) })).min(1).max(20),
+    grant: Grant,
+  }),
   z.strictObject({ app_session: z.strictObject({ app: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/) }) }),
 ]);
 // What a sign-in job writes: Playwright's storage state and where the login page was, or a reason it gives itself.
@@ -90,6 +98,19 @@ export function bindBoxOps(host: ModuleHost, vault: Vault, store: Store, limits:
       if (!Object.hasOwn(m.manifest.connections ?? {}, grant.connection)) return no(502, `${module} named a grant outside its own connections`);
       const r = await held(ref, [grant], async () => ({ status: 200, body: a.answer }));
       return r;
+    }
+    if ("attach" in a) {
+      // Onto the asking attempt's own task, under the module's grant: the box gets the attachment ids, never the bytes again.
+      const { grant, attach: files } = a;
+      if (!Object.hasOwn(m.manifest.connections ?? {}, grant.connection)) return no(502, `${module} named a grant outside its own connections`);
+      const bytes = files.map((f) => Buffer.from(f.data, "base64"));
+      if (bytes.some((b) => !b.length) || bytes.reduce((n, b) => n + b.length, 0) > ATTACH_MAX) return no(413, "attach 1 byte to 25 MB in one call");
+      return held(ref, [grant], async (tx) => {
+        const by = { kind: "agent" as const, agent: ref.agent, attempt: ref.attempt };
+        const attached = [];
+        for (const [i, f] of files.entries()) attached.push({ name: f.name, id: await attach({ tx, ws: ref.ws }, ref.task, { name: f.name, mime: f.mime, bytes: bytes[i] ?? Buffer.alloc(0), by }) });
+        return { status: 200, body: { attached } };
+      });
     }
     if ("app_session" in a) {
       const s = d.appSessions;

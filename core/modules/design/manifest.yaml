@@ -22,6 +22,7 @@ connections:
       write:
         - design_run_start
         - design_evidence_put
+        - design_evidence_attach
         - design_run_finish
         - design_issue_note
         - design_pass_start
@@ -41,6 +42,8 @@ connections:
         none: asks for a pass of a configured app; the task it files stays in the workspace
       design_evidence_put:
         none: stores a run's evidence files in Design's own store; nothing leaves the workspace
+      design_evidence_attach:
+        none: attaches a run's files to the agent's own task; nothing leaves the workspace
       design_run_finish:
         none: records a run's report in Design's own store; nothing leaves the workspace
       design_issue_note:
@@ -146,6 +149,7 @@ agents:
       design:
         - design_run_start
         - design_evidence_put
+        - design_evidence_attach
         - design_run_finish
         - design_runs
         - design_run

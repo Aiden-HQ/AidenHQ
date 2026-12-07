@@ -16,6 +16,7 @@ const COMMANDS: Record<string, string> = {
   "issue-body": "issue-body <dir> --app <app> --run <id> [--run-url <url>]   (the design issue and one per verified bug, as JSON: marker, title, body)",
   put: "put --run <id> <file>[=<name>]...   (files onto this task's design run: job tool evidence-put, 8 MB per call, a recording alone)",
   get: "get --run <id> --out <dir> <name>...   (a design run's files, an earlier run's too: job tool evidence-get)",
+  attach: "attach --run <id> <name>...   (files already on this task's run, attached to the task: job tool evidence-attach)",
 };
 
 const BUILT: Record<string, () => Promise<(args: string[]) => Promise<number>>> = {
@@ -33,6 +34,7 @@ const BUILT: Record<string, () => Promise<(args: string[]) => Promise<number>>> 
   "issue-body": async () => (await import("./issue.ts")).issueBodyCommand,
   put: async () => (await import("./evidence.ts")).putCommand,
   get: async () => (await import("./evidence.ts")).getCommand,
+  attach: async () => (await import("./evidence.ts")).attachCommand,
 };
 
 function help(): string {

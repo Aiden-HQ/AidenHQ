@@ -570,6 +570,7 @@ test("ui-review put and get move a run's files through the job tools, a big one 
   const t = await jobTools((op, b) => {
     if (op === "evidence-put") { for (const f of b.files as { name: string; data: string }[]) store.set(f.name, Buffer.from(f.data, "base64")); return { status: 200, body: { stored: (b.files as unknown[]).length } }; }
     const all = store.get(String(b.name));
+    if (op === "evidence-attach") return { status: 200, body: { attached: (b.names as string[]).map((name) => ({ name, id: "f-1" })) } };
     if (op !== "evidence-get" || !all) return { status: 403, body: { error: `run ${String(b.run)} has no ${String(b.name)}` } };
     return { status: 200, body: { data: all.subarray(Number(b.offset), Number(b.offset) + Number(b.length)).toString("base64"), type: "application/json", size: all.length } };
   });
@@ -589,6 +590,9 @@ test("ui-review put and get move a run's files through the job tools, a big one 
     assert.ok(readFileSync(join(back, "queue.json")).equals(queue));
     assert.ok(queue.length > 600_000 && t.calls.filter((c) => c.op === "evidence-get").length === Math.ceil(queue.length / 600_000));
     assert.equal(await run(["get", "--run", "r-1", "--out", back, "missing.json"]), 1);
+    // attach names files already on the run: only names go out, never their bytes.
+    assert.equal(await run(["attach", "--run", "r-1", "fix-1-before-a.png"]), 0);
+    assert.deepEqual(t.calls.at(-1)?.body, { run: "r-1", names: ["fix-1-before-a.png"] });
     // design_evidence_put takes at most 50 files a call, however small.
     const many = Array.from({ length: 51 }, (_, i) => { const f = join(dir, `s${i}.png`); writeFileSync(f, "x"); return f; });
     assert.deepEqual(batches("r-1", many).map((b) => b.length), [50, 1]);

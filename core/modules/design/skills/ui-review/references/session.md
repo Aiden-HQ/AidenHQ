@@ -13,7 +13,8 @@ Detail of "Your computer" in SKILL.md.
 - **Files to the run.** `ui-review put --run <run> <file>[=<name>]...` puts files on this task's run (the job tool
   `evidence-put`: testing-pass.md step 5): the report's captures, `report.json`, and for a pass with a repo `issues.json`
   (`ui-review issue-body`'s output). `ui-review get --run <run> --out <dir> <name>...` saves a run's files, an earlier run's
-  too (the job tool `evidence-get`). You read them with `design_image`: a .json, .md or .diff file comes back as text, in parts
+  too (the job tool `evidence-get`). `ui-review attach --run <run> <name>...` attaches files already on this task's run to
+  the task itself (`evidence-attach`), for the comment's before|after images. You read them with `design_image`: a .json, .md or .diff file comes back as text, in parts
   of 10,000 bytes, each from the `next` the last part returned.
 - **Sign-in state.** Keep `state.json` and anything of a sign-in outside `/workspace/repo` (in `/workspace/review`), so none
   of it is ever committed.

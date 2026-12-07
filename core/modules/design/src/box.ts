@@ -6,6 +6,8 @@
 //                  kernel hands the box a cookie its relay checks on every request.
 //   evidence-put   design_evidence_put from the box, under that grant: files onto a running run of the same agent and task.
 //   evidence-get   design_image from the box, under that grant, as bytes: any run's file, as the agent's own design_image reads it.
+//   evidence-attach  design_evidence_attach: files of this task's run attached to this task by the kernel (the before|after
+//                  images a pass's comment shows); no image passes through the model.
 // A pass is matched on the kernel's record of the asking attempt: the task this module's subscriber filed for the pass (its
 // marker) whose agent started the pass's run, while it holds the app's slot, at a depth that signs in, from a session on the
 // app's repo that started at its default branch's head.
@@ -16,11 +18,13 @@ import { appsOf } from "./subscriber.ts";
 import { Inputs } from "./tools.ts";
 
 const Body = z.object({ app: z.string().min(1).max(40) });
+const Attach = z.object({ run: z.string().min(1).max(1000), names: z.array(z.string().min(1).max(200)).min(1).max(20) });
 const Get = z.object({ run: z.string().min(1).max(1000), name: z.string().min(1).max(200), offset: z.number().int().min(0), length: z.number().int().min(1).max(1_000_000) });
 type Answer =
   | { refused: string }
   | { answer: Record<string, unknown>; grant: { connection: "design"; tool: string } }
   | { signin: { secret: "ui_logins"; key: string } }
+  | { attach: { name: string; mime: string; data: string }[]; grant: { connection: "design"; tool: string } }
   | { app_session: { app: string } };
 const Input = z.object({ body: z.unknown(), task: z.object({ markers: z.array(z.string()) }), session: z.object({ repo: z.string(), default_base: z.boolean() }), granted: z.array(z.string()) });
 type Given = z.infer<typeof Input>;
@@ -67,6 +71,24 @@ export async function boxOp(op: string, input: unknown, ctx: HostApi): Promise<A
     if (!a.success) return { refused: "send { run, name, offset, length }" };
     try {
       return { answer: await image(ctx.db.query, a.data.run, a.data.name, { offset: a.data.offset, length: a.data.length }, "bytes"), grant: { connection: "design", tool: "design_image" } };
+    } catch (e) {
+      return { refused: e instanceof Error ? e.message.slice(0, 300) : "refused" };
+    }
+  }
+  if (op === "evidence-attach") {
+    if (!holds("design_evidence_attach")) return { refused: "this agent may not attach evidence (design_evidence_attach)" };
+    const a = Attach.safeParse(given.body);
+    if (!a.success) return { refused: "send { run, names }" };
+    const mine = await ctx.db.query("select 1 from runs where id = $1 and task = $2", [a.data.run, ref.task]);
+    if (!mine.rowCount) return { refused: `run ${a.data.run.slice(0, 60)} isn't this task's` };
+    try {
+      const files = [];
+      for (const name of a.data.names) {
+        const f = await image(ctx.db.query, a.data.run, name, undefined, "bytes");
+        if (!("data" in f)) return { refused: `${name.slice(0, 120)} has no bytes` };
+        files.push({ name, mime: f.type, data: f.data });
+      }
+      return { attach: files, grant: { connection: "design", tool: "design_evidence_attach" } };
     } catch (e) {
       return { refused: e instanceof Error ? e.message.slice(0, 300) : "refused" };
     }

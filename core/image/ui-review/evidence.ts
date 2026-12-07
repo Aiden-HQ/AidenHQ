@@ -67,3 +67,15 @@ export async function getCommand(argv: string[]): Promise<number> {
   }
   return failed ? 1 : 0;
 }
+
+/** `ui-review attach`: files already on this task's run, attached to the task itself by the kernel (job tool evidence-attach). */
+export async function attachCommand(argv: string[]): Promise<number> {
+  const { values: v, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { run: { type: "string" } } });
+  if (!v.run || !positionals.length || positionals.some((n) => !NAME.test(n))) { console.error("usage: ui-review attach --run <id> <name>..."); return 2; }
+  try {
+    const got = await boxOp("evidence-attach", { run: v.run, names: positionals }, 120_000);
+    const n = Array.isArray(got.attached) ? got.attached.length : 0;
+    console.log(`${n} file${n === 1 ? "" : "s"} attached to the task`);
+    return 0;
+  } catch (e) { console.error(`ui-review attach: ${(e as Error).message}`); return 1; }
+}

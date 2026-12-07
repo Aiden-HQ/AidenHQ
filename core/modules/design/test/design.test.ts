@@ -365,6 +365,22 @@ test("the box puts its own run's files and reads any run's, as bytes", async () 
   expect(await op(pass, "evidence-get", { run: "r-old", name: "queue.json", offset: 0, length: 600000 })).toEqual({ status: 200, body: { data: "W10=", type: "application/json", size: 2 } });
   expect(await op(pass, "evidence-get", { run: "r-old", name: "nope.json", offset: 0, length: 10 })).toMatchObject({ status: 403 });
   expect(await op(pass, "evidence-get", { run: "r-old" })).toEqual({ status: 403, body: { error: "send { run, name, offset, length }" } });
+  // Attach: a file of this task's run lands on this task, by the kernel; the answer names it and carries none of its bytes.
+  const png = Buffer.from("png-bytes-4e1d").toString("base64");
+  await x.db.owner.pool.query("insert into mod_design.evidence (run, name, data) values ('r-pass', 'fix-1-before.png', $1), ('r-old', 'old.png', $1)", [png]);
+  const attached = await op(pass, "evidence-attach", { run: "r-pass", names: ["fix-1-before.png"] });
+  expect(attached).toEqual({ status: 200, body: { attached: [{ name: "fix-1-before.png", id: expect.any(String) }] } });
+  expect(JSON.stringify(attached)).not.toContain(png);
+  expect(await rows(x, `select task_id::text as task, name, mime, convert_from(bytes, 'utf8') as text from core.attachments`)).toEqual([{ task: pass.task, name: "fix-1-before.png", mime: "image/png", text: "png-bytes-4e1d" }]);
+  // Another task's run, or another task asking, attaches nothing.
+  expect(await op(pass, "evidence-attach", { run: "r-old", names: ["old.png"] })).toEqual({ status: 403, body: { error: expect.stringContaining("isn't this task's") } });
+  const other = await heldTask(x, reviewer, { kind: "system" }, []);
+  expect(await op(other, "evidence-attach", { run: "r-pass", names: ["fix-1-before.png"] })).toMatchObject({ status: 403 });
+  // Called as a tool, it says where it runs: no image through the model.
+  expect(await tool(x, "design_evidence_attach", { run: "r-pass", names: ["fix-1-before.png"] }, true)).toEqual({ error: expect.stringContaining("ui-review attach") });
+  await x.db.owner.pool.query("delete from core.grants where agent_id = $1 and connection = 'design' and tool = 'design_evidence_attach'", [reviewer]);
+  expect(await op(pass, "evidence-attach", { run: "r-pass", names: ["fix-1-before.png"] })).toEqual({ status: 403, body: { error: expect.stringContaining("design_evidence_attach") } });
+  expect(await rows(x, "select 1 from core.attachments")).toHaveLength(1);
   // Each acts as its tool: without the agent's grant, nothing is read or stored.
   await x.db.owner.pool.query("delete from core.grants where agent_id = $1 and connection = 'design' and tool in ('design_image', 'design_evidence_put')", [reviewer]);
   expect(await op(pass, "evidence-get", { run: "r-old", name: "queue.json", offset: 0, length: 10 })).toEqual({ status: 403, body: { error: expect.stringContaining("design_image") } });
