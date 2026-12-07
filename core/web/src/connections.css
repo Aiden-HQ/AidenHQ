@@ -19,6 +19,7 @@
 .conn-sources li { display: grid; grid-template-columns: minmax(0, 1.2fr) 150px minmax(0, 2fr) auto; align-items: center; gap: 4px 14px; padding: 10px 14px; }
 .conn-sources li + li { border-top: 1px solid var(--border); }
 .conn-src-name { display: grid; min-width: 0; }
+.conn-sources li > .ui-status { justify-self: start; }
 .conn-src-name b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conn-src-name span, .conn-src-why { font-size: var(--text-sm); color: var(--muted); overflow-wrap: anywhere; }
 @media (max-width: 760px) {
