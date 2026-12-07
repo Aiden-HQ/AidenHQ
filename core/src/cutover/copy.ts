@@ -118,6 +118,7 @@ export async function stageCopy(o: CopyOpts): Promise<{ stores: number; files: n
   }
   // The staged `.env` holds only what the import reads: the instance folder and the repositories legacy's kernel named (not secrets).
   const env = [...(instance ? ["AIDENHQ_INSTANCE_DIR=instance"] : []), ...ENV_REPO_SETTINGS.flatMap(([, name]) => { const v = legacyEnv(o.from, name); return v ? [`${name}=${v}`] : []; })];
+  rmSync(join(o.to, ".env"), { force: true });
   if (env.length) writeFileSync(join(o.to, ".env"), `${env.join("\n")}\n`);
   // The runner log of every job in the run-history window (a day more, so a job at the edge still finds its log). A log
   // already copied at the same size is kept: an earlier stage's copy is reused.
