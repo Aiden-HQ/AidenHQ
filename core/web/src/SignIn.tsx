@@ -182,9 +182,18 @@ export function Consent() {
   const query = location.hash.split("?")[1] ?? "";
   const params = new URLSearchParams(query);
   const scopes = (params.get("scope") ?? "").split(/\s+/).filter(Boolean);
-  // The signed authorize query names the client and where Allow sends the browser; the kernel has no read that resolves a
-  // client's registered name, so the id and the redirect host are what the owner can check.
+  // The signed authorize query carries the client's id and where Allow sends the browser; the kernel resolves the name the
+  // client registered under (its own claim), so the owner checks that, the id and the redirect host.
   const client = params.get("client_id");
+  // The name belongs to the client id it was looked up for: another client's name never shows beside this id.
+  const [named, setNamed] = useState<{ id: string; name: string | null } | null>(null);
+  useEffect(() => {
+    if (!client) return;
+    let current = true;
+    accountApi.clientName(client).then((r) => current && setNamed({ id: client, name: r.name }), () => undefined);
+    return () => void (current = false);
+  }, [client]);
+  const name = named?.id === client ? named.name : null;
   const host = (() => {
     try {
       return new URL(params.get("redirect_uri") ?? "").host || null;
@@ -213,7 +222,7 @@ export function Consent() {
     <Screen title="Allow this app?" sub="An app is asking to use AidenHQ as you: it can read and act with your access, and you can revoke it under Settings › Accounts and devices.">
       {(client || host) && (
         <p className="small" aria-label="Which app">
-          {client && <>App <code>{client}</code></>}
+          {client && <>App {name && <><bdi><strong>{name}</strong></bdi> (its own name for itself)</>} <code>{client}</code></>}
           {client && host && " · "}
           {host && <>sends you back to <code>{host}</code></>}
         </p>

@@ -39,13 +39,14 @@ function factsOf(m: LoadedModule): ModuleFacts {
  * The settings ports of a running module host: every loaded module's declarations, the third-party grant ceiling, and the
  * module's own `hook:validate` (a module without one validates nothing). `host` is read lazily: settings start first.
  */
-export function registrySettingsPorts(host: () => ModuleHost | undefined): SettingsPorts {
+export function registrySettingsPorts(ws: WorkspaceId, host: () => ModuleHost | undefined): SettingsPorts {
   return {
-    modules: () => [...(host()?.registry.modules.values() ?? [])].map(factsOf),
+    // The registry is one workspace's: another workspace sees no modules, and is never validated against them.
+    modules: (w) => (w === ws ? [...(host()?.registry.modules.values() ?? [])].map(factsOf) : []),
     ceilingOf,
-    validate: async (_ws, module, input) => {
+    validate: async (w, module, input) => {
       const h = host();
-      if (!h) return { ok: true };
+      if (!h || w !== ws) return { ok: true };
       const r = await h.workers.invoke(module, "hook:validate", input, 10_000);
       if (!("ok" in r)) {
         if (r.error === "no_handler") return { ok: true };

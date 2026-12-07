@@ -172,7 +172,7 @@ async function getStarted(tx: Tx, ws: WorkspaceId, user: UserId, f: StatusFacts,
     { id: "reach" as const, state: state(f.reach.set, "reach") },
   ];
   const finished = (await tx.query("select onboarded_at is not null as done from core.workspaces where id = $1", [ws])).rows[0]?.done === true;
-  return { phase: finished || steps.every((s) => s.state !== "todo") ? "done" : "open", steps, model: f.model, teammate: t.success ? { key: t.data.key, name: t.data.name, look: t.data.look } : null, reach: f.reach };
+  return { phase: finished ? "done" : "open", steps, model: f.model, teammate: t.success ? { key: t.data.key, name: t.data.name, look: t.data.look } : null, reach: f.reach };
 }
 
 // Today's brief: the newest open task carrying the board's `daily-brief` label (marking it read closes it).

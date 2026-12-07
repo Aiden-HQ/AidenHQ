@@ -1,10 +1,10 @@
-import { Cron } from "croner";
 import pg from "pg";
 import { z } from "zod";
 import { prune } from "../events/index.ts";
 import { AgentId, AttemptId, Authority, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import { lowest } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
+import { nextSlot } from "../schedule/index.ts";
 import { end } from "./attempt.ts";
 import { serialPass } from "./loop.ts";
 import { plan } from "./board.ts";
@@ -21,7 +21,7 @@ const RunRow = z.object({ fence: z.number(), authority: Authority });
 // `settings`: each setting the body names (`${settings.<key>}`) with its declared default, so a run reads the saved value.
 // `authority`: a task made recurring keeps the authority it was made with; a routine's runs are the owner's.
 const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), authority: Authority.optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional() });
-const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: Template, cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), needs: z.array(z.string()), paused: z.boolean(), module: z.string().nullable(), key: z.string().nullable() });
+const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: Template, cron: z.string().nullable(), tz: z.string().nullable(), next_at: z.date(), last_slot: z.date().nullable(), needs: z.array(z.string()), paused: z.boolean(), module: z.string().nullable(), key: z.string().nullable() });
 const OneOff = z.object({ id: z.uuid(), agent_id: AgentId, key: z.string(), task_template: Template, tz: z.string().nullable() });
 
 // A setting's value as a run's text: a list as its entries joined, a string as is, anything else as JSON.
@@ -139,9 +139,9 @@ export async function runAfterSetup(w: W): Promise<number> {
   await owe(w, "after_setup", "after_setup", []);
   return fileOwed(w);
 }
-/** Owes the trial run of each of the agent's routines that declares one (phase 5's teammate setup calls it). */
-export async function runTrial(w: W, agent: AgentId): Promise<number> {
-  await owe(w, "trial", "trial and agent_id = $2", [agent]);
+/** Owes the trial run of each routine of the module's agents (the teammate and its staff) that declares one (phase 5's teammate setup calls it). */
+export async function runTrial(w: W, module: string, agents: AgentId[]): Promise<number> {
+  await owe(w, "trial", "trial and module = $2 and agent_id = any($3)", [module, agents]);
   return fileOwed(w);
 }
 
@@ -196,9 +196,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
         const unmet = await w.tx.query("select 1 from unnest($2::text[]) n where not exists (select 1 from core.connections c where c.workspace_id = $1 and c.name = n and c.status = 'connected')", [w.ws, s.needs]);
         const enabled = await w.tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [w.ws, s.agent_id]);
         const files = !s.paused && !unmet.rowCount && Boolean(enabled.rowCount);
-        // Day fields match the way the schedule parser writes them: a day of the month AND a weekday both.
-        const cron = new Cron(s.cron, { timezone: s.tz, domAndDow: true });
-        let slot: Date | null = s.last_slot ? cron.nextRun(s.last_slot) : s.next_at;
+        let slot = s.last_slot ? nextSlot(s.cron, s.tz, s.last_slot) : s.next_at;
         let last = s.last_slot;
         // `skip_if_active`: while an earlier run of the routine is still going, its slots pass with one event saying why.
         const skipping = files && (s.task_template.concurrency === "skip_if_active" || s.task_template.concurrency === "coalesce_if_active");
@@ -210,9 +208,9 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
           else if (files) await fileRun(w, s, { key: `schedule:${s.id}:${slot.toISOString()}`, body: { kind: "schedule", slot: slot.toISOString() } });
           if (skipping) running = true;
           last = slot;
-          slot = cron.nextRun(slot);
+          slot = nextSlot(s.cron, s.tz, slot);
         }
-        await w.tx.query("update core.schedules set last_slot = $3, next_at = $4 where workspace_id = $1 and id = $2", [w.ws, s.id, last, slot ?? new Date(8.64e15)]);
+        await w.tx.query("update core.schedules set last_slot = $3, next_at = $4 where workspace_id = $1 and id = $2", [w.ws, s.id, last, slot]);
       });
     }
     // A routine's run is owed the first time its after_connect connection is connected; owed runs file once eligible.

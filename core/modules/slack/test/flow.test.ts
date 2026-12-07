@@ -60,7 +60,7 @@ test("a signed button press and slash command become slack.action and slack.comm
   // An account that signed in to the team earlier and is no longer reconciled (alphabetically first) does not take its events.
   await h.db.owner.pool.query("insert into mod_slack.teams (account, team, learned_at) values ('aaa-gone', $1, now() - interval '1 day')", [TEAM]);
   // The Board saves the signing secret only because the module declares it, in the shape Slack issues.
-  const ports = registrySettingsPorts(() => h?.core.modules);
+  const ports = registrySettingsPorts(h.ws, () => h?.core.modules);
   expect(await checkSecret(h.ws, { module: "slack", name: "slack_signing_secret", op: "set", value: "0123456789abcdef0123456789abcdef" }, ports)).toBeUndefined();
   expect(await checkSecret(h.ws, { module: "slack", name: "slack_signing_secret", op: "set", value: "not a signing secret" }, ports)).toMatchObject({ code: "invalid" });
   const url = h.core.http?.url;

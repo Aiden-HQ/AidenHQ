@@ -82,5 +82,6 @@ export const kernel = {
   get: <T>(p: string, params?: Record<string, string | number | undefined>, timeoutMs?: number) => call<T>("GET", p + query(params), undefined, timeoutMs),
   post: <T>(p: string, body: unknown = {}, timeoutMs?: number) => call<T>("POST", p, body, timeoutMs),
   put: <T>(p: string, body: unknown = {}) => call<T>("PUT", p, body),
+  patch: <T>(p: string, body: unknown = {}) => call<T>("PATCH", p, body),
   del: <T>(p: string) => call<T>("DELETE", p),
 };
