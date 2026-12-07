@@ -88,13 +88,17 @@ test("what the import cannot carry is dumped whole into the archive: another sch
   try {
     await c.query(`create schema "Odd Schema"; create table "Odd Schema".t (x int); insert into "Odd Schema".t values (1);
       create schema src_mail; create table src_mail.keyless (x int); create table src_mail.keyed (id int primary key);
-      create schema app_notes; create table app_notes.n (id int primary key)`);
+      create schema app_notes; create table app_notes.n (id int primary key);
+      create schema "Odd-Schema"; create table public.mine (x int)`);
   } finally {
     await c.end();
   }
   const dir = mkdtempSync(join(tmpdir(), "wh-archive-"));
   const out = await host.archiveWarehouse(rec(), dir);
-  expect(out.map((o) => [o.name, o.file])).toEqual([["\"Odd Schema\"", "_Odd_Schema_.dump"], ["src_mail.keyless", "src_mail.keyless.dump"]]);
+  // A table in `public` is someone's data too; two names that clean up alike keep their own files.
+  expect(out.map((o) => o.name)).toEqual(["\"Odd Schema\"", "\"Odd-Schema\"", "public", "src_mail.keyless"]);
+  expect(new Set(out.map((o) => o.file)).size).toBe(4);
+  expect(out.map((o) => o.file)).toContainEqual(expect.stringMatching(/^table-src_mail\.keyless-[0-9a-f]{8}\.dump$/));
   // Custom format: pg_restore's own header.
   for (const o of out) expect(readFileSync(join(dir, o.file)).subarray(0, 5).toString("latin1")).toBe("PGDMP");
   expect(out.every((o) => o.size > 0)).toBe(true);

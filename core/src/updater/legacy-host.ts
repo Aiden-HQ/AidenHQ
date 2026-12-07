@@ -1,6 +1,7 @@
 // The legacy install as the cutover sees it (plan p8 Task 9): its units, its containers, the freeze, the drain, Paperclip's dump,
 // the warehouse's quiesce, and the rollback that starts it again. Nothing here deletes legacy state before `good`, and every
 // method is idempotent, so a resumed or repeated step converges. Every method throws on failure; the state machine decides.
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
@@ -475,7 +476,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     },
     async archiveWarehouse(rec, dir) {
       // Quoted as pg_dump's patterns take them: an identifier quoted is matched exactly, wildcards and case included.
-      const schemas = await inWarehouse(rec, "select quote_ident(nspname) from pg_namespace where nspname !~ '^(src|app)_[a-z0-9_]+$' and nspname !~ '^pg_' and nspname not in ('information_schema', 'public') order by 1", "listing the warehouse's other schemas");
+      const schemas = await inWarehouse(rec, "select quote_ident(n.nspname) from pg_namespace n where n.nspname !~ '^(src|app)_[a-z0-9_]+$' and n.nspname !~ '^pg_' and n.nspname <> 'information_schema' and (n.nspname <> 'public' or exists (select 1 from pg_class c where c.relnamespace = n.oid)) order by 1", "listing the warehouse's other schemas");
       const keyless = await inWarehouse(
         rec,
         "select quote_ident(n.nspname) || '.' || quote_ident(c.relname) from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p') and n.nspname ~ '^src_[a-z0-9_]+$' and not exists (select 1 from pg_constraint k where k.conrelid = c.oid and k.contype = 'p') order by 1",
@@ -485,7 +486,8 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       const out: { name: string; file: string; size: number }[] = [];
       for (const [flag, name] of [...lines(schemas.out).map((n) => ["--schema", n] as const), ...lines(keyless.out).map((n) => ["--table", n] as const)]) {
         mkdirSync(dir, { recursive: true, mode: 0o700 });
-        const file = `${name.replace(/[^A-Za-z0-9_.-]/g, "_").replace(/^\./, "_")}.dump`;
+        // Readable, and distinct for every identifier: two names that read the same once cleaned keep apart by their hash.
+        const file = `${flag.slice(2)}-${name.replace(/[^A-Za-z0-9_.-]/g, "_").replace(/^\./, "_")}-${createHash("sha256").update(name).digest("hex").slice(0, 8)}.dump`;
         const partial = join(dir, `${file}.partial`);
         // The pattern goes in as the script's $0, never spliced into its text.
         await ok(["docker", "exec", warehouse(rec).id, "sh", "-c", `pg_dump --format=custom ${flag} "$0" -U "\${POSTGRES_USER:-postgres}" -d "\${POSTGRES_DB:-\${POSTGRES_USER:-postgres}}"`, name], `dumping the warehouse's ${name}`, { stdoutFile: partial });

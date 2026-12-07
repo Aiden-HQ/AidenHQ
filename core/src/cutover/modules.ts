@@ -73,7 +73,9 @@ export function snapshot(from: string, to: string, tables: string[] | "all"): vo
       const info = z.array(z.object({ name: z.string(), hidden: z.number() })).parse(src.prepare(`select name, hidden from pragma_table_xinfo('${t.name.replaceAll("'", "''")}')`).all());
       // Each row keeps its rowid (references to a row by it still resolve), under the first alias no column of its own shadows.
       const id = /without\s+rowid/i.test(t.sql) || /^create\s+virtual/i.test(t.sql) ? undefined : ["rowid", "_rowid_", "oid"].find((a) => !info.some((c) => c.name.toLowerCase() === a));
-      const read = src.prepare(`select ${id ? `${id} as "${ROWID}", ` : ""}* from "${t.name}"`);
+      let alias = ROWID;
+      while (info.some((c) => c.name === alias)) alias += "_";
+      const read = src.prepare(`select ${id ? `${id} as "${alias}", ` : ""}* from "${t.name}"`);
       // Integers beyond JavaScript's safe range copy exactly.
       read.setReadBigInts(true);
       const rows = read.all();
@@ -82,7 +84,7 @@ export function snapshot(from: string, to: string, tables: string[] | "all"): vo
       // A generated column is computed again by the copied table's own definition, and SQLite refuses a value for one.
       const generated = new Set(info.filter((c) => c.hidden === 2 || c.hidden === 3).map((c) => c.name));
       const cols = Object.keys(first).filter((c) => !generated.has(c));
-      const names = cols.map((c) => (c === ROWID && id ? id : `"${c}"`));
+      const names = cols.map((c) => (c === alias && id ? id : `"${c}"`));
       const insert = dest.prepare(`insert into "${t.name}" (${names.join(", ")}) values (${cols.map(() => "?").join(", ")})`);
       dest.exec("begin");
       for (const r of rows) insert.run(...cols.map((c) => z.union([z.null(), z.number(), z.bigint(), z.string(), z.instanceof(Uint8Array)]).parse(r[c])));

@@ -64,9 +64,14 @@ export function archiveLegacy(from: string, to: string): Item[] {
       if (a.tables) {
         // A store the map names, with tables it does not: those tables alone, as a store of their own.
         rmSync(dest, { force: true });
-        snapshot(src, dest, a.tables);
-        keepMeta(dest, statSync(src));
-        return { path, from: a.rel, size: statSync(dest).size, module, tables: a.tables };
+        try {
+          snapshot(src, dest, a.tables);
+          keepMeta(dest, statSync(src));
+          return { path, from: a.rel, size: statSync(dest).size, module, tables: a.tables };
+        } catch {
+          // Tables a snapshot cannot take apart (a virtual table and the shadow tables it makes itself): the whole store, kept as it is.
+          rmSync(dest, { force: true });
+        }
       }
       // A store's write-ahead log and shared memory go with it (legacy's writers were stopped, not checkpointed); an earlier copy's
       // are removed first, so a retry never pairs a store with a log it no longer has.

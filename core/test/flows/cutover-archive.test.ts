@@ -79,6 +79,25 @@ describe("the legacy archive", () => {
     expect(() => archiveLegacy(mini!.root, mini!.root)).toThrow("overlaps the legacy root");
   });
 
+  test("a table a snapshot cannot take apart keeps its whole store, and a column named like the rowid alias copies as itself", () => {
+    mini = buildLegacyMini({ stores: [KERNEL] });
+    const k = new DatabaseSync(join(mini.root, KERNEL));
+    k.exec("create virtual table notes_fts using fts5(body); insert into notes_fts values ('n1')");
+    k.close();
+    const to = mkdtempSync(join(tmpdir(), "legacy-archive-"));
+    const [item] = archiveLegacy(mini.root, to);
+    expect(item).toMatchObject({ path: KERNEL, from: KERNEL });
+    expect(item?.tables).toBeUndefined();
+    expect(readFileSync(join(to, KERNEL))).toEqual(readFileSync(join(mini.root, KERNEL)));
+    const odd = new DatabaseSync(join(mini.root, KERNEL));
+    odd.exec("drop table notes_fts; create table odd (__aidenhq_rowid text not null); insert into odd values ('kept')");
+    odd.close();
+    archiveLegacy(mini.root, to);
+    const kept = new DatabaseSync(join(to, KERNEL), { readOnly: true });
+    expect(kept.prepare("select rowid, __aidenhq_rowid from odd").all()).toEqual([{ rowid: 1, __aidenhq_rowid: "kept" }]);
+    kept.close();
+  });
+
   test("a module folder that is a link is kept as the link, a .sqlite3 store is archived, and the stage copy never enters an unowned folder", async () => {
     mini = buildLegacyMini({ stores: [KERNEL] });
     const elsewhere = mkdtempSync(join(tmpdir(), "vendor-data-"));
