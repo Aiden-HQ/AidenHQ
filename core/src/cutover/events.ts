@@ -7,6 +7,7 @@ import { comment, enqueue } from "../work/index.ts";
 import { claimState, routeOfLegacy, type SeqMap } from "./decide.ts";
 import { KIND, listed, mapped, upsertMapped } from "./idmap.ts";
 import { legacyTime, openSqlite } from "./legacy.ts";
+import { CARRIED_ACCOUNT } from "./connections.ts";
 import { slackAccounts } from "./credentials.ts";
 import type { Counts, StepCtx } from "./step.ts";
 
@@ -92,7 +93,9 @@ export async function eventsTail(ctx: StepCtx): Promise<Counts> {
   const account = accountOf(ctx, rows.map((r) => r.connection));
   // An extra Slack workspace's event names its team (the bot's own names none): it is that team's carried account.
   const teams = slackAccounts(ctx.legacyVault);
-  const accountFor = (e: LegacyEvent) => (e.connection === "slack" && e.body.data?.team ? (teams.get(e.body.data.team) ?? account(e.connection)) : account(e.connection));
+  // Only under the derived map: an operator's own account for Slack holds for all of its events.
+  const derived = account("slack") === CARRIED_ACCOUNT;
+  const accountFor = (e: LegacyEvent) => (derived && e.connection === "slack" && e.body.data?.team ? (teams.get(e.body.data.team) ?? account(e.connection)) : account(e.connection));
   // Legacy checked the approved scope on every read, so an event from a resource since taken out of it reached no reader.
   const approved = new Map(eventScopes(ctx.src.root).flatMap((s) => (s.resources === "*" ? [] : [[s.connection, new Set(s.resources.map((r) => r.toLowerCase()))] as const])));
   const outside = (e: LegacyEvent) => !e.held && approved.get(e.connection)?.has(e.resource.toLowerCase()) === false;

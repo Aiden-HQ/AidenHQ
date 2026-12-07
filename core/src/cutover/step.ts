@@ -42,8 +42,10 @@ export type ImportStep = { name: string; stage: Stage; run(ctx: StepCtx): Promis
 
 /** What the import needs of the held kernel's module host. */
 export type CredentialsPort = {
-  /** Every loaded module's manifest, by name. */
+  /** Every loaded module's manifest, by name (the connections map is derived from them). */
   manifests(): Map<string, Manifest>;
+  /** The release's own (official) modules among them: the only ones legacy's keys and sign-ins are carried to. */
+  official(): Map<string, Manifest>;
   /** The connection as the kernel holds it now (its address with the settings put in), or none when no loaded module serves it. */
   decl(connection: string): Connection | undefined;
   /** The destination a token for this connection is bound to (`credentials.put` stamps it). */

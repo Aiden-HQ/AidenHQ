@@ -41,6 +41,7 @@ export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault:
     probes,
     get: (c) => creds.get(c),
     manifests: () => new Map(d.manifests.map((m) => [m.name, m])),
+    official: () => new Map(d.manifests.map((m) => [m.name, m])),
     decl: (c) => ownerOf(c)?.manifest.connections?.[c],
     binding: (c) => creds.binding(c),
     put: (c, a, t) => creds.put(c, a, t),

@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { connectionDir, pasteableSecrets, StoredToken } from "../modhost/index.ts";
@@ -88,6 +89,9 @@ function readJson<T>(dir: string, rel: string, schema: z.ZodType<T>): T | { bad:
 }
 const isBad = (v: unknown): v is { bad: string } => typeof v === "object" && v !== null && "bad" in v;
 
+/** A connection an official module declares, as the kernel holds it now: legacy's values go only to the release's own modules. */
+const officialDecl = (port: CredentialsPort, connection: string): Connection | undefined => ([...port.official().values()].some((m) => m.connections?.[connection]) ? port.decl(connection) : undefined);
+
 /** A legacy vault file's text, or "" when it is absent. */
 const text = (dir: string, name: string): string => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8").trim() : "");
 
@@ -102,7 +106,7 @@ const oauthOf = (c: Connection | undefined) => (c && (c.transport.kind === "mcp"
 function signins(dir: string, port: CredentialsPort, added: string[]): { found: Found[]; unmapped: { file: string; why: string }[] } {
   const found: Found[] = [];
   const unmapped: { file: string; why: string }[] = [];
-  const decls = new Map([...port.manifests().values()].flatMap((m) => Object.keys(m.connections ?? {}).map((c) => [c, m] as const)));
+  const decls = new Map([...port.official().values()].flatMap((m) => Object.keys(m.connections ?? {}).map((c) => [c, m] as const)));
   const token = (file: string, legacy: string, connection: string | undefined, why: string) => {
     if (!connection) return void unmapped.push({ file, why });
     const t = readJson(dir, file, LegacyToken);
@@ -122,7 +126,7 @@ function signins(dir: string, port: CredentialsPort, added: string[]): { found: 
   for (const name of existsSync(modules) ? readdirSync(modules).sort() : []) {
     const file = `modules/${name}/token.json`;
     if (name === "connections" || !existsSync(join(dir, file))) continue;
-    const connection = oauthConnectionOf(port.manifests().get(name));
+    const connection = oauthConnectionOf(port.official().get(name));
     if (found.some((f) => f.legacy === name || f.connection === connection)) continue;
     token(file, name, connection, "no module of the new core signs in for it");
   }
@@ -136,13 +140,15 @@ function signins(dir: string, port: CredentialsPort, added: string[]): { found: 
   }
   if (existsSync(join(dir, GOOGLE))) {
     const g = readJson(dir, GOOGLE, GoogleAccounts);
-    const endpoint = oauthOf(port.decl("google_workspace"))?.endpoints?.token;
+    const endpoint = oauthOf(officialDecl(port, "google_workspace"))?.endpoints?.token;
     if (isBad(g)) unmapped.push({ file: GOOGLE, why: g.bad });
     else {
       // Legacy's client precedence (its loadAccounts): a pasted client overrides the file's own; an account's own client goes with its own secret.
       const pasted = text(dir, "google_client_id");
       const top = pasted ? { id: pasted, secret: text(dir, "google_client_secret") } : { id: g.client_id, secret: g.client_secret };
-      const accounts = g.accounts ?? (g.refresh_token ? { default: { refresh_token: g.refresh_token, scopes: [] } } : {});
+      // Legacy reads its top-level sign-in when no account entry is usable.
+      const usable = Object.fromEntries(Object.entries(g.accounts ?? {}).filter(([, a]) => a.client_id ?? top.id));
+      const accounts = Object.keys(usable).length ? usable : g.refresh_token ? { default: { refresh_token: g.refresh_token, scopes: [] } } : {};
       const emails = Object.keys(accounts).sort((a, b) => Number(b === g.primary) - Number(a === g.primary) || byCode(a, b));
       for (const [email, account] of accountNames(emails)) {
         const a = accounts[email];
@@ -211,6 +217,24 @@ async function signedOut(root: string): Promise<{ connection: string; account: s
   return rows.filter((r) => SIGNED_OUT.includes(r.cause)).map((r) => ({ connection: r.key.split(":")[0] ?? "", account: r.account, cause: r.cause }));
 }
 
+/** Whether the vault and the account row already hold exactly this token for the account (an earlier run of this stage saved it). */
+async function saved(ctx: StepCtx, connection: string, account: string, want: StoredToken): Promise<boolean> {
+  const raw = ctx.vault?.get(`${connectionDir(ctx.ws, connection)}/${account}.json`);
+  let have: unknown;
+  try {
+    have = raw ? JSON.parse(raw) : undefined;
+  } catch {
+    return false;
+  }
+  const row = await ctx.store.pool.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3", [ctx.ws, connection, account]);
+  return Boolean(row.rowCount) && isDeepStrictEqual(have, JSON.parse(JSON.stringify(want)));
+}
+/** Whether each connection signing with a key holds it, bound as now, as its `default` sign-in. */
+async function everySaved(ctx: StepCtx, port: CredentialsPort, connections: string[], token: StoredToken): Promise<boolean> {
+  for (const c of connections) if (!(await saved(ctx, c, CARRIED_ACCOUNT, { ...token, ...port.binding(c) }))) return false;
+  return true;
+}
+
 /** The connections of a module that sign with one of its keys (a key header or a path token). */
 const signingWith = (m: Manifest, name: string): string[] =>
   Object.entries(m.connections ?? {})
@@ -235,19 +259,18 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
   const list = (kind: string, ref: string, why: string) => ctx.store.tx((tx) => listed(tx, ctx.ws, "tail", { kind, ref, why }));
 
   // Pasted keys and clients, by the names the new manifests declare (a header or path key is the connection's sign-in too).
-  for (const [module, m] of port.manifests()) {
+  for (const [module, m] of port.official()) {
     for (const name of pasteableSecrets({ manifest: m })) {
       const path = join(dir, name);
       if (!existsSync(path) || !statSync(path).isFile()) continue;
       const value = readFileSync(path, "utf8").trim();
       if (!value) continue;
       counts.legacy++;
-      // Saved by an earlier run of this stage: saving again would log the connection's sign-in a second time.
-      if (ctx.vault?.get(`secrets/${module}/${name}`) === value) {
-        counts.imported++;
-        continue;
-      }
-      const r = await port.saveSecret(module, name, value);
+      const signs = signingWith(m, name);
+      // Saved whole by an earlier run of this stage (the key, and each connection's sign-in from it): saving again would log
+      // the sign-in a second time.
+      const done = ctx.vault?.get(`secrets/${module}/${name}`) === value && (await everySaved(ctx, port, signs, { access_token: value }));
+      const r = done ? ({ ok: true } as const) : await port.saveSecret(module, name, value);
       if (!("ok" in r)) {
         drop("refused");
         await list("secret", `${module}/${name}`, `not carried: ${r.why}; paste it again`);
@@ -255,7 +278,7 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
       }
       counts.imported++;
       // A key a connection signs with is that connection's `default` sign-in: verified like any carried one.
-      for (const c of signingWith(m, name)) await carried(ctx, name, `${c}/${CARRIED_ACCOUNT}`);
+      for (const c of signs) await carried(ctx, name, `${c}/${CARRIED_ACCOUNT}`);
     }
   }
 
@@ -269,7 +292,7 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
   for (const f of found) {
     counts.legacy++;
     const ref = `${f.connection}/${f.account}`;
-    const decl = port.decl(f.connection);
+    const decl = officialDecl(port, f.connection);
     if (!decl) {
       drop("not loaded");
       await list("connection", ref, "its module is not enabled in the new core: enable it and connect it");
@@ -299,16 +322,8 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
       ...(t.token_endpoint ? { token_endpoint: t.token_endpoint } : {}),
       ...(t.issuer ? { issuer: t.issuer } : {}),
     };
-    // Saved by an earlier run of this stage (the same pair, still bound): saving again would log a second sign-in.
-    const have = ctx.vault?.get(`${connectionDir(ctx.ws, f.connection)}/${f.account}.json`);
-    const same = (() => {
-      try {
-        const h = have ? StoredToken.safeParse(JSON.parse(have)) : undefined;
-        return h?.success === true && h.data.access_token === token.access_token && h.data.refresh_token === token.refresh_token && h.data.endpoint === b.endpoint;
-      } catch {
-        return false;
-      }
-    })();
+    // Saved by an earlier run of this stage (the same token, bound as now): saving again would log a second sign-in.
+    const same = await saved(ctx, f.connection, f.account, { ...token, ...b });
     if (!same && !(await port.put(f.connection, f.account, token))) {
       drop("refused");
       await list("connection", ref, "the new core did not take its sign-in: connect it again");
@@ -387,12 +402,13 @@ export function hostCredentials(host: {
   saveSecret(module: string, name: string, value: string): Promise<{ ok: true } | { kind: "refused"; why: string }>;
   readOwner(c: { connection: string; tool: string; args: unknown }): Promise<{ kind: string; error?: string; why?: string; code?: string }>;
 }): CredentialsPort {
-  // Only the release's own modules: legacy's vault names are flat, and a local or third-party module declaring the same name
-  // never gets the value legacy kept for its own connection.
+  // Legacy's values go only to the release's own modules: its vault names are flat, and a local or third-party module
+  // declaring the same name never gets the value legacy kept for its own connection.
   const official = <M extends { tier: string }>(m: M | undefined): M | undefined => (m?.tier === "official" ? m : undefined);
   return {
-    manifests: () => new Map([...host.registry.modules].filter(([, m]) => official(m)).map(([name, m]) => [name, m.manifest])),
-    decl: (connection) => official(host.registry.ownerOf(connection))?.manifest.connections?.[connection],
+    manifests: () => new Map([...host.registry.modules].map(([name, m]) => [name, m.manifest])),
+    official: () => new Map([...host.registry.modules].filter(([, m]) => official(m)).map(([name, m]) => [name, m.manifest])),
+    decl: (connection) => host.registry.ownerOf(connection)?.manifest.connections?.[connection],
     binding: (connection) => host.credentials.binding(connection),
     put: (connection, account, token) => host.credentials.put(connection, account, token),
     saveSecret: (module, name, value) => host.saveSecret(module, name, value),
