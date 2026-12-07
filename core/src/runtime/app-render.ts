@@ -30,7 +30,7 @@ export function isPublicIp(ip: string): boolean {
 
 export type Lookup = (host: string) => Promise<{ address: string }[]>;
 
-/** http(s), no userinfo, at most 2,000 characters, and every address the host resolves to is public. */
+/** http(s), no userinfo, at most 2,000 characters, every address the host resolves to public, and at least one of them IPv4. */
 export async function publicUrl(raw: string, lookup: Lookup): Promise<URL> {
   if (raw.length > 2000) throw new Error("url too long (max 2000)");
   let u: URL;
@@ -47,5 +47,8 @@ export async function publicUrl(raw: string, lookup: Lookup): Promise<URL> {
   if (!addrs.length) throw new Error(`${host} doesn't resolve`);
   const bad = addrs.find((a) => !isPublicIp(a.address));
   if (bad) throw new Error(`${host} is not a public address (${bad.address})`);
+  // The boxes network has no IPv6 (computer-net.sh drops it): a host with only IPv6 addresses cannot be reached, so it is
+  // refused here with the reason rather than failing at navigation.
+  if (!addrs.some((a) => isIP(a.address) === 4)) throw new Error(`${host} has only IPv6 addresses, and the renderer's network has no IPv6: use a page that also answers on IPv4`);
   return u;
 }

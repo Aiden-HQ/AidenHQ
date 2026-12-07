@@ -51,7 +51,8 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
 
   // The viewer's thread: the app's durable task (once), then this viewer's child of it (once), found by marker and made again
   // only when the last one was closed (a comment on a closed task wakes nobody). One lock per app serialises both lookups, so
-  // two first messages make one parent. The viewer is named by the lowercase email the gate verified.
+  // two first messages make one parent. The viewer is named by the lowercase email the gate verified. Both tasks are made quiet (no first input): only an accepted
+  // request's comment wakes the owner, so a refused or racing request never schedules work.
   async function thread(app: string, owner: string, viewer: { email: string; name: string }): Promise<TaskId> {
     return d.gate.store.tx(async (tx) => {
       const w = { ...d.work, tx, ws };
@@ -59,14 +60,16 @@ export function mountAppRequests(http: Http, d: AppRequests): void {
       if (!agent) throw new Error(`app ${app}'s owner agent ${owner} is not available`);
       const assignee = { agent: AgentId.parse(agent.id) };
       await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`app-thread:${ws}:${app}`]);
+      // Only a task still assigned to the app's current owner is reused: after a transfer the old owner's threads are left behind
+      // and a new one is made, so the message reaches the agent that now answers for the app.
       const live = async (marker: string) => {
-        const r = (await tx.query("select t.id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id where m.workspace_id = $1 and m.marker = $2 and t.status in ('open', 'waiting_owner') order by t.number desc limit 1", [ws, marker])).rows[0];
+        const r = (await tx.query("select t.id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id where m.workspace_id = $1 and m.marker = $2 and t.assignee_agent_id = $3 and t.status in ('open', 'waiting_owner') order by t.number desc limit 1", [ws, marker, assignee.agent])).rows[0];
         return r ? TaskId.parse(r.id) : undefined;
       };
       const appMarker = `app:${app}`;
-      const appTask = (await live(appMarker)) ?? (await createTask(w, { title: `App ${app}`, body: `Everything people ask of app ${app} arrives as one thread per person under this task.`, assignee, markers: [appMarker], by: { kind: "system" }, authority: "external", hold: true }));
+      const appTask = (await live(appMarker)) ?? (await createTask(w, { title: `App ${app}`, body: `Everything people ask of app ${app} arrives as one thread per person under this task.`, assignee, markers: [appMarker], by: { kind: "system" }, authority: "external", quiet: true }));
       const marker = `app-ask:${app}:${viewer.email}`;
-      return (await live(marker)) ?? (await createTask(w, { title: `${app}: ${viewer.name || viewer.email}`.slice(0, 200), assignee, parent: appTask, markers: [marker], by: { kind: "system" }, authority: "external", hold: true }));
+      return (await live(marker)) ?? (await createTask(w, { title: `${app}: ${viewer.name || viewer.email}`.slice(0, 200), assignee, parent: appTask, markers: [marker], by: { kind: "system" }, authority: "external", quiet: true }));
     });
   }
   // The comment is what wakes the owning agent: it is posted last, once the request is stored and names this thread.

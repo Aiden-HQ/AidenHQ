@@ -13,22 +13,32 @@ export type JobPort = { run(job: JobRun): Promise<JobOutcome> };
 const POLL_MS = 500;
 // Past the job's own limit: the launcher's sweep kills it within this, and the answer is read after.
 const SLACK_MS = 20_000;
+// Staging an image the launcher doesn't hold yet (a pull may take up to its own ten minutes) is not the job's time: the
+// job's budget starts once the launcher has started it.
+const STAGE_MS = 11 * 60_000;
+const timedOut = (e: unknown) => e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
 
 export function launcherJobs(launcher: LauncherClient, o: { pollMs?: number } = {}): JobPort {
   const poll = o.pollMs ?? POLL_MS;
   return {
     async run({ resultMax, ...spec }) {
       const id = `job-${randomBytes(8).toString("hex")}`;
-      const deadline = Date.now() + spec.timeoutMs + SLACK_MS;
+      const staging = Date.now() + STAGE_MS;
+      let deadline = 0;
       try {
-        // Busy is the launcher staging or pulling for now: asked again until the job's own time is up.
+        // Busy is the launcher staging or pulling for now, and so is a request that outlasted the client's own limit while the
+        // launcher kept pulling: asked again (the same PUT) until the image is staged.
         for (;;) {
-          const r = await launcher.put(id, { gen: 1, spec: { kind: "job", ...spec } });
+          const r = await launcher.put(id, { gen: 1, spec: { kind: "job", ...spec } }).catch((e: unknown) => {
+            if (timedOut(e)) return { busy: true as const };
+            throw e;
+          });
           if ("refused" in r) throw new Error(`the launcher refused the job: ${r.refused}`);
           if (!("busy" in r)) break;
-          if (Date.now() > deadline) throw new Error("the launcher stayed busy: try again in a minute");
+          if (Date.now() > staging) throw new Error("the launcher stayed busy: try again in a minute");
           await Bun.sleep(poll);
         }
+        deadline = Date.now() + spec.timeoutMs + SLACK_MS;
         for (;;) {
           const r = await launcher.result(id);
           const done = JobResult.safeParse(r?.result);

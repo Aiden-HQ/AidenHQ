@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { AppPort, AppStatus } from "../../launcher/protocol.ts";
 import type { AppImages } from "../../src/runtime/index.ts";
 import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
+import { identityProbes } from "../../modules/apps-platform/src/checks.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 
 // Phase 3b Task 9, the page tools: app_view, web_view and app_check through the real apps-platform module and the
@@ -50,7 +51,7 @@ function fakeJobs() {
   return { jobs, runs, answer: (f: typeof answer) => (answer = f) };
 }
 
-const dns: Record<string, string[]> = { "example.com": ["93.184.215.14"], "v6.example": ["2606:4700::1111"], "rebind.example": ["93.184.215.14", "192.168.20.5"], kernel: ["172.18.0.4"] };
+const dns: Record<string, string[]> = { "example.com": ["93.184.215.14"], "v6.example": ["2606:4700::1111"], "dual.example": ["2606:4700::1111", "93.184.215.14"], "rebind.example": ["93.184.215.14", "192.168.20.5"], kernel: ["172.18.0.4"] };
 
 let h: HostWorld | undefined;
 afterEach(async () => {
@@ -127,6 +128,21 @@ test("a page's answer is capped, and a bad path, width or stopped renderer is re
   expect(w.fake.runs).toHaveLength(before);
 }, 60_000);
 
+test("a screenshot rides in the text answer only when the whole answer fits what the model keeps of a tool result", async () => {
+  const w = await world();
+  h = w;
+  w.fake.answer(() => ({ status: 200, url: "http://x/", title: "T", timed_out: false, snapshot: "- heading", truncated: false, png: "A".repeat(30_000) }));
+  const r = await w.ok("app_view", { name: "site", screenshot: true });
+  expect(JSON.stringify(r).length).toBeLessThan(16_000);
+  expect(r).toMatchObject({ screenshot_left_out: expect.any(String) });
+  expect(JSON.stringify(r)).not.toContain("screenshot_png_base64");
+});
+
+test("app_check probes every declared agent API prefix", () => {
+  const probes = identityProbes({ api_paths: ["/api/one", "/api/two"], health_path: "/health" });
+  expect(probes.filter((p) => p.method === "GET").map((p) => p.path)).toEqual(["/", "/", "/api/one", "/api/one", "/api/two", "/api/two"]);
+});
+
 test("an agent not granted the page tools is refused, and the canary says what it waits on", async () => {
   const w = await world();
   h = w;
@@ -139,7 +155,9 @@ test("web_view renders a public page on the boxes network with no identity; a pr
   const w = await world();
   h = w;
   await w.ok("web_view", { url: "https://example.com/a?b=1" });
-  await w.ok("web_view", { url: "http://v6.example/", screenshot: true });
+  // The renderer's network has no IPv6: a host with only AAAA records is refused before a render starts.
+  expect(await w.read("web_view", { url: "http://v6.example/" })).toMatchObject({ kind: "failed", error: expect.stringContaining("only IPv6") });
+  await w.ok("web_view", { url: "http://dual.example/", screenshot: true });
   expect(w.fake.runs.map((r) => r.network)).toEqual(["boxes", "boxes"]);
   const input = JSON.parse(w.fake.runs[0]?.input ?? "{}");
   expect(input).toEqual({ width: 1280, screenshot: false, url: "https://example.com/a?b=1", origin: "https://example.com" });

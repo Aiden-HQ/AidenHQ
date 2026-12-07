@@ -38,10 +38,10 @@ export async function decideIdentity(input: unknown, ctx: HostApi): Promise<unkn
       await query("select 1 from person where person_id = $1 for update", [row.person_id]);
       const fresh = (await query("select status from person_identity where source = $1 and source_user_id = $2", [a.source, a.source_user_id])).rows[0];
       if (fresh?.status !== "proposed") throw new Error(`${at} was decided at the same time; read it again`);
-      // A confirm needs: the link's email to equal the person's; every proposed link on that person (this one included) to still
+      // A confirm needs: the link's email to equal the person's; every proposed or approved link on that person (this one included) to still
       // carry that email in its source; and no other approved account from the same source on that person.
       if (!same(row.email) || same(row.email) !== same(row.person_email)) throw new Error(`${at}: its email doesn't match the person's email, so it can't be confirmed (reject it, or leave it proposed with the reason)`);
-      const siblings = (await query("select source, source_user_id from person_identity where person_id = $1 and status = 'proposed' order by source, source_user_id", [row.person_id])).rows;
+      const siblings = (await query("select source, source_user_id from person_identity where person_id = $1 and status in ('proposed', 'approved') order by source, source_user_id", [row.person_id])).rows;
       for (const u of siblings) {
         const source = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/).parse(u.source);
         const current = await currentEmail(source, String(u.source_user_id));

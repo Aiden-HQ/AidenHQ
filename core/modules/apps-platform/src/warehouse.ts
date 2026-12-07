@@ -9,11 +9,16 @@ import { isMap, pageRows, parse, who } from "./util.ts";
 
 const ROWS = 200;
 const BYTES = 200_000;
-const SOURCE_BYTES = 1_000_000;
+// What a source_new page reads from the warehouse, and the part of it the answer keeps: the model keeps 16,000 characters of a
+// tool result (core's TOOL_RESULT_MAX), cut from the end, so a page is bounded here, before its cursor is computed, and the
+// cursor names the last row actually returned. A row is cut to SOURCE_ROW_CHARS, which always fits the page.
+const SOURCE_BYTES = 40_000;
+const SOURCE_ROW_CHARS = 3_000;
+const PAGE_CHARS = 12_000;
 const ROW_CHARS = 20_000;
 const VIEW = /^(src_[a-z0-9_]+)\.([a-z_][a-z0-9_]*)$/;
 const ident = (s: string) => `"${s.replaceAll('"', '""')}"`;
-const rowText = (alias: string) => `left((to_jsonb(${alias}) - 'tsv')::text, ${ROW_CHARS})`;
+const rowText = (alias: string, chars = ROW_CHARS) => `left((to_jsonb(${alias}) - 'tsv')::text, ${chars})`;
 // Wraps a query whose rows are (n, r): r a row's JSON text, n its order. Postgres keeps a running byte total and sends r only
 // while it stays within the cap (later rows come back with r null), so no large result ever reaches the worker.
 const capped = (inner: string, bytes: number) =>
@@ -135,7 +140,7 @@ export function newRowsSql(s: Stream, f: Filter, cursor: number | null, limit: n
     if (!s.cols.has("tsv")) throw new Error(`${s.schema}.${s.view} has no full-text column; q works on views with a tsv column`);
     where.push(`tsv @@ websearch_to_tsquery('simple', ${p(f.q)})`);
   }
-  return { text: capped(`SELECT seq AS n, ${rowText("v")} AS r FROM ${view} v ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY seq LIMIT ${p(limit)}`, SOURCE_BYTES), values };
+  return { text: capped(`SELECT seq AS n, ${rowText("v", SOURCE_ROW_CHARS)} AS r FROM ${view} v ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY seq LIMIT ${p(limit)}`, SOURCE_BYTES), values };
 }
 
 /** Refuses scope values with no row in the view's source: a guessed name would read nothing and say nothing. */
@@ -185,7 +190,15 @@ export async function sourceNew(input: unknown, ctx: HostApi): Promise<unknown> 
   const cursor = stored !== null && (newest === null || stored > newest) ? null : stored;
   const q = newRowsSql(s, filter, cursor, limit);
   const raw = await read(ctx, q.text, q.values);
-  const got = parseRows(raw);
+  const parsed = parseRows(raw);
+  // Rows are kept while the page stays within PAGE_CHARS (the first always is): the rest come on the next read, after the ack.
+  let kept = 0;
+  for (let size = 0; kept < parsed.rows.length; kept++) {
+    size += JSON.stringify(parsed.rows[kept]).length + 1;
+    if (kept > 0 && size > PAGE_CHARS) break;
+  }
+  const got = { rows: parsed.rows.slice(0, kept), cut: parsed.cut };
+  const trimmed = kept < parsed.rows.length;
   const last = got.rows.length ? raw[got.rows.length - 1]?.n : undefined;
   const seq = last != null ? String(last) : cursor !== null ? String(cursor) : null;
   return {
@@ -194,7 +207,7 @@ export async function sourceNew(input: unknown, ctx: HostApi): Promise<unknown> 
     cursor: seq !== null && key ? `${seq}.${key}` : seq,
     capped: got.cut,
     byte_cap: SOURCE_BYTES,
-    more: got.cut || raw.length === limit,
+    more: got.cut || trimmed || raw.length === limit,
   };
 }
 

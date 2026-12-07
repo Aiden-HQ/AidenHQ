@@ -219,6 +219,19 @@ test("the warehouse reads as the agents' reader, and each agent keeps its own cu
   expect(await a.fails(() => a.read("source_new", { view: "src_test.messages", channels: ["C9"] }, owner))).toContain("nothing ingested for C9");
   expect(await a.fails(() => a.read("source_new", { view: "src_test.messages", q: "words" }, owner))).toContain("no full-text column");
   expect(await a.fails(() => a.read("source_new", { view: "src_test.nope" }, owner))).toContain("unknown view src_test.nope");
+  // A page stays within what the model keeps of a tool result, even for one huge row, and its cursor is the last row returned.
+  await message(a, "C3", "5", "x".repeat(19_000));
+  for (const ts of ["6", "7", "8"]) await message(a, "C3", ts, "y".repeat(19_000));
+  await message(a, "C3", "9", "tail");
+  const big = (await a.read("source_new", { view: "src_test.messages", channels: ["C3"], limit: 1 }, reader)) as { rows: unknown[]; cursor: string; more: boolean };
+  expect(JSON.stringify(big).length).toBeLessThan(16_000);
+  expect(big.rows).toHaveLength(1);
+  expect(big.more).toBe(true);
+  expect(big.cursor).toMatch(/^\d+\.[0-9a-f]{16}$/);
+  const both = (await a.read("source_new", { view: "src_test.messages", channels: ["C3"] }, reader)) as { rows: unknown[]; more: boolean };
+  expect(JSON.stringify(both).length).toBeLessThan(16_000);
+  expect(both.rows).toHaveLength(3);
+  expect(both.more).toBe(true);
   // An ack past the newest row, or one that is no cursor, is refused and moves nothing.
   expect(await a.write("source_ack", { view: "src_test.messages", cursor: "999999999" }, owner)).toMatchObject({ ok: false, error: expect.stringContaining("past the newest row") });
   expect(await a.write("source_ack", { view: "src_test.messages", cursor: "later" }, owner)).toMatchObject({ ok: false, error: expect.stringContaining("must be the cursor source_new returned") });
@@ -258,8 +271,8 @@ test("two viewers' asks never share history, and a reply reaches only its own vi
   expect(JSON.stringify(ca)).not.toContain("Where is my data?");
   expect(JSON.stringify(cb)).not.toContain("close an item");
   expect(JSON.stringify(cb)).toContain(idB);
-  // The comment reaches the owning agent as pending work in that task only.
-  expect(await a.q("select task_id from core.inputs where agent_id = $1 and authority = 'external' group by task_id order by task_id", [owner])).toHaveLength(3);
+  // The comment reaches the owning agent as pending work in that task only: the threads are made quiet, so the app's own task owes nothing.
+  expect(await a.q("select task_id from core.inputs where agent_id = $1 and authority = 'external' group by task_id order by task_id", [owner])).toHaveLength(2);
 
   // Each viewer reads only their own items.
   const view = (path: string, email: string, id?: string) => a.gate(`/v1/gate/app-request/${path}`, { host, email, ...(id ? { id } : {}) });
@@ -304,12 +317,21 @@ test("two viewers' asks never share history, and a reply reaches only its own vi
   expect(await ask("spam@x.test", "one more")).toMatchObject({ status: 429 });
   expect((await a.q("select 1 from core.comments")).length).toBe(commentsBefore);
   expect(await a.mod("select count(*)::int as n from <m>.requests where email = 'spam@x.test'")).toEqual([{ n: 20 }]);
+  // That refused person's thread stands empty and owes the owner nothing.
+  expect(await a.q("select i.task_id from core.inputs i join core.task_markers m on m.task_id = i.task_id where m.marker = 'app-ask:tracker:spam@x.test'")).toEqual([]);
   // A comment that cannot be posted takes its request back: nobody was told, and a retry does not leave a second one.
   const before = await a.mod("select count(*)::int as n from <m>.requests where email = 'b@x.test'");
   await a.q("update core.agents set enabled = false where workspace_id = $1 and key = 'tracker-bot'", [a.ws]);
   expect((await ask("b@x.test", "while the owner is away")).status).toBe(503);
   expect(await a.mod("select count(*)::int as n from <m>.requests where email = 'b@x.test'")).toEqual(before);
   await a.q("update core.agents set enabled = true where workspace_id = $1 and key = 'tracker-bot'", [a.ws]);
+  // After the app moves to another owning agent, a returning viewer's message goes to a thread of the new owner.
+  await a.q("update core.apps set owner = 'reader-bot' where workspace_id = $1 and name = 'tracker'", [a.ws]);
+  expect((await ask("a@x.test", "now who answers?")).status).toBe(200);
+  const moved = await a.q("select t.id, t.assignee_agent_id from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker = 'app-ask:tracker:a@x.test' order by t.number desc limit 1");
+  expect(moved[0]?.assignee_agent_id).toBe(await a.agentId("reader-bot"));
+  expect(JSON.stringify(await comments(moved[0]?.id))).toContain("now who answers?");
+  await a.q("update core.apps set owner = 'tracker-bot' where workspace_id = $1 and name = 'tracker'", [a.ws]);
   // The kernel's own entry points are no agent's tools: nothing grants or lists them.
   for (const tool of ["request_new", "request_one", "request_mine"]) expect(await a.fails(() => a.read(tool, { app: "tracker", email: "a@x.test" }, a.as("tracker-bot")))).toContain("not_granted");
   // The gate's secret and its verified identity decide: nothing without it, nobody blocked.
@@ -347,6 +369,10 @@ test("access requests and feedback reach the app builder, and roles change only 
   // A role changes for the request that asked, and only when that request's requester is an admin now.
   const set = (request_id: string, email: string, role: string | null) => a.write("app_role_set", { name: "tracker", request_id, email, role });
   expect(await set(dev.body.id, "dev@x.test", "admin")).toMatchObject({ ok: false, error: expect.stringContaining("dev@x.test is not an admin of tracker now") });
+  // The change is bound to the request's words: another person or a higher role than it asked for is refused.
+  expect(await set(boss.body.id, "other@x.test", "member")).toMatchObject({ ok: false, error: expect.stringContaining("doesn't name other@x.test") });
+  expect(await set(boss.body.id, "dev@x.test", "admin")).toMatchObject({ ok: false, error: expect.stringContaining("doesn't ask for the role admin") });
+  expect(await a.q("select 1 from core.app_roles where app = 'tracker' and email in ('other@x.test')")).toEqual([]);
   expect(await set(boss.body.id, "dev@x.test", "member")).toEqual({ app: "tracker", email: "dev@x.test", role: "member", was: null });
   expect(await a.q("select role from core.app_roles where app = 'tracker' and email = 'dev@x.test'")).toEqual([{ role: "member" }]);
   // An admin who is disabled afterwards authorises nothing, though their role row stays.
@@ -423,6 +449,11 @@ test("the Studio's build records merge, keep one builder and one active build pe
   await a.mod("update <m>.builds set body = jsonb_set(body, '{updated_at}', to_jsonb(updated_at - 8 * 24 * 3600 * 1000)), updated_at = updated_at - 8 * 24 * 3600 * 1000 where key = 'velocity'");
   expect(await upd({ ...start, task: "WOR-9", builder: "claude" })).toMatchObject({ stage: "plan", builder: "claude", task: "WOR-9" });
   expect(await a.mod("select body->>'pr' as pr from <m>.builds where key = 'velocity'")).toEqual([{ pr: null }]);
+  // The records reach the listing the Apps page and Studio read: on a deployed app, and as their own entry before anything deploys.
+  const listed = (await a.read("app_list", {}, as("app-maintainer"))) as { name: string; status: unknown; build?: { stage: string } }[];
+  expect(listed.find((x) => x.name === "tracker")).toMatchObject({ build: { stage: "plan" } });
+  expect(listed.find((x) => x.name === "velocity")).toMatchObject({ status: null, build: { stage: "plan" } });
+  expect(listed.find((x) => x.name === "scout")).toMatchObject({ build: { stage: "plan" } });
 }, 120_000);
 
 test("the librarian confirms or rejects only a proposed link whose email every source still shows", async () => {
@@ -447,6 +478,10 @@ test("the librarian confirms or rejects only a proposed link whose email every s
   await user("github", "g1", "e@x.test");
   expect(await decide("slack", "U1", "confirm")).toEqual({ source: "slack", source_user_id: "U1", status: "approved", decided_by: "librarian-bot" });
   expect(await decide("slack", "U1", "confirm")).toMatchObject({ ok: false, error: expect.stringContaining("already approved") });
+  // An approved link is rechecked too: when its source now shows another email, a sibling's confirm stops.
+  await user("slack", "U1", "moved@x.test");
+  expect(await decide("github", "g1", "confirm")).toMatchObject({ ok: false, error: expect.stringContaining("slack now shows email moved@x.test for U1") });
+  await user("slack", "U1", "e@x.test");
   // One person, one account per source: a second slack account stays proposed.
   await link("slack", "U2", "e@x.test");
   expect(await decide("slack", "U2", "confirm")).toMatchObject({ ok: false, error: expect.stringContaining("already has slack/U1 approved") });

@@ -68,13 +68,12 @@ const UNCONFIRMED = "couldn't confirm the app refuses requests without the platf
 export type IdentityProbe = { method: "GET" | "HEAD"; path: string; forged: boolean };
 
 /**
- * The gate's requests: `/`, the app's agent API and HEAD on its health path (the one path every HTTP app serves without an
+ * The gate's requests: `/`, every declared agent API prefix and HEAD on its health path (the one path every HTTP app serves without an
  * identity on GET), each with a forged identity and with none.
  */
 export function identityProbes(o: { api_paths: string[]; health_path: string | null }): IdentityProbe[] {
   const reqs: { method: "GET" | "HEAD"; path: string }[] = [{ method: "GET", path: "/" }];
-  const api = o.api_paths[0];
-  if (api) reqs.push({ method: "GET", path: api });
+  for (const api of o.api_paths) reqs.push({ method: "GET", path: api });
   if (o.health_path) reqs.push({ method: "HEAD", path: o.health_path.split("?")[0] ?? o.health_path });
   const unique = reqs.filter((r, i) => !(r.method === "GET" && r.path === o.health_path) && reqs.findIndex((x) => x.method === r.method && x.path === r.path) === i);
   return unique.flatMap((r) => [{ ...r, forged: true }, { ...r, forged: false }]);

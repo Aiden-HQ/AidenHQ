@@ -130,9 +130,15 @@ const RoleSetAnswer = z.object({ app: z.string(), email: z.string(), role: z.str
 /** Sets a person's role on a shared app for the access request that asked; refused unless that requester is an admin of the app now. */
 export async function appRoleSet(input: unknown, ctx: HostApi): Promise<unknown> {
   const a = parse(RoleSet, input, "app_role_set");
-  const row = (await ctx.db.query("select app, kind, email, status from requests where id = $1", [a.request_id])).rows[0];
+  const row = (await ctx.db.query("select app, kind, email, status, text, context from requests where id = $1", [a.request_id])).rows[0];
   if (!row || row.app !== a.name || row.kind !== "access") throw new Error(`no access request ${a.request_id} on ${a.name}`);
   if (row.status !== "open") throw new Error(`request ${a.request_id} is already ${str(row.status)}: a role changes only for an open request`);
+  // The change is bound to what the admin wrote: the person is the requester themselves or named in the request, and the role
+  // is named in it (a request for a member never becomes an admin).
+  const asked = `${str(row.text)}\n${str(row.context)}`.toLowerCase();
+  const word = (w: string) => new RegExp(`(?<![a-z0-9@._-])${w.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9@_-]|\\.[a-z0-9])`).test(asked);
+  if (a.email.toLowerCase() !== str(row.email).toLowerCase() && !word(a.email)) throw new Error(`request ${a.request_id} doesn't name ${a.email}: a role changes only for the person the request asked about`);
+  if (a.role !== null && !word(a.role)) throw new Error(`request ${a.request_id} doesn't ask for the role ${a.role}: a role is set only to what the request asked for`);
   const r = RoleSetAnswer.parse(await ctx.host("apps.role_set", { name: a.name, requester: str(row.email), email: a.email, role: a.role }));
   // The role has changed: whatever the audit does, this is an answer that it did (never a refusal).
   const audit = await ctx.db
