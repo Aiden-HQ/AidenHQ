@@ -100,22 +100,31 @@ it("a short scope's row carries its latest pass and cut reason and its last fini
 
 it("a scope whose passes keep being cut stays listed after its counted shortfall ages out, and a fresh shortfall lists it at once", async () => {
   const { run, deps } = await setup();
-  // Two finished short passes ten days ago opened the key; since then every pass is cut before finishing.
+  // Two finished short passes ten days ago opened the key; since then every pass is cut before finishing. Their age makes
+  // the two-pass test false, so the row lists the scope but does not quote the counts as a current shortfall.
   await run("org:cut", 240, { total: 558, fetched: 520, finished: true });
   await run("org:cut", 230, { total: 558, fetched: 540, finished: true });
   await run("org:cut", 3, { total: 558, fetched: 558, finished: false, detail: "the rate reserve ended this pass" });
+  // A scope whose only counted finished pass was complete and is 10 days old: cut rows since still list it, and `short`
+  // stays false so the key does not call a complete pass a shortfall.
+  await run("org:whole", 240, { total: 558, fetched: 558, finished: true });
+  await run("org:whole", 3, { total: 558, fetched: 558, finished: false, detail: "the rate reserve ended this pass" });
   // A scope cut within eight days with no finished pass at all: fresh cut rows alone list it, with no counts to quote.
   await run("org:never", 2, { total: 558, fetched: 558, finished: false, detail: "a releases/deployments batch was refused" });
 
   const out = await scopeIssues(deps);
   const cut = out.short.find((r) => r.scope === "org:cut")!;
-  expect(cut).toMatchObject({ total: 558, fetched: 540, latest_finished: false, detail: "the rate reserve ended this pass" });
+  expect(cut).toMatchObject({ total: 558, fetched: 540, short: false, latest_finished: false, detail: "the rate reserve ended this pass" });
   // The counted passes are 10 days back; the latest pass is the cut one three hours ago.
   const hours = (d: unknown) => Math.round((Date.now() - new Date(d as Date).getTime()) / H);
   expect(hours(cut.latest_at)).toBe(3);
   expect(hours(cut.last_finished_at)).toBe(230);
+  const whole = out.short.find((r) => r.scope === "org:whole")!;
+  // The newest counted pass it has is complete: counts are returned but flagged not short, so the Steward quotes no shortfall.
+  expect(whole).toMatchObject({ total: 558, fetched: 558, short: false, latest_finished: false, detail: "the rate reserve ended this pass" });
+  expect(hours(whole.latest_at)).toBe(3);
   const never = out.short.find((r) => r.scope === "org:never")!;
-  expect(never).toMatchObject({ total: null, fetched: null, latest_finished: false, detail: "a releases/deployments batch was refused", last_finished_at: null });
+  expect(never).toMatchObject({ total: null, fetched: null, short: false, latest_finished: false, detail: "a releases/deployments batch was refused", last_finished_at: null });
   expect(hours(never.latest_at)).toBe(2);
 });
 

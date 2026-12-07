@@ -153,9 +153,10 @@ export async function scopeIssues(d: Pick<WarehouseDeps, "pool">): Promise<{ fai
   const recent = `recent AS (SELECT source, scope, count(*) = 2 AND bool_and(fetched < total) AND max(finished_at) > now() - interval '8 days' AS short FROM counted WHERE n <= 2 GROUP BY source, scope)`;
   // A scope whose newest pass is cut and that has not finished for 8 days stays in the list even without that count history:
   // fresh cut rows that keep arriving are the evidence, so an already-open key cannot disappear while the scope keeps being cut.
+  // `short` says whether the two-pass count test held: the key quotes its counts as a shortfall only then.
   const sh = await d.pool.query(
     `WITH ${since}, ${pass}, ${latest}, ${done}, ${counted}, ${last}, ${recent}
-     SELECT l.source, l.scope, n.total, n.fetched, n.last_counted_at, d.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error
+     SELECT l.source, l.scope, n.total, n.fetched, n.last_counted_at, d.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error, coalesce(r.short, false) AS short
      FROM latest l LEFT JOIN last n USING (source, scope) LEFT JOIN done d USING (source, scope) LEFT JOIN recent r USING (source, scope)
      WHERE r.short IS TRUE
         OR (l.latest_finished IS FALSE AND l.latest_error IS NULL AND l.latest_at > now() - interval '8 days'
