@@ -257,13 +257,13 @@ test("an agent that may not act on an app never touches its waiting deploy", asy
 }, 60_000);
 
 test("a deploy that never answers healthy rolls back to the last healthy image, and rollback runs the one before, each with the compose settings it was built with", async () => {
-  // Each build's compose file says what its container runs (the environment under the platform's own values, the command).
+  // Each build's compose file says what its container runs (its environment beside the platform's own values, its command).
   let built = 0;
   const images: AppImages = {
     state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head,
     async image(_app, sha) {
       built++;
-      return { image: digest(built), sha: sha ?? branch.head, run: { env: { BUILD: String(built), AIDENHQ_APP: "spoofed" }, command: ["serve", String(built)] } };
+      return { image: digest(built), sha: sha ?? branch.head, run: { env: { BUILD: String(built) }, command: ["serve", String(built)] } };
     },
   };
   const a = await runWorld({ images });
