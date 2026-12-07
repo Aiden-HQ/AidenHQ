@@ -222,6 +222,22 @@ test("a visitor's ask reaches the kernel as who the gate verified, never as the 
   expect(kernelSeen.length).toBe(before);
 });
 
+test("a pull request preview's host serves the preview with a token for it alone, and keeps no intake of its own", async () => {
+  table.hosts["pr-7.alpha.example.com"] = { app: "alpha-pr-7", origin: "https://pr-7.alpha.example.com", parent: "alpha" };
+  table.apps["alpha-pr-7"] = { address: `127.0.0.1:${appPort}` };
+  whoAnswer = { status: 200, body: { email: "o@x.test", name: "Owner", role: "member", app: "alpha-pr-7" } };
+  const page = await hit({ host: "pr-7.alpha.example.com", headers: session });
+  expect(page.status).toBe(200);
+  const token = String(seen[0]?.headers["x-aidenhq-identity"]);
+  expect((await verifyIdentity(token, "alpha-pr-7")).role).toBe("member");
+  await expect(verifyIdentity(token, "alpha")).rejects.toThrow();
+  // The intake is the live app's, never a preview's: unreviewed code never files a request.
+  const before = kernelSeen.filter((k) => k.path.startsWith("/v1/gate/app-request/")).length;
+  expect((await hit({ host: "pr-7.alpha.example.com", method: "POST", path: "/.aidenhq/ask", headers: { ...session, "content-type": "application/json", origin: "https://pr-7.alpha.example.com" }, body: JSON.stringify({ text: "hi" }) })).status).toBe(404);
+  expect((await hit({ host: "pr-7.alpha.example.com", path: "/.aidenhq/requests", headers: session })).status).toBe(404);
+  expect(kernelSeen.filter((k) => k.path.startsWith("/v1/gate/app-request/")).length).toBe(before);
+});
+
 test("an app can't use the visitor door, and no visitor reaches the kernel's app caller route", async () => {
   expect((await hit({ host: "alpha.example.com", headers: session, from: "app" })).status).toBe(403);
   expect(seen).toEqual([]);

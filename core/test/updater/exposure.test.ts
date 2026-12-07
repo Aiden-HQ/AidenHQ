@@ -92,8 +92,19 @@ test("cloudflared routes every app and My apps hostname, whatever its zone, befo
   expect(text).not.toContain("hostname: x.example.test");
   expect(text.match(/hostname: apps\.example\.test/g)).toHaveLength(1);
   expect(tunnelHosts("example.test", ["x.example.test", "z.other.test"])).toEqual(["z.other.test"]);
-  for (const bad of ["Bad.Test", "a b.test", "a.test\n  - hostname: evil.test", "*.other.test"]) expect(() => renderCloudflared("example.test", id, [bad])).toThrow();
+  for (const bad of ["Bad.Test", "a b.test", "a.test\n  - hostname: evil.test", "*.*.other.test", "x.*.other.test", "*"]) expect(() => renderCloudflared("example.test", id, [bad])).toThrow();
   expect(() => checked({ mode: "cloudflare", domain: "example.test", hosts: ["a b"] })).toThrow();
+});
+
+test("a shared app's pull request previews are one quoted wildcard rule under its host, never the domain's own", () => {
+  const id = "123e4567-e89b-12d3-a456-426614174000";
+  const text = renderCloudflared("example.test", id, ["dash.example.test", "*.dash.example.test", "*.roadmap.other.test", "*.example.test"]);
+  // pr-<n>.dash.example.test is two labels under the domain: the domain's own wildcard doesn't cover it.
+  expect(text).toContain('  - hostname: "*.dash.example.test"\n    service: http://caddy:');
+  expect(text).toContain('  - hostname: "*.roadmap.other.test"\n');
+  expect(text.match(/hostname: "\*\.example\.test"/g)).toHaveLength(1);
+  expect(tunnelHosts("example.test", ["*.example.test", "*.dash.example.test"])).toEqual(["*.dash.example.test"]);
+  expect(checked({ mode: "cloudflare", domain: "example.test", hosts: ["*.dash.example.test"] }).mode).toBe("cloudflare");
 });
 
 test("only the routes changed: cloudflared's config is rewritten and cloudflared alone is recreated", async () => {

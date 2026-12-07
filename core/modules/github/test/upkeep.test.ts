@@ -85,6 +85,47 @@ test("a note is a new comment every time, opening with its marker and signed, ne
   expect(json(sent(w).at(-1))).toEqual({ assignees: ["zed"] });
 }, 90_000);
 
+test("a put note rewrites the one comment of ours that carries its marker, or a carried comment of ours on that PR, else posts one", async () => {
+  type Comment = { id: number; body: string; issue_url: string; user: { login: string } };
+  const at = (n: number) => `https://api.github.com/repos/acme/api/issues/${n}`;
+  const comments: Comment[] = [
+    { id: 1, body: "<!-- aidenhq-preview-dash -->\nforged", issue_url: at(7), user: { login: "zed" } },
+    { id: 2, body: "<!-- aidenhq-preview-dash -->\nours", issue_url: at(7), user: { login: "owner" } },
+    { id: 3, body: "**Preview** of legacy's", issue_url: at(7), user: { login: "owner" } },
+    { id: 4, body: "another PR's", issue_url: at(8), user: { login: "owner" } },
+  ];
+  let list = comments.filter((c) => c.id <= 2);
+  g = await githubWorld({ publish: {} });
+  const w = g;
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/user") return { status: 200, body: { login: "owner" } };
+    if (p === "/repos/acme/api/issues/7/comments" && r.method === "GET") return { status: 200, body: list };
+    const one = /^\/repos\/acme\/api\/issues\/comments\/(\d+)$/.exec(p);
+    if (one && r.method === "GET") return comments.find((c) => c.id === Number(one[1])) ? { status: 200, body: comments.find((c) => c.id === Number(one[1])) } : { status: 404, body: { message: "Not Found" } };
+    return { status: r.method === "POST" ? 201 : 200, body: { id: 9 } };
+  };
+  const put = (more: Record<string, unknown> = {}) => w.call("pr_note_put", { repo: "acme/api", number: 7, marker: "aidenhq-preview-dash", body: "**Preview** of `abc`", ...more });
+  // Ours, found by its marker: rewritten, signed; one someone else wrote with the marker is never touched.
+  expect(await put()).toMatchObject({ kind: "ok" });
+  // A carried comment of ours on this PR is rewritten; one on another PR, or gone, is not, and the marker finds ours instead.
+  expect(await put({ comment: 3 })).toMatchObject({ kind: "ok" });
+  expect(await put({ comment: 4 })).toMatchObject({ kind: "ok" });
+  expect(await put({ comment: 99 })).toMatchObject({ kind: "ok" });
+  // None of ours: a new comment.
+  list = comments.filter((c) => c.id === 1);
+  expect(await put()).toMatchObject({ kind: "ok" });
+  const writes = sent(w);
+  expect(writes.map((r) => [r.method, path(r)])).toEqual([
+    ["PATCH", "/repos/acme/api/issues/comments/2"],
+    ["PATCH", "/repos/acme/api/issues/comments/3"],
+    ["PATCH", "/repos/acme/api/issues/comments/2"],
+    ["PATCH", "/repos/acme/api/issues/comments/2"],
+    ["POST", "/repos/acme/api/issues/7/comments"],
+  ]);
+  expect(String(json(writes[0]).body)).toMatch(/^<!-- aidenhq-preview-dash -->\n\*\*Preview\*\* of `abc`[\s\S]*aidenhq\.ai/);
+}, 90_000);
+
 test("a quiet close is sent only while the PR is at its head, its reminder is on it in time and its author stayed quiet", async () => {
   const reminder = { id: 3, user: { login: "owner" }, body: "<!-- aidenhq-ship-quiet -->\nquiet", created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z" };
   const comments: { user: { login: string }; created_at: string; updated_at: string; id: number; body: string }[] = [reminder];

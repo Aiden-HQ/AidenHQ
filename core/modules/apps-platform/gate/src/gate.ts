@@ -290,7 +290,8 @@ export function createGate(d: GateDeps): Server {
     if (who.app !== site.app) return no(503, "unavailable: this host changed apps: reload");
     if (under(norm, raw, "aidenhq")) {
       // The gate's own paths on an app host: only the visitor's intake, and the kernel names the visitor, never the request's body.
-      const i = ENCODED.test(raw) ? undefined : intakeOf(req.method ?? "", norm.pathname);
+      // The intake is the live app's, never a preview's (unreviewed code).
+      const i = ENCODED.test(raw) || site.parent ? undefined : intakeOf(req.method ?? "", norm.pathname);
       if (!i || upgrade) return no(404, "not found");
       if (i.op === "new" && !sameOrigin(req, origin)) return no(403, "forbidden: cross-origin");
       return { intake: { ...i, who: sessions ? { host, session } : { host, email: fe?.email ?? "" } } };

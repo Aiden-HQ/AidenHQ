@@ -56,7 +56,8 @@ function legacy() {
   p("builds", { name: "dash", body: JSON.stringify({ kind: "app", name: "dash", stage: "live" }), stage: "live", updated_at: ms });
   p("incidents", { app: "dash", opened_at: ms, closed_at: null, kind: "unhealthy", detail: "down" });
   p("incidents", { app: "dash", opened_at: ms, closed_at: ms, kind: "unhealthy", detail: "old" });
-  p("previews", { name: "dash-pr-3", app: "dash", pr: 3, port: 39101, sha: "d".repeat(40), status: "up", at: ms });
+  p("previews", { name: "dash-pr-3", app: "dash", pr: 3, port: 39101, sha: "d".repeat(40), status: "up", at: ms, comment_id: 4242 });
+  p("previews", { name: "gone-pr-1", app: "gone", pr: 1, port: 39102, sha: "e".repeat(40), status: "up", at: ms });
   p("ports", { app: "dash", port: 8081 });
   p("shots", { app: "dash", png: "png", at: ms });
   p("withheld", { app: "pad", why: "teardown failed", at: ms });
@@ -79,7 +80,9 @@ test("legacy state imports and re-imports idempotently", async () => {
   const tokens = () => h!.q("select app, hash, next from core.app_tokens where workspace_id = $1 order by app", [h!.ws]);
   const before = await tokens();
   const first = await run(h, mini.root, { "app-task:dash": number });
-  expect(first).toMatchObject({ ok: true, value: { counts: { app_roles: 3, app_defaults: 2, app_tasks: 1 } } });
+  expect(first).toMatchObject({ ok: true, value: { counts: { app_roles: 3, app_defaults: 2, app_tasks: 1, previews: 1 } } });
+  // A preview's PR note carries (its comment and head), so the next pass rewrites legacy's comment; the removed app's does not.
+  expect((await h.db.owner.pool.query('select name, app, pr, repo, said, comment from "mod_apps-platform".previews order by name')).rows).toEqual([{ name: "dash-pr-3", app: "dash", pr: 3, repo: null, said: `${"d".repeat(40)}:carried`, comment: "4242" }]);
   const value = (first as { value: { obligations: { key: string; state: string; file: string }[]; dropped: { table: string; why: string }[] } }).value;
   // Roles are live where the gate reads them: addresses lowercased, a bad address or role name refused, a custom role and default
   // carried as they are (the gate admits any role but blocked and the app decides), the removed app's rows not written.
@@ -106,13 +109,13 @@ test("legacy state imports and re-imports idempotently", async () => {
   expect(value.obligations.find((o) => o.key === "request:req_000000000001")?.file).toBe(ACCOUNTS_DB);
   // Every owned table is carried, owed or dropped with its reason.
   const dropped = Object.fromEntries(value.dropped.map((d) => [d.table, d.why]));
-  for (const t of ["apps", "app_roles", "app_roles (set_by, at)", "app_access_log", "app_requests", "deploys", "running", "builds", "incidents", "previews", "ports", "shots", "withheld"]) expect(dropped[t]).toBeString();
+  for (const t of ["apps", "app_roles", "app_roles (set_by, at)", "app_access_log", "app_requests", "deploys", "running", "builds", "incidents", "previews (port, status, reason)", "ports", "shots", "withheld"]) expect(dropped[t]).toBeString();
   expect(dropped.apps).toContain("gone");
   expect(dropped.app_roles).toStartWith("2 roles");
   // Legacy tokens are never copied, and the import mints none: the new core mints a fresh one when the app starts.
   expect(await tokens()).toEqual(before);
   const again = await run(h, mini.root, { "app-task:dash": number });
-  expect(again).toMatchObject({ ok: true, value: { counts: { app_roles: 0, app_defaults: 0, app_tasks: 0 } } });
+  expect(again).toMatchObject({ ok: true, value: { counts: { app_roles: 0, app_defaults: 0, app_tasks: 0, previews: 0 } } });
   expect((again as { value: { obligations: unknown[] } }).value.obligations).toHaveLength(7);
   expect((await live(h)).roles).toHaveLength(3);
 }, 60_000);

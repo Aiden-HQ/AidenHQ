@@ -382,4 +382,9 @@ test("every hostname an app or My apps is shared at reaches the updater, and a B
   await share("velocity", `${"a".repeat(64)}.test`).catch(() => undefined);
   await host.kick();
   expect(u.pushes.at(-1)?.app_hosts).toEqual(["aidenhq-apps.app.example.test", "roadmap.other.test"]);
+  // Pull request previews on: each shared app's pr-<n>.<host> through one wildcard rule (never My apps').
+  const p = await x.s.ownerSave(x.ws, x.ownerId, [set("app_previews", true, await x.rev("setting:app_previews"))], "board");
+  if ("kind" in p) throw new Error(p.why);
+  await host.kick();
+  expect(u.pushes.at(-1)?.app_hosts).toEqual(["aidenhq-apps.app.example.test", "roadmap.other.test", "*.roadmap.other.test"]);
 });

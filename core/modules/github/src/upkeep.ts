@@ -1,5 +1,5 @@
 import { noInstanceDetails, withoutInstanceDetails, z } from "@aidenhq/core-sdk";
-import { Refused, request, splitRepo, type GitHub } from "./client.ts";
+import { errorDetail, HttpError, parse, Refused, request, splitRepo, type GitHub } from "./client.ts";
 import { publishable } from "./codehost.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { publicText } from "./scrub.ts";
@@ -15,7 +15,38 @@ const number = z.number().int().min(1).max(9_999_999_999);
 const head = z.string().regex(SHA).describe("The head commit it is for (40 hex): nothing is sent once the PR has moved past it");
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 // A note's marker: one hidden first line, so code review never reads the note as an answer and a check can find it.
-const MARKER = /^aidenhq-[a-z][a-z-]{0,40}$/;
+const MARKER = /^aidenhq-[a-z][a-z0-9-]{0,60}$/;
+
+const NoteRow = z.looseObject({ id: z.number(), body: z.string().nullish(), issue_url: z.string().optional(), user: z.looseObject({ login: z.string() }).nullish(), performed_via_github_app: z.looseObject({ id: z.number() }).nullish() });
+const NOTE_PAGES = 10;
+/**
+ * The comment to rewrite for a note: `hint` when it is still on this PR and this connection's, else the newest comment of this
+ * connection's that opens with the marker (written as the App when the read went as it, else as its sign-in); none: post.
+ */
+async function ownNote(gh: GitHub, { owner, name, n, marker, hint }: { owner: string; name: string; n: number; marker: string; hint?: number | undefined }): Promise<number | undefined> {
+  let me: string | undefined;
+  const mine = async (c: z.infer<typeof NoteRow>, app: string | undefined) => {
+    if (app !== undefined && String(c.performed_via_github_app?.id ?? "") === app) return true;
+    me ??= z.looseObject({ login: z.string() }).parse(await gh.get("/user")).login.toLowerCase();
+    return c.user?.login.toLowerCase() === me;
+  };
+  if (hint) {
+    const got = await gh.raw(`/repos/${owner}/${name}/issues/comments/${hint}`);
+    const c = got.status < 300 ? NoteRow.safeParse(parse(got.body)) : undefined;
+    if (c?.success && c.data.issue_url?.endsWith(`/issues/${n}`) && (await mine(c.data, got.app))) return c.data.id;
+  }
+  const mark = `<!-- ${marker} -->`;
+  let found: number | undefined;
+  for (let page = 1; page <= NOTE_PAGES; page++) {
+    const path = `/repos/${owner}/${name}/issues/${n}/comments`;
+    const got = await gh.raw(path, { per_page: 100, page });
+    if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET ${path}: ${errorDetail(parse(got.body))}`);
+    const rows = z.array(NoteRow).parse(parse(got.body));
+    for (const c of rows) if ((c.body ?? "").startsWith(mark) && (await mine(c, got.app))) found = c.id;
+    if (rows.length < 100) break;
+  }
+  return found;
+}
 
 const Pull = z.looseObject({
   state: z.string(),
@@ -171,6 +202,27 @@ export const upkeepWrites: Record<string, Write> = {
       const p = await publicTerms(ctx);
       const clean = p.repo === repo.toLowerCase() ? publicText(text, p.terms, "note") : text;
       return { repo, number: a.number, marker: a.marker, body: `${mark}\n${clean}` };
+    },
+  ),
+  pr_note_put: write(
+    "Post your one note on a pull request, or edit it in place: the newest comment of yours on the PR that opens with `<!-- marker -->` (or `comment`, an earlier comment of yours on this PR) is rewritten; with none, a new one is posted. Signed by you.",
+    z.object({ repo: repoArg, number, marker: z.string().regex(MARKER), body: z.string().min(1).max(20_000), comment: z.number().int().positive().optional().describe("An earlier comment of yours on this PR to rewrite, when it may not carry the marker yet") }),
+    async (a, { gh, ctx }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const p = await publicTerms(ctx);
+      if (p.repo === `${owner}/${name}`.toLowerCase()) signedClean(a.body, p.terms, "note");
+      noInstanceDetails(a.body, "note", deny);
+      const id = await ownNote(gh, { owner, name, n: a.number, marker: a.marker, hint: a.comment });
+      return { requests: [id ? request("PATCH", `/repos/${owner}/${name}/issues/comments/${id}`, { body: a.body }) : request("POST", `/repos/${owner}/${name}/issues/${a.number}/comments`, { body: a.body })] };
+    },
+    async (a, { ctx }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const repo = `${owner}/${name}`;
+      const mark = `<!-- ${a.marker} -->`;
+      const text = withoutInstanceDetails(a.body.startsWith(mark) ? a.body.slice(mark.length).trimStart() : a.body);
+      const p = await publicTerms(ctx);
+      const clean = p.repo === repo.toLowerCase() ? publicText(text, p.terms, "note") : text;
+      return { repo, number: a.number, marker: a.marker, body: `${mark}\n${clean}`, ...(a.comment ? { comment: a.comment } : {}) };
     },
   ),
   pr_assign: write(

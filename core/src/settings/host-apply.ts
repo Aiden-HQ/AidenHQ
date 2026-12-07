@@ -102,8 +102,10 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     );
     const board = new Set([out.board_hostname].filter((h): h is string => typeof h === "string"));
     const appHosts = [...new Set([...hosts.rows.map((r) => String(r.host)), ...(mine.success ? [mine.data.host] : [])])].filter((h) => !board.has(h) && DNS_NAME.test(h)).sort();
+    // Pull request previews answer at pr-<n>.<host> of each shared app (runtime/app-previews.ts): one wildcard rule per app.
+    const previews = out.app_previews === true ? hosts.rows.map((r) => String(r.host)).filter((h) => DNS_NAME.test(h)).map((h) => `*.${h}`).sort() : [];
     const opt = (k: string) => (out[k] === null || out[k] === undefined ? {} : { [k]: out[k] });
-    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure ?? null, ...opt("domain"), ...opt("board_hostname"), ...opt("app_front"), app_hosts: appHosts, ...opt("deadman_url"), foreign_enabled: foreign, foreign_env: foreignEnv, module_services: services });
+    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure ?? null, ...opt("domain"), ...opt("board_hostname"), ...opt("app_front"), app_hosts: [...appHosts, ...previews], ...opt("deadman_url"), foreign_enabled: foreign, foreign_env: foreignEnv, module_services: services });
   }
 
   // What the host last ran for a subject: its latest change applied before r, else its value before the first change.

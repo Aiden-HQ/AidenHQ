@@ -61,7 +61,7 @@ async function legacyTables(wh: ReadOnlyPg): Promise<Table[]> {
             array(select a.attname::text from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''
                   and a.atttypid in ('json'::regtype, 'jsonb'::regtype))::text[] as json
      from pg_class c join pg_namespace n on n.oid = c.relnamespace
-     where c.relkind in ('r', 'p') and (n.nspname ~ '^src_[a-z0-9_]+$' or n.nspname ~ '^app_[a-z0-9_]+$')
+     where c.relkind in ('r', 'p') and (n.nspname ~ '^src_[a-z0-9_]+$' or (n.nspname ~ '^app_[a-z0-9_]+$' and n.nspname !~ '_pr_[0-9]+$'))
      order by 1, 2`,
   );
   return rows.map((r) => ({ schema: r.schema, name: r.name, key: r.key ?? [], cols: r.cols, json: r.json, seq: r.cols.includes("seq") }));
@@ -301,7 +301,7 @@ async function sequences(owner: Store, wh: ReadOnlyPg) {
   const rows = await wh.rows(
     SeqRow,
     `select schemaname as schema, sequencename as name, last_value::text as last, last_value is not null as called from pg_sequences
-     where schemaname = 'src_meta' or schemaname ~ '^app_[a-z0-9_]+$'`,
+     where schemaname = 'src_meta' or (schemaname ~ '^app_[a-z0-9_]+$' and schemaname !~ '_pr_[0-9]+$')`,
   );
   for (const s of rows) {
     if (s.last === null) continue;
@@ -315,7 +315,7 @@ async function sequences(owner: Store, wh: ReadOnlyPg) {
 
 /** Fills each app materialized view legacy had filled (the schema-only dump makes it `WITH NO DATA`), once its tables are in. */
 async function refreshViews(owner: Store, wh: ReadOnlyPg) {
-  const views = await wh.rows(z.object({ schema: z.string(), name: z.string() }), "select schemaname as schema, matviewname as name from pg_matviews where schemaname ~ '^app_[a-z0-9_]+$' and ispopulated order by 1, 2");
+  const views = await wh.rows(z.object({ schema: z.string(), name: z.string() }), "select schemaname as schema, matviewname as name from pg_matviews where schemaname ~ '^app_[a-z0-9_]+$' and schemaname !~ '_pr_[0-9]+$' and ispopulated order by 1, 2");
   // A view that reads another view waits for it: each pass refreshes what it can, until a pass makes no progress.
   let left = views;
   while (left.length) {

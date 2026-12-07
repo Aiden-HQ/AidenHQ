@@ -95,8 +95,10 @@ connections:
         - pr_retarget
         # A commit status (code review's aidenhq/review): reversible, set again by the next verdict.
         - github_commit_status
-        # One marker note per PR, edited in place (Ship's status line), and an assignee: both undone by a later edit.
+        # A marker note on a PR (Ship's status line), the one note edited in place (a pull request preview's), and an
+        # assignee: each undone by a later edit.
         - pr_note
+        - pr_note_put
         - pr_assign
       destructive:
         - pr_merge
@@ -284,6 +286,15 @@ connections:
           format: json
           routes:
             - POST /repos/[^/]+/[^/]+/issues/\d+/comments
+          content: { arg: body, at: /body }
+          only: { body: [body] }
+      pr_note_put:
+        signs: body
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/issues/\d+/comments
+            - PATCH /repos/[^/]+/[^/]+/issues/comments/\d+
           content: { arg: body, at: /body }
           only: { body: [body] }
       pr_assign:
