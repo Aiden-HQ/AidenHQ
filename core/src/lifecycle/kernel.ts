@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, type Config } from "../config/index.ts";
@@ -9,7 +9,7 @@ import { adapterClient, detectSandbox, fileVault, type Registry } from "../modho
 import { keyCheck, markSignedOut, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, createModels, createOpenRouter } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
-import { computersOpts, startCore } from "../runtime/index.ts";
+import { computersOpts, launcherApps, startCore } from "../runtime/index.ts";
 import { migrate, openStore, type Store } from "../store/index.ts";
 import { adapterAt } from "./adapters.ts";
 import { drain } from "./drain.ts";
@@ -140,11 +140,17 @@ export async function runKernel(env: Env): Promise<void> {
   const warm = new Promise<void>((r) => (bound = r));
   const gate = { isOpen: () => lifecycle.isOpen(), whenOpen: () => Promise.all([lifecycle.whenOpen(), warm]).then(() => undefined) };
   const updater = socketClient(env.AIDENHQ_UPDATER_SOCKET ?? UPDATER_SOCKET);
+  // The launcher runs the declared apps when the updater gives the kernel its address and key; the gate's app door is
+  // where an app reaches the caller route.
+  const launcherUrl = env.AIDENHQ_LAUNCHER_URL;
+  const launcherKey = env.AIDENHQ_LAUNCHER_KEY_FILE;
+  const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), toolsUrl: "http://gate:3131/apps/v1" } : undefined;
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
   const computers = computersOpts(env, { vault, models, dataDir, agentsOrgs: () => (env.AIDENHQ_AGENTS_ORGS ?? "").split(",").map((o) => o.trim()).filter(Boolean) });
   const core = await startCore(cfg, {
     ...(computers ? { sandbox: computers } : {}),
     ...(updater ? { updater } : {}),
+    ...(apps ? { apps } : {}),
     loop: (x) => loop.build(x),
     secret,
     migrations: dir,

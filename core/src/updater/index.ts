@@ -3,7 +3,7 @@
 export { CoreManifest, FORMAT, Phase, UpdaterState, chooseRelease, compareCore, dumpDue, inNightWindow, next, preflight, resumeAction, settled, type Sizes, type StepResult } from "./decide.ts";
 export { Refused, fetchPublished, github, verifyManifest, type NeedsSelfUpdate, type ReleaseRun, type ReleaseSource, type VerifyCtx } from "./manifest.ts";
 export { EXIT_RESTART, Restart, archKey, repair, replaceBinary, resume, runUpgrade, type Host, type RunOpts } from "./run.ts";
-export { Busy, STATE_DIR, fileStore, nodeFs, withLock, type Alert, type Fs, type StateStore } from "./state.ts";
+export { Busy, STATE_DIR, cutoverStore, fileStore, holdLock, nodeFs, withLock, type Alert, type CutoverStore, type Fs, type StateStore } from "./state.ts";
 export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, appOriginOf, originOf, provisionPlan, renderCompose, type Exposure } from "./compose.ts";
 export { dockerHost, exec, type DockerHostOpts, type Exec, type Result } from "./host.ts";
 export { RUNSC_ARGS, mergeDaemon } from "./daemon.ts";
@@ -12,5 +12,8 @@ export { hostProbe, verifyRoute, type Probe, type Reply, type RouteResult } from
 export { Config, createApi, serveSocket, type Available, type ApiDeps, type ConfigResult, type LastRun } from "./api.ts";
 export { applyConfig, configStore, DEFAULTS, type ApplyDeps, type StoredConfig } from "./config.ts";
 export { createHealth, publicPing, startHealth, type HealthDeps } from "./health.ts";
+export { CutoverPhase, CutoverState, KEPT_UNITS, LEGACY_UNITS, checkedProblems, cutoverResume, cutoverSettled, cutoverStep, isLegacyUnit, unknownUnits, type CutoverResult, type LegacyContainer, type LegacyUnit, type Resume } from "./decide-cutover.ts";
+export { DRAIN_MS, cutover, cutoverCli, cutoverDryRun, type CoreSide, type CutoverDeps, type CutoverOpts } from "./cutover.ts";
+export { FreezeStatus, OPEN_SQL, QUIESCE_SQL, RESET_SQL, TERMINATE_SQL, WRITABLE_SESSION, legacyHost, type LegacyHost, type LegacyRecord } from "./legacy-host.ts";
 export { install, type InstallDeps, type InstallFlags } from "./install.ts";
 export { seedFiles } from "./seed.ts";

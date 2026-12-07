@@ -1,4 +1,4 @@
-import { z } from "@aidenhq/core-sdk";
+import { z, DAY_MS, isoZ } from "@aidenhq/core-sdk";
 import { GoogleApiError, type Google } from "./client.ts";
 import { eventsUrl, EVENT_FIELDS, GEvent, normalizeEvent, rawEvents, type NormalizedEvent } from "./events.ts";
 import {
@@ -12,7 +12,6 @@ import { dateIn, dayBounds, renderInZone, validZone } from "./zones.ts";
 // reached through that account's free/busy.
 
 const CALENDAR = (g: Google) => `${g.api.www}/calendar/v3`;
-const DAY_MS = 86_400_000;
 const SERIES_READS = 5;
 
 const timezone = z
@@ -100,7 +99,7 @@ async function findOccurrence(c: Ctx, icalUid: string, originalStart?: string) {
     hit = (await c.g.get(OccurrencePage, `${eventsUrl(c.g, series.id)}/instances`, { originalStart: new Date(from).toISOString(), fields: OCCURRENCE_FIELDS })).items?.[0];
   }
   if (!hit) return { none: true };
-  const at = (t?: { dateTime?: string | undefined; date?: string | undefined }) => (t?.dateTime ? new Date(Date.parse(t.dateTime)).toISOString().replace(/\.\d{3}Z$/, "Z") : t?.date ? `${t.date}T00:00:00Z` : undefined);
+  const at = (t?: { dateTime?: string | undefined; date?: string | undefined }) => (t?.dateTime ? isoZ(Date.parse(t.dateTime)) : t?.date ? `${t.date}T00:00:00Z` : undefined);
   const [start, end] = [at(hit.start), at(hit.end)];
   return {
     id: hit.id,

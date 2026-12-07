@@ -163,6 +163,33 @@ test("history never revives a tombstone or overwrites a newer edit", () =>
     expect((await s.q("select text, deleted from src_test.message where ts = '2'"))[0]).toEqual({ text: "", deleted: true });
   }));
 
+// A live page is a snapshot read before it commits: a delete or edit that landed meanwhile (pushed, or an earlier page)
+// is newer than it.
+test("a live pass never revives a tombstone or overwrites a newer edit", () =>
+  run({}, async (s) => {
+    await s.commit([{ ...msg("1", at(1000), "", { deleted: true }), tombstone: true }]);
+    await s.commit([msg("1", at(500), "text read before the delete")]);
+    expect((await s.q("select text, deleted from src_test.message where ts = '1'"))[0]).toEqual({ text: "", deleted: true });
+    await s.commit([msg("2", at(5000), "newest", { edited_at: at(5000) })]);
+    await s.commit([msg("2", at(4000), "older", { edited_at: at(4000) })]);
+    expect((await s.q("select text from src_test.message where ts = '2'"))[0].text).toBe("newest");
+  }));
+
+// From any path, deleted text never comes back on a late delivery; a row deleted without a tombstone (a trashed file)
+// comes back with an edit at least as new as the one it was deleted at.
+test("a late push never revives a deleted row; a newer edit restores one deleted without a tombstone", () =>
+  run({}, async (s) => {
+    const push = { guard: { kind: "push" as const, holder: "h1" } };
+    await s.commit([{ ...msg("1", at(1000), "", { deleted: true }), tombstone: true }]);
+    await s.commit([msg("1", at(500), "a late delivery of the message")], push);
+    expect((await s.q("select text, deleted from src_test.message where ts = '1'"))[0]).toEqual({ text: "", deleted: true });
+    await s.commit([msg("3", at(1000), "a file", { deleted: true, edited_at: at(1000) })]);
+    await s.commit([msg("3", at(500), "a file", { edited_at: at(500) })], push);
+    expect((await s.q("select deleted from src_test.message where ts = '3'"))[0].deleted).toBe(true);
+    await s.commit([msg("3", at(1000), "a file", { edited_at: at(1000) })]);
+    expect((await s.q("select deleted from src_test.message where ts = '3'"))[0].deleted).toBe(false);
+  }));
+
 test("a value that does not fit its column is one invalid item", () =>
   run({}, async (s) => {
     const bad = { ...msg("2", at(2000)), row: { ...msg("2", at(2000)).row, sent_at: "not a time" } };

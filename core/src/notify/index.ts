@@ -59,7 +59,7 @@ const ROUTINE: readonly NoticeKind[] = ["done", "info"];
 const DEFAULT_CHANNELS = ["slack", "channel-telegram", "channel-push", "whatsapp"];
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-const Row = z.object({ id: z.string(), kind: z.enum(NOTICE_KINDS), text: z.string(), task_id: z.string().nullable(), questions: z.array(z.string()).nullable(), channels: z.array(z.string()), channel: z.string().nullable(), at: z.number(), attempts: z.number() });
+const Row = z.object({ id: z.string(), kind: z.enum(NOTICE_KINDS), prefer: z.string().nullable(), text: z.string(), task_id: z.string().nullable(), questions: z.array(z.string()).nullable(), channels: z.array(z.string()), channel: z.string().nullable(), at: z.number(), attempts: z.number() });
 const Cursor = z.coerce.bigint();
 
 /** The order to try: the channel the owner last wrote from, then the owner's channel setting, among the connected
@@ -70,6 +70,11 @@ function channelOrder(setting: unknown, connected: Channel[], kind: NoticeKind, 
   const to = order.flatMap((m) => connected.filter((c) => c.module === m));
   return kind === "decision" || kind === "alert" ? [...to.filter((c) => !c.silent), ...to.filter((c) => c.silent)] : to;
 }
+
+/** A reply's channel first, whenever it is a channel at all (even one the owner's setting leaves out: the owner asked
+ *  there); the rest keep their order. */
+const promote = (order: string[], prefer: string | null, channels: Channel[]) =>
+  prefer && channels.some((c) => c.module === prefer) ? [prefer, ...order.filter((m) => m !== prefer)] : order;
 
 /** A `recentNotices` cursor: a notice's creation in microseconds and its id. */
 export const NOTICE_CURSOR = /^(\d{1,17}):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
@@ -124,10 +129,12 @@ export function createNotices(d: Deps) {
     const seen = routine ? ["queued", "delivered", "unknown", "digest", "digested"] : ["queued", "delivered", "unknown"];
     const dup = !muted && (await tx.query("select 1 from core.notices where workspace_id = $1 and dedupe_key = $2 and state = any($3::text[]) and created_at > $4", [d.ws, key, seen, new Date(now().getTime() - DEDUPE_MS)])).rowCount !== 0;
     const state = muted ? "muted" : dup ? "duplicate" : routine ? "digest" : "queued";
-    const order = channelOrder(d.setting("channels"), all, n.kind, last).map((c) => c.module);
+    // A reply goes first to the channel it answers, in every round, not to wherever the owner wrote last.
+    const prefer = (n.via ? d.moduleOf(n.via) : undefined) ?? null;
+    const order = promote(channelOrder(d.setting("channels"), all, n.kind, last).map((c) => c.module), prefer, all);
     await tx.query(
-      `insert into core.notices (workspace_id, source, task_id, kind, text, questions, dedupe_key, state, channels) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (workspace_id, source) do nothing`,
-      [d.ws, n.source, n.task ?? null, n.kind, n.text, n.questions ? JSON.stringify(n.questions) : null, key, state, order],
+      `insert into core.notices (workspace_id, source, task_id, kind, text, questions, dedupe_key, state, channels, prefer) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict (workspace_id, source) do nothing`,
+      [d.ws, n.source, n.task ?? null, n.kind, n.text, n.questions ? JSON.stringify(n.questions) : null, key, state, order, prefer],
     );
   }
 
@@ -199,7 +206,7 @@ export function createNotices(d: Deps) {
     let n = row;
     if (n.at === 0 && n.channel === null && n.attempts > 0) {
       const last = (await d.store.pool.query("select last_channel from core.notice_cursor where workspace_id = $1", [d.ws])).rows[0]?.last_channel;
-      const channels = channelOrder(d.setting("channels"), [...by.values()], n.kind, typeof last === "string" ? last : null).map((c) => c.module);
+      const channels = promote(channelOrder(d.setting("channels"), [...by.values()], n.kind, typeof last === "string" ? last : null).map((c) => c.module), n.prefer, [...by.values()]);
       await d.store.pool.query("update core.notices set channels = $3 where workspace_id = $1 and id = $2", [d.ws, n.id, channels]);
       n = { ...n, channels };
     }
@@ -240,7 +247,7 @@ export function createNotices(d: Deps) {
     for (;;) {
       const claimed = await d.store.tx(async (tx) => {
         const { rows } = await tx.query(
-          `select id, kind, text, task_id, questions, channels, channel, at, attempts from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 order by next_at limit 1 for update skip locked`,
+          `select id, kind, prefer, text, task_id, questions, channels, channel, at, attempts from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 order by next_at limit 1 for update skip locked`,
           [d.ws, now()],
         );
         if (!rows[0]) return undefined;

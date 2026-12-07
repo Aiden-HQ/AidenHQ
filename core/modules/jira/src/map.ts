@@ -1,8 +1,7 @@
 // Jira's and Confluence's tool answers as the source reads them: the pure mappers, ported from the legacy writer. Vendor
 // shapes are parsed at this boundary; a field of an unexpected shape reads as absent, as the legacy optional chaining did.
-import { capText, type Row, z } from "@aidenhq/core-sdk";
+import { capText, z, DAY_MS, type Row } from "@aidenhq/core-sdk";
 
-export const DAY = 86_400_000;
 export const MINUTE = 60_000;
 
 /** A vendor time as the kernel takes it (`+0000` offsets are Jira's): undefined when it is not a time. */

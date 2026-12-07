@@ -27,7 +27,7 @@ import { signins, type Signin } from "./signin.ts";
 import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
 import { reportModuleStatus, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
-import { HostRefused, opNamespaces, startWorkers, type HostFn, type LiveCall, type Workers } from "./workers.ts";
+import { HostRefused, opNamespaces, startWorkers, type CallBy, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 
 export { adapterClient, adapterKeys, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts, type AdapterPairing } from "./adapter-client.ts";
 export { ADDED_CALLBACK, ADDED_MODULE, ADDED_NAME, propose, type Added, type AddedAuth, type AddedDef, type AddedRow, type AddedSecrets, type AddedTool, type DraftTest } from "./added.ts";
@@ -45,11 +45,11 @@ export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route,
 export { KERNEL_DIGEST, loadModules, seedKernelModule, type PinnedDir } from "./registry.ts";
 export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, THIRD_PARTY_HOSTS, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
-export { describeCron, isRefusal as isScheduleRefusal, minGapOf, MIN_GAP_MINUTES, parseSchedule } from "./schedule.ts";
+export { coincide, describeCron, isRefusal as isScheduleRefusal, parseSchedule } from "./schedule.ts";
 export { moduleServices, serviceSettings } from "./services.ts";
 export { mountSignin, type Signin } from "./signin.ts";
 export { PAIR_CODE_MS, type Pairing } from "./pairing.ts";
-export { exportTree, MODULE_LIMITS, shareFns, type Exported, type Finding, type MarketplaceHeads, type RepoTrees, type Sensitive } from "./share.ts";
+export { exportTree, shareFns, type Exported, type Finding, type MarketplaceHeads, type RepoTrees, type Sensitive } from "./share.ts";
 export { reportModuleStatus, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
 export { oversized } from "./tools.ts";
 export { normaliseToolSchema } from "./tool-schema.ts";
@@ -132,7 +132,7 @@ export type ModuleHost = {
   // The apps modules declare: their logins, source grants and caller credentials (apps.ts).
   apps: Apps;
   // A read as one module's agent outside any attempt, through its grants (a module's `calls.as`, an app's owner).
-  readAs(by: { module: string; agent: string }, c: { connection: string; tool: string; args: unknown }, authority: Authority): Promise<ToolResult | Refusal>;
+  readAs(by: CallBy, c: { connection: string; tool: string; args: unknown }, authority: Authority): Promise<ToolResult | Refusal>;
   // The owner's own read outside any attempt (a module page's read tool), through the tool host's read path.
   readOwner(c: { connection: string; tool: string; args: unknown }): Promise<ToolResult>;
   stop(): Promise<void>;
@@ -439,11 +439,12 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // Module code calling a connection's tool: as the attempt the call carries, through `authorize`; with none, as the
   // module's `calls.as` agent. Reads run at once; a write from module code inside an attempt lands with the write arms
   // effect (phase 4), and outside one it is a returned call effect (phase 4), never an inline send.
-  const readAs = async (by: { module: string; agent: string }, c: { connection: string; tool: string; args: unknown }, authority: Authority, parent?: LiveCall): Promise<ToolResult | Refusal> => {
+  const readAs = async (by: CallBy, c: { connection: string; tool: string; args: unknown }, authority: Authority, parent?: LiveCall): Promise<ToolResult | Refusal> => {
     const v = await store.tx(async (tx) => authorizeAgent(tx, o.ws, by, c, authority, await o.limits(tx, o.ws)));
     if (v.kind === "refused") return v;
     if (v.access !== "read") return { kind: "refused", code: "returned_effect", why: "outside an attempt a module files writes as returned call effects, never inline" };
-    const r = await toolHost.readFor(undefined, c, parent);
+    // A nested read keeps the identity its outer call acts for (an app's, say); the grants checked are `by`'s.
+    const r = await toolHost.readFor(undefined, c, parent, parent?.by ?? by);
     // A grant revoked or an agent disabled while the read ran withholds its data.
     const after = await store.tx(async (tx) => authorizeAgent(tx, o.ws, by, c, authority, await o.limits(tx, o.ws)));
     return after.kind === "refused" ? after : r;

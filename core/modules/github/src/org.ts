@@ -1,6 +1,6 @@
-import { z, type Cursor, type Item, type Json, type Page } from "@aidenhq/core-sdk";
+import { z, isoZ, DAY_MS, type Cursor, type Item, type Json, type Page } from "@aidenhq/core-sdk";
 import { sec, type Read, type Tuning } from "./api.ts";
-import { dig, isRec, iso, list, str, type Row } from "./json.ts";
+import { dig, isRec, list, str, type Row } from "./json.ts";
 import { isContentRefusal, issuePeople, issueRow, itemRow } from "./rows.ts";
 
 // `org:<org>`: the org's issues and pull requests changed since the cursor (org-scoped search, so cost doesn't grow with
@@ -11,12 +11,11 @@ import { isContentRefusal, issuePeople, issueRow, itemRow } from "./rows.ts";
 //   b|<after>              the boards listing (after that cursor)
 //   i|<number>|<after>     the items of board <number>
 // The window start moves up when a window fills the 1000 results search gives.
-const DAY = 86_400_000;
 const OVERLAP_MS = 2 * 3_600_000;
 const PER_PAGE = 100;
 const SEARCH_PAGES = 10;
 const BOARD_EVERY = 3_600_000;
-const CLOSED_EVERY = 7 * DAY;
+const CLOSED_EVERY = 7 * DAY_MS;
 const INCOMPLETE_RETRY_MS = 30_000;
 
 const Boards = z.record(z.string(), z.object({ at: z.string(), ids: z.array(z.string()) }));
@@ -40,13 +39,13 @@ export async function orgFetch(org: string, read: Read, tuning: Tuning = {}): Pr
   const pages = tuning.searchPages ?? SEARCH_PAGES;
   // A live walk's cursor holds where the read started (its high, `since` plus the overlap) until the walk ends; the walk's
   // newest item then becomes the high, so the next read starts two hours behind it.
-  const high = mode === "live" ? iso(Date.parse(from.since) + OVERLAP_MS) : (windowEnd ?? sec(from.since));
+  const high = mode === "live" ? isoZ(Date.parse(from.since) + OVERLAP_MS) : (windowEnd ?? sec(from.since));
   const cursor = (p?: string, top?: string): Cursor => ({ kind: "time", high: p === undefined && top !== undefined && mode === "live" && top > high ? top : high, ...(p ? { page: p } : {}) });
   const out = (items: Item[], next: Cursor | undefined, done: boolean, wait?: number): Result => {
     const pause = wait ?? gh.pause();
     return { page: { items, ...(next ? { next } : {}), done, ...(Object.keys(set).length ? { state: { set } } : {}), ...(pause === undefined ? {} : { retryAfterMs: pause }) } };
   };
-  const stamp = iso(now);
+  const stamp = isoZ(now);
 
   let acct = st.acct;
   if (!acct) {

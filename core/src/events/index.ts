@@ -21,20 +21,25 @@ const Head = z.object({ position: z.coerce.bigint(), pruned_through: z.coerce.bi
 
 /**
  * What an agent, a module or the kernel tells the owner. `decision` needs their call, `alert` something wrong now and
- * `report` one they scheduled; these go at once. `done` (a finished result) and `info` (news) wait for their digest.
+ * `report` one they scheduled; these go at once. `done` (a finished result) and `info` (news) wait for their digest. `reply`
+ * is an agent's answer on its chat, back to the channel the owner asked on: only the kernel records one (`AgentNotice`).
  * `dedupe_key`: one notice per key on the same task within 10 minutes (default: the same words about the same task). `questions`: options
  * the owner may pick from, which a channel may render.
  */
 /** The one event kind an owner notice is; only `recordNotice` writes it, so module code can never forge one. */
 export const NOTICE_EVENT = "notice.owner";
-export const NOTICE_KINDS = ["decision", "done", "info", "alert", "report"] as const;
+export const NOTICE_KINDS = ["decision", "done", "info", "alert", "report", "reply"] as const;
 export const OwnerNotice = z.strictObject({
   kind: z.enum(NOTICE_KINDS),
   text: z.string().trim().min(1).max(4_000),
   dedupe_key: z.string().min(1).max(200).optional(),
   questions: z.array(z.string().trim().min(1).max(200)).min(1).max(5).optional(),
+  // A `reply`'s connection: the one the owner asked on, whose channel it goes to first.
+  via: z.string().min(1).max(200).optional(),
 });
 export type OwnerNotice = z.infer<typeof OwnerNotice>;
+/** What an agent's `notify` or a module's may say: every kind but the kernel's `reply`. */
+export const AgentNotice = OwnerNotice.omit({ via: true }).extend({ kind: z.enum(["decision", "done", "info", "alert", "report"]) });
 
 /**
  * Records an owner notice under its producer's stable key: a retry records nothing new. Returns the notice's id, the

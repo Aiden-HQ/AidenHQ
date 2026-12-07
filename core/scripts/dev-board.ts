@@ -4,6 +4,7 @@
 // the kernel's paths with that session. Agents run scripted bodies, so nothing calls a model. Ctrl-C stops everything and drops
 // the database.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { base32 } from "@better-auth/utils/base32";
@@ -20,6 +21,7 @@ const slow = flag("slow");
 const kernelPort = Number(process.env.KERNEL_PORT ?? 3128);
 const vitePort = Number(process.env.BOARD_PORT ?? 5173);
 const VITE = `http://localhost:${vitePort}`;
+const randomPassword = () => randomBytes(24).toString("base64url");
 if (slow !== undefined && !/^\d+$/.test(slow)) { console.error("--slow is a number of milliseconds"); process.exit(2); }
 
 if (!process.env.DATABASE_URL && spawnSync("docker", ["compose", "-f", "compose.dev.yaml", "up", "-d", "--wait"], { cwd: fileURLToPath(new URL("..", import.meta.url)), stdio: "inherit" }).status !== 0) process.exit(1);
@@ -65,7 +67,8 @@ async function start() {
   await seedBoard(w, state, post, scripted.signal);
   return { url: http.url, cookie };
 }
-const owner = { email: "alex@example.com", name: "Alex", password: "dev-board password" };
+// A fresh password each run: the fixture owner is local, but a credential in source is still a credential.
+const owner = { email: "alex@example.com", name: "Alex", password: randomPassword() };
 const { url, cookie } = await start().catch((e: unknown) => (console.error(e), stop(1)));
 if (stopping) await hang();
 
