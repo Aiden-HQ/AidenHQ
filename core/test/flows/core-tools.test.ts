@@ -204,6 +204,15 @@ test("skill_read serves only the agent's skills, and those every agent gets", as
   }
 });
 
+test("a malformed every-agent skills value never stops an agent's run", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("a");
+  await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'agent_skills_all', '[1, true]')", [w.ws]);
+  w.replyAs(agent, { events: answer("Done.") });
+  await w.settled(await w.task(agent));
+  expect(w.bodies().length).toBeGreaterThan(0);
+});
+
 test("every advisor question is answered and billed to the attempt", async () => {
   w = await loopWorld();
   const agent = await w.agent("a");

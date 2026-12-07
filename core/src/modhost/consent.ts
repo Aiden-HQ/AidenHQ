@@ -48,7 +48,7 @@ export function consentOf(man: Record<string, unknown>): Consent {
   if (Array.isArray(man.default_grants)) for (const g of man.default_grants) {
     if (!isMap(g) || !Array.isArray(g.tools)) continue;
     const tools = g.tools.map((t) => text(t, 80)).filter(Boolean);
-    if (tools.length) lines.push({ text: `Agents are granted ${tools.slice(0, 8).join(", ")}${tools.length > 8 ? ` and ${tools.length - 8} more` : ""}`, class: "serious" });
+    if (tools.length) lines.push({ text: `Agents are granted ${tools.join(", ")}`, class: "serious" });
   }
   if (recipe && man.web_search === true) lines.push({ text: "It searches the public web", class: "notable" });
   if (isMap(man.services) && Object.keys(man.services).length) lines.push({ text: `Runs its own code on your server: ${names(man.services).join(", ")}`, class: "serious" });

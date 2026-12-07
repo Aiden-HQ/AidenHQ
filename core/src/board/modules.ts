@@ -165,11 +165,10 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         // The dialog showed one repository, folder and commit: a listing that moved since is read again, never installed unseen. Checked before the fetch records anything.
         const pin = ctx.input.pin;
         const market = mkts.find((m) => m.name === ctx.input.marketplace);
-        if (pin && market) {
-          const now = await listedAt(d.fetch, market, ctx.input.name);
-          if ("refused" in now) return refuse("fetch_refused", now.refused);
-          if (now.url !== pin.url || now.path !== pin.path || now.sha !== pin.sha) return refuse("moved", `${ctx.input.name} changed while you were reading: its marketplace now lists another version. Read the install again.`);
-        }
+        if (!market) return refuse("fetch_refused", `there is no saved marketplace ${ctx.input.marketplace}`);
+        const now = await listedAt(d.fetch, market, ctx.input.name);
+        if ("refused" in now) return refuse("fetch_refused", now.refused);
+        if (now.url !== pin.url || now.path !== pin.path || now.sha !== pin.sha) return refuse("moved", `${ctx.input.name} changed while you were reading: its marketplace now lists another version. Read the install again.`);
         const got = await fetchListed(d.store, ctx.ws, { root: d.root, fetch: d.fetch, marketplaces: mkts }, ctx.input.marketplace, ctx.input.name);
         if ("refused" in got) return refuse("fetch_refused", got.refused);
         const cur = await current(ctx.ws, ctx.input.name);

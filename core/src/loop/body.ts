@@ -55,7 +55,7 @@ type BodyDeps = ContextDeps & {
   fetchPage?: PageFetch;
 };
 
-const AgentRow = z.object({ chat: z.boolean(), models: z.unknown(), skills: z.array(z.string()), standing: z.boolean(), every: z.array(z.string()).nullable(), executor: z.object({ model: z.string().optional(), effort: z.string().optional() }).nullable() });
+const AgentRow = z.object({ chat: z.boolean(), models: z.unknown(), skills: z.array(z.string()), standing: z.boolean(), every: z.unknown(), executor: z.object({ model: z.string().optional(), effort: z.string().optional() }).nullable() });
 const Called = z.union([z.object({ turn: Turn }), z.object({ paused: z.enum(["quota", "auth"]), message: z.string() })]);
 const DecisionMade = z.object({ kind: z.literal("decision.made"), write: WriteId, decision: z.literal("approve") });
 const user = (content: string): Item => ({ role: "user", content });
@@ -152,7 +152,7 @@ export function createBody(d: BodyDeps): AttemptBody {
         billedCall: d.billedCall,
         facts: d.facts,
         now: d.now,
-        agentSkills: [...new Set([...row.skills, ...(row.every ?? [])])],
+        agentSkills: [...new Set([...row.skills, ...z.array(z.string()).catch([]).parse(row.every)])],
         chat,
         standing,
         scope,
