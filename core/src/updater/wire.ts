@@ -273,8 +273,11 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     // (a new release, an exposure switch) joins its module networks again. Under the lock: a busy one skips the round.
     networks: () =>
       withLock(dir, async () => {
-        await host.reconcilePlacement();
+        // A placement that failed does not keep the kernel from its networks; it is still told.
+        let failed: unknown;
+        await host.reconcilePlacement().catch((e: unknown) => void (failed = e));
         await host.joinModuleNetworks();
+        if (failed) throw failed;
       }).catch((e: unknown) => {
         if (!(e instanceof Busy)) throw e;
       }),

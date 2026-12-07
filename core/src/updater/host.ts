@@ -336,7 +336,9 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     const id = (await run([...compose, "ps", "-q", "kernel"])).out.trim().split("\n")[0];
     for (const net of want) {
       if (!id) break;
-      const r = await run(["docker", "network", "connect", net, id]);
+      // A low gateway priority: without it docker takes the kernel's default route from the lexically first network, which is this one
+      // (`aidenhq-mod-…` sorts before `aidenhq_internal`), moving all the kernel's outbound traffic onto a module's bridge.
+      const r = await run(["docker", "network", "connect", "--gw-priority", "-1", net, id]);
       if (r.code !== 0 && !/already exists|already connected/i.test(r.err)) throw failure(`joining the kernel to ${net}`, r);
     }
     // A retired module's network (compose removes its containers as orphans, never the network): the kernel leaves it and it goes, but

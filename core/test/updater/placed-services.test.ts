@@ -112,10 +112,10 @@ test("a third-party service on a host without runsc is reported disabled with th
 test("the kernel joins each placed module network after up, again harmlessly, and only the networks in use", async () => {
   const w = host({ runsc: false, services: [spec("alpha", "echo"), spec("alpha", "two"), spec("beta", "tool", { tier: "third-party" })] });
   await w.h.joinModuleNetworks();
-  expect(w.calls.filter((c) => c.includes("network connect"))).toEqual(["docker network connect aidenhq-mod-alpha k1"]);
+  expect(w.calls.filter((c) => c.includes("network connect"))).toEqual(["docker network connect --gw-priority -1 aidenhq-mod-alpha k1"]);
   const again = host({ runsc: true, services: [spec("alpha", "echo"), spec("beta", "tool", { tier: "third-party" })], connect: () => ({ code: 1, err: "endpoint with name aidenhq-kernel-1 already exists in network aidenhq-mod-alpha" }) });
   await again.h.joinModuleNetworks();
-  expect(again.calls.filter((c) => c.includes("network connect"))).toEqual(["docker network connect aidenhq-mod-alpha k1", "docker network connect aidenhq-mod-beta k1"]);
+  expect(again.calls.filter((c) => c.includes("network connect"))).toEqual(["docker network connect --gw-priority -1 aidenhq-mod-alpha k1", "docker network connect --gw-priority -1 aidenhq-mod-beta k1"]);
   // A real failure is loud; no kernel container yet, or no services, is nothing to join.
   const broken = host({ runsc: true, services: [spec("alpha", "echo")], connect: () => ({ code: 1, err: "network not found" }) });
   await expect(broken.h.joinModuleNetworks()).rejects.toThrow("joining the kernel to aidenhq-mod-alpha");
