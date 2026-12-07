@@ -298,7 +298,7 @@ connections:
             at: /users
             answer: /channel/id
           only:
-            body: [channel, text, unfurl_links, thread_ts]
+            body: [channel, text, unfurl_links, thread_ts, username]
       add_reaction:
         none: an emoji reaction carries no message text
         verify:

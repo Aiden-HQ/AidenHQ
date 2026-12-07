@@ -45,6 +45,7 @@ import { ADDED_MODULE, KERNEL_DIGEST, libraryListings, ownerAction, resolveRoute
 import { EMBEDDING_MODEL } from "../models/index.ts";
 import type { Settings, SettingsPorts, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
+import { todayPort } from "./today.ts";
 import { resync as resyncSubscription, runAfterSetup, type WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
 
@@ -285,6 +286,8 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       work: p.work,
       ports: {
         search,
+        // Home's Today card: the owner's calendar from the module that declares `board.reads` `calendar_today`.
+        ...(m ? { today: todayPort(store, m) } : {}),
         // Reach is set by a connected owner channel: a loaded module's connection that declares `channel`.
         status: connectionStatusPort(store, settings, { reach: () => (m ? [...m.registry.modules.values()].flatMap((x) => Object.entries(x.manifest.connections ?? {}).flatMap(([n, c]) => (c.channel ? [n] : []))) : []) }),
         afterSetup: {

@@ -461,6 +461,9 @@ contributes:
           - drive_file
       action: leave
       id: leave
+  # Home's Today card: the owner's day on the primary calendar.
+  board.reads?:
+    - { id: calendar_today, connection: google_workspace, tool: calendar_today }
   board.reach?:
     - id: google_address
       label: Email

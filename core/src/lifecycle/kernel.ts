@@ -6,7 +6,7 @@ import { firstRunRoutes } from "../board/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import { kernelFacts } from "./facts.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
-import { adapterClient, detectSandbox, fileVault, isolatedRunner, netPolicy, ownServiceUrl, type Registry } from "../modhost/index.ts";
+import { adapterClient, detectSandbox, fileVault, isolatedRunner, netPolicy, ownServiceUrl, placeLocal, type Registry } from "../modhost/index.ts";
 import { keyCheck, markSignedOut, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, createClaude, createModels, createOpenRouter, launcherClaudeBox } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
@@ -17,6 +17,7 @@ import { adapterAt } from "./adapters.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
 import { ownerUpdates, socketClient, startUpdates, UPDATER_SOCKET } from "./updates.ts";
+import { deployPort } from "./updater-client.ts";
 
 type Env = Record<string, string | undefined>;
 const packaged = new URL("../../migrations/", import.meta.url);
@@ -181,7 +182,8 @@ export async function runKernel(env: Env): Promise<void> {
     ...(updater ? { updater } : {}),
     ...(ownerUpdateEntry ? { updates: ownerUpdateEntry } : {}),
     ...(apps ? { apps } : {}),
-    loop: (x) => loop.build(x),
+    // Every agent's fleet read carries the live deploy, as the updater reports it.
+    loop: (x) => loop.build(updater ? { ...x, deploy: deployPort(updater) } : x),
     secret,
     migrations: dir,
     reopen: gate,
@@ -214,6 +216,7 @@ export async function runKernel(env: Env): Promise<void> {
     ? serveCutover(controlSocket(env), {
         ws, store: core.store, owner: cutoverOwner, settings: core.settings, writes: core.writes, modules: hostImports(host), vault, vaultDir: env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets",
         credentials: hostCredentials(host),
+        localPins: { place: (name, from) => placeLocal(library.root, name, from), load: () => host.converge() },
         signin: {
           check: (c) => host.signin.check(c),
           serves: (c) => host.registry.ownerOf(c) !== undefined,

@@ -36,6 +36,7 @@ function legacyFake(): LegacyHost {
   const status = async () => ({ frozen: false, running_jobs: 0, running_checks: 0, claimed_records: 0, event_head: 1 });
   return {
     root: "/home/owner/aidenhq",
+    instanceGit: async () => null,
     vaultDir: async () => "/home/owner/.config/aidenhq",
     dataElsewhere: async () => null,
     warehouseReadOnly: async () => false,
@@ -95,6 +96,7 @@ function setup(o: { fetch?: typeof fetch } = {}) {
     if (argv[0] === "apparmor_parser") return { code: 1, out: "", err: "" };
     if (line.startsWith("sh -c command -v runsc")) return { code: 0, out: "/usr/bin/runsc\n", err: "" };
     if (line.startsWith("docker info")) return { code: 0, out: `${tmp}\n`, err: "" };
+    if (argv.includes("--local-modules")) return { code: 0, out: `${JSON.stringify({ modules: [{ module: "notes", state: "ported", written: true, apps: [], agents: ["note-taker"], line: "local module notes: ports clean" }] })}\n`, err: "" };
     if (argv.includes("--apps")) return { code: 0, out: `${JSON.stringify({ apps: [{ app: "notes", line: "notes: carries its volume", copy: { name: "app-notes_data", kind: "volume" } }, { app: "gone", line: "gone: not declared", copy: null }] })}\n`, err: "" };
     if (line.startsWith("docker volume inspect")) {
       const have = volumes.get(argv.at(-1) ?? "");

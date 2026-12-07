@@ -6,9 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { AgentId, TaskId } from "../../../src/kinds/index.ts";
+import { decisionText } from "../../../src/notify/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
 import { chat } from "../src/chat.ts";
+import { sendNotice } from "../src/notice.ts";
 import { FILE_FAILED, FILE_TOO_BIG, IMAGE_FORMAT, NOT_HEARD, VOICE_OFF } from "../src/media.ts";
 import { declsOf } from "../../../src/runtime/board.ts";
 import { botLink } from "../src/pair.ts";
@@ -23,16 +25,35 @@ afterEach(async () => {
   h = undefined;
 });
 
+// A vendor whose one write is destructive, so the reviewer hands it to the owner as a decision.
+function mailModule(dir: string): void {
+  mkdirSync(join(dir, "mail", "src"), { recursive: true });
+  writeFileSync(join(dir, "mail", "manifest.yaml"), `protocol: 2
+name: mail
+title: Mail
+description: A destructive write written by a test.
+worker: { entry: src/main.ts }
+connections:
+  mail:
+    transport: { kind: http, base: "https://mail.example", auth: none }
+    tools: { destructive: [send] }
+    sends:
+      send: { none: "a test vendor", verify: { format: json, content: { arg: text, at: /text } } }
+`);
+  writeFileSync(join(dir, "mail", "src", "main.ts"), `import { defineModule } from "@aidenhq/core-sdk";\nexport default defineModule({ plans: { mail: { send: (a) => ({ requests: [{ method: "POST", path: "/mail", body: { text: a.text } }] }) } } });\n`);
+}
+
 function root(): string {
   const dir = mkdtempSync(join(tmpdir(), "ahq-tg-"));
   cpSync(here, join(dir, "channel-telegram"), { recursive: true, filter: (p) => !p.includes("/test") });
+  mailModule(dir);
   mkdirSync(join(dir, "board"));
   writeFileSync(join(dir, "board", "manifest.yaml"), "protocol: 2\nname: board\ntitle: board\ndescription: A stand-in for the board module.\n");
   return dir;
 }
 
 async function botWorld(): Promise<HostWorld> {
-  const x = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000 });
+  const x = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000, review: async () => ({ decision: "escalate", reason: "it sends mail" }) });
   if (x.host.registry.refused.size || !x.host.registry.modules.has("channel-telegram")) throw new Error(`channel-telegram did not load: ${JSON.stringify([...x.host.registry.refused])}`);
   await x.db.owner.tx(async (tx) => {
     await tx.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'telegram_bot'", [x.ws]);
@@ -66,7 +87,7 @@ const settle = (x: HostWorld, what: string, check: () => Promise<boolean>) =>
   until(what, async () => {
     await x.core.pass();
     return check();
-  });
+  }, 30_000);
 
 test("a minted code pairs the private chat that sends it, once", async () => {
   h = await botWorld();
@@ -326,3 +347,71 @@ test("a connected bot that is not paired yet is still offered its setup", async 
   const decl = declsOf(x.host.registry.modules.values(), undefined).find((d) => d.name === "telegram_bot");
   expect(decl?.pairs).toBe(true);
 }, 60_000);
+
+const press = (callback: string, extra: Record<string, unknown> = {}) => [{ position: "9", kind: "callback", actor: { kind: "connector", attestedOwner: true }, body: { text: callback, data: { callback, ...extra } }, source: "telegram_bot" }];
+const ID = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
+
+test("a button press maps to the owner's decision, every waiting decision, or the option's label on its task", () => {
+  expect(chat(press(`d:a:${ID}:0123456789abcdef`, { shown: "the notice" }))).toEqual([{ kind: "decide", position: "9", answer: "approve", decision: ID, digest: "0123456789abcdef", shown: "the notice" }]);
+  expect(chat(press(`d:r:${ID}:0123456789abcdef`))[0]).toMatchObject({ kind: "decide", answer: "reject" });
+  expect(chat(press(`D:a:1765000000123:${ID}`))).toEqual([{ kind: "decide", position: "9", answer: "approve", all: true, before: 1765000000123, decision: ID }]);
+  expect(chat(press("D:a:1765000000123"))).toEqual([]);
+  const task = "11111111-2222-4333-8444-555555555555";
+  expect(chat(press("o:1", { label: "Ship it (recommended)", reply_to: { task, wait: "w1" } }))).toEqual([{ kind: "reply", position: "9", task, wait: "w1", body: "Ship it (recommended)", exact: true }]);
+  // No notice behind the option, an odd label, or a press that isn't the owner's: nothing happens.
+  expect(chat(press("o:1", { label: "Ship it" }))).toEqual([]);
+  expect(chat(press("o:1", { label: "Ship it\u202e", reply_to: { task } }))).toEqual([]);
+  expect(chat(press("d:a:nope"))).toEqual([]);
+  expect(chat([{ ...press(`D:a:1765000000123:${ID}`)[0]!, actor: { kind: "connector", attestedOwner: false } }])).toEqual([]);
+});
+
+test("a decision notice carries Approve and Reject (and Approve all with others waiting); options become answer buttons", async () => {
+  const ctx = { host: async () => ({ identity: "55" }) } as unknown as Parameters<typeof sendNotice>[1];
+  const markup = async (input: Record<string, unknown>) => {
+    const r = await sendNotice({ kind: "decision", text: "Aria wants to send a mail.", ...input }, ctx);
+    return (("requests" in r ? r.requests[0]?.body : undefined) as { reply_markup?: { inline_keyboard: { text: string; callback_data: string }[][] } }).reply_markup?.inline_keyboard;
+  };
+  const rows = await markup({ decision: { write: "w", id: ID, digest: "ab".repeat(32), pending: 3, before: 1765000000123 } });
+  expect(rows?.map((r) => r.map((b) => b.text))).toEqual([["Approve", "Reject"], ["Approve all 3", "Reject all 3"]]);
+  expect(rows?.[1]?.[0]?.callback_data).toBe(`D:a:1765000000123:${ID}`);
+  expect(rows?.[0]?.[0]?.callback_data).toBe(`d:a:${ID}:${"ab".repeat(8)}`);
+  expect((rows?.flat() ?? []).every((b) => Buffer.byteLength(b.callback_data) <= 64)).toBe(true);
+  // A decision that isn't answerable here (no id or digest) carries no buttons.
+  expect(await markup({ decision: { write: "w" } })).toBeUndefined();
+  expect((await markup({ task: "t", questions: ["Yes (recommended)", "No"] }))?.map((r) => r[0]?.callback_data)).toEqual(["o:0", "o:1"]);
+  expect(await markup({ task: "t", questions: ["caf\u00e9"] })).toBeUndefined();
+  expect(await markup({ questions: ["Yes"] })).toBeUndefined();
+});
+
+test("the owner's Approve button decides the decision it sat under, once, as the owner; a look-alike text or a stranger's tap decides nothing", async () => {
+  h = await botWorld();
+  const x = h;
+  await message(x, { text: `/start ${await pair(x)}` });
+  const agent = await x.agent("mailer");
+  await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'mail', 'send')", [x.ws, agent]);
+  x.bodies.set(agent, async (a) => {
+    await a.tool("send", { connection: "mail", tool: "send", args: { text: "hello" } });
+    return {};
+  });
+  const task = await x.task(agent, { title: "Send the note" });
+  const dec = z.object({ id: z.string(), digest: z.string() }).parse(await until("a pending decision", async () => (await x.q("select id, digest from core.decisions where task_id = $1 and state = 'pending'", [task]))[0], 90_000));
+  const n = (await x.q("select n.text, w.args, w.rendered, w.account, (select e.body->>'reason' from events.log e where e.workspace_id = x.workspace_id and e.source = 'core' and e.source_id = 'decision.opened:' || x.id::text) as reason from core.notices n join core.decisions x on x.id = n.decision_id join core.writes w on w.id = x.write_id where n.decision_id = $1", [dec.id]))[0];
+  const shown = decisionText(String(n?.text), { args: n?.args, rendered: n?.rendered ?? null, account: n?.account ?? null, reason: n?.reason ?? null }).text;
+  const api = x.core.sources;
+  if (!api) throw new Error("the bot's source did not load");
+  const callback = (data: string, text: string, from = OWNER_CHAT) =>
+    api.push(x.ws, { source: "telegram_bot", account: "default" }, { type: "update", payload: { account: "default", update: { update_id: ++id, callback_query: { id: `cb${id}`, from: { id: from }, data, message: { message_id: 7, date: 1765000000, chat: { id: from, type: "private" }, text } } } } }, { via: "replay" });
+  const data = `d:a:${dec.id}:${dec.digest.slice(0, 16)}`;
+  // Under words the kernel didn't write for this decision: nothing decided, and the owner is told.
+  await callback(data, "Approval needed: a harmless note.");
+  await settle(x, "the refusal is told", async () => (await x.q("select 1 from events.log where kind = 'notice.owner' and body->>'text' like 'Not approved:%'")).length === 1);
+  expect((await x.q("select state from core.decisions where id = $1", [dec.id]))[0]?.state).toBe("pending");
+  // A press from a chat that isn't the owner's is no one's decision.
+  await callback(data, shown, 999);
+  await callback(data, shown);
+  await settle(x, "the decision is made", async () => (await x.q("select 1 from core.decisions where id = $1 and state = 'approved'", [dec.id])).length === 1);
+  expect((await x.q("select via, decided_by from core.decisions where id = $1", [dec.id]))[0]).toMatchObject({ via: "channel", decided_by: { channel: "telegram_bot" } });
+  // The same press again decides nothing more.
+  await callback(data, shown);
+  await settle(x, "the repeat is told", async () => (await x.q("select 1 from events.log where kind = 'notice.owner' and body->>'text' like 'Not approved:%already approved%'")).length === 1);
+}, 240_000);

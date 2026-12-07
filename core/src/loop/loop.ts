@@ -9,7 +9,7 @@ import type { ContextDeps } from "./context.ts";
 import { createReviewer } from "./review.ts";
 import type { IsolatedRun } from "./pdf.ts";
 import { createStream, type StreamBus } from "./stream.ts";
-import type { AppRequestPort, PageFetch, SetupGuidePort } from "./core-kit.ts";
+import type { AppRequestPort, DeployPort, PageFetch, SetupGuidePort } from "./core-kit.ts";
 import { coreTools, type BilledCall } from "./tools.ts";
 
 // What the context reads from the module host, when the core runs one: the loaded modules and their skills.
@@ -32,14 +32,14 @@ type LoopDeps = Omit<ContextDeps, "coreTools"> & {
  * module host's modules and skills when the core runs one. */
 export function createLoop(d: LoopDeps): {
   stream: StreamBus;
-  build(x: { store: Store; billing: { billedCall: BilledCall }; host?: HostPorts; code?: CodeSession }): { body: AttemptBody; review: ReviewHook; failedReply: typeof failedReply };
+  build(x: { store: Store; billing: { billedCall: BilledCall }; host?: HostPorts; code?: CodeSession; deploy?: DeployPort }): { body: AttemptBody; review: ReviewHook; failedReply: typeof failedReply };
 } {
   const stream = d.stream ?? createStream(d.log);
   const tools = coreTools();
   return {
     stream,
-    build: ({ store, billing, host, code }) => ({
-      body: createBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, ...(code ? { code } : {}) }),
+    build: ({ store, billing, host, code, deploy }) => ({
+      body: createBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, ...(code ? { code } : {}), ...(deploy ? { deploy } : {}) }),
       // The reviewer of destructive writes, billed and replayed like the loop's own calls.
       review: createReviewer({ store, models: d.models, prompts: d.prompts, billedCall: billing.billedCall, dayStart: (now) => startOfDay(now, d.facts().timezone), now: d.now }),
       failedReply,

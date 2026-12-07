@@ -104,7 +104,9 @@ legacy_import:
   files: [data/modules/telegram/telegram-live/telegram-live.sqlite]
 worker: { entry: src/worker.ts }
 sources:
-  telegram: { connection: telegram_account, reads: [telegram_read_chat, telegram_get_message] }
+  # `cc <agent>` from the owner's own chats files the agent's task at once: the chats an exclusion names are never stored, so no event
+  # of one reaches the router, and the agent answers through the signed `telegram_reply`.
+  telegram: { connection: telegram_account, reads: [telegram_read_chat, telegram_get_message], summon: {} }
 contributes:
   intake.sources?:
     - connection: telegram_account
