@@ -116,6 +116,8 @@ connections:
         # own. Destructive only so no `github: write` grant reaches them; an explicit grant naming one does.
         - repo_create
         - repo_settings
+        # The owner's share of a local module (his own save of a preview; no agent is granted it).
+        - publish_module
         - pr_merge
         # Ship's conflict repair: one merge commit of the head and the base's tip with the repair check's generated files.
         - pr_apply_repair
@@ -168,6 +170,7 @@ connections:
       review:
         repo_create: none
         repo_settings: none
+        publish_module: owner
         pr_close: none
         github_issue_comment: none
         github_issue_create: none
@@ -216,7 +219,7 @@ connections:
       # answers 200 with a null updateRefs, and a refused queue entry with a null enqueuePullRequest (GitHub puts `data` before `errors`).
       # Either changed nothing.
       - status: [200]
-        error: '^\s*\{\s*"errors"\s*:|"updateRefs"\s*:\s*null|"enqueuePullRequest"\s*:\s*null'
+        error: '^\s*\{\s*"errors"\s*:|"updateRefs"\s*:\s*null|"enqueuePullRequest"\s*:\s*null|"createCommitOnBranch"\s*:\s*null'
         doc: https://docs.github.com/en/graphql/reference/mutations#updaterefs
     sends:
       pr_open:
@@ -398,6 +401,17 @@ connections:
           only: { body: [delete_branch_on_merge] }
           fixed:
             /delete_branch_on_merge: true
+      publish_module:
+        none: commits the files the owner previewed under the module's folder of a repository he named, and lists the module in its marketplace.json, as one GitHub-made commit bound to the branch tip he previewed; the commit message is fixed words
+        verify:
+          format: json
+          routes:
+            - POST /graphql
+          only: { body: [query, variables] }
+          fixed:
+            /query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }"
+          allowed:
+            /variables/input/expectedHeadOid: ["[0-9a-f]{40}"]
       pr_close:
         recheck: true
         none: closes a pull request; it carries no text

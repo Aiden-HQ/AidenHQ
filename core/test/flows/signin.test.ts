@@ -205,6 +205,34 @@ test("revoked refresh token asks to reconnect", async () => {
   expect(await s.status("sgn-dyn")).toEqual({ status: "needs_connect", problem: null });
 });
 
+test("a refused refresh of a second account marks it expired for the agents' context, the main stays connected, and its next sign-in clears the mark", async () => {
+  const s = await setup({ expiresIn: 30 });
+  await s.connect("sgn-dyn");
+  await s.connect("sgn-dyn", { account: "work" });
+  s.v.cfg.revoked = true;
+  expect(await s.w.host.credentials.get("sgn-dyn", "work")).toBeUndefined();
+  const row = async () => (await s.w.db.owner.pool.query("select status, accounts from core.connections where workspace_id = $1 and name = 'sgn-dyn'", [s.w.ws])).rows[0];
+  expect((await row())?.status).toBe("connected");
+  expect((await row())?.accounts).toEqual([
+    { id: "default", label: "default", state: "ok" },
+    { id: "work", label: "work", state: "expired" },
+  ]);
+  // A refresh the vendor accepts again clears it; an account added later joins the list, and a disconnected one leaves it.
+  s.v.cfg.revoked = false;
+  expect((await s.w.host.credentials.get("sgn-dyn", "work"))?.value).toBeDefined();
+  expect((await row())?.accounts).toEqual([
+    { id: "default", label: "default", state: "ok" },
+    { id: "work", label: "work", state: "ok" },
+  ]);
+  s.v.cfg.revoked = true;
+  expect(await s.w.host.credentials.get("sgn-dyn", "work")).toBeUndefined();
+  s.v.cfg.revoked = false;
+  await s.connect("sgn-dyn", { account: "backup" });
+  expect((await row())?.accounts?.map((a: { id: string; state: string }) => [a.id, a.state])).toEqual([["backup", "ok"], ["default", "ok"], ["work", "expired"]]);
+  await s.w.host.credentials.remove("sgn-dyn", "work");
+  expect((await row())?.accounts?.map((a: { id: string; state: string }) => [a.id, a.state])).toEqual([["backup", "ok"], ["default", "ok"]]);
+});
+
 test("a token endpoint's redirect is never followed", async () => {
   const s = await setup({ expiresIn: 30 });
   await s.connect("sgn-dyn");

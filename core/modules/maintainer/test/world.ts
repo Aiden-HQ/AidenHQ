@@ -43,7 +43,7 @@ export async function maintainerWorld(github = GITHUB): Promise<HostWorld> {
   github:
     transport: { kind: worker }
     tools:
-      read: [github_maintained_repos, github_label_events, github_decision_comment, github_issue_read, github_search_issues, github_product_issue_status, github_issue_list, github_repo_tree, github_repo_file]
+      read: [github_maintained_repos, github_label_events, github_decision_comment, github_issue_read, github_search_issues, github_product_issue_status, github_issue_list, github_repo_tree, github_repo_file, github_wait]
       write: []
       destructive: [github_product_issue, github_issue_comment, github_issue_label, github_issue_state, github_release_graduate]
       review: { github_issue_label: none, github_issue_state: none, github_issue_comment: none, github_product_issue: none, github_release_graduate: none }

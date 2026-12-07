@@ -749,6 +749,10 @@ kbd {
 .approval-card.inline { box-shadow: var(--shadow); }
 .live-row { width: 100%; max-width: calc(var(--conv-w) + 2 * var(--gutter)); margin: 0 auto; padding: 10px var(--gutter) 2px calc(var(--gutter) + var(--indent)); font-size: var(--text-base); color: var(--muted); display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; border-top: 1px solid var(--border); animation: msg-in 200ms var(--ease) both; }
 .live-row.you { color: var(--warn-text); }
+.live-row.paused { color: var(--warn-text); }
+.live-row.paused .live-line b { color: var(--text); }
+.live-row.paused .live-line .btn { margin-left: auto; }
+.live-row.paused a { color: inherit; }
 .live-row.failed { color: var(--bad-text); display: block; }
 .live-row.working .live-line b { color: var(--text); }
 .live-row.working .live-line .btn { margin-left: auto; }
