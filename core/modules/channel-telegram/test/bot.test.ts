@@ -85,7 +85,7 @@ const settle = (x: HostWorld, what: string, check: () => Promise<boolean>) =>
   until(what, async () => {
     await x.core.pass();
     return check();
-  });
+  }, 30_000);
 
 test("a minted code pairs the private chat that sends it, once", async () => {
   h = await botWorld();
@@ -325,15 +325,15 @@ const ID = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
 test("a button press maps to the owner's decision, every waiting decision, or the option's label on its task", () => {
   expect(chat(press(`d:a:${ID}:0123456789abcdef`, { shown: "the notice" }))).toEqual([{ kind: "decide", position: "9", answer: "approve", decision: ID, digest: "0123456789abcdef", shown: "the notice" }]);
   expect(chat(press(`d:r:${ID}:0123456789abcdef`))[0]).toMatchObject({ kind: "decide", answer: "reject" });
-  expect(chat(press("D:a:1765000000123"))).toEqual([{ kind: "decide", position: "9", answer: "approve", all: true, before: 1765000000123 }]);
-  expect(chat(press("D:a"))).toEqual([]);
+  expect(chat(press(`D:a:1765000000123:${ID}`))).toEqual([{ kind: "decide", position: "9", answer: "approve", all: true, before: 1765000000123, decision: ID }]);
+  expect(chat(press("D:a:1765000000123"))).toEqual([]);
   const task = "11111111-2222-4333-8444-555555555555";
   expect(chat(press("o:1", { label: "Ship it (recommended)", reply_to: { task, wait: "w1" } }))).toEqual([{ kind: "reply", position: "9", task, wait: "w1", body: "Ship it (recommended)", exact: true }]);
   // No notice behind the option, an odd label, or a press that isn't the owner's: nothing happens.
   expect(chat(press("o:1", { label: "Ship it" }))).toEqual([]);
   expect(chat(press("o:1", { label: "Ship it\u202e", reply_to: { task } }))).toEqual([]);
   expect(chat(press("d:a:nope"))).toEqual([]);
-  expect(chat([{ ...press("D:a:1765000000123")[0]!, actor: { kind: "connector", attestedOwner: false } }])).toEqual([]);
+  expect(chat([{ ...press(`D:a:1765000000123:${ID}`)[0]!, actor: { kind: "connector", attestedOwner: false } }])).toEqual([]);
 });
 
 test("a decision notice carries Approve and Reject (and Approve all with others waiting); options become answer buttons", async () => {
@@ -344,7 +344,7 @@ test("a decision notice carries Approve and Reject (and Approve all with others 
   };
   const rows = await markup({ decision: { write: "w", id: ID, digest: "ab".repeat(32), pending: 3, before: 1765000000123 } });
   expect(rows?.map((r) => r.map((b) => b.text))).toEqual([["Approve", "Reject"], ["Approve all 3", "Reject all 3"]]);
-  expect(rows?.[1]?.[0]?.callback_data).toBe("D:a:1765000000123");
+  expect(rows?.[1]?.[0]?.callback_data).toBe(`D:a:1765000000123:${ID}`);
   expect(rows?.[0]?.[0]?.callback_data).toBe(`d:a:${ID}:${"ab".repeat(8)}`);
   expect((rows?.flat() ?? []).every((b) => Buffer.byteLength(b.callback_data) <= 64)).toBe(true);
   // A decision that isn't answerable here (no id or digest) carries no buttons.

@@ -531,8 +531,10 @@ async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: 
 function askNotice(question: string): { kind: "decision"; text: string; questions?: string[] } {
   const form = askForm(question);
   const asked = form.questions.filter((q) => q.question !== form.text);
-  const text = [form.text, ...(asked.length === 1 ? [asked[0]?.question ?? ""] : asked.map((q, i) => `${i + 1}. ${q.question}`))].filter(Boolean).join("\n\n").slice(0, 4000) || "(a question)";
+  const whole = [form.text, ...(asked.length === 1 ? [asked[0]?.question ?? ""] : asked.map((q, i) => `${i + 1}. ${q.question}`))].filter(Boolean).join("\n\n") || "(a question)";
+  const text = whole.slice(0, 4000);
   const one = form.questions.length === 1 ? form.questions[0] : undefined;
   const options = one && !one.multi ? one.options.map((o) => o.trim().slice(0, 200)).filter(Boolean) : [];
-  return { kind: "decision", text, ...(options.length ? { questions: options } : {}) };
+  // Options only beside the whole question: a clipped one is answered where it is read whole.
+  return { kind: "decision", text, ...(options.length && whole.length === text.length ? { questions: options } : {}) };
 }

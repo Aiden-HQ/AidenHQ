@@ -271,10 +271,11 @@ test("an owner channel's Approve all decides every decision it delivered, each o
   await b.h.q("update core.decisions set expires_at = now() - interval '1 second' where id = $1", [two.id]);
   // A decision that arrives after the button was shown is not decided by it.
   const before = Number((await b.h.q("select w.args->'decision'->>'before' as b from core.notices n join core.writes w on w.id = n.write_id where n.decision_id = $1", [three.id]))[0]?.b);
+  await new Promise((r) => setTimeout(r, 20));
   expect(before).toBeGreaterThan(0);
   const four = await b.ask("fourth");
   await b.h.core.notices?.pass();
-  const said = await b.h.tx((t) => tapFromChannel(t.tx, t.ws, deps, "push", { answer: "approve", all: true, before }));
+  const said = await b.h.tx((t) => tapFromChannel(t.tx, t.ws, deps, "push", { answer: "approve", all: true, before, decision: three.id }));
   expect(said).toContain("Approved 2");
   const state = async (id: string) => (await b.h.q("select state, via from core.decisions where id = $1", [id]))[0];
   expect([await state(one.id), await state(three.id)]).toEqual([{ state: "approved", via: "channel" }, { state: "approved", via: "channel" }]);

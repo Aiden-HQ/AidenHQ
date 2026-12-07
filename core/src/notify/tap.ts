@@ -52,7 +52,7 @@ export async function tapDecision(tx: Tx, ws: WorkspaceId, d: TapDeps, t: Tap): 
   return d.decide(tx, ws, t.id, { digest: call.data.digest, decision: t.decision, by: t.by, via: t.via, ...(t.reason ? { reason: t.reason } : {}), ...(t.stale ? { stale: true } : {}) });
 }
 
-/** `all`: every decision whose notification this channel delivered, and that showed its whole request, no later than `before` (epoch milliseconds: the notification the button sat under). */
+/** `all`: every decision whose notification this channel delivered, and that showed its whole request, delivered no later than `before` (epoch milliseconds: when the button's notification was composed), and the decision (`decision`) that notification is about. */
 export type ChannelTap = { answer: "approve" | "reject"; decision?: string | undefined; digest?: string | undefined; shown?: string | undefined; all?: boolean | undefined; before?: number | undefined };
 
 const sentence = (text: unknown) => String(text ?? "").split("\n")[0]?.replace(/\s+/g, " ").trim().slice(0, 200) || "the request";
@@ -76,8 +76,8 @@ export async function tapFromChannel(tx: Tx, ws: WorkspaceId, d: TapDeps, connec
   const { rows } = await tx.query(
     `select distinct x.id, x.digest, n.text from core.decisions x join core.notices n on n.workspace_id = x.workspace_id and n.decision_id = x.id
      join core.writes w on w.workspace_id = n.workspace_id and w.id = n.write_id and w.connection = $2 and w.state = 'delivered'
-     where x.workspace_id = $1 and x.state = 'pending' and x.expires_at > now() and n.created_at <= to_timestamp($3 / 1000.0) order by x.id`,
-    [ws, connection, t.before ?? 0],
+     where x.workspace_id = $1 and x.state = 'pending' and x.expires_at > now() and (w.updated_at <= to_timestamp($3 / 1000.0) or x.id = $4::uuid) order by x.id`,
+    [ws, connection, t.before ?? 0, t.decision ?? null],
   );
   const done: string[] = [];
   const not: string[] = [];
