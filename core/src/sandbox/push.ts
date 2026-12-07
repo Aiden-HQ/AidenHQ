@@ -75,8 +75,8 @@ function headElsewhere(facts: Awaited<ReturnType<PublishFacts["facts"]>>, repo: 
 }
 
 // Scoped work (legacy security-prs.ts) publishes only where the owner said security fixes open PRs, whatever the publish
-// facts say: a task created or held, itself or an ancestor, by an agent granted a `publish_scope` holder tool. Read from
-// core tables, so it holds with no module bound; `code.push` and the code host's PR writes both ask it.
+// facts say: a task created or held, itself or an ancestor, by an agent granted a loaded module's `publish_scope` holder
+// tool. The holders and the task chain are read from core tables; `code.push` and the code host's PR writes both ask it.
 export async function publishScopeRefusal(tx: Tx, ws: WorkspaceId, task: TaskId, repo: string, scope: Pick<PushScope, "securityPrs" | "agentsOrgs" | "holderTools">): Promise<Refusal | undefined> {
   const listed = scope.securityPrs(repo);
   const open = listed ?? scope.agentsOrgs().some((o) => o.toLowerCase() === repo.split("/")[0]?.toLowerCase());
