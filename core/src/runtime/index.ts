@@ -10,7 +10,7 @@ import { refuse, WorkspaceId, type Actor, type AttemptRef, type Refusal, type Sa
 import { appSources, mountAppCalls, mountSetup, mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
-import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
+import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, reviewWrapper, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { importBody } from "../cutover/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
@@ -19,6 +19,7 @@ import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
+import type { SandboxOpts } from "./computers.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
@@ -30,33 +31,6 @@ export { moduleFacts } from "./codehost.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined> };
-// The coding computers: the launcher, the code host the install has, and legacy's repo scope. The box routes mount on the
-// kernel listener (`http`), and the reconciler starts with the engine.
-type SandboxOpts = {
-  launcher: { url: string; key(): string; boxUrl: string };
-  codeHost: CodeHost;
-  // The kernel's git cache lives here.
-  dataDir: string;
-  // The repos sessions may reach (the agents orgs, the product repo, the Maintainer's and Ship's listed repos, `local/*`;
-  // never the instance repo) and the agents orgs. Default deny.
-  scope: Pick<PushScope, "listed" | "agentsOrgs">;
-  // The publish rules' facts: the product and instance repos, the platform role and where security fixes open PRs.
-  // Absent, sessions run and nothing is pushed: pushes need the install's protected repos named.
-  // `holderTools`: absent, the loaded modules' `publish_scope` holder tools.
-  publish?: Omit<PushScope, "listed" | "agentsOrgs" | "holderTools"> & Partial<Pick<PushScope, "holderTools">>;
-  // Who owns a branch's open PRs (3b's code host and Ship); absent, any open PR refuses the push.
-  facts?: PublishFacts;
-  price: GatewayDeps["price"];
-  openrouterKey(): string | undefined;
-  image(): string;
-  skillDir?(ws: WorkspaceId, id: string): string | undefined;
-  harness?(agent: { models: unknown }): SessionHarness;
-  // Phase 5's live `computers_max`; absent, the settings view's value, else the host's memory in GB / 1.5 within 4..64.
-  computersMax?(ws: WorkspaceId): number;
-  upstream?: string;
-  backstopMs?: number;
-  prebuildEveryMs?: number;
-};
 // Check runs, for module workers through the host API (phase 3b): run a recipe, read its record, verify a receipt.
 type Checks = {
   run(b: CheckRequest): Promise<SandboxId>;
@@ -287,7 +261,8 @@ export async function startCore(
     host
       ? [...host.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) => (c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true }] : [])))
       : (deps.notices?.channels ?? []);
-  const runSources = srcCfg && sourceList.size > 0 ? srcCfg : undefined;
+  // The runner runs wherever sources can load, even with none loaded yet: a module the owner turns on live brings its own.
+  const runSources = srcCfg;
   let sourcesDeps: SourcesDeps | undefined;
   let writes: Writes | undefined;
   for (const src of sourceList.values()) {
@@ -346,7 +321,7 @@ export async function startCore(
         },
         body,
       );
-      const summon = settleSummon({ ...work, store, summonOf, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x) });
+      const summon = settleSummon({ ...work, store, summonOf, summonsOn, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x) });
       if (!runSources) return { attempt, summon };
       const s: SourcesDeps = { store, engine, calls: runSources.calls, needs: deps.sourceNeeds ?? loadedModules, now: base.now, attests, source: (n) => sourceList.get(n), loaded: () => [...sourceList.values()] };
       sourcesDeps = s;
@@ -429,6 +404,15 @@ export async function startCore(
       ? startPrebuilder(store, { launcher, git, baseImage: sb.image, listed: sb.scope.listed, now, whenOpen: () => opened }, { everyMs: sb.prebuildEveryMs ?? 30 * 60_000 })
       : undefined;
   if (host) await syncSubscribers(store, host.registry.ws, host);
+  // Each source connection's accounts against its sign-ins (a sign-in saved or removed while no source ran), as retried runs.
+  const queueAccountSync = async (sources: LoadedSource[], tag: string) => {
+    if (!host) return;
+    const ws = host.registry.ws;
+    await store.tx(async (tx) => {
+      for (const c of new Set(sources.map((l) => l.connection))) await spawnAccountsSync(started.engine, tx, ws, c, `${tag}:${c}`);
+    });
+  };
+
   // A module the owner turned on or off: its subscriptions follow, and its sources where a source runner runs.
   const modulesChanged = async (changed: string[]) => {
     if (!host) return;
@@ -436,22 +420,33 @@ export async function startCore(
     if (deps.sources) return;
     if (!runSources || !schemaDeps) {
       const waiting = changed.filter((n) => Object.keys(host.registry.modules.get(n)?.manifest.sources ?? {}).length);
-      if (waiting.length) console.error(`runtime: ${waiting.join(", ")} declare sources, and this kernel started with none: they ingest from the next start`);
+      if (waiting.length) console.error(`runtime: ${waiting.join(", ")} declare sources, but this kernel has no source runner (it started without a module host): they ingest from the next start`);
       return;
     }
     for (const [k, s] of sourceList) if (changed.includes(s.module)) sourceList.delete(k);
     // A summon reaction stays only where it is one of this start's kernel receipts; a new one joins at the next start.
+    const added: LoadedSource[] = [];
     for (const l of await hostSources(host, schemaDeps, host.registry.ws, changed)) {
       const { summon, ...rest } = l;
       // A reaction-less summon needs no receipt; a reaction must be one of this start's.
       const receipt = summon && reactionAllowed(host, l) && (summon.react === undefined || systemTools.some((t) => t.connection === l.connection && t.tool === summon.react));
-      sourceList.set(l.decl.name, receipt ? l : rest);
+      const src = receipt ? l : rest;
+      sourceList.set(l.decl.name, src);
+      added.push(src);
+    }
+    // What start-up does for every source, for the ones just added: built-ins connect, sign-ins get their account sync.
+    if (sd) {
+      await connectBuiltinSources(host, sd, host.registry.ws, added);
+      // A failure here fails the pass: module convergence retries the module.
+      await queueAccountSync(added, `enable:${crypto.randomUUID()}`);
+      for (const l of added) if (l.webhook) console.error(`sources: ${l.decl.name}'s webhook route mounts at the next start`);
     }
   };
   const router = startRouter({
     ...work,
     store,
     summonOf,
+    summonsOn,
     signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE),
     ...(sd ? { accountsChanged: async (tx: Tx, ws: WorkspaceId, connection: string, position: bigint) => void (sd.loaded().some((l) => l.connection === connection) && (await spawnAccountsSync(started.engine, tx, ws, connection, position.toString()))) } : {}),
   });
@@ -463,12 +458,7 @@ export async function startCore(
     // kernel ran), as retried runs.
     if (sd && host) {
       const ws = host.registry.ws;
-      const boot = crypto.randomUUID();
-      void store
-        .tx(async (tx) => {
-          for (const c of new Set(sd.loaded().map((l) => l.connection))) await spawnAccountsSync(started.engine, tx, ws, c, `start:${boot}:${c}`);
-        })
-        .catch((err: unknown) => console.error("sources: the start-up account sync could not be queued", err));
+      void queueAccountSync(sd.loaded(), `start:${crypto.randomUUID()}`).catch((err: unknown) => console.error("sources: the start-up account sync could not be queued", err));
     }
     const scheduler = startScheduler(store, work, {
       reconcile: async () => {
@@ -683,3 +673,4 @@ function computersMaxOf(v: unknown): number {
   if (typeof v === "number" && Number.isInteger(v) && v >= 1) return Math.min(64, v);
   return Math.max(4, Math.min(64, Math.floor(totalmem() / 1024 ** 3 / 1.5)));
 }
+export { computersOpts, type SandboxOpts } from "./computers.ts";

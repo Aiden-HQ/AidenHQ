@@ -368,11 +368,13 @@ export async function warehouseDiff(owner: Store, ws: WorkspaceId, warehouseUrl:
   const wh = readOnlyPg(warehouseUrl, SESSION);
   try {
     const out: Diff[] = [];
+    // A `src_*` table the new manifests dropped is listed at `tail`; any other missing one lost its rows.
+    const listedMissing = new Set((await owner.pool.query("select ref from cutover.report where workspace_id = $1 and kind = 'warehouse_table'", [ws])).rows.map((r) => z.string().parse(r.ref)));
     for (const t of await legacyTables(wh)) {
       const d = await owner.tx(async (tx): Promise<Diff | undefined> => {
         await session(tx);
         const n = await targetOf(tx, t);
-        if (!n) return APP.test(t.schema) ? { table: `${t.schema}.${t.name}`, missing: -1, changed: 0, extra: 0 } : undefined;
+        if (!n) return APP.test(t.schema) || !listedMissing.has(`${t.schema}.${t.name}`) ? { table: `${t.schema}.${t.name}`, missing: -1, changed: 0, extra: 0 } : undefined;
         if (!t.key.length) return (await keylessDiffers(tx, wh, ws, t, n)) ? { table: `${t.schema}.${t.name}`, missing: 0, changed: 1, extra: 0 } : undefined;
         return stageKeys(tx, wh, ws, t, n);
       });
