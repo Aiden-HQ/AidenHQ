@@ -90,7 +90,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   `task_merge` and `task_pass_on`. A tool that carries the owner's words (`task_pass_on`, `chat_open`, `app_request_from_owner`,
   `fleet_control`'s quote) takes the id of the owner's own comment and copies it as theirs, never text from the agent.
   `self_change` (every crew agent, a default grant of the tasks module) writes the caller's own rules (a module agent's instance rules, a hand-made agent's handbook) as a plain settings revision with Undo; skills, skill lists and routines are `code.library_change` (a reviewed commit on the local `library` module, then pinned: `src/sandbox/library.ts`; the module's `agent_skills` reach other modules' agents). `record_decision` is reviewer-tiered, as legacy's profile write was.
-  `test/flows/module-tool-names.test.ts` fails when a handbook, skill or routine names a tool its agent isn't offered.
+  `test/flows/real-modules-load.test.ts` fails when a handbook, skill or routine names a tool its agent isn't offered.
 - Agent teams (the core setting `teams`): each member is an agent copied from its team's template (`core.agents.template`,
   written by `syncTeams` in `src/modhost/declarations.ts` when the template's module publishes and when the setting saves).
   A task created for or assigned to the template goes to one member (`routeTo` in `src/work/teams.ts`: repo, then
