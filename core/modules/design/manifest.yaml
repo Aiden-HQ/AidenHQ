@@ -72,6 +72,25 @@ events:
     - design.pass
 worker:
   entry: src/worker.ts
+# The board's page: the apps the UI Reviewer tests, a pass on request and the recent runs. `ui_testing` is edited here alone (the
+# page only proposes: the owner's Save applies it). The sign-ins panel under it keeps each app's test login in the secret
+# `ui_logins`, typed outside the frame and never shown back.
+pages:
+  ui-testing:
+    title: UI testing
+    icon: palette
+    order: 6
+    connection: design
+    view: ui://design/page
+    tools: [design_overview, design_runs, design_run, design_image, design_configure, design_pass_start, design_pass_stop]
+    settings: [ui_testing]
+    secret_maps:
+      - secret: ui_logins
+        keys_from: ui_testing.apps[].name
+        fields:
+          - { name: login_url, label: Login URL, kind: text, maxLength: 500 }
+          - { name: username, label: Username, kind: text, maxLength: 200 }
+          - { name: password, label: Password, kind: password, maxLength: 500 }
 agents:
   ui-designer:
     name: UI/UX Designer

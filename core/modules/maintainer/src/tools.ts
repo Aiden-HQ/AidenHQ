@@ -56,6 +56,8 @@ export function applyChange(list: Record<string, unknown>[], c: z.infer<typeof C
 
 export async function maintainerConfigure(input: unknown, ctx: HostApi): Promise<unknown> {
   const change = Change.parse(input);
+  // The owner's page takes back its last edit with nothing to change: the proposal clears, the Board's bar goes away.
+  if (!change.add?.length && change.remove === undefined && Object.values(change.edits?.repos ?? {}).every((f) => Object.keys(f).length === 0)) return { changes: [], _aidenhq: { settings_change: [] } };
   const { value, summary } = applyChange((await listed(ctx)).set.map(entryOf), change);
   return { changes: summary, _aidenhq: { settings_change: [{ kind: "setting", key: "maintainer_repos", value: { repos: value } }] } };
 }

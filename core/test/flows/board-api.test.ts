@@ -200,6 +200,15 @@ test("settings: read, undo and history, and a page may touch only its own keys",
   expect((await x.call("POST", "/api/settings", { input: { page: "nope", changes: [{ subject: { kind: "setting", key: "task_usd" }, value: 5, base: 0 }] } })).body).toMatchObject({ code: "unknown_page" });
 });
 
+test("settings: a page reads the keys it may propose, with their revisions", async () => {
+  const x = await open({ ports: { pages: { keysOf: (_ws, page) => (page === "costs" ? ["timezone"] : undefined) } } });
+  const keys = async (input: Record<string, string>) => z.object({ rows: z.array(z.object({ key: z.string() }).loose()) }).parse((await x.call("GET", "/api/settings", { input })).body).rows.map((r) => r.key);
+  // The page's own list (a key that may belong to another scope), with its revision for the page's Save.
+  expect(await keys({ scope: "core", page: "costs" })).toEqual(["setting:timezone"]);
+  expect(await keys({ scope: "core" })).toEqual(expect.arrayContaining(["setting:spend_day_usd", "setting:timezone"]));
+  await expect(x.call("GET", "/api/settings", { input: { scope: "core", page: "nope" } })).resolves.toMatchObject({ status: 422, body: { code: "unknown_page" } });
+});
+
 test("a scope's history and host state survive activity on other settings", async () => {
   const x = await open();
   const saved = await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "setting", key: "timezone" }, value: "Asia/Dubai", base: 0 }] } });

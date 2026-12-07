@@ -86,6 +86,8 @@ export const shipTools = {
       const saved = await ctx.host("settings.save", { changes: keys.map((k) => ({ key: k, value: a.settings?.[k], ...(a.base?.[k] === undefined ? {} : { base: a.base[k] }) })) });
       return { saved, changes: keys.map((k) => `${k} changed`) };
     }
+    // The owner's page takes back its last edit with an empty call: the proposal clears, the Board's bar goes away.
+    if (isMap(input) && Object.keys(input).length === 0) return { changes: [], _aidenhq: { settings_change: [] } };
     const p = plan(input, raw, paused, fleet);
     if (p.problems.length) throw new Error(`that setting wouldn't work: ${p.problems.join("; ")}`);
     return { changes: p.summary, _aidenhq: { settings_change: Object.entries(p.changes).map(([key, value]) => ({ kind: "setting", key, value })) } };
