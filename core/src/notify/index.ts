@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { NOTICE_EVENT, NOTICE_KINDS, OwnerNotice, read } from "../events/index.ts";
 import { TaskId, type WorkspaceId } from "../kinds/index.ts";
@@ -267,6 +267,19 @@ export function createNotices(d: Deps) {
   let loop: ReturnType<typeof serialPass> | undefined;
   let listening: Promise<{ close(): Promise<void> }> | undefined;
   return {
+    /**
+     * One fixed test message through one channel alone, whatever the owner's order: the channel's own answer. Not a notice (it
+     * is not recorded, queued or retried), so the owner sees at once whether that channel works.
+     */
+    async test(module: string): Promise<{ sent: boolean; off?: true; reason?: string }> {
+      const c = (await d.channels()).find((x) => x.module === module);
+      if (!c) return { sent: false, off: true, reason: "that channel isn't installed" };
+      if (!c.up) return { sent: false, off: true, reason: "it isn't connected yet" };
+      const r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args: { kind: "info", text: "A test from AidenHQ: this channel reaches you." }, run: `notice-test:${randomUUID()}`, name: "send" });
+      if (r.kind === "ok") return { sent: true };
+      if (r.kind === "unknown") return { sent: false, reason: "it may have been sent: check the channel before trying again" };
+      return { sent: false, reason: r.kind === "refused" ? r.why : r.error };
+    },
     /** Takes in every new notice and delivers every due one; resolves when the pass is done. */
     pass: () => (loop ? loop.run() : pass()),
     start() {

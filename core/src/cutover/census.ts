@@ -18,6 +18,9 @@ const OWED: { store: string; state: string; sql: string }[] = [
   { store: "data/kernel/kernel.db", state: "wait_parks", sql: "select count(*) n from wait_parks" },
   { store: "data/kernel/kernel.db", state: "wait_holds", sql: "select count(*) n from wait_holds" },
   { store: "data/kernel/kernel.db", state: "owner_notify.unsent", sql: "select count(*) n from owner_notify where taken is null or taken < (cast(strftime('%s', 'now') as integer) * 1000 - 120000)" },
+  // The owner channel's queues: a message still in either is owed to the owner (a sent one is deleted).
+  { store: "data/kernel/kernel.db", state: "channel_outbox", sql: "select count(*) n from channel_outbox" },
+  { store: "data/modules/owner-channel/notify/notify.sqlite", state: "waiting", sql: "select count(*) n from waiting" },
   { store: "data/kernel/kernel.db", state: "summons.claimed", sql: "select count(*) n from summons where state = 'claimed'" },
   { store: "data/kernel/kernel.db", state: "summon_lines.pending", sql: "select count(*) n from summon_lines where state = 'pending'" },
   { store: "data/board/board.sqlite", state: "scheduled_moves", sql: "select count(*) n from scheduled_moves" },

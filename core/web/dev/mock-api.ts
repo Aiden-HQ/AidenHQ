@@ -962,7 +962,7 @@ function route(method: string, url: URL): [number, unknown] {
   if (method === "POST" && p === "/api/notify/test") return [200, { sent: true }];
   if (p === "/api/push" && method === "GET") return [200, { key: "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U", devices: [{ id: "d1", label: "Safari on iPhone", created: ago(3000), last_ok: ago(20) }, { id: "d2", label: "Chrome on Mac", created: ago(9000), last_ok: null }] }];
   if (p === "/api/push" && method === "POST") return [200, { id: "d3" }];
-  if (p.startsWith("/api/push/") && method === "DELETE") return [200, {}];
+  if (p.startsWith("/api/push/") && (method === "DELETE" || method === "PATCH")) return [200, { ok: true }];
   if (method === "PUT" && p === "/api/model-provider/picks") return (Object.assign(picks, lastBody), [200, providerView()]);
   if (method === "POST" && p === "/api/get-started") {
     const b = lastBody;

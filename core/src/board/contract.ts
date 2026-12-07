@@ -567,6 +567,13 @@ export const SettingsUndo = z.object({ revision: z.uuid() });
 export const RevisionsQuery = z.object({ subject: z.string().optional(), limit: z.coerce.number().int().min(1).max(200).default(30) });
 export const Revisions = z.object({ revisions: z.array(RevisionRow) });
 
+// --- Phones and desktops that get notifications ---
+export const PushDevice = z.object({ id: z.string(), label: z.string(), created: z.string(), last_ok: z.string().nullable() });
+export const PushList = z.object({ key: z.string(), devices: z.array(PushDevice) });
+export const PushAdded = z.object({ id: z.string() });
+// One channel's own answer to the owner's test message.
+export const NotifyTestResult = z.object({ sent: z.boolean(), off: z.literal(true).optional(), reason: z.string().optional(), note: z.string().optional() });
+
 // --- Module pages (Task 10) ---
 
 // `request`: the client's id for one press, so a retried write applies once.

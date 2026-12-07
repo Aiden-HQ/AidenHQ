@@ -424,6 +424,7 @@ export const api = {
   /** The phone app's push devices (channel-push, through the board). */
   push: () => call<{ key: string; devices: PushDevice[] }>("GET", "/api/push"),
   pushAdd: (subscription: unknown, label: string) => call<{ id: string }>("POST", "/api/push", { subscription, label }),
+  pushRename: (id: string, label: string) => call<unknown>("PATCH", `/api/push/${encodeURIComponent(id)}`, { label }),
   pushRemove: (id: string) => call<unknown>("DELETE", `/api/push/${encodeURIComponent(id)}`),
   /** One fixed test card through one transport only; its answer as the transport gave it. */
   notifyTest: (transport: string) => call<NotifyTestResult>("POST", "/api/notify/test", { transport }),

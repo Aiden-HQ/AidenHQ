@@ -320,3 +320,5 @@ button.st-row-hit:hover { background: var(--hover); }
 .st-set-help > b { color: var(--text); font-size: var(--text-md); }
 .st-set-help ol { margin: 0; padding-left: 20px; display: grid; gap: 3px; }
 .st-set-help a { color: var(--accent); }
+.ph-rename { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ph-rename .ui-input { flex: 1 1 100%; min-width: 0; }

@@ -5,7 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
-import { AgentState, Bucket, DecisionState, Explanation, Lane, Priority, SettingsSave, Teammates as TeammatesOut, WriteState } from "./contract.ts";
+import { AgentState, Bucket, DecisionState, Explanation, Lane, NotifyTestResult as NotifyTestOut, Priority, SettingsSave, Teammates as TeammatesOut, WriteState } from "./contract.ts";
 import { refuse, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { FENCE_CLOSE, FENCE_OPEN } from "../loop/index.ts";
 import { scheduleProblem, Subject, type Settings } from "../settings/index.ts";
@@ -684,6 +684,18 @@ function boardTools(): OwnerTool[] {
       async run(c, a) {
         const r = await c.call("GET", "/api/costs", { input: { days: String(a.days) } });
         return fail(r) ? r : { text: `Costs over ${a.days} days.`, data: Obj.parse(r) };
+      },
+    }),
+    ownerTool({
+      name: "notify_test",
+      description: "Send one fixed test message through one notice channel alone (`slack`, `channel-telegram`, `channel-push` for the phone app, `whatsapp`), whatever order the owner set, and say what the channel answered. It is not a notice: nothing is queued or retried.",
+      input: z.object({ transport: z.string().min(1).max(100).describe("The channel's module name") }),
+      access: "write",
+      async run(c, a) {
+        const r = await c.call("POST", "/api/notify/test", { input: { transport: a.transport } });
+        if (fail(r)) return r;
+        const t = NotifyTestOut.parse(r);
+        return { text: t.sent ? `Sent through ${a.transport}.` : `Not sent through ${a.transport}: ${t.off ? "not set up yet" : (t.reason ?? "it wasn't delivered")}.`, data: t };
       },
     }),
     ownerTool({
