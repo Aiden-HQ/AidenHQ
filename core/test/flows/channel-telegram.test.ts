@@ -60,3 +60,34 @@ test("a notice goes to the paired chat, as plain text with its questions numbere
   expect(sent?.path).toBe(`/bot${TOKEN}/sendMessage`);
   expect(JSON.parse(sent?.body.toString("utf8") ?? "null")).toEqual({ chat_id: "4242", text: "🚨 Needs you now\nThe deploy is stuck\n1. Retry it?\n2. Roll back?", disable_web_page_preview: true });
 }, 60_000);
+
+test("the owner's Telegram message reaches the agent's chat, and the agent's answer comes back to the paired chat", async () => {
+  const v = (vendor = await fakeHttp());
+  const root = mkdtempSync(join(tmpdir(), "ahq-tgbot-"));
+  cpSync(SRC, join(root, "channel-telegram"), { recursive: true });
+  const manifest = join(root, "channel-telegram", "manifest.yaml");
+  writeFileSync(manifest, readFileSync(manifest, "utf8").replace("base: https://api.telegram.org", `base: "${v.url}"`));
+  const w = (h = await hostWorld({ dirs: { official: root }, livenessMs: 10_000, net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true }) }));
+  await w.host.credentials.put("telegram_bot", "default", { access_token: TOKEN });
+  await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'telegram_bot'", [w.ws]);
+  await w.host.refresh();
+  await w.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'channels', $2) on conflict (workspace_id, key) do update set value = excluded.value", [w.ws, JSON.stringify(["channel-telegram"])]);
+  await w.db.owner.pool.query("select pg_notify('core_settings', $1)", [w.ws]);
+  const aiden = await w.agent("chief-of-staff");
+  w.bodies.set(aiden, async () => ({ reply: "The build is green." }));
+  v.state.answer = () => ({ status: 200, body: { ok: true, result: { message_id: 9 } } });
+  await w.q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'telegram_bot', 'default', '2020-01-01') on conflict (workspace_id, source, account) do update set live_since = excluded.live_since", [w.ws]);
+  let id = 0;
+  const say = (text: string) => w.core.sources?.push(w.ws, { source: "telegram_bot", account: "default" }, { type: "update", payload: { account: "default", update: { update_id: ++id, message: { message_id: id, date: 1765000000, chat: { id: 4242, type: "private" }, from: { id: 4242 }, text } } } }, { via: "replay" });
+  const code = await w.host.pairing.mint("telegram_bot");
+  if ("kind" in code) throw new Error(`no code: ${code.why}`);
+  await say(`/start ${code.code}`);
+  await say("Is the build green?");
+  const sent = () => v.seen.filter((r) => r.path.endsWith("/sendMessage")).map((r) => JSON.parse(r.body.toString("utf8")) as { chat_id: string; text: string });
+  await until("the answer reaches Telegram", async () => {
+    await w.core.pass();
+    await w.core.notices?.pass();
+    return sent().some((m) => m.text.includes("The build is green."));
+  }, 30_000);
+  expect(sent().find((m) => m.text.includes("The build is green."))).toMatchObject({ chat_id: "4242" });
+}, 60_000);
