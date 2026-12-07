@@ -94,7 +94,7 @@ const permissions: Check = async (c) => {
   const problems: string[] = [];
   const legacy = await withSqlite(c.src.root, [AUTH, PUSH, PAIRING], async (dbs) => ({
     owners: dbs.get(AUTH)?.rows(Id, `select id from "user" where owner = 1`) ?? [],
-    passwords: dbs.get(AUTH)?.rows(z.object({ id: z.string(), password: z.string() }), `select userId as id, password from account where providerId = 'credential' and password is not null`) ?? [],
+    passwords: dbs.get(AUTH)?.rows(z.object({ id: z.string(), password: z.string() }), `select userId as id, password from account where providerId = 'credential' and password is not null and accountId = userId`) ?? [],
     endpoints: dbs.get(PUSH)?.rows(z.object({ endpoint: z.string() }), "select endpoint from device").map((d) => d.endpoint) ?? [],
     paired: dbs.get(PAIRING)?.rows(z.object({ user_id: z.string() }), "select user_id from pair_owner").map((p) => p.user_id) ?? [],
   }));
