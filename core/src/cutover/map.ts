@@ -160,11 +160,11 @@ export const JSON_STATE: Record<string, Fate> = {
 
 /**
  * Whole stores no table-level row names: Paperclip's runtime homes (Paperclip is read from its dump, Decision 5), app
- * volumes (the apps platform carries them, 3b Handoff to p8), Grafana's own database and the scanner's cache.
+ * volumes (the cutover verb copies them), Grafana's own database and the scanner's cache.
  */
 export const STORE_PREFIXES: { prefix: string; fate: Fate }[] = [
   { prefix: "data/paperclip/", fate: drop("Paperclip's runtime homes; Paperclip itself is read from its dump") },
-  { prefix: "data/apps/", fate: mod("apps-platform") },
+  { prefix: "data/apps/", fate: drop("app volumes: the cutover verb copies each into its app's new volume (cutover/apps.ts)") },
   { prefix: "data/modules/monitoring/", fate: mod("monitoring") },
   { prefix: "data/modules/security/cache/", fate: drop("the vulnerability database is fetched again") },
 ];

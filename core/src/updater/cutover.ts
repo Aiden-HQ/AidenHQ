@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 
 import { dirname, join } from "node:path";
 import { type CoreManifest } from "./decide.ts";
 import { Paths } from "./compose.ts";
-import { Connections, type CutoverResult, type CutoverState, checkedProblems, cutoverResume, cutoverSettled, cutoverStep } from "./decide-cutover.ts";
+import { APP_HOST_ENV, Connections, type CutoverResult, type CutoverState, checkedProblems, cutoverResume, cutoverSettled, cutoverStep } from "./decide-cutover.ts";
 import { type CoreSide, type CutoverPaths, cutoverCore } from "./cutover-core.ts";
 import { exec } from "./host.ts";
 import { archKey, replaceBinary } from "./run.ts";
@@ -134,7 +134,10 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         await core.stage(s.to);
         await legacy.archiveVault(P.archive);
         await core.legacyVault(P.archive);
-        await core.kernel([...importArgs(s, P, "tail"), "--legacy-vault", P.vault], s.to);
+        // Each app's volume, from the stopped app containers, into the new app's own; the tail carries its host and secrets.
+        const facts = await legacy.appHost();
+        for (const a of await core.appsPlan(s.to, facts)) if (a.copy) await core.copyAppVolume(s.to, a.app, a.copy);
+        await core.kernel([...importArgs(s, P, "tail"), "--legacy-vault", P.vault], s.to, { [APP_HOST_ENV]: JSON.stringify(facts) });
         return { ok: true, interrupted: [...new Set([...s.interrupted, ...killed])].sort() };
       }
       case "verified":
@@ -246,12 +249,22 @@ export async function cutover(d: CutoverDeps, root: string, o: CutoverOpts): Pro
   return drive(d, start);
 }
 
-/** What `checked` would find, read only: no lock, no image, no write. Returns the reasons it would stop (none: it would go on). */
-export async function cutoverDryRun(d: FactsDeps & { store: CutoverStore; say(line: string): void }, root: string, release: CoreManifest): Promise<string[]> {
+/**
+ * What `checked` would find, and each legacy app with what carries into it. Read only: no lock and no write; the release's kernel
+ * image is pulled to read the apps (a one-shot with legacy mounted read-only). Returns the reasons it would stop (none: it would go on).
+ */
+export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsPlan">; store: CutoverStore; say(line: string): void }, root: string, release: CoreManifest): Promise<string[]> {
   const cur = await d.store.read();
   const problems = checkedProblems(await facts(d, cur?.coreLeft ?? null));
   d.say(cur ? `dry run: a cutover of ${cur.legacyRoot} is recorded at ${cur.phase}` : `dry run: would cut ${root} over to ${release.release}`);
   d.say(problems.length ? `dry run: checked would stop: ${problems.join("; ")}` : "dry run: the host checks pass; the importer checks the legacy release and the owner at checked");
+  try {
+    const apps = await d.core.appsPlan(release, await d.legacy.appHost());
+    d.say(apps.length ? `dry run: ${apps.length} legacy apps` : "dry run: legacy has no apps");
+    for (const a of apps) d.say(`dry run: app ${a.line}`);
+  } catch (e) {
+    d.say(`dry run: the apps could not be read: ${why(e)}`);
+  }
   return problems;
 }
 

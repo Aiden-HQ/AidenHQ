@@ -18,6 +18,17 @@ export type LegacyContainer = z.infer<typeof LegacyContainer>;
 
 /** The operator's override of the importer's derived map of legacy event connections to the new core's source and account
  * (`--connections <file>`, optional). Names only, no secret. */
+/** What the host tells the importer about legacy's apps, names only (the importer's `AppHost`, passed in AIDENHQ_LEGACY_APP_HOST). */
+export const AppHostFacts = z.object({
+  secrets: z.array(z.string()),
+  volumes: z.array(z.object({ app: z.string(), name: z.string(), kind: z.enum(["volume", "dir"]), target: z.string().nullable() })),
+});
+export type AppHostFacts = z.infer<typeof AppHostFacts>;
+/** `aidenhq import --apps`: each legacy app's line, and the one volume the verb copies into the app's new one. */
+export const AppsPlanOut = z.object({ apps: z.array(z.object({ app: z.string(), line: z.string(), copy: z.object({ name: z.string(), kind: z.enum(["volume", "dir"]) }).nullable() })) });
+export type AppsPlanOut = z.infer<typeof AppsPlanOut>;
+export const APP_HOST_ENV = "AIDENHQ_LEGACY_APP_HOST";
+
 export const Connections = z.record(z.string().min(1), z.strictObject({ source: z.string().min(1), account: z.string().min(1) }));
 export type Connections = z.infer<typeof Connections>;
 

@@ -11,6 +11,7 @@ import type { Writes } from "../writes/index.ts";
 import { connectionDir } from "../modhost/index.ts";
 import { connectionsFor, legacyRelease } from "./check.ts";
 import { readConnections } from "./connections.ts";
+import { AppHost } from "./apps.ts";
 import { carriedStates, type CarriedState } from "./credentials.ts";
 import { checkRelease } from "./decide.ts";
 import { importLegacy } from "./import.ts";
@@ -39,6 +40,7 @@ export const ImportRequest = z.object({
   connections: z.string().optional(),
   legacyVault: z.string().optional(),
   owner: z.string().optional(),
+  appHost: AppHost.optional(),
 });
 export type ImportRequest = z.infer<typeof ImportRequest>;
 
@@ -93,6 +95,7 @@ export async function runStage(d: ControlDeps, r: ImportRequest): Promise<Import
       ...(r.legacyVault ? { legacyVault: r.legacyVault } : {}),
       vault: d.vault,
       credentials: d.credentials,
+      ...(r.appHost ? { appHost: r.appHost } : {}),
     });
   } finally {
     if (copy) rmSync(copy, { recursive: true, force: true });

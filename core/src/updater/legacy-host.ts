@@ -1,10 +1,10 @@
 // The legacy install as the cutover sees it (plan p8 Task 9): its units, its containers, the freeze, the drain, Paperclip's dump,
 // the warehouse's quiesce, and the rollback that starts it again. Nothing here deletes legacy state before `good`, and every
 // method is idempotent, so a resumed or repeated step converges. Every method throws on failure; the state machine decides.
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
-import { type LegacyContainer, type LegacyUnit, isLegacyUnit } from "./decide-cutover.ts";
+import { type AppHostFacts, type LegacyContainer, type LegacyUnit, isLegacyUnit } from "./decide-cutover.ts";
 import { type Exec, exec as realExec } from "./host.ts";
 import { holdLock } from "./state.ts";
 
@@ -77,6 +77,9 @@ export interface LegacyHost {
   /** Reopen step (1): every legacy unit disabled and stopped, any queued legacy apply ended, every legacy container (warehouse
    * included) without a restart policy and stopped. */
   disable(rec: LegacyRecord): Promise<void>;
+  /** Legacy's apps as the host holds them, names only: each `apps/<app>/<KEY>` file of the vault (listed as its owner) and each
+   * volume an app's container mounts (a Docker volume of an `app-<name>` project, or a kube install's `data/apps/.volumes` folder). */
+  appHost(): Promise<AppHostFacts>;
   /** `good`: the unit files and the containers go; `data/` stays as the read-only archive. */
   delete(rec: LegacyRecord): Promise<void>;
   /** Rollback: the units enabled and started, and the containers given back their restart policy and started, exactly as
@@ -281,6 +284,29 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     },
     async retireServe() {
       await ok(["tailscale", "serve", "reset"], "clearing legacy's tailscale serve routes");
+    },
+    async appHost() {
+      const vault = join(await vaultDir(), "apps");
+      // Names only: `find` prints each path below `apps/`, never a file's contents.
+      const listed = await asUser(["find", vault, "-mindepth", "2", "-maxdepth", "2", "-type", "f", "-printf", "%P\\n"], "listing legacy's app secrets").catch(() => ({ out: "" }));
+      const secrets = listed.out.split("\n").filter((l) => /^[^/]+\/[^/]+$/.test(l)).sort();
+      const volumes: AppHostFacts["volumes"] = [];
+      // The warehouse's own data is carried by the warehouse steps, not as an app's volume.
+      const apps = (await containers()).filter((c) => c.project.startsWith("app-") && !isWarehouse(c));
+      if (apps.length) {
+        const r = await ok(["docker", "inspect", "--format", "{{json .Mounts}}", ...apps.map((c) => c.id)], "reading the apps' volumes");
+        const Mounts = z.array(z.object({ Type: z.string(), Name: z.string().optional(), Destination: z.string() }));
+        r.out.split("\n").filter(Boolean).forEach((line, i) => {
+          const app = apps[i]?.project.slice("app-".length) ?? "";
+          for (const m of Mounts.parse(JSON.parse(line))) if (m.Type === "volume" && m.Name && !volumes.some((v) => v.name === m.Name)) volumes.push({ app, name: m.Name, kind: "volume", target: m.Destination });
+        });
+      }
+      const kube = join(data, "apps", ".volumes");
+      for (const name of existsSync(kube) ? readdirSync(kube).sort() : []) {
+        const m = /^app-([a-z][a-z0-9-]*)_(.+)$/.exec(name);
+        if (m?.[1]) volumes.push({ app: m[1], name: join(kube, name), kind: "dir", target: null });
+      }
+      return { secrets, volumes };
     },
     async archiveVault(file) {
       const dir = await vaultDir();

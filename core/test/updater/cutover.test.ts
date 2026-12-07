@@ -24,7 +24,7 @@ type World = {
     units: Unit[]; extraUnits: string[]; containers: Box[]; frozen: boolean; locked: boolean;
     warehouseRO: boolean; warehouseOthers: number; claimed: number; paperclipRO: boolean; vault: Map<string, string>; jobs: { id: string; running: boolean }[]; killed: string[];
   };
-  core: { mark: string | null; installed: boolean; running: Set<string>; vault: Map<string, string>; live: boolean; routed: number; opened: Set<string>; adopted: string | null; started: number; layouts: number; discards: number };
+  core: { mark: string | null; installed: boolean; running: Set<string>; vault: Map<string, string>; live: boolean; routed: number; opened: Set<string>; adopted: string | null; started: number; layouts: number; discards: number; apps: { app: string; line: string; copy: { name: string; kind: "volume" | "dir" } | null }[]; copied: string[] };
   /** What the warehouse looked like when `import --stage tail` was called. */
   tailSaw: { ro: boolean; others: number; running: boolean } | null;
   verifySaw: { warehouseRunning: boolean } | null;
@@ -44,7 +44,7 @@ function world(): World {
       containers: [box("c-board", "aidenhq", "board"), box("c-pc", "aidenhq", "paperclip"), box("c-slack", "aidenhq", "slack-live"), box("c-intake", "aidenhq", "intake-intake"), box("c-gate", "aidenhq", "gate"), box("c-wh", "app-warehouse", "postgres"), box("c-old", "aidenhq", "notion-sync", false)],
       frozen: false, locked: false, warehouseRO: false, warehouseOthers: 3, claimed: 0, paperclipRO: false, vault: new Map([["slack_bot_token", "xoxb"]]), jobs: [], killed: [],
     },
-    core: { mark: null, installed: false, running: new Set(), vault: new Map(), live: false, routed: 0, opened: new Set(), adopted: null, started: 0, layouts: 0, discards: 0 },
+    core: { mark: null, installed: false, running: new Set(), vault: new Map(), live: false, routed: 0, opened: new Set(), adopted: null, started: 0, layouts: 0, discards: 0, apps: [], copied: [] },
     tailSaw: null, verifySaw: null,
   };
 }
@@ -78,6 +78,7 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     unitNames: () => call("legacy.unitNames", () => [...L.units.filter((u) => u.present).map((u) => u.name), ...L.extraUnits, ...KEPT_UNITS]),
     units: () => call("legacy.units", () => L.units.filter((u) => u.present).map(({ present: _p, ...u }) => u)),
     containers: () => call("legacy.containers", live),
+    appHost: () => call("legacy.appHost", () => ({ secrets: [], volumes: [] })),
     sizes: () => call("legacy.sizes", () => ({ warehouse: 10e9, paperclip: 1e9, data: 5e9, logs: 2e9 })),
     mounts: async () => ({ root: ROOT, uid: 1000, gid: 1000, instance: null, logs: null, data: null }),
     retireServe: async () => undefined,
@@ -165,6 +166,8 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
       if (args[0] === "accounts") C.live = true;
       return "";
     }),
+    appsPlan: () => call("core.appsPlan", () => C.apps),
+    copyAppVolume: (_r, app) => call(`core.copyAppVolume ${app}`, () => void C.copied.push(app)),
     restorePaperclip: () => call("core.restorePaperclip", () => undefined),
     prepared: () => call("core.prepared", () => undefined),
     stop: () => call("core.stop", () => C.running.clear()),
@@ -207,7 +210,7 @@ function setup(w = world()) {
 }
 const opts = { release: TARGET, manifestSha256: h("9"), owner: "owner@example.com" };
 // The calls `checked` and the dry run make that only read.
-const READS = /^(legacy\.(containers|unitNames|sizes|status|warehouseReadOnly)|core\.(disk|installed|layoutMark))$/;
+const READS = /^(legacy\.(containers|unitNames|sizes|status|warehouseReadOnly|appHost)|core\.(disk|installed|layoutMark|appsPlan))$/;
 const PHASES_BEFORE = ["installed", "precopied", "frozen", "imported", "ingress_stopped", "verified"] as const;
 // The call each phase makes that a test fails to force a rollback from that phase.
 const FAIL_IN: Record<(typeof PHASES_BEFORE)[number], string> = {
@@ -557,6 +560,11 @@ describe("cutover", () => {
     expect(t.w.log.every((l) => READS.test(l))).toBe(true);
     expect(t.fsLog.filter((l) => l.startsWith("write"))).toEqual([]);
     expect(said.join("\n")).toContain(`would cut ${ROOT} over to ${TARGET.release}`);
+    // Every legacy app is listed with what carries; nothing is copied.
+    t.w.core.apps = [{ app: "notes", line: "notes (module notes): carries its volume app-notes_data into the app's /data", copy: { name: "app-notes_data", kind: "volume" } }];
+    await cutoverDryRun({ ...t.deps(), say }, ROOT, TARGET);
+    expect(said).toContain("dry run: app notes (module notes): carries its volume app-notes_data into the app's /data");
+    expect(t.w.core.copied).toEqual([]);
     // A blocked preflight is reported as such (the CLI exits non-zero on it).
     t.w.legacy.extraUnits = ["aidenhq-mystery.service"];
     expect(await cutoverDryRun({ ...t.deps(), say }, ROOT, TARGET)).toEqual([expect.stringContaining("aidenhq-mystery.service")]);

@@ -6,7 +6,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type CoreManifest, type UpdaterState } from "./decide.ts";
-import { type Connections } from "./decide-cutover.ts";
+import { APP_HOST_ENV, type AppHostFacts, AppsPlanOut, type Connections } from "./decide-cutover.ts";
 import { HEADER, PROJECT, type Paths, UID } from "./compose.ts";
 import { type Exec, writeWhole } from "./host.ts";
 import type { LegacyHost, LegacyMounts } from "./legacy-host.ts";
@@ -56,7 +56,11 @@ export interface CoreSide {
    * one-shot with legacy mounted read-only, run as the checkout's owner; every other verb in the held kernel's container. The
    * legacy warehouse is named by `AIDENHQ_LEGACY_WAREHOUSE_URL` in the environment (never argv: it carries a password). Its output,
    * or a throw naming the verb. */
-  kernel(args: string[], release: CoreManifest): Promise<string>;
+  kernel(args: string[], release: CoreManifest, env?: Record<string, string>): Promise<string>;
+  /** Each legacy app and what carries into it (`import --apps`, a one-shot on the release's manifests and the host's facts). */
+  appsPlan(release: CoreManifest, facts: AppHostFacts): Promise<AppsPlanOut["apps"]>;
+  /** A legacy app's volume copied into the new app's own (made again whole, so a repeat converges); legacy's stays as it is. */
+  copyAppVolume(release: CoreManifest, app: string, from: { name: string; kind: "volume" | "dir" }): Promise<void>;
   /** Where the importer reads and writes (`--from`, `--ddl`, `--runner-logs`, `--connections`, `--legacy-vault`). */
   readonly cutoverPaths: CutoverPaths;
   /** The operator's connections map, written where the importer reads it (again before each stage: a discard removes it). */
@@ -99,6 +103,10 @@ export const LAYOUT_MARK = "cutover-layout";
 const WAREHOUSE_ENV = "AIDENHQ_LEGACY_WAREHOUSE_URL";
 const POLL_MS = 2_000;
 const LEGACY_NETWORK = "legacy_warehouse";
+// An app's own volume as the launcher names and labels it (core/launcher/kinds.ts appVolume, docker.ts EXTRA.app, protocol.ts
+// appRunId), so its first start takes the copy as its own; the cutover's mark lets a discard remove only what a cutover made.
+const appVolume = (app: string) => `aidenhq-app-${app}-data`;
+const CUTOVER_VOLUME = "aidenhq.cutover";
 // The tools a legacy host already has: the cutover installs no package (the host's own pins stay as legacy set them).
 const NEEDED = ["docker", "gocryptfs", "systemd-creds", "runsc", "mountpoint"];
 
@@ -147,7 +155,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
   };
 
   /** A verb on the release image with legacy mounted read-only, run as the checkout's owner: no database, no kernel. */
-  async function oneShot(release: CoreManifest, args: string[], o: { rw?: string[]; ro?: string[]; warehouse: boolean }) {
+  async function oneShot(release: CoreManifest, args: string[], o: { rw?: string[]; ro?: string[]; warehouse: boolean; env?: Record<string, string> }) {
     const m: LegacyMounts = await d.legacy.mounts();
     const wh = o.warehouse ? await d.legacy.warehouseAccess() : null;
     const ro = [m.root, ...(m.data ? [m.data] : []), ...(m.instance ? [m.instance] : []), ...(m.logs ? [m.logs] : []), ...(o.ro ?? [])];
@@ -158,27 +166,31 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       ...ro.flatMap((p) => ["-v", `${p}:${p}:ro`]),
       ...(o.rw ?? []).flatMap((p) => ["-v", `${p}:${p}`]),
       ...(wh ? ["-e", WAREHOUSE_ENV] : []),
+      ...Object.keys(o.env ?? {}).flatMap((k) => ["-e", k]),
       image, ...args,
     ];
-    return (await ok(argv, `aidenhq ${args.slice(0, 2).join(" ")}`, wh ? { env: { [WAREHOUSE_ENV]: wh.url } } : {})).out;
+    const env = { ...(o.env ?? {}), ...(wh ? { [WAREHOUSE_ENV]: wh.url } : {}) };
+    return (await ok(argv, `aidenhq ${args.slice(0, 2).join(" ")}`, Object.keys(env).length ? { env } : {})).out;
   }
 
   const vaultFile = (name: string) => join(paths.secrets, name);
 
-  async function kernel(args: string[], release: CoreManifest): Promise<string> {
+  async function kernel(args: string[], release: CoreManifest, extra: Record<string, string> = {}): Promise<string> {
     if (args[0] === "import" && args.includes("--stage-copy")) {
       const to = args[args.indexOf("--to") + 1] ?? "";
       const logs = args[args.indexOf("--logs-to") + 1] ?? "";
       return oneShot(release, args, { rw: [to, logs], warehouse: false });
     }
     if (args[0] === "import" && args.includes("--check")) return oneShot(release, args, { ro: [P.connections], warehouse: true });
+    if (args[0] === "import" && args.includes("--apps")) return oneShot(release, args, { warehouse: false, env: extra });
     // Reopen step (2): a one-off container from the kernel's own definition, so a resumed reopening works whether or not the kernel
     // container is up (a crash in the route step can leave it stopped or gone); postgres is started first if it is down.
     if (args[0] === "accounts") return (await ok([...compose, "run", "--rm", "-T", "kernel", ...args], "aidenhq accounts --live")).out;
     // The stages and verify read legacy's warehouse; the URL reaches the kernel only through this child's environment.
     const warehouse = args[0] === "verify" || (args[0] === "import" && args.includes("--stage"));
     const wh = warehouse ? await d.legacy.warehouseAccess() : null;
-    const r = await ok([...compose, "exec", "-T", ...(wh ? ["-e", WAREHOUSE_ENV] : []), "kernel", "aidenhq", ...args], `aidenhq ${args.slice(0, 2).join(" ")}`, wh ? { env: { [WAREHOUSE_ENV]: wh.url } } : {});
+    const env = { ...extra, ...(wh ? { [WAREHOUSE_ENV]: wh.url } : {}) };
+    const r = await ok([...compose, "exec", "-T", ...Object.keys(env).flatMap((k) => ["-e", k]), "kernel", "aidenhq", ...args], `aidenhq ${args.slice(0, 2).join(" ")}`, Object.keys(env).length ? { env } : {});
     return r.out;
   }
   const unstage = () => {
@@ -258,6 +270,22 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
 
     kernel,
 
+    async appsPlan(release, facts) {
+      const m = await d.legacy.mounts();
+      return AppsPlanOut.parse(JSON.parse(await kernel(["import", "--apps", "--from", m.root], release, { [APP_HOST_ENV]: JSON.stringify(facts) }))).apps;
+    },
+
+    // With legacy stopped: the new volume made again, then legacy's files copied in as they are (owners and modes kept), by the
+    // release's own Postgres image with no network; legacy's volume is mounted read-only.
+    async copyAppVolume(release, app, from) {
+      const image = release.images.postgres;
+      if (!image) throw new Error(`${release.release} pins no postgres image`);
+      const to = appVolume(app);
+      if ((await run(["docker", "volume", "inspect", to])).code === 0) await ok(["docker", "volume", "rm", to], `removing ${to} before copying again`);
+      await ok(["docker", "volume", "create", "--label", `aidenhq.app=app-${app}`, "--label", `${CUTOVER_VOLUME}=1`, to], `making ${to}`);
+      await ok(["docker", "run", "--rm", "--network", "none", "--user", "0:0", "--entrypoint", "cp", "-v", `${from.name}:/from:ro`, "-v", `${to}:/to`, image, "-a", "/from/.", "/to/"], `copying ${app}'s volume`);
+    },
+
     async connections(map: Connections) {
       mkdirSync(P.dir, { recursive: true, mode: 0o755 });
       writeWhole(P.connections, `${JSON.stringify(map, null, 2)}\n`, 0o644);
@@ -312,6 +340,9 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
     stop: () => named(["stop"], "stopping the new core"),
     async discard() {
       await named(["rm", "-s", "-f"], "removing the new core's containers");
+      // The app volumes a cutover copied: a retry copies them again from legacy's.
+      const made = (await ok(["docker", "volume", "ls", "-q", "--filter", `label=${CUTOVER_VOLUME}`], "listing the copied app volumes")).out.split("\n").filter(Boolean);
+      if (made.length) await ok(["docker", "volume", "rm", ...made], "removing the copied app volumes");
       rmSync(join(paths.data, "postgres"), { recursive: true, force: true });
       rmSync(override, { force: true });
       unstage();
