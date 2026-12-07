@@ -128,7 +128,8 @@ test("a rejected OpenRouter key marks its connection, and a late refusal of the 
   const reject = { status: 401, body: JSON.stringify({ error: { message: "User not found." } }) };
   await ok();
   // The old key's call is in flight (its refusal is slow); the owner saves a working key meanwhile, and the row stays connected throughout.
-  x.or.reply({ ...reject, headersMs: 300 });
+  // Slow enough that the replacement is saved first, even on a loaded runner.
+  x.or.reply({ ...reject, headersMs: 1_500 });
   const old = x.turn("~deepseek/deepseek-flash-latest").catch((e: unknown) => e);
   await until("the old call to reach the vendor", async () => x.or.requests.some((r) => r.path !== "/models"));
   await ok();
