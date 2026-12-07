@@ -8,6 +8,7 @@ import type { CredentialStore } from "./credentials.ts";
 import type { Credentials } from "./host-api.ts";
 import type { Mcp } from "./mcp.ts";
 import type { NetPolicy } from "./netpolicy.ts";
+import { SignInUnavailable } from "./oauth.ts";
 import { ADDED_MODULE, RAW_TOOLS, rawGet, rawPlan } from "./raw-http.ts";
 import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./render-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
@@ -172,6 +173,9 @@ export function createToolHost(d: Deps): ToolHost {
   const left = (b: Bounds | undefined, connection: string) => (b ? Math.min(d.timeoutOf(connection), b.deadline - Date.now()) : d.timeoutOf(connection));
   const over = (b: Bounds | undefined) => Boolean(b && (b.signal.aborted || Date.now() >= b.deadline));
   const cancelled = (): Refusal => refuse("cancelled", "the calling module's call ended");
+  // The headers a credential lookup answers, or the vendor's unavailable sentence when its token endpoint is down.
+  const headersOrOutage = (connection: string, account: string): Promise<Record<string, string> | undefined | string> =>
+    d.credentials.headers({ connection, account }).catch((err: unknown) => (err instanceof SignInUnavailable ? err.message : undefined));
 
   const prepareIn = async (ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }, b?: Bounds): Promise<Prepared | Refusal> => {
     if (c.ws !== d.ws) return refuse("other_workspace", "this module host serves another workspace");
@@ -203,7 +207,11 @@ export function createToolHost(d: Deps): ToolHost {
       // A named account must be one the kernel holds a credential for; it is never sent through another. One the kernel
       // bound is looked up by its exact name: the name "default" is never the current default.
       if (credentialed && c.account !== undefined && !(await d.creds.accounts(c.connection).catch(() => [])).some((a) => a.account === named)) return refuse("unknown_account", `${c.connection} has no account ${named}`);
-      if (credentialed && !(await d.credentials.headers({ connection: c.connection, account: named }).catch(() => undefined))) return refuse("unknown_account", `${c.connection} has no account ${account}`);
+      if (credentialed) {
+        const h = await headersOrOutage(c.connection, named);
+        if (typeof h === "string") return refuse("unavailable", h);
+        if (!h) return refuse("unknown_account", `${c.connection} has no account ${account}`);
+      }
     }
     // The account the write will use is fixed now, so reconnecting as another account while it waits for review cannot
     // redirect it: with none named, it is the connection's default as of this call.
@@ -236,7 +244,9 @@ export function createToolHost(d: Deps): ToolHost {
         // the agent's entry in the secret map, never one a caller names). It must be one the kernel holds a credential for.
         if (isMap(r.value) && typeof r.value.account === "string" && o.c.accounts === "many") {
           account = r.value.account;
-          if (!(await d.credentials.headers({ connection: c.connection, account }).catch(() => undefined))) return refuse("unknown_account", `${c.connection} has no account ${account}`);
+          const h = await headersOrOutage(c.connection, account);
+          if (typeof h === "string") return refuse("unavailable", h);
+          if (!h) return refuse("unknown_account", `${c.connection} has no account ${account}`);
         }
       } else if (r.error !== "no_handler") return refuse("hook_failed", `${c.connection}'s hook:args: ${r.why}`);
     }
@@ -299,7 +309,8 @@ export function createToolHost(d: Deps): ToolHost {
           // An owner-added API: the built-in `get`, with the connection's credential.
           if (c.tool !== "get") return refuse("unknown_tool", `${c.connection}.${c.tool} is not a read`);
           const auth = o.c.transport.auth;
-          const headers = auth === "none" ? {} : await d.credentials.headers(bound).catch(() => undefined);
+          const headers = auth === "none" ? {} : await headersOrOutage(bound.connection, bound.account);
+          if (typeof headers === "string") return refuse("unavailable", headers);
           if (!headers) return refuse("not_connected", `${c.connection} has no credential for ${bound.account}: connect it in Settings → Connections`);
           out = await rawGet(o.c, p.args, { net: d.net, headers, timeoutMs: left(b, c.connection), ...signal });
           break;
