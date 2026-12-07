@@ -5,9 +5,9 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { suggest, teamDomainOf, type Meeting, type Suggestion } from "./prefill.ts";
 import { DEFAULTS, KEYS, problem, problems, type Key } from "./settings.ts";
+import { isMap } from "@aidenhq/core-sdk";
 
 type Dict = Record<string, unknown>;
-const isMap = (v: unknown): v is Dict => !!v && typeof v === "object" && !Array.isArray(v);
 const CORE = ["timezone", "time_format", "owner_email"] as const;
 const isMeeting = (v: unknown): v is Meeting => isMap(v) && typeof v.start === "string" && typeof v.end === "string" && (v.all_day === undefined || typeof v.all_day === "boolean");
 

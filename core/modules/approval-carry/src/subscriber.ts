@@ -3,7 +3,7 @@
 //   on_github  the GitHub change feed: a PR's pushes, reviews, retargets and merge groups judge it again; `github.resync` repairs.
 //   on_core    the kernel's: a judge check that finished, and a change to this module's setting (a repo newly enabled or switched).
 //   on_own     this module's events: a dismissal a person or Ship asked for, and a verdict a verify read found out of date.
-import { text, z, type HostApi } from "@aidenhq/core-sdk";
+import { deliverOnce, text, z, type HostApi } from "@aidenhq/core-sdk";
 import { call, openPrs, pr as livePr, reviews as liveReviews, type CallEffect } from "./checker.ts";
 import { bindingOf, changedRepos, evaluate, groupClosed, groupRequested, outcome, resync, settle } from "./evaluate.ts";
 import { allRepos, readSetting, repoSetting } from "./settings.ts";
@@ -20,16 +20,7 @@ async function each(input: unknown, ctx: HostApi, work: (e: Ev) => Promise<CallE
     return p.success ? [p.data] : [];
   });
   const out: CallEffect[] = [];
-  for (const e of events) {
-    const prior = (await ctx.db.query("select effects from deliveries where position = $1", [e.position])).rows[0];
-    if (prior) {
-      out.push(...Stored.parse(prior.effects));
-      continue;
-    }
-    const effects = await work(e);
-    await ctx.db.query("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [e.position, JSON.stringify(effects)]);
-    out.push(...effects);
-  }
+  for (const e of events) out.push(...(await deliverOnce(ctx.db.query, e.position, (effects) => Stored.parse(effects), () => work(e))));
   return out;
 }
 

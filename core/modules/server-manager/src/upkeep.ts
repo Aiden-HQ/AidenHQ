@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { HostApi } from "@aidenhq/core-sdk";
+import { deliverOnce, type HostApi } from "@aidenhq/core-sdk";
 import { serverManagerTools } from "./tools.ts";
 import { isMap } from "./store.ts";
 
@@ -79,22 +79,17 @@ export async function onDue(input: unknown, ctx: HostApi) {
   return ctx.db.tx(async ({ query }) => {
     const out: Record<string, unknown>[] = [];
     for (const e of events) {
-      const prior = (await query("select effects from deliveries where position = $1", [e.position])).rows[0];
-      if (prior) {
-        out.push(...(Array.isArray(prior.effects) ? prior.effects.filter(isMap) : []));
-        continue;
-      }
-      const body = isMap(e.body) ? e.body : {};
-      const d = isMap(body.data) ? body.data : {};
-      const id = typeof d.id === "string" ? d.id : "";
-      const due = Array.isArray(d.due) ? d.due : [];
-      const notes = Array.isArray(d.notes) ? d.notes.filter((n): n is string => typeof n === "string") : [];
-      const mine: Record<string, unknown>[] = [];
-      if (id && (due.length || notes.length)) {
+      const stored = (effects: unknown): Record<string, unknown>[] => (Array.isArray(effects) ? effects.filter(isMap) : []);
+      const mine = await deliverOnce(query, e.position, stored, async (): Promise<Record<string, unknown>[]> => {
+        const body = isMap(e.body) ? e.body : {};
+        const d = isMap(body.data) ? body.data : {};
+        const id = typeof d.id === "string" ? d.id : "";
+        const due = Array.isArray(d.due) ? d.due : [];
+        const notes = Array.isArray(d.notes) ? d.notes.filter((n): n is string => typeof n === "string") : [];
+        if (!id || (!due.length && !notes.length)) return [];
         const t = taskFor(id, due, notes);
-        mine.push({ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`due:${id}`] });
-      }
-      await query("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(mine)]);
+        return [{ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`due:${id}`] }];
+      });
       out.push(...mine);
     }
     return out;

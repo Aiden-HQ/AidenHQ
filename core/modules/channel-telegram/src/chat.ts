@@ -1,3 +1,4 @@
+import { isMap } from "@aidenhq/core-sdk";
 // The owner's messages from the paired chat, handed to an agent's chat as the owner's own words (the `reply` effect with
 // `agent`): `@<agent key> …` starts with that agent, anything else goes to Aiden. A forward's text is someone else's: it
 // lands as passed-on text, fenced with who sent it, before the owner's fixed line. `/stop` (or `/stop @<agent key>`) stops the
@@ -24,7 +25,6 @@ function clip(t: string): string {
   }
   return `${out}…`;
 }
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string" && typeof v.kind === "string";
 
 export function chat(events: Delivered[]): Effect[] {

@@ -3,13 +3,13 @@
 // a message in the owner's paired private chat becomes a `message` event from the owner. Nothing else is kept.
 import type { HostApi, Item, SourceDecl } from "@aidenhq/core-sdk";
 import { mediaOf, type Media } from "./media.ts";
+import { isMap } from "@aidenhq/core-sdk";
 
 const CONNECTION = "telegram_bot";
 const POLL_S = 25;
 
 export const DECL: SourceDecl = { name: CONNECTION, tables: [], cursor: "token", historyDays: 0, everyMs: 0 };
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
 
 // What listen reaches of the host: its call's signal, the kernel's fetch and `sources.push`.

@@ -1,4 +1,4 @@
-import { z, type HostApi } from "@aidenhq/core-sdk";
+import { REPO_NAME, z, type HostApi } from "@aidenhq/core-sdk";
 import { github } from "./github.ts";
 
 // The Maintainer's settings tools. The repo list is the github module's setting `maintainer_repos`: `maintainer_config` reads
@@ -8,7 +8,7 @@ import { github } from "./github.ts";
 const FIELDS = ["fixes", "security_prs", "triage", "features", "actions", "no_reply_days", "inactive_issue_days", "triage_cap_per_author_day", "fix_label", "trusted", "protected_labels"];
 const Entry = z.record(z.string(), z.unknown());
 const Listed = z.object({ set: z.array(z.unknown()), repos: z.array(Entry), defaults: z.unknown() });
-const Change = z.strictObject({ edits: z.strictObject({ repos: z.record(z.string(), Entry) }).optional(), add: z.array(z.string().trim().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/, "a repo is owner/name, for example acme/api")).optional(), remove: z.union([z.string(), z.array(z.string())]).optional() });
+const Change = z.strictObject({ edits: z.strictObject({ repos: z.record(z.string(), Entry) }).optional(), add: z.array(z.string().trim().regex(REPO_NAME, "a repo is owner/name, for example acme/api")).optional(), remove: z.union([z.string(), z.array(z.string())]).optional() });
 
 const same = (a: unknown, b: string) => String(a).toLowerCase() === b.toLowerCase();
 const entryOf = (e: unknown): Record<string, unknown> => (typeof e === "string" ? { repo: e } : Entry.parse(e));

@@ -1,11 +1,11 @@
 // The module's tools on its worker connection `approval_carry`. Reads answer from its own rows (and the checker's live reads);
 // `approval_carry_dismiss` is the module's one action: it records the request, and the module's own subscriber dismisses.
-import { text, z, type HostApi } from "@aidenhq/core-sdk";
+import { REPO_NAME, text, z, type HostApi } from "@aidenhq/core-sdk";
 import * as gh from "./checker.ts";
 import { bindingOf } from "./evaluate.ts";
 import { allRepos, DEFAULT_MODEL, readSetting, repoSetting, validate } from "./settings.ts";
 
-const Pr = z.strictObject({ repo: z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/), number: z.number().int().positive() });
+const Pr = z.strictObject({ repo: z.string().regex(REPO_NAME), number: z.number().int().positive() });
 const Head = Pr.extend({ head: z.string().regex(/^[0-9a-f]{40}$/) });
 const own = (repo: string) => repo.toLowerCase();
 
@@ -72,7 +72,7 @@ async function overview(_input: unknown, ctx: HostApi) {
   return { repos, problems: validate(setting.value) };
 }
 
-const Configure = z.strictObject({ repo: z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/), enabled: z.boolean().optional(), mode: z.enum(["observe", "enforce"]).optional(), model: z.string().optional(), remove: z.literal(true).optional() });
+const Configure = z.strictObject({ repo: z.string().regex(REPO_NAME), enabled: z.boolean().optional(), mode: z.enum(["observe", "enforce"]).optional(), model: z.string().optional(), remove: z.literal(true).optional() });
 
 /** The one change to `settings.approval_carry`. The owner's page only proposes it (the Board's Save applies it); an agent never changes it. */
 async function configure(input: unknown, ctx: HostApi) {
