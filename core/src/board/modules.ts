@@ -105,7 +105,7 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         if (!ctx.user) return noOwner;
         const q = (sql: string) => d.store.pool.query(sql, [ctx.ws]).then((r) => r.rows.map((x) => z.object({ name: z.string() }).parse(x).name));
         const off = new Set(await q("select name from core.modules where workspace_id = $1 and tier = 'official' and not enabled"));
-        const connected = new Set(await q("select name from core.connections where workspace_id = $1 and status = 'connected'"));
+        const connected = new Set(await q("select c.name from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module where c.workspace_id = $1 and c.status = 'connected' and m.enabled and m.state = 'loaded'"));
         const fit = suggestions(d.modules.catalogue(), off, connected);
         // `rev` is the module setting's revision, so Turn on needs nothing from the marketplace-reading modules list.
         const revs = new Map((await d.settings.read(ctx.ws, fit.map((f) => subject(f.name)))).map((r) => [r.key, r.rev]));

@@ -594,6 +594,10 @@ test("GET /api/library/suggestions reads the catalogue, the off official modules
   expect((await get()).suggestions).toEqual([]);
   await w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'gmail', 'mailbox', '{\"kind\":\"kernel\"}', 'connected')", [w.ws]);
   expect((await get()).suggestions).toEqual([{ name: "digest", rev: 0, because: ["mailbox"], title: "digest", description: "A test module." }]);
+  // A provider turned off leaves its connection row connected; it counts for nothing.
+  await w.q("update core.modules set enabled = false where workspace_id = $1 and name = 'mailbox'", [w.ws]);
+  expect((await get()).suggestions).toEqual([]);
+  await w.q("update core.modules set enabled = true where workspace_id = $1 and name = 'mailbox'", [w.ws]);
   // A module of the same name that is not official (local or third-party) is never offered.
   await w.q("update core.modules set tier = 'local' where workspace_id = $1 and name = 'digest'", [w.ws]);
   expect((await get()).suggestions).toEqual([]);
