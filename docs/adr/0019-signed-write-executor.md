@@ -43,7 +43,7 @@ with no attempt). Phase 3a fills them from the module host.
 - **Delivery.** Once a request may have left, only a documented no-effect rejection is `failed`: a 401 or 403, a
   JSON-RPC `-32602` or `-32601`, or the connection's declared `no_effect` pattern. Every other error after sending is
   `unknown`, because a vendor may act before it reports an error. For `http`, the same holds for the first request;
-  once any request has left, every trouble is `unknown` and the outcome lists the sent indexes.
+  once any request has left, every trouble is `unknown` and the outcome lists the sent indexes. A plan of exactly two requests may end in a GET that carries `expect` (a list in its JSON answer must hold a value): the read-back after the plan's one idempotent write. A list without the value proves the vendor answered success and changed nothing, so the write is `failed`; an answer with no such list proves nothing, so it stays `unknown`.
 - **Tool ports.** `prepare` refuses a `refuse` send, a disconnected connection (naming the fix) and arguments that fail
   the stored schema, resolves the account of an `accounts: many` connection, and runs the module's `hook:args`. `read`
   runs the transport, the module's `hook:result` and the 1 MiB cap. Results are not fenced here: the loop fences every
