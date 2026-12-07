@@ -156,7 +156,7 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
 
 export function hostFns(d: HostDeps): Map<string, HostFn> {
   const txs = new Map<string, { call: LiveCall; client: pg.PoolClient }>();
-  const streams = new Map<LiveCall, { close(): void; send?(text: string): void }>();
+  const streams = new Map<LiveCall, { close(): void; send?(text: string): Promise<void> }>();
   const fns = new Map<string, HostFn>();
   const add = <S extends z.ZodType>(name: string, args: S, declared: (m: LoadedModule) => boolean, run: (call: LiveCall, a: z.infer<S>) => Promise<unknown>) =>
     fns.set(name, { args, declared, run: (call, a) => run(call, args.parse(a)) });
@@ -243,14 +243,15 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
   // vendor answered 2xx; its events go back on the call that opened it, which must be renewable; when the stream ends,
   // a `{ closed }` frame says why and the call may open another. A websocket (`kind: "websocket"`, a ws or wss url) is the
   // same stream with frames going both ways: text frames arrive as strings, `stream.send` writes one (a string as it is,
-  // anything else as JSON). The host never reconnects: a vendor's socket address is often single-use, so the worker opens
+  // anything else as JSON), but only on a socket opened without a credential: an authenticated session stays receive-only,
+  // since its frames could be vendor writes. The host never reconnects: a vendor's socket address is often single-use, so the worker opens
   // a fresh one (asking the vendor for its address again) when it hears `{ closed }`.
   add("stream.open", Fetch.extend({ kind: z.enum(["sse", "websocket"]) }), hasHttp, async (call, a) => {
     if (!call.renewable) refuse("only a renewable call may open a stream");
     if (streams.has(call)) refuse("this call already holds a stream");
     const { kind, ...req } = a;
     // The slot is taken before anything is awaited, so a second open on this call is refused, never doubled.
-    const slot: { close(): void; send?(text: string): void } = { close: () => undefined };
+    const slot: { close(): void; send?(text: string): Promise<void> } = { close: () => undefined };
     streams.set(call, slot);
     let r: Awaited<ReturnType<typeof prepared>>;
     let e: ReturnType<typeof ending>;
@@ -269,6 +270,9 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       e.done();
     };
     if (kind === "websocket") {
+      // A socket that carries a credential is receive-only: frames sent on an authenticated session could be vendor
+      // writes, and writes go through the executor. A credential-free socket (Slack Socket Mode) takes its acks.
+      const credentialed = req.credential === true || req.secret !== undefined;
       // Settled by the first of: the socket opening, or it ending before it did (then the open is refused with why).
       return new Promise<null>((resolve, reject) => {
         let open = false;
@@ -290,7 +294,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
           },
         });
         slot.close = () => sock.close();
-        slot.send = (text) => sock.send(text);
+        if (!credentialed) slot.send = (text) => sock.send(text);
         ctrl.signal.addEventListener("abort", () => sock.close(), { once: true });
       });
     }
@@ -333,11 +337,11 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
   });
   add("stream.send", z.strictObject({ frame: z.unknown() }), hasHttp, async (call, a) => {
     const slot = streams.get(call) ?? refuse("this call holds no stream");
-    if (!slot.send) return refuse("an SSE stream takes no frames back");
+    if (!slot.send) return refuse("this stream takes no frames back (an SSE stream, or a socket opened with a credential)");
     const text = typeof a.frame === "string" ? a.frame : JSON.stringify(a.frame);
-    if (text === undefined || text.length > MAX_EVENT) refuse("a frame is text or JSON, up to 1 MiB");
+    if (text === undefined || Buffer.byteLength(text) > MAX_EVENT) refuse("a frame is text or JSON, up to 1 MiB");
     try {
-      slot.send(text);
+      await slot.send(text);
     } catch (err) {
       refuse(`the websocket is not open: ${err instanceof Error ? err.message : String(err)}`);
     }

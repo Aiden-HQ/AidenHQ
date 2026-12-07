@@ -50,14 +50,11 @@ const out = (r: Awaited<ReturnType<typeof listen>>) => {
 };
 const open = (path: string, extra: Record<string, unknown> = {}) => ({ stream: { kind: "websocket", url: at(path), ...extra } });
 
-test("frames flow both ways, and the credential never reaches the worker", async () => {
-  h = await hostWorld({ net: net(), credentials: { "probe-vendor/a": { authorization: "Bearer vendor-secret" } } });
-  const r = out(await listen(h, [open("/live", { credential: true }), { frames: 1 }, { send: { envelope_id: "e1" } }, { send: "plain text" }, { frames: 2 }]));
-  expect(r.filter((x) => "frames" in x).map((x) => x.frames)).toEqual([['{"hello":"/live"}'], ['{"echo":"{\\"envelope_id\\":\\"e1\\"}"}', '{"echo":"plain text"}']]);
+test("frames flow both ways on a credential-free socket", async () => {
+  h = await hostWorld({ net: net() });
+  const r = out(await listen(h, [open("/live"), { frames: 1 }, { send: { envelope_id: "e1" } }, { send: "plain text" }, { frames: 2 }]));
+  expect(r.map((x) => x.frames)).toEqual([['{"hello":"/live"}'], ['{"echo":"{\\"envelope_id\\":\\"e1\\"}"}', '{"echo":"plain text"}']]);
   expect(received).toEqual(['{"envelope_id":"e1"}', "plain text"]);
-  // The vendor saw the credential; nothing the worker could read did.
-  expect(upgrades).toEqual([{ path: "/live", auth: "Bearer vendor-secret" }]);
-  expect(JSON.stringify(r)).not.toContain("vendor-secret");
 }, 30_000);
 
 test("a server close is told to the worker, which opens again", async () => {
@@ -92,4 +89,17 @@ test("a socket holds only on a renewable call and only one at a time", async () 
   expect(plain).toEqual({ ok: true, value: [{ error: "only a renewable call may open a stream" }] });
   const twice = out(await listen(h, [open("/live"), open("/live")]));
   expect(twice[0]).toEqual({ error: "this call already holds a stream" });
+}, 30_000);
+
+test("a credentialed socket only receives, and a failed construction frees the call to retry", async () => {
+  h = await hostWorld({ net: net(), credentials: { "probe-vendor/a": { authorization: "Bearer vendor-secret" } } });
+  const r = out(await listen(h, [open("/live", { credential: true }), { frames: 1 }, { send: "mutate" }]));
+  expect(r[1]).toEqual({ error: expect.stringContaining("takes no frames back") });
+  expect(received).toEqual([]);
+  // The vendor saw the credential; nothing the worker could read did.
+  expect(upgrades).toEqual([{ path: "/live", auth: "Bearer vendor-secret" }]);
+  expect(JSON.stringify(r)).not.toContain("vendor-secret");
+  const retry = out(await listen(h, [open("/live#frag"), open("/live"), { frames: 1 }]));
+  expect(retry[0]).toEqual({ error: expect.stringContaining("the websocket did not open") });
+  expect(retry[1]).toEqual({ frames: ['{"hello":"/live"}'] });
 }, 30_000);

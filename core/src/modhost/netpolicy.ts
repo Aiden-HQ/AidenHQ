@@ -18,7 +18,7 @@ export type NetPolicy = {
   request(url: URL, o: { method: string; headers: Record<string, string>; body?: Buffer; timeoutMs: number; maxBytes: number; onData?(chunk: string): void; onResponse?(status: number, headers: Record<string, string>): void; onConnect?(): void; signal?: AbortSignal }): Promise<{ status: number; headers: Record<string, string>; body: Buffer }>;
   // A websocket held open to a url (ws/wss, or http/https as `request` takes): the same address check is its socket's lookup.
   // Text frames reach `onMessage`; `onClose` is told once why the socket ended, however it ended.
-  websocket(url: URL, o: { headers: Record<string, string>; maxBytes: number; onOpen(): void; onMessage(text: string): void; onClose(why: string): void }): { send(text: string): void; close(): void };
+  websocket(url: URL, o: { headers: Record<string, string>; maxBytes: number; onOpen(): void; onMessage(text: string): void; onClose(why: string): void }): { send(text: string): Promise<void>; close(): void };
 };
 
 // The address a socket would really reach: an IPv4-mapped IPv6 address (in any spelling) checks as its IPv4 address.
@@ -86,9 +86,15 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
       // An address literal never goes through `lookup`, so it is checked here.
       if (isIP(literal) && blocked(literal, port)) {
         queueMicrotask(() => end(`refused ${literal}: it is a private, local or metadata address`));
-        return { send: () => undefined, close: () => undefined };
+        return { send: () => Promise.reject(new Error("the socket is not open")), close: () => undefined };
       }
-      const sock = new WebSocket(url, { headers: r.headers, lookup: pinned(port), maxPayload: r.maxBytes, followRedirects: false, handshakeTimeout: 30_000 });
+      let sock: WebSocket;
+      try {
+        sock = new WebSocket(url, { headers: r.headers, lookup: pinned(port), maxPayload: r.maxBytes, followRedirects: false, handshakeTimeout: 30_000 });
+      } catch (err) {
+        queueMicrotask(() => end(err instanceof Error ? err.message : String(err)));
+        return { send: () => Promise.reject(new Error("the socket is not open")), close: () => undefined };
+      }
       sock.on("open", r.onOpen);
       sock.on("message", (data, isBinary) => {
         if (isBinary) return sock.close(1003, "text frames only");
@@ -101,7 +107,7 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
       });
       sock.on("close", (code, reason) => end(`closed with code ${code}${reason.length ? `: ${reason.toString("utf8")}` : ""}`));
       return {
-        send: (text) => sock.send(text),
+        send: (text) => new Promise<void>((ok, fail) => sock.send(text, (err) => (err ? fail(err) : ok()))),
         close: () => sock.close(1000),
       };
     },
