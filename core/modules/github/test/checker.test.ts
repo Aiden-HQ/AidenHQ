@@ -88,3 +88,10 @@ test("checker_compare answers a commit GitHub no longer holds as diverged with n
   expect(await checker("checker_compare", { repo: "acme/api", base: "main", head: "feature/x" })).toMatchObject({ result: { status: "ahead", merge_base: "a".repeat(40) } });
   expect(await checker("checker_compare", { repo: "acme/api", base: SHA, head: "main" })).toMatchObject({ result: { status: "diverged", merge_base: "" } });
 });
+
+test("the github module reads the approval_carry setting its owner module names it a reader of", async () => {
+  g = await githubWorld({ stubs: { "approval-carry": { manifest: "settings:\n  approval_carry:\n    title: Approval carry\n    type: object\n    writers: [owner]\n    read_by: [github]\n    default: { repos: {} }" } } });
+  await g.setting("approval_carry", { repos: { "o/x": { enabled: true, mode: "observe", model: "m" } } });
+  const scopes = await g.h.host.workers.invoke("github", "source:github.scopes", { account: "acct" }, 15_000, { bound: { connection: "github", account: "acct" } });
+  expect(scopes).toMatchObject({ ok: true, value: [{ scope: "feed:o/x" }] });
+});
