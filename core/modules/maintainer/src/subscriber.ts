@@ -26,6 +26,11 @@ const Decision = z.object({ trusted: z.boolean() });
 type Query = HostApi["db"]["query"];
 type Repo = z.infer<typeof Repo>;
 
+/** Whether this is the first time the marker is filed: a fix or build task is filed once per issue, ever (the daily run follows an open one). */
+async function firstFiling(q: Query, marker: string): Promise<boolean> {
+  return (await q("insert into filed (marker) values ($1) on conflict do nothing", [marker.toLowerCase()])).rowCount > 0;
+}
+
 const task = (position: string, title: string, body: string, marker: string): Effect => ({ position, kind: "create_task", agent: AGENT, title, body, markers: [marker] });
 
 async function trusted(ctx: HostApi, repo: string, number: number, label: string): Promise<boolean> {
@@ -50,9 +55,9 @@ async function onEvent(q: Query, ctx: HostApi, r: Repo, position: string, kind: 
   const fileFix = async (l: string) => {
     if (r.fixes && same(l, r.fix_label) && (await trusted(ctx, r.repo, number, l))) {
       await settle(q, r.repo, number, "answered");
-      out.push(task(position, `Maintainer: ${ref} is labelled for a fix`, `${ref} carries the ${r.fix_label} label from a trusted collaborator. Follow "Each run: a labelled issue".`, `maintainer-issue:${ref}`));
+      if (await firstFiling(q, `maintainer-issue:${ref}`)) out.push(task(position, `Maintainer: ${ref} is labelled for a fix`, `${ref} carries the ${r.fix_label} label from a trusted collaborator. Follow "Each run: a labelled issue".`, `maintainer-issue:${ref}`));
     } else if (decides && l === BUILD && (await trusted(ctx, r.repo, number, l))) {
-      out.push(task(position, `Maintainer: build ${ref} (agent-build)`, `${ref} carries agent-build from a trusted collaborator. Follow "Each run: a build request".`, `maintainer-build:${ref}`));
+      if (await firstFiling(q, `maintainer-build:${ref}`)) out.push(task(position, `Maintainer: build ${ref} (agent-build)`, `${ref} carries agent-build from a trusted collaborator. Follow "Each run: a build request".`, `maintainer-build:${ref}`));
     } else if (decides && l === DECISION && (await trusted(ctx, r.repo, number, l))) {
       await q("insert into decisions (repo, number) values ($1, $2) on conflict do nothing", [r.repo, number]);
       await settle(q, r.repo, number, "answered");

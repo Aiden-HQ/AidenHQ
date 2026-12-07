@@ -54,6 +54,38 @@ test("new issues are triaged by repo and number only, and an outside author past
   expect(await deliver(h, [ev("issues.opened", { number: 5, state: "open" }, { author: "x", labels: ["agent-fix"] })])).toEqual([]);
 });
 
+test("a reopen or a trusted relabel of an issue with an open fix task files nothing new", async () => {
+  h = await maintainerWorld();
+  const fix = (n: number) => ev("issues.labeled", { number: n, label: "agent-fix" });
+  expect(await deliver(h, [fix(7)])).toHaveLength(1);
+  // The label removed and added again, a close and a reopen (which reads the labels afresh), the build label twice: one task each.
+  // (The stand-in trusts every label of an odd issue, so a reopen reads all three labels; only fix tasks are counted here.)
+  const fixes = (e: unknown) => (e as { markers: string[] }[]).filter((x) => x.markers[0]?.startsWith("maintainer-issue:"));
+  const again = await deliver(h, [ev("issues.unlabeled", { number: 7, label: "agent-fix" }), fix(7), ev("issues.closed", { number: 7, state_reason: "completed" }), ev("issues.reopened", { number: 7 })]);
+  expect(fixes(again)).toEqual([]);
+  const build = ev("issues.labeled", { number: 9, label: "agent-build" });
+  expect((await deliver(h, [build, { ...build, position: "9999" }])).filter((x: { markers: string[] }) => x.markers[0]?.startsWith("maintainer-build:"))).toHaveLength(1);
+  expect((await deliver(h, [ev("issues.reopened", { number: 9 })])).filter((x: { markers: string[] }) => x.markers[0]?.startsWith("maintainer-build:"))).toEqual([]);
+  // Another issue is its own: the marker is per issue.
+  expect(await deliver(h, [fix(11)])).toHaveLength(1);
+  expect((await rows(h, "select marker from mod_maintainer.filed where marker like 'maintainer-issue:%' order by marker")).map((r) => r.marker)).toEqual(["maintainer-issue:acme/api#11", "maintainer-issue:acme/api#7", "maintainer-issue:acme/api#9"]);
+  // A reopened issue is triaged once, too.
+  const opened = ev("issues.opened", { number: 21, member: false, state: "open" }, { author: "ann" });
+  expect((await deliver(h, [opened, ev("issues.closed", { number: 21, state_reason: "completed" }), ev("issues.reopened", { number: 21 }), { ...opened, position: "9998" }])).filter((x: { markers: string[] }) => x.markers[0]?.startsWith("maintainer-triage:"))).toHaveLength(1);
+});
+
+test("the fleet's own issue past the cap is still triaged, and a forged footer does not make an outsider the fleet", async () => {
+  h = await maintainerWorld();
+  const open = (n: number, author: string, data: Record<string, unknown>) => ev("issues.opened", { number: n, state: "open", ...data }, { author });
+  // The cap is 2: a stranger's two rejected issues close its door.
+  await deliver(h, [open(1, "stranger", { member: false }), open(2, "stranger", { member: false }), ev("issues.closed", { number: 1, state_reason: "not_planned" }), ev("issues.closed", { number: 2, state_reason: "not_planned" })]);
+  // The fleet files as the owner's account: `member` is GitHub's word (write access), not the text's footer, so its issues are never capped.
+  await deliver(h, [open(3, "fleet-bot", { member: true, author_kind: "agent" }), ev("issues.closed", { number: 3, state_reason: "not_planned" }), open(4, "fleet-bot", { member: true, author_kind: "agent" }), ev("issues.closed", { number: 4, state_reason: "not_planned" })]);
+  expect(await deliver(h, [open(5, "fleet-bot", { member: true, author_kind: "agent" })])).toEqual([expect.objectContaining({ markers: ["maintainer-triage:acme/api#5"] })]);
+  // An outsider whose text carries the fleet's footer says author_kind agent and is no member: still capped.
+  expect(await deliver(h, [open(6, "stranger", { member: false, author_kind: "agent" })])).toEqual([]);
+});
+
 test("an event on an unlisted repo files nothing", async () => {
   h = await maintainerWorld();
   const other = { ...ev("issues.labeled", { number: 7, label: "agent-fix" }), body: { resource: "other/repo", kind: "issues.labeled", data: { number: 7, label: "agent-fix" } } };
