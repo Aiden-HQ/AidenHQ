@@ -15,8 +15,10 @@ check writes its own report into `review/routes/`.
 You have no shell of your own: the engine runs in a coding session's computer. Start your run first (`design_run_start`, see
 "Report"), then call `code_session` on the app's repo with a branch of this task's own (`ui-review/<run>`, never the default
 branch) and a prompt that holds every command below you want run, the run id, and what to return: `report.json`'s
-improvements, bugs and coverage, and the names of the files it put. The session's computer has the engine, Chrome and
-`agent-browser`; it reaches the public Internet but no private address. Model calls there go through the session's gateway,
+improvements, bugs and coverage, and the names of the files it put. The session's first command is
+`export AIDENHQ_RUN_TOKEN="$AIDENHQ_SANDBOX_TOKEN"` (the engine's job tools read that name, a re-sign-in mid-capture included).
+The session's computer has the engine, Chrome and `agent-browser`, with the repo checked out at the branch's base in
+`/workspace/repo`; it reaches the public Internet but no private address. Model calls there go through the session's gateway,
 which allows only the session's own model: name it with `--model` wherever a command takes one. `ui-review put` and `ui-review
 get` don't work in a session; files reach the run with the job tool `evidence-put` (testing-pass.md step 5).
 
@@ -28,11 +30,10 @@ get` don't work in a session; files reach the run with the job tool `evidence-pu
 
 For a UI testing pass (a task titled "UI review pass: …"), read `references/testing-pass.md` first: its resume steps and `--commit` flags apply to the first capture.
 
-- **A repo or a PR:** `repo-checkout <org/name> <sha>`, then start it as its `AGENTS.md` or README says, on seed, fixture or
-  demo data and a local port (never a real database). For a PR, check out the base and the head one after the other:
-  `repo-checkout` replaces `/workspace/repos/<name>` each time, so move each aside
-  (`mv /workspace/repos/<name> /workspace/base-<sha7>`, then the head's checkout to `/workspace/head-<sha7>`), install each
-  as the repo says and run each server from its own folder on its own port.
+- **A repo or a PR:** the session's repo is at `/workspace/repo`; start it as its `AGENTS.md` or README says, on seed, fixture
+  or demo data and a local port (never a real database). For a PR, start the session at the PR's base and have it add the head
+  beside it (`git -C /workspace/repo worktree add /workspace/head <head sha>`, after `git fetch origin <head sha>` when the
+  head isn't there yet), install each as the repo says and run each server from its own folder on its own port.
 - **No repo (a URL):** review the URL as given. A live URL is read only: the engine captures and hovers, never clicks, and
   aborts every request that isn't GET, HEAD or OPTIONS (and every WebSocket) from the first page load, so the app's own code
   writes nothing either. The route check and any click run only on a local build (`127.0.0.1` or `localhost`).

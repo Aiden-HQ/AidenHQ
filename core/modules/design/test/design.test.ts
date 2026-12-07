@@ -144,9 +144,17 @@ test("a pass's session gets its app's supplied login only while it runs that pas
   await setting(x, "ui_testing", { apps: [APP, { name: "board-app", url: "https://board-app.example.com", aidenhq_app: true }] });
   const login = { login_url: "https://acme.example.com/login", username: "reviewer@acme.example.com", password: "pw-7f3c9a-never-shown" };
   x.vault.put("secrets/design/ui_logins", JSON.stringify({ acme: { ...login, extra: "not a declared field" }, "board-app": login }));
-  const pass = { ...ref(x), attempt: "a1" };
-  const insert = (id: string, app: string, depth: string) =>
-    x.db.owner.pool.query("insert into mod_design.runs (id, target, kind, app, task, agent, model, status, depth, slot) values ($1, 't', 'pass', $2, $3, $4, 'm', 'running', $5, 1)", [id, app, pass.task, pass.agent, depth]);
+  const reviewer = String((await rows(x, "select id from core.agents where key = 'ui-reviewer'"))[0]?.id);
+  // The pass's task as the subscriber files it (by the system, with the pass's marker), or as an agent's task_create could forge it.
+  const task = async (by: unknown, markers: string[]) => {
+    const id = String((await x.db.owner.pool.query("insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), 'pass', $2, $3, 'owner') returning id", [x.ws, reviewer, JSON.stringify(by)])).rows[0]?.id);
+    for (const m of markers) await x.db.owner.pool.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3)", [x.ws, m, id]);
+    return id;
+  };
+  const pass = { ...ref(x), agent: reviewer, task: await task({ kind: "system" }, ["design:pass:acme:r-pass", "design:pass:board-app:r-board"]) };
+  const forged = { ...pass, task: await task({ kind: "agent", agent: reviewer }, ["design:pass:acme:r-pass"]) };
+  const insert = (id: string, app: string, depth: string, t = pass.task) =>
+    x.db.owner.pool.query("insert into mod_design.runs (id, target, kind, app, task, agent, model, status, depth, slot) values ($1, 't', 'pass', $2, $3, $4, 'm', 'running', $5, 1)", [id, app, t, pass.agent, depth]);
   await insert("r-pass", "acme", "tester");
   const ask = (r: typeof pass, app: string, op = "login") => boxOp(r as never, "design", op, { app });
 
@@ -155,12 +163,17 @@ test("a pass's session gets its app's supplied login only while it runs that pas
   // Another task or agent (a second session, another agent's job) is refused, as is an unknown app or op.
   expect(await ask({ ...pass, task: randomUUID() }, "acme")).toEqual({ status: 403, body: { error: expect.stringContaining("isn't acme's running pass") } });
   expect(await ask({ ...pass, agent: randomUUID() }, "acme")).toMatchObject({ status: 403 });
+  // A run claimed from a task whose pass marker an agent wrote itself gets nothing.
+  await x.db.owner.pool.query("update mod_design.runs set task = $1 where id = 'r-pass'", [forged.task]);
+  expect(await ask(forged, "acme")).toMatchObject({ status: 403 });
+  await x.db.owner.pool.query("update mod_design.runs set task = $1 where id = 'r-pass'", [pass.task]);
   expect(await ask(pass, "nope")).toMatchObject({ status: 403 });
   expect(await ask(pass, "acme", "app-session")).toMatchObject({ status: 403 });
   // The pass's evidence goes onto its own run from the box; another agent's box can't write to it.
   const put = (r: typeof pass) => boxOp(r as never, "design", "evidence-put", { run: "r-pass", files: [{ name: "home.png", data: "aGVsbG8=" }] });
   expect(await put(pass)).toEqual({ status: 200, body: { stored: 1 } });
   expect(await put({ ...pass, agent: randomUUID() })).toEqual({ status: 403, body: { error: expect.stringContaining("another agent") } });
+  expect(await put(forged)).toEqual({ status: 403, body: { error: expect.stringContaining("isn't this task's") } });
   // An AidenHQ app is read-only: it is never signed in with a supplied login, even with an entry set and a pass running.
   await insert("r-board", "board-app", "tester");
   expect(await ask(pass, "board-app")).toEqual({ status: 403, body: { error: expect.stringContaining("AidenHQ app") } });

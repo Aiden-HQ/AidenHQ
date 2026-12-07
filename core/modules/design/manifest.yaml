@@ -55,6 +55,7 @@ secrets:
     header: x-ui-login
     hosts:
       - ui-login.invalid
+    box: true
     shape:
       fields:
         - { name: login_url, pattern: '^https?://\S+$', maxLength: 500 }
