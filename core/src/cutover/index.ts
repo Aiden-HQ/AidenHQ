@@ -15,6 +15,7 @@ import { TASK_STEPS } from "./tasks.ts";
 import { importObligations } from "./effects.ts";
 import { readerPositions, sourceScopes } from "./cursors.ts";
 import { importModuleStores } from "./modules.ts";
+import { importPairings } from "./pairings.ts";
 import { eventsTail, routingTail } from "./events.ts";
 
 export { census, type Census, type Owed, type Unclassified } from "./census.ts";
@@ -32,16 +33,19 @@ export { importModuleStores, legacyImportOp, registerLegacyImport } from "./modu
 export type { ModuleImports } from "./step.ts";
 export { importSourceState, type SourceScopeState, type SourceState } from "./cursors.ts";
 export { translateOffset, type SeqMap } from "./decide.ts";
+export { verifyImport, writeVerifyReport, type VerifyCheck, type VerifyDeps, type VerifyReport } from "./verify.ts";
 
 
 // The import steps, in order within each stage: identity and agents before the tasks that name them, history before
 // the obligations that act on it.
 export const identityStep: ImportStep = { name: "identity", stage: "final", run: importIdentity };
+export const pairingsStep: ImportStep = { name: "pairings", stage: "final", run: importPairings };
 // In order within each stage: the owner and projects before the agents and tasks that name them; settings, grants and
 // spend after them (they read agents and tasks through the idmap); markers, memory and Board state on imported tasks.
 const STEPS: ImportStep[] = [
   { name: "warehouse", stage: "pre", run: (ctx) => warehousePre(ctx, ctx.dumpSchema) },
   identityStep,
+  pairingsStep,
   { name: "projects", stage: "final", run: importProjects },
   ...TASK_STEPS,
   { name: "settings", stage: "final", run: settingsFinal },
@@ -83,7 +87,7 @@ export async function importLegacy(store: Store, owner: Store, src: LegacySource
     counts[step.name] = await step.run({ store, owner, ws, src, stage, now: o.now, dumpSchema: o.dumpSchema ?? pgDumpSchema, settings: o.settings, ...(o.ownerEmail === undefined ? {} : { ownerEmail: o.ownerEmail }), ...(o.work ? { work: o.work } : {}), ...(o.writes ? { writes: o.writes } : {}), ...(o.modules ? { modules: o.modules } : {}), ...(o.connections ? { connections: o.connections } : {}) });
   return owner.tx(async (tx) => {
     await tx.query("update cutover.runs set ended_at = now(), counts = $3 where workspace_id = $1 and id = $2", [ws, run, JSON.stringify(counts)]);
-    const listed = (await tx.query("select kind, ref, why from cutover.report where workspace_id = $1 and stage = $2 order by kind, ref", [ws, stage])).rows.map((r) => Listed.parse(r));
+    const listed = (await tx.query("select kind, ref, why from cutover.report where workspace_id = $1 and stage = $2 and kind <> 'verify' order by kind, ref", [ws, stage])).rows.map((r) => Listed.parse(r));
     return { stage, counts, listed };
   });
 }

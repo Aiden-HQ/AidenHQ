@@ -25,7 +25,7 @@ type Out =
 export type Effect = { position: string } & Out;
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-const JUDGE = { kind: "intake.judgment", text: "Items wait for you. Follow your skill triage: read them with intake_items, act on and decide every item, record the outcomes with intake_decide, then finish with a count line." };
+export const JUDGE = { kind: "intake.judgment", text: "Items wait for you. Follow your skill triage: read them with intake_items, act on and decide every item, record the outcomes with intake_decide, then finish with a count line." };
 
 function isDelivered(v: unknown): v is Delivered {
   return isMap(v) && typeof v.position === "string" && typeof v.source === "string" && typeof v.kind === "string";

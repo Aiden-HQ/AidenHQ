@@ -25,6 +25,8 @@ export type Source = {
   detail?: string;
   attempts: number;
   user_note?: string;
+  // The extraction a legacy import kept for this revision before it was matched.
+  draft?: Extraction;
   seq: number;
 };
 export type StoredCandidate = ScoredCandidate & { event: CalendarEvent };
@@ -76,6 +78,7 @@ export function sourceOf(r: Dict): Source {
     ...(str(r.detail) ? { detail: String(r.detail) } : {}),
     attempts: Number(r.attempts ?? 0),
     ...(str(r.user_note) ? { user_note: String(r.user_note) } : {}),
+    ...(isMap(r.draft) ? { draft: stored<Extraction>(r.draft) } : {}),
     seq: Number(r.seq),
   };
 }

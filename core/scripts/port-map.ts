@@ -642,7 +642,10 @@ function mapApp(a: Obj, at: (string | number)[], f: Findings): Obj {
 }
 
 function mapMisc(L: Obj, f: Findings, out: Obj): void {
-  for (const k of ["journeys", "codehost", "isolation", "summon", "provides", "apps", "kind", "needs", "uses", "web_search", "group", "sample", "labels", "points", "default_grants", "calls"]) {
+  // Legacy roles (`codehost`, `engine`) have no protocol 2 counterpart: the code host is the github module's
+  // `publish_facts`, written by hand.
+  if (L.provides !== undefined) f.note(["provides"], `provides ${JSON.stringify(L.provides)} is a legacy role: protocol 2 provides only publish_facts`, "declare provides: [publish_facts] by hand on the module that answers codehost:facts");
+  for (const k of ["journeys", "codehost", "isolation", "summon", "apps", "kind", "needs", "uses", "web_search", "group", "sample", "labels", "points", "default_grants", "calls"]) {
     if (k === "uses" && isObj(L.uses)) out.uses = coreUses(L.uses, f);
     else if (L[k] !== undefined) out[k] = k === "default_grants" ? list(L[k]).map((g, i) => (isObj(g) ? { ...g, ...(g.when === undefined ? {} : { when: selector(g.when, ["default_grants", i, "when"], f) }), ...(g.unless === undefined ? {} : { unless: selector(g.unless, ["default_grants", i, "unless"], f) }) } : g)) : L[k];
   }

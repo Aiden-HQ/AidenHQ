@@ -11,13 +11,15 @@ export type CodeHost = {
   defaultBranch(repo: string): Promise<string>;
   token(repo: string, access: Access): Promise<{ token: string; expiresAt: Date }>;
   remote(repo: string): string;
-  // The numbers of the open pull requests whose head is this branch of the repo (none for org `local`).
-  openPulls(repo: string, branch: string): Promise<number[]>;
+  // The open pull requests whose head is this branch of the repo, each with the repository it targets (any repo of the
+  // fork network: a number is unique only there); none for org `local`.
+  openPulls(repo: string, branch: string): Promise<OpenPull[]>;
 };
 // The one way a caller asks for a credential: an access kind, mapped here to the installation token's `permissions` (the
 // local arm needs none). A new caller (the GitHub module's issue, PR and actions writes) adds its kind to this map; there
 // is no second token path. `workflows`: a push that changes `.github/workflows/` (GitHub refuses it with contents alone);
 // `pulls`: reading PRs.
+export type OpenPull = { number: number; repo: string };
 export type Access = "read" | "write" | "workflows" | "pulls";
 const PERMISSIONS: Record<Access, Record<string, string>> = {
   read: { contents: "read" },
@@ -51,10 +53,10 @@ const Installation = z.looseObject({ id: z.number().int() });
 const Token = z.looseObject({ token: z.string().min(1), expires_at: z.string() });
 const Repo = z.looseObject({ default_branch: z.string().min(1) });
 const OPEN_PULLS = `query($owner: String!, $name: String!, $ref: String!) {
-  repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { associatedPullRequests(states: OPEN, first: 100) { nodes { number } } } }
+  repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { associatedPullRequests(states: OPEN, first: 100) { nodes { number baseRepository { nameWithOwner } } } } }
 }`;
 const OpenPulls = z.looseObject({
-  data: z.looseObject({ repository: z.looseObject({ ref: z.looseObject({ associatedPullRequests: z.looseObject({ nodes: z.array(z.looseObject({ number: z.number().int() })) }) }).nullable() }).nullable() }),
+  data: z.looseObject({ repository: z.looseObject({ ref: z.looseObject({ associatedPullRequests: z.looseObject({ nodes: z.array(z.looseObject({ number: z.number().int(), baseRepository: z.looseObject({ nameWithOwner: z.string() }) })) }) }).nullable() }).nullable() }),
   errors: z.array(z.unknown()).optional(),
 });
 
@@ -130,7 +132,7 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
       if (r.status !== 200 || !got.success || got.data.errors?.length) throw new Error(`GitHub could not list the pull requests of ${repo}'s ${branch} (it said ${r.status})`);
       // No repository means nothing was looked up; a repository without the branch has no PR on it.
       if (!got.data.data.repository) throw new Error(`GitHub did not show ${repo}, so its pull requests could not be checked`);
-      return (got.data.data.repository.ref?.associatedPullRequests.nodes ?? []).map((p) => p.number);
+      return (got.data.data.repository.ref?.associatedPullRequests.nodes ?? []).map((p) => ({ number: p.number, repo: p.baseRepository.nameWithOwner }));
     },
   };
 }

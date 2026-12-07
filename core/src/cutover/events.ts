@@ -313,8 +313,9 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
       if (ending === "pending") {
         // Once: a re-run finds the claim in the idmap, so no second run is spawned (its key is the claim's).
         if (made.fresh) await spawnSettle(work.engine, tx, ws, made.id);
-        await obligation(tx, ws, { key: `import:summons:${s.id}`, store: KERNEL, state: "summons.claimed", disposition: "imported" });
       }
+      // Every legacy `claimed` summons has its obligation, so verification's census count holds; a superseded one is history.
+      if (s.state === "claimed") await obligation(tx, ws, { key: `import:summons:${s.id}`, store: KERNEL, state: "summons.claimed", disposition: ending === "pending" ? "imported" : "history" });
     });
     counts.imported++;
   }

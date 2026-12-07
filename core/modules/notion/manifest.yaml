@@ -167,6 +167,8 @@ connections:
       notion-stop-session:
         none: talks to the owner's own Notion Custom Agent session, not a person; its text field is signed once a real capture shows it
 # The warehouse source: its code reads the connection's own read tools, and an agent holding one of `reads` may read its events.
+legacy_import:
+  files: [data/modules/notion/notion-sync/notion-sync.sqlite]
 worker: { entry: src/worker.ts }
 sources:
   notion: { connection: notion, reads: [notion-get-comments] }

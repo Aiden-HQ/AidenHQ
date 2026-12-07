@@ -23,7 +23,7 @@ const STORAGE = "data/paperclip/instances/default/data/storage";
 
 const SCHEMA_NAME = /^[a-z_][a-z0-9_]*$/;
 /** Rows of the Paperclip snapshot, each through its Zod schema; `{pc}` in `sql` is the snapshot's schema. */
-async function pcRows<T>(ctx: StepCtx, schema: z.ZodType<T>, sql: string, params: unknown[] = []): Promise<T[]> {
+async function pcRows<T>(ctx: Pick<StepCtx, "owner" | "src">, schema: z.ZodType<T>, sql: string, params: unknown[] = []): Promise<T[]> {
   if (!SCHEMA_NAME.test(ctx.src.pcSchema)) throw new Error(`not a schema name: ${ctx.src.pcSchema}`);
   const { rows } = await ctx.owner.pool.query(sql.replaceAll("{pc}", `"${ctx.src.pcSchema}"`), params);
   return rows.map((r, i) => {
@@ -38,7 +38,7 @@ const Grants = z.object({ agents: z.record(z.string(), z.object({ key: z.string(
 const Company = z.object({ id: z.string(), name: z.string(), issue_prefix: z.string(), status: z.string(), issues: z.coerce.number() });
 
 /** The instance's company (the compiled config's `company.name`, not archived, as legacy setup finds it) and the rest. */
-async function companies(ctx: StepCtx): Promise<{ active: z.infer<typeof Company>; others: z.infer<typeof Company>[] }> {
+export async function companies(ctx: Pick<StepCtx, "owner" | "src">): Promise<{ active: z.infer<typeof Company>; others: z.infer<typeof Company>[] }> {
   const name = Config.parse(Bun.YAML.parse(readFileSync(join(ctx.src.root, "config/paperclip.yaml"), "utf8"))).company.name;
   const all = await pcRows(ctx, Company, "select c.id, c.name, c.issue_prefix, c.status, (select count(*) from {pc}.issues i where i.company_id = c.id) issues from {pc}.companies c order by c.issue_prefix");
   const active = all.filter((c) => c.name === name && c.status !== "archived");
@@ -113,6 +113,8 @@ const Attachment = z.object({
 const Fact = z.object({ seq: z.number(), type: z.string(), subject: z.string(), task: z.string().nullable(), at: z.string(), actor: z.string(), data: z.string() });
 const PcUser = z.object({ id: z.string(), email: z.string() });
 const Owner = z.object({ id: UserId, email: z.string() });
+
+const MEETING_ACTION = /<!-- (?:merged-)?source:meeting:(\S+?):action:([0-9a-f]+) -->/g;
 
 /** Paperclip issues with their threads and attachments → `core.tasks` through `work.importHistory`, numbers kept. */
 async function importTasks(ctx: StepCtx): Promise<Counts> {
@@ -245,6 +247,9 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
     } satisfies Omit<HistoricalTask, "status">;
     const h: HistoricalTask = wait ? { ...base, status: "waiting_owner", waitingOn: { kind: "reply", requester: await askerOf(tx, ws, wait.asker), question: wait.question, at: wait.at } } : { ...base, status };
     const { task, refs } = await importHistory(tx, ws, h);
+    // A meeting action filed by legacy carries `<!-- source:meeting:<event>:action:<key> -->` (`merged-source:` on a survivor of a merge); Meetings now marks it `meeting:<event>:<key>`.
+    for (const m of (issue.description ?? "").matchAll(MEETING_ACTION))
+      await tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, `meeting:${m[1]}:${m[2]}`, task]);
     // This runs once per task, inside the task's own idmap upsert, so its comments and attachments are new here too.
     await mapAll(tx, ws, KIND.comment, legacy, refs);
     await mapAll(tx, ws, KIND.attachment, files.map((a) => a.id), refs);

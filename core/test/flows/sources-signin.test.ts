@@ -61,7 +61,8 @@ export default defineModule({
   return root;
 }
 
-test("a completed sign-in starts its account's source, and a disconnect stops it", async () => {
+// The kernel with the module on and the owner signed in to it for real (password and TOTP).
+async function signedInWorld() {
   vendor = oauthServer({});
   const v = vendor;
   h = await hostWorld({
@@ -85,14 +86,22 @@ test("a completed sign-in starts its account's source, and a disconnect stops it
   const post = (path: string, body: unknown) => fetch(`${http.url}${path}`, { method: "POST", headers: { cookie: signedIn.cookie, "content-type": "application/json" }, body: JSON.stringify(body) });
   const accounts = () => w.q("select account, disconnected_at is null as on from core.source_accounts where workspace_id = $1 and source = 'polled' order by account", [w.ws]);
 
+  const signIn = async () => {
+    const started: unknown = await (await post("/c/signed/auth/start", {})).json();
+    if (typeof started !== "object" || started === null || !("url" in started) || typeof started.url !== "string") throw new Error(`start failed: ${JSON.stringify(started)}`);
+    const back = new URL((await fetch(started.url, { redirect: "manual" })).headers.get("location") ?? "");
+    expect((await fetch(`${http.url}${back.pathname}${back.search}`, { redirect: "manual" })).status).toBe(200);
+  };
+  return { w, post, accounts, signIn, ownerId: user };
+}
+
+test("a completed sign-in starts its account's source, and a disconnect stops it", async () => {
+  const { w, post, accounts, signIn } = await signedInWorld();
   // Before any sign-in no source account exists, however many passes run.
   await w.core.pass();
   expect(await accounts()).toEqual([]);
 
-  const started: unknown = await (await post("/c/signed/auth/start", {})).json();
-  if (typeof started !== "object" || started === null || !("url" in started) || typeof started.url !== "string") throw new Error(`start failed: ${JSON.stringify(started)}`);
-  const back = new URL((await fetch(started.url, { redirect: "manual" })).headers.get("location") ?? "");
-  expect((await fetch(`${http.url}${back.pathname}${back.search}`, { redirect: "manual" })).status).toBe(200);
+  await signIn();
 
   // The sign-in's account is connected and its scope's first pass runs, writing through the source's own fetch.
   await until(
@@ -115,3 +124,28 @@ test("a completed sign-in starts its account's source, and a disconnect stops it
     return a[0]?.on === false ? a : undefined;
   });
 });
+
+test("a module turned off and on live syncs its existing sign-in again with no restart", async () => {
+  const { w, accounts, signIn, ownerId } = await signedInWorld();
+  await signIn();
+  await until("the first pass committed", async () => {
+    await w.core.pass();
+    return (await w.q("select id from src_polled.item where workspace_id = $1", [w.ws])).length > 0 || undefined;
+  }, 20_000);
+  const save = async (on: boolean) => {
+    const subject = { kind: "module" as const, module: "signedsrc" };
+    const cur = (await w.core.settings.read(w.ws, [subject]))[0];
+    const r = await w.core.settings.ownerSave(w.ws, ownerId, [{ subject, value: { on }, base: cur?.rev ?? 0 }], "board");
+    if ("code" in r) throw new Error(`${r.code}: ${r.why}`);
+  };
+  await save(false);
+  await until("the module stops", async () => !w.host.registry.modules.has("signedsrc"));
+  // The account was disconnected (its sign-in was removed once); the sign-in is back by the time the module is on again.
+  await w.q("update core.source_accounts set disconnected_at = now() where source = 'polled'");
+  await save(true);
+  await until("the sign-in's account is connected again", async () => {
+    await w.core.pass();
+    return (await accounts())[0]?.on || undefined;
+  }, 30_000);
+  expect(await accounts()).toEqual([{ account: "default", on: true }]);
+}, 60_000);

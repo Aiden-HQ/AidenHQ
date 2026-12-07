@@ -16,6 +16,8 @@ export type RouterDeps = WorkDeps & {
   store: Store;
   // The loaded source on a connection whose manifest declares `summon` (with its reaction, if it has one: mail has none).
   summonOf(connection: string): { src: LoadedSource; react: string | undefined } | undefined;
+  // The owner's `summon` setting (default on), read in the router's transaction so a save is honoured at once.
+  summonsOn(tx: Tx, ws: WorkspaceId): Promise<boolean>;
   // The workspace's agent signature template (an echo ends with it).
   signature(ws: WorkspaceId): string;
   // A sign-in saved or removed on a connection (`connection.account`), or its link recorded (`connection.status`): its sources' accounts follow. Absent when no
@@ -100,8 +102,8 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   const owner = attests && e.actor.attestedOwner;
   const account = f.account ?? "";
   const message = e.kind === "message" && f.bot !== true;
-  const summonable = message && d.summonOf(connection) !== undefined && f.id !== undefined;
   const roster = await rosterOf(tx, ws);
+  const summonable = message && d.summonOf(connection) !== undefined && f.id !== undefined;
   const echo = message && (await echoed(d, tx, ws, connection, f, owner, roster));
   let claims: (OpenClaim & { conversation: string; task: string | null })[] = [];
   let conversation = "";
@@ -119,7 +121,7 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   }
   // Agents a mail's address already gave the ask to (its mailbox copy names them) are not summoned a second time by name.
   const reached = attests ? (f.data?.agent_address ?? []) : [];
-  const r: Route = route({ released: false, attests, owner, summonable, echo, fields: { from_owner: f.from_owner, to_agent: f.to_agent, entry: f.entry, ...(f.text === undefined ? {} : { text: f.text }) }, claims, roster: roster.filter((t) => !reached.includes(t.key)) });
+  const r: Route = route({ released: false, attests, owner, summonable, on: await d.summonsOn(tx, ws), echo, fields: { from_owner: f.from_owner, to_agent: f.to_agent, entry: f.entry, ...(f.text === undefined ? {} : { text: f.text }) }, claims, roster: roster.filter((t) => !reached.includes(t.key)) });
   if (r.route === "released") return;
   if (r.strip) await eventDisposition(tx, ws, e, "refused", "unattested: owner fields from a connection that does not attest were dropped", { connection });
   if (r.route === "echo") {
@@ -134,6 +136,9 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     return;
   }
   for (const id of r.close) await tx.query("update core.summon_claims set state = 'closed' where workspace_id = $1 and id = $2", [ws, id]);
+  // Summons are off and this message would have opened a claim: it opens none, and says so (what happens to the line itself
+  // follows from the claims already open: a held or pending line stays with them, any other goes to triage).
+  if ("declined" in r && r.declined) await eventDisposition(tx, ws, e, "refused", "summons are off (the setting `summon`): this message opened no summons", { connection });
   if (r.route === "deliver") return;
   // Each filed teammate's task gets the line as a comment: the owner's words as the owner's, anyone else's fenced.
   const tasks: TaskId[] = [];
