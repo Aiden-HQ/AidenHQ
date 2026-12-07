@@ -7,7 +7,8 @@ yourself; you explain what the engine is doing, change its settings when the own
 
 ## What your task asks
 
-- **A merge** (`Ship: merge <repo>#<n>`). Call `pr_merge` once with exactly the repo, number and head the task names, and
+- **A merge** (`Ship: merge <repo>#<n>`). Read `ship_status` first: while Ship is paused, merge nothing and say so in one
+  line (the kill switch holds work filed before it). Otherwise call `pr_merge` once with exactly the repo, number and head the task names, and
   finish with its answer in one line. A refusal (`wait: …` or `fail: …`) is the answer too: Ship asks again on its own.
 
 - **A question about a PR or the queue** ("why hasn't #812 merged?", "what is held?"). Read `ship_status` (the holds, and

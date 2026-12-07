@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import { HttpError, Refused, request, type GitHub } from "./client.ts";
 import { ACTIONS, BUILD_LABEL, DECISION_LABEL, entriesOf, parseRepos, TRIAGE, TRUST_ROLES, VERDICT_LABELS, type MaintainedRepo } from "./maintained.ts";
@@ -357,20 +358,19 @@ export const maintainerWrites: Record<string, Write> = {
   ),
   github_release_graduate: write(
     "LAST RESORT, only in an emergency or when the owner asks: the default is to fix what broke graduation (the harness or baseline bug) and run graduate again. Graduates a maintained repo's pre-release by hand when graduation stalled on something other than it: checks that the tag is the next one graduation tests, that its release run passed, and that the latest graduation run failed before the candidate stage, then makes it a full release and latest, closes the graduation issues it settles and publishes the product repo's release for it. Anything else is refused with the reason. A private distro's notes are published to a public product repo only with publish_notes.",
-    z.object({ repo, tag: z.string().min(1).max(40), publish_notes: z.boolean().optional() }),
+    z.object({ repo, tag: z.string().min(1).max(40), publish_notes: z.boolean().optional(), plan: z.string().regex(/^[0-9a-f]{64}$/).optional().describe("Set by the code host") }),
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
       const product = (await publicTerms(ctx)).repo;
       return graduate(gh, r.repo, a.tag, product, a.publish_notes === true);
     },
-    // Right before sending, after any wait for approval: every check again (graduation may have judged the tag, or a newer
-    // release taken latest, meanwhile), so a stale plan is refused rather than sent.
+    // The plan is bound by its digest: right before sending, after any wait for approval, it is made again from GitHub as it
+    // is then (graduation may have judged the tag, or a newer release taken latest), and anything different is refused.
     async (a, { gh, ctx }, recheck) => {
-      if (recheck) {
-        const r = await target(ctx, a.repo);
-        await graduate(gh, r.repo, a.tag, (await publicTerms(ctx)).repo, a.publish_notes === true);
-      }
-      return a;
+      const r = await target(ctx, a.repo);
+      const fresh = createHash("sha256").update(JSON.stringify(await graduate(gh, r.repo, a.tag, (await publicTerms(ctx)).repo, a.publish_notes === true))).digest("hex");
+      if (recheck && fresh !== a.plan) throw new Refused(`${a.tag}'s graduation changed on GitHub since it was decided: ask again`);
+      return { ...a, plan: fresh };
     },
   ),
 };
