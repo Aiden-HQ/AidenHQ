@@ -130,10 +130,19 @@ export function eventWrite(body: unknown, team: Team): { table: Table; row: Row 
   return messageWrite(team, channel, m, type, mayBeDirect);
 }
 
-/** Writes one message row; a tombstone also blanks the message's earlier revisions in the change log, so deleted content stays readable nowhere.
- * `mayPrecedeDelete` marks a write read or held before a delete the store may since have recorded: Slack never undeletes, so it never revives the row. */
+/** Message writes run one at a time: a delayed write's tombstone check and its upsert must not interleave with the reconcile's
+ * tombstone of the same message, or the edit would write its text back over the tombstone that blanked it. Every src_slack message
+ * write in this process goes through `writeMessage`, so this serializes them all. */
+let messageWrites = Promise.resolve();
 async function writeMessage(store: SourceStore, t: Table, row: Row, baseline: boolean, mayPrecedeDelete = false): Promise<"new" | "changed" | "same"> {
-  // A history read or a retried live event can be older than a delete already recorded (by the live feed or the gap sync's reconcile); the tombstone wins.
+  const run = messageWrites.then(() => writeRow(store, t, row, baseline, mayPrecedeDelete));
+  messageWrites = run.then(() => undefined, () => undefined);
+  return run;
+}
+/** Writes one message row; a tombstone also blanks the message's earlier revisions in the change log, so deleted content stays readable nowhere.
+ * `mayPrecedeDelete` marks a write read or delayed before a delete the store may since have recorded: Slack never undeletes, so it never revives the row. */
+async function writeRow(store: SourceStore, t: Table, row: Row, baseline: boolean, mayPrecedeDelete: boolean): Promise<"new" | "changed" | "same"> {
+  // A history read or a live event that waited can be older than a delete already recorded (by the live feed or the gap sync's reconcile); the tombstone wins.
   if (mayPrecedeDelete && !row.deleted && (await store.pool.query(`SELECT 1 FROM src_slack.message WHERE team_id = $1 AND channel_id = $2 AND ts = $3 AND deleted`, [row.team_id, row.channel_id, row.ts])).rowCount) return "same";
   const r = await store.upsert(t, row, { baseline });
   if (row.deleted)
@@ -240,6 +249,9 @@ export function slackTee(store: SourceStore, log: Logger, bot: () => Promise<Tea
   let lastWarn = 0;
   /** Wakes the held write's wait: set while a connect-level backoff is waiting. */
   let wake: (() => void) | undefined;
+  /** How many writes have entered a backoff since the queue last drained: an event enqueued while one was open waited too, and its
+   * content may already be older than a tombstone the gap sync recorded. */
+  let holds = 0;
   const warn = (msg: string, err?: unknown) => {
     if (Date.now() - lastWarn > 60_000) (lastWarn = Date.now()), log.warn({ err: String(err ?? "").slice(0, 300), pending }, msg);
   };
@@ -250,7 +262,7 @@ export function slackTee(store: SourceStore, log: Logger, bot: () => Promise<Tea
     timer.unref?.();
     wake = done;
   });
-  const write = async (body: unknown, held = false) => {
+  const write = async (body: unknown, delayed = false) => {
     const team = await bot();
     if (!team) return warn("src_slack: the bot's workspace isn't known yet; the gap sync fills it in");
     // The bot's workspace is what a live row needs; only a store still to migrate asks slack-mcp for the legacy home, so a ready store never waits on a relay round trip. A relay that can't answer leaves the home unnamed rather than the event unwritten.
@@ -258,8 +270,8 @@ export function slackTee(store: SourceStore, log: Logger, bot: () => Promise<Tea
     if (!isReady(store)) await ready(store, await legacy().catch(() => undefined));
     if (rec(body)?.team_id !== team.team) return warn("src_slack: a live event not of the bot's workspace; the gap sync fills it in");
     const w = eventWrite(body, team);
-    // A held event was read before the backoff: the gap sync's reconcile may have tombstoned the message meanwhile, so it must not revive it.
-    if (w) await writeMessage(store, w.table, w.row, false, held);
+    // An event that waited on the backoff may predate a tombstone the gap sync's reconcile wrote meanwhile: it must not revive the text.
+    if (w) await writeMessage(store, w.table, w.row, false, delayed);
   };
   return (body) => {
     try {
@@ -270,20 +282,26 @@ export function slackTee(store: SourceStore, log: Logger, bot: () => Promise<Tea
       pending++;
       chain = chain
         .then(async () => {
-          let held = false;
+          // An event that starts while a hold is open waited behind it (it was queued before that write finished), so it may predate a tombstone too.
+          let delayed = holds > 0;
           for (;;) {
             try {
-              return await write(body, held);
+              return await write(body, delayed);
             } catch (err) {
               const code = connectCode(err);
               if (!code) return warn("src_slack write failed (the gap sync fills it in)", err);
               warn(`src_slack warehouse unreachable (${code}); holding the event for its next probe`, err);
-              held = true;
+              delayed = true;
+              holds++;
               await backoff();
             }
           }
         })
-        .finally(() => void pending--);
+        .finally(() => {
+          pending--;
+          // The queue is drained: the next events are fresh again and skip the tombstone check.
+          if (!pending) holds = 0;
+        });
     } catch (err) {
       warn("src_slack event not understood", err);
     }

@@ -15,6 +15,8 @@ function fakeStore(upsertFailures: unknown[] = []) {
   const gaps: { source: string; scope: string; why: string }[] = [];
   // The message rows the store holds as tombstones: what `writeMessage` reads before it writes a non-deleted row.
   const tombstones = new Set<string>();
+  // A one-shot pause inside an upsert, so a test can land a concurrent tombstone between a write's check and its upsert.
+  const pause = { at: "" as string, entered: undefined as (() => void) | undefined, release: undefined as (() => void) | undefined };
   const runs: { source: string; scope: string; rows: number; finished: boolean }[] = [];
   const store = {
     migrate: async () => undefined,
@@ -25,6 +27,11 @@ function fakeStore(upsertFailures: unknown[] = []) {
     upsert: async (t: { name: string }, row: Record<string, any>, o: { baseline: boolean }) => {
       const failure = upsertFailures.shift();
       if (failure !== undefined) throw failure;
+      if (pause.at && row.ts === pause.at) {
+        pause.at = "";
+        pause.entered?.();
+        await new Promise<void>((r) => { pause.release = r; });
+      }
       const k = `${t.name}:${JSON.stringify(row)}`;
       if (stored.has(k)) return "same";
       stored.add(k);
@@ -59,7 +66,7 @@ function fakeStore(upsertFailures: unknown[] = []) {
       },
     },
   };
-  return { store: store as unknown as SourceStore, writes, scopes, clock, gaps, runs, tombstones };
+  return { store: store as unknown as SourceStore, writes, scopes, clock, gaps, runs, tombstones, pause };
 }
 
 describe("src_slack", () => {
@@ -654,7 +661,7 @@ describe("src_slack", () => {
     }
   });
 
-  it("a held edit does not revive a message the reconcile tombstoned while it waited", async () => {
+  it("an edit that waited behind a hold does not revive a message the reconcile tombstoned meanwhile", async () => {
     const refused = Object.assign(new Error("warehouse unreachable (EAI_AGAIN); next probe in 60 s"), { code: "EAI_AGAIN" });
     const { store, writes, tombstones } = fakeStore([refused]);
     const log = { warn: () => undefined } as never;
@@ -662,14 +669,17 @@ describe("src_slack", () => {
     await ready(store, A);
     jest.useFakeTimers();
     try {
-      // An edit is refused and held; meanwhile the gap sync's reconcile tombstones the same message (a delete it saw instead).
+      // An edit is refused and held, and a second edit queues behind it; meanwhile the gap sync's reconcile tombstones both messages
+      // (a delete it saw instead). The queued one never entered the backoff, but it waited behind the hold all the same.
       tee({ team_id: "T1", event: { type: "message", subtype: "message_changed", channel: "C1", channel_type: "channel", message: { ts: "3000.0", text: "edited", user: "U1" } } });
+      tee({ team_id: "T1", event: { type: "message", subtype: "message_changed", channel: "C1", channel_type: "channel", message: { ts: "4000.0", text: "also edited", user: "U1" } } });
       const settle = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
       await settle();
       tombstones.add("T1/C1/3000.0");
+      tombstones.add("T1/C1/4000.0");
       jest.advanceTimersByTime(60_000);
       await settle();
-      // The retry sees the tombstone and leaves it: Slack never undeletes, so the edited text is not written back.
+      // Both see the tombstone and leave it: Slack never undeletes, so neither edited text is written back.
       expect(writes).toEqual([]);
     } finally {
       jest.useRealTimers();
@@ -700,6 +710,33 @@ describe("src_slack", () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it("a live write and a reconcile tombstone of the same message never interleave", async () => {
+    const { store, writes, pause } = fakeStore();
+    const log = { warn: () => undefined } as never;
+    // Two writers over one store, as the live tee and the gap sync's reconcile are: separate chains, one module-level mutex.
+    const live = slackTee(store, log, async () => A);
+    const reconcile = slackTee(store, log, async () => A);
+    await ready(store, A);
+    // The live edit is in flight, paused inside its upsert (a slow warehouse); the reconcile's tombstone for the same message
+    // arrives meanwhile. Without the mutex it would land inside that pause and the edit's upsert would then revive the text.
+    let entered!: () => void;
+    const atUpsert = new Promise<void>((r) => { entered = r; });
+    pause.at = "7000.0";
+    pause.entered = entered;
+    live({ team_id: "T1", event: { type: "message", subtype: "message_changed", channel: "C1", channel_type: "channel", message: { ts: "7000.0", text: "edited", user: "U1" } } });
+    await atUpsert;
+    reconcile({ team_id: "T1", event: { type: "message", subtype: "message_deleted", channel: "C1", deleted_ts: "7000.0" } });
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+    expect(writes).toEqual([]); // the tombstone waits: the edit's write holds the message
+    pause.release?.();
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+    // The tombstone lands after the edit, so the final row is the tombstone: the edited text is not readable.
+    expect(writes.map((w) => ({ ts: w.row.ts, deleted: w.row.deleted, text: w.row.text }))).toEqual([
+      { ts: "7000.0", deleted: false, text: "edited" },
+      { ts: "7000.0", deleted: true, text: null },
+    ]);
   });
 
   it("a statement error still warns and drops the event, with no retry", async () => {
