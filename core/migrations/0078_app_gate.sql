@@ -19,11 +19,13 @@ create table core.app_roles (
 );
 
 -- A session on one app host, handed over from the Board: a one-time code (bound to the browser's state nonce), then the
--- session token the gate keeps in its own host-only cookie. Only hashes are stored.
+-- session token the gate keeps in its own host-only cookie. Only hashes are stored. Both end with the Board session that
+-- handed them out (sign-out, a revoked browser, a new password, a disabled account).
 create table core.gate_handoffs (
   code_hash text primary key,
   workspace_id uuid not null,
   user_id uuid not null references core.users (id) on delete cascade,
+  board_session uuid not null references auth.session (id) on delete cascade,
   host text not null,
   state text not null,
   expires_at timestamptz not null
@@ -32,6 +34,7 @@ create table core.gate_sessions (
   token_hash text primary key,
   workspace_id uuid not null,
   user_id uuid not null references core.users (id) on delete cascade,
+  board_session uuid not null references auth.session (id) on delete cascade,
   host text not null,
   expires_at timestamptz not null
 );

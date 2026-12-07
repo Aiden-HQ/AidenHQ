@@ -24,7 +24,7 @@ export type HttpOptions = {
   headers?: Record<string, string>;
 };
 export type Handler = (req: Request, params: Record<string, string>) => Response | Promise<Response>;
-export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+export type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
 // `maxBody`: the route's body limit in bytes. `stream`: the answer may stay silent for long stretches (a model's
 // reasoning), so the connection's idle timeout is off for it.
 type RouteOpts = { maxBody?: number; stream?: boolean };

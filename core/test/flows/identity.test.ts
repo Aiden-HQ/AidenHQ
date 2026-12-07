@@ -46,7 +46,7 @@ test("owner signs in with password and TOTP", async () => {
     if (!("cookie" in first)) throw new Error(first.why);
     // The confirming code just used cannot open a second session.
     expect(await id.signIn({ ...owner, totp: code })).toMatchObject({ kind: "refused" });
-    expect(await id.session(first.cookie)).toEqual({ user, workspace: ws, role: "owner" });
+    expect(await id.session(first.cookie)).toMatchObject({ user, workspace: ws, role: "owner" });
 
     // Re-enrolling a confirmed authenticator is refused exactly like a wrong password.
     expect(await id.enrollTotp(owner)).toEqual(await id.enrollTotp({ ...owner, password: "wrong password!" }));

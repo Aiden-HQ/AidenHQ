@@ -30,7 +30,7 @@ async function gateWorld(signedIn?: "owner") {
     signin: () => "https://board.example.com",
     appOrigin: "https://{app}.apps.example.com",
     setting: (k) => settings[k],
-    session: async (cookie) => (cookie === "board=ok" && signedIn ? { user: UserId.parse(await ownerId(w)), workspace: WorkspaceId.parse(w.ws), role: signedIn } : undefined),
+    session: async (cookie) => (cookie === "board=ok" && signedIn ? { id: await boardSession(w), user: UserId.parse(await ownerId(w)), workspace: WorkspaceId.parse(w.ws), role: signedIn } : undefined),
   };
   const gate = createGate(deps);
   extra = startHttp({ port: 0 });
@@ -46,6 +46,11 @@ async function gateWorld(signedIn?: "owner") {
   return { ...w, deps, gate, url, secret, post, share, settings };
 }
 
+// The Board's session row the handoff is bound to: what a sign-out deletes.
+const boardSession = async (w: HostWorld) => {
+  const [row] = await w.q(`insert into auth.session ("expiresAt", token, "updatedAt", "userId") values (now() + interval '1 day', gen_random_uuid()::text, now(), $1) on conflict (token) do nothing returning id`, [await ownerId(w)]);
+  return String(row?.id);
+};
 const ownerId = async (w: HostWorld) => String((await w.q("select id from core.users where workspace_id = $1 and role = 'owner'", [w.ws]))[0]?.id);
 
 test("the route table is the gate's alone and names shared hosts, doors and every enabled app's address", async () => {
@@ -132,6 +137,12 @@ test("the Board hands a signed-in person one code for one host and browser, rede
   expect((await g.post("/v1/gate/who", { host: "beta.team.example.com", session })).status).toBe(401);
   await g.post("/v1/gate/sign-out", { host: "alpha.team.example.com", session });
   expect((await g.post("/v1/gate/who", { host: "alpha.team.example.com", session })).status).toBe(401);
+  // The app session lives with the Board session that handed it out: its sign-out ends both.
+  const code2 = new URL((await start("board=ok")).headers.get("location") ?? "").searchParams.get("code") ?? "";
+  const second = String((await g.post("/v1/gate/handoff", { code: code2, host: "alpha.team.example.com", state })).body.token);
+  expect((await g.post("/v1/gate/who", { host: "alpha.team.example.com", session: second })).status).toBe(200);
+  await g.q("delete from auth.session");
+  expect((await g.post("/v1/gate/who", { host: "alpha.team.example.com", session: second })).status).toBe(401);
 });
 
 test("an app session reaches one app as one role, while its owner and the grant that minted it are live", async () => {
@@ -173,6 +184,8 @@ test("the app-session relay needs its header, reaches only the gate, and keeps a
     // A path that reads as another authority still goes to the gate, as a path.
     expect((await relay("/mcp/apps/alpha//evil.example.com/z", { "x-aidenhq-app-session": "ahqs_t" })).status).toBe(200);
     expect((await relay("/mcp/apps/alpha", { "x-aidenhq-app-session": "ahqs_t" })).status).toBe(200);
+    expect((await fetch(`${g.url}/mcp/apps/alpha/h`, { method: "HEAD", headers: { "x-aidenhq-app-session": "ahqs_t" } })).status).toBe(200);
+    seen.pop();
     expect(seen).toEqual([
       { host: "alpha.app-session.internal", url: "/x/y?z=1", session: "ahqs_t", auth: null },
       { host: "alpha.app-session.internal", url: "/evil.example.com/z", session: "ahqs_t", auth: null },

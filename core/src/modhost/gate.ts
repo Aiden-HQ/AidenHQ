@@ -76,7 +76,7 @@ export type GateDeps = {
   appOrigin?: string;
   setting(key: string): unknown;
   // The Board's session from its cookie (owner or member).
-  session(cookie: string): Promise<Session | undefined>;
+  session(cookie: string): Promise<(Session & { id: string }) | undefined>;
   now?(): number;
 };
 
@@ -261,11 +261,11 @@ export function createGate(d: GateDeps) {
         // One use, and a session only when the code was good: both in one transaction, so a failed insert spends nothing.
         const token = randomBytes(32).toString("base64url");
         const ok = await d.store.tx(async (tx) => {
-          const { rows } = await tx.query("delete from core.gate_handoffs where code_hash = $1 and workspace_id = $2 returning user_id, host, state, expires_at > now() as live", [sha256(q.code), d.ws]);
+          const { rows } = await tx.query("delete from core.gate_handoffs where code_hash = $1 and workspace_id = $2 returning user_id, board_session, host, state, expires_at > now() as live", [sha256(q.code), d.ws]);
           const h = rows[0];
           if (!h || !h.live || h.host !== q.host || h.state !== q.state) return false;
           await tx.query("delete from core.gate_sessions where expires_at < now()");
-          await tx.query("insert into core.gate_sessions (token_hash, workspace_id, user_id, host, expires_at) values ($1, $2, $3, $4, $5)", [sha256(token), d.ws, h.user_id, q.host, new Date(now() + SESSION_MS)]);
+          await tx.query("insert into core.gate_sessions (token_hash, workspace_id, user_id, board_session, host, expires_at) values ($1, $2, $3, $4, $5, $6)", [sha256(token), d.ws, h.user_id, h.board_session, q.host, new Date(now() + SESSION_MS)]);
           return true;
         });
         if (!ok) return json(403, { why: "this sign-in link is used, expired or for another host" });
@@ -319,7 +319,7 @@ export function createGate(d: GateDeps) {
         }
         const code = randomBytes(32).toString("base64url");
         await d.store.pool.query("delete from core.gate_handoffs where expires_at < now()");
-        await d.store.pool.query("insert into core.gate_handoffs (code_hash, workspace_id, user_id, host, state, expires_at) values ($1, $2, $3, $4, $5, $6)", [sha256(code), d.ws, s.user, target.hostname, state, new Date(now() + HANDOFF_MS)]);
+        await d.store.pool.query("insert into core.gate_handoffs (code_hash, workspace_id, user_id, board_session, host, state, expires_at) values ($1, $2, $3, $4, $5, $6, $7)", [sha256(code), d.ws, s.user, s.id, target.hostname, state, new Date(now() + HANDOFF_MS)]);
         const back = `${site.origin}/.auth/handoff?${new URLSearchParams({ code, state, next })}`;
         return new Response(null, { status: 302, headers: { location: back, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
       });
