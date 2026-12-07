@@ -85,15 +85,19 @@ export async function runWeb(e: ToolEnv, name: string, tool: string, raw: unknow
       const got = await e.a.step(name, async () => {
         try {
           const page = await readPage(fetchPage, new URL(p.url), e);
-          return { page: { url: page.url, title: page.title, part: page.text.slice(from, from + PAGE_CHARS), total: page.text.length } };
+          const [start, end] = [whole(page.text, from), whole(page.text, from + PAGE_CHARS)];
+          return { page: { url: page.url, title: page.title, part: page.text.slice(start, end), next: end < page.text.length ? end : null, total: page.text.length } };
         } catch (err) {
           return { failed: (err instanceof Error ? err.message : String(err)).slice(0, 300) };
         }
       });
-      const r = z.union([z.object({ page: z.object({ url: z.string(), title: z.string(), part: z.string(), total: z.number() }) }), z.object({ failed: z.string() })]).parse(got);
-      if ("failed" in r) return error("fetch_failed", r.failed);
+      const r = z.union([z.object({ page: z.object({ url: z.string(), title: z.string(), part: z.string(), next: z.number().nullable(), total: z.number() }) }), z.object({ failed: z.string() })]).parse(got);
+      if ("failed" in r) {
+        out = error("fetch_failed", r.failed);
+        break;
+      }
       const { page } = r;
-      const next = from + PAGE_CHARS < page.total ? `\n\n[more: pass from ${from + PAGE_CHARS}; ${page.total} characters in all]` : "";
+      const next = page.next === null ? "" : `\n\n[more: pass from ${page.next}; ${page.total} characters in all]`;
       out = ok(`${page.url}${page.title ? `\n${page.title}` : ""}\n\n${page.part || "(no text here)"}${next}`);
       break;
     }
@@ -127,6 +131,9 @@ async function readPage(fetchPage: NonNullable<ToolEnv["fetchPage"]>, start: URL
     throw new Error(`not a text page (${/^[\w.+-]{1,60}\/[\w.+-]{1,60}$/.test(mime) ? mime : "an unreadable type"})`);
   }
 }
+
+// An offset moved forward off the second half of a surrogate pair, so a part never splits a character (the journal is JSONB).
+const whole = (s: string, at: number) => (at > 0 && at < s.length && /[\uDC00-\uDFFF]/.test(s.charAt(at)) ? at + 1 : Math.min(at, s.length));
 
 function decode(body: Buffer, charset: string | undefined): string {
   try {

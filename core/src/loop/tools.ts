@@ -210,8 +210,9 @@ export async function sideCall(e: Pick<ToolEnv, "a" | "store" | "models" | "bill
 // results' text as input), held with the call's reservation and settled at the real cost.
 const WEB_SEARCH_RESERVE_USD = 0.05;
 const Cited = z.looseObject({ type: z.literal("message"), content: z.array(z.looseObject({ annotations: z.array(z.looseObject({ type: z.string(), url: z.string().optional(), title: z.string().optional() })).optional() })) });
-// Evidence the hosted search ran: a search call in the output, or a page it cited.
-const searchRan = (output: Record<string, unknown>[]) => output.some((i) => i["type"] === "web_search_call") || output.some((i) => Cited.safeParse(i).data?.content.some((p) => p.annotations?.some((n) => n.type === "url_citation")) === true);
+// Evidence the hosted search ran: a completed search call in the output, or a page it cited.
+const searchRan = (output: Record<string, unknown>[]) =>
+  output.some((i) => i["type"] === "web_search_call" && i["status"] === "completed") || output.some((i) => Cited.safeParse(i).data?.content.some((p) => p.annotations?.some((n) => n.type === "url_citation" && Boolean(n.url))) === true);
 /** The answer, then each page its search cited (the Responses `url_citation` annotations) that the text doesn't already link. */
 function withSources(text: string, output: Record<string, unknown>[]): string {
   const seen = new Map<string, string>();
