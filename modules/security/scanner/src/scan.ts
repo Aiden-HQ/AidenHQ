@@ -286,8 +286,15 @@ function failureReason(msg: string): string {
   if (msg.includes(ABSENT)) return ABSENT;
   // "host could not inventory <target>: <why>" and "grype on <target>: <why>" repeat the target the count already names.
   const why = /^(?:host could not inventory|grype on) \S+: (.+)$/s.exec(msg)?.[1] ?? msg;
+  // A grype failure leads with the attempt, exit status and SBOM size, which differ per target; the cause after them is what groups.
+  // With no stderr there is no cause after them, so the exit status itself is the group.
+  const parts = why.split(" · ");
+  const grypeFacts = /^attempt \d+\/2$/.test(parts[0] ?? "") && /^SBOM /.test(parts[2] ?? "");
+  const cause = grypeFacts
+    ? parts.slice(3).filter((p) => !/^retry skipped: /.test(p)).join(" · ").replace(/^stderr: /, "") || parts[1]!
+    : why;
   // Node puts "Command failed: <argv>" first and the tool's own diagnostic after it; group on that, not the per-target argv.
-  const lines = why.split("\n").map((l) => l.trim()).filter(Boolean);
+  const lines = cause.split("\n").map((l) => l.trim()).filter(Boolean);
   // A quiet failure (a timeout with no stderr) leaves only the argv line: group on the cause, never the SBOM path.
   const diagnostic = lines.find((l) => !/^Command failed:/.test(l)) ?? "the command failed";
   return capText(diagnostic, 100).text ?? "";

@@ -625,6 +625,7 @@ it("src_security: a grype non-zero exit records the stderr tail, exit code and S
   const root = mkdtempSync(join(tmpdir(), "scanner-grype-"));
   const sbom = join(root, "host.json");
   writeFileSync(sbom, "x".repeat(2 * 1024 * 1024));
+  writeFileSync(join(root, "other.json"), "x");
   const now = Date.parse("2026-12-07T10:37:00Z");
   let calls = 0;
   // A long stderr: only its tail fits beside the facts, and the tail is what names the cause.
@@ -635,20 +636,21 @@ it("src_security: a grype non-zero exit records the stderr tail, exit code and S
   };
   const deps = {
     dbUpdate: async () => undefined,
-    readBatch: async (): Promise<Batch> => ({ finishedAt: new Date(now - 3_600_000), targets: parseTargets("host\thost.json\t\t", root), imagesComplete: true }),
+    readBatch: async (): Promise<Batch> => ({ finishedAt: new Date(now - 3_600_000), targets: parseTargets("host\thost.json\t\t\nimage:acme/other:local\tother.json\t\t", root), imagesComplete: true }),
     grype: (f: string, timeoutMs?: number) => grypeScan(f, timeoutMs ?? 45 * 60_000, exec),
     now: () => now,
   };
 
   // Every target failed, so the pass itself is a total failure; the target's own row still carries the detail.
-  await scanPass(store, deps).catch(() => undefined);
-  // The second failure is the one recorded, and it says so.
-  expect(calls).toBe(2);
+  const failure = await scanPass(store, deps).catch((err: Error) => err.message);
+  // Each target is retried once, and the second failure is the one recorded.
+  expect(calls).toBe(4);
   const error = runs.find((r) => r.scope === "host")!.error!;
   expect(error).toMatch(/^grype on host: attempt 2\/2 · exit code 1 · SBOM 2\.0 MB · stderr: .*see grype's log for the full trace$/);
   expect(error).not.toContain("STDERR HEAD");
   expect(error).not.toMatch(/the command failed/);
   expect(error.length).toBeLessThanOrEqual(300 + "grype on host: ".length);
+  expect(failure).toMatch(/^failed: no target scanned \(2 targets: /);
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -656,18 +658,21 @@ it("src_security: a grype failure with no stderr still names its exit status, ne
   const { store, runs } = fakeStore();
   const root = mkdtempSync(join(tmpdir(), "scanner-grype-"));
   writeFileSync(join(root, "host.json"), "x");
+  writeFileSync(join(root, "other.json"), "x".repeat(4096));
   const now = Date.parse("2026-12-07T10:37:00Z");
   const deps = {
     dbUpdate: async () => undefined,
-    readBatch: async (): Promise<Batch> => ({ finishedAt: new Date(now - 3_600_000), targets: parseTargets("host\thost.json\t\t", root), imagesComplete: true }),
+    readBatch: async (): Promise<Batch> => ({ finishedAt: new Date(now - 3_600_000), targets: parseTargets("host\thost.json\t\t\nimage:acme/other:local\tother.json\t\t", root), imagesComplete: true }),
     grype: (f: string, timeoutMs?: number) => grypeScan(f, timeoutMs ?? 45 * 60_000, async () => { throw execFailure("", { code: 137 }); }),
     now: () => now,
   };
 
-  await scanPass(store, deps).catch(() => undefined);
+  const failure = await scanPass(store, deps).catch((err: Error) => err.message);
   const error = runs.find((r) => r.scope === "host")!.error!;
   expect(error).toMatch(/attempt 2\/2 · exit code 137 · SBOM 1 B/);
   expect(error).not.toMatch(/the command failed/);
+  // The sizes differ but the cause is one, so the pass summary groups them rather than listing each size.
+  expect(failure).toMatch(/2 targets: 2 exit code 137/);
   // A kill (the OOM case) has no exit code: the signal is what is recorded.
   const killed = await grypeScan(join(root, "host.json"), 60_000, async () => { throw execFailure("", { code: null, signal: "SIGKILL" }); }).catch((err: Error) => err.message);
   expect(killed).toMatch(/signal SIGKILL/);
