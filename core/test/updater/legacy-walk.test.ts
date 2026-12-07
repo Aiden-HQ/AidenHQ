@@ -1,24 +1,30 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { sqliteFiles, stateFiles } from "../../src/cutover/legacy.ts";
+import { stageCopy } from "../../src/cutover/index.ts";
 
-test("the legacy walks never enter a restore's aside folder, readable or not", () => {
-  const root = mkdtempSync(join(tmpdir(), "legacy-walk-"));
-  const aside = join(root, "data", ".pre-restore-20261207-152933");
+test("the stage copy never enters a restore's aside folder, readable or not", async () => {
+  const base = mkdtempSync(join(tmpdir(), "legacy-walk-"));
+  const from = join(base, "legacy");
+  const aside = join(from, "data", ".pre-restore-20261207-152933");
   try {
-    const header = Buffer.concat([Buffer.from("SQLite format 3\0"), Buffer.alloc(84)]);
-    for (const dir of [join(root, "data", "kernel"), join(aside, "kernel")]) {
+    for (const dir of [join(from, "data", "kernel"), join(aside, "kernel")]) {
       mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, "kernel.db"), header);
+      const db = new Database(join(dir, "kernel.db"));
+      db.run("create table jobs (id text)");
+      db.close();
       writeFileSync(join(dir, "state.json"), "{}");
     }
     chmodSync(aside, 0o000);
-    expect(sqliteFiles(root)).toEqual(["data/kernel/kernel.db"]);
-    expect(stateFiles(root)).toEqual(["data/kernel/state.json"]);
+    const to = join(base, "stage");
+    await stageCopy({ from, to, now: new Date() });
+    expect(existsSync(join(to, "data", "kernel", "kernel.db"))).toBe(true);
+    expect(existsSync(join(to, "data", "kernel", "state.json"))).toBe(true);
+    expect(existsSync(join(to, "data", ".pre-restore-20261207-152933"))).toBe(false);
   } finally {
     chmodSync(aside, 0o700);
-    rmSync(root, { recursive: true, force: true });
+    rmSync(base, { recursive: true, force: true });
   }
 });
