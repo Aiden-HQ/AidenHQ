@@ -183,6 +183,8 @@ it("a fingerprint is normalised before it is filed: case and punctuation become 
   expect(normaliseFingerprint("product-bug:runner_rebase_asks")).toBe("product-bug:runner-rebase-asks");
   expect(normaliseFingerprint("product-bug:Runner_Rebase")).toBe("product-bug:runner-rebase");
   expect(normaliseFingerprint("  Product Bug: runner  rebase  asks! ")).toBe("product-bug:runner-rebase-asks");
+  // Already a lowercase hyphen slug: the same string, so it dedupes to the issue that form opened.
+  expect(normaliseFingerprint("product-bug:runner--rebase-asks")).toBe("product-bug:runner--rebase-asks");
   expect(normaliseFingerprint("product-bug:--runner-rebase-asks--")).toBe("product-bug:runner-rebase-asks");
   // Nothing left to file under: refused, never filed as an empty or unanchored slug.
   for (const bad of ["product-bug:", "product-bug:!!", "product-bug:ab"]) expect(() => normaliseFingerprint(bad)).toThrow(/product-bug:<slug>/);

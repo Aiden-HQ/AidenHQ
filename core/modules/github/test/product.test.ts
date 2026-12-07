@@ -24,11 +24,14 @@ function ctxOf(o: { repo?: string; terms?: string[]; name?: string; email?: stri
 
 const EVIDENCE = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
 
-test("the fingerprint is lowercased and hyphenated before it is filed", () => {
+test("the fingerprint is lowercased and hyphenated before it is filed, and a hyphenated slug is left as it is", () => {
   expect(normaliseFingerprint("product-bug:Runner Rebase Asks")).toBe("product-bug:runner-rebase-asks");
   expect(normaliseFingerprint("product-bug:runner_rebase_asks")).toBe("product-bug:runner-rebase-asks");
   expect(normaliseFingerprint("product-bug:Runner_Rebase")).toBe("product-bug:runner-rebase");
   expect(normaliseFingerprint("  Product Bug: runner  rebase  asks! ")).toBe("product-bug:runner-rebase-asks");
+  // Already a lowercase hyphen slug: the same string, so it dedupes to the issue that form opened.
+  expect(normaliseFingerprint("product-bug:runner--rebase-asks")).toBe("product-bug:runner--rebase-asks");
+  expect(normaliseFingerprint("product-bug:--runner-rebase-asks--")).toBe("product-bug:runner-rebase-asks");
   // Nothing to file under is refused, never filed as an empty or unanchored slug.
   for (const bad of ["product-bug:", "product-bug:!!", "product-bug:ab"]) expect(() => normaliseFingerprint(bad)).toThrow(/product-bug:<slug>/);
 });
