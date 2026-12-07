@@ -4,7 +4,7 @@
 import { chmodSync, chownSync } from "node:fs";
 import { z } from "zod";
 import type { CoreManifest, UpdaterState } from "./decide.ts";
-import { runningOf, settled } from "./decide.ts";
+import { NIGHT_RETRIES, compareCore, pullOnlyFailure, retryDue, runningOf, settled } from "./decide.ts";
 import { Refused } from "./manifest.ts";
 import { Busy, type Alert, type StateStore } from "./state.ts";
 import { errText } from "../kinds/index.ts";
@@ -33,6 +33,8 @@ export type ConfigResult = { revision: string; state: "applied" | "failed"; deta
 const UpdateBody = z.strictObject({
   release: z.string().optional(),
   force: z.boolean().optional(),
+  /** The kernel's night filing (`true`) or the owner's Update now (`false`); absent from an older kernel, which gets the backoff only. */
+  nightly: z.boolean().optional(),
   review: z.strictObject({ manifest_sha256: z.string().regex(/^[0-9a-f]{64}$/), verdict: z.literal("approved") }),
 });
 const AckBody = z.strictObject({ ids: z.array(z.string()).max(200) });
@@ -52,6 +54,8 @@ export type ApiDeps = {
   /** Applies the owner's host settings; a failed exposure leaves the old mode and says why. */
   config(c: Config): Promise<ConfigResult>;
   disk(): Promise<{ free: number; reserve: number }>;
+  /** The clock the retry gate reads; the real one unless a test passes its own. */
+  now?(): Date;
 };
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
@@ -67,6 +71,16 @@ export function createApi(d: ApiDeps) {
   let lastRun: LastRun = { phases: {} };
   // The last push of the owner's host settings and what became of it, so a kernel that lost the reply can read it.
   let lastConfig: ConfigResult | null = null;
+  const clock = d.now ?? (() => new Date());
+
+  async function retry(s: UpdaterState | null) {
+    const all = await d.store.retries();
+    const newest = Object.entries(all).sort(([a], [b]) => compareCore(b, a))[0];
+    if (!newest) return null;
+    const [release, r] = newest;
+    if (s && compareCore(release, runningOf(s)?.release ?? "core-0") <= 0) return null;
+    return { release, attempts: r.attempts, after: r.after };
+  }
 
   async function status() {
     const s = await d.store.read();
@@ -84,6 +98,9 @@ export function createApi(d: ApiDeps) {
       config: lastConfig,
       phase: s ? (settled(s) ? s.phase : `${s.phase}`) : "none",
       settled: s ? settled(s) : false,
+      // The release whose last run failed here, and the pull-only record (its count and due time) the night re-files it by.
+      failed: s && s.phase.startsWith("failed") ? s.to.release : null,
+      retry: await retry(s),
       last_run: lastRun,
       disk: await d.disk(),
       alerts,
@@ -106,6 +123,17 @@ export function createApi(d: ApiDeps) {
     if (body.data.force === true) {
       const cur = await d.store.read();
       if (!cur || runningOf(cur)?.release !== target.manifest.release) return refuse(409, "refused", { why: "force re-runs only the running release" });
+    }
+    // The same retry gate the kernel applies, enforced here too so an older kernel (which sends no `nightly` field) cannot file
+    // hourly: a release refused only at the image pull is re-filed once its backoff has passed, and a kernel that says it is the
+    // night is stopped at the cap. `nightly: false` is the owner's Update now and always starts.
+    if (body.data.nightly !== false) {
+      const cur = await d.store.read();
+      const record = (await d.store.retries())[target.manifest.release];
+      if (cur && pullOnlyFailure(cur) && cur.to.release === target.manifest.release && record) {
+        if (!retryDue(record, clock())) return refuse(409, "retry_backoff", { why: `${target.manifest.release} failed at the image pull; the night tries it again after ${record.after}` });
+        if (body.data.nightly === true && record.attempts >= NIGHT_RETRIES) return refuse(409, "retry_cap", { why: `${target.manifest.release} failed at the image pull ${NIGHT_RETRIES} times: wait for Update now` });
+      }
     }
     const release = await d.lock();
     if (!release) return refuse(409, "busy", { why: "an update or another updater command is running" });

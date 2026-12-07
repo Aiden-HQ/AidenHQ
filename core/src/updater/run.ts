@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { type CoreManifest, type Phase, type StepResult, type UpdaterState, compareCore, dumpDue, next, preflight, resumeAction, runningOf, settled } from "./decide.ts";
+import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, dumpDue, next, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
 import { Refused, type ReleaseSource } from "./manifest.ts";
 import { Busy, type StateStore, nodeFs } from "./state.ts";
 
@@ -167,9 +167,31 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
   }
 }
 
-function tell(store: StateStore, s: UpdaterState) {
+/** What a settled state does to the night's retry record: a success clears it; a pull-only failure records or moves it on
+ * (a retry that failed again already has its record, so it is not another attempt); any other failure drops it. */
+async function keepRetries(store: StateStore, s: UpdaterState, now: () => Date): Promise<void> {
+  const release = s.to.release;
+  if (s.phase === "good") return store.retryClear(release);
+  if (!pullOnlyFailure(s)) return store.retries().then((all) => (release in all ? store.retryClear(release) : undefined));
+  // A force run is the owner's or a repair's own request, not the night's: it neither adds an attempt nor earns one.
+  if (s.force) return;
+  const seen: Retry | undefined = (await store.retries())[release];
+  // This settled state was told already (a resume after the kill): its failure is the record's own.
+  if (seen?.at === s.at) return;
+  // Under the cap the failure moves the record on; at it the cause must be fixed first, so the record is kept for status.
+  if (seen && seen.attempts >= NIGHT_RETRIES) return;
+  await store.retryFailed(release, s.at ? new Date(s.at) : now());
+}
+
+async function tell(store: StateStore, s: UpdaterState) {
   const running = s.from?.release ?? "nothing";
   if (s.phase === "failed" && s.force) return store.alert(said(s, "failed"), `Re-running ${s.to.release} failed (${s.why}). It stays installed but may not be serving: run the installer again to repair.`);
+  if (pullOnlyFailure(s) && !s.force) {
+    // `attempts` counts retries after the first failure, so the record reads 0 on the first one.
+    const seen = (await store.retries())[s.to.release]?.attempts ?? 0;
+    const next = seen < NIGHT_RETRIES ? `The night tries this again, up to ${NIGHT_RETRIES} nights` : `The night tried it ${NIGHT_RETRIES} times`;
+    return store.alert(said(s, "failed"), `The update to ${s.to.release} failed at the image pull (${s.why}); nothing was switched, ${running} keeps running. ${next}; after that Update now does.`);
+  }
   if (s.phase === "failed") return store.alert(said(s, "failed"), `The update to ${s.to.release} failed and will not be retried automatically (${s.why}). ${running} keeps running.`);
   if (s.phase === "failed_forward") return store.alert(said(s, "failed_forward"), `${s.to.release} is installed but did not become ready (${s.why}). It stays installed: the fix goes forward.`);
   if (s.phase === "failed_hard") return store.alert(said(s, "failed_hard"), `The update to ${s.to.release} failed and ${running} could not be started again (${s.why}). Run the installer again to repair.`);
@@ -182,6 +204,7 @@ async function drive(host: Host, store: StateStore, from: UpdaterState, now: () 
     s = { ...s, at: now().toISOString() };
     await store.write(s);
     if (settled(s)) {
+      await keepRetries(store, s, now);
       await tell(store, s);
       return s;
     }
@@ -227,8 +250,9 @@ export async function repair(host: Host, store: StateStore, now: () => Date = ()
 export async function resume(host: Host, store: StateStore, now: () => Date = () => new Date()): Promise<UpdaterState | null> {
   const s = await store.read();
   if (!s) return s;
-  // A failure's alert may not have been recorded before the kill: its id makes telling again a no-op.
-  if (settled(s)) return (await tell(store, s), s);
+  // A failure's alert may not have been recorded before the kill: its id makes telling again a no-op, and its retry record
+  // names this attempt already.
+  if (settled(s)) return (await keepRetries(store, s, now), await tell(store, s), s);
   if (s.phase === "migrated") await host.migrationEnded();
   const p: Phase = resumeAction(s, s.phase === "migrated" ? await host.installedSchema() : 0);
   // resumeAction maps an unsettled phase to an in-flight one; the guard only narrows the type.
