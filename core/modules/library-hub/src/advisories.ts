@@ -1,4 +1,5 @@
 import type { HostApi } from "@aidenhq/core-sdk";
+import { isMap } from "@aidenhq/core-sdk";
 
 // Marketplace advisories (ported from kernel/src/advisories.ts): notify, never update. Each saved marketplace's head
 // `advisories.json` is read by the kernel; an installed module is affected when its pinned commit descends from an
@@ -8,7 +9,6 @@ const SEVERITIES = ["low", "medium", "high", "critical"];
 type Advisory = { id: string; module: string; affected: string[]; fixed?: string; severity: string; summary: string; url?: string };
 type Read = { marketplace: string; installed: Record<string, string>; file: string | null; absent?: boolean; unread?: string };
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): v is string => typeof v === "string";
 // One advisory as the file must hold it, else undefined (the whole file is then malformed).
 function advisory(v: unknown): Advisory | undefined {

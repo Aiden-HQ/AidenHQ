@@ -1,5 +1,5 @@
 // The module's view of GitHub: reads through `github_checker` (the checker App's connection), and the writes it owes as call effects.
-import { z, type HostApi } from "@aidenhq/core-sdk";
+import { readTool, z, type HostApi } from "@aidenhq/core-sdk";
 
 export const CONTEXT = "aidenhq/approval-holds";
 export const OBSERVE = "aidenhq/approval-holds (observe)";
@@ -17,13 +17,8 @@ const OpenPrs = z.object({ prs: z.array(z.object({ number: z.number(), head: z.s
 export type PrFacts = z.infer<typeof Pr>;
 export type ReviewFacts = z.infer<typeof Reviews>["reviews"];
 
-/** A read tool's result: the kernel's envelope is `{ kind: "ok", result }`; anything else is a refusal or failure, and the delivery fails so it is tried again. */
-async function read(ctx: HostApi, tool: string, args: Record<string, unknown>): Promise<unknown> {
-  const r = await ctx.tools.call(CHECKER, tool, args);
-  const env = z.object({ kind: z.literal("ok"), result: z.unknown() }).safeParse(r);
-  if (env.success) return env.data.result;
-  throw new Error(`${CHECKER}.${tool} gave no result: ${JSON.stringify(r).slice(0, 200)}`);
-}
+// A failed read fails the delivery, so it is tried again.
+const read = (ctx: HostApi, tool: string, args: Record<string, unknown>) => readTool(ctx, CHECKER, tool, args);
 
 export const pr = async (ctx: HostApi, repo: string, number: number) => Pr.parse(await read(ctx, "checker_pr", { repo, number }));
 export const reviews = async (ctx: HostApi, repo: string, number: number) => Reviews.parse(await read(ctx, "checker_reviews", { repo, number })).reviews;

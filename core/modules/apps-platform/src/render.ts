@@ -3,6 +3,7 @@ import check from "../render/check.cjs" with { type: "text" };
 import kit from "../render/kit.cjs" with { type: "text" };
 import view from "../render/view.cjs" with { type: "text" };
 import { identityProbes, judgeAgent, judgeIdentity, judgePage, parseChecks, probeResult, summary, type PageFacts, type ProbeResult } from "./checks.ts";
+import { isMap } from "@aidenhq/core-sdk";
 
 // app_view, web_view and app_check (ported from apps-mcp view.ts and checks.ts): look at a page the way a person would, in
 // the kernel's renderer (`apps.render`: a one-shot hardened job of the computer image, GET only). app_view sees one of
@@ -28,7 +29,6 @@ export const VIEW_SCRIPT = script({ timeout: 20_000, snapshotCap: SNAPSHOT_CAP }
 // The check script runs two seconds short of `checkTimeoutMs` (it answers with what it has), so a render's own timeout is longer.
 const checkScript = (timeoutS: number) => script({ timeout: 8_000, checkTimeoutMs: Math.max(5, timeoutS - 15) * 1000 }, kit, check);
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
 type Rendered = { result: unknown; timed_out: boolean; log: string };
 const strs = (v: unknown, n: number, max: number): string[] => (Array.isArray(v) ? v.slice(0, n).map((x) => str(x, max)) : []);

@@ -1,11 +1,11 @@
 import type { HostApi, PlanResult } from "@aidenhq/core-sdk";
+import { isMap } from "@aidenhq/core-sdk";
 
 // `send_notice` is the kernel notice queue's transport for the owner's Telegram (the connection's `channel.send`): a plan
 // the kernel checks and sends over the Bot API with the bot token in the path.
 
 // Telegram's message limit; a notice's own text is at most 4,000, so only its questions can tip it over.
 const TEXT_MAX = 4096;
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const fit = (text: string) => (text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX - 60)}\n\n… (cut here: the full text is on the Board)` : text);
 
 // The owner's private chat, as the kernel's code pairing recorded it on this connection.

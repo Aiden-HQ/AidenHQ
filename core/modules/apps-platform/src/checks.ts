@@ -1,3 +1,4 @@
+import { isMap } from "@aidenhq/core-sdk";
 // app_check's judges (ported from apps-mcp checks.ts and quality.ts): a light look at a running app, not QA.
 //   health    the launcher's own probe of the app's health path (or, with none, that it runs).
 //   identity  a security gate: the app's own door refuses a request with a forged identity or none (`/`, its agent API,
@@ -117,7 +118,6 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,59}$/;
 export type Check = { name: string; ok: boolean; count: number | null; sample: string | null };
 /** none: the app has no checks; ok: they evaluated (some may fail); unknown: they couldn't be read or evaluated. */
 export type Quality = { state: "none" } | { state: "ok"; checks: Check[] } | { state: "unknown"; why: string };
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** The health body's `checks` (JSON text, or null for none) → the app's quality checks; anything malformed is unknown. */
 export function parseChecks(text: string | null): Quality {

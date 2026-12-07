@@ -1,4 +1,4 @@
-import { str } from "@aidenhq/core-sdk";
+import { str, isMap } from "@aidenhq/core-sdk";
 // What the scan recipe hands the module: one pass's result, parsed here and never trusted (a worker holds no schema
 // library, so every field is checked by hand). A malformed target is refused whole, with the reason, never half-read.
 export type Finding = {
@@ -32,7 +32,6 @@ export const SEVERITIES: readonly string[] = ["critical", "high", "medium", "low
 const MAX_TARGETS = 2_000;
 const MAX_FINDINGS = 200_000;
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const optStr = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const optNum = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);

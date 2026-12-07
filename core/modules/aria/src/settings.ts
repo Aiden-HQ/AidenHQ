@@ -1,3 +1,4 @@
+import { isMap } from "@aidenhq/core-sdk";
 // Aria's five settings, checked whole, one shape each (copied from modules/aria/service/src/settings.ts; both copies take
 // any fix until phase 9). A bad value is refused with a sentence the owner can act on, on every path: the page's Save and an
 // agent's change go through aria_configure, and any other save through the module's hook:validate.
@@ -16,7 +17,6 @@ export const DEFAULTS: Record<Key, unknown> = {
   aria_optimizer_prompt: "Tighten my next 10 working days: move a meeting to a better window or to close a gap, one occurrence at a time. Move only meetings I organise, never one starting within 24 hours, and only where everyone invited is free; move team-only meetings without asking and leave the rest. Leave alone anything I moved, refused or named a time for. Move at most 3 meetings a night. Note each move and what you left alone on your task.",
 };
 
-const isMap = (v: unknown): v is Dict => !!v && typeof v === "object" && !Array.isArray(v);
 const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const RANGE = /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/;
 const minutes = (hm: string) => Number(hm.slice(0, 2)) * 60 + Number(hm.slice(3, 5));
