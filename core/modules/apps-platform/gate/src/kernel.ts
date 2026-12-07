@@ -35,6 +35,9 @@ const Mine = z.object({ email: z.string(), name: z.string(), apps: z.array(z.obj
 export type Mine = z.infer<typeof Mine>;
 const AppSession = z.object({ email: z.string(), name: z.string(), role: z.string(), origin: z.string(), until: z.number() });
 export type AppSession = z.infer<typeof AppSession>;
+// A canary's test-user session: what it may do on the live app (`read` or `test-write`), and until when.
+const TestSession = z.object({ email: z.string(), app: z.string(), expires: z.string(), mode: z.enum(["read", "test-write"]).catch("read") });
+export type TestSession = z.infer<typeof TestSession>;
 
 export class KernelUnavailable extends Error {}
 
@@ -126,6 +129,26 @@ export function kernelClient(o: { url: string; secret: () => string; fetch?: typ
       const r = await call("POST", `/v1/gate/app-request/${op}`, body, 35_000);
       if (r.status >= 500) throw new KernelUnavailable(`app-request ${op} answered ${r.status}`);
       return { status: r.status, body: await r.json().catch(() => ({})) };
+    },
+    /**
+     * The test user's session behind a canary cookie, for `app` (test-door.ts). Never cached: a revoke counts on the next
+     * request. `other-app` is a live session for another app; `down` is no answer (a retryable 503, never "sign in").
+     */
+    async testSession(q: { token: string; app: string }): Promise<TestSession | "other-app" | "down" | undefined> {
+      const r = await call("POST", "/v1/gate/test-session/check", q).catch(() => undefined);
+      if (!r || r.status >= 500) return "down";
+      if (r.status === 409) return "other-app";
+      if (!r.ok) return undefined;
+      const s = TestSession.safeParse(await r.json().catch(() => undefined));
+      return s.success && s.data.app === q.app ? s.data : undefined;
+    },
+    /** A canary's one-time handoff code, spent for its session token; undefined when refused, "down" when not answered. */
+    async testRedeem(q: { code: string; app: string; state: string }): Promise<{ token: string; expires: string } | "down" | undefined> {
+      const r = await call("POST", "/v1/gate/test-session/redeem", q).catch(() => undefined);
+      if (!r || r.status >= 500) return "down";
+      if (!r.ok) return undefined;
+      const t = z.object({ token: z.string(), expires: z.string() }).safeParse(await r.json().catch(() => undefined));
+      return t.success ? t.data : undefined;
     },
     /** An app session of the owner's own Claude for `app`; undefined when it is unknown, ended or another app's. */
     async appSession(q: { token: string; app: string }): Promise<AppSession | undefined> {

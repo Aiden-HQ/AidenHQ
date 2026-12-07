@@ -33,6 +33,7 @@ import { bindCheckFns, bindLocalRepoFns, type Checks } from "./checks.ts";
 
 export { declsOf, type BoardOpts } from "./board.ts";
 export { retireApps, type AppImages } from "./apps.ts";
+export { CANARY_DISCOVERY, CANARY_SCRIPT } from "./canary.ts";
 export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app-api.ts";
 // The launcher's deploy port, for the kernel entry to bind (only loop and runtime import the sandbox module).
 export { launcherApps, launcherClient, launcherJobs } from "../sandbox/index.ts";

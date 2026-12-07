@@ -1,7 +1,7 @@
 import { nextSlot, validCron, validZone } from "../schedule/index.ts";
 import { z } from "zod";
 import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import { AppIdentity, MyApps } from "../modhost/index.ts";
+import { AppIdentity, MyApps, TestUser } from "../modhost/index.ts";
 import { AgentModels } from "../models/index.ts";
 import type { Tx } from "../store/index.ts";
 import { resumeRoutineSubscriptions, teamsProblems } from "../work/index.ts";
@@ -69,6 +69,12 @@ const setting: SubjectKind = {
     if (s.kind === "setting" && s.key === "my_apps" && after !== null) {
       const r = MyApps.safeParse(after);
       if (!r.success) return refuse("invalid", `my_apps must be { host, aud? }: a lowercase DNS name and, when set, a non-empty audience (${r.error.issues[0]?.path.join(".") || "value"}: ${r.error.issues[0]?.message ?? "invalid"})`);
+    }
+    if (s.kind === "setting" && s.key === "test_user" && after !== null) {
+      const r = TestUser.safeParse(after);
+      if (!r.success) return refuse("invalid", `test_user must be { email, apps }: an email address and a non-empty list of app names, each once (${r.error.issues[0]?.path.join(".") || "value"}: ${r.error.issues[0]?.message ?? "invalid"})`);
+      // The test user is never a real person: not the owner, not any account.
+      if (await one(tx, "select 1 from core.users where workspace_id = $1 and lower(email) = $2", [ws, r.data.email])) return refuse("invalid", "test_user's email is an account's: give the test user an address no account has (e.g. canary@aidenhq.test)");
     }
     if (s.kind === "setting" && s.key === "organisation") return switchOrganisation(tx, ws, after, ctx);
     // A plan provider that isn't signed in can't run the agents: choosing it is refused.

@@ -55,12 +55,13 @@ const EDGE_SETTINGS: Record<string, [string, (v: unknown) => unknown]> = {
   my_apps: ["my_apps", (v) => (v && typeof v === "object" && !Array.isArray(v) && "aud" in v && v.aud == null ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "aud")) : v)],
   // { address, port } in legacy, `<address>:<port>` in the new core (a value that isn't legacy's shape is refused as it is).
   front: ["app_front", (v) => { const f = z.object({ address: z.string(), port: z.number() }).safeParse(v); return f.success ? `${f.data.address}:${f.data.port}` : v; }],
+  // { email, apps } in both: the identity app_page_canary signs in as, and the shared apps it may open.
+  test_user: ["test_user", (v) => v],
 };
 /** Why each other `edge` field is not carried. */
 const EDGE_DROPPED: Record<string, string> = {
   tunnel_id: "legacy's own Cloudflare tunnel for shared apps: the new core runs a tunnel only in its cloudflare exposure, linked by the owner",
   previews: "pull request previews at pr-<n>.<host>: the new core serves no preview hosts",
-  test_user: "the account agents signed in to shared apps as: the new core's app sessions are the owner's own",
 };
 
 export const readJson = <T>(path: string, schema: z.ZodType<T>): T | undefined => (existsSync(path) ? schema.parse(JSON.parse(readFileSync(path, "utf8"))) : undefined);
