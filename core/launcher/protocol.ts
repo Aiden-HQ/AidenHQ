@@ -57,6 +57,8 @@ export const PLAN_LOGIN = "/claude-login";
 export const SessionSpec = z
   .object({
     sandbox: RunId,
+    // `agent`: an agent's own run (ADR 0024), whose tools are its live attempt's over MCP; absent, a coding session (ADR 0022).
+    mode: z.literal("agent").optional(),
     repo: z.string().min(1),
     branch: z.string().min(1),
     base: sha,

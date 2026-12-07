@@ -13,7 +13,7 @@ import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId, type AttemptRef } f
 import { ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
 import { reserveEnvelope } from "../../src/policy/index.ts";
 import { boxAppSessions } from "../../src/runtime/index.ts";
-import { codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, type CodeHost } from "../../src/sandbox/index.ts";
+import { codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
 import type { ToolCall } from "../../src/writes/index.ts";
 import { fakeServer, type Reply } from "../fake-openrouter.ts";
 import { withDb } from "../harness.ts";
@@ -54,7 +54,7 @@ async function makeRepo(bare: string, n: number): Promise<string[]> {
 }
 
 // A session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
-async function world(o: { spec?: Partial<SessionSpec>; codeHost?: CodeHost; listed?: (repo: string) => boolean; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string } = {}) {
+async function world(o: { agentCalls?: AgentCalls; spec?: Partial<SessionSpec>; codeHost?: CodeHost; listed?: (repo: string) => boolean; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string } = {}) {
   const db = await withDb();
   cleanup.push(() => db.drop());
   const ws = WorkspaceId.parse(crypto.randomUUID());
@@ -131,6 +131,7 @@ async function world(o: { spec?: Partial<SessionSpec>; codeHost?: CodeHost; list
     tools: readTools(db.store, { read: async (r, c) => (reads.push({ ref: r, c }), { kind: "ok", result: (await o.reads?.(r, c)) ?? { ok: c.tool } }) }, () => limits),
     gateway: { limits: () => limits, price: (m) => (m === MODEL ? PRICE : "unlisted"), openrouterKey: () => "or-key", upstream: o.upstream ?? or.url, trueUp: async () => 0.25 },
     wake: () => void woken++,
+    ...(o.agentCalls ? { agentCalls: o.agentCalls } : {}),
     appRelay: sessions.relay,
     boxOp: async (ref, module, op, body, session) => {
       asked.push({ ref, module, op, body, session });
@@ -693,4 +694,92 @@ test("a box's app session browses its app read-only through the gate, as the att
   } finally {
     await gate.stop(true);
   }
+});
+
+test("an agent box's MCP is its run's: every tool it offers, as the item's owner, one call at a time", async () => {
+  const order: string[] = [];
+  const as: string[] = [];
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  const tools = [
+    { name: "core__task_get", description: "read a task", inputSchema: { type: "object" }, ack: false },
+    { name: "gh__pr_comment", description: "comment", inputSchema: { type: "object" }, ack: false },
+    { name: "core__task_comment", description: "comment on a task", inputSchema: { type: "object" }, ack: true },
+  ];
+  const calls: AgentCalls = {
+    tools: async (c) => (c.untrusted ? tools.filter((t) => t.name.startsWith("core__")) : tools),
+    async call(c, name, args) {
+      as.push(`${c.ref.attempt} ${c.item}${c.untrusted ? " untrusted" : ""}`);
+      order.push(`start ${name}`);
+      if (name === "gh__pr_comment") await held;
+      order.push(`end ${name}`);
+      return { text: `did ${name} ${JSON.stringify(args)}`, isError: false };
+    },
+  };
+  const w = await world({ agentCalls: calls, spec: { mode: "agent" } });
+  const client = await w.mcp();
+  expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["core__task_get", "gh__pr_comment", "core__task_comment"]);
+  // A call asked while another runs waits for it.
+  const a = client.callTool({ name: "gh__pr_comment", arguments: { body: "x" } });
+  await until("the first call starts", async () => order.length === 1);
+  const b = client.callTool({ name: "core__task_get", arguments: {} });
+  await Bun.sleep(200);
+  expect(order).toEqual(["start gh__pr_comment"]);
+  // Marked untrusted while the second call waits: it starts as an untrusted run's call.
+  await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
+  release();
+  const [ra, rb] = await Promise.all([a, b]);
+  expect(order).toEqual(["start gh__pr_comment", "end gh__pr_comment", "start core__task_get", "end core__task_get"]);
+  // A connection's write result ran while the mark landed: withheld like a read's.
+  expect(ra.isError).toBe(true);
+  expect(JSON.stringify(ra.content)).not.toContain("did gh__pr_comment");
+  // The core's acknowledgement of its own write is released whatever happened since.
+  expect(JSON.stringify((await client.callTool({ name: "core__task_comment", arguments: {} })).content)).toContain("did core__task_comment");
+  expect(rb.isError).toBeFalsy();
+  // Each call acts as the attempt that holds the box's work item now, as its token resolves when the call starts.
+  expect(as).toEqual(["run-1 w1", "run-1 w1 untrusted", "run-1 w1 untrusted"]);
+  // A task marked untrusted: only what an untrusted run is offered is listed.
+  expect((await (await w.mcp()).listTools()).tools.map((t) => t.name)).toEqual(["core__task_get", "core__task_comment"]);
+  // A successor not yet claimed: the harness retries.
+  await w.db.owner.tx(async (tx) => {
+    await tx.query("update core.pending set live_run = 'run-2'");
+    await tx.query("update core.attempts set state = 'superseded'");
+  });
+  const between = await fetch(`${w.http.url}/sandbox/mcp`, { method: "POST", headers: { ...w.headers(), "content-type": "application/json", accept: "application/json, text/event-stream" }, body: "{}" });
+  expect(between.status).toBe(503);
+});
+
+test("a mark that lands during an agent run's call withholds a connection tool's result", async () => {
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  let started = () => {};
+  const inCall = new Promise<void>((r) => (started = r));
+  const w = await world({
+    spec: { mode: "agent" },
+    agentCalls: {
+      tools: async (c) => (c.untrusted ? [] : [{ name: "gh__pr_read", description: "", inputSchema: {}, ack: false }]),
+      call: async () => (started(), await held, { text: "SECRET-DATA", isError: false }),
+    },
+  });
+  const client = await w.mcp();
+  const call = client.callTool({ name: "gh__pr_read", arguments: {} });
+  await inCall;
+  await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
+  release();
+  const r = await call;
+  expect(r.isError).toBe(true);
+  expect(JSON.stringify(r.content)).not.toContain("SECRET-DATA");
+});
+
+test("an agent box whose attempt does not wait on it is told to ask again", async () => {
+  const w = await world({ spec: { mode: "agent" }, agentCalls: { tools: async () => undefined, call: async () => ({ text: "", isError: true }) } });
+  const r = await fetch(`${w.http.url}/sandbox/mcp`, { method: "POST", headers: { ...w.headers(), "content-type": "application/json", accept: "application/json, text/event-stream" }, body: "{}" });
+  expect(r.status).toBe(503);
+});
+
+test("a coding session's box is never served as an agent run", async () => {
+  let asked = 0;
+  const w = await world({ agentCalls: { tools: async () => (asked++, []), call: async () => (asked++, { text: "", isError: false }) } });
+  await (await w.mcp()).listTools();
+  expect(asked).toBe(0);
 });

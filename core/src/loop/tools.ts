@@ -14,7 +14,7 @@ import { cap, fence, head, stripHidden } from "./fence.ts";
 import type { Prompts } from "./prompts.ts";
 import type { Facts, ToolView } from "./render.ts";
 import { billedTurn } from "./billing.ts";
-import { coreTool, error, Num, ok, refOf, stale, taskByNumber, type CoreResult, type CoreTool, type CoreToolView, type ToolEnv } from "./core-kit.ts";
+import { coreTool, error, formMarker, Num, ok, Questions, refOf, stale, taskByNumber, type CoreResult, type CoreTool, type CoreToolView, type ToolEnv } from "./core-kit.ts";
 import { TASK_TOOLS } from "./task-tools.ts";
 
 export { refOf, type BilledCall, type Status, type ToolEnv } from "./core-kit.ts";
@@ -168,15 +168,11 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
     access: "write", fenced: false,
     text: "Ask whoever decides this task a question, and wait for the answer. Offer `questions` with options (recommended first) when the answer is a choice: the owner taps one.",
     // `questions`: choices the owner can answer with one tap (recommended option first); they may always answer in their own words.
-    schema: z.object({
-      question: z.string().min(1).max(4_000),
-      questions: z.array(z.object({ question: z.string().min(1).max(300), options: z.array(z.string().min(1).max(100)).min(1).max(5), multi: z.boolean().optional() })).min(1).max(4).optional(),
-    }),
+    schema: z.object({ question: z.string().min(1).max(4_000), questions: Questions.optional() }),
     run: async ({ a, name }, p) => {
-      // The choices ride on the question as the Board's form marker, kept to one line and unable to close the comment early.
-      const form = p.questions ? `\n<!-- aidenhq-questions:${JSON.stringify(p.questions).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->` : "";
-      const r = await a.ask(name, `${p.question}${form}`);
-      return ok(r === "expired" ? "No answer came before the question expired." : `The answer${r.operator ? ", posted for the owner by their operator" : ""}:\n${fence(r.reply, "answer")}`);
+      const r = await a.ask(name, `${p.question}${formMarker(p.questions)}`);
+      return ok(r === "expired" ? "No answer came before the question expired." : `The answer${r.operator ? ", posted for the owner by their operator" : ""}:
+${fence(r.reply, "answer")}`);
     },
   }),
   task_list: coreTool({
