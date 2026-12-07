@@ -399,7 +399,10 @@ function askEffect(e: Ev, n: number, f: Facts, d: Extract<Decision, { kind: "ask
  *  here, so an unchanged status posts nothing, and nothing is ever edited); a fleet PR only a hold. */
 async function note(q: Query, e: Ev, n: number, r: Row, d: Decision | { kind: "stopped" }): Promise<Effect[]> {
   if (!member(r) && d.kind !== "hold") return [];
-  const line = statusLine(d) ?? (r.said === null && member(r) ? statusLine({ kind: "adopted" }) : undefined);
+  // A later round has no line of its own; the last status stands. But the note a person reads must not say Ship is paused once
+  // it is working again: a stopped note is replaced by the round that resumed it.
+  const resumed = d.kind !== "stopped" && r.said === statusLine({ kind: "stopped" });
+  const line = statusLine(d) ?? (member(r) && (r.said === null || resumed) ? statusLine({ kind: "adopted" }) : undefined);
   if (!line || line === r.said) return [];
   await q("update adoptions set said = $3 where repo = $1 and number = $2", [e.repo.toLowerCase(), n, line]);
   return [call(e.position, NOTE, { repo: e.repo, number: n, marker: STATUS_MARKER, body: line })];
