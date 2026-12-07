@@ -173,13 +173,15 @@ async function keepRetries(store: StateStore, s: UpdaterState, now: () => Date):
   const release = s.to.release;
   if (s.phase === "good") return store.retryClear(release);
   if (!pullOnlyFailure(s)) return store.retries().then((all) => (release in all ? store.retryClear(release) : undefined));
-  // A force run is the owner's or a repair's own request, not the night's: it neither adds an attempt nor earns one.
-  if (s.force) return;
+  // A force run is the owner's or a repair's own request, not the night's, and neither is Update now: neither adds an attempt
+  // nor earns one.
+  if (s.force || !s.nightly) return;
   const seen: Retry | undefined = (await store.retries())[release];
   // This settled state was told already (a resume after the kill): its failure is the record's own.
   if (seen?.at === s.at) return;
-  // Under the cap the failure moves the record on; at it the cause must be fixed first, so the record is kept for status.
-  if (seen && seen.attempts >= NIGHT_RETRIES) return;
+  // Every failure moves `after` on, even at the cap: an older kernel that sends no `nightly` field is held to the backoff, so
+  // without this it would retry hourly once the last window passed. `retryFailed` caps `attempts`, so the count stays at the
+  // cap while the due time advances.
   await store.retryFailed(release, s.at ? new Date(s.at) : now());
 }
 
@@ -219,7 +221,7 @@ async function drive(host: Host, store: StateStore, from: UpdaterState, now: () 
   }
 }
 
-export type RunOpts = { origin: UpdaterState["origin"]; manifestSha256: string; force?: boolean; now?: () => Date };
+export type RunOpts = { origin: UpdaterState["origin"]; manifestSha256: string; force?: boolean; nightly?: boolean; now?: () => Date };
 
 /** Starts an upgrade to a verified release and runs it to a settled state. */
 export async function runUpgrade(host: Host, store: StateStore, target: CoreManifest, o: RunOpts): Promise<UpdaterState> {
@@ -234,7 +236,7 @@ export async function runUpgrade(host: Host, store: StateStore, target: CoreMani
   if (force && from?.release !== target.release) throw new Refused(`force re-runs only the running release, not ${target.release}`);
   if (!force && from && compareCore(target.release, from.release) <= 0) throw new Refused(`${target.release} is not newer than the running ${from.release}`);
   const now = o.now ?? (() => new Date());
-  const start: UpdaterState = { phase: "verified", to: target, from, origin: o.origin, manifestSha256: o.manifestSha256, attempt: now().toISOString(), force, dumpDue: false, dumped: false, replaced: false, why: null, at: "" };
+  const start: UpdaterState = { phase: "verified", to: target, from, origin: o.origin, manifestSha256: o.manifestSha256, attempt: now().toISOString(), force, nightly: o.nightly !== false, dumpDue: false, dumped: false, replaced: false, why: null, at: "" };
   return drive(host, store, start, now);
 }
 

@@ -115,7 +115,7 @@ export const TARGET = manifest({ release: "core-2026.12.20", schema: 19 });
 
 type Extra = { settled?: boolean; last?: "rollback" | "restored" | "reverting" | "prepared" | "reopening" | "pulled" };
 export function state(phase: UpdaterState["phase"], { settled = false, last = "prepared", ...o }: Partial<Omit<UpdaterState, "phase">> & Extra = {}): UpdaterState {
-  const base = { to: TARGET, from: PREVIOUS, origin: "kernel" as const, manifestSha256: h("9"), attempt: "2026-12-06T00:00:00.000Z", force: false, dumpDue: true, dumped: false, replaced: false, why: null, at: "2026-12-06T00:00:00.000Z", ...o };
+  const base = { to: TARGET, from: PREVIOUS, origin: "kernel" as const, manifestSha256: h("9"), attempt: "2026-12-06T00:00:00.000Z", force: false, nightly: true, dumpDue: true, dumped: false, replaced: false, why: null, at: "2026-12-06T00:00:00.000Z", ...o };
   if (phase === "good") return { ...base, phase, settled };
   if (phase === "failed" || phase === "failed_forward" || phase === "failed_hard") return { ...base, phase, why: base.why ?? "x", last };
   return { ...base, phase };

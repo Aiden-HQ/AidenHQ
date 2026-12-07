@@ -79,6 +79,9 @@ const Run = z.object({
   attempt: z.string(),
   /** Onto the running release (graduation's first cut, repairs): its reopen row exists, so nothing is held and nothing rolls back. */
   force: z.boolean(),
+  /** The start was the night's own filing. The owner's Update now (`false`) never counts toward the retry cap; an older kernel's
+   * request carries no field and reads as the night's, so its failures still move the backoff on. */
+  nightly: z.boolean().default(true),
   dumpDue: z.boolean(),
   dumped: z.boolean(),
   /** The updater replaced its own binary for this run (a second mismatch is a failure, never a loop). */

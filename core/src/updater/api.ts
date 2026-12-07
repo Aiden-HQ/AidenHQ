@@ -47,7 +47,7 @@ export type ApiDeps = {
   /** Takes the updater's file lock for a run (null while an update or another updater command holds it); the run frees it when it settles. */
   lock(): Promise<(() => void) | null>;
   /** Runs the upgrade; the caller holds the lock. Resolves when the run settles. */
-  upgrade(m: CoreManifest, o: { sha256: string; force: boolean }): Promise<UpdaterState>;
+  upgrade(m: CoreManifest, o: { sha256: string; force: boolean; nightly?: boolean }): Promise<UpdaterState>;
   /** Looks for a newer verified release and remembers it for `status`. */
   check(): Promise<Available | null>;
   available(): Available | null;
@@ -139,7 +139,7 @@ export function createApi(d: ApiDeps) {
     if (!release) return refuse(409, "busy", { why: "an update or another updater command is running" });
     const started = Date.now();
     const run = d
-      .upgrade(target.manifest, { sha256: target.sha256, force: body.data.force === true })
+      .upgrade(target.manifest, { sha256: target.sha256, force: body.data.force === true, nightly: body.data.nightly !== false })
       .then((end) => {
         lastRun = { phases: { ...phaseAt, total: Math.round((Date.now() - started) / 1000) }, ...(end.phase === "failed" || end.phase === "failed_forward" || end.phase === "failed_hard" ? { error: end.why } : {}) };
       })

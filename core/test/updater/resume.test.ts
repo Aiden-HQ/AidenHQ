@@ -275,6 +275,26 @@ describe("the night's retry record", () => {
     expect((await w.store.alerts()).at(-1)?.text).toMatch(/The night tried it 3 times; after that Update now does/);
   });
 
+  test("a manual Update now failure never uses a nightly retry, and a failure at the cap still moves `after` on", async () => {
+    const w = setup();
+    w.host.fail.pull = "connection reset";
+    // Update now (`nightly: false`) fails at the pull: no record, so the night's three tries are still whole.
+    const now = clock();
+    await runUpgrade(w.host, w.store, TARGET, { ...opts, nightly: false, now });
+    expect(await w.store.retries()).toEqual({});
+
+    // At the cap, an older kernel's filing (no field, read as the night) still advances `after` so it is not hourly.
+    const c = setup();
+    c.host.fail.pull = "connection reset";
+    for (let i = 0; i < 3; i++) await c.store.retryFailed(TARGET.release, new Date(Date.UTC(2026, 11, 6 + i, 0)));
+    const before = (await c.store.retries())[TARGET.release]?.after;
+    const s = await runUpgrade(c.host, c.store, TARGET, { ...opts, now: () => new Date("2026-12-10T00:00:00Z") });
+    expect(s).toMatchObject({ phase: "failed", last: "pulled" });
+    const rec = (await c.store.retries())[TARGET.release];
+    expect(rec).toMatchObject({ attempts: 3, at: "2026-12-10T00:00:00.000Z", after: "2026-12-10T18:00:00.000Z" });
+    expect(rec?.after).not.toBe(before);
+  });
+
   test("a good state clears the record", async () => {
     const w = setup();
     await w.store.retryFailed(TARGET.release, new Date("2026-12-06T00:00:00Z"));
