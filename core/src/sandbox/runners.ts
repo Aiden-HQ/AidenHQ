@@ -98,11 +98,11 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
   };
 
   // One alert per org per outage (its slots fail together), filed again until the append lands; cleared when the org's runners are healthy.
-  // Its id carries the day the outage began, not a timer: a restarted kernel files the same id (an event with that source id is kept once).
+  // Its id carries when the outage began, so a later outage is a new alert; a kernel restarted mid-outage files it once more (a duplicate task is cheaper than a dropped outage).
   const alerts = new Map<string, { id: string; filed: boolean }>();
   const alertOrg = async (org: string, since: number, detail: string) => {
     const key = org.toLowerCase();
-    const a = alerts.get(key) ?? { id: `ci-runners-${key}-${new Date(since).toISOString().slice(0, 10)}`, filed: false };
+    const a = alerts.get(key) ?? { id: `ci-runners-${key}-${since}`, filed: false };
     alerts.set(key, a);
     if (a.filed) return;
     try {
