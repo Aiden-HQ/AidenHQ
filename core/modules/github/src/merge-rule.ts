@@ -42,6 +42,8 @@ export const MergeState = z.looseObject({
   repository: z
     .looseObject({
       defaultBranchRef: z.looseObject({ name: z.string() }).nullish(),
+      // The default branch's merge queue, when its rules require one.
+      mergeQueue: z.looseObject({ id: z.string() }).nullish(),
       squashMergeAllowed: z.boolean().optional(),
       mergeCommitAllowed: z.boolean().optional(),
       rebaseMergeAllowed: z.boolean().optional(),
@@ -54,6 +56,7 @@ export const MergeState = z.looseObject({
           headRefName: z.string().optional(),
           headRefOid: z.string(),
           baseRefName: z.string(),
+          isInMergeQueue: z.boolean().optional(),
           mergeStateStatus: z.string().nullish(),
           reviewDecision: z.string().nullish(),
           mergeCommit: z.looseObject({ oid: z.string(), message: z.string() }).nullish(),
@@ -153,17 +156,33 @@ function mergeMethod(s: MergeState): "squash" | "merge" | "rebase" | undefined {
   return undefined;
 }
 
-type Decision = { do: "merge"; method: "squash" | "merge" | "rebase" } | { do: "done" | "wait" | "fail"; why: string };
+/**
+ * How the PR's base branch merges, read from GitHub beside the merge state. `queue`: the base's rules require its merge
+ * queue, so the queue (GitHub's async merge API) is the only way in. `parent`: for a PR on another branch, the PR whose head
+ * that branch is (a stack): still open, merged into the default branch, or neither.
+ */
+export type Path = { queue: boolean; parent?: { kind: "open" | "merged"; number: number } | { kind: "none" } };
+export type Decision =
+  | { do: "merge"; method: "squash" | "merge" | "rebase"; via: "direct" | "queue" }
+  | { do: "wait"; why: string; retarget?: string }
+  | { do: "done" | "fail"; why: string };
 
 /** The one readiness rule for a merge at `head`. `now` reads GitHub's BLOCKED as still settling just after the last check. */
-export function decide(s: MergeState, head: string, now: number, review: Review): Decision {
+export function decide(s: MergeState, head: string, now: number, review: Review, path: Path = { queue: false }): Decision {
   const pr = s.repository?.pullRequest;
   if (!pr) return { do: "fail", why: "not found on GitHub" };
   if (pr.state === "MERGED") return pr.headRefOid === head ? { do: "done", why: "already merged" } : { do: "fail", why: `merged by someone else at \`${pr.headRefOid.slice(0, 12)}\`, not the asked head` };
   if (pr.state !== "OPEN") return { do: "fail", why: "closed" };
   const def = s.repository?.defaultBranchRef?.name;
-  if (!def || pr.baseRefName !== def) return { do: "fail", why: `based on \`${pr.baseRefName}\`, not the default branch \`${def ?? "?"}\`: retarget it and ask for its merge again` };
+  if (!def || pr.baseRefName !== def) {
+    // A stack: it waits on the PR whose branch it stands on, and moves onto the default branch once that one merged there.
+    const p = path.parent;
+    if (def && p?.kind === "open") return { do: "wait", why: `stacked on #${p.number}: it waits until #${p.number} merges` };
+    if (def && p?.kind === "merged") return { do: "wait", why: `#${p.number}, the pull request it was stacked on, merged: retarget it onto \`${def}\` (pr_retarget), then bring \`${def}\` into it before it merges`, retarget: def };
+    return { do: "fail", why: `based on \`${pr.baseRefName}\`, not the default branch \`${def ?? "?"}\`: retarget it and ask for its merge again` };
+  }
   if (pr.headRefOid !== head) return { do: "fail", why: `its head moved (now \`${pr.headRefOid.slice(0, 12)}\`): ask for its merge at the new head once its checks are green` };
+  if (pr.isInMergeQueue) return { do: "wait", why: "it is in the merge queue" };
   if (pr.latestOpinionatedReviews?.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 reviews on it, so a change request can't be ruled out" };
   if (pr.reviewDecision === "CHANGES_REQUESTED" || (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "CHANGES_REQUESTED")) return { do: "fail", why: "changes are requested on it" };
   if (pr.isDraft) return { do: "fail", why: "it is a draft" };
@@ -192,12 +211,15 @@ export function decide(s: MergeState, head: string, now: number, review: Review)
     case "HAS_HOOKS":
     // Only an advisory context isn't green: every named one is, above.
     case "UNSTABLE":
-      return review === "unchecked" ? { do: "wait", why: UNCHECKED } : { do: "merge", method };
+      return review === "unchecked" ? { do: "wait", why: UNCHECKED } : { do: "merge", method, via: path.queue ? "queue" : "direct" };
     case "DIRTY":
       return { do: "fail", why: `it conflicts with \`${def}\`: merge \`${def}\` into it and ask for its merge again` };
     case "BEHIND":
       return { do: "fail", why: `it is behind \`${def}\`: merge \`${def}\` into it and ask for its merge again` };
     case "BLOCKED": {
+      // On a merge-queue branch a direct merge always reads BLOCKED and everything above passed: entering the queue is the
+      // path, and GitHub's refusal of it is its own answer.
+      if (path.queue) return review === "unchecked" ? { do: "wait", why: UNCHECKED } : { do: "merge", method, via: "queue" };
       const landed = Math.max(0, ...(rollup?.contexts.nodes ?? []).map((c) => time(c.completedAt ?? c.createdAt) ?? 0));
       if (now - landed < SETTLE_MS) return { do: "wait", why: "GitHub is still working out whether it can merge" };
       return { do: "fail", why: "GitHub won't merge it (blocked by a branch rule)" };

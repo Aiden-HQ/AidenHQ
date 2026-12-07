@@ -21,6 +21,8 @@ const SLOW = [
   { path: /^\/mcp$/, seconds: 90 },
   { path: /^\/api\/pages\//, seconds: 200 },
   { path: /^\/api\/search$/, seconds: 45 },
+  // A channel test waits for the channel's own send, which a push service may take 15 s to accept.
+  { path: /^\/api\/notify\/test$/, seconds: 90 },
   { path: /^\/(?:api\/sign-in\/oidc|auth\/oidc\/callback)$/, seconds: 45 },
   // A model sign-in's test call (90 s), a Library browse (90 s) and an install's two pinned git fetches (120 s each).
   { path: /^\/api\/connections\/[^/]+\/test$/, seconds: 100 },

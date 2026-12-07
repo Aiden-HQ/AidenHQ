@@ -278,6 +278,18 @@ describe("Home", () => {
     expect(post(sent, "/api/get-started")).toHaveLength(1);
   });
 
+  it("keeps the teammate's first look in view once its trial has started", async () => {
+    const gs = { phase: "open" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "done" as const }, { id: "reach" as const, state: "todo" as const }], model: { ready: true, state: "ready" as const }, teammate: { key: "mailer", name: "Mailer", look: "failed" as const }, reach: { set: false, transports: [] } };
+    const { el } = await mount(undefined, () => ({ ...base, getStarted: gs }));
+    const items = [...el.querySelectorAll(".gs-item")];
+    expect(items[0]?.querySelector(".gs-body")?.textContent).toBe("All set.");
+    // The status sits outside the folded body, with its link: visible while the step is closed.
+    const look = items[1]?.querySelector(".gs-look");
+    expect(look?.textContent).toBe("Mailer's first look didn't finish. Open their page to see why. Open their page");
+    expect(look?.closest("[hidden]")).toBeNull();
+    expect(look?.querySelector("a")?.getAttribute("href")).toBe("#/agents/t/mailer");
+  });
+
   it("shows Today beside Since with its events and Prep ready on the ones with prep", async () => {
     const today = { timezone: "UTC", events: [{ id: "e1", start: "2026-12-07T10:00:00Z", title: "Leadership sync", all_day: false, prep: "WOR-70" }, { id: "e2", start: "2026-12-07T14:00:00Z", title: "1:1 Priya", all_day: false }] };
     (window as unknown as { happyDOM: { setURL(u: string): void } }).happyDOM.setURL("http://localhost/");

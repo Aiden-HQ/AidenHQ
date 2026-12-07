@@ -11,7 +11,7 @@ import type { ModuleFacts, Settings, SettingsPorts } from "../settings/index.ts"
 // How times read to the owner: any module may read these, settings of its own or none.
 const TIME_CORE: readonly string[] = ["timezone", "time_format"];
 // Who the owner is: an official or local module's, never a third-party one's.
-const OWNER_CORE: readonly string[] = ["owner_name", "owner_email"];
+const OWNER_CORE: readonly string[] = ["owner_name", "owner_email", "agent_signature"];
 
 const Read = z.strictObject({ keys: z.array(z.string().min(1)).max(100) });
 // `base`: the revision the tool computed its value from, so a change made since is refused rather than overwritten.
@@ -39,13 +39,14 @@ function factsOf(m: LoadedModule): ModuleFacts {
  * The settings ports of a running module host: every loaded module's declarations, the third-party grant ceiling, and the
  * module's own `hook:validate` (a module without one validates nothing). `host` is read lazily: settings start first.
  */
-export function registrySettingsPorts(host: () => ModuleHost | undefined): SettingsPorts {
+export function registrySettingsPorts(ws: WorkspaceId, host: () => ModuleHost | undefined): SettingsPorts {
   return {
-    modules: () => [...(host()?.registry.modules.values() ?? [])].map(factsOf),
+    // The registry is one workspace's: another workspace sees no modules, and is never validated against them.
+    modules: (w) => (w === ws ? [...(host()?.registry.modules.values() ?? [])].map(factsOf) : []),
     ceilingOf,
-    validate: async (_ws, module, input) => {
+    validate: async (w, module, input) => {
       const h = host();
-      if (!h) return { ok: true };
+      if (!h || w !== ws) return { ok: true };
       const r = await h.workers.invoke(module, "hook:validate", input, 10_000);
       if (!("ok" in r)) {
         if (r.error === "no_handler") return { ok: true };

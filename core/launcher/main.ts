@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { z } from "zod";
-import { controlServer } from "./api.ts";
+import { controlServer, sweepJobs } from "./api.ts";
 import { loadConfig, type Config } from "./config.ts";
 import { boxes, docker } from "./docker.ts";
 import { boxServer } from "./forward.ts";
@@ -46,8 +46,8 @@ function followExits(cfg: Config, stopped: () => boolean) {
     const p = spawn("docker", ["events", "--filter", `label=${LABEL.sandbox}`, "--filter", "event=die", "--format", "{{json .}}"], { stdio: ["ignore", "pipe", "ignore"] });
     createInterface({ input: p.stdout }).on("line", (line) => {
       const a = Event.safeParse(JSON.parse(line)).data?.Actor.Attributes;
-      // An app's restart policy brings it back; the kernel keeps no record of it to wake.
-      if (a?.[LABEL.kind] === "app") return;
+      // An app's restart policy brings it back, and a job's caller waits on it itself: the kernel keeps no record of either to wake.
+      if (a?.[LABEL.kind] === "app" || a?.[LABEL.kind] === "job") return;
       const hint = Hint.safeParse({ id: a?.[LABEL.sandbox], gen: Number(a?.[LABEL.gen]), exitCode: a?.exitCode === undefined ? null : Number(a.exitCode) });
       if (!hint.success) return;
       fetch(`${cfg.kernelUrl}/sandbox/hint`, {
@@ -63,10 +63,12 @@ function followExits(cfg: Config, stopped: () => boolean) {
   return start();
 }
 
-// A check or build past its time limit is killed; timedOut is read back from when it finished.
+// A check, build or job past its time limit is killed (timedOut is read back from when it finished), and a job long past it removed.
 // Every app network's members rejoin after an apply recreates them.
 const sweep = async (cfg: Config) => {
-  for (const b of await boxes()) if (b.state === "running" && b.deadline !== null && b.deadline < Date.now()) await docker(["kill", b.name]);
+  const list = await boxes();
+  for (const b of list) if (b.state === "running" && b.deadline !== null && b.deadline < Date.now()) await docker(["kill", b.name]);
+  await sweepJobs(cfg.state, list, Date.now());
   await joinMembers(cfg.apps.members);
 };
 

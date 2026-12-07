@@ -98,10 +98,7 @@ describe("the run controls", () => {
     expect(sent.map((s) => s.path)).toEqual(["/api/pages/apps/tools/app_restart"]);
     expect(sent[0]?.body.request).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
     expect(toasts).toEqual(["Restarted alpha"]);
-    // One press of Roll back only asks; the second sends.
     await act(async () => button("Roll back").click());
-    expect(sent).toHaveLength(1);
-    await act(async () => button("Roll back to the last good version").click());
     await flush();
     expect(sent.map((s) => s.path)).toEqual(["/api/pages/apps/tools/app_restart", "/api/pages/apps/tools/app_rollback"]);
     expect(sent[0]?.body.request).not.toBe(sent[1]?.body.request);

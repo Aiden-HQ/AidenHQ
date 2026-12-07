@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { Cron } from "croner";
+import { NEVER, nextSlot } from "../schedule/index.ts";
 import { z } from "zod";
 import type { Engine } from "../engine/index.ts";
 import { append, lockHead, recordNotice } from "../events/index.ts";
@@ -378,6 +378,9 @@ export async function createTask(
     waiting?: WaitOn;
     // Its first input is owed but runs with the next input that spawns (a routine's standing task waits for events).
     hold?: boolean;
+    // No first input at all: the assignee is woken by the first comment or assignment that follows (a thread made for a message
+    // that may still be refused must owe nothing meanwhile).
+    quiet?: boolean;
   },
 ): Promise<TaskId> {
   if (b.effect) {
@@ -411,7 +414,7 @@ export async function createTask(
   // The number people see and the markers a source conversation finds the task by, for subscribers that map them.
   await emit(w, "task.created", { actor: b.by, task: id, body: { number: z.coerce.number().parse(rows[0]?.number), markers: [...new Set(b.markers ?? [])] } });
   if (b.waiting) await emit(w, "task.waiting_owner", { actor: b.by, task: id });
-  else if ("agent" in b.assignee) {
+  else if ("agent" in b.assignee && !b.quiet) {
     const input = { sender: b.by, authority: b.authority, body: b.input?.body ?? { kind: "assigned" } };
     await enqueue(w, { agent: b.assignee.agent, task: id, ...(b.input?.key ? { key: b.input.key } : {}), ...(b.due ? { due: b.due } : {}), ...(b.hold ? { hold: true } : {}), input });
   }
@@ -694,8 +697,8 @@ export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; b
   const t = z.object({ title: z.string(), body: z.string(), assignee_agent_id: AgentId.nullable(), schedule_id: z.string().nullable(), tools: z.array(z.string()).nullable(), created_authority: Authority }).parse(rows[0]);
   if (!t.assignee_agent_id) throw new Error("recur: only an agent's task repeats");
   if (t.schedule_id) return t.schedule_id;
-  const next = new Cron(b.cron, { timezone: b.tz, domAndDow: true, paused: true }).nextRun(w.now());
-  if (!next) return refuse("invalid", "that schedule never runs");
+  const next = nextSlot(b.cron, b.tz, w.now());
+  if (next.getTime() === NEVER.getTime()) return refuse("invalid", "that schedule never runs");
   const made = await w.tx.query(
     "insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, $3, $4, $5, $6) returning id",
     [w.ws, t.assignee_agent_id, JSON.stringify({ title: t.title, body: t.body, authority: t.created_authority, ...(t.tools ? { tools: t.tools } : {}) }), b.cron, b.tz, next],

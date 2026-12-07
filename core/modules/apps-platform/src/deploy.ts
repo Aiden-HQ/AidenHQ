@@ -1,4 +1,5 @@
 import type { HostApi } from "@aidenhq/core-sdk";
+import { LIVE_KEPT_MS } from "./builds.ts";
 
 // Deploy, restart and rollback (ported from apps-mcp deploy.ts): each is a new generation on the kernel's deploy port.
 // One operation per app runs at a time. A generation that never proves healthy within the app's grace is rolled back to
@@ -62,12 +63,19 @@ async function healthy(ctx: HostApi, name: string, before?: number, not?: string
 export async function list(ctx: HostApi): Promise<unknown> {
   const apps = await ctx.host("apps.list", {});
   if (!Array.isArray(apps)) throw new Error("apps.list answered no list");
-  return Promise.all(
+  // The Studio's build records ride along: on the app they build, and as their own entry while nothing is deployed yet (or for
+  // a new teammate). A finished build drops out a week after its last update.
+  const { rows } = await ctx.db.query("select key, body from builds where stage <> 'live' or updated_at > $1", [Date.now() - LIVE_KEPT_MS]);
+  const builds = new Map(rows.filter((r) => isMap(r.body)).map((r) => [String(r.key), r.body]));
+  const listed = await Promise.all(
     apps.filter(isMap).map(async (a) => {
       const name = String(a.name);
-      return { ...a, status: await status(ctx, name), last: (await history(ctx, name))[0] ?? null };
+      const build = builds.get(name);
+      builds.delete(name);
+      return { ...a, status: await status(ctx, name), last: (await history(ctx, name))[0] ?? null, ...(build ? { build } : {}) };
     }),
   );
+  return [...listed, ...[...builds.values()].map((build) => ({ name: isMap(build) ? build.name : "", status: null, last: null, build }))];
 }
 
 export async function show(input: unknown, ctx: HostApi): Promise<unknown> {

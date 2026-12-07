@@ -22,9 +22,10 @@ RUN bun install --frozen-lockfile --ignore-scripts --production
 FROM base
 # apt-source: debian trixie
 # bubblewrap is the sandbox of every module worker (`official` included); util-linux's prlimit (already in the base) sets its limits.
-RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap=0.12.0-1~deb13u1 \
+# git is the module host's fetch of marketplaces and pinned modules (the Library): the kernel runs it, never a module.
+RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap=0.12.0-1~deb13u1 git=1:2.47.3-0+deb13u1 \
  && rm -rf /var/lib/apt/lists/* \
- && bwrap --version | grep -q 0.12.0 && test -x /usr/bin/prlimit
+ && bwrap --version | grep -q 0.12.0 && git --version | grep -q 2.47.3 && test -x /usr/bin/prlimit
 WORKDIR /opt/aidenhq/core
 # The launcher runs `docker` against the mounted socket: the client only, pinned by digest (Docker 29.10).
 COPY --from=docker:29-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25 /usr/local/bin/docker /usr/local/bin/docker

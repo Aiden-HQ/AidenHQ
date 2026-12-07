@@ -66,7 +66,7 @@ export function moduleFacts(host: ModuleHost, codeHost: CodeHost): PublishFacts 
 }
 
 const ReviewAsk = z.strictObject({ repo: z.string().min(3).max(201), number: z.number().int().positive(), head: z.string().regex(/^[0-9a-f]{40}$/) });
-const ReviewVerdict = z.looseObject({ verdict: z.enum(["pass", "wait"]), reasons: z.array(z.looseObject({ code: z.string(), text: z.string() })) });
+const ReviewVerdict = z.looseObject({ verdict: z.enum(["pass", "wait"]), reasons: z.array(z.looseObject({ code: z.string(), text: z.string() })), open_important: z.number().int().min(0).optional(), tier: z.string().max(40).optional() });
 const PublishCheck = z.strictObject({ repo: z.string().min(3).max(201), branch: z.string().min(1).max(255).optional() });
 const MarkUntrusted = z.strictObject({ task: TaskId, why: z.string().min(1).max(500) });
 
@@ -81,6 +81,7 @@ export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId,
   const codeHost = (m: { manifest: { provides?: string[] | undefined } }) => m.manifest.provides?.includes("publish_facts") === true;
   host.registerOpNamespace("codehost", z.enum(["facts"]));
   host.registerOpNamespace("review", z.literal("gate"));
+  host.registerOpNamespace("maintained", z.literal("security_prs"));
   // Code review's verdict on a PR's head, from the module declaring `provides: [review_gate]`; none loaded (code review
   // off, or failed to load) is `{ none: true }`, which the merge rule reads as no verdict. An error or an answer out of
   // shape refuses, so the merge never reads it as a pass.
@@ -95,7 +96,8 @@ export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId,
       if (!("ok" in r)) throw new HostRefused(`${m.name} could not give its verdict: ${r.why}`);
       const v = ReviewVerdict.safeParse(r.value);
       if (!v.success) throw new HostRefused(`${m.name}'s verdict is out of shape`);
-      return { verdict: v.data.verdict, reasons: v.data.reasons.map((x) => ({ code: x.code, text: x.text })) };
+      // Its important findings still open and the head's tier, when it says them: facts for the merge's caller, never the verdict.
+      return { verdict: v.data.verdict, reasons: v.data.reasons.map((x) => ({ code: x.code, text: x.text })), ...(v.data.open_important === undefined ? {} : { open_important: v.data.open_important }), ...(v.data.tier === undefined ? {} : { tier: v.data.tier }) };
     },
     codeHost,
   );
@@ -111,6 +113,8 @@ export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId,
       const ref = call.ref;
       // A module's own write (no task) changes a repo in scope; opening a PR is always a task's.
       if (!ref) return branch === undefined ? { ok: true } : refuse("not_allowed", "a pull request is a task's work");
+      // Asked before the transaction: it may be a call to the Maintainer's worker.
+      const listed = await scope.securityPrs(repo);
       return store.tx(async (tx) => {
         const task = TaskId.parse(ref.task);
         if (branch !== undefined && !scope.platform(ref.agent)) {
@@ -119,7 +123,7 @@ export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId,
           if (!n.success) return refuse("unknown_task", "the call's task is gone");
           if (!branch.startsWith(`agent/${n.data}/`)) return refuse("branch-namespace", `\`${branch}\` isn't this task's branch: name it \`agent/${n.data}/<topic>\` and publish again`);
         }
-        return (await publishScopeRefusal(tx, ws, task, repo, scope)) ?? { ok: true };
+        return (await publishScopeRefusal(tx, ws, task, repo, scope, listed)) ?? { ok: true };
       });
     },
     codeHost,
@@ -138,4 +142,22 @@ export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId,
     },
     codeHost,
   );
+}
+
+const Maintained = z.object({ repos: z.array(z.object({ repo: z.string(), security_prs: z.boolean() })) });
+
+/**
+ * Where security fixes may open PRs: a maintained repo answers from its Maintainer entry (`security_prs`), asked live of the
+ * module declaring `provides: [security_prs]`; a repo it does not list, or no such module, is the install's own list (`base`).
+ * An answer that does not parse, or an error, says no (`false`), so unreadable settings never open a repo to security PRs.
+ */
+export function securityPrsFrom(host: ModuleHost | undefined, base: PushScope["securityPrs"]): (repo: string) => Promise<boolean | undefined> {
+  return async (repo) => {
+    const m = [...(host?.registry.modules.values() ?? [])].find((x) => x.manifest.provides?.includes("security_prs"));
+    if (!host || !m) return base(repo);
+    const r = await host.workers.invoke(m.name, "maintained:security_prs", {}, FACTS_MS);
+    const answer = "ok" in r ? Maintained.safeParse(r.value) : undefined;
+    if (!answer?.success) return false;
+    return answer.data.repos.find((x) => x.repo === repo.toLowerCase())?.security_prs ?? (await base(repo));
+  };
 }

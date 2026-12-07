@@ -174,7 +174,7 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
 
   return {
     // The workspace's one owner at first run, or a member the owner adds; each enrols an authenticator before signing in.
-    async signUp(ws: WorkspaceId, b: { email: string; name: string; password: string }, role: "owner" | "member" = "owner"): Promise<UserId | Refusal> {
+    async signUp(ws: WorkspaceId, b: { email: string; name: string; password: string }, role: "owner" | "member" = "owner", guard?: (tx: Tx) => Promise<Refusal | undefined>): Promise<UserId | Refusal> {
       const ctx = await auth.$context;
       if (!z.email().safeParse(b.email).success) return refuse("invalid_email", "that is not an email address");
       const { minPasswordLength: min, maxPasswordLength: max } = ctx.password.config;
@@ -182,6 +182,8 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       const hash = await ctx.password.hash(b.password);
       try {
         return await store.tx(async (tx) => {
+          const refused = await guard?.(tx);
+          if (refused) return refused;
           const { rows } = await tx.query("insert into core.users (workspace_id, email, name, role) values ($1, $2, $3, $4) returning id", [ws, b.email.toLowerCase(), b.name, role]);
           const id = UserId.parse(rows[0]?.id);
           await tx.query(`insert into auth.account ("accountId", "providerId", "userId", password, "updatedAt") values ($1::text, 'credential', $1::uuid, $2, now())`, [id, hash]);
@@ -229,18 +231,30 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     },
 
     // A link for one address to become a member: its holder picks their own name and password, once, within three days.
-    invite(ws: WorkspaceId, email: string, now = Date.now()): { code: string; expires: string } | Refusal {
+    // A newer link for the same address replaces the older one.
+    async invite(ws: WorkspaceId, email: string, now = Date.now()): Promise<{ code: string; expires: string } | Refusal> {
       if (!z.email().safeParse(email).success) return refuse("invalid_email", "that is not an email address");
       const until = now + INVITE_MS;
-      return { code: invites.mint({ workspace: ws, email: email.toLowerCase(), until }), expires: new Date(until).toISOString() };
+      const key = email.toLowerCase();
+      const { rows } = await store.pool.query(
+        `insert into core.invites (workspace_id, email, issued) values ($1, $2, $3)
+         on conflict (workspace_id, email) do update set issued = greatest(core.invites.issued + 1, excluded.issued) returning issued`,
+        [ws, key, now],
+      );
+      const issued = z.coerce.number().parse(rows[0]?.issued);
+      return { code: invites.mint({ workspace: ws, email: key, until, issued }), expires: new Date(until).toISOString() };
     },
 
     async acceptInvite(ws: WorkspaceId, code: string, b: { name: string; password: string }, now = Date.now()): Promise<UserId | Refusal> {
       const claim = invites.read(code);
       if (!claim || claim.workspace !== ws || claim.until < now) return refuse("invalid_invite", "this invitation is wrong or has expired");
+      // The cheap check first; the account's own transaction takes the invitation's row (a replacement updates it) and checks again.
+      const replaced = refuse("invalid_invite", "a newer invitation replaced this one: use the latest link");
+      const latest = (q: Pick<Tx, "query">, lock = "") => q.query(`select 1 from core.invites where workspace_id = $1 and email = $2 and issued = $3${lock}`, [ws, claim.email, claim.issued]);
+      if (!(await latest(store.pool)).rowCount) return replaced;
       // A spent invitation is refused before any password hashing, and the hashing shares sign-in's bound.
       if (await exists(claim.email)) return refuse("email_taken", "that email already has an account");
-      return bounded(async () => this.signUp(claim.workspace, { email: claim.email, ...b }, "member"));
+      return bounded(async () => this.signUp(claim.workspace, { email: claim.email, ...b }, "member", async (tx) => ((await latest(tx, " for share")).rowCount ? undefined : replaced)));
     },
 
     // Starts enrolment; the first signIn with a code from this authenticator confirms it. Refused once one is confirmed.
@@ -362,6 +376,15 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
         [user],
       );
       return rows.map((r) => ClientRow.parse(r)).map((r) => ({ id: r.id, client: r.client, name: r.name, lastUsed: r.last_used?.toISOString() ?? null }));
+    },
+
+    // The name an MCP client registered under (its own claim: the consent page shows it as text beside where Allow sends the browser).
+    async clientName(clientId: string): Promise<string | null> {
+      const { rows } = await store.pool.query(`select name from auth.oauth_client where "clientId" = $1`, [clientId]);
+      const name = z.string().nullable().safeParse(rows[0]?.name);
+      // Control and bidirectional-control characters would reorder what sits beside the name (joiners stay: they spell names).
+      const plain = name.success ? name.data?.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, "").trim() : undefined;
+      return plain ? plain.slice(0, 100) : null;
     },
 
     // Its tokens end at once and the client must ask again.

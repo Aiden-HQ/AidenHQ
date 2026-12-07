@@ -14,6 +14,7 @@ import {
   mountBoard,
   ownerMcp,
   pageRoutes,
+  pushRoutes,
   reachRoutes,
   PROVIDER_CONNECTIONS,
   sseRoutes,
@@ -32,17 +33,19 @@ import {
   type SetupPort,
   type SourcesPort,
   type StreamBus,
+  type WhyHit,
 } from "../board/index.ts";
 import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
-import { refuse, type WorkspaceId } from "../kinds/index.ts";
+import { refuse, type Actor, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { createStream } from "../loop/index.ts";
+import { whyNot, type WhyNot } from "../sources/index.ts";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
 import { ADDED_MODULE, KERNEL_DIGEST, libraryListings, resolveRoute, savedMarketplaces, seedKernelModule, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { EMBEDDING_MODEL } from "../models/index.ts";
 import type { Settings, SettingsPorts, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
-import { runAfterSetup, type WorkDeps } from "../work/index.ts";
+import { resync as resyncSubscription, runAfterSetup, type WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
 
 export type BoardOpts = {
@@ -80,7 +83,11 @@ type Parts = {
   ports: SettingsPorts;
   secret(name: string): string;
   modules?: ModuleHost;
-  sources?: Pick<SourcesPort, "resync">;
+  // The vault holding `vapid.json` and the notice queue, for the devices card.
+  vault?: { get(name: string): string | undefined; put(name: string, value: string): void };
+  notices?: { test(module: string): Promise<{ sent: boolean; off?: true; reason?: string }> };
+  // The source runner's resync (absent where no runner runs) and the consumer's replay; the rest of `SourcesPort` is built here from the store.
+  sources?: { resync?: SourcesPort["resync"]; replay: (ws: WorkspaceId, subscription: string, position: bigint, by: Actor) => Promise<void | Refusal> };
   // The apps gate's app sessions, for the owner MCP's `app_session`.
   appSessions?: AppSessionsPort;
   // The instance repository's main, for the owner MCP's `build_guide`; absent without an instance repository.
@@ -156,6 +163,19 @@ function setupPort(m: ModuleHost, settings: Settings): SetupPort {
     },
   };
 }
+
+// A disposition as the Board's "why didn't it arrive" answers it: a scope's subject reads as its name, a subscription's as its id.
+const whyHit = (r: WhyNot): WhyHit => ({
+  outcome: r.outcome,
+  at: r.at.toISOString(),
+  scope: r.subject_kind === "source" ? r.subject : null,
+  subscription: r.subject_kind === "subscription" ? r.subject.replace(/^subscription:/, "") : null,
+  // Replay re-delivers one poisoned event; every other record is not replayable (a subscription behind retention is resynced).
+  position: r.outcome === "poison" && r.position !== null ? r.position.toString() : null,
+  detail: r.why,
+  // A replay's own receipt is a settled record, never an action.
+  resolved: r.resolved_at !== null || r.outcome === "replayed",
+});
 
 const ModRow = z.object({ name: z.string(), tier: z.enum(["official", "local", "third-party"]), enabled: z.boolean(), state: z.enum(["loaded", "refused"]), why: z.string().nullable() });
 const ConnRow = z.object({ name: z.string(), module: z.string(), status: z.enum(["connected", "needs_connect", "problem", "disabled"]), problem: z.string().nullable() });
@@ -243,7 +263,12 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
             return page ? allowedKeysOf(page, settings.catalog(ws), p.ports.modules(ws)) : undefined;
           },
         },
-        ...(p.sources ? { sources: { resync: p.sources.resync } } : {}),
+        sources: {
+          resync: p.sources?.resync ?? (async () => refuse("not_wired", "this kernel runs no source runner")),
+          whyNot: async (tx, ws, q, o) => (await whyNot(tx, ws, q, o)).map(whyHit),
+          resyncSubscription: async (tx, ws, subscription, by) => (await resyncSubscription({ ...p.work, tx, ws }, subscription, by)) ?? undefined,
+          replay: p.sources?.replay ?? (async () => refuse("not_wired", "no consumer runs in this build")),
+        },
         ...(m ? { modules: { registry: (ws: WorkspaceId) => (ws === m.registry.ws ? m.registry : undefined) } } : {}),
         ...(o.models ? { models: o.models } : {}),
       },
@@ -251,6 +276,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),
     ...pageRoutes({ store, pages, settings, modules: p.ports.modules, writes: p.writes, secrets }),
     ...appAccessRoutes({ store, origin: () => origin }),
+    ...pushRoutes({ store, ...(p.vault ? { vault: p.vault } : {}), ...(p.notices ? { notices: p.notices } : {}) }),
     ...reachRoutes({
       store,
       pages,

@@ -1,0 +1,160 @@
+# Ported from modules/design/module.yaml (phase 3b Task 7). The Node service is gone: runs and evidence live in mod_design, a pass
+# is a keyed task for the UI Reviewer filed by the subscriber below, and the box-side job tools (login, app-session) are phase 6's
+# code_session. One pass runs per app at a time (a unique slot).
+protocol: 2
+name: design
+title: Design
+description: "A designer for your agents' work: mockups the Engineer builds from, design advice, and a reviewer who checks pull requests and apps against the design system."
+requires:
+  - board
+connections:
+  design:
+    transport:
+      kind: worker
+    returns: untrusted
+    tools:
+      read:
+        - design_runs
+        - design_run
+        - design_image
+        - design_apps
+        - design_overview
+      write:
+        - design_run_start
+        - design_evidence_put
+        - design_run_finish
+        - design_issue_note
+        - design_pass_start
+        - design_configure
+        - design_pass_stop
+      destructive: []
+      app:
+        - design_runs
+        - design_run
+        - design_image
+        - design_apps
+        - design_overview
+    sends:
+      design_run_start:
+        none: records a run in Design's own store; nothing leaves the workspace
+      design_pass_start:
+        none: asks for a pass of a configured app; the task it files stays in the workspace
+      design_evidence_put:
+        none: stores a run's evidence files in Design's own store; nothing leaves the workspace
+      design_run_finish:
+        none: records a run's report in Design's own store; nothing leaves the workspace
+      design_issue_note:
+        none: remembers an issue number in Design's own store; nothing leaves the workspace
+      design_configure:
+        none: proposes the apps list for the owner's Save; nothing is sent
+      design_pass_stop:
+        none: frees an app's pass in Design's own store; nothing leaves the workspace
+secrets:
+  ui_logins:
+    # Released only to a UI review pass's box by code_session (phase 6): the kernel sends it to no host, so the placeholder host is never reached.
+    header: x-ui-login
+    hosts:
+      - ui-login.invalid
+    shape:
+      fields:
+        - { name: login_url, pattern: '^https?://\S+$', maxLength: 500 }
+        - { name: username, maxLength: 200 }
+        - { name: password, maxLength: 500 }
+settings:
+  ui_testing:
+    title: Apps the UI Reviewer tests
+    type: object
+    default:
+      apps: []
+migrations: true
+events:
+  kinds:
+    - design.pass
+worker:
+  entry: src/worker.ts
+agents:
+  ui-designer:
+    name: UI/UX Designer
+    title: Mockups, design advice and the design system.
+    description: Mockups for new apps, screens and redesigns, design advice, app design audits and the design system.
+    model: ~deepseek/deepseek-flash-latest
+    reports_to: chief-of-staff
+    skills:
+      - apps-platform.design-system
+      - engineering.supply-chain
+      - engineering.engineering-standards
+      - engineering.write-code
+      - tasks.delegate-work
+    connections:
+      apps?:
+        - app_list
+        - app_status
+        - app_view
+        - app_check
+        - web_view
+        - app_build_update
+      github?:
+        - github_whoami
+        - github_issue_read
+        - github_search_issues
+    max_parallel: 2
+    effort: high
+  ui-reviewer:
+    name: UI Reviewer
+    title: A professional product designer who reviews running apps, on request.
+    description: "A professional product designer you ask to review an app or a pull request: design improvements ranked by impact, each shown as a rendered before|after when a fix can be proven, plus the bugs the checks confirm. Runs only on request."
+    model: role:advisor
+    reports_to: chief-of-staff
+    skills:
+      - design.ui-review
+      - apps-platform.design-system
+      - engineering.engineering-standards
+      - engineering.write-code
+      - tasks.delegate-work
+    connections:
+      apps?:
+        - app_list
+        - app_status
+        - app_view
+        - app_check
+        - web_view
+      design:
+        - design_run_start
+        - design_evidence_put
+        - design_run_finish
+        - design_runs
+        - design_run
+        - design_image
+        - design_apps
+        - design_pass_start
+        - design_issue_note
+      github?:
+        - github_whoami
+        - github_issue_read
+        - github_search_issues
+        - github_issue_comment
+        - github_issue_create
+        - github_issue_update
+    max_parallel: 2
+    effort: medium
+# The subscribers read another module's GitHub events as the UI Reviewer (its github_issue_read grant).
+calls:
+  as: ui-reviewer
+# The handlers match each event against settings.ui_testing themselves: a resource filter naming a setting is not bound by the runtime yet.
+subscribes:
+  apps:
+    handler: on_apps
+    filter:
+      kind:
+        - app.deployed
+  github?:
+    handler: on_github
+    filter:
+      kind:
+        - push
+  # The owner's or an agent's request for a pass (design_pass_start) files its task here, as a deploy's does.
+  design:
+    handler: on_pass
+    filter:
+      kind:
+        - design.pass

@@ -19,7 +19,7 @@ const CSP =
 const HTML = "<!doctype html><title>kit</title><script>parent.postMessage({},'*')</script>";
 const SENTINEL = "-----BEGIN SENTINEL KEY 7f3a9c-----";
 const owner = { email: "owner@example.com", name: "Owner", password: "correct horse battery" };
-const proposalOf = (changes: unknown[]) => ({ content: [], structuredContent: { _aidenhq: { settings_change: changes } } });
+const proposalOf = (changes: unknown[]) => ({ _aidenhq: { settings_change: changes } });
 
 const page = (id: string, o: Partial<PageDecl> = {}): PageDecl => ({ id, title: id, icon: "list", order: 10, module: id, connection: id, view: `ui://${id}/page`, tools: [], ...o });
 const KIT = page("kit", {

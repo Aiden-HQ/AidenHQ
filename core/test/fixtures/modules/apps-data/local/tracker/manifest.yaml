@@ -1,0 +1,57 @@
+protocol: 2
+name: tracker
+title: Tracker
+description: A local module with a shared app that has an API, reads, actions and a source, a second app of another owner, and the agents around them.
+agents:
+  tracker-bot:
+    name: Tracker bot
+    description: Owns the tracker app.
+    connections:
+      apps: [app_query, app_api, app_request_reply, app_requests, app_roles, app_role_set, app_build_update, warehouse_query, source_new, source_ack]
+  reader-bot:
+    name: Reader bot
+    description: Reads any app, owns none.
+    connections:
+      apps: [app_query, app_api, source_new, source_ack, warehouse_query, app_request_reply, app_requests, app_roles]
+  scoped-bot:
+    name: Scoped bot
+    description: A caller held to one exact route.
+    connections:
+      apps: [app_api, app_query]
+  librarian-bot:
+    name: Librarian bot
+    description: Decides identity links.
+    connections:
+      apps: [person_identity_decide, warehouse_query]
+  ledger-bot:
+    name: Ledger bot
+    description: Owns the ledger app.
+    connections:
+      apps: [app_query, app_run_request]
+  architect:
+    name: Architect
+    description: Writes a teammate's build record.
+    connections:
+      apps: [app_build_update]
+apps:
+  - name: tracker
+    description: A shared tracker with an agent API, reads and actions, over one source.
+    owner: tracker-bot
+    own_repo: example-org/tracker
+    port: 8081
+    health: { url: "http://app:8080/health" }
+    database: warehouse
+    sources: [test]
+    calls: { apps: [warehouse_query] }
+    api:
+      callers: [tracker-bot, { agent: scoped-bot, paths: ["POST /api/agent/items/{id}/close"] }]
+      paths: [/api/agent]
+      member_paths: [/api/public]
+      reads: [/api/read]
+    actions:
+      - { name: close_item, inputs: [id], does: "Closes one item." }
+  - name: ledger
+    description: A second app with no API.
+    owner: ledger-bot
+    port: 8090
+    health: { url: "http://app:8090/health" }
