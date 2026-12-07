@@ -63,6 +63,7 @@ export function createAuth(o: {
   let state: "idle" | "connecting" | "pairing" | "connected" = "idle";
   let since = new Date(now()).toISOString();
   let qr: string | undefined;
+  let linking = false; // paired, and the account not read yet: the link is still pending
   let phoneCode: { code: string; until: number } | undefined;
   let attempt: { started: number; cancelled?: boolean } | undefined;
   // The account this store holds (to notice another linking), and the account the current client has itself named: a write bound to an
@@ -109,6 +110,7 @@ export function createAuth(o: {
       case "paired":
       case "connected": {
         if (e.event === "paired") {
+          linking = true;
           attempt = undefined;
           qr = undefined;
           store.setKv("halt", "");
@@ -117,6 +119,7 @@ export function createAuth(o: {
         me = undefined;
         // ignore: a failed read reads as none
         const who = await c?.call<{ jid: string; lid?: string; phone?: string; push_name?: string }>("me").catch(() => undefined);
+        linking = false;
         if (client !== c) return; // cancelled, replaced or halted while we asked
         if (who?.jid) {
           // Another account than the one this store holds: nothing of the old one stays readable or sendable.
@@ -206,6 +209,7 @@ export function createAuth(o: {
 
     deviceState() {
       if (state === "connected" && !haltReason()) return { state: "ok" };
+      if (linking) return { state: "pending" };
       if (!attempt) return { state: "idle" };
       if (attempt.cancelled) return { state: "cancelled" };
       if (now() - attempt.started > ATTEMPT_MS) return { state: "expired", detail: "The sign-in took too long: press Connect again." };
@@ -251,13 +255,18 @@ export function createAuth(o: {
     },
 
     async disconnect() {
-      ours = true;
       const c = client;
-      client = undefined;
       if (c) {
-        await c.call("logout").catch((err) => log.warn({ err: String(err).slice(0, 200) }, "logout failed; the link may stay in WhatsApp's Linked devices"));
-        await c.close();
+        // A link WhatsApp already ended (halted) has nothing to log out; otherwise a failed logout keeps the session, so the owner can try again.
+        const out = haltReason() ? undefined : await c.call("logout").then(() => undefined, (err: unknown) => err);
+        if (out) {
+          log.warn({ err: String(out).slice(0, 200) }, "logout failed; the session is kept for another try");
+          throw new AuthInputError("WhatsApp couldn't be reached to unlink this device: try again in a moment.");
+        }
       }
+      ours = true;
+      client = undefined;
+      await c?.close();
       rmSync(`${o.dataDir}/wa`, { recursive: true, force: true });
       store.tx(() => {
         for (const t of ACCOUNT_TABLES) store.db.exec(`DELETE FROM ${t}`);
