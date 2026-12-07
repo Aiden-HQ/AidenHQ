@@ -86,6 +86,19 @@ test("a call that arrives with no arguments for a tool that needs some is answer
   expect(sent[1]?.headers.get("x-session-id")).toStartWith(`aidenhq:${agent}:`);
 });
 
+test("the same read made again and again moves the run to a fresh routing session", async () => {
+  w = await loopWorld({ reads: () => ({ kind: "ok", result: "same" }) });
+  const agent = await w.agent("a");
+  await w.tool(agent, "slack", "read");
+  const again = (id: string) => ({ events: calls(fnCall(id, "slack__read", "{}")) });
+  w.or.reply(again("r1"), again("r2"), again("r3"), { events: answer("done") });
+  await w.settled(await w.task(agent));
+  const sessions = w.or.requests.filter((r) => r.path === "/responses").map((r) => r.headers.get("x-session-id"));
+  // Three identical reads ran on the agent's session; the call after the third goes out on a fresh one.
+  expect(sessions.slice(0, 3)).toEqual([`aidenhq:${agent}`, `aidenhq:${agent}`, `aidenhq:${agent}`]);
+  expect(sessions[3]).toStartWith(`aidenhq:${agent}:`);
+});
+
 test("a run that closes its task with a note and ends with a reply posts the reply once", async () => {
   w = await loopWorld();
   const agent = await w.agent("a");
