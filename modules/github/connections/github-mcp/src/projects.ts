@@ -84,8 +84,9 @@ export function issueLink(repo: string, a: Report & { comments_on?: string }, te
   // A link can only ever open a new issue: prefilling one for a comments_on report would fork the follow-up it names.
   if (a.comments_on) throw new Error("comments_on needs GitHub connected: a prefilled link can only open a new issue, never comment on an existing one; with GitHub connected, github_product_issue files it there");
   const title = scrubText(a.title, terms);
-  const full = scrubText(`${reportBody(a)}\n\nFingerprint: ${normaliseFingerprint(a.fingerprint)}`, terms);
-  const hits = scrubProblems(`${title}\n${full}`, terms);
+  const marker = `\n\nFingerprint: ${normaliseFingerprint(a.fingerprint)}`;
+  const full = scrubText(reportBody(a), terms) + marker;
+  const hits = scrubProblems(`${a.fingerprint}\n${title}\n${full}`, terms);
   if (hits.length) throw new Error(`owner data can't go into a public issue; redact these and try again: ${hits.join("; ")}`);
   const link = (body: string) => `https://github.com/${repo}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
   if (link(full).length <= MAX_LINK) return { url: link(full), trimmed: false };
@@ -110,8 +111,11 @@ export function upstreamReport(
   const hex = (s: string) => (/^[0-9a-f]{12}$/.test(s) ? s : "unknown");
   const fingerprint = normaliseFingerprint(a.fingerprint);
   const title = scrubText(a.title, terms);
-  const body = scrubText(`${reportBody(a)}\n\nOrigin: instance=${hex(origin.instance)} agent=${hex(origin.agent)}`, terms);
-  const hits = scrubProblems([fingerprint, title, body].join("\n"), terms);
+  // The report's own text is scrubbed before the origin is appended: a key block the scrub rewrites runs to the end of the
+  // text it is given, and must not take the origin and the marker later reports dedupe on with it.
+  const body = `${scrubText(reportBody(a), terms)}\n\nOrigin: instance=${hex(origin.instance)} agent=${hex(origin.agent)}`;
+  // The raw fingerprint too: normalising `product-bug:192.168.1.10-unreachable` would hide the address from the IP check.
+  const hits = scrubProblems([a.fingerprint, fingerprint, title, body].join("\n"), terms);
   if (hits.length) throw new Error(`owner data can't go into a public issue; redact these and file again: ${hits.join("; ")}`);
   return { fingerprint, title, body };
 }

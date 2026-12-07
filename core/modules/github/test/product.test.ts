@@ -86,6 +86,18 @@ test("the plan opens the issue with the scrubbed title and body and the normalis
   expect(req?.body.body).toContain("\n\nproduct-bug:runner-rebase-asks");
 });
 
+test("a private key in the report cannot swallow the origin and the fingerprint marker", async () => {
+  // A key written so the rewrite misses it runs to the end of the text it is given; the report's own text is scrubbed
+  // first, so the origin and the marker survive and a later report dedupes here.
+  const key = "-----BEGIN RSA\u200bPRIVATE KEY-----\nMIIE";
+  const body = `${key}\n\nSent by assistant`;
+  await expect(issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body, evidence: EVIDENCE }, ctxOf(), false)).rejects.toThrow(/private key/);
+});
+
+test("the raw fingerprint is privacy-checked too, so an address it holds is not hidden by normalisation", async () => {
+  await expect(issue.args!({ fingerprint: "product-bug:192.168.1.10-unreachable", title: "Boot loop", body: "The kernel restarts.", evidence: EVIDENCE }, ctxOf(), false)).rejects.toThrow(/IP address/);
+});
+
 test("the privacy check still refuses, after scrubbing, content the rewrite cannot reach", async () => {
   // A private key written with a zero-width space inside its header is not matched by the rewrite, so it still refuses.
   const key = "-----BEGIN RSA\u200bPRIVATE KEY-----\nMIIE\n-----END RSA\u200bPRIVATE KEY-----";

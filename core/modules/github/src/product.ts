@@ -137,7 +137,7 @@ function issueLink(repo: string, a: Report, terms: string[]): { url: string; tri
   const marker = `\n\nFingerprint: ${normaliseFingerprint(a.fingerprint)}`;
   const report = scrubText(reportBody(a), terms);
   const full = report + marker;
-  const hits = scrubProblems(`${title}\n${full}`, terms);
+  const hits = scrubProblems(`${a.fingerprint}\n${title}\n${full}`, terms);
   if (hits.length) throw new Refused(`owner data can't go into a public issue; redact these and try again: ${hits.join("; ")}`);
   const link = (body: string) => `https://github.com/${repo}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
   if (link(full).length <= MAX_LINK) return { url: link(full), trimmed: false };
@@ -181,8 +181,12 @@ export const productWrites: Record<string, Write> = {
       const { repo, terms } = await product(ctx);
       const fingerprint = normaliseFingerprint(a.fingerprint);
       const title = scrubText(a.title, terms);
-      const body = scrubText(`${reportBody(a)}\n\nOrigin: ${await originOf(ctx)}\n\n${fingerprint}`, terms);
-      const hits = scrubProblems([fingerprint, title, body].join("\n"), terms);
+      // The report's own text is scrubbed before the origin and fingerprint are appended: a key block the scrub rewrites
+      // runs to the end of the text it is given, and must not take the marker that later reports dedupe on with it.
+      const report = scrubText(reportBody(a), terms);
+      const body = `${report}\n\nOrigin: ${await originOf(ctx)}\n\n${fingerprint}`;
+      // The raw fingerprint too: normalising `product-bug:192.168.1.10-unreachable` would hide the address from the IP check.
+      const hits = scrubProblems([a.fingerprint, fingerprint, title, body].join("\n"), terms);
       if (hits.length) throw new Refused(`owner data can't go into a public issue; redact these and file again: ${hits.join("; ")}`);
       if (a.comments_on !== undefined) commentsOnTarget(repo[0], repo[1], a.comments_on);
       return { ...a, fingerprint, title, body };

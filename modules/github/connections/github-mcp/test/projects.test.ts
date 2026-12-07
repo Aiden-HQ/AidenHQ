@@ -226,6 +226,16 @@ it("a body, evidence or title naming the instance and host files with the names 
   expect(`${out.title}\n${out.body}`).not.toMatch(/acme-internal|Alpha/i);
   expect(scrubProblems(`${out.title}\n${out.body}`, terms)).toEqual([]);
 });
+it("a private key in the report cannot swallow the origin, and the raw fingerprint is privacy-checked", () => {
+  const terms = ownerTerms("acme-internal.example", "upstream-org/product");
+  const origin = originIds("instance-origin-key-1", "fleet-ops");
+  const evidence = { module: "kernel", version: "a".repeat(40), reproduction: "1. repro", log: "boom" };
+  // An address in the raw fingerprint would be hyphenated away by normalising, so the raw form is checked too.
+  expect(() => upstreamReport({ fingerprint: "product-bug:192.168.1.10-unreachable", title: "t", body: "b", evidence }, origin, terms)).toThrow(/IP address/);
+  // A key the rewrite misses runs to the end of the text it is given; the report's own text is scrubbed first.
+  expect(() => upstreamReport({ fingerprint: "product-bug:boot-loop", title: "t", body: "-----BEGIN RSA\u200bPRIVATE KEY-----\nMIIE", evidence }, origin, terms)).toThrow(/private key/);
+});
+
 it("a credential the scrubber cannot rewrite still refuses the report with the matches", () => {
   const terms = ownerTerms("acme-internal.example", "upstream-org/product");
   const evidence = { module: "kernel", version: "a".repeat(40), reproduction: "1. repro", log: "boom" };
