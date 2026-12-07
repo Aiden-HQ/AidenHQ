@@ -228,7 +228,7 @@ const SettingScalar = z.union([z.string(), z.number(), z.boolean()]);
 export const SettingDecl = z.strictObject({
   title: z.string().min(1),
   doc: z.string().optional(),
-  type: z.enum(["string", "number", "boolean", "url", "object", "array"]).optional(),
+  type: z.enum(["string", "number", "boolean", "url", "timezone", "object", "array"]).optional(),
   default: z.unknown().optional(),
   values: z.array(SettingScalar).optional(),
   pattern: Regex.optional(),

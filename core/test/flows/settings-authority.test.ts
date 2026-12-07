@@ -69,7 +69,7 @@ test("agent plain change applies through change_settings", async () => {
   expect((await x.q("select state from core.writes where task_id = $1", [task]))[0].state).toBe("delivered");
 });
 
-test("agent grant widening waits for review", async () => {
+test("agent grant widening goes to the AI reviewer, not the owner", async () => {
   const { x, box } = await open();
   const agent = await agentWith(x);
   await x.tool("chat", "send");
@@ -78,11 +78,12 @@ test("agent grant widening waits for review", async () => {
   await x.settled(plain.task);
   expect(plain.results[0]).toMatchObject({ kind: "refused", code: "needs_change_authority" });
 
+  // The reviewer reads it and its approve applies it: no owner decision.
   const auth = await call(x, agent, "change_authority", widen);
-  const dec = await pendingDecision(x, auth.task);
-  expect(await x.q("select * from core.grants where connection = 'chat'")).toEqual([]);
-  await decide(x, dec);
   await x.settled(auth.task);
+  expect(auth.results[0]).toMatchObject({ kind: "ok" });
+  expect(box.seen).toHaveLength(1);
+  expect(await x.q("select * from core.decisions")).toEqual([]);
   expect((await x.q("select tool from core.grants where connection = 'chat'")).map((r) => r.tool)).toEqual(["send"]);
 
   // A reviewer reject is final.
@@ -138,7 +139,7 @@ test("classify follows the table", () => {
     ["own rules", { subject: SUBJECT.agent("rules"), before: null, after: "x", dropsSafeguard: false, selfAgent: me }, "plain"],
     ["another's rules", { subject: SUBJECT.agent("rules", other), before: null, after: "x", dropsSafeguard: false, selfAgent: me }, "authority"],
     ["another's handbook", { subject: SUBJECT.agent("handbook", other), before: "", after: "x", dropsSafeguard: false, selfAgent: me }, "authority"],
-    ["grant adds", { subject: grant, before: ["a"], after: ["a", "b"], dropsSafeguard: false }, "owner_only"],
+    ["grant adds", { subject: grant, before: ["a"], after: ["a", "b"], dropsSafeguard: false }, "authority"],
     ["grant removes", { subject: grant, before: ["a", "b"], after: ["a"], dropsSafeguard: false }, "plain"],
     ["official on", { subject: mod, before: { on: false }, after: { on: true }, tier: "official", dropsSafeguard: false }, "authority"],
     ["third-party on", { subject: mod, before: { on: false }, after: { on: true, source: pin("a") }, tier: "third-party", dropsSafeguard: false }, "owner_only"],
@@ -254,7 +255,6 @@ test("the owner undoes an agent's grant widening at once", async () => {
   const agent = await agentWith(x);
   await x.tool("chat", "send");
   const { task } = await call(x, agent, "change_authority", { changes: [{ subject: { kind: "grant", agent, connection: "chat" }, value: ["send"], base: 0 }] });
-  await decide(x, await pendingDecision(x, task));
   await x.settled(task);
   const [rev] = await x.q("select id from core.revisions");
   expect(await x.s.undo(x.ws, rev.id, x.ownerId)).toMatchObject({ rev: { [`grant:${agent}:chat`]: 2 } });

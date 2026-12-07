@@ -298,7 +298,7 @@ const Scalar = z.union([z.string(), z.number(), z.boolean()]);
 export const SettingDeclWire = z.object({
   title: z.string(),
   doc: z.string().optional(),
-  type: z.enum(["string", "number", "boolean", "url", "object", "array"]).optional(),
+  type: z.enum(["string", "number", "boolean", "url", "timezone", "object", "array"]).optional(),
   default: z.unknown().optional(),
   values: z.array(Scalar).optional(),
   pattern: z.string().optional(),

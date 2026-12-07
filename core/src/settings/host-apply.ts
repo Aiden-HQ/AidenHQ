@@ -1,26 +1,13 @@
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
-import { Actor, Authority, WorkspaceId, type ModuleServiceSpec } from "../kinds/index.ts";
+import { Actor, Authority, HostConfig, HostResult, WorkspaceId } from "../kinds/index.ts";
 import { moduleServices } from "../modhost/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { SettingsPorts } from "./kinds.ts";
-import { ctxOf, HOST_KEYS, hostSubject, save } from "./revisions.ts";
+import { ctxOf, HOST_KEYS, hostSubject, lockSubjects, save } from "./revisions.ts";
 import { Subject } from "./decide.ts";
 
-export type HostConfig = {
-  revision: string;
-  auto_update: unknown;
-  timezone: unknown;
-  exposure: unknown;
-  domain?: unknown;
-  board_hostname?: unknown;
-  deadman_url?: unknown;
-  // Official modules' foreign runtimes on (the release's `foreign`), by module name.
-  foreign_enabled: string[];
-  // Local and third-party modules' own containers, placed by the updater (phase 3b Task 10).
-  module_services: ModuleServiceSpec[];
-};
-export type HostResult = { revision: string; state: "applied" | "failed"; detail?: string };
+export { HostConfig, HostResult };
 /** Phase 7's updater client: the kernel pushes; the updater never calls the kernel. */
 export type UpdaterClient = { config(body: HostConfig): Promise<HostResult>; status(): Promise<{ config?: HostResult }> };
 
@@ -90,7 +77,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     // A module's own service reads only settings the catalog gives that module, as of r.
     const services = await moduleServices(tx, ws, own, async (module, key) => (ctx.catalog.decl(key)?.module === module ? asOf(key) : undefined));
     const opt = (k: string) => (out[k] === null || out[k] === undefined ? {} : { [k]: out[k] });
-    return { revision: r.id, auto_update: out.auto_update, timezone: out.timezone, exposure: out.exposure, ...opt("domain"), ...opt("board_hostname"), ...opt("deadman_url"), foreign_enabled: foreign, module_services: services };
+    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure ?? null, ...opt("domain"), ...opt("board_hostname"), ...opt("deadman_url"), foreign_enabled: foreign, module_services: services });
   }
 
   // What the host last ran for a subject: its latest change applied before r, else its value before the first change.
@@ -120,7 +107,11 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       let current = false;
       if (!rollback) {
         const changes = [];
-        for (const c of await changesOf(tx, ws, r.id)) changes.push({ subject: c.subject, value: await lastApplied(tx, ws, c.subject_key, r.seq), base: c.rev });
+        // Only the subjects this revision still holds: one a newer save changed stands, and the rest still roll back. Locked
+        // first, in the one order every save takes, so no save moves one between this check and the rollback.
+        const held = await changesOf(tx, ws, r.id);
+        const locks = await lockSubjects(tx, ws, held.map((c) => c.subject));
+        for (const c of held) if (locks.get(c.subject_key)?.rev === c.rev) changes.push({ subject: c.subject, value: await lastApplied(tx, ws, c.subject_key, r.seq), base: c.rev });
         const u = changes.length ? await save(tx, ws, { changes, by: { kind: "system" }, authority: r.authority, via: "updater" }, ctxOf(ws, ports, now()), { undoes: r.id }) : undefined;
         current = u !== undefined && !("kind" in u);
       }
@@ -155,7 +146,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     const pendingRows = async () => (await store.pool.query("select workspace_id, id, seq, by, authority, via, undoes from core.revisions where host_state = 'pending' order by seq")).rows.map((r) => Pending.parse(r));
     // A kernel that restarted mid-push reconciles from the last config the updater finished, before pushing again.
     const st = await updater.status();
-    const done = st.config;
+    const done = st.config ? HostResult.safeParse(st.config).data : undefined;
     if (done) {
       const r = (await pendingRows()).find((p) => p.id === done.revision);
       if (r) await settle(r, done);
@@ -180,7 +171,13 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       });
       if (superseded) continue;
       const b = await store.tx((tx) => body(tx, r));
-      await settle(r, await updater.config(b));
+      // Only an answer for this revision settles it; anything else leaves it pending for the next pass's status check.
+      const res = HostResult.safeParse(await updater.config(b));
+      if (!res.success || res.data.revision !== r.id) {
+        console.error(`settings: the updater answered ${res.success ? `for revision ${res.data.revision}` : "malformed"} while applying ${r.id}; it stays pending`);
+        return;
+      }
+      await settle(r, res.data);
     }
   }
 
