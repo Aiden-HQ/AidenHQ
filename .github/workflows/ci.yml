@@ -649,7 +649,7 @@ jobs:
           echo "::error::this fork PR changes the AI reviewer's code (REVIEWER_CODE): push its branch to this repo so reviewer-eval runs"
           exit 1
 
-  # A red nightly (or any red full run of main) is loud: one open issue titled "Nightly CI failed" collects the failures.
+  # A red nightly (or any red full run of main) is loud: one open issue labelled nightly-ci collects the failures.
   nightly-alert:
     if: ${{ always() && github.event_name == 'schedule' && needs.ci-required.result == 'failure' }}
     needs: [ci-required]
@@ -663,6 +663,7 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          n=$(gh issue list -R "$REPO" --state open --search 'in:title "Nightly CI failed"' --json number --jq '.[0].number // empty')
+          gh label create nightly-ci -R "$REPO" --color B60205 2>/dev/null || true
+          n=$(gh issue list -R "$REPO" --state open --label nightly-ci --json number --jq '.[0].number // empty')
           if [ -n "$n" ]; then gh issue comment "$n" -R "$REPO" --body "Failed again: $RUN_URL"
-          else gh issue create -R "$REPO" --title "Nightly CI failed" --body "The nightly full CI run failed: $RUN_URL"; fi
+          else gh issue create -R "$REPO" -t "Nightly CI failed" -l nightly-ci --body "The nightly full CI run failed: $RUN_URL"; fi
