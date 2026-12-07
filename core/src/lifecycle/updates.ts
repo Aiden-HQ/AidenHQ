@@ -37,8 +37,12 @@ export function ownerNotice(store: Store, ws: WorkspaceId): OwnerNotice {
 /** A stopped service as the kernel's own event, once per episode (its source id is the alert's): monitoring files the task. */
 function hostAlert(store: Store, ws: WorkspaceId, now: () => Date) {
   return {
-    async alert(id: string, text: string, core: boolean) {
-      await store.tx((tx) => append(tx, ws, { source: "core", sourceId: `host.alert:${id}`, kind: "host.alert", actor: { kind: "system" }, body: { id, text, severity: core ? "critical" : "warning", at: now().toISOString() } }));
+    /** Answers whether a module subscribes to it (monitoring on): with none, nobody files the task and the owner is told instead. */
+    async alert(id: string, text: string, core: boolean): Promise<boolean> {
+      return store.tx(async (tx) => {
+        await append(tx, ws, { source: "core", sourceId: `host.alert:${id}`, kind: "host.alert", actor: { kind: "system" }, body: { id, text, severity: core ? "critical" : "warning", at: now().toISOString() } });
+        return (await tx.query(`select 1 from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and state = 'active' and filter->>'connection' = 'core' and filter->'kind' @> '"host.alert"'::jsonb limit 1`, [ws])).rowCount === 1;
+      });
     },
   };
 }

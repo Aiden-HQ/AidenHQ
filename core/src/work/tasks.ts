@@ -244,9 +244,6 @@ export async function resumeWait(w: Pick<W, "tx" | "ws" | "engine">, wait: strin
 async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor, due?: Date, hold?: boolean) {
   switch (fx.kind) {
     case "enqueue":
-      // A task handed over with nothing asked of its agent starts nothing: it is greeted once instead. (The note an assignment carries is
-      // a request: the Board's assign holds the input, and its note follows in the same transaction.)
-      if (fx.needsRequest && !hold && (await greetEmpty(w, task, { tell: false }))) return;
       await enqueue(w, { agent: fx.agent, task, input: fx.input, ...(fx.comment ? { comment: fx.comment } : {}), ...(due ? { due } : {}), ...(hold ? { hold } : {}) });
       return;
     case "redirect": {
@@ -448,7 +445,7 @@ export async function createTask(
   else if ("agent" in assignee && !b.quiet) {
     const input = { sender: b.by, authority: b.authority, body: b.input?.body ?? { kind: "assigned" } };
     // A person's or an agent's task with no request in it starts nothing; its asker is told once (greetEmpty).
-    const greeted = b.needsRequest === true && !b.input && !b.hold && !b.chat && (await greetEmpty(w, id, { tell: true }));
+    const greeted = b.needsRequest === true && !b.input && !b.hold && !b.chat && (await greetEmpty(w, id));
     if (!greeted) await enqueue(w, { agent: assignee.agent, task: id, ...(b.input?.key ? { key: b.input.key } : {}), ...(b.due ? { due: b.due } : {}), ...(b.hold ? { hold: true } : {}), input });
   }
   if (b.effect) await recordEffect(w, b.effect.key, id);
@@ -568,10 +565,15 @@ async function userRole(w: W, user: UserId) {
 }
 
 export const reopen = (w: W, task: TaskId, b: { by: Actor; authority: Authority }) => applyTask(w, task, { kind: "reopen", ...b }, b.by);
-/** `withNote`: a note follows in the same transaction (the Board's reassignment), so the assignment's input is held for it: the note is the request. `needsRequest`: an entry point handed it over (an empty task is greeted, not run). */
+/**
+ * `withNote`: a note follows in the same transaction (the Board's reassignment), so the assignment's input is held for it: the note is
+ * the request. `needsRequest`: an entry point handed it over, so an empty task is greeted (its asker told) and the input held until
+ * someone writes the request, which runs with it. The greeting comes before the assignment's own locks (task number, then event head).
+ */
 export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; authority: Authority; withNote?: boolean; needsRequest?: boolean }) {
-  const hold = b.withNote ? true : undefined;
-  const event = (to: Assignee) => ({ kind: "assign" as const, to, by: b.by, authority: b.authority, ...(b.needsRequest ? { needsRequest: true } : {}) });
+  const event = (to: Assignee) => ({ kind: "assign" as const, to, by: b.by, authority: b.authority });
+  let hold = b.withNote ? true : undefined;
+  if (!hold && b.needsRequest && "agent" in b.to && (await greetEmpty(w, task))) hold = true;
   if (!("agent" in b.to)) return applyTask(w, task, event(b.to), b.by, undefined, hold);
   // Work given to a team's address goes to one of its members.
   const t = z.object({ title: z.string(), body: z.string(), parent_id: TaskId.nullable(), chat: z.boolean() }).parse((await w.tx.query("select title, body, parent_id, chat_agent is not null as chat from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]);
@@ -651,7 +653,7 @@ const HIDDEN = /<!--[\s\S]*?-->/g;
  * writes there is the request) starts nothing: the owner's task gets one "what would you like me to do" note, and an agent's
  * task tells its asker once. Answers whether it greeted. Chats, schedules and modules' tasks are not people's or agents' own.
  */
-async function greetEmpty(w: W, task: TaskId, o: { tell: boolean }): Promise<boolean> {
+async function greetEmpty(w: W, task: TaskId): Promise<boolean> {
   const { rows } = await w.tx.query(
     `select t.number, t.title, t.body, t.created_by from core.tasks t
      where t.workspace_id = $1 and t.id = $2 and t.chat_agent is null and t.created_by->>'kind' in ('user', 'agent')
@@ -663,12 +665,11 @@ async function greetEmpty(w: W, task: TaskId, o: { tell: boolean }): Promise<boo
   const key = `greet:${task}`;
   if (!(await claimEffect(w, key, key, "greeting")).fresh) return true;
   const text = `**#${t.number} has no request:** "${t.title}" reached its agent with an empty description, so nothing has started. Write what to do as a comment on #${t.number}, or cancel it.`;
-  // `tell: false` (an assignment, which holds the event head): filing the settler's task would take the task-number lock after it.
-  const route = o.tell && t.created_by.kind === "agent" ? await requesterOf(w, task, { told: true }) : undefined;
+  const route = t.created_by.kind === "agent" ? await requesterOf(w, task, { told: true }) : undefined;
   // An agent's task tells the agent (or the settler) that asked; the owner's, and one nobody can be told of, is noted where it stands.
   if (route && route.kind !== "owner") {
-    const system: Actor = { kind: "system" };
-    await tellRequester(w, task, { key, item: key, title: `#${t.number} has no request: ${t.title}`.slice(0, 200), body: { kind: "no_request", child: task, number: t.number, text }, notice: { kind: "decision", text }, by: system, authority: await authorityFor(w, system), noticeDirectOwner: false });
+    // Sent as the agent that made the task, so the follow-up keeps the recipe scope of the run that made it.
+    await tellRequester(w, task, { key, item: key, title: `#${t.number} has no request: ${t.title}`.slice(0, 200), body: { kind: "no_request", child: task, number: t.number, text }, notice: { kind: "decision", text }, by: t.created_by, authority: await authorityFor(w, t.created_by), noticeDirectOwner: false });
   } else await notice(w, task, { body: t.created_by.kind === "agent" ? text : "Ready. What would you like me to do? (Or write it in the task description.)", by: { kind: "system" }, effectKey: `${key}:note`, item: key });
   await recordEffect(w, key, task);
   return true;

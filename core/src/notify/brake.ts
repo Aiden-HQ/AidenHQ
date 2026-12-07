@@ -8,7 +8,7 @@ import { startOfDay } from "./day.ts";
 
 export const NOTIFY_LIMIT = 5;
 /** Operator messages (an operator's session posting with the owner's key) carry this marker: they are not the owner's own words, so they never reopen the brake. */
-export const OPERATOR_MARK = "<!-- aidenhq-from:operator -->";
+const OPERATOR_MARK = "<!-- aidenhq-from:operator -->";
 
 const validZone = (tz: string): boolean => {
   try {

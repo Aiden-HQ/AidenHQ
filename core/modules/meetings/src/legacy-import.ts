@@ -111,7 +111,7 @@ export default legacyImport("meetings", async (run) => {
       const handEdited = kept !== undefined && (m.canonical_note_hash === null || sha256(kept) !== m.canonical_note_hash);
       const published = Boolean((m.canonical_note_hash || handEdited) && keyed);
       const tz = m.timezone ? String(m.timezone) : "UTC";
-      const note = handEdited && published ? kept : keyed && published
+      const note = handEdited && published ? (kept ?? null) : keyed && published
         ? renderNote(
             { title: String(m.title), start_at: String(m.start_at), end_at: String(m.end_at), timezone: tz, attendees: attendees(m).map((p) => p.name ?? p.email ?? "").filter(Boolean), html_link: m.html_link ? String(m.html_link) : null },
             keyed,
@@ -122,13 +122,13 @@ export default legacyImport("meetings", async (run) => {
       const ins = await q.query(
         `insert into meetings (id, series_id, title, start_at, end_at, timezone, attendees, html_link, extraction, note, note_hash, published_at, changed_at, note_edited)
          values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9::jsonb, $10, $11, $12, $13, $14) on conflict (id) do nothing returning rev`,
-        [id, m.calendar_series_id ?? null, m.title, m.start_at, m.end_at, m.timezone ?? null, JSON.stringify(attendees(m)), m.html_link ?? null, keyed ? JSON.stringify(keyed) : null, note, note ? sha256(note) : null, note ? done : null, String(m.updated_at), Boolean(handEdited && published)],
+        [id, m.calendar_series_id ?? null, m.title, m.start_at, m.end_at, m.timezone ?? null, JSON.stringify(attendees(m)), m.html_link ?? null, keyed ? JSON.stringify(keyed) : null, note, note !== null ? sha256(note) : null, note !== null ? done : null, String(m.updated_at), Boolean(handEdited && published)],
       );
       n("meetings", ins.rowCount);
       if (handEdited && published) n("edited_notes", ins.rowCount);
       // The publication its `meeting_published` event announces, so the actions stay readable by revision.
       const rev = ins.rows[0]?.rev;
-      if (keyed && note && rev !== undefined) {
+      if (keyed && note !== null && rev !== undefined) {
         await q.query("insert into publications (meeting_id, rev, actions, at) values ($1, $2, $3::jsonb, $4)", [id, rev, JSON.stringify(keyed.actions), done]);
         await q.query("update meetings set pub_rev = $2 where id = $1", [id, rev]);
       }

@@ -2,7 +2,9 @@
 // the state a real host would (units enabled and running, the freeze marker, the warehouse's read-only default, the vault),
 // so each test checks where the host ends, not only which calls ran.
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
 import { TARGET, h, memFs } from "./world.ts";
 
@@ -635,6 +637,28 @@ describe("legacy host commands", () => {
     await r.host.stopAllButWarehouse(rec);
     expect(r.calls.some((c) => c[0] === "systemctl" && c.includes("disable") && c.includes("aidenhq-thp.service"))).toBe(true);
     expect(r.calls.some((c) => c[1] === "update" && c.includes("--restart=no") && c.includes("c-wh"))).toBe(false);
+  });
+
+  test("the notes vault is resolved as legacy's apply does: ~, $HOME and ${HOME} are the legacy user's home, nothing else expands", async () => {
+    const home = mkdtempSync(join(tmpdir(), "legacy-home-"));
+    const root = mkdtempSync(join(tmpdir(), "legacy-root-"));
+    try {
+      mkdirSync(join(home, "vault"));
+      const exec: Exec = async (argv) => (argv[0] === "id" ? { code: 0, out: "owner\n", err: "" } : argv[0] === "getent" ? { code: 0, out: `owner:x:1000:1000::${home}:/bin/bash\n`, err: "" } : { code: 0, out: "", err: "" });
+      const notes = async (line: string) => {
+        writeFileSync(join(root, ".env"), `${line}\n`);
+        return (await legacyHost({ root, exec, sleep: async () => undefined }).mounts()).notes;
+      };
+      expect(await notes('VAULT_DIR="$HOME/vault"')).toBe(join(home, "vault"));
+      expect(await notes("VAULT_DIR=${HOME}/vault")).toBe(join(home, "vault"));
+      expect(await notes("VAULT_DIR=~/vault")).toBe(join(home, "vault"));
+      expect(await notes(`VAULT_DIR=${join(home, "vault")}`)).toBe(join(home, "vault"));
+      expect(await notes("VAULT_DIR=$OTHER/vault")).toBeNull();
+      expect(await notes("VAULT_DIR=$(whoami)")).toBeNull();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test("a dry run's read of the warehouse never starts it", async () => {

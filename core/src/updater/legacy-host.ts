@@ -223,6 +223,13 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     const dir = set.startsWith("~/") ? join(await home(), set.slice(2)) : isAbsolute(set) ? set : join(root, set);
     return join(dir, "logs");
   };
+  // As legacy's apply reads it (ops/setup.sh `vault_expand`): `~`, `$HOME` and `${HOME}` stand for the legacy user's home; the .env is
+  // never executed, so any other expansion is not resolved (the folder is then not mounted).
+  const notesVault = async (raw: string | undefined) => {
+    if (!raw) return null;
+    const dir = raw.replace(/^~(?=\/|$)/, await home()).replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, await home());
+    return !dir.includes("$") && isAbsolute(dir) && existsSync(dir) ? dir : null;
+  };
   const vaultDir = async () => {
     const env = existsSync(join(root, ".env")) ? readFileSync(join(root, ".env"), "utf8") : "";
     const set = [...env.matchAll(/^\s*AIDENHQ_SECRETS_DIR=["']?([^"'\n]+)["']?\s*$/gm)].pop()?.[1];
@@ -274,8 +281,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       const instance = set ? (isAbsolute(set) ? set : join(root, set)) : null;
       const logs = await runnerLogs();
       const linked = existsSync(join(root, "data")) ? realpathSync(join(root, "data")) : null;
-      const vault = envValue("VAULT_DIR");
-      const notes = vault && isAbsolute(vault) && existsSync(vault) ? vault : null;
+      const notes = await notesVault(envValue("VAULT_DIR"));
       return { root, uid: st.uid, gid: st.gid, instance: instance && existsSync(instance) ? instance : null, logs: existsSync(logs) ? logs : null, data: linked && linked !== join(root, "data") ? linked : null, notes };
     },
     async exposureMode() {

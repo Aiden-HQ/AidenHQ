@@ -169,14 +169,18 @@ test("a note the owner edited by hand in the vault is kept as written, and a pub
     // A note legacy adopted from the vault (it recorded no generated hash) is the owner's as well.
     mini.insert(MEETINGS_DB, "meetings", { id: "m7", calendar_provider: "google", calendar_event_id: "evt-7", title: "Adopted", start_at: at, end_at: at, attendees_json: "[]", match_status: "matched", created_at: at, updated_at: at, canonical_note_path: "Meetings/adopted.md", extraction_json: JSON.stringify(EXTRACTION) });
     writeFileSync(join(vault, "Meetings/adopted.md"), "Adopted by hand.");
+    // An owner who cleared a generated note on purpose has an empty note, which is still theirs.
+    mini.insert(MEETINGS_DB, "meetings", { id: "m8", calendar_provider: "google", calendar_event_id: "evt-8", title: "Cleared", start_at: at, end_at: at, attendees_json: "[]", match_status: "matched", created_at: at, updated_at: at, canonical_note_path: "Meetings/cleared.md", canonical_note_hash: sha(generated), extraction_json: JSON.stringify(EXTRACTION) });
+    writeFileSync(join(vault, "Meetings/cleared.md"), "");
     rmSync(to, { recursive: true, force: true });
     const copied = await stageCopy({ from: mini.root, to, now: new Date(), notesFrom: vault });
-    expect(copied.notes).toBe(2);
+    expect(copied.notes).toBe(3);
     expect(STAGED_NOTES).toBe(EDITED_NOTES);
     const run2 = await legacyInvoke(h, "meetings", to, [MEETINGS_DB, EDITED_NOTES], { tasks: { "legacy-issue-1": "42" } });
-    expect(run2).toMatchObject({ ok: true, value: { counts: { edited_notes: 2 } } });
+    expect(run2).toMatchObject({ ok: true, value: { counts: { edited_notes: 3 } } });
     const rows = await store(h, "select id, note, note_hash, note_edited from mod_meetings.meetings where published_at is not null order by id");
     expect(rows.find((r) => r.id === "evt-1")).toMatchObject({ note: edited, note_hash: sha(edited), note_edited: true });
+    expect(rows.find((r) => r.id === "evt-8")).toMatchObject({ note: "", note_hash: sha(""), note_edited: true });
     expect(rows.find((r) => r.id === "evt-7")).toMatchObject({ note: "Adopted by hand.", note_edited: true });
     expect(rows.find((r) => r.id === "evt-5")).toMatchObject({ note_edited: false });
     expect(String(rows.find((r) => r.id === "evt-5")?.note)).toContain("Budget agreed");

@@ -517,9 +517,9 @@ async function correct(input: unknown, ctx: HostApi): Promise<Dict> {
     };
     const title = fix(m.title);
     if (!replaced) refuse("that text is not in the meeting's note");
-    if (m.note_edited) refuse("the owner edited this note by hand, so it stays as they wrote it");
-    await saveNote(q, m, title, next, cfg.timezone);
-    return { meeting_id: m.id, replaced };
+    // A note the owner edited by hand keeps its text; the structured fields (the actions' owners, the title) are still corrected.
+    const state = await saveNote(q, m, title, next, cfg.timezone);
+    return { meeting_id: m.id, replaced, ...(state === "kept_user_edits" ? { note: "the note the owner edited by hand is unchanged; the stored summary, actions and title are corrected" } : {}) };
   });
 }
 
@@ -546,7 +546,7 @@ async function search(input: unknown, ctx: HostApi): Promise<Dict> {
 async function noteRead(input: unknown, ctx: HostApi): Promise<Dict> {
   const a = checked<{ meeting_id: string; offset?: number }>(input);
   const m = await meeting(ctx.db.query, a.meeting_id);
-  if (!m?.note) refuse(`meeting ${a.meeting_id} has no published note`);
+  if (m?.note === undefined) refuse(`meeting ${a.meeting_id} has no published note`);
   const offset = a.offset ?? 0;
   const chunk = m.note.slice(offset, offset + READ_PAGE);
   return { meeting_id: m.id, title: m.title, start_at: m.start_at, deleted: m.deleted, total_chars: m.note.length, next_offset: offset + chunk.length < m.note.length ? offset + chunk.length : null, notice: UNTRUSTED, content: fence(chunk, `meeting:${m.id}`) };

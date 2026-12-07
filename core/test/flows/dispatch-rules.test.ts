@@ -94,6 +94,31 @@ describe("dispatch rules (shells)", () => {
     expect(settler).toBeDefined();
   });
 
+  test("an agent's empty task the owner assigns later tells its asker, and the first comment runs it with the assignment", async () => {
+    w = await world();
+    const [maker, worker] = [await w.agent("maker"), await w.agent("worker")];
+    const parent = await w.task(maker);
+    await w.settled(parent);
+    const by = { kind: "agent" as const, agent: maker, attempt: AttemptId.parse("run") };
+    const task = await w.tx((x) => createTask(x, { title: "Later", assignee: { user: w.ownerId }, parent, by, authority: "owner" }));
+    const before = Number((await w.q("select count(*)::int as n from core.inputs where task_id = $1", [parent]))[0]?.n);
+    await w.tx((x) => assign(x, task, { to: { agent: worker }, by: w.owner, authority: "owner", needsRequest: true }));
+    expect(Number((await w.q("select count(*)::int as n from core.inputs where task_id = $1", [parent]))[0]?.n)).toBe(before + 1);
+    expect(await runs(task)).toEqual([]);
+    await w.tx((x) => comment(x, task, { body: "Do it", by: w.owner }));
+    await w.settled(task);
+  });
+
+  test("the greeting is sent as the agent that made the task, so it keeps that run's recipe scope", async () => {
+    w = await world();
+    const [maker, worker] = [await w.agent("maker"), await w.agent("worker")];
+    const parent = await w.task(maker);
+    await w.settled(parent);
+    const by = { kind: "agent" as const, agent: maker, attempt: AttemptId.parse(String((await w.attempts(parent))[0]?.id)) };
+    await w.tx((x) => createTask(x, { title: "Empty", assignee: { agent: worker }, parent, by, authority: "owner", needsRequest: true }));
+    expect((await w.q("select sender->>'agent' as agent from core.inputs where task_id = $1 and body->>'kind' = 'no_request'", [parent]))).toEqual([{ agent: maker }]);
+  });
+
   test("only the asker, an overseer or the owner start work: another agent's comment is redirected once", async () => {
     w = await world();
     const [lead, asker, worker, stranger] = [await w.agent("lead"), await w.agent("asker"), await w.agent("worker"), await w.agent("stranger")];
