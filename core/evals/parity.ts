@@ -30,7 +30,7 @@ const WORKLOADS: ParityWorkload[] = [
   { name: "intake", eval: "intake" },
   { name: "aiden", eval: "aiden" },
   { name: "coding", unavailable: "the phase 6 coding harness is not on main" },
-  { name: "review", unavailable: "no recorded review runs to replay yet: phase 8 captures them (evals/review.ts holds the pass rule)" },
+  { name: "review", unavailable: "no recorded review runs yet: phase 8 captures them" },
 ];
 
 type WorkloadResult =
