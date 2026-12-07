@@ -4,7 +4,8 @@ import { EXTRA } from "./docker.ts";
 import { canaryNetwork } from "./appnet.ts";
 import { appRunId, containerName, LABEL, PLAN_LOGIN, PRODUCT_OUT_OF_SCOPE, type LaunchSpec, type Limits } from "./protocol.ts";
 
-export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[]; baseDigest?: string };
+// `blankLabels`: labels the image carries that the app container must not (Docker Compose's), set empty.
+export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[]; baseDigest?: string; blankLabels?: string[] };
 
 export const runDir = (state: string, id: string) => join(state, "runs", id);
 // One out folder per generation, made fresh by the launcher: a later generation never sees an earlier one's files.
@@ -128,9 +129,15 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
       // The local driver rotates by default, so an app that runs for months never fills the disk with its logs.
       "--log-driver", "local",
       ...(c.hosts ?? []).flatMap((h) => ["--add-host", h]),
+      ...(c.blankLabels ?? []).flatMap((k) => ["--label", `${k}=`]),
       ...Object.entries(spec.env).flatMap(([k, x]) => ["-e", `${k}=${x}`]),
       ...v(resolv, `${secretsDir(c.state, id, gen)}:/run/secrets:ro`, ...(spec.stateful ? [`${appVolume(id)}:/data`] : [])),
+      ...(spec.readOnly ? ["--read-only"] : []), ...(spec.tmpfs ?? []).flatMap((t) => ["--tmpfs", t]),
+      ...(spec.user ? ["--user", spec.user] : []), ...(spec.workdir ? ["-w", spec.workdir] : []),
+      // docker run takes one entrypoint word; the rest go before the command (Compose's own mapping).
+      ...(spec.entrypoint ? ["--entrypoint", spec.entrypoint[0] ?? ""] : []),
       spec.image,
+      ...(spec.entrypoint ?? []).slice(1), ...(spec.command ?? []),
     ];
   }
 

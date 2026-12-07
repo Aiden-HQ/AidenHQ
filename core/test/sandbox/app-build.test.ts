@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WorkspaceId } from "../../src/kinds/index.ts";
 import { HostRefused } from "../../src/modhost/index.ts";
-import { appImages, launcherBuilds, type AppImage, type AppSource } from "../../src/runtime/index.ts";
+import { appImages, launcherBuilds, runOf, type AppImage, type AppSource } from "../../src/runtime/index.ts";
 import { codeHostFor, gitCache, launcherApps, localCodeHost } from "../../src/sandbox/index.ts";
 import { until } from "../until.ts";
 
@@ -76,7 +76,7 @@ function changeHead(): string {
 }
 
 const builds = () => launcherBuilds({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY });
-const images = () => appImages({ ws: WS, git: gitCache(mkdtempSync(join(data, "kernel-")), codeHostFor({ local: localCodeHost(join(data, "local")) })), builds: builds(), listed: (r) => r.startsWith("local/") });
+const images = () => appImages({ ws: WS, git: gitCache(mkdtempSync(join(data, "kernel-")), codeHostFor({ local: localCodeHost(join(data, "local")) })), builds: builds(), buildable: (r: string) => r.startsWith("local/") });
 const app: AppSource = { name: `${RUN}-demo`, repo: "local/demo", path: "app", branch: "main" };
 const built = async (a: AppSource, sha?: string): Promise<AppImage> => {
   const r = await images().image(a, sha, { waitMs: 10 * 60_000 });
@@ -190,13 +190,19 @@ test("a build reaches no Docker socket, launcher state or entitlement, and a fai
     expect(String(e)).toContain("didn't build");
     expect(String(e)).toContain(why);
   }
-  // An image naming Docker Compose's labels (the updater finds its services by them) never runs as an app.
-  const posing = `aidenhq-app/${RUN}-posing:t`;
-  execFileSync("docker", ["build", "-q", "-t", posing, "-"], { input: `FROM ${BASE}\nLABEL com.docker.compose.service=postgres\n` });
-  const id = sh("docker", ["image", "inspect", "-f", "{{.Id}}", posing]).trim();
+  // An image naming the launcher's own labels (it finds its boxes by them) never runs as an app; Docker Compose's are blanked
+  // on the container, so it never passes for a release service.
   const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: KEY });
-  const refusedStart = await port.start(`${RUN}-posing`, 1, { image: id, port: 8080, health: "/", limits: { memoryMb: 256, cpus: 1, pids: 256 }, stateful: false, env: {}, secrets: {} }).catch((e: unknown) => e);
-  expect(String(refusedStart)).toContain("carries the label com.docker.compose.service");
+  const spec = (image: string) => ({ image, port: 8080, health: "/", limits: { memoryMb: 256, cpus: 1, pids: 256 }, stateful: false, env: {}, secrets: {} });
+  const labelled = (label: string, tag: string) => {
+    execFileSync("docker", ["build", "-q", "-t", tag, "-"], { input: `FROM ${BASE}\nLABEL ${label}\n` });
+    return sh("docker", ["image", "inspect", "-f", "{{.Id}}", tag]).trim();
+  };
+  const refusedStart = await port.start(`${RUN}-posing`, 1, spec(labelled("aidenhq.sandbox=other", `aidenhq-app/${RUN}-posing:t`))).catch((e: unknown) => e);
+  expect(String(refusedStart)).toContain("carries the label aidenhq.sandbox");
+  await port.start(`${RUN}-composed`, 1, spec(labelled("com.docker.compose.project=aidenhq", `aidenhq-app/${RUN}-composed:t`))).catch(() => undefined);
+  const project = sh("docker", ["ps", "-a", "--filter", `name=${RUN}-composed`, "--format", '{{.Names}}|{{.Label "com.docker.compose.project"}}']).trim();
+  expect(project).toBe(`aidenhq-sbx-app-${RUN}-composed-g1|`);
 
   // The Dockerfile buildx reads itself must be the commit's own file, never a link (to the launcher's key, say).
   mkdirSync(join(work, "linked"), { recursive: true });
@@ -208,6 +214,75 @@ test("a build reaches no Docker socket, launcher state or entitlement, and a fai
   expect(String(linked)).toContain("Dockerfile is not a regular file");
   expect(String(linked)).not.toContain(KEY);
 
+  // A third-party module's app never reads the install's own repositories.
+  expect(String(await images().image({ ...app, thirdParty: true, untrusted: true }, undefined, { waitMs: 60_000 }).catch((e: unknown) => e))).toContain("only from a public repository");
+
   // No such folder at the commit.
   expect(String(await images().image({ ...app, path: "nowhere" }, undefined, { waitMs: 60_000 }).catch((e: unknown) => e))).toContain("has no folder nowhere");
+}, 900_000);
+
+test("an app's compose file builds its stage with its args and runs its one service as written, as `docker compose config` reads it", async () => {
+  git(work, "checkout", "-q", "main");
+  write("composed/server.ts", `Bun.serve({ port: 8080, hostname: "0.0.0.0", fetch: () => new Response("ok") });\n`);
+  write("composed/docker/app.Dockerfile", `FROM ${BASE} AS base\nARG VERSION\nFROM base AS prod\nENV BUILT_VERSION=$VERSION\nLABEL stage=prod\nCOPY . /app\nFROM base AS other\nLABEL stage=other\n`);
+  write("composed/app.env", `FROM_FILE=file\nONLY_FILE="quoted value"\n# a comment\nexport EXPORTED=1\nINTERP=\${NOPE:-from-file}\nLITERAL='\${NOPE:-kept}' # a note\nREF=\${INTERP}/api\n`);
+  write("composed/compose.yaml", [
+    "services:",
+    "  web:",
+    "    build:",
+    "      context: .",
+    "      dockerfile: docker/app.Dockerfile",
+    "      target: prod",
+    "      args:",
+    '        VERSION: "${VERSION:-1.2}"',
+    "    restart: unless-stopped",
+    "    env_file: [app.env, { path: missing.env, required: false }]",
+    "    environment:",
+    '      PORT: "8080"',
+    "      FROM_FILE: env-wins",
+    '      DOLLAR: "a$$b"',
+    "      UNSET: ${NOPE:-}",
+    "      ALT: ${NOPE:+alt}",
+    '      NESTED: "${NOPE:-${ALSO:-8080}}"',
+    "      SKIPPED:",
+    "      EXPORTED:",
+    "      AIDENHQ_ANONYMOUS: tailnet",
+    "      DATABASE_URL_FILE: /run/secrets/DATABASE_URL",
+    '    ports: ["127.0.0.1:9999:8080"]',
+    '    read_only: "${READ_ONLY:-true}"',
+    "    tmpfs: [/tmp]",
+    `    command: bun "/app/server.ts" --flag='a b'`,
+    '    user: "1000:1000"',
+    "    working_dir: /app",
+    "",
+  ].join("\n"));
+  git(work, "add", "-A");
+  git(work, "commit", "-q", "-m", "composed");
+  git(work, "push", "-q", bare, "main");
+  const img = await built({ ...app, name: `${RUN}-web`, path: "composed" });
+
+  // Legacy's own reading (`docker compose config --env-file /dev/null`, nothing in the environment) is the oracle; its JSON
+  // keeps `$$` escaped and lists a value-less key as null (the container gets neither). The platform's AIDENHQ_* are its own.
+  const oracle = JSON.parse(execFileSync("docker", ["compose", "-f", join(work, "composed/compose.yaml"), "--env-file", "/dev/null", "config", "--format", "json"], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" } })) as { services: { web: Record<string, unknown> } };
+  const web = oracle.services.web as { environment: Record<string, string | null>; command: string[]; user: string; working_dir: string; read_only: boolean; tmpfs: string[]; ports: { target: number }[] };
+  expect(img.run).toEqual({
+    env: Object.fromEntries(Object.entries(web.environment).filter(([k, v]) => v !== null && !k.startsWith("AIDENHQ_")).map(([k, v]) => [k, String(v).replaceAll("$$", "$")])),
+    command: web.command, user: web.user, working_dir: web.working_dir, read_only: web.read_only ? true : undefined, tmpfs: web.tmpfs, port: web.ports[0]?.target,
+  });
+  // The stage the file names, with its build arg.
+  const config = JSON.parse(sh("docker", ["image", "inspect", "-f", "{{json .Config}}", img.image])) as { Env: string[]; Labels: Record<string, string> };
+  expect(config.Labels.stage).toBe("prod");
+  expect(config.Env).toContain("BUILT_VERSION=1.2");
+
+  // The container runs as written: its command, user, directory, read-only root and tmpfs, with the file's environment.
+  const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: KEY });
+  const run = img.run;
+  if (!run?.port) throw new Error("no compose settings");
+  await port.start(`${RUN}-web`, 1, { image: img.image, port: run.port, health: "/", limits: { memoryMb: 256, cpus: 1, pids: 256 }, stateful: false, env: run.env, secrets: {}, ...runOf(run) }).catch(() => undefined);
+  const id = sh("docker", ["ps", "-aq", "--filter", `name=aidenhq-sbx-app-${RUN}-web`]).trim().split("\n")[0] ?? "";
+  const c = JSON.parse(sh("docker", ["inspect", "-f", "{{json .}}", id])) as { Config: { Cmd: string[]; User: string; WorkingDir: string; Env: string[] }; HostConfig: { ReadonlyRootfs: boolean; Tmpfs: Record<string, string> } };
+  expect(c.Config.Cmd).toEqual(["bun", "/app/server.ts", "--flag=a b"]);
+  expect([c.Config.User, c.Config.WorkingDir, c.HostConfig.ReadonlyRootfs, Object.keys(c.HostConfig.Tmpfs)]).toEqual(["1000:1000", "/app", true, ["/tmp"]]);
+  expect(c.Config.Env).toEqual(expect.arrayContaining(["FROM_FILE=env-wins", "ONLY_FILE=quoted value", "DOLLAR=a$b", "UNSET=", "DATABASE_URL_FILE=/run/secrets/DATABASE_URL", "INTERP=from-file", "NESTED=8080", "REF=from-file/api"]));
+  await port.stop(`${RUN}-web`, 1, { remove: true });
 }, 900_000);

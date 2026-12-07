@@ -11,13 +11,14 @@ import { checkApp, NoRenderer } from "./render.ts";
 // The kernel assembles every spec from the app's declaration, so this code names only an app, a generation and an image.
 
 type Status = { gen: number; state: string; healthy: boolean; restarts: number; exitCode: number | null; oom: boolean };
-type Deploy = { gen: number; image: string; sha: string | null; kind: string; state: string; detail: string | null; at: string };
+// `run`: the compose file's container settings the generation started with (null: none), reused by a restart or rollback.
+type Deploy = { gen: number; image: string; sha: string | null; kind: string; state: string; detail: string | null; at: string; run: unknown };
 type Kind = "deploy" | "restart" | "rollback";
 // `full`: a hard finding of any post-deploy check fails the generation (a deploy). `identity`: health decides and only the
 // identity gate acts (a rollback target, whose pages may predate a newer check). `none`: health alone (a restart).
 type Checks = "full" | "identity" | "none";
 // `autoAsk`: the reconcile pass's ask the generation serves, recorded with it so a started one settles the ask.
-type Gen = { image: string; sha: string | null; kind: Kind; checks: Checks; shorter?: number | undefined; endsAt: number; reserveS: number; autoAsk?: string | null };
+type Gen = { image: string; sha: string | null; kind: Kind; checks: Checks; shorter?: number | undefined; endsAt: number; reserveS: number; autoAsk?: string | null; run: unknown };
 // `hold`: a rollback target the identity gate refused: it answered without the platform's sign-in (or only with errors), so it is
 // stopped and never a target again. A probe that could not run refuses nothing: the target is routed and recorded "not checked".
 type Outcome = { gen: number; image: string; healthy: boolean; started: boolean; detail?: string; hold?: "unsafe" };
@@ -59,19 +60,25 @@ const shorterGrace = (input: unknown) => {
   return typeof g === "number" && g > 0 ? g : undefined;
 };
 const status = async (ctx: HostApi, name: string) => statusOf(await ctx.host("apps.status", { name }));
-const rowOf = (r: Record<string, unknown>): Deploy => ({ gen: num(r.gen), image: String(r.image), sha: strOrNull(r.sha), kind: String(r.kind), state: String(r.state), detail: strOrNull(r.detail), at: String(r.at) });
-const COLS = "gen, image, sha, kind, state, detail, at::text as at";
+const rowOf = (r: Record<string, unknown>): Deploy => ({ gen: num(r.gen), image: String(r.image), sha: strOrNull(r.sha), kind: String(r.kind), state: String(r.state), detail: strOrNull(r.detail), at: String(r.at), run: r.run ?? null });
+const COLS = "gen, image, sha, kind, state, detail, at::text as at, run";
 
-async function history(ctx: HostApi, name: string): Promise<Deploy[]> {
+// What app_status and app_list show: never a generation's compose settings (its environment is the app's own configuration).
+async function history(ctx: HostApi, name: string): Promise<Omit<Deploy, "run">[]> {
   const { rows } = await ctx.db.query(`select ${COLS} from deploys where app = $1 order by gen desc limit 10`, [name]);
-  return rows.map(rowOf);
+  return rows.map((r) => {
+    const { run: _run, ...d } = rowOf(r);
+    return d;
+  });
 }
-// The newest healthy generation below `before`, and (given `not`) with another image.
-async function healthy(ctx: HostApi, name: string, before?: number, not?: string): Promise<Deploy | undefined> {
+// The newest healthy generation below `before`, and (given `not`) another image or the same one with other compose settings.
+const runJson = (run: unknown) => (run == null ? null : JSON.stringify(run));
+async function healthy(ctx: HostApi, name: string, before?: number, not?: { image: string; run: unknown }): Promise<Deploy | undefined> {
   const { rows } = await ctx.db.query(
-    `select ${COLS} from deploys where app = $1 and state = 'healthy' and ($2::int is null or gen < $2) and ($3::text is null or image <> $3)
+    `select ${COLS} from deploys where app = $1 and state = 'healthy' and ($2::int is null or gen < $2)
+       and ($3::text is null or not (image = $3 and run is not distinct from $4::jsonb))
      order by gen desc limit 1`,
-    [name, before ?? null, not ?? null],
+    [name, before ?? null, not?.image ?? null, runJson(not?.run)],
   );
   return rows[0] ? rowOf(rows[0]) : undefined;
 }
@@ -112,7 +119,7 @@ export async function logs(input: unknown, ctx: HostApi): Promise<unknown> {
 }
 
 // Starts `image` as the app's next generation and waits for it to prove itself: recorded either way, routed when healthy.
-async function run(ctx: HostApi, name: string, { image, sha, kind, checks, shorter, endsAt, reserveS, autoAsk = null }: Gen): Promise<Outcome> {
+async function run(ctx: HostApi, name: string, { image, sha, kind, checks, shorter, endsAt, reserveS, autoAsk = null, run: settings }: Gen): Promise<Outcome> {
   const { rows } = await ctx.db.query("select coalesce(max(gen), 0) + 1 as gen from deploys where app = $1", [name]);
   let running: Status | null;
   try {
@@ -122,14 +129,14 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, checks, short
   }
   // The running generation may be ahead of this table (a start whose record was lost): never reuse a generation.
   const gen = Math.max(num(rows[0]?.gen ?? 1), (running?.gen ?? 0) + 1);
-  await ctx.db.query("insert into deploys (app, gen, image, sha, kind, state, auto_token) values ($1, $2, $3, $4, $5, 'starting', $6)", [name, gen, image, sha, kind, autoAsk]);
+  await ctx.db.query("insert into deploys (app, gen, image, sha, kind, state, auto_token, run) values ($1, $2, $3, $4, $5, 'starting', $6, $7)", [name, gen, image, sha, kind, autoAsk, runJson(settings)]);
   const fail = async (detail: string, started = true, hold?: Outcome["hold"]): Promise<Outcome> => {
     await ctx.db.query("update deploys set state = 'failed', detail = $3, started = $4 where app = $1 and gen = $2", [name, gen, detail.slice(0, 2000), started]);
     return { gen, image, healthy: false, started, detail, ...(hold ? { hold } : {}) };
   };
   let started: unknown;
   try {
-    started = await ctx.host("apps.start", { name, gen, image, cutover_by: endsAt - (reserveS + CUTOVER_S + 1) * 1000 });
+    started = await ctx.host("apps.start", { name, gen, image, cutover_by: endsAt - (reserveS + CUTOVER_S + 1) * 1000, run: settings });
   } catch (err) {
     return fail(message(err), false);
   }
@@ -170,8 +177,10 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, checks, short
   }
   await ctx.db.query("update deploys set state = 'healthy', detail = $3 where app = $1 and gen = $2", [name, gen, verdict?.note ?? null]);
   // The app's images built from source but this one and the one a rollback returns to go.
-  const back = await healthy(ctx, name, gen, image);
-  const keep = [image, back?.image].filter((i): i is string => i !== undefined && LOCAL.test(i));
+  const back = await healthy(ctx, name, gen, { image, run: settings });
+  // And the newest other image, should the rollback target share this one (only its settings differ).
+  const other = (await ctx.db.query("select image from deploys where app = $1 and state = 'healthy' and gen < $2 and image <> $3 order by gen desc limit 1", [name, gen, image])).rows[0]?.image;
+  const keep = [image, back?.image, typeof other === "string" ? other : undefined].filter((i): i is string => i !== undefined && LOCAL.test(i));
   await ctx.host("apps.image_keep", { name, keep }).catch((err: unknown) => console.error(`apps: removing ${name}'s old images failed`, err));
   return { gen, image, healthy: true, started: true };
 }
@@ -224,7 +233,7 @@ async function recover(ctx: HostApi, name: string, failed: Outcome, o: { shorter
   const good = await healthy(ctx, name, failed.gen);
   // Too little of the call left to judge a rollback: the failed generation stops and the incident says so.
   const time = (o.endsAt - Date.now()) / 1000 >= CLEANUP_S + CUTOVER_S + 5;
-  const back = good && time ? await run(ctx, name, { image: good.image, sha: good.sha, kind: "rollback", checks: "identity", ...o, reserveS: CLEANUP_S }) : undefined;
+  const back = good && time ? await run(ctx, name, { image: good.image, sha: good.sha, kind: "rollback", checks: "identity", ...o, reserveS: CLEANUP_S, run: good.run }) : undefined;
   // The automatic rollback proved healthy: the app serves the last good image again, so an incident open from before is over.
   if (back?.healthy) await close(ctx, name);
   if (!back?.healthy) {
@@ -318,6 +327,8 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
     );
   }
   let image = given;
+  // A built image's compose settings (a digest-pinned image given as is has none).
+  let settings: Record<string, unknown> | null = null;
   let commit = sha ?? null;
   // A build that failed, and any waited deploy that didn't run (no agent reads its answer), is the app's incident: open
   // until a healthy deploy closes it, where the app builder looks. An ask a newer one replaced says nothing.
@@ -359,6 +370,7 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
     // Too little of this call left to judge the generation and roll it back: the kernel files it again with a call of its own.
     if (commit && ctx.call.deadline() - Date.now() < BUDGET_MS + 10_000) return handOff(commit);
     image = answer.image;
+    settings = isMap(answer.run) ? answer.run : null;
     commit = strOrNull(answer.sha);
   }
   const built = image;
@@ -373,7 +385,7 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
     if (autoAsk && !(await stillAuto(ctx, name, autoAsk))) return superseded;
     const auto = autoAsk !== null;
     const opt = auto && commit ? await ctx.host("apps.no_auto_rollback", { name, sha: commit }).catch((err: unknown) => (console.error(`apps: reading ${name}'s commit trailers failed`, err), { no_auto_rollback: true })) : undefined;
-    const r = await run(ctx, name, { image, sha: commit, kind: "deploy", checks: "full", shorter, endsAt, reserveS: RESERVE_S, autoAsk });
+    const r = await run(ctx, name, { image, sha: commit, kind: "deploy", checks: "full", shorter, endsAt, reserveS: RESERVE_S, autoAsk, run: settings });
     if (!r.healthy) {
       // A start the launcher refused counts against the auto ask like a failed build (a started one settles it).
       if (!r.started) await failedTry(ctx.db.query, name, autoAsk);
@@ -398,7 +410,7 @@ export async function restart(input: unknown, ctx: HostApi): Promise<unknown> {
   return exclusive(ctx, name, async (endsAt) => {
     const current = await healthy(ctx, name);
     if (!current) return { ok: false, app: name, detail: `app ${name} has no healthy generation to restart: deploy it` };
-    const r = await run(ctx, name, { image: current.image, sha: current.sha, kind: "restart", checks: "none", shorter, endsAt, reserveS: RESERVE_S });
+    const r = await run(ctx, name, { image: current.image, sha: current.sha, kind: "restart", checks: "none", shorter, endsAt, reserveS: RESERVE_S, run: current.run });
     if (!r.healthy) return recover(ctx, name, r, { shorter, endsAt });
     await close(ctx, name);
     return { ok: true, app: name, gen: r.gen };
@@ -415,7 +427,7 @@ export async function rollback(input: unknown, ctx: HostApi): Promise<unknown> {
     // `gen`: roll back only while that generation is the one serving (the post-deploy watch names the one it judged, so a fix
     // that landed since is never undone).
     if (expected !== undefined && current?.gen !== expected) return { ok: false, app: name, detail: `app ${name} no longer serves generation ${expected}: nothing to roll back` };
-    const before = current ? await healthy(ctx, name, current.gen, current.image) : undefined;
+    const before = current ? await healthy(ctx, name, current.gen, current) : undefined;
     if (!before || !current) return { ok: false, app: name, detail: `app ${name} has no earlier healthy image to roll back to` };
     // The post-deploy watch's rollback (health.ts): its streak on the generation serving now.
     const watch = byWatch && expected !== undefined ? (await ctx.db.query("select why, count, extract(epoch from now() - first) as span from watch_streaks where app = $1 and gen = $2 and filed_at is not null", [name, current.gen])).rows[0] : undefined;
@@ -424,10 +436,10 @@ export async function rollback(input: unknown, ctx: HostApi): Promise<unknown> {
     const at = (s: string | null) => (s ? s.slice(0, 12) : "its image");
     // Never a rollback target again, nor what a failed rollback recovers to; its commit stays deployable (the next one on its
     // branch deploys as usual, app_deploy redeploys it).
-    if (watch) await ctx.db.query("update deploys set state = 'rolled_back', detail = $3 where app = $1 and image = $2 and state = 'healthy'", [name, current.image, `rolled back by the post-deploy watch to ${at(before.sha)}`]);
-    const r = await run(ctx, name, { image: before.image, sha: before.sha, kind: "rollback", checks: "identity", shorter, endsAt, reserveS: RESERVE_S });
+    if (watch) await ctx.db.query("update deploys set state = 'rolled_back', detail = $3 where app = $1 and image = $2 and run is not distinct from $4::jsonb and state = 'healthy'", [name, current.image, `rolled back by the post-deploy watch to ${at(before.sha)}`, runJson(current.run)]);
+    const r = await run(ctx, name, { image: before.image, sha: before.sha, kind: "rollback", checks: "identity", shorter, endsAt, reserveS: RESERVE_S, run: before.run });
     // A rollback the launcher refused before it started replaced nothing: the judged generation still serves, recorded as it was.
-    if (watch && !r.started) await ctx.db.query("update deploys set state = 'healthy', detail = null where app = $1 and image = $2 and state = 'rolled_back' and detail like 'rolled back by the post-deploy watch%'", [name, current.image]);
+    if (watch && !r.started) await ctx.db.query("update deploys set state = 'healthy', detail = null where app = $1 and image = $2 and run is not distinct from $3::jsonb and state = 'rolled_back' and detail like 'rolled back by the post-deploy watch%'", [name, current.image, runJson(current.run)]);
     if (!r.healthy) return recover(ctx, name, r, { shorter, endsAt });
     await close(ctx, name);
     if (watch) {

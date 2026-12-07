@@ -8,7 +8,8 @@ import { repairMerge, type RepairAsk, type RepairMerge } from "./repair.ts";
 // handed to git through GIT_ASKPASS from the environment, never on argv or in a log. Boxes get bundles made from it.
 export type GitCache = {
   // `want`: a commit the session is pinned to that no branch may hold (a PR's head), fetched by its sha if missing.
-  fetch(repo: string, want?: string): Promise<{ head: string; defaultBranch: string }>;
+  // `anonymous`: read without the code host's credential (a public repository outside the install's orgs).
+  fetch(repo: string, want?: string, o?: { anonymous?: boolean }): Promise<{ head: string; defaultBranch: string }>;
   // A bundle file of `refs` (full ref names that exist in the cache, plus `HEAD`), and `extra` commits reachable under
   // their own refs; without the objects `have` already holds. The caller removes the file once sent.
   bundle(repo: string, refs: string[], o?: { have?: string; extra?: string[] }): Promise<{ file: string; done(): void }>;
@@ -18,6 +19,9 @@ export type GitCache = {
   // Whether a commit is on one of the repo's own branches: a commit fetched only by its sha (a fork's PR head) is not.
   reachable(repo: string, sha: string): Promise<boolean>;
   readFile(repo: string, sha: string, path: string): Promise<Buffer | undefined>;
+  // A regular file at `sha` (already fetched): `absent` when the commit has no entry there; a link, a folder, a
+  // submodule, a file over `max` bytes or a failed read throws.
+  blob(repo: string, sha: string, path: string, max: number): Promise<Buffer | "absent">;
   // A commit's full message (the cache holds it), or undefined.
   message(repo: string, sha: string): Promise<string | undefined>;
   // Every entry under the folder `dir` at `sha` (fetched first if the cache lacks it), with its path inside `dir`, its
@@ -176,14 +180,21 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
     if (clean) pruned.add(repo);
   };
 
-  const fetchRepo = (repo: string, want?: string) =>
+  const anonymousHead = async (repo: string): Promise<string> => {
+    const out = await ok(repo, ["ls-remote", "--symref", "--", codeHost.remote(repo), "HEAD"]);
+    const m = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(out);
+    if (!m?.[1]) throw new Error(`${repo} names no default branch`);
+    return m[1];
+  };
+  const fetchRepo = (repo: string, want?: string, o: { anonymous?: boolean } = {}) =>
     serial(repo, async () => {
       mkdirSync(pathOf(repo), { recursive: true, mode: 0o700 });
       await ok(repo, ["init", "-q", "--bare"]);
       await prunePushRefs(repo);
-      const defaultBranch = await codeHost.defaultBranch(repo);
+      // Anonymous: the remote's own HEAD names the default branch, and no credential is sent.
+      const token = o.anonymous ? undefined : (await codeHost.token(repo, "read")).token;
+      const defaultBranch = o.anonymous ? await anonymousHead(repo) : await codeHost.defaultBranch(repo);
       if (defaultBranch.startsWith("-") || (await git(repo, ["check-ref-format", `refs/heads/${defaultBranch}`])).code !== 0) throw new Error(`${repo}'s default branch has a name git refuses`);
-      const { token } = await codeHost.token(repo, "read");
       await ok(repo, ["fetch", "-q", "--prune", "--no-tags", "--", codeHost.remote(repo), "+refs/heads/*:refs/heads/*"], token);
       if (want && SHA.test(want) && !(await has(repo, want))) await git(repo, ["fetch", "-q", "--no-tags", "--", codeHost.remote(repo), want], token);
       await ok(repo, ["symbolic-ref", "HEAD", `refs/heads/${defaultBranch}`]);
@@ -482,6 +493,19 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       if (!SHA.test(sha)) return undefined;
       const r = await git(repo, ["log", "-1", "--format=%B", sha]);
       return r.code === 0 ? r.out.toString("utf8") : undefined;
+    },
+    async blob(repo, sha, path, max) {
+      if (!SHA.test(sha) || path.startsWith("-") || path.includes("\0")) throw new Error(`${path.slice(0, 80)} is not a plain path`);
+      if (!(await has(repo, sha))) throw new Error(`${repo} has no commit ${sha.slice(0, 12)} in the cache: fetch it first`);
+      // NUL-separated and literal: a path git would quote, or one with glob characters, is matched as written.
+      const entry = (await ok(repo, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", sha, "--", path])).split("\0").find((l) => l.endsWith(`\t${path}`));
+      if (!entry) return "absent";
+      const [mode = "", type = "", oid = ""] = entry.split("\t")[0]?.split(" ") ?? [];
+      if (type !== "blob" || !(mode === "100644" || mode === "100755")) throw new Error(`${path} is not a regular file at ${sha.slice(0, 12)}`);
+      if (Number(await ok(repo, ["cat-file", "-s", oid])) > max) throw new Error(`${path} is over ${max} bytes`);
+      const r = await git(repo, ["cat-file", "blob", oid]);
+      if (r.code !== 0) throw new Error(`reading ${path} at ${sha.slice(0, 12)} failed`);
+      return r.out;
     },
     async readFile(repo, sha, path) {
       // `<sha>:<path>` names the blob whatever the path starts with (a leading dash cannot read as an option).
