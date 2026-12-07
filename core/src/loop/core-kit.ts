@@ -8,6 +8,7 @@ import type { Prompts } from "./prompts.ts";
 import type { Facts } from "./render.ts";
 import type { SkillIndex } from "./skills.ts";
 
+import type { IsolatedRun } from "./pdf.ts";
 // What every core tool's handler shares: its environment, its result and the task lookups by number.
 
 export type BilledCall = <T>(ref: AttemptRef, step: string, o: BilledOpts<T>) => Promise<T>;
@@ -26,6 +27,7 @@ export type ToolEnv = {
   standing: boolean;
   scope: string[] | null;
   taskSince?: Date;
+  isolated?: IsolatedRun;
   // Rebuilt in the same order on every replay, so they count what the journal holds.
   counters: { created: number };
 };

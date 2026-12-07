@@ -53,7 +53,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   alerts; the named agent while none is on), and it is offered `core.fleet_status` (`src/work/fleet.ts`; its `agent` review is the
   settler's alone) and may `task_assign` any open task. Every agent reads the owner's decisions with `core.owner_profile`.
 - Core task tools (`src/loop/tools.ts`, `src/loop/task-tools.ts`): every run has the task basics plus `task_update`, `task_schedule`,
-  the files (`task_files`, `task_file_read`: text, a PDF as its text (poppler's pdftotext), or a PNG/JPEG/GIF/WebP up to 5 MB the model sees as an `input_image` part after the call batch; `task_file_upload`), `task_block` (first-class blockers, `core.task_blockers`: the
+  the files (`task_files`, `task_file_read`: text, a PDF as its text (poppler's pdftotext, run in the module workers' bwrap sandbox: no network, no vault, no kernel env), or a PNG/JPEG/GIF/WebP up to 5 MB the model sees as an `input_image` part after the call batch; `task_file_upload`), `task_block` (first-class blockers, `core.task_blockers`: the
   blocked task's agent runs again when the last one closes), `task_handoff`, `task_join` and `task_approvals`. The rest are granted
   per agent like any connection's tools (`core: [<tool>]`, rows written at start; `src/loop/core-sets.ts`): the chief of staff's
   fleet reads and `fleet_control`, `chat_open`, `app_request_from_owner`, `task_stale`, and the Researcher's `task_recurring`,

@@ -8,6 +8,7 @@ import type { AttemptBody, AttemptCtx } from "../work/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 import { startOfDay } from "../notify/index.ts";
 import { ACK, CONTINUE, CONTINUE_TRIES, deferred, PROMISE } from "./chat.ts";
+import type { IsolatedRun } from "./pdf.ts";
 import { contextStep, readContext, type ContextDeps } from "./context.ts";
 import { next, type LoopState } from "./decide.ts";
 import { createProgress } from "./progress.ts";
@@ -39,6 +40,7 @@ type BodyDeps = ContextDeps & {
   pauseMs?: number;
   // The coding tool, when the core runs a launcher: a granted tool whose call spans journal steps and a wait.
   code?: CodeSession;
+  isolated?: IsolatedRun;
 };
 
 const AgentRow = z.object({ chat: z.boolean(), models: z.unknown(), skills: z.array(z.string()), standing: z.boolean() });
@@ -138,6 +140,7 @@ export function createBody(d: BodyDeps): AttemptBody {
         standing,
         scope,
         ...(taskSince ? { taskSince } : {}),
+        ...(d.isolated ? { isolated: d.isolated } : {}),
         counters: { created: 0 },
       };
 

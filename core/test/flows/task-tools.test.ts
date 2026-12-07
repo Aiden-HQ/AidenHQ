@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
 import { AttemptId, TaskId, type Actor, type AgentId, type Authority } from "../../src/kinds/index.ts";
+import { isolatedRunner } from "../../src/modhost/index.ts";
 import { block, close, comment, createTask } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
 import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -135,7 +136,9 @@ function tinyPdf(text: string): Buffer {
 }
 
 test("task_file_read reads a PDF through its extracted text, and says so when there is none", async () => {
-  w = await loopWorld();
+  const real = isolatedRunner();
+  const tools: string[] = [];
+  w = await loopWorld({ isolated: real && ((tool, args) => (tools.push(tool), real(tool, args))) });
   const l = w;
   const eng = await l.agent("eng");
   const task = await agentTask(l, eng);
@@ -145,6 +148,8 @@ test("task_file_read reads a PDF through its extracted text, and says so when th
   const n = await numberOf(l, task);
   const r = await run(l, eng, () => agentTask(l, eng), ["task_file_read", { task: n, file: good }], ["task_file_read", { task: n, file: bad }]);
   expect(r.out[0]).toContain("Quarterly numbers");
+  // Poppler ran through the module sandbox, never as the kernel's own child.
+  expect(tools).toEqual(["pdftotext", "pdftotext"]);
   expect(r.out[1]).toContain("broken.pdf (application/pdf) can't be read here: ask the user for a PDF, text or image version");
 }, 30_000);
 

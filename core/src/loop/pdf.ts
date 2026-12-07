@@ -4,12 +4,17 @@ const OUT_MAX = 4 * 1024 * 1024;
 
 export const isPdf = (mime: string, name: string) => mime.toLowerCase() === "application/pdf" || /\.pdf$/i.test(name);
 
+/** Runs a system tool where a compromise of it reaches no credential (the module host's sandbox). */
+export type IsolatedRun = (tool: string, args: string[]) => { argv: string[]; env: Record<string, string> };
+
 /** A PDF's text (pdftotext from poppler-utils, as the legacy board made it), or "" when there is none or it fails. */
-export function pdfText(data: Uint8Array, timeoutMs = 30_000): Promise<string> {
+export function pdfText(run: IsolatedRun | undefined, data: Uint8Array, timeoutMs = 30_000): Promise<string> {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn("pdftotext", ["-layout", "-enc", "UTF-8", "-", "-"], { stdio: ["pipe", "pipe", "ignore"], env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" } });
+      if (!run) return resolve("");
+      const cmd = run("pdftotext", ["-layout", "-enc", "UTF-8", "-", "-"]);
+      child = spawn(cmd.argv[0] ?? "", cmd.argv.slice(1), { stdio: ["pipe", "pipe", "ignore"], env: cmd.env });
     } catch {
       return resolve("");
     }
