@@ -42,8 +42,8 @@ function setupText(module: string, g: SetupGuide, way: string | undefined): stri
   const chosen = way ? g.flows.find((f) => f.id === way) : g.flows.length === 1 ? g.flows[0] : undefined;
   if (way && !chosen) return `error: unknown_way: ${module} has no way ${way.slice(0, 60)}; its ways: ${g.flows.map((f) => f.id).join(", ")}`;
   if (!chosen) return [`${module} can be set up these ways: ask the owner which fits, then read one with query "${module}/<way>".`, ...g.flows.map((f) => `- ${f.id}: ${f.label} (${f.steps.length} steps)`)].join("\n");
-  // How the tab comes back is in the step text (it knows the host the owner is on); the address is what they register.
-  const returns = g.redirect ? `\nThe sign-in returns to ${g.redirect.url} at the Board's configured address; the setup page shows the address for the address the owner opened the Board at (a tunnel on localhost differs), so tell them to register the one the page shows.` : "";
+  // The steps carry the address to register for the Board's configured address; the setup page shows the one for the address the owner opened it at.
+  const returns = g.redirect ? "\nAn address a step names to register is the one for the Board's configured address; the setup page shows the one for the address the owner opened the Board at (a tunnel on localhost differs): tell them to register what the page shows." : "";
   return [
     `${module}, way ${chosen.id} (${chosen.label}). The owner pastes secrets and presses the buttons on the board's setup page #/connections/setup/${module}?flow=${chosen.id}, never in chat.${returns}`,
     ...chosen.steps.map((s, i) => `\nStep ${i + 1}: ${s.title ?? s.id} (${s.kind}${s.secret ? `, pastes ${s.secret}` : ""}${s.kind === "action" ? ", a button the owner presses on the board's setup page" : ""})${s.text ? `\n${plain(s.text)}` : ""}`),

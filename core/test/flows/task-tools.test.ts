@@ -515,6 +515,9 @@ test("fleet_catalog reads a module's setup for chat: its ways first, one way's s
   expect(r.out[0]).not.toContain("Web application");
   // One way's steps: the board's redirect address is in the text, the step markers are gone, pasting stays on the board.
   expect(r.out[1]).toContain("`https://board.example.test/google/callback`");
+  // One address, from the steps; the line after it only says the page shows the right one for the host the owner is on.
+  expect(r.out[1]?.match(/board\.example\.test\/google\/callback/g)).toHaveLength(1);
+  expect(r.out[1]).toContain("the setup page shows the one for the address the owner opened the Board at");
   expect(r.out[1]).toContain("Web application");
   expect(r.out[1]).not.toMatch(/\{#[a-z_]+\}|\{redirect_url\}/);
   expect(r.out[1]).toContain("#/connections/setup/google?flow=create");
