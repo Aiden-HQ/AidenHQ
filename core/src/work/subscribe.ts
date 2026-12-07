@@ -18,7 +18,7 @@ export type Delivered = { position: string; source: string; connection?: string;
 type SubscriberCalls = { handle(module: string, handler: string, events: Delivered[], deadlineMs: number): Promise<unknown> };
 type ModuleCall = (ws: WorkspaceId, c: { module: string; agent: string; connection: string; tool: string; args: unknown; authority: Authority; key: string }) => Promise<ToolResult>;
 // What an owner channel's button press says (the notify module decides it): one decision on its digest and the text it sat under, or every waiting one.
-export type ChannelTap = { answer: "approve" | "reject"; decision?: string | undefined; digest?: string | undefined; shown?: string | undefined; all?: boolean | undefined; before?: number | undefined };
+export type ChannelTap = { answer: "approve" | "reject"; decision?: string | undefined; digest?: string | undefined; shown?: string | undefined; all?: boolean | undefined; before?: number | undefined; quoted?: { at: string; id: string } | undefined };
 export type ConsumerPorts = {
   subscribers?: SubscriberCalls;
   moduleCall?: ModuleCall;
@@ -59,8 +59,8 @@ export const Effect = z.discriminatedUnion("kind", [
   // The owner's own button on a decision the channel showed (Telegram's Approve and Reject): decided as the owner through the
   // same tap path a phone's is, bound to the decision's digest (its first 16 or more characters) and to the notification
   // text the button sat under (`shown`). `all`: every decision this channel delivered no later than `before` that still waits and showed its whole request, each on its own
-  // digest. Refused unless the event carries owner authority; how it went is told to the owner on that channel.
-  z.strictObject({ kind: z.literal("decide"), position, answer: z.enum(["approve", "reject"]), decision: z.uuid().optional(), digest: z.string().min(16).max(64).optional(), shown: z.string().max(8_000).optional(), all: z.literal(true).optional(), before: z.number().int().positive().optional() }),
+  // digest. `quoted`: the owner quoted the notification itself (WhatsApp's group), which stands for the text the button would name. Refused unless the event carries owner authority; how it went is told to the owner on that channel.
+  z.strictObject({ kind: z.literal("decide"), position, answer: z.enum(["approve", "reject"]), decision: z.uuid().optional(), digest: z.string().min(16).max(64).optional(), shown: z.string().max(8_000).optional(), all: z.literal(true).optional(), before: z.number().int().positive().optional(), quoted: z.strictObject({ at: z.string().regex(/^(\/[A-Za-z0-9_]{1,64}){1,6}$/), id: z.string().min(1).max(200) }).optional() }),
   // The owner's own `/stop` from a source: stops the live run on that agent's chat task (never another task), under the same
   // owner attestation as `reply`. Its outcome comes back to the module alone, as its own `stop.outcome` event
   // (`{ position, task, outcome: "stopped" | "idle" | "refused", why? }`).
@@ -716,7 +716,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         }
         // One decision per event and ordinal: a replayed tap decides nothing twice.
         if (!(await claimEffect(w, dk, item, "decide")).fresh) break;
-        const said = await tap(w.tx, w.ws, ev.actor.connection, { answer: e.answer, decision: e.decision, digest: e.digest, shown: e.shown, all: e.all, before: e.before });
+        const said = await tap(w.tx, w.ws, ev.actor.connection, { answer: e.answer, decision: e.decision, digest: e.digest, shown: e.shown, all: e.all, before: e.before, quoted: e.quoted });
         await recordEffect(w, dk, "done");
         await recordNotice(w.tx, w.ws, { source: "core", key: `${dk}:said`, actor: { kind: "system" }, notice: { kind: "reply", text: said.slice(0, 3_900), dedupe_key: dk, via: ev.actor.connection } });
         break;
