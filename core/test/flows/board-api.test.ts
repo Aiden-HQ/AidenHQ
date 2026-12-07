@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { indexTask, InputError, laneOf, type SourcesPort, type WhyHit } from "../../src/board/index.ts";
-import { prune, recordNotice } from "../../src/events/index.ts";
+import { append, prune, recordNotice } from "../../src/events/index.ts";
+import type { Registry } from "../../src/modhost/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WriteId } from "../../src/kinds/index.ts";
 import { close, comment, createTask, type AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
@@ -85,6 +86,73 @@ test("needs you holds asks, cards, people waiting and failed work, newest first,
   for (const ref of [`task:${ask}`, `task:${waitingId}`]) await x.q("insert into core.snoozes (workspace_id, user_id, ref, until) values ($1, $2, $3, now() + interval '1 hour')", [x.ws, x.ownerId, ref]);
   const after = await x.call("GET", "/api/home");
   expect(after.body).toMatchObject({ needs: { total: 3 }, waiting: { total: 0, rows: [] } });
+});
+
+test("a held ask carries its options on the task, so the thread can answer with one tap", async () => {
+  const x = await open();
+  const asker = await x.agent("asker");
+  x.bodies.set(asker, async (a: AttemptCtx) => {
+    if (a.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success)) await a.ask("q", 'Which vendor?\n<!-- aidenhq-questions:[{"question":"Which vendor?","options":["Acme","Globex","Approve it"]}] -->');
+    return {};
+  });
+  const task = await x.task(asker, { title: "Pick a vendor" });
+  await until("the ask", async () => (await x.q("select status from core.tasks where id = $1", [task]))[0]?.status === "waiting_owner");
+  const view = z.object({ waiting: z.object({ questions: z.array(z.object({ question: z.string(), options: z.array(z.string()) })) }) }).parse((await x.call("GET", "/api/tasks/:id", { params: { id: task } })).body);
+  // An option that reads like an approval is dropped, as on Home.
+  expect(view.waiting.questions).toEqual([{ question: "Which vendor?", options: ["Acme", "Globex"] }]);
+});
+
+test("a task's title, description, project and model are edited from the Board", async () => {
+  const x = await open();
+  const made = z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title: "Vague", assignee: "me" } })).body);
+  const params = { id: made.id };
+  expect((await x.call("POST", "/api/tasks/:id/edit", { params, input: { title: "  Renew the lease  ", description: "Before March.", executor: { model: "vendor/model-x", effort: "high" } } })).status).toBe(200);
+  expect(await x.q("select title, body, executor from core.tasks where id = $1", [made.id])).toEqual([{ title: "Renew the lease", body: "Before March.", executor: { model: "vendor/model-x", effort: "high" } }]);
+  // The task detail reads them back; null clears the model; a bad effort or project is refused and changes nothing.
+  expect((await x.call("GET", "/api/tasks/:id", { params })).body).toMatchObject({ title: "Renew the lease", description: "Before March.", executor: { model: "vendor/model-x", effort: "high" } });
+  await expect(x.call("POST", "/api/tasks/:id/edit", { params, input: { executor: { effort: "High!" } } })).rejects.toBeInstanceOf(InputError);
+  expect((await x.call("POST", "/api/tasks/:id/edit", { params, input: { project: "no-such-project" } })).body).toMatchObject({ code: "unknown_project" });
+  expect((await x.call("POST", "/api/tasks/:id/edit", { params, input: { executor: null } })).status).toBe(200);
+  expect((await x.q("select title, executor from core.tasks where id = $1", [made.id]))[0]).toEqual({ title: "Renew the lease", executor: null });
+});
+
+test("a module's declared journey reads as subjects in progress and finished, over the ids the GitHub feed emits", async () => {
+  const manifest = { journeys: { pull_request: { label: "Pull request", start: "pull_request.opened", end: "pull_request.closed" } }, connections: { github: {} } };
+  const mods = new Map([["ghfeed", { name: "ghfeed", tier: "official", dir: "/nonexistent", digest: "d", manifest, later: {}, graphql: new Map() }], ["bad", { name: "bad", tier: "official", dir: "/nonexistent", digest: "d", manifest: { journeys: "later" }, later: {}, graphql: new Map() }], ["gitlab", { name: "gitlab", tier: "official", dir: "/nonexistent", digest: "d", manifest: { journeys: { pull_request: { label: "Merge request", start: "merge_request.opened", end: "merge_request.closed" } }, connections: { gitlab: {} } }, later: {}, graphql: new Map() }]]);
+  let reg: Registry | undefined;
+  const x = await open({ ports: { modules: { registry: () => reg } } });
+  reg = { ws: x.ws, modules: mods as unknown as Registry["modules"], refused: new Map(), attests: () => false, ownerOf: () => undefined };
+  const now = Date.now();
+  const at = (minutes: number) => new Date(now - minutes * 60_000);
+  const ev = (source: string, sourceId: string, kind: string, minutesAgo: number, body: object = {}, account = "") =>
+    x.tx((t) => append(t.tx, x.ws, { source, sourceId, kind, actor: { kind: "system" }, body: { account, ...body }, at: at(minutesAgo) }));
+  // PR 1 merged after 60 minutes, PR 2 closed after 20, PR 3 is still open; the feed's own ids end in what happened and when.
+  await ev("github", "acme/api#1:opened", "pull_request.opened", 300, { url: "https://github.com/acme/api/pull/1", text: "Fix the export\n\nlong body" });
+  await ev("github", "acme/api#1:merged:abc123", "pull_request.closed", 240);
+  await ev("github", "acme/api#2:opened", "pull_request.opened", 100);
+  await ev("github", "acme/api#2:closed:2026-12-07T10:00:00Z", "pull_request.closed", 80);
+  await ev("github", "acme/api#2:closed:2026-12-07T11:00:00Z", "pull_request.closed", 10);
+  await ev("github", "acme/api#3:opened", "pull_request.opened", 30, { url: "javascript:alert(1)" });
+  // The module's own events (`events.append` records the module's name) join; a close with no open in the window, an account-prefixed id
+  // and another connector's events with the same ids are not these.
+  await ev("ghfeed", "acme/api#5:opened", "pull_request.opened", 20);
+  await ev("github", "acme/api#9:merged:def456", "pull_request.closed", 5);
+  await ev("github", "work%40acme.test/acme/api#4:opened", "pull_request.opened", 50, {}, "work@acme.test");
+  await ev("other", "acme/api#3:closed:2026-12-07T12:00:00Z", "pull_request.closed", 2);
+  const flow = z.object({ lifecycles: z.array(z.object({ module: z.string(), name: z.string(), open: z.number(), finished: z.number(), medianMs: z.number().nullable(), rows: z.array(z.object({ subject: z.string(), title: z.string().nullable(), url: z.string().nullable(), endedAt: z.string().nullable() })) })) }).parse((await x.call("GET", "/api/flow", { input: { days: 1 } })).body);
+  // Two modules declaring a journey of one name are two journeys, each its own module's.
+  expect(flow.lifecycles.map((l) => [l.module, l.name])).toEqual([["ghfeed", "pull_request"], ["gitlab", "pull_request"]]);
+  const [lc] = flow.lifecycles;
+  expect(lc).toMatchObject({ module: "ghfeed", name: "pull_request", open: 3, finished: 2, medianMs: 40 * 60_000 });
+  // In progress first, the oldest start first, then the newest finish; the title is the first line only, a link that isn't https is dropped,
+  // and a close counts once (the first).
+  expect(lc?.rows.map((r) => [r.subject, r.endedAt === null, r.title, r.url])).toEqual([
+    ["acme/api#4", true, null, null],
+    ["acme/api#3", true, null, null],
+    ["acme/api#5", true, null, null],
+    ["acme/api#2", false, null, null],
+    ["acme/api#1", false, "Fix the export", "https://github.com/acme/api/pull/1"],
+  ]);
 });
 
 test("Home asks the open question, an FYI says its notice, and module labels reach the board", async () => {
@@ -212,7 +280,7 @@ test("settings: a page reads the keys it may propose, with their revisions", asy
 test("the Updates page reads the refused update and its Retry names that refusal, so a newer one is never retried in its place", async () => {
   const calls: string[] = [];
   const refused = { release: "core-2026.12.20", manifestSha256: "a".repeat(64), reason: "posts the vault", at: "2026-12-06T03:00:00.000Z" };
-  const x = await open({ ports: { updates: { refused: async () => refused, retry: async (sha) => (calls.push(sha), `updating to ${refused.release}`) } } });
+  const x = await open({ ports: { updates: { refused: async () => refused, retry: async (sha) => (calls.push(sha), `updating to ${refused.release}`), status: async () => ({ running: "core-2026.12.01", available: { release: "core-2026.12.20", notes: ["Faster boards"] }, phase: "good", settled: true, error: null }), updateNow: async () => "updating to core-2026.12.20" } } });
   expect((await x.call("GET", "/api/settings/updates/refused", { input: {} })).body).toEqual({ release: refused.release, manifestSha256: refused.manifestSha256, reason: refused.reason, at: refused.at });
   // Retry must name the refusal it was shown: a body without one (or with an empty one) fails the input schema, never guessed.
   // The field is the schema's answer (InputError.errors[].field), not the message (which is the generic `invalid_input`).
@@ -225,11 +293,16 @@ test("the Updates page reads the refused update and its Retry names that refusal
   expect(await fields({ manifestSha256: "" })).toEqual(["manifestSha256"]);
   expect((await x.call("POST", "/api/settings/updates/retry", { input: { manifestSha256: refused.manifestSha256 } })).body).toEqual({ said: `updating to ${refused.release}` });
   expect(calls).toEqual([refused.manifestSha256]);
+  // The Version row: what runs and what is available; Update now asks the loop.
+  expect((await x.call("GET", "/api/settings/updates/status", { input: {} })).body).toEqual({ running: "core-2026.12.01", available: { release: "core-2026.12.20", notes: ["Faster boards"] }, phase: "good", settled: true, error: null });
+  expect((await x.call("POST", "/api/settings/updates/now", { input: {} })).body).toEqual({ said: "updating to core-2026.12.20" });
   // Nothing refused: the page offers no Retry; no updater: Retry refuses `not_wired`.
-  const none = await open({ ports: { updates: { refused: async () => undefined, retry: async () => "nothing was refused" } } });
+  const none = await open({ ports: { updates: { refused: async () => undefined, retry: async () => "nothing was refused", status: async () => ({ running: null, available: null, phase: "good", settled: true, error: null }), updateNow: async () => "nothing available" } } });
   expect((await none.call("GET", "/api/settings/updates/refused", { input: {} })).body).toBeNull();
   const wired = await open();
   expect(await wired.call("POST", "/api/settings/updates/retry", { input: { manifestSha256: refused.manifestSha256 } })).toMatchObject({ status: 422, body: { code: "not_wired" } });
+  expect((await wired.call("GET", "/api/settings/updates/status", { input: {} })).body).toBeNull();
+  expect(await wired.call("POST", "/api/settings/updates/now", { input: {} })).toMatchObject({ status: 422, body: { code: "not_wired" } });
 });
 
 test("a task's detail carries the lines modules add to it, asked for by the task's number", async () => {
@@ -580,6 +653,8 @@ test("every route's output parses with its contract", async () => {
     ["/api/settings", { input: { scope: "core" } }],
     ["/api/settings/revisions", {}],
     ["/api/settings/updates/refused", {}],
+    ["/api/skills", {}],
+    ["/api/settings/updates/status", {}],
     ["/api/search", { input: { q: "note" } }],
     ["/api/home/needs", { input: {} }],
     ["/api/models", {}],

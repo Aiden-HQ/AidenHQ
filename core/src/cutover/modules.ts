@@ -43,11 +43,13 @@ const Result = z.object({
   obligations: z.array(z.object({ legacyRef: z.string(), key: z.string(), state: z.string(), file: z.string(), dueAt: z.coerce.date().optional() })).default([]),
 });
 
+const ROWID = "__aidenhq_rowid";
+
 /**
  * A self-contained snapshot of the tables a module owns in one legacy store, read through a read-only connection (so
  * committed WAL data is included) and holding nothing of the store's other tables.
  */
-function snapshot(from: string, to: string, tables: string[] | "all"): void {
+export function snapshot(from: string, to: string, tables: string[] | "all"): void {
   // A JSON state file is staged as it is.
   if (from.endsWith(".json")) return copyFileSync(from, to);
   const src = readOnlySqlite(from);
@@ -68,14 +70,22 @@ function snapshot(from: string, to: string, tables: string[] | "all"): void {
     dest.exec("pragma foreign_keys = off");
     for (const t of chosen) dest.exec(t.sql);
     for (const t of chosen) {
-      const read = src.prepare(`select * from "${t.name}"`);
+      const info = z.array(z.object({ name: z.string(), hidden: z.number() })).parse(src.prepare(`select name, hidden from pragma_table_xinfo('${t.name.replaceAll("'", "''")}')`).all());
+      // Each row keeps its rowid (references to a row by it still resolve), under the first alias no column of its own shadows.
+      const id = /without\s+rowid/i.test(t.sql) || /^create\s+virtual/i.test(t.sql) ? undefined : ["rowid", "_rowid_", "oid"].find((a) => !info.some((c) => c.name.toLowerCase() === a));
+      let alias = ROWID;
+      while (info.some((c) => c.name === alias)) alias += "_";
+      const read = src.prepare(`select ${id ? `${id} as "${alias}", ` : ""}* from "${t.name}"`);
       // Integers beyond JavaScript's safe range copy exactly.
       read.setReadBigInts(true);
       const rows = read.all();
       const first = rows[0];
       if (!first) continue;
-      const cols = Object.keys(first);
-      const insert = dest.prepare(`insert into "${t.name}" (${cols.map((c) => `"${c}"`).join(", ")}) values (${cols.map(() => "?").join(", ")})`);
+      // A generated column is computed again by the copied table's own definition, and SQLite refuses a value for one.
+      const generated = new Set(info.filter((c) => c.hidden === 2 || c.hidden === 3).map((c) => c.name));
+      const cols = Object.keys(first).filter((c) => !generated.has(c));
+      const names = cols.map((c) => (c === alias && id ? id : `"${c}"`));
+      const insert = dest.prepare(`insert into "${t.name}" (${names.join(", ")}) values (${cols.map(() => "?").join(", ")})`);
       dest.exec("begin");
       for (const r of rows) insert.run(...cols.map((c) => z.union([z.null(), z.number(), z.bigint(), z.string(), z.instanceof(Uint8Array)]).parse(r[c])));
       dest.exec("commit");

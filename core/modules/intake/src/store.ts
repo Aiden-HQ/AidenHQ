@@ -2,11 +2,11 @@
 // subscriber are returned as upsert effects; the tools write directly inside their own call.
 import type { HostApi } from "@aidenhq/core-sdk";
 import { BUILTIN, type Ctx, type Ev, type Marker, type Match, type Origin, type Rule, type SourceDecl } from "./rules.ts";
+import { isMap } from "@aidenhq/core-sdk";
 
 type Query = HostApi["db"]["query"];
 export type Row = Record<string, unknown>;
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const s = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const strs = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : undefined);
 

@@ -1,3 +1,4 @@
+import { isMap } from "@aidenhq/core-sdk";
 // The owner's messages from the paired chat, handed to an agent's chat as the owner's own words (the `reply` effect with
 // `agent`): `@<agent key> …` starts with that agent, anything else goes to Aiden. A forward's text is someone else's: it
 // lands as passed-on text, fenced with who sent it, before the owner's fixed line. `/stop` (or `/stop @<agent key>`) stops the
@@ -8,9 +9,10 @@
 type Delivered = { position: string; kind: string; actor: unknown; body: unknown };
 type Effect =
   | { kind: "reply"; position: string; agent: string; body: string; passed?: string; files?: string[] }
-  | { kind: "reply"; position: string; task: string; wait?: string; body: string; files?: string[] }
+  | { kind: "reply"; position: string; task: string; wait?: string; exact?: true; body: string; files?: string[] }
   | { kind: "stop"; position: string; agent: string }
-  | { kind: "say"; position: string; text: string };
+  | { kind: "say"; position: string; text: string }
+  | { kind: "decide"; position: string; answer: "approve" | "reject"; decision?: string; digest?: string; shown?: string; all?: true; before?: number };
 
 const AIDEN = "chief-of-staff";
 const ECHO_MAX = 3_900;
@@ -24,12 +26,35 @@ function clip(t: string): string {
   }
   return `${out}…`;
 }
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string" && typeof v.kind === "string";
+
+// What a button's data says: a decision (its id and the digest's start), every waiting decision, or the Nth option of a question.
+const DECIDE = /^d:([ar]):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):([0-9a-f]{16,64})$/;
+const DECIDE_ALL = /^D:([ar]):(\d{10,15}):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+const OPTION = /^o:\d$/;
+// The label the owner saw on a button is the answer sent: printable ASCII only.
+const LABEL = /^[\x20-\x7E]{1,64}$/;
+
+// A button press of the paired chat: the owner's own, as `owner_chat` hands it over.
+function press(e: Delivered, body: Record<string, unknown>): Effect[] {
+  const data = isMap(body.data) ? body.data : {};
+  const cb = typeof data.callback === "string" ? data.callback : "";
+  const one = DECIDE.exec(cb);
+  if (one) return [{ kind: "decide", position: e.position, answer: one[1] === "a" ? "approve" : "reject", decision: String(one[2]), digest: String(one[3]), shown: typeof data.shown === "string" ? data.shown : "" }];
+  const all = DECIDE_ALL.exec(cb);
+  if (all) return [{ kind: "decide", position: e.position, answer: all[1] === "a" ? "approve" : "reject", all: true, before: Number(all[2]), decision: String(all[3]) }];
+  const thread = isMap(data.reply_to) && typeof data.reply_to.task === "string" ? data.reply_to : undefined;
+  if (OPTION.test(cb) && thread && typeof data.label === "string" && LABEL.test(data.label)) return [{ kind: "reply", position: e.position, task: String(thread.task), ...(typeof thread.wait === "string" ? { wait: thread.wait } : {}), body: data.label, ...(typeof thread.wait === "string" ? { exact: true as const } : {}) }];
+  return [];
+}
 
 export function chat(events: Delivered[]): Effect[] {
   const out: Effect[] = [];
   for (const e of events) {
+    if (e.kind === "callback" && isMap(e.actor) && e.actor.attestedOwner === true && isMap(e.body)) {
+      out.push(...press(e, e.body));
+      continue;
+    }
     if (e.kind !== "message" || !isMap(e.actor) || e.actor.attestedOwner !== true || !isMap(e.body)) continue;
     const data = isMap(e.body.data) ? e.body.data : {};
     const caption = typeof e.body.text === "string" ? e.body.text.trim() : "";

@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 
 import { dirname, join } from "node:path";
 import { type CoreManifest } from "./decide.ts";
 import { Paths } from "./compose.ts";
-import { APP_HOST_ENV, Connections, StageOut, type CutoverResult, type CutoverState, checkedProblems, ciRunnerCounts, ciRunnerLines, ciRunnersValue, cutoverResume, cutoverSettled, cutoverStep } from "./decide-cutover.ts";
+import { APP_HOST_ENV, Connections, StageOut, type CutoverResult, type CutoverState, checkedProblems, checkpointRefusal, ciRunnerCounts, ciRunnerLines, ciRunnersValue, cutoverResume, cutoverSettled, cutoverStep } from "./decide-cutover.ts";
 import { type CoreSide, type CutoverPaths, cutoverCore } from "./cutover-core.ts";
 import { adapterLine, adapterPlans } from "./adapters-plan.ts";
 import { serviceLine, servicePlans } from "./services-carry.ts";
@@ -167,7 +167,12 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         for (const line of await core.carryAdapters(s.to, mounts.data ?? join(mounts.root, "data"))) d.say?.(`cutover: ${line}`);
         // Legacy's own services are stopped too: their data and keys go to the release's before anything provisions new ones.
         for (const line of await core.carryServices(s.to, mounts.data ?? join(mounts.root, "data"))) d.say?.(`cutover: ${line}`);
-        await core.kernel([...(await importArgs(legacy, s, P, "tail")), "--legacy-vault", P.vault], s.to, { [APP_HOST_ENV]: JSON.stringify(facts) });
+        // The local code host's repositories, before the tail (whose settings may name the local instance repository).
+        for (const line of await core.carryLocalRepos(await legacy.localRepos())) d.say?.(`cutover: ${line}`);
+        // What no official module owns is kept untouched in the archive (never a reason to stop); the tail lists it and files its report.
+        const warehouse = await legacy.archiveWarehouse(recOf(s), join(P.kept, "warehouse"));
+        for (const line of await core.legacyArchive(s.to, warehouse)) d.say?.(`cutover: ${line}`);
+        await core.kernel([...(await importArgs(legacy, s, P, "tail")), "--legacy-vault", P.vault, "--archived", P.archived], s.to, { [APP_HOST_ENV]: JSON.stringify(facts) });
         return { ok: true, interrupted: [...new Set([...s.interrupted, ...killed])].sort() };
       }
       case "verified":
@@ -323,6 +328,9 @@ export async function cutover(d: CutoverDeps, root: string, o: CutoverOpts): Pro
       return drive(d, r.run);
     }
   } else if (o.rollback) throw new Refused("no cutover is recorded: there is nothing to roll back");
+  // A new attempt only: a resume or a rollback runs on the release it recorded.
+  const hop = checkpointRefusal(o.release);
+  if (hop) throw new Refused(hop);
   const now = d.now ?? (() => new Date());
   const start: CutoverState = {
     phase: "checked", legacyRoot: root, owner: o.owner ?? null, connections: o.connections ?? {}, to: o.release, manifestSha256: o.manifestSha256, attempt: now().toISOString(),
@@ -337,6 +345,8 @@ export async function cutover(d: CutoverDeps, root: string, o: CutoverOpts): Pro
  */
 export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsPlan" | "connectionsPlan" | "localPort">; legacy: Pick<LegacyHost, "connectionFacts" | "mounts">; store: CutoverStore; say(line: string): void }, root: string, release: CoreManifest): Promise<string[]> {
   const cur = await d.store.read();
+  const hop = checkpointRefusal(release);
+  if (hop) throw new Refused(hop);
   const f = await facts(d, cur?.coreLeft ?? null, release);
   const problems = checkedProblems(f);
   d.say(cur ? `dry run: a cutover of ${cur.legacyRoot} is recorded at ${cur.phase}` : `dry run: would cut ${root} over to ${release.release}`);

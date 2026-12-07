@@ -114,6 +114,8 @@ test("module prompts and skills reach the agent from any tier", async () => {
     mkdirSync(join(root, "skills", "brief", "references"), { recursive: true });
     writeFileSync(join(root, "skills", "brief", "SKILL.md"), "---\nname: brief\ndescription: How to write the morning brief.\n---\n\n# Brief\n");
     writeFileSync(join(root, "skills", "brief", "references", "sources.md"), "Where facts come from.\n");
+    mkdirSync(join(root, "skills", "style"), { recursive: true });
+    writeFileSync(join(root, "skills", "style", "SKILL.md"), "---\nname: style\ndescription: Write like the owner.\n---\n\n# Style\n");
     const skills = loadSkills([{ module: "kit", dir: root }]);
     expect(skills.get("kit.brief")?.refs).toEqual(["sources"]);
     const d = () => deps({ skills: () => skills, modules: () => ["kit"] });
@@ -132,11 +134,14 @@ test("module prompts and skills reach the agent from any tier", async () => {
     await grant(a.agent, "slack", "post");
     await grant(a.agent, "slack", "read");
     await w.q("update core.agents set skills = '{kit.brief,gone.skill}', module = 'kit' where id = $1", [a.agent]);
+    // A skill on the owner's every-agent list reaches this agent beside its own.
+    await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'agent_skills_all', '[\"kit.style\"]')", [w.ws]);
     await w.settled(await w.task(a.agent));
     const ra = a.seen[0]?.instructions ?? "";
     expect(ra.indexOf("KIT OPENING RULES")).toBeLessThan(ra.indexOf("# Researcher"));
     expect(ra.indexOf("KIT POSTING RULES")).toBeGreaterThan(ra.indexOf("# Researcher"));
     expect(ra).toContain("## Skills\n\n- kit.brief: How to write the morning brief.");
+    expect(ra).toContain("- kit.style: Write like the owner.");
     expect(ra).not.toContain("gone.skill");
     expect(ra).not.toContain("KIT SETTLER RULES");
     expect(ra).toContain("KIT CREW RULES");

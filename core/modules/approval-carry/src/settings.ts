@@ -1,9 +1,8 @@
 // The module's one setting, `approval_carry`: { repos: { "<owner/name>": { enabled, mode, model } } }. Nothing else is tunable.
-import { z, type HostApi } from "@aidenhq/core-sdk";
+import { REPO_NAME, z, type HostApi } from "@aidenhq/core-sdk";
 import type { Mode } from "./decide.ts";
 
 export const DEFAULT_MODEL = "~deepseek/deepseek-flash-latest";
-const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 const MODEL = /^(~?[\w.-]+\/[\w.:~-]+|role:(default|checker|advisor)|[\w.:-]{1,100})$/;
 
 const Entry = z.strictObject({ enabled: z.boolean(), mode: z.enum(["observe", "enforce"]).default("observe"), model: z.string().regex(MODEL).default(DEFAULT_MODEL) });
@@ -15,7 +14,7 @@ export function validate(raw: unknown): string[] {
   const r = Setting.safeParse(raw ?? {});
   const problems = r.success ? [] : r.error.issues.map((i) => `${i.path.join(".") || "approval_carry"}: ${i.message}`);
   const repos = r.success ? Object.keys(r.data.repos) : [];
-  return [...problems, ...repos.filter((k) => !REPO.test(k)).map((k) => `${k} is not owner/name`)];
+  return [...problems, ...repos.filter((k) => !REPO_NAME.test(k)).map((k) => `${k} is not owner/name`)];
 }
 
 /** One repo's entry (matched case-insensitively), or null when the repo has none or the setting does not parse. */

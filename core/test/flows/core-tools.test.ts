@@ -2,7 +2,9 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
+import { AgentId, AttemptId, TaskId, WorkspaceId } from "../../src/kinds/index.ts";
+import { indexTask, search } from "../../src/board/index.ts";
+import { EMBEDDING_MODEL } from "../../src/models/index.ts";
 import { loadSkills } from "../../src/loop/index.ts";
 import { forget, note } from "../../src/memory/index.ts";
 import { close, comment, createTask, enqueue } from "../../src/work/index.ts";
@@ -181,24 +183,36 @@ test("recipe scope reaches work on an existing task", async () => {
   expect(woke[0]?.tools).toEqual(["slack.slack_history", "core.task_comment"]);
 });
 
-test("skill_read serves only the agent's skills", async () => {
+test("skill_read serves only the agent's skills, and those every agent gets", async () => {
   const root = mkdtempSync(join(tmpdir(), "kit-"));
   try {
-    for (const name of ["brief", "other"]) {
+    for (const name of ["brief", "other", "style"]) {
       mkdirSync(join(root, "skills", name), { recursive: true });
       writeFileSync(join(root, "skills", name, "SKILL.md"), `---\ndescription: ${name} skill\n---\n\nBODY OF ${name.toUpperCase()}\n`);
     }
     w = await loopWorld({ skills: loadSkills([{ module: "kit", dir: root }]) });
     const agent = await w.agent("a");
     await w.q("update core.agents set skills = '{kit.brief}' where id = $1", [agent]);
-    w.replyAs(agent, { events: calls(call("c1", "core__skill_read", { id: "kit.brief" }), call("c2", "core__skill_read", { id: "kit.other" })) }, { events: answer("NO_REPLY") });
+    // `kit.style` is on the owner's every-agent list, not on this agent's own.
+    await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'agent_skills_all', '[\"kit.style\"]')", [w.ws]);
+    w.replyAs(agent, { events: calls(call("c1", "core__skill_read", { id: "kit.brief" }), call("c2", "core__skill_read", { id: "kit.other" }), call("c3", "core__skill_read", { id: "kit.style" })) }, { events: answer("NO_REPLY") });
     await w.settled(await w.task(agent));
-    const [mine, theirs] = outputs(w.bodies().at(-1));
+    const [mine, theirs, everyone] = outputs(w.bodies().at(-1));
     expect(mine).toContain("BODY OF BRIEF");
     expect(theirs).toStartWith("error: not_your_skill");
+    expect(everyone).toContain("BODY OF STYLE");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a malformed every-agent skills value never stops an agent's run", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("a");
+  await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'agent_skills_all', '[1, true]')", [w.ws]);
+  w.replyAs(agent, { events: answer("Done.") });
+  await w.settled(await w.task(agent));
+  expect(w.bodies().length).toBeGreaterThan(0);
 });
 
 test("every advisor question is answered and billed to the attempt", async () => {
@@ -267,6 +281,35 @@ test("Intake files once per conversation and closes on evidence", async () => {
   expect((await w.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.done'", [standing])).length).toBe(0);
 });
 
+test("task_search finds a task by the words of a request, open ones unless asked for closed, and needs a marker or words", async () => {
+  w = await loopWorld({ searchTasks: async (tx, ws, q, o) => (await search(tx, WorkspaceId.parse(ws), q, { ...o, vector: null, model: EMBEDDING_MODEL })).rows });
+  const intake = await w.agent("intake");
+  const open = await w.tx((x) => createTask(x, { title: "Weekly invoice reconciliation", body: "Every Monday, reconcile the vendor invoices.", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
+  const done = await w.tx((x) => createTask(x, { title: "Old invoice cleanup", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
+  await w.tx((x) => close(x, done, "done", w!.owner));
+  // Closed matches that rank ahead of the open one never use up the limit.
+  const crowd = await Promise.all([1, 2, 3].map((n) => w!.tx((x) => createTask(x, { title: `invoice invoice invoice cleanup ${n}`, assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }))));
+  for (const t of crowd) await w.tx((x) => close(x, t, "done", w!.owner));
+  for (const t of [open, done, ...crowd]) await w.tx((x) => indexTask(x.tx, x.ws, t, EMBEDDING_MODEL));
+  w.replyAs(
+    intake,
+    { events: calls(call("c1", "core__task_search", { query: "invoice reconciliation" })) },
+    { events: calls(call("c2", "core__task_search", { query: "invoice", closed: true })) },
+    { events: calls(call("c4", "core__task_search", { query: "invoice", limit: 1 })) },
+    { events: calls(call("c3", "core__task_search", { query: "invoice", marker: "source:x" })) },
+    { events: answer("Looked.") },
+  );
+  const task = await w.task(intake, { title: "look" });
+  await w.settled(task);
+  const out = outputs(w.bodies().at(-1));
+  expect(out[0]).toContain("Weekly invoice reconciliation");
+  expect(out[0]).not.toContain("Old invoice cleanup");
+  expect(out[1]).toContain("Old invoice cleanup");
+  expect(out[2]).toContain("Weekly invoice reconciliation");
+  expect(out[2]).not.toContain("cleanup");
+  expect(out[3]).toContain("not both");
+});
+
 test("a standing task only ends the turn", async () => {
   w = await loopWorld();
   const { agent, chat } = await chatAgent(w, "aiden");
@@ -282,6 +325,45 @@ test("a standing task only ends the turn", async () => {
   await w.settled(ordinary);
   expect((await w.q("select status from core.tasks where id = $1", [ordinary]))[0]?.status).toBe("done");
 });
+
+test("a report on a task that is part of none is the run's reply there", async () => {
+  w = await loopWorld();
+  const { agent, chat } = await chatAgent(w, "aiden");
+  w.replyAs(agent, { events: calls(call("r1", "core__report", { body: "Generation 5 is live and healthy." })) }, { events: answer("NO_REPLY") });
+  await say(w, chat, "tell me when it is live");
+  await w.settled(chat, 2);
+  expect(outputs(w.bodies().at(-1))[0]).not.toStartWith("error:");
+  expect((await w.comments(chat)).filter((c) => c.author.kind === "agent").map((c) => c.body)).toContain("Generation 5 is live and healthy.");
+  // A final of its own follows the report; neither is lost.
+  w.replyAs(agent, { events: calls(call("r2", "core__report", { body: "Generation 6 is live." })) }, { events: answer("Nothing else moved.") });
+  await say(w, chat, "and the next one?");
+  await w.settled(chat, 3);
+  expect((await w.comments(chat)).map((c) => c.body)).toContain("Generation 6 is live.\n\nNothing else moved.");
+});
+
+test("a run woken by its reminder that would end silent with nothing armed goes back once; the owner's word never does", async () => {
+  w = await loopWorld();
+  const { agent, chat } = await chatAgent(w, "aiden");
+  const at = new Date(Date.now() + 3_600_000);
+  w.replyAs(agent, { events: calls(call("c1", "core__remind_at", { at: at.toISOString(), note: "check the deploy" })) }, { events: answer("Reminder set.") });
+  await say(w, chat, "check the deploy in an hour");
+  await w.settled(chat, 2);
+  // The reminder comes due: the first silent end goes back with what is missing, the second ends the run.
+  w.replyAs(agent, { events: answer("NO_REPLY") }, { events: answer("NO_REPLY") });
+  const before = w.bodies(agent).length;
+  w.clock.offsetMs = 3_601_000;
+  await w.core.pass();
+  await w.settled(chat, 3);
+  const after = w.bodies(agent).slice(before);
+  expect(after).toHaveLength(2);
+  expect(JSON.stringify(inputOf(after[1]))).toContain("nothing armed to wake you");
+  // The owner's "thanks" needs no answer: one silent end, no second turn.
+  w.replyAs(agent, { events: answer("NO_REPLY") });
+  const thanked = w.bodies(agent).length;
+  await say(w, chat, "thanks");
+  await w.settled(chat, 4);
+  expect(w.bodies(agent).length - thanked).toBe(1);
+}, 20_000);
 
 test("a task filed with a priority has it from the start, and an unknown priority files nothing", async () => {
   w = await loopWorld();
@@ -308,12 +390,17 @@ test("an ask with choices carries them as the Board's form, one line that can't 
   const agent = await w.agent("asker");
   const questions = [{ question: "Which vendor?", options: ["Acme --> best", "Globex"] }];
   w.replyAs(agent, { events: calls(call("a1", "core__ask", { question: "Which vendor?", questions })) });
-  const task = await w.task(agent, { title: "Pick" });
+  const other = await w.agent("other");
+  // An agent filed it with no parent open: the question falls through to the owner as a notice.
+  const task = await w.task(agent, { title: "Pick", by: { kind: "agent", agent: other, attempt: AttemptId.parse("a0") } });
   await until("the ask", async () => (await w?.q("select status from core.tasks where id = $1", [task]))?.[0]?.status === "waiting_owner" || undefined);
   const body = (await w.comments(task)).find((c) => c.author.kind === "agent")?.body ?? "";
   const m = /^Which vendor\?\n<!-- aidenhq-questions:(\[[^\n]*?\]) -->$/.exec(body);
   expect(m?.[1] && JSON.parse(m[1])).toEqual(questions);
   expect(body.match(/-->/g)?.length).toBe(1);
+  // The owner's channels get the question without the form marker, and its options as answers.
+  const told = (await w.events("notice.owner")).map((e) => e.body as { text: string; questions?: string[] });
+  expect(told.at(-1)).toMatchObject({ kind: "decision", text: "Which vendor?", questions: ["Acme --> best", "Globex"] });
 });
 
 test("an agent's notices about one task stop at five until the owner writes there; a decision always goes", async () => {

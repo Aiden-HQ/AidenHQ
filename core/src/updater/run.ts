@@ -37,8 +37,10 @@ export interface Host {
   disk(): Promise<{ free: number; total: number }>;
   dbBytes(): Promise<number>;
   missingImageBytes(images: string[]): Promise<number>;
-  /** Remove unused images outside these releases. */
+  /** Remove unused images outside these releases, and cap the build cache. */
   prune(keep: CoreManifest[]): Promise<void>;
+  /** Cap the host daemon's build cache (legacy prune-docker.sh's ceiling). */
+  capBuildCache(): Promise<void>;
   /** `sha256:<hex>` of the running updater binary. */
   selfDigest(): Promise<string>;
   /** Replace the updater binary with the release's (replaceBinary). */

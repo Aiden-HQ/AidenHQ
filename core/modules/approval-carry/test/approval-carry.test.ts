@@ -142,7 +142,7 @@ test("observe mode posts a neutral check under its own context and changes nothi
   // The rating is kept with its model for tuning, beside what the approver did next.
   await x.reviews([{ id: 1, commit: A }, { id: 2, commit: H, state: "APPROVED", at: "2026-12-07T11:00:00Z" }]);
   await x.github("pull_request_review.submitted", { number: 7, state: "APPROVED", head: H }, { author: "maya" });
-  expect(await x.tool("approval_carry_report", {})).toEqual({ ratings: [expect.objectContaining({ reviewer: "maya", rating: "different", model: "judge-m", next: "re-approved" })] });
+  expect(await rows(x, `select r.result->>'rating' as rating, r.result->>'model' as model, o.next_state, o.by from "mod_approval-carry".outcomes o join "mod_approval-carry".ratings r on r.id = o.rating_id`)).toEqual([{ rating: "different", model: "judge-m", next_state: "re-approved", by: "maya" }]);
 });
 
 test("a replayed event returns the same effects", async () => {
@@ -154,11 +154,15 @@ test("a replayed event returns the same effects", async () => {
 test("enabling a repo, or switching it to enforce, judges its open PRs at once", async () => {
   const x = await open("observe", A);
   await x.openPrs([{ number: 7, head: A }]);
-  expect(await x.github("github.resync", {})).toEqual([check("neutral", A, { name: OBSERVE })]);
+  const changed = () => x.deliver("on_core", "settings.changed", { revision: "r", keys: ["approval_carry"] });
+  expect(await changed()).toEqual([check("neutral", A, { name: OBSERVE })]);
   // Nothing changed: no second pass.
-  expect(await x.github("github.resync", {})).toEqual([]);
+  expect(await changed()).toEqual([]);
   await x.setting("approval_carry", { repos: { [REPO]: { enabled: true, mode: "enforce", model: MODEL } } });
-  expect(await x.github("github.resync", {})).toEqual([check("success", A, { name: CONTEXT })]);
+  expect(await changed()).toEqual([check("success", A, { name: CONTEXT })]);
+  // A settings change whose delivery was skipped is caught up by the next feed event.
+  await x.setting("approval_carry", { repos: { [REPO]: { enabled: true, mode: "observe", model: MODEL } } });
+  expect(await x.github("github.resync", {})).toEqual([check("neutral", A, { name: OBSERVE })]);
 });
 
 test("the base moving under an unchanged head leaves the verdict, and no new run", async () => {
@@ -291,4 +295,17 @@ test("a PR that returns to an earlier binding posts that verdict again", async (
   expect(await x.github("pull_request.edited", { number: 7, changed: "base", base_ref: "release" })).toEqual([check("failure", A)]);
   await x.pr({ head: A, base_ref: "main" });
   expect(await x.github("pull_request.edited", { number: 7, changed: "base", base_ref: "main" })).toEqual([check("success", A)]);
+});
+
+test("a failure while checking a merge group stores no verdict, so the retry still posts the PR's check run", async () => {
+  const { x, A8, G, group } = await queue();
+  await group([{ number: 7, head: A }, { number: 8, head: A8 }]);
+  await x.reviews([{ id: 1, commit: A }, { id: 12, commit: A, reviewer: "lee", state: "CHANGES_REQUESTED" }]);
+  await x.db.owner.pool.query("delete from mod_github.answers where k = 'pr:8'");
+  const event = () => x.github("pull_request_review.submitted", { number: 7, state: "CHANGES_REQUESTED", head: A }, { author: "lee" });
+  await expect(event()).rejects.toThrow();
+  const before = (await rows(x, 'select 1 from "mod_approval-carry".verdicts where number = 7')).length;
+  await x.pr({ head: A8 }, 8);
+  expect(await event()).toEqual([check("failure", A), check("failure", G)]);
+  expect((await rows(x, 'select 1 from "mod_approval-carry".verdicts where number = 7')).length).toBe(before + 1);
 });

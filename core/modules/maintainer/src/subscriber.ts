@@ -4,7 +4,7 @@
 // read (a collaborator holding one of the repo's trusted roles; the event's own actor never decides). A task's text names
 // the repo and number, never the issue's words.
 import type { HostApi } from "@aidenhq/core-sdk";
-import { z } from "@aidenhq/core-sdk";
+import { deliverOnce, z } from "@aidenhq/core-sdk";
 import { github } from "./github.ts";
 import { admit, DEFAULT_CAP, type Run } from "./rules.ts";
 
@@ -110,16 +110,13 @@ export async function onGithub(input: unknown, ctx: HostApi): Promise<Effect[]> 
   const repos = Repos.parse(await github(ctx, "github_maintained_repos", {})).repos;
   return ctx.db.tx(async ({ query: q }) => {
     const out: Effect[] = [];
+    const Stored = z.array(z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string(), title: z.string(), body: z.string(), markers: z.array(z.string()) }));
     for (const e of events) {
-      const prior = (await q("select effects from deliveries where position = $1", [e.position])).rows[0];
-      if (prior) {
-        out.push(...z.array(z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string(), title: z.string(), body: z.string(), markers: z.array(z.string()) })).parse(prior.effects));
-        continue;
-      }
-      const body = Body.safeParse(e.body);
-      const r = body.success ? repos.find((x) => same(x.repo, body.data.resource ?? "")) : undefined;
-      const mine = r && body.success ? await onEvent(q, ctx, r, e.position, e.kind, body.data) : [];
-      await q("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(mine)]);
+      const mine = await deliverOnce(q, e.position, (effects) => Stored.parse(effects), async () => {
+        const body = Body.safeParse(e.body);
+        const r = body.success ? repos.find((x) => same(x.repo, body.data.resource ?? "")) : undefined;
+        return r && body.success ? onEvent(q, ctx, r, e.position, e.kind, body.data) : [];
+      });
       out.push(...mine);
     }
     return out;

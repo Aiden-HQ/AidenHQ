@@ -67,11 +67,13 @@ agents:
       apps?:
         - app_list
         - app_status
+        - app_check
         - app_view
         - web_view
         - warehouse_query
         - source_new
         - source_ack
+        - app_request_from_owner
       grafana?: read
       ship?:
         - ship_config
@@ -84,7 +86,6 @@ agents:
         - fleet_catalog
         - fleet_control
         - chat_open
-        - app_request_from_owner
         - task_stale
         - task_snooze
         - task_pass_on

@@ -89,6 +89,7 @@ connections:
         - calendar_respond
         - gmail_draft
         - gmail_send
+        - gmail_draft_delete
         - gmail_label
         - gmail_mark_read
         - gmail_archive
@@ -174,13 +175,34 @@ connections:
               at: Cc
             - arg: bcc
               at: Bcc
+      gmail_draft_delete:
+        none: deletes one draft the owner's own account holds; it reaches no one
+        verify:
+          routes:
+          - "DELETE /gmail/v1/users/me/drafts/[^/]+"
+          format: json
+          # The one draft the call deletes is the one its argument names, and the plan is that single DELETE: a plan that names
+          # another draft, or several, is refused before anything is stored.
+          path:
+          - arg: draft_id
+            at: 6
+          requests: 1
       gmail_send:
         signs: body
         verify:
           routes:
-          - "POST /gmail/v1/users/me/messages/send"
+          - route: "POST /gmail/v1/users/me/messages/send"
+            when:
+              absent: draft_id
+          - route: "POST /gmail/v1/users/me/drafts/send"
+            when:
+              present: draft_id
           format: mime
-          raw: /raw
+          raw:
+          - route: "POST /gmail/v1/users/me/messages/send"
+            at: /raw
+          - route: "POST /gmail/v1/users/me/drafts/send"
+            at: /message/raw
           recipient:
             - arg: to
               at: To
@@ -191,6 +213,12 @@ connections:
           content:
             arg: body
             at: text
+          member:
+          - arg: draft_id
+            at: /id
+            route: "POST /gmail/v1/users/me/drafts/send"
+            when: draft_id
+            required: true
       gmail_label:
         none: changes labels or folders only; it sends no message
         verify:
@@ -461,6 +489,9 @@ contributes:
           - drive_file
       action: leave
       id: leave
+  # Home's Today card: the owner's day on the primary calendar.
+  board.reads?:
+    - { id: calendar_today, connection: google_workspace, tool: calendar_today }
   board.reach?:
     - id: google_address
       label: Email
@@ -470,7 +501,8 @@ signins:
   - id: google
     label: Google
     connection: google_workspace
-    route: {}
+    route:
+      named_host: true
     missing: The agents can't reach your Google account until it is connected.
     stopped: The agents can't reach your Google account.
 sources:

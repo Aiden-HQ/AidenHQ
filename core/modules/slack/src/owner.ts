@@ -5,11 +5,11 @@
 // Only the attested owner counts. Each press is keyed by its message (`<channel>:<message ts>`): the first label wins and
 // any later press on that message applies nothing (it only redraws the recorded result). The press's response_url never
 // rides in the event: the Slack source keeps it in `responses` under the press's trigger id.
-import { text as str, type HostApi } from "@aidenhq/core-sdk";
+import { text as str, type HostApi, isMap } from "@aidenhq/core-sdk";
 
 type Query = HostApi["db"]["query"];
 export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: unknown; body: unknown };
-export type Effect = { kind: "reply"; position: string; task: string; wait?: string; body: string };
+export type Effect = { kind: "reply"; position: string; task: string; wait?: string; exact?: true; body: string };
 
 const LIVE_BOT = "slack_live_bot_token";
 const TAP = "owner_tap:";
@@ -18,7 +18,6 @@ const LABEL = /^[\x20-\x7E]{1,75}$/;
 const SECTION_MAX = 3000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string" && typeof v.source === "string" && typeof v.kind === "string";
 const dataOf = (e: Delivered): Record<string, unknown> => (isMap(e.body) && isMap(e.body.data) ? e.body.data : {});
 const fromOwner = (e: Delivered) => isMap(e.actor) && e.actor.kind === "connector" && e.actor.connection === "slack" && e.actor.attestedOwner === true;
@@ -81,7 +80,7 @@ async function onTap(q: Query, ctx: HostApi, e: Delivered): Promise<Effect[]> {
     return [];
   }
   if (won.position !== e.position) return [];
-  return [{ kind: "reply", position: e.position, task: tap.t, ...(tap.w ? { wait: tap.w } : {}), body: tap.l }];
+  return [{ kind: "reply", position: e.position, task: tap.t, ...(tap.w ? { wait: tap.w, exact: true as const } : {}), body: tap.l }];
 }
 
 async function onOutcome(q: Query, ctx: HostApi, e: Delivered): Promise<void> {

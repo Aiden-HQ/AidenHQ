@@ -1,12 +1,13 @@
 export { contextStep, readContext, type ContextDeps } from "./context.ts";
-export { cap, fence, FENCE_CLOSE, FENCE_OPEN } from "./fence.ts";
+export { cap, fence, FENCE_CLOSE, FENCE_OPEN, stripHidden } from "./fence.ts";
 export { loadPrompts, PROMPT_IDS, PROMPTS_DIR } from "./prompts.ts";
 export type { PromptId, Prompts } from "./prompts.ts";
 export { applies, PromptApplies, render, ToolView, type AgentView, type Context, type Facts, type Item, type Line } from "./render.ts";
 export { loadSkills, type Skill, type SkillIndex } from "./skills.ts";
-export type { AppRequestPort, PageFetch, SetupGuide, SetupGuidePort } from "./core-kit.ts";
+export type { Deploy, DeployPort, PageFetch, SetupGuide, SetupGuidePort, TaskSearch } from "./core-kit.ts";
 export { installWebTools, WEB } from "./web.ts";
 export { createLoop, type HostPorts } from "./loop.ts";
+export { myChat, ownerWords } from "./task-tools.ts";
 export { PAUSE_MS, resultText, startOfDay, TOOL_RESULT_MAX } from "./body.ts";
 export { ACK, FAILED_REPLY, failedReply } from "./chat.ts";
 export { next } from "./decide.ts";

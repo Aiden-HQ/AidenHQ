@@ -21,9 +21,9 @@ export function RunControls({ name, toast, onDone }: { name: string; toast: (t: 
     setBusy(tool);
     setError("");
     try {
-      const failure = await appsApi.run(tool, name, uuid());
+      const { failure, building } = await appsApi.run(tool, name, uuid());
       if (failure) setError(failure);
-      else toast(`${WORDS[tool].done} ${name}`);
+      else toast(building ? `Building ${name}: it deploys by itself once built` : `${WORDS[tool].done} ${name}`);
     } catch (e) {
       setError((e as Error).message);
     } finally {

@@ -10,7 +10,7 @@
 //   re-round   a fix task that ended, a resync of the repo, or the code host's own PR change rounds the PR again.
 //   tick       the daily duties (quiet PRs, the branch sweep) and the PRs waiting on time (duties.ts).
 import type { HostApi } from "@aidenhq/core-sdk";
-import { z } from "@aidenhq/core-sdk";
+import { deliverOnce, z } from "@aidenhq/core-sdk";
 import { repairConflict } from "./repair.ts";
 import { ASSIGN, carryVerify, carryWhy, DISMISS, isMember, MERGE, NOTE, readFacts, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
@@ -553,15 +553,9 @@ export async function handle(handler: string, input: unknown, ctx: HostApi, extr
   return ctx.db.tx(async ({ query: q }) => {
     const all: Effect[] = [];
     for (const e of events) {
-      const prior = (await q("select effects from deliveries where position = $1", [e.position])).rows[0];
-      let out: Effect[];
       // A replay returns what the first delivery owed, except Ship's own writes once it is paused: the kill switch holds them.
-      if (prior) out = Stored.parse(prior.effects).filter((x) => !(cfg.paused && x.kind === "call"));
-      else {
-        out = await fn(q, ctx, e.raw, cfg);
-        await q("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(out)]);
-      }
-      all.push(...out);
+      const stored = (effects: unknown) => Stored.parse(effects).filter((x) => !(cfg.paused && x.kind === "call"));
+      all.push(...(await deliverOnce(q, e.position, stored, () => fn(q, ctx, e.raw, cfg))));
     }
     return all;
   });

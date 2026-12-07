@@ -3,7 +3,7 @@ import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/in
 import { Subject, whenActive, type Change } from "../settings/index.ts";
 import type { Tx } from "../store/index.ts";
 import { NoInput, route, type Route } from "./route.ts";
-import { Marketplaces, RefusedUpdate, RevisionRow, Revisions, RevisionsQuery, SettingDeclWire, SettingRow, SettingsRead, SettingsSave, SettingsSaved, SettingsScope, SettingsUndo, UpdateRetried, UpdateRetry } from "./contract.ts";
+import { Marketplaces, RefusedUpdate, RevisionRow, Revisions, RevisionsQuery, SettingDeclWire, SettingRow, SettingsRead, SettingsSave, SettingsSaved, SettingsScope, SettingsUndo, SkillList, UpdateRetried, UpdateRetry, UpdateStatus } from "./contract.ts";
 import type { BoardDeps } from "./ports.ts";
 
 type Revs = Awaited<ReturnType<BoardDeps["settings"]["revisions"]>>;
@@ -159,6 +159,45 @@ export function settingsRoutes(d: BoardDeps): Route[] {
         const port = d.ports?.updates;
         const r = port ? await port.refused() : undefined;
         return r ? { release: r.release, manifestSha256: r.manifestSha256, reason: r.reason, at: r.at } : null;
+      },
+    }),
+    // Settings › Skills: what the every-agent list can name.
+    route({
+      method: "GET",
+      path: "/api/skills",
+      auth: "session",
+      input: NoInput,
+      output: SkillList,
+      async handle(ctx) {
+        if (!owner(ctx.user)) return noOwner;
+        return { skills: d.ports?.skills?.list(ctx.ws) ?? [] };
+      },
+    }),
+    // Settings › Updates' Version row: what runs and what is available (the updater's own state; the hourly check keeps it fresh).
+    route({
+      method: "GET",
+      path: "/api/settings/updates/status",
+      auth: "session",
+      input: NoInput,
+      output: UpdateStatus,
+      async handle(ctx) {
+        if (!owner(ctx.user)) return noOwner;
+        const port = d.ports?.updates;
+        return port ? await port.status() : null;
+      },
+    }),
+    // Update now: the loop checks at once and takes the newest approved release whatever the hour or the auto_update setting.
+    route({
+      method: "POST",
+      path: "/api/settings/updates/now",
+      auth: "session",
+      input: NoInput,
+      output: UpdateRetried,
+      async handle(ctx) {
+        if (!owner(ctx.user)) return noOwner;
+        const port = d.ports?.updates;
+        if (!port) return refuse("not_wired", "the updater is not installed");
+        return { said: await port.updateNow() };
       },
     }),
     // The owner's Retry: the loop re-runs that refused update through the review as the owner's own request (never a bypass).

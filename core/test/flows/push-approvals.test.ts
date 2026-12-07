@@ -9,7 +9,7 @@ import webpush from "web-push";
 import { z } from "zod";
 import { UserId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
-import { decisionText } from "../../src/notify/index.ts";
+import { decisionText, tapFromChannel, type TapDeps } from "../../src/notify/index.ts";
 import type { AttemptCtx } from "../../src/work/index.ts";
 import { fakeHttp } from "../fakes/http-vendor.ts";
 import { hostWorld } from "../modhost-world.ts";
@@ -251,4 +251,55 @@ test("Phone approvals standard: a write that changes a setting stays the Board's
   expect([p?.decision, p?.url]).toEqual([undefined, `/#/approvals/${dec.write_id}`]);
   const tap = await b.tap(mine.key, dec, "approve");
   expect([tap.status, ((await tap.json()) as { code: string }).code]).toEqual([403, "forbidden"]);
+}, 240_000);
+
+test("an owner channel's Approve all decides every decision it delivered, each on its own digest, and names what it skipped", async () => {
+  const b = await setup();
+  await b.phone("pixel");
+  const one = await b.ask("first");
+  const two = await b.ask("second");
+  await b.pushed(one);
+  await b.pushed(two);
+  const deps: TapDeps = { decide: b.h.core.writes.decide, covers: async () => true };
+  // The kernel tells a channel how many wait with this one, so the notification can offer to decide them together.
+  const three = await b.ask("third");
+  await b.h.core.notices?.pass();
+  const args = z.object({ requests: z.array(z.object({ webpush: z.object({ payload: z.object({ decision: z.object({ id: z.string() }).optional() }) }) })) });
+  expect(args.parse((await b.h.q("select w.rendered from core.notices n join core.writes w on w.id = n.write_id where n.decision_id = $1", [three.id]))[0]?.rendered).requests[0]?.webpush.payload.decision?.id).toBe(three.id);
+  expect(Number((await b.h.q("select w.args->'decision'->>'pending' as p from core.notices n join core.writes w on w.id = n.write_id where n.decision_id = $1", [three.id]))[0]?.p)).toBe(3);
+  // The third's own notification is delivered too; one decision expired meanwhile is skipped, not approved.
+  await b.h.q("update core.decisions set expires_at = now() - interval '1 second' where id = $1", [two.id]);
+  // A decision that arrives after the button was shown is not decided by it.
+  const before = Number((await b.h.q("select w.args->'decision'->>'before' as b from core.notices n join core.writes w on w.id = n.write_id where n.decision_id = $1", [three.id]))[0]?.b);
+  await new Promise((r) => setTimeout(r, 20));
+  expect(before).toBeGreaterThan(0);
+  const four = await b.ask("fourth");
+  await b.h.core.notices?.pass();
+  const said = await b.h.tx((t) => tapFromChannel(t.tx, t.ws, deps, "push", { answer: "approve", all: true, before, decision: three.id }));
+  expect(said).toContain("Approved 2");
+  const state = async (id: string) => (await b.h.q("select state, via from core.decisions where id = $1", [id]))[0];
+  expect([await state(one.id), await state(three.id)]).toEqual([{ state: "approved", via: "channel" }, { state: "approved", via: "channel" }]);
+  expect((await state(two.id))?.state).toBe("pending");
+  expect((await state(four.id))?.state).toBe("pending");
+}, 240_000);
+
+test("quoting a notification stands for its text: a request shown whole is decided, a Board-only one is not, and the digest still binds", async () => {
+  const b = await setup();
+  await b.phone("pixel");
+  const dec = await b.ask("hello");
+  const long = await b.ask("x".repeat(3_000));
+  await b.pushed(dec);
+  await b.pushed(long);
+  const deps: TapDeps = { decide: b.h.core.writes.decide, covers: async () => true };
+  // The notification's own message id, as the channel's send answered with it (the push fixture's answer holds none: a stand-in id is recorded).
+  await b.h.q("update core.writes set outcome = jsonb_build_object('message_id', 'M-' || n.decision_id::text) from core.notices n where core.writes.id = n.write_id and n.decision_id = any($1)", [[dec.id, long.id]]);
+  const tap = (d: { id: string; digest: string }, answer: "approve" | "reject", quote = `M-${d.id}`) => b.h.tx((t) => tapFromChannel(t.tx, t.ws, deps, "push", { answer, decision: d.id, digest: d.digest, quoted: { at: "/message_id", id: quote } }));
+  expect(await tap(long, "approve")).toContain("too long");
+  expect((await b.h.q("select state from core.decisions where id = $1", [long.id]))[0]?.state).toBe("pending");
+  expect(await tap({ id: dec.id, digest: "00".repeat(32) }, "approve")).toContain("changed since it was shown");
+  // A quote of some other message is no decision on this one.
+  expect(await tap(dec, "approve", `M-${long.id}`)).toContain("not the notification of this request");
+  expect((await b.h.q("select state from core.decisions where id = $1", [dec.id]))[0]?.state).toBe("pending");
+  expect(await tap(dec, "reject")).toStartWith("Rejected");
+  expect((await b.h.q("select state, via from core.decisions where id = $1", [dec.id]))[0]).toEqual({ state: "rejected", via: "channel" });
 }, 240_000);

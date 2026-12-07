@@ -4,6 +4,7 @@
 // Nothing here throws: a file or a voice note that can't be had becomes the line the owner is told instead, so one bad
 // file never holds up the chat. Video, audio files and stickers bring only their caption, as before.
 import type { HostApi } from "@aidenhq/core-sdk";
+import { isMap } from "@aidenhq/core-sdk";
 
 export type Media = { files?: { key: string; name: string }[]; heard?: string; say?: string };
 type MediaHost = Pick<HostApi, "http" | "host">;
@@ -18,7 +19,6 @@ export const FILE_FAILED = "I couldn't download that file from Telegram, so it d
 export const VOICE_OFF = "Voice notes are off. To turn them on, install Voice notes from the board's Modules page (or ask Aiden). Until then, please type it.";
 export const NOT_HEARD = "I couldn't make out that voice note. Please type it.";
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 const isImage = (type: string) => type.startsWith("image/");

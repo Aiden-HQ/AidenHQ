@@ -70,6 +70,14 @@ export const TaskPlan = z.object({
 export const Planned = z.object({ undo: z.object({ bucket: Bucket.nullable(), planOn: z.string().nullable(), rank: z.number().nullable(), labels: z.array(z.string()), priority: Priority, since: z.string().nullable() }) });
 /** A reassignment's Undo: who held the task (an agent's id, or `me`) and, for a task that was the owner's, the placement the hand-over cleared. */
 export const Assigned = z.object({ ok: z.literal(true), undo: z.object({ to: z.string(), plan: Planned.shape.undo.nullable() }) });
+/** Each field present is changed: a task's own words, its project (by name; null clears it) and the model and effort it runs on instead of its agent's (null clears it). */
+export const TaskEdit = z.object({
+  title: z.string().trim().min(1).max(200).optional(),
+  description: z.string().max(20_000).optional(),
+  project: z.string().max(200).nullable().optional(),
+  // `provider`: the model provider the pick belongs to; on another provider the task runs on its agent's own pick.
+  executor: z.object({ model: z.string().min(1).max(200).optional(), effort: z.string().regex(/^[a-z]{1,20}$/).optional(), provider: z.enum(["openrouter", "chatgpt", "claude"]).optional() }).nullable().optional(),
+});
 export const TaskMerge = z.object({ into: z.uuid() });
 
 // --- Home (Task 7) ---
@@ -106,7 +114,7 @@ export const Card = z.object({
   assigneeName: z.string(),
   /** The agent that filed it, when an agent did. */
   filedBy: z.string().nullable(),
-  executor: z.object({ model: z.string().optional(), effort: z.string().optional() }).optional(),
+  executor: z.object({ model: z.string().optional(), effort: z.string().optional(), provider: z.string().optional() }).optional(),
   unread: z.boolean(),
   createdAt: At,
   activityAt: At,
@@ -129,7 +137,7 @@ export const SpendNow = z.object({
   task: z.object({ cap: z.number(), tasks: z.array(z.object({ task: TaskRef, spent: z.number() })) }),
 });
 export type SpendNow = z.infer<typeof SpendNow>;
-export const ScheduledRow = z.object({ id: Id, agent: FaceRef, title: z.string(), cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), lastRunAt: At.nullable(), paused: z.boolean(), task: Id.nullable(), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number() }) });
+export const ScheduledRow = z.object({ id: Id, agent: FaceRef, title: z.string(), cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), lastRunAt: At.nullable(), /** How the latest run ended (`why` is the error text, shown as data); null before any run. */ last: z.object({ run: Id, state: z.string(), why: z.object({ text: z.string(), untrusted: z.boolean() }).nullable() }).nullable(), paused: z.boolean(), task: Id.nullable(), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number() }) });
 export type ScheduledRow = z.infer<typeof ScheduledRow>;
 export const Board = z.object({
   buckets: z.record(Bucket, z.array(Card)),
@@ -161,7 +169,8 @@ export const CommentView = z.object({
 export type CommentView = z.infer<typeof CommentView>;
 export const FileView = z.object({ id: Id, name: z.string(), type: z.string(), size: z.number() });
 export type FileView = z.infer<typeof FileView>;
-const TaskWait = z.object({ kind: z.enum(["reply", "decision", "delivery"]), wait: Id, since: At, toOwner: z.boolean(), write: Id.optional() });
+/** `questions`: the form the waiting ask offered (its options, for one-tap answers); one typed question when it offered none. Only a `reply` wait has it. */
+const TaskWait = z.object({ kind: z.enum(["reply", "decision", "delivery"]), wait: Id, since: At, toOwner: z.boolean(), write: Id.optional(), questions: z.array(z.lazy(() => Question)).optional() });
 const AttemptRow = z.object({ id: Id, agent: z.string(), state: z.string(), startedAt: At, endedAt: At.nullable(), why: z.string().nullable() });
 
 /** Text that did not come from the owner: shown as data, never as instructions. */
@@ -399,15 +408,27 @@ export const GrantConnection = z.object({ id: z.string(), rev: z.number(), tools
 export type GrantConnection = z.infer<typeof GrantConnection>;
 export const TaskRow = z.object({ task: TaskRef, status: TaskStatus, updatedAt: At });
 export type TaskRow = z.infer<typeof TaskRow>;
-export const ActivityItem = z.object({ at: At, kind: z.string(), task: TaskRef.nullable() });
-export type ActivityItem = z.infer<typeof ActivityItem>;
+/** One run (an attempt) of the agent: how it ended, how long, what it cost, the error it stopped on and the writes it filed. `state` is `running`, `done`, `failed`, `refused` or `superseded`. */
+export const AgentRun = z.object({
+  id: Id,
+  task: TaskRef,
+  state: z.string(),
+  startedAt: At,
+  endedAt: At.nullable(),
+  durationMs: z.number().nullable(),
+  usd: z.number(),
+  why: Fenced.nullable(),
+  writes: z.array(z.object({ id: Id, connection: z.string(), tool: z.string(), state: z.string() })),
+});
+export type AgentRun = z.infer<typeof AgentRun>;
 export const AgentPage = z.object({
   profile: RosterAgent,
   handbook: z.string(),
   rules: z.string().nullable(),
   grants: z.array(GrantConnection),
   settings: z.array(SettingRow),
-  activity: z.array(ActivityItem),
+  /** Newest first; a routine's run that found nothing to do is left out. */
+  runs: z.array(AgentRun),
   tasks: z.array(TaskRow),
   behind: z.array(BehindRow),
   chatTask: Id.nullable(),
@@ -528,7 +549,25 @@ export const Journey = z.object({
   failed: z.number(),
 });
 export type Journey = z.infer<typeof Journey>;
-export const Flow = z.object({ journeys: z.array(Journey) });
+/**
+ * A module's declared journey (`journeys:` in its manifest: a start and an end event kind, such as a pull request opened and closed),
+ * as the events of one subject show it: in progress (open) or finished, with how long it took. `title` and `url` are the
+ * source's own words, shown as data.
+ */
+export const Lifecycle = z.object({
+  /** The declaring module: two modules may declare a journey of one name. */
+  module: z.string(),
+  name: z.string(),
+  label: z.string(),
+  open: z.number(),
+  finished: z.number(),
+  medianMs: z.number().nullable(),
+  /** In-progress ones first, the oldest start first, then the newest finished; at most 30. */
+  /** `id`: stable per source, account and subject (two accounts may ingest one pull request); `subject` is what reads. */
+  rows: z.array(z.object({ id: z.string(), subject: z.string(), title: z.string().nullable(), url: z.string().nullable(), startedAt: At, endedAt: At.nullable() })),
+});
+export type Lifecycle = z.infer<typeof Lifecycle>;
+export const Flow = z.object({ journeys: z.array(Journey), lifecycles: z.array(Lifecycle) });
 export type Flow = z.infer<typeof Flow>;
 
 // --- Trace ---
@@ -600,6 +639,12 @@ export const UpdateRetry = z.object({ manifestSha256: z.string().regex(/^[0-9a-f
 export type UpdateRetry = z.infer<typeof UpdateRetry>;
 /** What the update loop answered to Retry (started, or why not). */
 export const UpdateRetried = z.object({ said: z.string() });
+/** Every skill the loaded modules offer. */
+export const SkillList = z.object({ skills: z.array(z.object({ id: z.string(), summary: z.string() })) });
+/** What runs, what the updater found and its last error; `null` when this build has no updater. */
+/** `settled`: no update step is under way (the last run finished, or failed). */
+export const UpdateStatus = z.object({ running: z.string().nullable(), available: z.object({ release: z.string(), notes: z.array(z.string()) }).nullable(), phase: z.string(), settled: z.boolean(), error: z.string().nullable() }).nullable();
+export type UpdateStatus = z.infer<typeof UpdateStatus>;
 
 // --- Phones and desktops that get notifications ---
 export const PushDevice = z.object({ id: z.string(), label: z.string(), created: z.string(), last_ok: z.string().nullable() });
@@ -689,15 +734,41 @@ export const ModuleRow = z.object({
   why: z.string().nullable(),
   source: ModuleSource.nullable(),
   rev: z.number(),
+  /** The modules it needs on, and the enabled ones that need it (turning it off stops them). */
+  requires: z.array(z.string()),
+  neededBy: z.array(z.string()),
+  /** Open marketplace advisories against its pinned commit. */
+  advisories: z.array(z.object({ id: z.string(), severity: z.string(), summary: z.string(), url: z.string(), fixed: z.string() })),
+  /** Where its marketplace lists it now when that is not where it runs: Update moves it there (the update names this pin). */
+  newer: z.strictObject({ url: z.string(), path: z.string(), sha: z.string() }).nullable(),
 });
 export type ModuleRow = z.infer<typeof ModuleRow>;
 /** A module a marketplace lists at its pin that isn't installed (the Library). */
-const LibraryListing = z.object({ name: z.string(), marketplace: z.string(), title: z.string(), description: z.string(), sha: z.string() });
+const ConsentLine = z.object({ text: z.string(), class: z.enum(["serious", "notable", "plain"]) });
+/** `consent`: what installing it hands out (serious lines first), the connections it needs and the settings it asks for, read from its manifest; `from` is the source to read before trusting it. */
+const LibraryListing = z.object({
+  name: z.string(),
+  marketplace: z.string(),
+  title: z.string(),
+  description: z.string(),
+  sha: z.string(),
+  from: z.object({ url: z.string(), path: z.string() }),
+  consent: z.object({ lines: z.array(ConsentLine), needs: z.array(z.string()), settings: z.array(z.object({ key: z.string(), title: z.string() })), sample: z.string(), recipe: z.boolean() }),
+});
 export const ModulesList = z.object({ modules: z.array(ModuleRow), library: z.array(LibraryListing), problems: z.array(z.string()) });
 export type ModulesList = z.infer<typeof ModulesList>;
 /** `base`: the `module` setting's revision the web showed; absent, the current one. */
 export const ModuleToggle = z.object({ on: z.boolean(), base: z.number().int().min(0).optional() });
-export const LibraryInstall = z.object({ marketplace: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/), name: ModuleName });
+/** The repository, folder and commit a listing shows or an update moves to. */
+const ListedPin = z.strictObject({ url: z.string().max(2048), path: z.string().max(2048), sha: z.string().regex(/^[0-9a-f]{40}$/) });
+/** `pin` (required: a request without it, or from a board tab that still sends `sha`, is refused as invalid): the repository, folder and commit the dialog showed; if the marketplace lists another since, the install is refused (`moved`) before anything is recorded, so what the owner read is what installs. */
+export const LibraryInstall = z.strictObject({
+  marketplace: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/),
+  name: ModuleName,
+  pin: ListedPin,
+});
+/** The module's page showed an update to this pin; one that moved since is refused (`moved`). */
+export const ModuleUpdate = z.strictObject({ pin: ListedPin });
 
 // --- Connections (Task 9) ---
 
@@ -812,9 +883,11 @@ export const PairSubmit = z.object({ value: z.string().min(1).max(256) });
 /** `account`: the account a device sign-in was started for, so its dialog reads its own attempt. */
 export const ConnectionTestInput = z.object({ code: z.string().max(4096).optional(), url: z.string().max(8192).optional(), account: z.string().max(200).optional() });
 /** `account`: which account of a connection holding several; absent, the default one. */
+export const PrimaryInput = z.object({ account: z.string().min(1).max(200) });
 export const DisconnectInput = z.object({ account: z.string().max(200).optional() });
 // A one-time pairing code: the owner sends it from their own account (Telegram's `/start <code>`) within 15 minutes.
-export const PairCode = z.object({ code: z.string(), expires_at: z.string() });
+export const PairCode = z.object({ code: z.string(), expires_at: z.string(), link: z.string().optional(), command: z.string().optional() });
+export const OwnerPaired = z.object({ paired: z.boolean(), paired_at: z.string().optional() });
 /** `ended`: a device sign-in attempt that expired or was denied (`problem` says which). */
 export const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "checked", "ended"]), status: z.string().optional(), account: z.string().optional(), problem: z.string().nullable().optional() });
 /**
@@ -825,7 +898,7 @@ export const ConnectionTested = z.object({ state: z.enum(["pending", "connected"
 export const ConnectionSetupFlows = z.object({
   module: z.string(),
   redirect: z.object({ url: z.string(), via: z.enum(["callback", "loopback"]) }).optional(),
-  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), title: z.string().optional(), text: z.string().optional(), secret: z.string().optional(), values: z.array(z.string()).optional() })) })),
+  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), values: z.array(z.string()).optional() })) })),
 });
 /** `request`: this press's own id; an action sent again with it runs once. */
 export const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}), request: z.string().min(8).max(100).optional() });

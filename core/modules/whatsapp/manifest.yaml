@@ -65,15 +65,6 @@ settings:
     title: Excluded WhatsApp chats
     default: []
     pattern: ^[0-9]{5,20}(-[0-9]{5,20})?(@(s\.whatsapp\.net|lid|g\.us))?$
-  whatsapp_decide:
-    title: Approvals decided in WhatsApp
-    writers:
-      - owner
-    default: all
-    values:
-      - all
-      - standard
-      - none
 setup_flows:
   - id: whatsapp
     label: WhatsApp
@@ -84,15 +75,26 @@ setup_flows:
         text: |
           1. Read this first. AidenHQ links to your own WhatsApp account the way WhatsApp Web does, but WhatsApp has no official way for it to do so, and WhatsApp may restrict accounts that use unofficial clients. AidenHQ reads, and sends only what you or your reviewed agents do, at human pace (agents' sends: 30 an hour at most), and never joins chats or messages people in bulk. The risk is not zero. Press **Connect** only if you accept it.
           2. Press **Connect** on the WhatsApp connection (Settings, Connections). In WhatsApp open **Settings, Linked devices, Link a device** and scan the QR code. If this page is open on the phone itself, press **Link with phone number instead**, enter your number and type the 8-character code WhatsApp asks for.
-          3. AidenHQ creates a WhatsApp group called **Aiden** that holds only you. Notices from Aiden arrive there; decide approvals on the board.
+          3. AidenHQ creates a WhatsApp group called **Aiden** that holds only you. Notices from Aiden arrive there, and what you write there is your message to Aiden. To decide an approval, quote its message and write yes or no (or decide it on the board).
           4. AidenHQ shows in WhatsApp's Linked devices list, where you can end it any time. **Disconnect** here ends it too. If WhatsApp ends the link (it does when the phone hasn't opened WhatsApp for about 14 days), a notice tells you and the board offers Connect again.
 # The warehouse source: its code reads the connection's feed, and an agent holding one of `reads` may read its events.
 legacy_import:
   files: [data/modules/whatsapp/whatsapp-live/whatsapp-live.sqlite]
 worker: { entry: src/worker.ts }
 sources:
-  whatsapp: { connection: whatsapp_account, reads: [whatsapp_read_chat, whatsapp_get_message] }
+  # `cc <agent>` from the owner's own chats files the agent's task at once: the chats an exclusion names are never stored, so no event
+  # of one reaches the router, and the agent answers through the signed `whatsapp_reply`.
+  whatsapp: { connection: whatsapp_account, reads: [whatsapp_read_chat, whatsapp_get_message], summon: {} }
+# What the owner writes in their Aiden group is their message to Aiden, not a chat to triage.
+subscribes:
+  whatsapp_account:
+    handler: owner_chat
+    filter: { kind: [owner_message] }
 contributes:
+  intake.rules?:
+    - match: { connection: whatsapp_account, kind: [owner_message] }
+      action: leave
+      id: leave_owner_chat
   intake.sources?:
     - connection: whatsapp_account
       prefix: whatsapp

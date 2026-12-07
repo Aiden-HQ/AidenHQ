@@ -23,6 +23,7 @@ const Mail = z.object({
   subject: z.string().min(1).max(500).optional().describe("A new message's subject; a reply (thread_id) takes the thread's own, so Gmail keeps it in the thread"),
   body: z.string().min(1).max(50_000).describe("Plain text"),
   thread_id: threadId.optional().describe("Reply in this thread (from gmail_search or gmail_read_thread)"),
+  draft_id: z.string().min(1).max(400).optional().describe("gmail_send only: the id gmail_draft returned (a core connection returns Gmail's Draft object unchanged, whose id field is that same draft id). Sends the approved text through this draft (Gmail's drafts/send), which consumes the draft so it is not left behind to be sent twice; the draft's own thread and subject are kept. Omit to send a new message"),
   account,
 });
 type Mail = z.infer<typeof Mail>;
@@ -123,13 +124,39 @@ const onMessages = (description: string, change: (a: Record<string, unknown>) =>
 
 export const gmailWrites: Record<string, Write> = {
   gmail_draft: write("Save an email as a draft in your Gmail (a new message, or a reply in thread_id) for you to send yourself. Reviewed before it runs.", Mail, async (a, c) => {
+    if (a.draft_id !== undefined) throw new Refused("draft_id is a gmail_send argument: leave it out of gmail_draft");
     const { raw, threadId: t } = await outgoing(c.g, a);
     return { requests: [request("POST", `${gmail(c.g)}/drafts`, { body: { message: { raw, ...(t ? { threadId: t } : {}) } } })] };
   }),
 
-  gmail_send: write("Send an email from your account (a new message, or a reply in thread_id). An agent's body ends with its signature, added by code: end it with your last line of content. The body is sent as plain text exactly as given. Reviewed before it runs.", Mail, async (a, c) => ({
-    requests: [request("POST", `${gmail(c.g)}/messages/send`, { body: await outgoing(c.g, a) })],
-  })),
+  gmail_draft_delete: write(
+    "Delete exactly one Gmail draft, by the draft id gmail_draft returned (its `draft_id`, or a core connection's unchanged Gmail Draft object's `id`): its message leaves Drafts and nothing else changes (no message is deleted and the thread stays). Reviewed before it runs.",
+    z.object({ draft_id: z.string().min(1).max(400), account }),
+    async (a, c) => ({ requests: [request("DELETE", `${gmail(c.g)}/drafts/${encodeURIComponent(a.draft_id)}`)] }),
+  ),
+
+  gmail_send: write(
+    "Send an email from your account (a new message, or a reply in thread_id). Pass draft_id (the id gmail_draft returned) to send through that draft: Gmail's drafts/send sends the approved text and removes the draft, so it is not left behind to be sent twice; the draft's own thread and subject are kept. An agent's body ends with its signature, added by code: end it with your last line of content. The body is sent as plain text exactly as given. Reviewed before it runs.",
+    Mail,
+    async (a, c) => {
+      if (a.draft_id === undefined) return { requests: [request("POST", `${gmail(c.g)}/messages/send`, { body: await outgoing(c.g, a) })] };
+      // The draft's own stored thread and subject keep the sent message in its conversation. The approved (signed) text replaces the
+      // draft's body as drafts/send sends it; Gmail deletes the draft as it sends, so nothing is left to be sent again.
+      const Draft = z.object({ message: z.object({ threadId: z.string(), payload: z.object({ headers: z.array(z.object({ name: z.string(), value: z.string() }).loose()) }).loose().optional() }).loose().optional() }).loose();
+      const d = await c.g.get(Draft, `${gmail(c.g)}/drafts/${encodeURIComponent(a.draft_id)}`, { format: "metadata" });
+      const held = d.message;
+      if (!held) throw new Refused(`draft ${a.draft_id} has no message: nothing was sent`);
+      if (a.thread_id !== undefined && a.thread_id !== held.threadId) throw new Refused(`draft ${a.draft_id} is in thread ${held.threadId}, not ${a.thread_id}: nothing was sent`);
+      if (a.subject !== undefined) throw new Refused("a send through draft_id keeps the draft's own subject: leave subject out");
+      const heldHeader = (name: string) => held.payload?.headers?.find((h) => h.name.toLowerCase() === name)?.value;
+      const subject = heldHeader("subject");
+      if (!subject) throw new Refused(`draft ${a.draft_id} has no subject: nothing was sent`);
+      // The draft's own reply headers are kept, so a draft written as a reply still quotes the message it answers.
+      const inReplyTo = heldHeader("in-reply-to"), references = heldHeader("references");
+      const raw = mimeMessage({ to: a.to, cc: a.cc, bcc: a.bcc, subject, body: a.body, ...(inReplyTo ? { inReplyTo } : {}), ...(references ? { references } : {}) });
+      return { requests: [request("POST", `${gmail(c.g)}/drafts/send`, { body: { id: a.draft_id, message: { raw, threadId: held.threadId } } })] };
+    },
+  ),
 
   gmail_label: write(
     "Add or remove your own Gmail labels on a thread, by name (e.g. remove Aiden). Only labels you made that exist; never Inbox, Unread, Trash, Spam or other system labels.",

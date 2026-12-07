@@ -61,7 +61,7 @@ const posts = (sent: Sent[], path: string) => sent.filter((s) => s.path === path
 const profile = { id: "id-iris", key: "iris", name: "Iris", model: "openai/gpt-luna-latest", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 2, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: true };
 const field = (name: string, value: unknown, rev: number) => ({ subject: { kind: "agent", agent: "id-iris", field: name }, key: `agent:id-iris:${name}`, value, rev, overridden: false, active: true });
 const agentPage = (over: Record<string, unknown> = {}) => ({
-  profile, handbook: "How Iris works", rules: "Be brief", grants: [], activity: [], tasks: [], behind: [], chatTask: "t-chat",
+  profile, handbook: "How Iris works", rules: "Be brief", grants: [], runs: [], tasks: [], behind: [], chatTask: "t-chat",
   settings: [field("name", "Iris", 1), field("models", { openrouter: { model: "deepseek-flash", effort: "high" } }, 3), field("enabled", true, 2), field("handbook", "How Iris works", 5), field("rules", "Be brief", 6), field("max_parallel", 2, 4)],
   ...over,
 });
@@ -82,6 +82,42 @@ describe("agent page", () => {
     await act(async () => button(el, "Undo").click());
     await settle();
     expect(posts(sent, "/api/settings/undo")[0]!.body).toEqual({ revision: "rev-1" });
+  });
+
+  it("Activity lists each run with how it ended, how long it took, what it cost, its error and its writes, and links to the run", async () => {
+    const now = new Date().toISOString();
+    const runs = [
+      { id: "r-2", task: { id: "t-2", identifier: "WOR-2", title: "Reply to Dana" }, state: "failed", startedAt: now, endedAt: now, durationMs: 4200, usd: 0.0312, why: { text: "slack refused the post", untrusted: true }, writes: [{ id: "w-1", connection: "slack", tool: "post_message", state: "failed" }] },
+      { id: "r-1", task: { id: "t-1", identifier: "WOR-1", title: "Digest" }, state: "done", startedAt: now, endedAt: now, durationMs: 185_000, usd: 0.4, why: null, writes: [] },
+    ];
+    kernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ runs }) : undefined)));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "activity", onSignIn: () => {} }));
+    const cards = [...el.querySelectorAll<HTMLElement>(".tl-card")];
+    expect(cards).toHaveLength(2);
+    expect(cards[0]!.textContent).toContain("Failed");
+    expect(cards[0]!.textContent).toContain("4.2s");
+    expect(cards[0]!.textContent).toContain("$0.03");
+    expect(cards[0]!.textContent).toContain("slack refused the post");
+    expect(cards[0]!.textContent).toContain("slack.post_message");
+    expect(cards[0]!.querySelector<HTMLAnchorElement>("a[href='#/r/r-2']")?.textContent).toBe("Open run");
+    expect(cards[1]!.textContent).toContain("3m 5s");
+    expect(el.querySelector("[aria-label='Summary of these runs']")?.textContent).toBe("$0.43 spent · 1 write · 1 failed");
+  });
+
+  it("Flow's Overview shows a declared journey: how many are in progress or finished, how long they take, and the open ones first", async () => {
+    const lifecycles = [{ module: "github", name: "pull_request", label: "Pull request", open: 1, finished: 2, medianMs: 40 * 60_000, rows: [
+      { id: "github\u0000\u0000acme/api#3", subject: "acme/api#3", title: "Fix the export", url: "https://github.com/acme/api/pull/3", startedAt: new Date(Date.now() - 3 * 3600_000).toISOString(), endedAt: null },
+      { id: "github\u0000\u0000acme/api#1", subject: "acme/api#1", title: null, url: null, startedAt: "2026-12-01T10:00:00Z", endedAt: "2026-12-01T11:00:00Z" },
+    ] }];
+    kernel((p) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles } : undefined));
+    location.hash = "#/agents/flow";
+    const el = await mount(createElement(FlowView, { onSignIn: () => {} }));
+    expect(el.textContent).toContain("1 in progress · 2 finished · typically 40m to finish");
+    const rows = [...el.querySelectorAll(".flow-list li")].map((li) => li.textContent);
+    expect(rows[0]).toContain("acme/api#3: Fix the export");
+    expect(rows[0]).toContain("In progress for 3h");
+    expect(rows[1]).toContain("Finished in 1h");
+    expect(el.querySelector<HTMLAnchorElement>(".flow-list a")?.getAttribute("href")).toBe("https://github.com/acme/api/pull/3");
   });
 
   it("checks parallel jobs before saving", async () => {
@@ -275,7 +311,7 @@ describe("Costs", () => {
 describe("Flow", () => {
   const journeys = [{ task: { id: "t1", identifier: "WOR-1", title: "Reply to Sam" }, status: "done", agent: { key: "iris", name: "Iris" }, startedAt: "2026-12-06T08:00:00Z", lastAt: "2026-12-06T09:00:00Z", events: [{ at: "2026-12-06T08:00:00Z", kind: "task.created" }], attempts: 2, failed: 1 }];
   it("counts the period's work and lists the slowest", async () => {
-    kernel((p) => (p.startsWith("/api/flow") ? { journeys } : undefined));
+    kernel((p) => (p.startsWith("/api/flow") ? { journeys, lifecycles: [] } : undefined));
     location.hash = "#/agents/flow";
     const el = await mount(createElement(FlowView, { onSignIn: () => {} }));
     expect(el.textContent).toContain("Started");
@@ -289,7 +325,7 @@ describe("Flow", () => {
       { outcome: "poisoned", at: "2026-12-06T08:00:00Z", scope: "github", subscription: "sub-1", position: "42", detail: "bad payload", resolved: false },
       { outcome: "behind", at: "2026-12-06T07:00:00Z", scope: "slack", subscription: "sub-2", position: null, detail: null, resolved: false },
     ];
-    const sent = kernel((p, m) => (p.startsWith("/api/flow") ? { journeys: [] } : p.startsWith("/api/why") ? { hits } : m === "POST" ? { ok: true } : undefined));
+    const sent = kernel((p, m) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles: [] } : p.startsWith("/api/why") ? { hits } : m === "POST" ? { ok: true } : undefined));
     location.hash = "#/agents/flow";
     const el = await mount(createElement(FlowView, { onSignIn: () => {} }));
     await typeInto(el.querySelector("input[type=search]") as HTMLInputElement, "invoice");

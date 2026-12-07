@@ -2,10 +2,9 @@
 // reaches the post. The findings came from a model that read untrusted pull request text, so every string goes through
 // `plain`, and only this file writes the markers (run, finding, counts) that other code reads back. The github tool's own
 // args step scrubs credentials and instance details and appends the signature.
-import { text, type HostApi } from "@aidenhq/core-sdk";
+import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
 import type { CallEffect } from "./status.ts";
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const ICON = { important: "\u{1F534}", nit: "\u{1F7E1}", pre_existing: "\u{1F7E3}" } as const;
 // The github tool takes at most 50 line comments.
 const COMMENTS_MAX = 50;

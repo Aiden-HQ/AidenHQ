@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
-import { WriteId } from "../kinds/index.ts";
+import { WriteId, type AgentId } from "../kinds/index.ts";
 import { AgentModels, ModelError, Turn, type Models, type TurnRequest } from "../models/index.ts";
 import { scopeOf } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
@@ -16,7 +16,7 @@ import { cap, fence } from "./fence.ts";
 import { parse, type ParseTurn } from "./parse.ts";
 import { suspends, type Item, type ToolView } from "./render.ts";
 import type { CodeSession } from "../sandbox/index.ts";
-import type { AppRequestPort, PageFetch, SetupGuidePort } from "./core-kit.ts";
+import type { DeployPort, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
 import type { StreamBus } from "./stream.ts";
 import { billedTurn } from "./billing.ts";
 import { coreToolOf, refOf, runCore, sideCall, type BilledCall, type Status, type ToolEnv } from "./tools.ts";
@@ -34,6 +34,19 @@ export const PAUSE_MS = 5 * 60_000;
 const NO_WORK_RETRIES = 5;
 const NO_WORK_CONTINUE = "You wrote a message and stopped, but nothing is done: do the work now (run code_session), or close, block or hand off the task, and then report what you did.";
 const NO_WORK_STOPPED = "**Stopped before finishing:** the run stopped after only writing a message, with no code change. Say continue to try again.";
+// A run ending with nothing said, closed or armed, on a task its agent still holds, after a wake or a refused call, goes back
+// once: the follow-up it was woken for, or the one a refused call left, would otherwise be dropped without a word.
+const SILENT_END = (why: string) =>
+  `You are ending this run ${why} with no reply, nothing closed and nothing armed to wake you, and this task is still yours. If you are still watching something here, arm its wake now (how you work, "Waiting"), or say in a short reply what happens next; if nothing is left open, end with exactly NO_REPLY.`;
+// What wakes a run rather than asks it for work: its reminder, its blocker or child settling, a note from outside the fleet (a
+// module's or a connector's comment, such as a wait's answer), or its own check-in's comment (the only own comment that wakes).
+const WAKES = new Set(["reminder", "unblocked", "child.done", "child.blocked", "child.failed", "import.wake"]);
+const InputKind = z.object({ kind: z.string() });
+function isWake(n: AttemptCtx["inputs"][number], self: AgentId): boolean {
+  const kind = InputKind.safeParse(n.body).data?.kind;
+  if (kind && WAKES.has(kind)) return true;
+  return kind === "comment" && (n.sender.kind === "system" || (n.sender.kind === "connector" && !n.sender.attestedOwner) || (n.sender.kind === "agent" && n.sender.agent === self));
+}
 export { startOfDay };
 
 type BodyDeps = ContextDeps & {
@@ -47,13 +60,13 @@ type BodyDeps = ContextDeps & {
   // The coding tool, when the core runs a launcher: a granted tool whose call spans journal steps and a wait.
   code?: CodeSession;
   isolated?: IsolatedRun;
-  // Files the owner's access request for an app in the apps platform, when one is loaded.
-  appRequest?: AppRequestPort;
   setupGuide?: SetupGuidePort;
   fetchPage?: PageFetch;
+  searchTasks?: TaskSearch;
+  deploy?: DeployPort;
 };
 
-const AgentRow = z.object({ chat: z.boolean(), models: z.unknown(), skills: z.array(z.string()), standing: z.boolean() });
+const AgentRow = z.object({ chat: z.boolean(), models: z.unknown(), skills: z.array(z.string()), standing: z.boolean(), every: z.unknown(), executor: z.object({ model: z.string().optional(), effort: z.string().optional(), provider: z.string().optional() }).nullable() });
 const Called = z.union([z.object({ turn: Turn }), z.object({ paused: z.enum(["quota", "auth"]), message: z.string() })]);
 const DecisionMade = z.object({ kind: z.literal("decision.made"), write: WriteId, decision: z.literal("approve") });
 const user = (content: string): Item => ({ role: "user", content });
@@ -80,6 +93,22 @@ export function resultText(r: ToolResult, tool: Pick<ToolView, "connection" | "t
   }
 }
 
+// The run's agent still holds its open task and nothing the core can see is armed to wake it there: no reminder, blocker, open
+// child task or subscription (a feed). Journaled by the caller, so a rerun decides the same.
+async function heldUnarmed(store: Store, a: AttemptCtx): Promise<boolean> {
+  const { rowCount } = await store.tx((tx) =>
+    tx.query(
+      `select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.assignee_agent_id = $3 and t.status not in ('done', 'cancelled')
+         and not exists (select 1 from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id)
+         and not exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id)
+         and not exists (select 1 from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and c.status not in ('done', 'cancelled'))
+         and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)`,
+      [a.ws, a.task, a.agent],
+    ),
+  );
+  return (rowCount ?? 0) > 0;
+}
+
 // Keeps the run's lease while a long call runs: the engine fails a run whose lease lapses.
 async function beating<T>(a: AttemptCtx, every: number, log: BodyDeps["log"], fn: () => Promise<T>): Promise<T> {
   const timer = setInterval(() => void a.heartbeat().catch((e: unknown) => log("loop: heartbeat failed", { error: String(e) })), every);
@@ -97,7 +126,7 @@ export function createBody(d: BodyDeps): AttemptBody {
       (
         await store.tx((tx) =>
           tx.query(
-            `select t.chat_agent is not null as chat, g.models, g.skills, (t.chat_agent is not null or exists (select 1 from core.subscriptions s where s.workspace_id = $1 and s.task_id = $3)) as standing
+            `select t.chat_agent is not null as chat, t.executor, (select value from core.settings s where s.workspace_id = $1 and s.key = 'agent_skills_all') as every, g.models, g.skills, (t.chat_agent is not null or exists (select 1 from core.subscriptions s where s.workspace_id = $1 and s.task_id = $3)) as standing
              from core.agents g join core.tasks t on t.workspace_id = g.workspace_id and t.id = $3 where g.workspace_id = $1 and g.id = $2`,
             [a.ws, a.agent, a.task],
           ),
@@ -136,7 +165,10 @@ export function createBody(d: BodyDeps): AttemptBody {
         input.push(user(`The owner approved the held write ${made.data.write}. Its result:\n${fence(resultText(r, { connection: "write", tool: "result", fenced: false }), "write result")}`));
       }
 
-      const pick = models.resolveAgent(AgentModels.parse(row.models ?? {}), chat ? "chat" : "default");
+      const own = models.resolveAgent(AgentModels.parse(row.models ?? {}), chat ? "chat" : "default");
+      // A model or effort the owner set on this task wins over its agent's pick, on the provider it was picked for.
+      const ex = row.executor && (!row.executor.provider || row.executor.provider === models.provider()) ? row.executor : undefined;
+      const pick = { model: ex?.model ?? own.model, effort: ex?.effort ?? own.effort };
       const offered = ctx.tools;
       const schemas = offered.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
       const env: ToolEnv = {
@@ -148,15 +180,16 @@ export function createBody(d: BodyDeps): AttemptBody {
         billedCall: d.billedCall,
         facts: d.facts,
         now: d.now,
-        agentSkills: row.skills,
+        agentSkills: [...new Set([...row.skills, ...z.array(z.string()).catch([]).parse(row.every)])],
         chat,
         standing,
         scope,
         ...(taskSince ? { taskSince } : {}),
         ...(d.isolated ? { isolated: d.isolated } : {}),
-        ...(d.appRequest ? { appRequest: d.appRequest } : {}),
         ...(d.setupGuide ? { setupGuide: d.setupGuide } : {}),
         ...(d.fetchPage ? { fetchPage: d.fetchPage } : {}),
+        ...(d.searchTasks ? { searchTasks: d.searchTasks } : {}),
+        ...(d.deploy ? { deploy: d.deploy } : {}),
         counters: { created: 0 },
       };
 
@@ -204,6 +237,11 @@ export function createBody(d: BodyDeps): AttemptBody {
       // How often a plan-line-only reply was sent back.
       const engineer = offered.some(suspends);
       let nudged = 0;
+      // What a parentless `report` said (it is this run's reply), whether any call was refused or failed, whether an
+      // accepted write was made, and whether the silent end was already sent back once.
+      let reported: string | undefined;
+      let refusedCall = false;
+      let silentChecked = false;
       let label = `m${++m}`;
       for (;;) {
         const stalled = progress.check();
@@ -233,6 +271,7 @@ export function createBody(d: BodyDeps): AttemptBody {
                   closeNote = r.note;
                 }
                 moved = !r.error;
+                if (r.reply) reported = reported ? `${reported}\n\n${r.reply}` : r.reply;
                 if (r.images) seen.push(...r.images);
                 output = c.tool.fenced && !r.error ? fence(cap(r.text, TOOL_RESULT_MAX), `core.${c.tool.tool}`) : r.text;
               } else if (c.tool.connection === WEB) {
@@ -255,6 +294,7 @@ export function createBody(d: BodyDeps): AttemptBody {
                 moved = r.kind === "ok" || r.kind === "unknown";
                 output = resultText(r, c.tool);
               }
+              if (!moved) refusedCall = true;
               // Work is a call that went through, never a refused one, and never the run's own status calls.
               if (moved && c.kind === "run" && !(c.tool.connection === "core" && coreToolOf(c.tool.tool)?.status)) worked = true;
               if (moved && c.kind === "run" && (c.tool.access !== "read" || suspends(c.tool))) progress.wrote(`${c.tool.connection}.${c.tool.tool}`);
@@ -286,11 +326,21 @@ export function createBody(d: BodyDeps): AttemptBody {
               }
               return { reply: NO_WORK_STOPPED };
             }
-            return { reply: closeNote ? `${action.text}\n\n${closeNote}` : action.text, ...(close ? { close } : {}) };
+            const said = reported ? `${reported}\n\n${action.text}` : action.text;
+            return { reply: closeNote ? `${said}\n\n${closeNote}` : said, ...(close ? { close } : {}) };
           }
-          case "stop_silent":
+          case "stop_silent": {
+            if (reported) return { reply: closeNote ? `${reported}\n\n${closeNote}` : reported, ...(close ? { close } : {}) };
             // A close note is the run's record of why it closed, even when it says nothing else.
-            return close ? { close, ...(closeNote ? { reply: closeNote } : {}) } : {};
+            if (close) return { close, ...(closeNote ? { reply: closeNote } : {}) };
+            if (!silentChecked && (a.inputs.some((n) => isWake(n, a.agent)) || refusedCall) && z.boolean().parse(await a.step(`unarmed:${label}`, () => heldUnarmed(store, a)))) {
+              silentChecked = true;
+              input.push(...turn.output, user(SILENT_END(refusedCall ? "after a refused or failed call" : "after a wake")));
+              label = `m${++m}`;
+              break;
+            }
+            return {};
+          }
           case "correct":
             state.malformedInARow++;
             // A cut-off turn or one with clashing call ids is never sent back: its calls could not be answered one to one.

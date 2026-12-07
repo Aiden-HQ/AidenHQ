@@ -1,4 +1,4 @@
-import { CLAIM_STALE_S, close } from "./incidents.ts";
+import { CLAIM_STALE_S, close, raise } from "./incidents.ts";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { LIVE_KEPT_MS } from "./builds.ts";
 import { summary } from "./checks.ts";
@@ -25,9 +25,9 @@ const num = (v: unknown): number => (typeof v === "number" ? v : Number(v));
 const strOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const POLL_MS = 2_000;
-// One operation's budget inside its 180 s tool call. A generation must cut over, and finish its health wait, early enough
-// to leave `reserveS`: RESERVE_S for a rollback after it, CLEANUP_S to route or stop it (a stop may take 30 s) and record
-// the outcome. A slow pull eats into the first wait; deploys that build or pull large images belong in their own step.
+// One operation's budget inside its tool call, counted once its image is built. A generation must cut over, and finish its
+// health wait, early enough to leave `reserveS`: RESERVE_S for a rollback after it, CLEANUP_S to route or stop it (a stop may
+// take 30 s) and record the outcome. A slow pull eats into the first wait.
 const BUDGET_MS = 170_000;
 const RESERVE_S = 90;
 const CLEANUP_S = 35;
@@ -37,6 +37,10 @@ const CUTOVER_S = 45;
 // runs); under CHECK_MIN_S they are not started and the record says so.
 const CHECK_MAX_S = 75;
 const CHECK_MIN_S = 20;
+// How long a deploy waits for its image to build before it answers `building`: its own budget fits in the rest of the call.
+const BUILD_WAIT_S = 100;
+// An image built from source on this server: its local id.
+const LOCAL = /^sha256:[0-9a-f]{64}$/;
 
 function statusOf(v: unknown): Status | null {
   if (!isMap(v)) return null;
@@ -160,6 +164,10 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, checks, short
     return fail(`healthy, but not routed: ${message(err)}`);
   }
   await ctx.db.query("update deploys set state = 'healthy', detail = $3 where app = $1 and gen = $2", [name, gen, verdict?.note ?? null]);
+  // The app's images built from source but this one and the one a rollback returns to go.
+  const back = await healthy(ctx, name, gen, image);
+  const keep = [image, back?.image].filter((i): i is string => i !== undefined && LOCAL.test(i));
+  await ctx.host("apps.image_keep", { name, keep }).catch((err: unknown) => console.error(`apps: removing ${name}'s old images failed`, err));
   return { gen, image, healthy: true, started: true };
 }
 
@@ -265,26 +273,81 @@ async function exclusive(ctx: HostApi, name: string, op: (endsAt: number) => Pro
   }
 }
 
+// Every deploy ask is one `pending_deploys` row, the app's newest ask (`req`) replacing the one before, so an older ask whose
+// build finished late never deploys over a newer one: it acts only while its row is the app's, and takes the row under the
+// app's claim. An ask whose build outlasts its call is handed to the kernel (`apps.deploy_when_built`), which files it again
+// as `waited` once the build has ended; the tick re-arms handed asks after a kernel restart (pending.ts).
 export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
   const name = nameOf(input);
   const given = isMap(input) ? input.image : undefined;
   const sha = isMap(input) && typeof input.sha === "string" ? input.sha : undefined;
   if (given !== undefined && typeof given !== "string") throw new Error("image is a digest-pinned image reference");
   const shorter = shorterGrace(input);
-  return exclusive(ctx, name, async (endsAt) => {
-    let image = given;
-    let commit = sha ?? null;
-    if (image === undefined) {
-      try {
-        const answer = await ctx.host("apps.image", { name, ...(sha ? { sha } : {}) });
-        if (!isMap(answer) || typeof answer.image !== "string") return { ok: false, app: name, detail: "apps.image answered no image" };
-        image = answer.image;
-        commit = strOrNull(answer.sha);
-      } catch (err) {
-        // Nothing started: an answer, never an unknown write.
-        return { ok: false, app: name, detail: message(err) };
+  const waited = isMap(input) && input.waited === true && typeof input.req === "string" ? input.req : undefined;
+  const req = waited ?? crypto.randomUUID();
+  const superseded = { ok: false, app: name, superseded: true, detail: `a newer deploy of ${name} was asked for since: it runs instead` };
+  // Whether this ask was still the app's newest (its row, now gone).
+  const drop = async () => ((await ctx.db.query("delete from pending_deploys where app = $1 and req = $2 returning app", [name, req])).rows.length > 0);
+  // Only a caller that may act on the app touches its asks (the kernel's check, before anything is recorded).
+  try {
+    await ctx.host("apps.status", { name });
+  } catch (err) {
+    // A waited ask goes on: the next minute's tick files it again (a new attempt), until it runs or is given up.
+    if (waited) await ctx.db.query("update pending_deploys set tries = tries + 1 where app = $1 and req = $2", [name, req]);
+    return { ok: false, app: name, detail: message(err) };
+  }
+  if (waited) {
+    if (!(await ctx.db.query("select 1 from pending_deploys where app = $1 and req = $2", [name, req])).rows[0]) return superseded;
+  } else {
+    await ctx.db.query(
+      "insert into pending_deploys (app, req, sha, grace) values ($1, $2, null, $3) on conflict (app) do update set req = excluded.req, sha = null, grace = excluded.grace, handed = false, since = now()",
+      [name, req, shorter ?? null],
+    );
+  }
+  let image = given;
+  let commit = sha ?? null;
+  // A build that failed, and any waited deploy that didn't run (no agent reads its answer), is the app's incident: open
+  // until a healthy deploy closes it, where the app builder looks. An ask a newer one replaced says nothing.
+  const failed = async (kind: string, detail: string) => {
+    if ((await drop()) && (waited || kind === "build_failed")) await raise(ctx, name, kind, detail);
+    return { ok: false, app: name, detail };
+  };
+  // Handed to the kernel: deployed once built, in a call of its own (a full budget for health and rollback).
+  const handOff = async (at: string) => {
+    const { rows } = await ctx.db.query("update pending_deploys set handed = true, tries = tries + 1 where app = $1 and req = $2 returning tries", [name, req]);
+    if (!rows[0]) return superseded;
+    await ctx.host("apps.deploy_when_built", { name, sha: at, req, attempt: num(rows[0].tries), ...(shorter ? { grace_sec: shorter } : {}) });
+    return { ok: true, app: name, building: true, sha: at, detail: `the image of ${at.slice(0, 12)} is still building: it deploys by itself once built (app_status shows the deploy; a build that fails raises an incident)` };
+  };
+  // The image first, built from the app's repository (legacy `compose up --build`), outside the deploy's own budget.
+  if (image === undefined) {
+    let answer: unknown;
+    try {
+      // The commit is pinned before anything builds.
+      if (!waited) {
+        const pinned = await ctx.host("apps.commit", { name, ...(sha ? { sha } : {}) });
+        commit = isMap(pinned) && typeof pinned.sha === "string" ? pinned.sha : null;
+        if (!commit) throw new Error("apps.commit answered no commit");
+        await ctx.db.query("update pending_deploys set sha = $3 where app = $1 and req = $2", [name, req, commit]);
       }
+      answer = await ctx.host("apps.image", { name, ...(commit ? { sha: commit } : {}), wait_s: BUILD_WAIT_S, ...(waited ? { retry: false } : {}) });
+    } catch (err) {
+      // Nothing started: an answer, never an unknown write.
+      return failed("deploy_failed", message(err));
     }
+    if (isMap(answer) && answer.failed === true) return failed("build_failed", String(answer.detail ?? "the build failed"));
+    if (isMap(answer) && answer.building === true && typeof answer.sha === "string") return handOff(answer.sha);
+    if (!isMap(answer) || typeof answer.image !== "string") return failed("deploy_failed", "apps.image answered no image");
+    // Too little of this call left to judge the generation and roll it back: the kernel files it again with a call of its own.
+    if (commit && ctx.call.deadline() - Date.now() < BUDGET_MS + 10_000) return handOff(commit);
+    image = answer.image;
+    commit = strOrNull(answer.sha);
+  }
+  const built = image;
+  const out = await exclusive(ctx, name, async (endsAt) => {
+    const image = built;
+    // Under the claim: this ask must still be the app's newest.
+    if (!(await ctx.db.query("delete from pending_deploys where app = $1 and req = $2 returning app", [name, req])).rows[0]) return superseded;
     const r = await run(ctx, name, { image, sha: commit, kind: "deploy", checks: "full", shorter, endsAt, reserveS: RESERVE_S });
     if (!r.healthy) return recover(ctx, name, r, { shorter, endsAt });
     // A deploy that proves healthy is the fix an open incident waits for.
@@ -292,6 +355,11 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
     await ctx.events.append({ kind: "app.deployed", sourceId: `deployed:${name}:${r.gen}`, body: { app: name, gen: r.gen, image, sha: commit } });
     return { ok: true, app: name, gen: r.gen, image };
   });
+  // A waited deploy the claim turned away (busy) is re-armed by the next minute's tick (a new hand-off); any other ask that
+  // didn't run goes.
+  if (waited && isMap(out) && out.busy === true) await ctx.db.query("update pending_deploys set tries = tries + 1 where app = $1 and req = $2", [name, req]);
+  else await drop();
+  return out;
 }
 
 export async function restart(input: unknown, ctx: HostApi): Promise<unknown> {

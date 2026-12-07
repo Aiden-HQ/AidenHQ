@@ -4,8 +4,11 @@ import { cpSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AppRequestRefused, type AppPort, type AppSpec, type AppStatus } from "../../launcher/protocol.ts";
+import { type Actor } from "../../src/kinds/index.ts";
+import { comment, createTask } from "../../src/work/index.ts";
 import { GATE_HEADER, appTokenSecret, gateSecret, identityKeys } from "../../src/modhost/index.ts";
 import type { AppImages } from "../../src/runtime/index.ts";
+import { external } from "../fixture.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
 
@@ -58,7 +61,7 @@ async function dataWorld(o: { run?: boolean } = {}) {
     },
     ...(o.run === false ? {} : { run: async (name, gen, script, timeoutMs) => (ran.push({ name, gen, script, timeoutMs }), { exitCode: 0, timedOut: false, output: `ran ${script}` }) }),
   };
-  const images: AppImages = { image: async () => ({ image: `example.test/x@sha256:${"a".repeat(64)}`, sha: "a".repeat(40) }) };
+  const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async () => ({ image: `example.test/x@sha256:${"a".repeat(64)}`, sha: "a".repeat(40) }) };
   const sourceVault = memVault();
   const w = await hostWorld({
     http: true,
@@ -125,7 +128,7 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   if (!first) throw new Error("nothing sent");
   // To the routed generation, which the launcher checks is the one running.
   expect(first.gen).toBe(3);
-  expect(claims(first)).toMatchObject({ iss: "aidenhq-apps", aud: "tracker", sub: "agent:reader-bot", kind: "agent", role: "member", methods: ["GET"], path: "/api/read/items" });
+  expect(claims(first)).toMatchObject({ iss: "aidenhq-apps", aud: "tracker", sub: "agent:reader-bot", kind: "agent", role: "member", methods: ["GET"], path: "/api/read/items", idp: "aidenhq-apps" });
   expect(signedByApps(a, first.headers["x-aidenhq-identity"] ?? "")).toBe(true);
   // Never outside the read prefixes, never a traversal, never an app that serves none, nor one that isn't running.
   for (const path of ["/api/agent/x", "/api/reader", "/api/read/../agent", "api/read"]) expect(await a.fails(() => a.read("app_query", { name: "tracker", path }))).toBeDefined();
@@ -154,7 +157,8 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   const post = a.sent.at(-1);
   if (!post) throw new Error("nothing sent");
   expect(post).toMatchObject({ method: "POST", url: "http://10.232.0.5:8080/api/agent/items", body: JSON.stringify({ t: 1 }) });
-  expect(claims(post)).toMatchObject({ sub: "agent:tracker-bot", role: "admin", methods: ["POST"], path: "/api/agent/items" });
+  // One signer (app-identity.ts agentSigner): the same `idp` as an app identity's agent token.
+  expect(claims(post)).toMatchObject({ sub: "agent:tracker-bot", role: "admin", methods: ["POST"], path: "/api/agent/items", idp: "aidenhq-apps" });
   expect(JSON.stringify(done)).not.toContain(post.headers["x-aidenhq-identity"] ?? "no token");
   expect(await a.write("app_api", { name: "tracker", method: "POST", path: "/api/public/x" })).toMatchObject({ ok: false, error: expect.stringContaining("isn't under tracker's agent API paths") });
   // An object caller keeps to its one route; as member a plain caller reaches the app's member paths.
@@ -403,16 +407,45 @@ test("access requests and feedback reach the app builder, and roles change only 
   // Only the app's owner or the app builder reads or changes its roles; an app that is not shared has none.
   expect(await a.fails(() => a.read("app_roles", { name: "tracker" }, a.as("reader-bot")))).toContain("only tracker-bot (its owner)");
   expect(await a.fails(() => a.read("app_roles", { name: "ledger" }, a.as("app-maintainer", "apps-platform")))).toContain("isn't a shared app");
-  // The owner's own words, filed by the kernel as an admin's access request: no intake limit, the id fixed by the message, and the
-  // app builder's app_role_set works on it (the owner is an admin of every app).
-  const ownerAsk = { id: "req_0123456789ab", app: "tracker", email: "o@x.test", text: "tracker: make dev@x.test an admin" };
-  const filed = () => a.host.workers.invoke("apps-platform", "tool:apps.request_owner", ownerAsk, 60_000, { bound: { connection: "apps", account: "default" } });
-  expect(await filed()).toMatchObject({ value: { id: ownerAsk.id } });
-  expect(await filed()).toMatchObject({ value: { id: ownerAsk.id } });
-  expect(await a.mod("select kind, role, email, status from <m>.requests where id = $1", [ownerAsk.id])).toEqual([{ kind: "access", role: "admin", email: "o@x.test", status: "open" }]);
+  // The owner's own words, filed through the chief of staff's app_request_from_owner as an admin's access request: no intake limit,
+  // the id fixed by the message, and the app builder's app_role_set works on it (the owner is an admin of every app).
+  const chat = await a.tx((x) => createTask(x, { title: "chat", assignee: { user: a.ownerId }, by: a.owner, authority: "owner" }));
+  const said = (body: string, by: Actor = a.owner) => a.tx((x) => comment(x, chat, { body, by }));
+  const asked = await said("tracker: make dev@x.test an admin");
+  const ref = { ws: a.ws, agent: await a.agentId("app-maintainer"), task: chat, attempt: "attempt-1", fence: 1, authority: "owner" } as never;
+  const ask = async (comment_: string, app = "tracker") => {
+    const r = await a.host.workers.invoke("apps-platform", "tool:apps.app_request_from_owner", { comment: comment_, app }, 60_000, { ref, bound: { connection: "apps", account: "default" } });
+    if (!("ok" in r)) throw new Error(r.why);
+    return r.value;
+  };
+  const filed = await ask(asked);
+  const id = (filed as { id: string }).id;
+  expect(id).toMatch(/^req_[0-9a-f]{12}$/);
+  expect(await ask(asked)).toMatchObject({ id });
+  expect(await a.mod("select kind, role, email, status, text from <m>.requests where id = $1", [id])).toEqual([{ kind: "access", role: "admin", email: "o@x.test", status: "open", text: "tracker: make dev@x.test an admin" }]);
   expect(await a.events("app.request")).toHaveLength(4);
-  expect(await a.host.workers.invoke("apps-platform", "tool:apps.request_owner", { ...ownerAsk, app: "ledger" }, 60_000, { bound: { connection: "apps", account: "default" } })).toMatchObject({ error: expect.anything() });
-  expect(await set(ownerAsk.id, "dev@x.test", "admin")).toEqual({ app: "tracker", email: "dev@x.test", role: "admin", was: null });
+  // A second app from the same message, a message that does not name the app, an app that is not shared, words that are not the
+  // owner's, and a message too long to file whole are each refused with their own code; nothing else is filed.
+  expect(await ask(await said("make dev@x.test an admin of the other one"))).toMatchObject({ ok: false, code: "app_not_named" });
+  const both = await said("tracker and ledger: make dev@x.test an admin");
+  expect(await ask(both, "ledger")).toMatchObject({ ok: false, code: "not_shared" });
+  expect(await ask(await said("tracker: make dev@x.test an admin", external))).toMatchObject({ ok: false, code: "not_owner_words" });
+  expect(await ask(await said(`tracker ${"x".repeat(8_001)}`))).toMatchObject({ ok: false, code: "too_long" });
+  // A comment on a task the owner holds that is neither the call's own nor the agent's chat is no message of this call.
+  const other = await a.tx((x) => createTask(x, { title: "other", assignee: { user: a.ownerId }, by: a.owner, authority: "owner" }));
+  expect(await ask(await a.tx((x) => comment(x, other, { body: "tracker: make dev@x.test an admin", by: a.owner })))).toMatchObject({ ok: false, code: "not_found" });
+  // A malformed comment id or app name is refused before any write is recorded.
+  await a.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'apps', 'app_request_from_owner')", [a.ws, await a.agentId("app-maintainer")]);
+  expect(await a.fails(() => a.write("app_request_from_owner", { comment: "not-an-id", app: "Tracker" }, a.as("app-maintainer", "apps-platform")))).toContain("comment");
+  // Only an agent's own call carries the owner's words.
+  expect(await a.host.workers.invoke("apps-platform", "tool:apps.app_request_from_owner", { comment: asked, app: "tracker" }, 60_000, { by: a.as("app-maintainer", "apps-platform"), bound: { connection: "apps", account: "default" } })).toMatchObject({ error: expect.anything() });
+  expect(await ask(await said("tracker: ok"), "nope")).toMatchObject({ ok: false, code: "unknown_app" });
+  const bothId = ((await ask(both)) as { id: string }).id;
+  await a.q("insert into core.app_access (workspace_id, app, host, default_role) values ($1, 'ledger', 'ledger.team.example.com', 'member')", [a.ws]);
+  expect(await ask(both, "ledger")).toMatchObject({ ok: false, code: "already" });
+  expect(await a.mod("select id from <m>.requests where kind = 'access' and context = 'from the owner, through Aiden' order by id")).toHaveLength(2);
+  expect(bothId).not.toBe(id);
+  expect(await set(id, "dev@x.test", "admin")).toEqual({ app: "tracker", email: "dev@x.test", role: "admin", was: null });
   // An owner's reply to an access request closes it for the list.
   expect(await a.write("app_request_reply", { name: "tracker", id: boss.body.id, status: "done", reply: "dev@x.test is a member now" })).toEqual({ id: boss.body.id, status: "done" });
   expect(String(await a.read("app_requests", { name: "tracker" }, a.as("tracker-bot")))).not.toContain(boss.body.id);

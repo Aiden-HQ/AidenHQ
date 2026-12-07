@@ -2,7 +2,7 @@
 // one UI review pass of an app. A pass is a run holding the app's one slot plus one keyed task for the UI Reviewer: while a pass
 // holds the slot a second event files nothing (the reviewer reads the app as it stands when it opens it). Rows and effects of
 // one event are recorded together under its position, so a replayed batch returns what it returned before.
-import { z, type HostApi } from "@aidenhq/core-sdk";
+import { z, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { budgetOf, ceiling, DEPTHS, depthOf, MODES, readApps, type App, type Depth, type Mode } from "./apps.ts";
 import { claimPass } from "./store.ts";
 
@@ -10,7 +10,6 @@ type Query = HostApi["db"]["query"];
 export const AGENT = "ui-reviewer";
 export type Effect = { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] };
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
 type Delivered = { position: string; body: unknown };
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string";

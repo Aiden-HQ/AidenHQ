@@ -5,6 +5,7 @@ import { parseManifest, type Manifest } from "@aidenhq/core-sdk";
 import YAML from "yaml";
 import { z } from "zod";
 import { createTask } from "../work/index.ts";
+import { LOCAL_ARCHIVE } from "../kinds/index.ts";
 import { checkLocalModules } from "./check-local.ts";
 import { listed } from "./idmap.ts";
 import { isObj } from "./port-map.ts";
@@ -23,8 +24,6 @@ export type LocalState = "ported" | "kept" | "needs_agent";
 /** `written`: the codemod wrote its manifest.yaml in the scratch copy (never a hand-written one): what the cutover commits. */
 export type LocalModule = { module: string; state: LocalState; written: boolean; findings: Finding[]; problems: string[]; apps: string[]; agents: string[] };
 
-/** Where a needs-agent module's legacy data is kept on the host (`<data>/legacy-archive/`, shared with the census's archive). */
-export const LOCAL_ARCHIVE = "legacy-archive/local-modules";
 /** The staged copy's instance facts: the commit the local modules are pinned at, and the repository (owner/name) they come from. */
 export const INSTANCE_SHA = "AIDENHQ_INSTANCE_SHA";
 export const INSTANCE_REPO = "AIDENHQ_INSTANCE_REPO";

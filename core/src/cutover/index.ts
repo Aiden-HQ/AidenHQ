@@ -1,6 +1,7 @@
-export { census, storeCensus, owedIn, type Census, type Owed, type Unclassified } from "./census.ts";
+export { census, storeCensus, owedIn, type Archived, type Census, type Owed, type Unclassified } from "./census.ts";
+export { archiveLegacy, ArchivedItem, ArchiveOut, archiveTail } from "./archive.ts";
 export { checkRelease, pickOwner, taskStatus, type LegacyAccount } from "./decide.ts";
-export { JSON_STATE, LEGACY_RELEASE, STORE_PREFIXES, STORES, TOOL_RENAMES, type Fate } from "./map.ts";
+export { DRAINED, JSON_STATE, LEGACY_RELEASE, STORE_PREFIXES, STORES, TOOL_RENAMES, type Fate } from "./map.ts";
 export type { LegacySources } from "./legacy.ts";
 export type { Counts, DumpSchema, ImportReport, ImportStep, Stage, StepCtx } from "./step.ts";
 export { pgDumpSchema, warehouseDiff } from "./warehouse.ts";
@@ -25,7 +26,7 @@ export { importRuns, JOB_STATES, RUN_DAYS, runCutoff, transcript } from "./runs.
 export { importVault, LEGACY_VAPID } from "./vault.ts";
 export { APP_HOST_ENV, AppHost, AppPlan, AppsAnswer, appHostOf, appsPlan, importApps, legacyApps, manifestApps, planLine } from "./apps.ts";
 export { checkLocalModules } from "./check-local.ts";
-export { INSTANCE_REPO, INSTANCE_SHA, instanceAtHead, LOCAL_ARCHIVE, localLine, localManifests, localModulesFinal, portLocalModules, type LocalModule, type LocalState } from "./local-modules.ts";
+export { INSTANCE_REPO, INSTANCE_SHA, instanceAtHead, localLine, localManifests, localModulesFinal, portLocalModules, type LocalModule, type LocalState } from "./local-modules.ts";
 export { instanceDir } from "./settings.ts";
 export { verifyImport, writeVerifyReport, type VerifyCheck, type VerifyDeps, type VerifyReport } from "./verify.ts";
 export { identityStep, importLegacy, pairingsStep } from "./import.ts";

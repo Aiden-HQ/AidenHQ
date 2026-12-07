@@ -16,7 +16,7 @@ export { sandboxRetention, startReconciler } from "./reconcile.ts";
 export { checkResult, CheckSpec, runCheck, type CheckRequest, type CheckView } from "./check.ts";
 export { Receipt, resultHash, signReceipt, verifyReceipt, type Binding } from "./receipts.ts";
 export { startPrebuilder } from "./prebuild.ts";
-export { proposalRefusal } from "./propose.ts";
+export { MODULE_BOUNDS, proposalRefusal } from "./propose.ts";
 export { applyLibrary, filesOf, LibraryArgs } from "./library.ts";
 export { codePush, openPrFacts, publishScopeRefusal, unverifiedFacts, type PublishFacts, type PushDeps, type PushScope } from "./push.ts";
 export { publishParts, type Branch, type Part, type Ship } from "./publish.ts";

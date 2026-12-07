@@ -3,6 +3,7 @@ import { z } from "zod";
 import { AppSpec, type AppStatus } from "../../launcher/protocol.ts";
 import { HostRefused, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import { Decl, DEFAULT_GRACE_S, healthOf, limitsOf, START_WINDOW_MS, type AppsHost } from "./apps.ts";
+import { BuildFailed } from "./app-images.ts";
 
 // Pull request previews (ported from legacy apps-mcp previews.ts): an open PR on a shared app's repository runs at its head
 // as `<app>-pr-<n>` (a name no declared app may take), at https://pr-<n>.<the app's host> through the gate with the app's own
@@ -24,6 +25,8 @@ const previewHost = (host: string, pr: number): string => `pr-${pr}.${host}`;
 // The launcher's longest app name.
 const NAME_MAX = 40;
 const POLL_MS = 2_000;
+// A preview waits out its whole build (the launcher's own limit is 30 minutes) before it starts.
+const BUILD_WAIT_MS = 35 * 60_000;
 const SHA = /^[0-9a-f]{40}$/;
 
 const Row = z.object({ name: z.string(), app: z.string(), pr: z.number(), sha: z.string(), state: z.enum(["deploying", "healthy", "failed", "removing"]), reason: z.string().nullable(), gen: z.number(), secrets: z.record(z.string(), z.string()) });
@@ -42,7 +45,8 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
   const add = <S extends z.ZodType>(name: string, args: S, run: (a: z.infer<S>) => Promise<unknown>) => host.registerHostFn(name, args, (_call, a) => run(args.parse(a)), declared);
   const q = d.store.pool;
 
-  // The apps that get previews now, each with where its code lives and its shared host.
+  // The apps that get previews now, each with where its code lives and its shared host (never a third-party module's: its
+  // code builds nowhere on this server).
   const parents = async (only?: string): Promise<Parent[]> => {
     if (d.setting?.("app_previews") !== true) return [];
     const orgs = new Set((d.agentsOrgs?.() ?? []).map((o) => o.toLowerCase()));
@@ -50,7 +54,7 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
     const watched = new Set(z.array(z.string()).catch([]).parse(d.setting?.("github_repos")).map((r) => r.toLowerCase()));
     const { rows } = await q.query(
       `select a.name, a.decl, x.host from core.apps a
-         join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+         join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled and m.tier <> 'third-party'
          join core.app_access x on x.workspace_id = a.workspace_id and x.app = a.name and x.host is not null
        where a.workspace_id = $1 and a.enabled and ($2::text is null or a.name = $2) order by a.name`,
       [d.ws, only ?? null],
@@ -93,8 +97,14 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
     try {
       const parent = (await parents(row.app))[0];
       if (!parent) throw new HostRefused(`app ${row.app} no longer gets previews`);
-      if (!d.images) throw new HostRefused("this install builds no app images from source yet");
-      const { image } = await d.images.image({ name: row.name, repo: parent.repo, ...(parent.decl.path ? { path: parent.decl.path } : {}), branch: parent.decl.branch ?? "main" }, row.sha);
+      if (!d.images) throw new HostRefused("this install builds no app images (no computers launcher)");
+      // The PR's head as the code host names it now, built as the app is (the whole build is waited for here).
+      const built = await d.images.image({ name: row.name, repo: parent.repo, ...(parent.decl.path ? { path: parent.decl.path } : {}), branch: parent.decl.branch ?? "main", pr: row.pr }, row.sha, { waitMs: BUILD_WAIT_MS });
+      if ("building" in built) throw new HostRefused(`its image was still building after ${BUILD_WAIT_MS / 60_000} minutes`);
+      const { image } = built;
+      // A long build: a newer push or a removal since leaves this head unstarted (the next pass takes the row as it is now).
+      const still = await rowOf(row.name);
+      if (still?.sha !== row.sha || still.state !== "deploying") return;
       const gen = row.gen + 1;
       // Every declared secret but the database URLs (the preview's own login is those) gets a placeholder, kept across pushes.
       const secrets: Record<string, string> = {};
@@ -126,10 +136,13 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
       }
       if (!proven(s) || !s?.address) throw new HostRefused(`it wasn't healthy after ${graceS}s (${s ? `${s.state}, restarts ${s.restarts}${s.oom ? ", out of memory" : ""}${s.exitCode !== null ? `, exit ${s.exitCode}` : ""}` : "no container"})`);
       await settle(row, { state: "healthy", address: s.address });
+      // The preview's earlier heads' images go; this one stays while it serves.
+      await d.images.keep(row.name, [image]).catch((e: unknown) => console.error(`apps: removing preview ${row.name}'s old images failed`, e));
     } catch (e) {
       // A preview that didn't come up stops (its data kept until it is removed); nothing else waits on it.
       if (started) await d.port.stop(row.name, started).catch((err: unknown) => console.error(`apps: stopping preview ${row.name} failed`, err));
-      await settle(row, { state: "failed", reason: e instanceof HostRefused ? e.message : `it couldn't be built or started (${message(e)})` });
+      // A build's own output stays off the pull request: the note says only that the head didn't build.
+      await settle(row, { state: "failed", reason: e instanceof BuildFailed ? "its image didn't build at this head" : e instanceof HostRefused ? e.message : `it couldn't be built or started (${message(e)})` });
     }
   }
 
