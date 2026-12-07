@@ -249,6 +249,11 @@ test("a service that serves a connection is placed only while it is connected, a
   await until("the connection reaches the updater", async () => (u.pushes.at(-1)?.foreign_env?.voice?.connected_telegram_bot === "true" ? true : undefined));
   await report("needs_connect");
   await until("its loss reaches the updater", async () => (u.pushes.at(-1)?.foreign_env?.voice?.connected_telegram_bot === "false" ? true : undefined));
+  // A passing problem of a connection that worked keeps the service; a connection never connected (or signed out) does not.
+  await report("connected");
+  await x.core.store.tx((tx) => reportStatus(tx, x.ws, "telegram_bot", { status: "problem", problem: "Telegram did not answer" }));
+  await host.kick();
+  expect(u.pushes.at(-1)?.foreign_env).toEqual({ voice: { connected_telegram_bot: "true" } });
   // A connected row of a module that is off serves nothing.
   await report("connected");
   await until("connected again", async () => (u.pushes.at(-1)?.foreign_env?.voice?.connected_telegram_bot === "true" ? true : undefined));

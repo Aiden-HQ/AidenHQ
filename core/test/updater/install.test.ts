@@ -78,7 +78,26 @@ test("a failed public route ends in local, names the hop and exits 0; --one-clic
 test("a fallback that cannot be verified either exits 1 and leaves an alert that says so", async () => {
   const w = world({ routeFail: "public: no certificate", localFail: true });
   expect(await install(w.deps, { ...FLAGS, exposure: "public" })).toBe(1);
-  expect((await w.store.alerts()).some((a) => a.text.includes("No route could be verified") && a.text.includes("local: the kernel does not answer"))).toBe(true);
+  // One alert, said after the final check, never one that claims the board is reachable.
+  expect((await w.store.alerts()).filter((a) => a.id.endsWith(":route")).map((a) => a.text.includes("SSH tunnel"))).toEqual([false]);
+  expect((await w.store.alerts()).some((a) => a.text.includes("no route could be verified") && a.text.includes("local: the kernel does not answer"))).toBe(true);
+});
+
+test("a route probe that throws is a route that did not verify, and the retry names the domain", async () => {
+  const w = world({ exposure: { mode: "cloudflare", domain: "old.test" }, routeFail: "cloudflare: tunnel down" });
+  const probe = w.deps.exposure.verify;
+  let first = true;
+  w.deps.exposure.verify = async (e) => {
+    if (first && e.mode !== "local") {
+      first = false;
+      throw new Error("callback list answered 502");
+    }
+    return probe(e);
+  };
+  expect(await install(w.deps, { ...FLAGS, exposure: "cloudflare", domain: "x.test" })).toBe(0);
+  const text = (await w.store.alerts()).map((a) => a.text).join("\n");
+  expect(w.out).toContain("AIDENHQ_EXPOSURE=local");
+  expect(text).toContain("--exposure cloudflare --domain x.test");
 });
 
 test("the setup link is bound to AIDENHQ_OWNER_EMAIL; one-click stores the supplied hash, prints the preset and no token", async () => {

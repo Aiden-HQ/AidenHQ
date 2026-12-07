@@ -80,6 +80,8 @@ test("services need a pinned image and limits", () => {
   // A service may run only while a connection is connected, for an official module; any other `when` key must be the module's own setting.
   expect(errors(manifest({ image: pinned, port: 80, limits, when: { connected_telegram_bot: "true" } }))).toEqual([expect.stringContaining("open to official modules only")]);
   expect(parseManifest(manifest({ image: pinned, port: 80, limits, when: { connected_telegram_bot: "true" } }), "official").ok).toBe(true);
+  // A setting the module declares under such a name stays its own.
+  expect(errors(manifest({ image: pinned, port: 80, limits, when: { connected_to_vendor: "yes" } }, { settings: { connected_to_vendor: { title: "Connected", default: "no" } } }))).toEqual([]);
   expect(errors(manifest({ image: pinned, port: 80, limits, when: { nope: "true" } }))).toEqual([expect.stringContaining("nope names no setting of this module")]);
   expect(errors(manifest({ image: pinned, port: 80, limits, mounts: ["/var/run/docker.sock"] }))).toEqual(["services.s.mounts: unknown key: remove it"]);
 });

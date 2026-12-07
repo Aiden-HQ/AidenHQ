@@ -97,10 +97,13 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     for (const m of ports.modules(ws).filter((x) => x.tier === "official" && foreign.includes(x.name) && !x.adapterEnv && x.serviceSettings?.length)) {
       const values: Record<string, string> = {};
       for (const k of m.serviceSettings ?? []) {
+        // A setting of the module's own (or the owner's name and email) first; a service that serves a connection runs only while it is
+        // connected (Whisper for the Telegram bot's voice notes).
         if (ctx.catalog.decl(k)?.module === m.name || SERVICE_CORE_SETTINGS.includes(k)) values[k] = asEnv(await asOf(k));
-        // A service that serves a connection runs only while it is connected (Whisper for the Telegram bot's voice notes).
-        const served = await connectedValue(tx, ws, k);
-        if (served !== undefined) values[k] = served;
+        else {
+          const served = await connectedValue(tx, ws, k);
+          if (served !== undefined) values[k] = served;
+        }
       }
       foreignEnv[m.name] = values;
     }
