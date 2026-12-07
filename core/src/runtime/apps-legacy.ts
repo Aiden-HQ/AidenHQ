@@ -13,6 +13,7 @@ export const LEGACY_GATE_OP = "legacy_import:apps-platform";
 const ROLE = /^[a-z][a-z0-9-]{1,30}$/;
 const EMAIL = /^[^@\s]+@[^@\s]+$/;
 
+const Decl = z.object({ calls: z.record(z.string(), z.array(z.string())).optional() });
 const Args = z.strictObject({
   apps: z
     .array(
@@ -43,8 +44,8 @@ export async function legacyGate(d: { ws: WorkspaceId; store: Store }, call: Pic
          where a.workspace_id = $1 and a.name = $2 and a.enabled`,
         [d.ws, a.name],
       );
-      const decl = rows[0]?.decl as { calls?: Record<string, string[]> } | undefined;
-      const r = { declared: Boolean(rows[0]), calls: Object.keys(decl?.calls ?? {}).length > 0, roles: 0, refused_roles: 0, default: 0, task: 0 };
+      const decl = Decl.parse(rows[0]?.decl ?? {});
+      const r = { declared: Boolean(rows[0]), calls: Object.keys(decl.calls ?? {}).length > 0, roles: 0, refused_roles: 0, default: 0, task: 0 };
       out[a.name] = r;
       if (!rows[0]) continue;
       // Rows already on the new core (an owner's change since a first run) are never overwritten.
