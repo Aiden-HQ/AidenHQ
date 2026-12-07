@@ -162,3 +162,20 @@ test("each head's aidenhq/review status is set when its verdict changes, and onl
   h = await reviewWorld({ code_review: none }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   expect((await deliverAll(h, event("pull_request.opened", A))).filter((e) => e.kind === "call")).toEqual([]);
 });
+
+test("a review that withheld important findings did not finish, and the gate waits on it", async () => {
+  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [t] = await deliver(h, event("pull_request.opened", A));
+  const run = t!.markers[0]!.replace("review:", "");
+  expect(await tool(h, "code_review_record", { run, result: { findings: [], withheld: { important: 1, nit: 0, pre_existing: 0 } } })).toMatchObject({ ok: expect.anything() });
+  expect((await gate(h, A)).ok).toMatchObject({ verdict: "wait", reasons: [{ code: "failed" }] });
+});
+
+test("self-review asks which reviews gate its change, and the status is no agent's to write", async () => {
+  h = await reviewWorld({ code_review: WATCHED });
+  const got = await tool(h, "code_review_combos", { repo: REPO, base: "main", files: [{ path: "src/a.ts", additions: 4, deletions: 1 }] });
+  expect(got).toMatchObject({ ok: { tier: "standard", ignore: [], on_open: [{ engine: "codex" }], on_push: [{ engine: "codex-native" }] } });
+  // The PR reviewer reads untrusted text, so it holds no grant on the commit status: only the module's subscriber writes it.
+  const grants = h.host.registry.modules.get("code-review")?.manifest.agents?.["reviewer-manager"]?.connections?.github;
+  expect(grants).not.toContain("github_commit_status");
+});

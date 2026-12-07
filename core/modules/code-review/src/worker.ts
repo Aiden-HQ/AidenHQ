@@ -1,6 +1,6 @@
 import { defineModule } from "@aidenhq/core-sdk";
 import { audit } from "./audit.ts";
-import { codeReviewConfig, codeReviewDismiss, codeReviewFindings, codeReviewGate, codeReviewPosted, codeReviewRecord, codeReviewResolve, gate } from "./tools.ts";
+import { codeReviewCombos, codeReviewConfig, codeReviewDismiss, codeReviewFindings, codeReviewGate, codeReviewPosted, codeReviewRecord, codeReviewResolve, gate } from "./tools.ts";
 import { onPullRequest } from "./subscriber.ts";
 import { onHeadChanged } from "./status.ts";
 
@@ -8,6 +8,7 @@ export default defineModule({
   tools: {
     code_review: {
       code_review_config: codeReviewConfig,
+      code_review_combos: codeReviewCombos,
       code_review_findings: codeReviewFindings,
       code_review_gate: codeReviewGate,
       code_review_record: codeReviewRecord,

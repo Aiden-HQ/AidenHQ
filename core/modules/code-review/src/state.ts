@@ -89,7 +89,11 @@ export async function recordReview(tx: Tx, run: string, review: unknown): Promis
   const ids = Array.isArray(review.fixed) ? review.fixed.filter((x): x is string => typeof x === "string") : [];
   // Only a mandatory recheck closes a finding by seeing it gone: an advisory review never lifts a blocker.
   const closed = ids.length && mandatory ? await tx.query("update findings set outcome = 'fixed', outcome_at = now(), outcome_reason = 'the review found it gone at the head', outcome_by = 'review' where repo = $1 and number = $2 and id = any($3) and outcome is null", [at.repo, at.number, ids]) : { rowCount: 0 };
-  await tx.query("update runs set status = 'done', posted = 'pending', ended_at = now() where id = $1", [run]);
+  // A review that had to drop important findings (its verifier did not finish, or the result was cut to fit) did not finish: the
+  // gate waits on it as a failed run, never passes the head as clean.
+  const lost = isMap(review.withheld) ? num(review.withheld.important) || 0 : 0;
+  if (lost > 0) await tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1", [run, `the review withheld ${lost} important finding${lost === 1 ? "" : "s"}: it did not finish`]);
+  else await tx.query("update runs set status = 'done', posted = 'pending', ended_at = now() where id = $1", [run]);
   return { filed, fixed: closed.rowCount };
 }
 

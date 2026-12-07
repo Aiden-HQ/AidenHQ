@@ -1,6 +1,7 @@
 // The module's tools. Reads answer from its rows; the writes are its own: a check's result and the post's outcome
 // (granted to the PR reviewer), an answer to a finding, and the owner's dismissal.
 import type { HostApi } from "@aidenhq/core-sdk";
+import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { ENGINES, readConfig, type Entry } from "./config.ts";
 import { answer, dismiss, FINDING_ID, SLUG } from "./findings.ts";
 import { verdict } from "./rubric.ts";
@@ -40,6 +41,22 @@ export async function gate(input: unknown, ctx: HostApi) {
 export const codeReviewConfig = async (_a: unknown, ctx: HostApi) => {
   const c = await config(ctx);
   return { repos: c.repos.map((r) => ({ repo: r.repo, preset: r.preset, repo_class: r.repo_class, drafts: r.drafts, forks: r.forks, tiers: r.tiers })), errors: c.errors, engines: Object.fromEntries(Object.entries(ENGINES).map(([k, v]) => [k, v.efforts])) };
+};
+
+/** The reviews the gate runs on a change, for an Engineer's self-review: the tier of the change from its merge base (renames detected) and the mandatory combos of that tier. A repo nobody lists gets the defaults. */
+export const codeReviewCombos = async (a: unknown, ctx: HostApi) => {
+  const repo = isMap(a) ? text(a.repo).toLowerCase() : "";
+  const base = isMap(a) ? text(a.base) : "";
+  const given = isMap(a) && Array.isArray(a.files) ? a.files : undefined;
+  if (!SLUG.test(repo) || !base || !given || given.length > TOO_MANY_FILES + 1) throw new Error("repo is owner/name, base a branch and files a list");
+  const files: FileChange[] = given.flatMap((f) => (isMap(f) && typeof f.path === "string" ? [{ path: f.path, ...(typeof f.previous === "string" ? { previous: f.previous } : {}), additions: Number(f.additions) || 0, deletions: Number(f.deletions) || 0 }] : []));
+  const cfg = await config(ctx);
+  const entry = cfg.repos.find((r) => r.repo === repo) ?? readConfig({ repos: [{ repo }] }).repos[0];
+  if (!entry) throw new Error("repo is owner/name");
+  // The instance's own App opens an Engineer's PR: a member's.
+  const c = files.length > TOO_MANY_FILES ? tooMany(files.length) : classify(factsOf(files, { author: authorKind("", "MEMBER"), base, repo_class: entry.repo_class }), entry.rules);
+  const mandatory = (l: { engine: string; model: string; effort: string; mandatory: boolean }[]) => l.filter((x) => x.mandatory).map(({ engine, model, effort }) => ({ engine, model, effort }));
+  return { tier: c.tier, ignore: entry.ignore, on_open: mandatory(entry.tiers[c.tier].on_open), on_push: mandatory(entry.tiers[c.tier].on_push) };
 };
 
 export const codeReviewFindings = async (a: unknown, ctx: HostApi) => {

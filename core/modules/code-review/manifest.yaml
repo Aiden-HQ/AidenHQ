@@ -18,6 +18,8 @@ connections:
     tools:
       read:
         - code_review_config
+        # The reviews the gate runs on a change, for an Engineer's self-review.
+        - code_review_combos
         - code_review_findings
         # Whether a PR head may merge: the verdict the merge rule and the aidenhq/review status read.
         - code_review_gate
@@ -64,10 +66,13 @@ provides: [review_gate]
 migrations: true
 worker:
   entry: src/worker.ts
-# The subscriber reads a PR's changed files as the PR reviewer, to classify the head's tier.
+# The subscriber reads a PR's changed files and sets commit statuses as `review-status`, an agent no task is ever filed for: it
+# reads no untrusted text, so nothing a pull request says can reach its grant.
 calls:
-  as: reviewer-manager
+  as: review-status
   github: [github_pr_files, github_commit_status]
+# The commit status is written only by this module's own subscriber (the `calls` grant above), never by an agent that reads
+# untrusted pull request text.
 # The module's own event: a head's verdict may have changed, so its aidenhq/review commit status is set again (src/status.ts).
 events:
   kinds:
@@ -142,6 +147,15 @@ checks:
     model: true
     result: true
 agents:
+  review-status:
+    name: Review status
+    title: Holds the module's own grants on pull request files and commit statuses; no task is ever filed for it.
+    description: The identity the code-review subscriber acts as to read a pull request's changed files and to set the aidenhq/review commit status. It runs no loop and reads no untrusted text.
+    reports_to: chief-of-staff
+    connections:
+      github:
+        - github_pr_files
+        - github_commit_status
   reviewer-manager:
     name: Max
     title: Sets up code review when the owner asks, starts one-off reviews and answers questions on its reviews.
@@ -172,7 +186,6 @@ agents:
         - code_review_audit
       github:
         - github_pr_files
-        - github_commit_status
         - github_pr_threads
         - github_pr_review
         - github_issue_comment
