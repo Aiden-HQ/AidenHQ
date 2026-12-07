@@ -295,7 +295,7 @@ test("a routine run that found nothing is left out of the agent's Activity; a ru
   const finish = calls(fnCall("f", "core__task_close", '{"status":"done"}'));
   const run = async (title: string, routine: boolean, first = finish) => {
     x.replyAs(agent, { events: first }, { events: answer("NO_REPLY") });
-    const t = await x.task(agent, { title });
+    const t = await x.task(agent, { title, ...(routine ? { by: { kind: "schedule" as const, schedule } } : {}) });
     await x.settled(t);
     if (routine) await x.q("update core.tasks set schedule_id = $2 where id = $1", [t, schedule]);
   };
@@ -305,6 +305,6 @@ test("a routine run that found nothing is left out of the agent's Activity; a ru
   const route = boardRoutes({ store: x.core.store, settings: x.core.settings, writes: x.core.writes, work: { engine: x.core.engine, now: () => new Date(), attests: () => false } }).find((r) => !isRaw(r) && r.method === "GET" && r.path === "/api/agents/:key");
   if (!route || isRaw(route)) throw new Error("no agent page route");
   const page = AgentPage.parse(JSON.parse(JSON.stringify(await route.handle({ ws: x.ws, user: x.ownerId, via: "board", input: {}, params: { key: "scout" }, req: new Request("http://board.test/") }))));
-  const shown = page.activity.filter((a) => a.kind === "attempt.done").map((a) => a.task?.title).sort();
+  const shown = [...new Set(page.activity.filter((a) => a.kind === "attempt.done" || a.kind === "task.created").map((a) => a.task?.title))].sort();
   expect(shown).toEqual(["not a routine", "told the owner"]);
 });

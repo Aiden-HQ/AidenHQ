@@ -2,20 +2,31 @@
 // every module's public post (the legacy kernel's `instance-details` check, ported): `withoutInstanceDetails` takes the
 // details out of text a module posts, and `instanceDetailsIn` is the check that refuses what is left.
 
-export function instanceDetailsIn(text: string, versions = new Set<string>()): string[] {
+type Span = { at: number; text: string };
+
+/** Where the text names the instance, each span trimmed of trailing punctuation. */
+function scan(text: string, versions = new Set<string>()): Span[] {
   const found = [
     // An IPv6 address, by shape: eight groups (never a MAC address, six groups, or a clock time), or a compressed form that holds
-    // a digit (`2001:db8::1`, `fd12::34`; never a scoped name like `DB::Feed`); loopback (`::1`) is not.
-    ...[...text.matchAll(/(?<![\w:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,7}(?::[0-9a-f]{1,4}){1,7}|(?:[0-9a-f]{1,4}:){1,7}:|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?!\w|:[\w:])/gi)].filter((m) => !/^(?:0{0,4}:){1,7}0{0,3}1$/.test(m[0]) && (!m[0].includes("::") || /\d/.test(m[0]))),
+    // a digit (`2001:db8::1`, `fd12::34`; never a scoped name like `DB::Feed`); loopback (`::1`) is not. A compressed form in
+    // brackets (`[fdab::abcd]:443`) is an address whatever its digits.
+    ...text.matchAll(/(?<![\w:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,7}(?::[0-9a-f]{1,4}){1,7}|(?:[0-9a-f]{1,4}:){1,7}:|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?!\w|:[\w:])/gi),
+  ].filter((m) => !/^(?:0{0,4}:){1,7}0{0,3}1$/.test(m[0]) && (/\d/.test(m[0]) || text[(m.index ?? 0) - 1] === "[" || !m[0].includes("::")));
+  const rest = [
     // Hosts are the tailnet's MagicDNS names (`*.ts.net`), the only host shape an instance has: a bare short name is ordinary text.
     ...text.matchAll(/\b[\w-]+(?:\.[\w-]+)*\.ts\.net\b/gi),
-    ...text.matchAll(/(?<![\w])[A-Za-z]:\\Users\\[\w.-]+(?:\\\S*)?/g),
-    ...text.matchAll(/(?<![\w.~])\/(?:home|Users|root)(?![\w-])(?:\/[\w.-]+(?:\/\S*)?)?/g),
+    // A home path runs to the end of the user's folder name, spaces and non-ASCII letters included.
+    ...text.matchAll(/(?<![\w])[A-Za-z]:\\Users\\[^\\\r\n]+(?:\\\S*)?/g),
+    ...text.matchAll(/(?<![\w.~])\/(?:home|Users|root)(?![\w-])(?:\/[^\s/]+(?:\/\S*)?)?/g),
     ...[...text.matchAll(/(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?!\w|\.\d)/g)]
       .filter((m) => m[0].split(".").every((o) => Number(o) <= 255))
       .filter((m) => !/^(127\.|0\.0\.0\.0$)/.test(m[0]) && !(versions.has(m[0]) && !addressShaped(text, m.index ?? 0, m[0].length))),
-  ].map((m) => m[0].replace(/[`'"),.\\]+$/, ""));
-  return [...new Set(found)];
+  ];
+  return [...found, ...rest].map((m) => ({ at: m.index ?? 0, text: m[0].replace(/[`'"),.\\]+$/, "") })).filter((x) => x.text);
+}
+
+export function instanceDetailsIn(text: string, versions = new Set<string>()): string[] {
+  return [...new Set(scan(text, versions).map((x) => x.text))];
 }
 
 /** Whether a quad is used as an address rather than a number (URL host, host:port, or bare host after a scheme or `@`). */
@@ -31,14 +42,19 @@ const normal = (t: string) => t.replace(/[^\P{Cc}\n\t]|\p{Cf}/gu, "");
 /** What a caller's own public text may keep (the product's documentation and backplane addresses). */
 type Keep = (found: string) => boolean;
 
-/** The text with instance details removed: longest match first, repeated until none is left (a removed host can expose a
- *  path), by a marker shorter than any match so no field outgrows its limit. */
+/** The text with instance details removed, each matched span replaced (a version that merely contains an address's digits is left alone), repeated until none is left (a removed host can expose a path), by a marker shorter than any match so no field outgrows its limit. */
 export function withoutInstanceDetails(text: string, keep: Keep = () => false): string {
   let out = normal(text);
   for (let i = 0; i < 3; i++) {
-    const found = instanceDetailsIn(out).filter((f) => !keep(f)).sort((a, b) => b.length - a.length);
-    if (!found.length) break;
-    out = out.replace(new RegExp(found.map((f) => f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g"), "[x]");
+    const spans = scan(out).filter((x) => !keep(x.text)).sort((a, b) => b.at - a.at);
+    if (!spans.length) break;
+    // From the end, so earlier offsets hold; a span inside one already replaced is skipped.
+    let floor = out.length;
+    for (const x of spans) {
+      if (x.at + x.text.length > floor) continue;
+      out = `${out.slice(0, x.at)}[x]${out.slice(x.at + x.text.length)}`;
+      floor = x.at;
+    }
   }
   return out;
 }

@@ -16,3 +16,9 @@ test("removed whole, even when removing one exposes another; refused when left",
   // A host that Markdown or HTML formatting splits in the source still shows whole on GitHub.
   expect(() => noInstanceDetails("on box.<b>tail1</b>.ts.net", "review", refuse)).toThrow("box.tail1.ts.net");
 });
+
+test("a bracketed IPv6 address, a home path with a space and a non-ASCII name are whole spans; only the matched span is replaced", () => {
+  expect(withoutInstanceDetails("error at [fdab::abcd]:443")).toBe("error at [[x]]:443");
+  expect(withoutInstanceDetails("C:\\Users\\Jane Doe\\app failed and /home/josé/x.ts")).toBe("[x] failed and [x]");
+  expect(withoutInstanceDetails("host 10.0.0.9 runs v110.0.0.90.1 and 10.0.0.9")).toBe("host [x] runs v110.0.0.90.1 and [x]");
+});

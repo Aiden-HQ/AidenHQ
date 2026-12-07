@@ -25,6 +25,8 @@ import { billingPorts, isLocalCore, refOf, runCore, sideCall, type BilledCall, t
 export { TOOL_RESULT_MAX } from "../kinds/index.ts";
 import { TOOL_RESULT_MAX } from "../kinds/index.ts";
 export const PAUSE_MS = 5 * 60_000;
+// The coding tool is granted as a read but its run edits, commits and tests in the box: for the watchdog it is a write.
+const isCodeSession = (t: Pick<ToolView, "connection" | "tool">) => t.connection === "code" && t.tool === "code_session";
 export { startOfDay };
 
 type BodyDeps = ContextDeps & {
@@ -209,7 +211,7 @@ export function createBody(d: BodyDeps): AttemptBody {
               // Between calls too: a write later in the batch cannot erase a limit already reached.
               const stalled = progress.check();
               if (stalled) throw new Error(stalled);
-              if (c.kind === "run" && c.tool.access === "read") progress.read(`${c.tool.connection}.${c.tool.tool}`, c.args);
+              if (c.kind === "run" && c.tool.access === "read" && !isCodeSession(c.tool)) progress.read(`${c.tool.connection}.${c.tool.tool}`, c.args);
               // A write moves the run only when it was accepted: a refused or failed one is no progress.
               let moved = false;
               if (c.kind === "reject") output = `error: ${c.why}: ${c.detail}`;
@@ -221,7 +223,7 @@ export function createBody(d: BodyDeps): AttemptBody {
                 }
                 moved = !r.error;
                 output = c.tool.fenced && !r.error ? fence(cap(r.text, TOOL_RESULT_MAX), `core.${c.tool.tool}`) : r.text;
-              } else if (c.tool.connection === "code" && c.tool.tool === "code_session" && d.code) {
+              } else if (isCodeSession(c.tool) && d.code) {
                 const code = d.code;
                 // A session waits up to hours on its box; the chat never waits [R:core.no-chat-suspension].
                 const r = chat
@@ -236,7 +238,7 @@ export function createBody(d: BodyDeps): AttemptBody {
                 moved = r.kind === "ok" || r.kind === "unknown";
                 output = resultText(r, c.tool);
               }
-              if (moved && c.kind === "run" && c.tool.access !== "read") progress.wrote(`${c.tool.connection}.${c.tool.tool}`);
+              if (moved && c.kind === "run" && (c.tool.access !== "read" || isCodeSession(c.tool))) progress.wrote(`${c.tool.connection}.${c.tool.tool}`);
               input.push({ type: "function_call_output", call_id: c.id, output });
             }
             label = `m${++m}`;

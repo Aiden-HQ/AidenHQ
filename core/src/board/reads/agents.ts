@@ -144,15 +144,18 @@ export async function attention(tx: Tx, ws: WorkspaceId, now: Date): Promise<Att
 }
 
 // A quiet routine run found nothing to do: a routine's attempt that ended done having only closed its own task. It filed
-// no task, comment, write or notice, so its events (`l`) are left out of the agent's Activity and a routine that found
-// nothing doesn't fill the timeline. A run that did anything, or was not a routine's, always shows.
-const QUIET_RUN_EVENT = `exists (
+// no task, comment, write or notice, so its events (`l`) are left out of the agent's Activity, and with them the schedule's
+// own `task.created` for that run's task: a routine that found nothing doesn't fill the timeline. A run that did anything,
+// or was not a routine's, always shows.
+const quietAttempt = (which: string) => `exists (
   select 1 from core.attempts q join core.tasks qt on qt.workspace_id = q.workspace_id and qt.id = q.task_id
-  where q.workspace_id = l.workspace_id and q.id::text = l.actor->>'attempt' and q.state = 'done'
+  where q.workspace_id = l.workspace_id and ${which} and q.state = 'done'
     and (qt.schedule_id is not null or exists (select 1 from core.subscriptions s where s.workspace_id = qt.workspace_id and s.task_id = qt.id and s.routine is not null))
     and not exists (select 1 from events.log e where e.workspace_id = q.workspace_id and e.actor->>'attempt' = q.id::text and not (e.kind in ('attempt.started', 'attempt.done') or (e.kind in ('task.done', 'task.cancelled') and e.task_id = q.task_id)))
     and not exists (select 1 from core.comments c where c.workspace_id = q.workspace_id and c.author->>'attempt' = q.id::text)
     and not exists (select 1 from core.writes x where x.workspace_id = q.workspace_id and x.attempt_id = q.id))`;
+const QUIET_RUN_EVENT = `(${quietAttempt("q.id::text = l.actor->>'attempt'")}
+  or (l.kind = 'task.created' and l.actor->>'kind' = 'schedule' and ${quietAttempt("q.task_id = l.task_id")}))`;
 
 type PageRest = Omit<AgentPage, "settings">;
 export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: Registry): Promise<PageRest | undefined> {
