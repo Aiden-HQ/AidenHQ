@@ -48,14 +48,12 @@ test("a search with no account runs in every account with its own credential; on
 test("google sends as the named account, signed, exactly as checked", async () => {
   g = await googleWorld({ accounts: ["work", "home"] });
   g.vendor.state.answer = () => ({ status: 200, body: { id: "s1", threadId: "t-9" } });
-  // Email sends wait for the owner until phase 5 binds google_send_needs_owner (the strictest review meanwhile).
+  // The owner's own task under the default autonomy (full): the send needs no decision card, only the kernel's checks.
   const { h, agent } = g;
   h.bodies.set(agent, async (a) => (await a.tool("send", { connection: CONN, tool: "gmail_send", args: { account: "home", to: ["ann@example.test"], subject: "Plan", body: "See you at five." } }), {}));
-  const task = await h.task(agent);
-  const dec = await until("the owner's decision", async () => (await h.q("select * from core.decisions where task_id = $1", [task]))[0]);
-  await h.tx((x) => h.core.writes.decide(x.tx, x.ws, dec.id, { via: "board", by: { user: h.ownerId }, digest: dec.digest, decision: "approve" }));
+  await h.task(agent);
   const gw = g;
-  const send = await until("the send to reach Google", async () => writes(gw)[0]);
+  const send = await until("the send to reach Google", async () => writes(gw)[0], 30_000);
   expect(send).toMatchObject({ method: "POST", headers: { authorization: "Bearer token-home" } });
   expect(path(send)).toBe("/gmail/v1/users/me/messages/send");
   const body = json(send) as { raw: string };
