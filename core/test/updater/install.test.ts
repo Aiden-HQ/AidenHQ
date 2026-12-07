@@ -73,6 +73,7 @@ test("a failed public route ends in local, names the hop and exits 0; --one-clic
   expect(alerts.filter((a) => a.text.includes("no certificate for 203.0.113.7") && a.text.includes("--exposure public"))).toHaveLength(1);
   const one = world({ routeFail: "public: down" });
   expect(await install(one.deps, { ...FLAGS, exposure: "public", oneClick: true, setupTokenHash: "b".repeat(64) })).toBe(1);
+  expect((await one.store.alerts()).some((a) => a.text.includes("public: down") && a.text.includes("without a fallback"))).toBe(true);
 });
 
 test("a fallback that cannot be verified either exits 1 and leaves an alert that says so", async () => {

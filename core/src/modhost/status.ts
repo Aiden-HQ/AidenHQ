@@ -57,7 +57,9 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
     [ws, connection, next.status, next.problem, next.account, next.lines && JSON.stringify(next.lines), next.accounts && JSON.stringify(next.accounts), connectedAt, lastOk, s.unbound === true],
   );
   // A connection coming or going wakes the host apply: a service that serves it (Whisper for the Telegram bot) is placed or removed at once.
-  if ((next.status === "connected") !== (was.status === "connected")) await tx.query("select pg_notify('core_settings', $1)", [ws]);
+  // The same eligibility `connectedValue` (services.ts) reads: connected, or a problem of a connection that worked.
+  const serves = (status: string, ok: unknown) => status === "connected" || (status === "problem" && ok != null);
+  if (serves(next.status, lastOk) !== serves(was.status, was.last_ok_at)) await tx.query("select pg_notify('core_settings', $1)", [ws]);
   if (changed) await append(tx, ws, { source: "connections", sourceId: `${connection}:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection, module: z.string().parse(got.rows[0].module), status: next.status } });
   return { changed };
 }

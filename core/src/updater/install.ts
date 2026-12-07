@@ -130,9 +130,12 @@ export async function install(d: InstallDeps, f: InstallFlags): Promise<number> 
   if (!route.ok && !failed) failed = route.hop;
   if (failed) {
     d.say(`${mode} could not be verified: ${failed}`);
-    if (f.oneClick) return 1;
     // Never quiet: whatever the route step ends with is an alert in `aidenhq-updater status` and on the board, said once the board's route is known.
     const told = (text: string) => d.store.alert(`${manifest.release}:install:${Date.now()}:route`, text);
+    if (f.oneClick) {
+      await told(`${mode} could not be set up (${failed}): the install stopped without a fallback. Run the installer again to retry.`);
+      return 1;
+    }
     const retry = `Run the installer again with --exposure ${mode}${f.domain ? ` --domain ${f.domain}` : ""} to retry.`;
     // The board stays on the route that verified: the restored previous one, else local (switched to and verified, never assumed).
     if (!route.ok) {

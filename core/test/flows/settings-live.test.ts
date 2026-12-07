@@ -254,6 +254,11 @@ test("a service that serves a connection is placed only while it is connected, a
   await x.core.store.tx((tx) => reportStatus(tx, x.ws, "telegram_bot", { status: "problem", problem: "Telegram did not answer" }));
   await host.kick();
   expect(u.pushes.at(-1)?.foreign_env).toEqual({ voice: { connected_telegram_bot: "true" } });
+  // Disconnecting a bot that was in a passing problem wakes it too.
+  await report("needs_connect");
+  await until("the disconnect reaches the updater", async () => (u.pushes.at(-1)?.foreign_env?.voice?.connected_telegram_bot === "false" ? true : undefined));
+  await report("connected");
+  await until("connected once more", async () => (u.pushes.at(-1)?.foreign_env?.voice?.connected_telegram_bot === "true" ? true : undefined));
   // A connected row of a module that is off serves nothing.
   await report("connected");
   await until("connected again", async () => (u.pushes.at(-1)?.foreign_env?.voice?.connected_telegram_bot === "true" ? true : undefined));
