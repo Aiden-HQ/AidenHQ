@@ -4,7 +4,7 @@ import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type Wo
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
-import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, seen, skipStep, snooze, stop, stopRun, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, runTrial, seen, skipStep, snooze, stop, stopRun, type Plan, type W } from "../work/index.ts";
 import {
   Agents, AgentPage as AgentPageOut, Board, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   NewChat, NewChatOut, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
@@ -589,12 +589,17 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
              where s.workspace_id = $1 and s.module = $2 and s.paused and g.key = any($3) order by s.key`,
             [ctx.ws, row.module, [row.key, ...row.staff]],
           );
-          return rows.map((r) => z.object({ id: z.string(), rev: z.coerce.number() }).parse(r));
+          const agent = (await tx.query("select id from core.agents where workspace_id = $1 and key = $2", [ctx.ws, row.key])).rows[0]?.id;
+          return { agent: AgentId.parse(agent), paused: rows.map((r) => z.object({ id: z.string(), rev: z.coerce.number() }).parse(r)) };
         });
-        if (!Array.isArray(found)) return found;
-        if (!found.length) return { resumed: 0 };
-        const saved = await settings.ownerSave(ctx.ws, user, found.map((s) => ({ subject: { kind: "schedule" as const, schedule: s.id, field: "paused" as const }, value: false, base: s.rev })), ctx.via);
-        return "kind" in saved ? saved : { resumed: found.length };
+        if ("kind" in found) return found;
+        if (found.paused.length) {
+          const saved = await settings.ownerSave(ctx.ws, user, found.paused.map((s) => ({ subject: { kind: "schedule" as const, schedule: s.id, field: "paused" as const }, value: false, base: s.rev })), ctx.via);
+          if ("kind" in saved) return saved;
+        }
+        // The first look: a routine of this teammate that declares a trial run owes it once it is resumed (once ever).
+        await store.tx((tx) => runTrial(w(tx, ctx.ws), found.agent));
+        return { resumed: found.paused.length };
       },
     }),
     route({

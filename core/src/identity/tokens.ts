@@ -101,11 +101,12 @@ export function sandboxTokens(key: string) {
 }
 
 const INVITE = "ahqi_";
-const InviteClaim = z.object({ workspace: WorkspaceId, email: z.string(), until: z.number() });
+const InviteClaim = z.object({ workspace: WorkspaceId, email: z.string(), until: z.number(), issued: z.number() });
 type InviteClaims = z.infer<typeof InviteClaim>;
 
 // An invitation to one address, stateless: the MAC covers an "invite" domain string. It is spent by the account it
-// creates (an address has one account), so a second use finds the address taken.
+// creates (an address has one account), so a second use finds the address taken. `issued` ties it to the address's newest
+// invitation (`core.invites`): a newer link replaces it.
 export function inviteTokens(key: string) {
   if (key.length < 32) throw new Error("agent_token_key must be at least 32 characters");
   const sign = (body: string) => createHmac("sha256", key).update(`invite:${body}`).digest("base64url");

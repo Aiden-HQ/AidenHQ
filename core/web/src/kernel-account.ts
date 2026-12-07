@@ -33,6 +33,8 @@ export const accountApi = {
   changePassword: (body: In<typeof C.PasswordChange>) => kernel.post<Of<typeof C.Ok>>("/api/password", body),
   /** New single-use backup codes (the old ones stop working); the owner's password confirms it. */
   backupCodes: (password: string) => kernel.post<Of<typeof C.BackupCodes>>("/api/backup-codes", { password }),
+  /** The name an MCP client registered under (its own claim), or null; resolved by the kernel from the signed authorize query's client id. */
+  clientName: (clientId: string) => kernel.get<Of<typeof C.ConsentClient>>(`/api/consent-client?client_id=${encodeURIComponent(clientId)}`),
   /** The answer to an MCP client's consent page; the kernel returns where to send the browser. */
   consent: (accept: boolean, oauthQuery: string) => kernel.post<unknown>("/oauth2/consent", { accept, oauth_query: oauthQuery }),
 };

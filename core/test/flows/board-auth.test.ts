@@ -101,6 +101,11 @@ async function mcpToken(b: Board, cookie: string, beforeExchange?: () => Promise
   expect(auth.status).toBe(302);
   const consent = new URL(auth.headers.get("location") ?? "", b.base);
   expect(consent.hash.startsWith("#/consent")).toBe(true);
+  // The consent page asks the kernel for the name the client registered under, as the signed-in owner only.
+  const named = await b.at(`/api/consent-client?client_id=${encodeURIComponent(clientId)}`, { headers: { cookie } });
+  expect(await named.json()).toEqual({ name: "Claude" });
+  expect((await b.at(`/api/consent-client?client_id=${encodeURIComponent(clientId)}`)).status).toBe(401);
+  expect(await (await b.at("/api/consent-client?client_id=unknown", { headers: { cookie } })).json()).toEqual({ name: null });
   const ok = await b.post("/oauth2/consent", cookie, { accept: true, oauth_query: consent.hash.slice(consent.hash.indexOf("?") + 1) });
   expect(ok.status).toBe(200);
   const code = new URL(String((await ok.json()).url)).searchParams.get("code") ?? "";
@@ -243,6 +248,20 @@ test("a native MCP client authorizes and calls a tool", async () => {
   expect((await callMcp(b, live)).status).toBe(200);
   await b.w.db.owner.tx((tx) => tx.query(`update auth.oauth_client set disabled = true`));
   expect((await callMcp(b, live)).status).toBe(401);
+});
+
+test("a signed-out authorize goes to sign-in and resumes at the same authorize after it", async () => {
+  const b = await setup();
+  const q = new URLSearchParams({ response_type: "code", client_id: "x", redirect_uri: "http://127.0.0.1:9/cb", state: "s&1", scope: "offline_access" });
+  const out = await b.at(`/oauth2/authorize?${q}`);
+  const to = out.headers.get("location") ?? "";
+  expect([out.status, to.startsWith("/#/sign-in?next=")]).toEqual([302, true]);
+  // What the web's sign-in page continues to: the whole authorize address, query intact.
+  const next = new URLSearchParams(to.split("?").slice(1).join("?")).get("next") ?? "";
+  expect(next).toBe(`/oauth2/authorize?${q}`);
+  const again = await b.at(next, { headers: { cookie: await b.signIn() } });
+  expect(again.status).not.toBe(401);
+  expect(again.headers.get("location") ?? "").not.toStartWith("/#/sign-in");
 });
 
 test("a credential of another workspace opens nothing on this listener", async () => {
@@ -643,13 +662,31 @@ test("an invitation link is one person's, once, and expires", async () => {
   // Spent: the address has its account.
   expect(await (await b.post("/api/invites/accept", "", pat)).json()).toMatchObject({ code: "email_taken" });
   expect((await b.post("/api/invites/accept", "", { ...pat, code: `${code}x` })).status).toBe(422);
-  const old = b.w.core.identity.invite(b.w.ws, "late@example.com", Date.now() - 4 * 86_400_000);
+  const old = await b.w.core.identity.invite(b.w.ws, "late@example.com", Date.now() - 4 * 86_400_000);
   if ("kind" in old) throw new Error(old.why);
   const late = await b.post("/api/invites/accept", "", { ...pat, code: old.code });
   expect([late.status, (await late.json()).code]).toEqual([422, "invalid_invite"]);
   // Pat then enrols and signs in as any member does.
   const json = { "content-type": "application/json" };
   expect((await b.at("/api/sign-in/enroll", { method: "POST", headers: json, body: JSON.stringify({ email: "pat@example.com", password: pat.password }) })).status).toBe(200);
+});
+
+test("a new invitation for an address replaces the older link", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  const mint = async (email: string) => decodeURIComponent(((await (await b.post("/api/invites", cookie, { email })).json()) as { link: string }).link.split("#/invite/")[1] ?? "");
+  const first = await mint("sam@example.com");
+  const second = await mint("Sam@Example.com");
+  // Minted in the same millisecond or not, the second is the newer.
+  expect(second).not.toBe(first);
+  const sam = { name: "Sam", password: "sam chose this one" };
+  const stale = await b.post("/api/invites/accept", "", { ...sam, code: first });
+  expect([stale.status, (await stale.json()).code]).toEqual([422, "invalid_invite"]);
+  expect((await b.post("/api/invites/accept", "", { ...sam, code: second })).status).toBe(200);
+  // Another address's link is unaffected.
+  const other = await mint("kit@example.com");
+  await mint("sam@example.com");
+  expect((await b.post("/api/invites/accept", "", { ...sam, code: other })).status).toBe(200);
 });
 
 test("sessions mark this browser, the session names its build, and a new password ends other sessions", async () => {

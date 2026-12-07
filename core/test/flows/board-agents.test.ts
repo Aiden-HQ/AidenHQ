@@ -102,6 +102,10 @@ test("teammates come from manifests: the list, the roster's card, and start resu
   await routine(aide, "probe", "probe.own");
   await routine(scan, "probe", "probe.staff");
   await routine(aide, "other", "other.elsewhere");
+  // The teammate's own routine that declares a trial run: setting it up files that first look once, as a trial run task.
+  await x.q("update core.schedules set trial = true where workspace_id = $1 and key = 'probe.own'", [x.ws]);
+  const looks = () => x.q("select m.marker from core.task_markers m where m.workspace_id = $1 and m.marker like 'run:trial:%'", [x.ws]);
+  expect(await looks()).toEqual([]);
   const start = () => x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:aide" } });
   expect(await start()).toEqual({ status: 200, body: { resumed: 2 } });
   expect(await x.q("select key, paused from core.schedules where workspace_id = $1 order by key", [x.ws])).toEqual([
@@ -109,7 +113,10 @@ test("teammates come from manifests: the list, the roster's card, and start resu
     { key: "probe.own", paused: false },
     { key: "probe.staff", paused: false },
   ]);
+  expect(await looks()).toEqual([{ marker: "run:trial:probe.own" }]);
   expect(await start()).toEqual({ status: 200, body: { resumed: 0 } });
+  // Once ever: a second start files no second first look.
+  expect(await looks()).toEqual([{ marker: "run:trial:probe.own" }]);
   expect((await x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:shy" } })).body).toMatchObject({ code: "not_on_team" });
   expect((await x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:nobody" } })).status).toBe(404);
   expect((await x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:aide" }, user: null })).status).toBe(403);

@@ -229,15 +229,25 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     },
 
     // A link for one address to become a member: its holder picks their own name and password, once, within three days.
-    invite(ws: WorkspaceId, email: string, now = Date.now()): { code: string; expires: string } | Refusal {
+    // A newer link for the same address replaces the older one.
+    async invite(ws: WorkspaceId, email: string, now = Date.now()): Promise<{ code: string; expires: string } | Refusal> {
       if (!z.email().safeParse(email).success) return refuse("invalid_email", "that is not an email address");
       const until = now + INVITE_MS;
-      return { code: invites.mint({ workspace: ws, email: email.toLowerCase(), until }), expires: new Date(until).toISOString() };
+      const key = email.toLowerCase();
+      const { rows } = await store.pool.query(
+        `insert into core.invites (workspace_id, email, issued) values ($1, $2, $3)
+         on conflict (workspace_id, email) do update set issued = greatest(core.invites.issued + 1, excluded.issued) returning issued`,
+        [ws, key, now],
+      );
+      const issued = z.coerce.number().parse(rows[0]?.issued);
+      return { code: invites.mint({ workspace: ws, email: key, until, issued }), expires: new Date(until).toISOString() };
     },
 
     async acceptInvite(ws: WorkspaceId, code: string, b: { name: string; password: string }, now = Date.now()): Promise<UserId | Refusal> {
       const claim = invites.read(code);
       if (!claim || claim.workspace !== ws || claim.until < now) return refuse("invalid_invite", "this invitation is wrong or has expired");
+      const latest = await store.pool.query("select 1 from core.invites where workspace_id = $1 and email = $2 and issued = $3", [ws, claim.email, claim.issued]);
+      if (!latest.rowCount) return refuse("invalid_invite", "a newer invitation replaced this one: use the latest link");
       // A spent invitation is refused before any password hashing, and the hashing shares sign-in's bound.
       if (await exists(claim.email)) return refuse("email_taken", "that email already has an account");
       return bounded(async () => this.signUp(claim.workspace, { email: claim.email, ...b }, "member"));
@@ -362,6 +372,13 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
         [user],
       );
       return rows.map((r) => ClientRow.parse(r)).map((r) => ({ id: r.id, client: r.client, name: r.name, lastUsed: r.last_used?.toISOString() ?? null }));
+    },
+
+    // The name an MCP client registered under (its own claim: the consent page shows it as text beside where Allow sends the browser).
+    async clientName(clientId: string): Promise<string | null> {
+      const { rows } = await store.pool.query(`select name from auth.oauth_client where "clientId" = $1`, [clientId]);
+      const name = z.string().nullable().safeParse(rows[0]?.name);
+      return name.success && name.data?.trim() ? name.data.trim().slice(0, 100) : null;
     },
 
     // Its tokens end at once and the client must ask again.

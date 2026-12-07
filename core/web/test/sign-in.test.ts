@@ -157,7 +157,8 @@ describe("consent", () => {
 
   it("names the client and where Allow sends the browser", async () => {
     location.hash = "#/consent?client_id=abc&redirect_uri=https%3A%2F%2Fmcp.example.com%2Fcb&scope=mcp&sig=xyz";
-    const { el } = await mount(createElement(Consent), () => body({}));
-    expect(el.querySelector("[aria-label='Which app']")?.textContent).toBe("App abc · sends you back to mcp.example.com");
+    const { el, sent } = await mount(createElement(Consent), () => body({ name: "Claude" }));
+    expect(sent[0]?.path).toBe("/api/consent-client?client_id=abc");
+    expect(el.querySelector("[aria-label='Which app']")?.textContent).toBe("App Claude abc · sends you back to mcp.example.com");
   });
 });
