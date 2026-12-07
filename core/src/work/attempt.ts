@@ -493,7 +493,8 @@ function askedOn(inputs: Input[]): string | undefined {
 }
 
 async function chatWorking(w: W, r: { agent: AgentId; task: TaskId; attempt: string }, connection: string) {
-  const chat = await w.tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and chat_task = $3", [w.ws, r.agent, r.task]);
+  // Any of the agent's chats, its main-timeline one and a thread's: the owner sees "typing…" where they wrote.
+  const chat = await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and chat_agent = $3", [w.ws, r.task, r.agent]);
   if (!chat.rowCount) return;
   await emit(w, "chat.working", { task: r.task, body: { connection }, sourceId: `chat.working:${r.attempt}` });
 }
@@ -509,8 +510,10 @@ async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: 
   const answer = Actor.safeParse(answered.rows[0]?.sender);
   const asked = answer.success && ownerWord(answer.data) ? answer.data : inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender;
   if (asked?.kind !== "connector") return;
+  // Any of the agent's chats answers on its connection: the DM's one (`agents.chat_task`) and a thread's. A task, or a chat
+  // since reassigned, does not.
   const { rows } = await w.tx.query(
-    "select t.number from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.chat_task = t.id where t.workspace_id = $1 and t.id = $2 and a.id = $3",
+    "select t.number, t.conversation_channel as channel, t.conversation_thread as thread from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.assignee_agent_id = $3 and t.chat_agent = $3",
     [w.ws, r.task, r.agent],
   );
   if (!rows[0]) return;
@@ -521,6 +524,9 @@ async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: 
   if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
   const text = reply.length > NOTICE_MAX ? `${cut}${more}` : reply;
   const key = `chat.reply:${r.attempt}`;
+  // The conversation the chat is for, when the agent made one for it: the answer goes back there (a Slack thread), not the
+  // DM's main timeline.
+  const to = z.object({ channel: z.string().nullable(), thread: z.string().nullable() }).parse(rows[0]);
   // Its own dedupe key: two turns answering the same words both reach the owner.
-  await recordNotice(w.tx, w.ws, { source: "core", key, actor, task: r.task, notice: { kind: "reply", text, dedupe_key: key, via: asked.connection } });
+  await recordNotice(w.tx, w.ws, { source: "core", key, actor, task: r.task, notice: { kind: "reply", text, dedupe_key: key, via: asked.connection, ...(to.channel && to.thread ? { channel: to.channel, thread: to.thread } : {}) } });
 }

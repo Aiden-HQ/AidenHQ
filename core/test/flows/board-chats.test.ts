@@ -12,7 +12,7 @@ afterEach(async () => {
 });
 
 const Made = z.object({ identifier: z.string(), task: z.string(), comment: z.string() });
-const Row = z.object({ task: z.object({ id: z.string() }), open: z.boolean(), settled: z.boolean(), current: z.boolean() });
+const Row = z.object({ task: z.object({ id: z.string() }), open: z.boolean(), settled: z.boolean(), current: z.boolean(), link: z.string().nullable() });
 const Listed = z.object({ current: z.string().nullable(), currentRow: Row.nullable(), earlier: z.array(Row) });
 const chats = async (x: BoardWorld, key: string) => Listed.parse((await x.call("GET", "/api/agents/:key/chats", { params: { key } })).body);
 const newChat = async (x: BoardWorld, agent: string, text: string) => TaskId.parse(Made.parse((await x.call("POST", "/api/chats", { input: { agent, text } })).body).task);
@@ -44,6 +44,19 @@ test("an agent's chats are separate tasks, listed beside its channel chat", asyn
   // A turned-off teammate takes no new chat.
   await x.q("update core.agents set enabled = false where key = 'helper'");
   expect((await x.call("POST", "/api/chats", { input: { agent: "helper", text: "hello?" } })).body).toMatchObject({ code: "unknown_agent" });
+});
+
+test("a chat made for a Slack thread lists with a link back to the thread", async () => {
+  const x = (w = await boardWorld());
+  const agent = await x.agent("helper");
+  const chat = await newChat(x, "helper", "Plan the offsite");
+  await x.q("update core.tasks set conversation = $2, conversation_channel = 'C0TEAM', conversation_thread = '1712345678.123456', conversation_url = $3 where id = $1", [chat, "slack|acct|C0TEAM|1712345678.123456", "https://example.slack.com/archives/C0TEAM/p1712345678123456"]);
+  const listed = await chats(x, "helper");
+  expect(listed.earlier.find((r) => r.task.id === chat)?.link).toBe("https://example.slack.com/archives/C0TEAM/p1712345678123456");
+  // A Board chat has no source conversation, so no link.
+  expect(listed.earlier.find((r) => r.task.id === chat)?.current).toBe(false);
+  expect((await chats(x, "helper")).earlier.filter((r) => r.link !== null)).toHaveLength(1);
+  expect(agent).toBeTruthy();
 });
 
 test("chats are listed a page at a time, and a reassigned chat follows its agent", async () => {

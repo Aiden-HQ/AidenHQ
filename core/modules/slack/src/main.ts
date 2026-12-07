@@ -114,17 +114,22 @@ const alertBlocks = (text: string) => [
   { type: "section", text: { type: "mrkdwn", text: text.slice(0, NOTICE_SECTION_MAX) } },
 ];
 
-// A notice to the owner's own command channel (the DM the owner paired in). Agent text is escaped to a small
-// mrkdwn subset, so it can't form links, mentions or broadcasts; options, when a notice has them, read as a list.
+// A notice to the owner's own command channel (the DM the owner paired in), or, when the notice names a thread the owner
+// asked in, there: the reply lands in that conversation, never on the channel's main timeline. Agent text is escaped to a
+// small mrkdwn subset, so it can't form links, mentions or broadcasts; options, when a notice has them, read as a list.
 async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
   const a = argsOf(input);
-  const channel = (await ownerOf(ctx)).channel ?? "";
-  if (!channel) throw new Refused("no owner is paired with the Slack bot yet");
   const questions = Array.isArray(a.questions) ? a.questions.filter((q): q is string => typeof q === "string") : [];
   const words = [str(a, "text") ?? "", ...questions.map((q, i) => `${i + 1}. ${q}`)].join("\n");
   const text = toSlackMrkdwn(words);
-  const body = a.kind === "alert" ? { channel, text, blocks: alertBlocks(text) } : { channel, text };
-  return { requests: [{ method: "POST", path: "/chat.postMessage", headers: { "content-type": "application/json; charset=utf-8" }, body: { ...body, unfurl_links: false, unfurl_media: false } }] };
+  // A thread the bot cannot post in is a normal send failure (the notice waits and retries), never a post to the timeline.
+  const thread = str(a, "thread");
+  const to = thread === undefined ? (await ownerOf(ctx)).channel ?? "" : str(a, "channel") ?? "";
+  if (!to) throw new Refused(thread === undefined ? "no owner is paired with the Slack bot yet" : "a threaded notice names no channel");
+  if (!POST_CHANNEL.test(to)) throw new Refused("the notice's channel is not a Slack channel id");
+  if (thread !== undefined && !TS.test(thread)) throw new Refused("the notice's thread is not a Slack message timestamp");
+  const body = a.kind === "alert" ? { channel: to, text, blocks: alertBlocks(text) } : { channel: to, text };
+  return { requests: [{ method: "POST", path: "/chat.postMessage", headers: { "content-type": "application/json; charset=utf-8" }, body: { ...body, unfurl_links: false, unfurl_media: false, ...(thread === undefined ? {} : { thread_ts: thread }) } }] };
 }
 
 /** The bound channel's agent is the caller's: phase 4's `/aiden assign-channel` records the binding. */
@@ -193,7 +198,7 @@ async function slackOwner(_input: unknown, ctx: HostApi) {
 }
 
 const CHANNEL_ID = { type: "string", pattern: "^[CG][A-Z0-9]{6,}$", description: "a channel id, e.g. C0123ABCD" };
-const NOTICE = { type: "object", required: ["kind", "text"], properties: { kind: { type: "string" }, text: { type: "string" }, task: { type: "string" }, questions: { type: "array", items: { type: "string" } } } };
+const NOTICE = { type: "object", required: ["kind", "text"], properties: { kind: { type: "string" }, text: { type: "string" }, task: { type: "string" }, questions: { type: "array", items: { type: "string" } }, channel: { type: "string", description: "the channel a threaded reply goes to" }, thread: { type: "string", description: "the thread to reply in: a message timestamp" } } };
 // Each tool's description and input schema, as the agents see them.
 const APP_INPUT = {
   type: "object" as const,
@@ -232,7 +237,7 @@ const TOOLS = {
         },
       },
     },
-    send_notice: { description: "A notice to the owner's own Slack DM with the bot (the kernel's notice queue sends these).", input_schema: NOTICE },
+    send_notice: { description: "A notice to the owner's own Slack DM with the bot, or into a thread the owner asked in (the kernel's notice queue sends these).", input_schema: NOTICE },
     add_reaction: {
       description: "React on a Slack message as the instance's bot (the kernel's acknowledgement 👀 of a summons that came in through the bot; the bot must be in the conversation). `message` is the message id, <channel>:<ts>.",
       input_schema: REACTION_INPUT,

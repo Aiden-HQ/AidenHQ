@@ -6,7 +6,7 @@ import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 import { serialPass } from "./loop.ts";
 import { matches, Selector, type SelectedEvent } from "./selector.ts";
-import { applyPending, attachOnce, authorityFor, chatTask, claimEffect, comment, createTask, emit, enqueue, recordEffect, stop, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, attachOnce, authorityFor, chatTask, claimEffect, comment, createTask, emit, enqueue, eventConversation, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
 // pending event (a summoned conversation's) is flagged for module subscribers, which still see it.
@@ -47,7 +47,9 @@ export const Effect = z.discriminatedUnion("kind", [
   // owner's chat message to that agent, on its chat task, as the Board's chat posts it. `passed` is someone else's text
   // the owner passed on (a forward): it lands first, as its own comment from the connection, not the owner, so it is fenced.
   // `files`: keys of files this module's source staged for this message (`files.stage`), attached to the task with it.
-  z.strictObject({ kind: z.literal("reply"), position, task: TaskId.optional(), agent: z.string().min(1).optional(), wait: z.string().min(1).optional(), body: z.string().min(1).max(100_000), passed: z.string().min(1).max(100_000).optional(), files: z.array(z.string().min(1).max(200)).min(1).max(10).optional() }),
+  // `conversation`: where the message came from (the router's key, channel, thread root and link), which the chat it lands on
+  // and the answer's notice both take; absent, the effect adds no conversation of its own.
+  z.strictObject({ kind: z.literal("reply"), position, task: TaskId.optional(), agent: z.string().min(1).optional(), wait: z.string().min(1).optional(), body: z.string().min(1).max(100_000), passed: z.string().min(1).max(100_000).optional(), files: z.array(z.string().min(1).max(200)).min(1).max(10).optional(), conversation: z.object({ key: z.string().min(1).max(500), channel: z.string().min(1).max(200).optional(), thread: z.string().min(1).max(200).optional(), url: z.string().min(1).max(1_000).optional() }).optional() }),
   // A line to the owner where they wrote (the event's own connection, as a reply notice): a voice note's transcript, or
   // why a file didn't come through. Only for an attested owner's event, once per event and ordinal.
   z.strictObject({ kind: z.literal("say"), position, text: z.string().min(1).max(4_000) }),
@@ -633,7 +635,10 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         const owner = ev.actor.kind === "connector" && owns(ev.actor.connection) && (await authorityFor(w, ev.actor)) === "owner";
         const chat = owner && e.task === undefined && e.agent !== undefined ? await w.tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [w.ws, e.agent]) : undefined;
         const chatAgent = chat?.rows[0] ? AgentId.parse(chat.rows[0].id) : undefined;
-        const task = e.task ?? (chatAgent && e.wait === undefined ? await chatTask(w, chatAgent, ev.actor) : undefined);
+        // The module that owns the connection names the conversation its message came by; the event's own body supplies it
+        // when the effect does not.
+        const conversation = e.conversation ?? (ev.actor.kind === "connector" ? eventConversation(ev.actor.connection, ev.body) : undefined);
+        const task = e.task ?? (chatAgent && e.wait === undefined ? await chatTask(w, chatAgent, ev.actor, conversation) : undefined);
         const row = task ? await w.tx.query("select assignee_agent_id, waiting_on from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]) : undefined;
         const waitingOn = z.object({ kind: z.string(), wait: z.string(), requester: z.object({ kind: z.string() }).optional() }).nullable().catch(null).parse(row?.rows[0]?.waiting_on ?? null);
         const why = !owner
@@ -655,14 +660,14 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           const reason = why ?? "no task";
           await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: reply refused: ${reason}`, position: BigInt(e.position) });
           await outcome({ outcome: "refused", why: reason });
-          // The owner hears it where they wrote, so their words are never dropped without a word.
-          if (owner && ev.actor.kind === "connector") await recordNotice(w.tx, w.ws, { source: "core", key: `${rk}:refused`, actor: { kind: "system" }, ...(task ? { task } : {}), notice: { kind: "reply", text: "That didn't reach its task. Reply to the newest message about it, or write on the Board.", dedupe_key: rk, via: ev.actor.connection } });
+          // The owner hears it where they wrote, so their words are never dropped without a word: in their thread when it is one.
+          if (owner && ev.actor.kind === "connector") await recordNotice(w.tx, w.ws, { source: "core", key: `${rk}:refused`, actor: { kind: "system" }, ...(task ? { task } : {}), notice: { kind: "reply", text: "That didn't reach its task. Reply to the newest message about it, or write on the Board.", dedupe_key: rk, via: ev.actor.connection, ...(conversation?.channel && conversation.thread ? { channel: conversation.channel, thread: conversation.thread } : {}) } });
           break;
         }
         const assignee = AgentId.nullable().parse(row?.rows[0]?.assignee_agent_id ?? null);
         if (assignee) targets.set(`${assignee}:${task}`, { agent: assignee, task });
         if (e.passed !== undefined && ev.actor.kind === "connector") await comment(w, task, { body: e.passed, by: { ...ev.actor, attestedOwner: false }, effect: { key: `${rk}:passed`, item }, hold: true });
-        if (e.files) await attachStaged(w, task, s.module, e.files, { key: `${rk}:files`, item, by: ev.actor });
+        if (e.files) await attachStaged(w, task, s.module, e.files, { key: `${rk}:files`, item, by: ev.actor, conversation });
         await comment(w, task, { body: e.body, by: ev.actor, effect: { key: rk, item }, hold: true });
         landed.set(e.position, task);
         await outcome({ outcome: "applied" });
@@ -676,7 +681,8 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           break;
         }
         const on = landed.get(e.position);
-        await recordNotice(w.tx, w.ws, { source: "core", key: yk, actor: { kind: "system" }, ...(on ? { task: on } : {}), notice: { kind: "reply", text: e.text, dedupe_key: yk, via: ev.actor.connection } });
+        const sayTo = ev.actor.kind === "connector" ? eventConversation(ev.actor.connection, ev.body) : undefined;
+        await recordNotice(w.tx, w.ws, { source: "core", key: yk, actor: { kind: "system" }, ...(on ? { task: on } : {}), notice: { kind: "reply", text: e.text, dedupe_key: yk, via: ev.actor.connection, ...(sayTo?.channel && sayTo.thread ? { channel: sayTo.channel, thread: sayTo.thread } : {}) } });
         break;
       }
       case "stop": {
@@ -686,7 +692,10 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         if (!(await claimEffect(w, sk, item, "stop")).fresh) break;
         const chat = owner ? await w.tx.query("select id, chat_task from core.agents where workspace_id = $1 and key = $2 and enabled", [w.ws, e.agent]) : undefined;
         const agent = AgentId.nullable().catch(null).parse(chat?.rows[0]?.id ?? null);
-        const task = TaskId.nullable().catch(null).parse(chat?.rows[0]?.chat_task ?? null);
+        // In a thread, the run to stop is that thread's chat's, not the DM's.
+        const where = ev.actor.kind === "connector" ? eventConversation(ev.actor.connection, ev.body) : undefined;
+        const saidChat = agent && where ? (await w.tx.query("select id from core.tasks where workspace_id = $1 and chat_agent = $2 and conversation = $3", [w.ws, agent, where.key])).rows[0] : undefined;
+        const task = TaskId.nullable().catch(null).parse(saidChat?.id ?? chat?.rows[0]?.chat_task ?? null);
         // Still that agent's chat (a chat task reassigned on the Board is not), read under the task's lock.
         const mine = agent && task ? (await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 for no key update", [w.ws, task, agent])).rowCount === 1 : false;
         // An earlier message in this batch whose run start was deferred starts first, so the stop sees it, as it would
@@ -701,10 +710,10 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         const outcome = why ? "refused" : done ? "stopped" : "idle";
         if (why) await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: stop refused: ${why}`, position: BigInt(e.position) });
         await recordEffect(w, sk, outcome);
-        // The owner hears how it went where they asked, as a reply on that channel.
+        // The owner hears how it went where they asked, as a reply on that channel, in the thread they asked in.
         if (owner && ev.actor.kind === "connector") {
           const said = outcome === "stopped" ? "Stopped." : outcome === "idle" ? "Nothing was running to stop." : `Couldn't stop it: ${why ?? "refused"}.`;
-          await recordNotice(w.tx, w.ws, { source: "core", key: `${sk}:said`, actor: { kind: "system" }, ...(task ? { task } : {}), notice: { kind: "reply", text: said, dedupe_key: sk, via: ev.actor.connection } });
+          await recordNotice(w.tx, w.ws, { source: "core", key: `${sk}:said`, actor: { kind: "system" }, ...(task ? { task } : {}), notice: { kind: "reply", text: said, dedupe_key: sk, via: ev.actor.connection, ...(where?.channel && where.thread ? { channel: where.channel, thread: where.thread } : {}) } });
         }
         await append(w.tx, w.ws, { source: s.module, sourceId: `${sk}:${outcome}`, kind: STOP_RECEIPT, actor: { kind: "system" }, body: { position: e.position, task, outcome, ...(why ? { why } : {}) } });
         break;
@@ -834,13 +843,13 @@ export async function retractRoutineSubscriptions(tx: Tx, ws: WorkspaceId, modul
 
 // The files a module's source staged under these keys, attached to the task once per effect and then let go. A key no
 // longer staged (pruned after a day) attaches nothing, and the owner is told. A check input (`checks.input`) is never one.
-async function attachStaged(w: W, task: TaskId, module: string, keys: string[], o: { key: string; item: string; by: Actor }): Promise<void> {
+async function attachStaged(w: W, task: TaskId, module: string, keys: string[], o: { key: string; item: string; by: Actor; conversation?: Conversation | undefined }): Promise<void> {
   const { rows } = await w.tx.query("select key, name, mime, bytes from core.staged_files where workspace_id = $1 and module = $2 and key = any($3) and not starts_with(key, $4) order by array_position($3, key)", [w.ws, module, keys, CHECK_INPUT_PREFIX]);
   const files = z.array(z.object({ key: z.string(), name: z.string(), mime: z.string(), bytes: z.instanceof(Buffer) })).parse(rows);
   const fresh = (await w.tx.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, o.key])).rowCount === 0;
   // A file no longer held (its message waited over a day): the owner hears so where they sent it, once.
   if (fresh && files.length < keys.length && o.by.kind === "connector") {
-    await recordNotice(w.tx, w.ws, { source: "core", key: `${o.key}:missing`, actor: { kind: "system" }, task, notice: { kind: "reply", text: "A file you sent expired before it reached its task. Please send it again.", dedupe_key: `${o.key}:missing`, via: o.by.connection } });
+    await recordNotice(w.tx, w.ws, { source: "core", key: `${o.key}:missing`, actor: { kind: "system" }, task, notice: { kind: "reply", text: "A file you sent expired before it reached its task. Please send it again.", dedupe_key: `${o.key}:missing`, via: o.by.connection, ...(o.conversation?.channel && o.conversation.thread ? { channel: o.conversation.channel, thread: o.conversation.thread } : {}) } });
   }
   await attachOnce(w, task, files, o);
   await w.tx.query("delete from core.staged_files where workspace_id = $1 and module = $2 and key = any($3) and not starts_with(key, $4)", [w.ws, module, keys, CHECK_INPUT_PREFIX]);

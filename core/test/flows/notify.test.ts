@@ -215,17 +215,24 @@ test("slack and push deliver notices", async () => {
   const body: unknown = JSON.parse(sent?.body.toString() ?? "{}");
   expect([sent?.path, sent?.headers.authorization]).toEqual(["/api/chat.postMessage", "Bearer xoxb-test"]);
   expect(body).toMatchObject({ channel: "D0OWNER1", text: "Prod is *down*.", blocks: [{ type: "header" }, { type: "section" }] });
+  expect(body).not.toHaveProperty("thread_ts");
+  // A reply the owner asked for in a thread goes to that thread, on that channel, not the DM's timeline.
+  await notice(x, { kind: "reply", text: "Here it is.", via: "slack", channel: "C0TEAM123", thread: "1712345678.123456" });
+  await pass(x);
+  const threaded = JSON.parse(v.seen.at(-1)?.body.toString() ?? "{}");
+  expect(threaded).toMatchObject({ channel: "C0TEAM123", thread_ts: "1712345678.123456", text: "Here it is." });
+  expect((await notices(x))[1]?.state).toBe("delivered");
   // Slack's 200 with `"ok": false` is a refusal: nothing was posted, so the next channel gets it.
   await setChannels(x, ["slack", "ch-a"]);
   v.state.answer = (r) => (r.path === "/api/chat.postMessage" ? { status: 200, body: { ok: false, error: "channel_not_found" } } : { status: 200, body: {} });
   await notice(x, { kind: "alert", text: "Still down." });
   await pass(x);
-  expect([(await notices(x))[1]?.state, (await notices(x))[1]?.channel]).toEqual(["delivered", "ch-a"]);
+  expect([(await notices(x))[2]?.state, (await notices(x))[2]?.channel]).toEqual(["delivered", "ch-a"]);
   // An `ok: false` Slack may have acted on (internal_error) is unknown: no second channel.
   v.state.answer = (r) => (r.path === "/api/chat.postMessage" ? { status: 200, body: { error: "internal_error", ok: false } } : { status: 200, body: {} });
   await notice(x, { kind: "alert", text: "Down again." });
   await pass(x);
-  expect([(await notices(x))[2]?.state, (await notices(x))[2]?.channel]).toEqual(["unknown", "slack"]);
+  expect([(await notices(x))[3]?.state, (await notices(x))[3]?.channel]).toEqual(["unknown", "slack"]);
 
   // Push: the plan names every device; the kernel encrypts each and signs VAPID, so the worker never holds a key.
   await setChannels(x, ["channel-push"]);
@@ -239,7 +246,7 @@ test("slack and push deliver notices", async () => {
   v.state.answer = (r) => (r.path === "/push/laptop" ? { status: 410, body: {} } : { status: 201, body: {} });
   await notice(x, { kind: "decision", text: "Approve the deploy?" });
   await pass(x);
-  expect((await notices(x))[3]?.state).toBe("delivered");
+  expect((await notices(x))[4]?.state).toBe("delivered");
   const pushes = v.seen.filter((r) => r.path.startsWith("/push/"));
   expect(pushes.map((r) => r.path).sort()).toEqual(["/push/laptop", "/push/phone"]);
   expect(pushes.every((r) => /^vapid t=[\w-]+\.[\w-]+\.[\w-]+, k=/.test(String(r.headers.authorization)) && r.headers["content-encoding"] === "aes128gcm")).toBe(true);
@@ -252,7 +259,7 @@ test("slack and push deliver notices", async () => {
   // A notice longer than a push payload holds goes clipped, and verify accepts exactly that clip.
   await notice(x, { kind: "alert", text: `Long report: ${'é"\\\n'.repeat(700)}` });
   await pass(x);
-  expect((await notices(x))[4]?.state).toBe("delivered");
+  expect((await notices(x))[5]?.state).toBe("delivered");
   const [long] = await x.q("select rendered from core.writes where workspace_id = $1 and connection = 'push' order by created_at desc limit 1", [x.ws]);
   const clipped = z.object({ requests: z.array(z.object({ webpush: z.object({ payload: z.object({ body: z.string() }) }) })) }).parse(long?.rendered).requests[0]?.webpush.payload.body ?? "";
   expect([Buffer.byteLength(JSON.stringify(clipped)) <= 2_402, clipped.endsWith("…")]).toEqual([true, true]);

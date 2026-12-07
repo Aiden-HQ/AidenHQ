@@ -210,8 +210,8 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: 
   };
 }
 
-const ChatSql = z.object({ id: z.string(), number: Num, title: z.string(), status: z.string(), updated_at: z.date(), settled_at: z.date().nullable() });
-const CHAT_COLUMNS = "t.id, t.number, t.title, t.status, t.updated_at, t.settled_at";
+const ChatSql = z.object({ id: z.string(), number: Num, title: z.string(), status: z.string(), updated_at: z.date(), settled_at: z.date().nullable(), conversation_url: z.string().nullable() });
+const CHAT_COLUMNS = "t.id, t.number, t.title, t.status, t.updated_at, t.settled_at, t.conversation_url";
 
 /** The agent's chats: the channel chat (`current`, on every page) and a page of its others, active before settled, newest first. Side chats are listed on their task. */
 export async function chatsOf(tx: Tx, ws: WorkspaceId, key: string, page: { offset: number; limit: number }): Promise<{ current: string | null; currentRow: ChatRow | null; earlier: ChatRow[]; more: boolean } | undefined> {
@@ -220,7 +220,7 @@ export async function chatsOf(tx: Tx, ws: WorkspaceId, key: string, page: { offs
   const current = z.string().nullable().parse(cur.rows[0].chat_task);
   const row = (x: unknown): ChatRow => {
     const t = ChatSql.parse(x);
-    return { task: { id: t.id, identifier: identifier(t.number), title: t.title }, open: t.status === "open" || t.status === "waiting_owner", settled: t.settled_at !== null, current: t.id === current, updatedAt: iso(t.updated_at) };
+    return { task: { id: t.id, identifier: identifier(t.number), title: t.title }, open: t.status === "open" || t.status === "waiting_owner", settled: t.settled_at !== null, current: t.id === current, updatedAt: iso(t.updated_at), link: t.conversation_url };
   };
   const own = current ? await tx.query(`select ${CHAT_COLUMNS} from core.tasks t where t.workspace_id = $1 and t.id = $2`, [ws, current]) : undefined;
   const { rows } = await tx.query(

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { conversationKey } from "../conversation/index.ts";
 import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/index.ts";
 import { append, read, type Logged } from "../events/index.ts";
 import { AgentId, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
@@ -52,10 +53,7 @@ const Fields = z.looseObject({
 });
 type Fields = z.infer<typeof Fields>;
 
-// One conversation: the connection, its resource (channel, chat), the thread's root, if any, and the entry point it came
-// in by (the owner's account and an agent's bot in one channel are two conversations).
-export const conversationKey = (connection: string, account: string, resource: string, thread?: string, entry?: unknown) =>
-  `${connection}|${account}|${resource}|${thread ?? ""}${typeof entry === "string" && entry ? `|${entry}` : ""}`;
+export { conversationKey } from "../conversation/index.ts";
 
 // The settle run of a pending claim (phase 8's importer spawns it for imported claims too).
 export const spawnSettle = (engine: Engine, tx: Tx, ws: WorkspaceId, claim: string) => engine.spawn(tx, { kind: "summon", key: `summon:${claim}`, input: { ws, claim }, contract: 1 });
