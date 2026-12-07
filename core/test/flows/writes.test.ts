@@ -372,9 +372,11 @@ test("a decision its run expires moves the write with its decision row", async (
   // The wait reaches its deadline: the database's deadline has passed too, so the run's expiry step expires it.
   const tool = w.core.writes.toolStep({
     ws: w.ws, agent, task, attempt: AttemptId.parse(attempt), fence: 1, authority: "owner", item, runId: attempt, origKey: item, agentName: "mailer", inputs: [], step: journalStep(),
-    async waitFor(name) {
+    async waitFor(name, o) {
       decision = name;
       expect(await followed(name)).toBe("pending");
+      // The wait carries the row's own deadline, so the engine wakes the run when the decision lapses.
+      expect(o).toMatchObject({ kind: "decision", expiresAt: (await w.q("select expires_at from core.decisions where id = $1", [name]))[0].expires_at });
       await w.q("update core.decisions set expires_at = now() - interval '1 second' where id = $1", [name]);
       return "expired";
     },
@@ -382,6 +384,16 @@ test("a decision its run expires moves the write with its decision row", async (
   expect(await tool("drop", { connection: "chat", tool: "send", args: { text: "drop it" } })).toMatchObject({ kind: "refused", code: "expired" });
   expect(await followed(decision)).toBe("expired");
   expect(v.calls).toHaveLength(0);
+});
+
+test("an approval bound to another request than its write never sends", async () => {
+  const { v, task } = await setup({ access: "destructive", review: escalate });
+  const dec = await decisionOf(task);
+  await w.q("update core.decisions set digest = 'another request' where id = $1", [dec.id]);
+  expect(await decide(dec.id, { digest: "another request", decision: "approve" })).toEqual({ id: dec.id, state: "approved" });
+  await done(task);
+  expect(v.calls).toHaveLength(0);
+  expect((await writes(task))[0].state).toBe("intent");
 });
 
 test("a held decision the reconciler expires moves the write with its decision row", async () => {
