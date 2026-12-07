@@ -1,5 +1,4 @@
-// The board's design system: import every part from here. What to use for what: docs/design/board-ui.md; all of it on
-// one page, in both themes: #/design.
+// The board's design system: import every part from here. What to use for what: docs/design/board-ui.md.
 export { Banner } from "./Banner";
 export { Button, LinkButton, safeHref, buttonClass, type ButtonVariant } from "./Button";
 export { Card, Facts, Meter } from "./Card";

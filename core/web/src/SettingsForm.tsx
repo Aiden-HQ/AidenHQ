@@ -10,6 +10,7 @@ import { SignInRequired } from "./kernel";
 import { useLiveSave } from "./live-save";
 import { settingsApi, type Change, type SettingRow } from "./kernel-settings";
 import { effective, hostWords, rowTitle, valueText } from "./settings-format";
+import { when } from "./util";
 import { Button, Checks, Disclosure, FieldRow, Input, Segmented, Select, Switch } from "./ui";
 import "./settings-live.css";
 
@@ -344,7 +345,7 @@ export function History({ rows, revisions, reload, onSignIn }: { rows: SettingRo
       <ul className="st-history">
         {mine.map((rev) => (
           <li key={rev.id}>
-            <span className="st-history-when">{new Date(rev.at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · {rev.by.name}{rev.undoes ? " · undo" : ""}</span>
+            <span className="st-history-when">{when(rev.at)} · {rev.by.name}{rev.undoes ? " · undo" : ""}</span>
             {/* Every subject of the revision: Undo reverts all of them, also one saved from another page. */}
             <span className="st-history-what">{rev.changes.map((c) => `${titleOf(c.subject)}: ${valueText(c.before)} → ${valueText(c.after)}`).join("; ")}</span>
             {rev === newest && <Button variant="quiet" size="sm" onClick={() => void undo(rev.id)}>Undo</Button>}

@@ -15,6 +15,7 @@ import { Face, Kbd } from "./ui";
 import { Icon, isIcon, type IconName } from "./ui/icons";
 import { THEMES, setTheme, useTheme } from "./ui/theme";
 import { Ticker } from "./ui/Ticker";
+import { usd } from "./format";
 
 type PageRow = Of<typeof C.PageRow>;
 type SpendNow = Of<typeof C.SpendNow>;
@@ -81,7 +82,6 @@ export function sidebarOf(view: string, pages: PageRow[], page?: string): { labe
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const paletteKey = isMac ? "⌘K" : "Ctrl K";
 export const askKey = isMac ? "⌘J" : "Ctrl J";
-const usd = (n: number) => `$${n.toFixed(2)}`;
 
 /** The chief of staff's face, for Ask Aiden (the roster's front agent; seeded when it isn't loaded yet). */
 function AidenFace({ size }: { size: number }) {

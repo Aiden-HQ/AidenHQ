@@ -1,12 +1,4 @@
-import type { ShownState } from "./legacy/task-state";
-import type { TaskRef, Working } from "./legacy/activity";
-import type { Assignee } from "./legacy/board";
-import type { CrewMember } from "./legacy/crew";
-import type { FileView } from "./legacy/files";
-import type { About } from "./legacy/home";
-import type { Label } from "./legacy/paperclip";
-import type { RecurringView } from "./legacy/recurring";
-import type { GradeShown, Milestone } from "./legacy/task-truth";
+import type { ShownState, TaskRef, Working, Assignee, CrewMember, FileView, About, Label, RecurringView, GradeShown, Milestone } from "./board-types";
 export type Bucket = "triage" | "today" | "tomorrow" | "later" | "backlog";
 
 export interface Card {
@@ -152,5 +144,5 @@ export interface IssueView extends Omit<Card, "scheduled" | "recurring" | "worki
 /** The kernel's state of a task as the board shows it (services/board/src/task-state.ts): null when it has no facts for the task. */
 export type { ShownState };
 
-export type { Assignee, Update } from "./legacy/board";
+export type { Assignee, Update } from "./board-types";
 
