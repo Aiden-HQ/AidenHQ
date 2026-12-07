@@ -5,15 +5,13 @@
 // (`SettingRow`), so what a control is follows the setting's declaration.
 import { hasBounds, numberProblem } from "@aidenhq/sdk/number-setting";
 import { urlSettingProblem } from "@aidenhq/sdk/url-setting";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { HttpStatusError, SignInRequired } from "./kernel";
+import { useMemo, useRef, useState, type ReactNode } from "react";
+import { SignInRequired } from "./kernel";
+import { useLiveSave } from "./live-save";
 import { settingsApi, type Change, type SettingRow } from "./kernel-settings";
 import { effective, hostWords, rowTitle, valueText } from "./settings-format";
 import { Button, Checks, Disclosure, FieldRow, Input, Segmented, Select, Switch } from "./ui";
 import "./settings-live.css";
-
-/** How long a saved change can be undone from the page. */
-const UNDO_MS = 30_000;
 
 /** How one row differs from its declaration: its words, its control, a unit. */
 export interface RowOpts {
@@ -176,16 +174,6 @@ function Control({ r, o, value, set, disabled, invalid, agents }: { r: SettingRo
 /** What a host-applied row says about its change. */
 const hostLine = (r: SettingRow) => (r.decl?.apply === "host" ? hostWords(r) : null);
 
-interface Stale {
-  key: string;
-  value: unknown;
-  rev: number;
-}
-interface Saved {
-  revision: string;
-  lines: string[];
-}
-
 /**
  * One card of settings. `rows` are the settings it edits (a row whose `when` is unmet is left out); `advanced` rows sit under a
  * collapsed Advanced row; `lead` and `trail` are rows of their own in the same card. `reload` re-reads the rows after a save
@@ -196,12 +184,13 @@ export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   // The revision each touched row had when the owner first touched it: what Save is checked against.
   const bases = useRef<Record<string, number>>({});
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [stale, setStale] = useState<Stale | null>(null);
-  const [saved, setSaved] = useState<Saved | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
+  // The save, its receipt (Undo for 30 s) and a stale base's newer value are live-save's; `saved` keeps what the receipt says.
+  const live = useLiveSave(reload, onSignIn);
+  const { busy } = live;
+  const c = live.conflict;
+  const stale = c?.subject ? { subject: c.subject, value: c.value, rev: c.rev ?? 0 } : null;
+  const error = stale ? "" : live.error;
+  const [saved, setSaved] = useState<string[]>([]);
 
   const optsOf = (r: SettingRow) => opts[r.key.replace(/^setting:/, "")] ?? opts[r.key] ?? {};
   const shown = rows.filter((r) => r.active !== false);
@@ -210,8 +199,7 @@ export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead
   const set = (r: SettingRow, v: unknown) => {
     bases.current[r.key] ??= r.rev;
     setDraft((d) => ({ ...d, [r.key]: v }));
-    setSaved(null);
-    setError("");
+    if (!stale) live.clear();
   };
   // Only a row the owner touched is a change, and only while it differs from what the row holds now.
   const edits = [...shown, ...shownAdvanced]
@@ -225,58 +213,25 @@ export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead
     setDraft((d) => Object.fromEntries(Object.entries(d).filter(([k]) => !keys.includes(k))));
     for (const k of keys) delete bases.current[k];
   };
-  const fail = useCallback((e: unknown) => {
-    if (e instanceof SignInRequired) return onSignIn();
-    if (e instanceof HttpStatusError && e.code === "stale_base" && e.body.subject) return setStale({ key: e.body.subject, value: e.body.value, rev: e.body.rev ?? 0 });
-    setError(e instanceof Error ? e.message : String(e));
-  }, [onSignIn]);
-
   async function save() {
-    setBusy(true);
-    setError("");
-    setStale(null);
-    try {
-      const changes: Change[] = edits.map(({ r, next }) => ({ subject: r.subject, value: next, base: bases.current[r.key] ?? r.rev }));
-      const done = await settingsApi.save(changes);
-      const lines = edits.map(({ r, next }) => line(r, next));
-      drop(edits.map(({ r }) => r.key));
-      setSaved({ revision: done.revision, lines });
-      clearTimeout(timer.current);
-      timer.current = setTimeout(() => setSaved(null), UNDO_MS);
-      await reload();
-    } catch (e) {
-      fail(e);
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function undo() {
-    if (!saved) return;
-    setBusy(true);
-    try {
-      await settingsApi.undo(saved.revision);
-      setSaved(null);
-      await reload();
-    } catch (e) {
-      fail(e);
-    } finally {
-      setBusy(false);
-    }
+    const lines = edits.map(({ r, next }) => line(r, next));
+    const changes: Change[] = edits.map(({ r, next }) => ({ subject: r.subject, value: next, base: bases.current[r.key] ?? r.rev }));
+    if (await live.save(changes)) (drop(edits.map(({ r }) => r.key)), setSaved(lines));
   }
   const useTheirs = () => {
     if (!stale) return;
-    drop([stale.key]);
-    setStale(null);
-    void reload();
+    drop([stale.subject]);
+    live.clear();
   };
   const keepMine = () => {
     if (!stale) return;
-    bases.current[stale.key] = stale.rev;
+    bases.current[stale.subject] = stale.rev;
+    live.clear();
     void save();
   };
 
   const locked = busy;
-  const theirs = stale ? [...shown, ...shownAdvanced].find((r) => r.key === stale.key) : undefined;
+  const theirs = stale ? [...shown, ...shownAdvanced].find((r) => r.key === stale.subject) : undefined;
   const row = (r: SettingRow) => {
     const o = optsOf(r);
     const host = hostLine(r);
@@ -300,7 +255,7 @@ export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead
               {help}
               {o.below}
               {note && <span className="st-set-note bad">{note}</span>}
-              {stale?.key === r.key && <span className="st-set-note" role="status">Changed elsewhere: {valueText(stale.value, r.decl?.values, o.labels)}.</span>}
+              {stale?.subject === r.key && <span className="st-set-note" role="status">Changed elsewhere: {valueText(stale.value, r.decl?.values, o.labels)}.</span>}
               {host && <span className={`st-set-note${r.host === "failed" ? " bad" : ""}`} role="status">{host}</span>}
             </>
           }
@@ -339,26 +294,26 @@ export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead
               </>
             ) : (
               <>
-                <Button variant="quiet" onClick={() => (drop(Object.keys(draft)), setError(""))} /* every draft, also one edited back to its value: its old base must not mask a later change */ disabled={busy}>Discard</Button>
+                <Button variant="quiet" onClick={() => (drop(Object.keys(draft)), live.clear())} /* every draft, also one edited back to its value: its old base must not mask a later change */ disabled={busy}>Discard</Button>
                 <Button variant="primary" onClick={() => void save()} disabled={busy || problems.size > 0}>{busy ? "Saving…" : "Save"}</Button>
               </>
             )}
           </div>
         </div>
       )}
-      {edits.length === 0 && saved && (
+      {edits.length === 0 && live.receipt && (
         <div className="st-bar st-receipt" role="status">
           <div className="st-bar-text">
             <b>Saved</b>
-            <span>{saved.lines.join("; ")}</span>
+            <span>{saved.join("; ")}</span>
             {error && <span className="st-bar-error" role="alert">{error}</span>}
           </div>
           <div className="st-bar-actions">
-            <Button variant="quiet" onClick={() => void undo()} disabled={busy}>Undo</Button>
+            <Button variant="quiet" onClick={() => void live.undo()} disabled={busy}>Undo</Button>
           </div>
         </div>
       )}
-      {edits.length === 0 && !saved && error && <p className="st-error" role="alert">{error}</p>}
+      {edits.length === 0 && !live.receipt && error && <p className="st-error" role="alert">{error}</p>}
     </div>
   );
 }

@@ -400,7 +400,7 @@ describe("module settings", () => {
     const el = await mount(createElement(ModuleSettings, { scope: "acme", onSignIn: () => {} }));
     await settle();
     await type(el, "99");
-    expect(el.textContent).toContain("at most 30");
+    expect(el.textContent).toContain("1 to 30");
     expect(button(el, "Save").disabled).toBe(true);
     await type(el, "7");
     await act(async () => button(el, "Save").click());
@@ -423,7 +423,7 @@ describe("module settings", () => {
   });
 
   it("shows a host setting as applying, and waiting when no updater is running", async () => {
-    kernel((p) => (p.startsWith("/api/settings?") ? { rows: [{ ...rows().rows[0], host: "waiting_updater" }], revisions: [] } : undefined));
+    kernel((p) => (p.startsWith("/api/settings?") ? { rows: [{ ...rows({ apply: "host" }).rows[0], host: "waiting_updater" }], revisions: [] } : undefined));
     const el = await mount(createElement(ModuleSettings, { scope: "acme", onSignIn: () => {} }));
     await settle();
     expect(el.textContent).toContain("Applies when the updater is running");
