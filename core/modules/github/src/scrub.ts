@@ -75,6 +75,15 @@ export function ownerTerms(list: readonly string[], upstream: string): string[] 
   return [...new Set(list.map((t) => t.trim()).filter((t) => t.length >= 3 && ![org, "github.com", "www.github.com"].includes(t.toLowerCase())))];
 }
 
+/** Credentials out of any public post, whatever the repository: each one becomes `[redacted]` before it is signed. */
+export const withoutSecrets = (text: string): string => SECRETS.reduce((t, [, re]) => t.replace(new RegExp(re.source, re.flags), "[redacted]"), text);
+
+/** The backstop after `withoutSecrets`: a credential still there (as written or as GitHub renders it) refuses the post. */
+export function noSecrets(text: string, what: string): void {
+  const seen = `${text}\n${rendered(text)}`;
+  for (const [kind, re] of SECRETS) if (new RegExp(re.source, re.flags).test(seen)) throw new Refused(`a public ${what} can't carry ${kind}: take it out and try again`);
+}
+
 /** The one gate for text posted publicly as the owner: scrubText, then scrubProblems on the raw and rendered text; anything left refuses, naming only kinds, never values (logs carry it). */
 export function publicText(body: string, terms: string[], what: string): string {
   const text = scrubText(body, terms);

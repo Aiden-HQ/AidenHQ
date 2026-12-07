@@ -24,7 +24,7 @@ test("every tool is described, every write declares a checked send, and a Mainta
   for (const r of rows) if (r.access !== "read") expect((r.sends as { verify?: unknown }).verify).toBeDefined();
   // Only the irreversible ones are AI-reviewed; the merge is gated by its own rule, and the rest go with no review.
   const reviewed = await g.h.q("select tool, review from core.tools where connection = $1 and access = 'destructive' and review <> 'none' order by tool", [CONN]);
-  expect(reviewed.map((r) => `${String(r.tool)}:${String(r.review)}`)).toEqual(["branch_delete:ai", "github_release_graduate:ai", expect.stringMatching(/^pr_merge:/)]);
+  expect(reviewed.map((r) => `${String(r.tool)}:${String(r.review)}`)).toEqual(["branch_delete:ai", "github_release_graduate:ai", "github_rerun_failed:ai", expect.stringMatching(/^pr_merge:/)]);
   expect(await g.call("github_repo_file", { repo: "acme/api", path: "README.md" })).toMatchObject({ kind: expect.stringMatching(/failed|refused/) });
   expect(await g.call("github_issue_label", { repo: "acme/api", number: 1, action: "add" })).toMatchObject({ kind: "refused", why: expect.stringContaining("maintainer_repos") });
   expect(g.vendor.seen).toHaveLength(0);
@@ -108,6 +108,25 @@ test("instance details are taken out of a review's text, its line comments and a
   expect(json(review)).toEqual({ event: "COMMENT", commit_id: SHA, body: `Seen on [x] at [x].\n\n${SIGNATURE}`, comments: [{ path: "a.ts", line: 3, side: "RIGHT", body: "see [x]" }] });
   expect(json(reply)).toEqual({ body: `fixed; config is in [x]\n\n${SIGNATURE}` });
   for (const w of writes(g)) expect(w.body.toString("utf8")).not.toMatch(/ts\.net|95\.216|\/home\/|\/Users\//);
+}, 60_000);
+
+test("posts that go with no AI review have the instance's details and any credential taken out, on any repository", async () => {
+  g = await githubWorld();
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/other/lib/issues" && r.method === "POST") return { status: 201, body: { number: 9, node_id: "I_9", html_url: "u", labels: [] } };
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: { state: "open", head: { sha: SHA }, url: "https://api.github.com/repos/acme/api/pulls/7" } };
+    return { status: 201, body: { id: 1, html_url: "u", state: "COMMENTED" } };
+  };
+  const token = `ghp_${"A".repeat(36)}`;
+  expect(await g.call("github_issue_create", { repo: "other/lib", title: "Crash on box1.tail1234.ts.net", body: `Log from /home/ann/app with key ${token}` })).toMatchObject({ kind: "ok" });
+  expect(await g.call("github_issue_comment", { url: "other/lib#9", body: `token was ${token}` })).toMatchObject({ kind: "ok" });
+  expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: `Leaked sk-${"b".repeat(24)} here.`, commit_id: SHA })).toMatchObject({ kind: "ok" });
+  const [issue, comment, review] = writes(g);
+  expect(json(issue)).toEqual({ title: "Crash on [x]", body: `Log from [x] with key [redacted]\n\n${SIGNATURE}` });
+  expect(json(comment)).toEqual({ body: `token was [redacted]\n\n${SIGNATURE}` });
+  expect(json(review)).toMatchObject({ body: `Leaked [redacted] here.\n\n${SIGNATURE}` });
+  for (const w of writes(g)) expect(w.body.toString("utf8")).not.toMatch(/ghp_|sk-b|ts\.net|\/home\//);
 }, 60_000);
 
 test("an issue's body is replaced only on an AidenHQ issue with its marker; labels and state go in the same write", async () => {

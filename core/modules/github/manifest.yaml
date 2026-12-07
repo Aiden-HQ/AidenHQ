@@ -103,9 +103,10 @@ connections:
       # merges with no agent and no review.
       gated:
         - pr_merge
-      # No AI review (owner, 2026-12-07: "reduce the red tape"): a close reopens, a thread resolve and a re-run carry no
-      # text, and a post (comment, issue, review, reply) is signed and scrubbed of the instance's details in code before it
-      # goes. They stay destructive so only a grant that names one reaches it. branch_delete and release_graduate stay reviewed.
+      # No AI review (owner, 2026-12-07: "reduce the red tape"): a close reopens, a thread resolve carries no text, and a
+      # post (comment, issue, review, reply) is signed, with the instance's details and any credential taken out in code
+      # before it goes. They stay destructive so only a grant that names one reaches it. branch_delete, rerun_failed (a
+      # re-run may publish) and release_graduate stay reviewed.
       review:
         pr_close: none
         github_issue_comment: none
@@ -116,7 +117,6 @@ connections:
         github_pr_review: none
         github_pr_thread_reply: none
         github_pr_thread_resolve: none
-        github_rerun_failed: none
         github_product_issue: none
     # A GraphQL write answers 200 with `errors` when it did nothing, so a 2xx body holding an `errors` list is not proof it
     # acted (an escaped quote inside a string never matches); an empty body (a 204) is.
