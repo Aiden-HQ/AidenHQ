@@ -4,6 +4,7 @@ import { z } from "zod";
 import { Actor, Input, modelToolName, TOOL_NAME, toolUnavailable, type AttemptRef, type UserId } from "../kinds/index.ts";
 import { view as memoryView } from "../memory/index.ts";
 import { isOwnerPrincipal, scopeOf } from "../policy/index.ts";
+import { ownerDecisionsBlock } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import type { Prompts } from "./prompts.ts";
@@ -231,6 +232,7 @@ async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<
     const s = index.get(id);
     return s ? [{ id, summary: s.summary }] : [];
   });
+  const profile = z.string().catch("").parse((await tx.query("select value from core.settings where workspace_id = $1 and key = 'owner_profile'", [ref.ws])).rows[0]?.value);
   // Every agent on this loop is a crew agent (Engineers run through the coding harness), so `profile` is `crew`.
   const fields = { profile: "crew", key: agent.key, name: agent.name, model: agent.model, effort: agent.effort, enabled: agent.enabled, settler: agent.settler, max_parallel: agent.max_parallel, module: agent.module };
   return {
@@ -246,6 +248,7 @@ async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<
       facts: d.facts(),
       now: at,
       memory: await memoryView(tx, ref.ws, ref.agent),
+      decisions: ownerDecisionsBlock(profile),
       task: { title: t.title, body: t.body, ...(t.ptitle !== null ? { parent: { title: t.ptitle, body: t.pbody ?? "" } } : {}), ...(about ? { about } : {}) },
       thread,
       inputs,

@@ -342,6 +342,43 @@ const normalise = (line: string) =>
     .filter(Boolean)
     .join(" ");
 
+const DECISIONS_HEAD = /^#{1,6}\s+Owner decisions\s*$/i;
+const HEADING = /^#{1,6}\s/;
+/** The decision lines under the profile's "Owner decisions" heading, as written (each a `- ` line). */
+export function ownerDecisions(profile: string): string[] {
+  const lines = profile.split("\n");
+  const head = lines.findIndex((l) => DECISIONS_HEAD.test(l));
+  if (head < 0) return [];
+  const end = lines.findIndex((l, i) => i > head && HEADING.test(l));
+  return lines.slice(head + 1, end < 0 ? undefined : end).map((l) => l.trim()).filter((l) => /^-\s/.test(l));
+}
+
+// The block every agent run carries (legacy handbooks carried the decisions in every crew agent's text). The decisions are
+// the owner's own words (record_decision takes nothing else), so a runtime places it unfenced; the newest are kept when
+// they run long, and `owner_profile` has the rest.
+export const DECISIONS_MAX = 6_000;
+/** The owner's decisions as one prompt block, or "" when there are none. */
+export function ownerDecisionsBlock(profile: string): string {
+  const lines = ownerDecisions(profile);
+  const kept: string[] = [];
+  let size = 0;
+  for (const l of [...lines].reverse()) {
+    if (size + l.length + 1 > DECISIONS_MAX) break;
+    kept.unshift(l);
+    size += l.length + 1;
+  }
+  if (!kept.length) return "";
+  const more = lines.length - kept.length;
+  return [
+    "## Owner decisions",
+    "The owner's standing decisions: rules you follow, and the first place you look before asking anyone. `owner_profile` has their whole profile.",
+    kept.join("\n"),
+    more ? `(${more} older decision${more === 1 ? "" : "s"} in \`owner_profile\`.)` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 /** The profile with one decision added (or `replaces` swapped); an already-present decision is refused, naming the line. */
 export function withDecision(profile: string, decision: string, replaces?: string): string | Refusal {
   const lines = profile.replace(/\n+$/, "").split("\n");
@@ -352,9 +389,9 @@ export function withDecision(profile: string, decision: string, replaces?: strin
     if (Buffer.byteLength(out.trim()) > PROFILE_MAX) return refuse("invalid", `profile: with this decision the profile is over ${PROFILE_MAX} bytes, past what agents read: shorten it first`);
     return out;
   };
-  let head = lines.findIndex((l) => /^#{1,6}\s+Owner decisions\s*$/i.test(l));
+  let head = lines.findIndex((l) => DECISIONS_HEAD.test(l));
   const sectionEnd = () => {
-    const e = lines.findIndex((l, i) => i > head && /^#{1,6}\s/.test(l));
+    const e = lines.findIndex((l, i) => i > head && HEADING.test(l));
     return e < 0 ? lines.length : e;
   };
   const isDecision = (l: string, i: number) => i > head && i < sectionEnd() && /^-\s/.test(l.trim());

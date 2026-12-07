@@ -75,6 +75,8 @@ agents:
         - source_ack
         - app_request_from_owner
       grafana?: read
+      # The host's own Grafana (the monitoring module's mcp-grafana), where Grafana isn't Grafana Cloud.
+      mcp_grafana?: read
       ship?:
         - ship_config
         - ship_configure

@@ -642,6 +642,13 @@ connections:
         - search_users
       write: []
       destructive: []
+prompts:
+  - id: product-bugs
+    file: prompts/product-bugs.md
+    when:
+      tools_any:
+        - github.github_product_issue
+        - github_report_link.github_issue_link
 # `github_wait`'s end: a pull request or issue the feed saw close or merge, or the default branch's move that brought a
 # commit, comments on the task waiting on it.
 subscribes:

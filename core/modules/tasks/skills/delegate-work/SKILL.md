@@ -1,6 +1,6 @@
 ---
 name: delegate-work
-description: "Covers handing work to another agent (`task_create` with an assignee): the brief, the done condition, choosing the agent, and what counts as done. Use before delegating any work."
+description: "Covers handing work to another agent (`task_create` with an assignee): the brief, the done condition, choosing the agent (the Engineer, the UI/UX Designer, or upstream for a product bug), and what counts as done. Use before delegating any work."
 ---
 
 # Delegating work
@@ -17,8 +17,15 @@ description: "Covers handing work to another agent (`task_create` with an assign
 - Give the task `markers` (such as `source:<conversation>`) so a later run finds it with `task_search`.
 - Brief and PR text are plain facts addressed to the agent; a note aimed at a reviewer is steering.
 
+## Choosing the agent
+
+- Code goes to the Engineer (`engineer`): it can't read other tasks, so its task carries the repository (`owner/name`), the branch, each change with how to verify it, and that it publishes a PR. It has the repository, toolchains, the public Internet and a headless browser, but not the host, app logs, the warehouse or this fleet's records: quote the smallest excerpt that shows the fault, with credentials and instance data taken out, or ask it to reproduce the fault from the code. One task per PR; a build over about 2,000 changed lines is split by area, the next slice delegated once the previous one's PR has merged.
+- New apps, screens and major UI changes go to the UI/UX Designer (`ui-designer`) first: who uses the screen, what it answers, the data, the repository and who asked. It hands the build to the Engineer itself; small UI edits go straight to the Engineer.
+- A bug in AidenHQ itself (the core, its official modules, the board) goes upstream as a product issue ("Reporting a product bug" says how), never to the Engineer, unless this install develops AidenHQ itself. This instance's own apps, repositories and local modules go to the Engineer.
+
 ## Done, and after
 
-- Done means the done condition holds, read from the source: a PR merged, an app live, a file attached. The agent's report is its claim: check the repository or the app when it matters, and when a criterion is unmet, `task_comment` the exact unmet condition and how to see it.
+- Done means merged and, for an app, deployed and healthy, read from the source (the repository, the app's status), not taken from the report: the agent's report is its claim. When a condition is unmet, `task_comment` the exact unmet condition and how to see it.
+- A new app is done when it is live and whoever asked has its link: the Engineer's PR merges, the app builder (`app-maintainer`) deploys it, and you send the app's link from its status.
 - A promise to report later rests on the delegated task under yours: its outcome wakes you there. Close your own task with `task_close` once the work is verified.
 - Work that spans several tasks has one spec the tasks link; each brief adds only its own part.

@@ -7,6 +7,7 @@ import { indexTask, search } from "../../src/board/index.ts";
 import { EMBEDDING_MODEL } from "../../src/models/index.ts";
 import { loadSkills } from "../../src/loop/index.ts";
 import { forget, note } from "../../src/memory/index.ts";
+import { DECISIONS_MAX, ownerDecisionsBlock } from "../../src/settings/index.ts";
 import { close, comment, createTask, enqueue } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
 import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -213,6 +214,29 @@ test("a malformed every-agent skills value never stops an agent's run", async ()
   w.replyAs(agent, { events: answer("Done.") });
   await w.settled(await w.task(agent));
   expect(w.bodies().length).toBeGreaterThan(0);
+});
+
+test("every run carries the owner's decisions from their profile, and nothing else of it", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("a");
+  const profile = "## How I work\n\nShort messages, please.\n\n## Owner decisions\n\n- Ship on green CI. (2026-12-01)\n- No Friday deploys. (2026-12-02)\n";
+  await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'owner_profile', $2::jsonb)", [w.ws, JSON.stringify(profile)]);
+  w.replyAs(agent, { events: answer("Done.") });
+  await w.settled(await w.task(agent));
+  const said = inputOf(w.bodies().at(-1)).map((i) => String(i["content"] ?? ""));
+  expect(said.find((t) => t.startsWith("## Owner decisions"))).toBe(ownerDecisionsBlock(profile));
+  expect(said.join("\n")).not.toContain("Short messages, please.");
+});
+
+test("the decisions block keeps the newest decisions past its size, and points to the profile for the rest", () => {
+  expect(ownerDecisionsBlock("## How I work\n\nNo decisions yet.\n")).toBe("");
+  const lines = Array.from({ length: 200 }, (_, i) => `- Decision number ${i} says something long enough to count.`);
+  const block = ownerDecisionsBlock(`## Owner decisions\n\n${lines.join("\n")}\n\n## Other\n\n- not a decision\n`);
+  expect(block.length).toBeLessThan(DECISIONS_MAX + 400);
+  expect(block).toContain("- Decision number 199 says");
+  expect(block).not.toContain("- Decision number 0 says");
+  expect(block).not.toContain("not a decision");
+  expect(block).toMatch(/\(\d+ older decisions in `owner_profile`\.\)$/);
 });
 
 test("every advisor question is answered and billed to the attempt", async () => {
