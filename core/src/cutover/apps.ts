@@ -221,7 +221,9 @@ export async function importApps(ctx: StepCtx): Promise<Counts> {
     counts.legacy++;
     if (!p.module) {
       counts.dropped.undeclared = (counts.dropped.undeclared ?? 0) + 1;
-      await list(p.app, planLine(p));
+      // An app of a local module the cutover left off is listed already, with that module's reason (local-modules.ts).
+      const named = await ctx.owner.pool.query("select 1 from cutover.report where workspace_id = $1 and kind = 'app' and ref = $2 and stage = 'final'", [ctx.ws, p.app]);
+      if (!named.rowCount) await list(p.app, planLine(p));
       continue;
     }
     counts.imported++;
