@@ -201,7 +201,7 @@ function simpleMap(all: string[], inSkills = false, skillVars: ReadonlySet<strin
 // The github module's own reads that answer what a github_official read does: a handbook sends the agent to these first, so
 // the recorded `gh` output answers whichever of them it calls (once per read the legacy run made, per tool).
 export const SAME_ANSWER: Record<string, string[]> = {
-  pull_request_read: ["pr_state", "github_issue_read", "github_pr_files"],
+  pull_request_read: ["pr_state", "github_issue_read"],
   list_pull_requests: ["github_search_issues"],
   issue_read: ["github_issue_read"],
   list_issues: ["github_search_issues"],
@@ -314,7 +314,10 @@ const WRITE_VERB = /(^|_)(wait|decide|send|post|reply|create|update|delete|remov
 // tagged read with a write verb (a wait) still arms something. A write the replay took for a read was answered
 // `not_recorded` (a comment, a filed issue).
 const TAGGED = connectionTools(join(import.meta.dirname, "../modules"));
-export const writes = (connection: string, tool: string) => (TAGGED.get(connection) ?? []).some((t) => t.tool === tool && t.access !== "read") || WRITE_VERB.test(tool);
+/** A call that only reads through an HTTP-style tool that also writes (`app_api` with GET or HEAD). */
+export const readsOnly = (args: unknown) => /^(GET|HEAD)$/i.test(z.looseObject({ method: z.string().catch("") }).catch({ method: "" }).parse(args).method);
+/** Whether a tool writes; with the call's arguments, a GET through such a tool does not. */
+export const writes = (connection: string, tool: string, args?: unknown) => !(args !== undefined && readsOnly(args)) && ((TAGGED.get(connection) ?? []).some((t) => t.tool === tool && t.access !== "read") || WRITE_VERB.test(tool));
 // Only changes the replay reports on its side too (filed tasks, comments, closes, notices): a board move or a settings change
 // is listed on neither side.
 const CORE_WRITES = new Set(["task_create", "task_comment", "task_close", "notify", "remind_at", "ask", "task_block", "memory_note", "memory_forget", "report"]);
@@ -322,7 +325,7 @@ const CORE_WRITES = new Set(["task_create", "task_comment", "task_close", "notif
 /** Whether a recorded call changed something: what the judge lists as done, on both sides (reads are never listed). */
 export function effectful(tool: string, args: unknown): boolean {
   const m = toolMap(tool, args);
-  return (m.kind === "connection" && writes(m.connection, m.tool)) || (m.kind === "core" && CORE_WRITES.has(m.tool));
+  return (m.kind === "connection" && writes(m.connection, m.tool, args)) || (m.kind === "core" && CORE_WRITES.has(m.tool));
 }
 
 /** One action as the judge reads it: the tool and its arguments, capped. */

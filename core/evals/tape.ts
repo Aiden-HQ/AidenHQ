@@ -13,7 +13,7 @@ import { assign, comment, createAgent, createTask, enqueue, type W } from "../sr
 import type { Executor, ToolPorts, ToolResult } from "../src/writes/index.ts";
 import { createdBy, legacyNumber, sized, tapeTasks, taskAt, type EvalCase, type Store, type StoreRead, type TapeCall, type TaskSeen } from "./cases.ts";
 import type { ModuleTool, ShippedAgent } from "./schemas.ts";
-import { action, sideEffect, toolMap, writes } from "./tool-map.ts";
+import { action, readsOnly, sideEffect, toolMap, writes } from "./tool-map.ts";
 
 // Tape replay: the real loop on a disposable Postgres through `startCore`, with connection reads served from the
 // recorded tape and connection writes recorded as outcomes, never sent. Core tools run for real on the replay's tasks.
@@ -260,7 +260,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   const executor: Executor = {
     async execute(w) {
       // An HTTP-style tool that also writes (`app_api`) called with GET or HEAD only reads: it is served as a read, never an outcome.
-      if (/^(GET|HEAD)$/i.test(z.looseObject({ method: z.string().catch("") }).catch({ method: "" }).parse(w.args).method)) {
+      if (readsOnly(w.args)) {
         const r = await serveRead(w);
         return r.kind === "ok" ? { outcome: "delivered", result: r.result } : { outcome: "failed", error: "error" in r ? r.error : "not_recorded" };
       }

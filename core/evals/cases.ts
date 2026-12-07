@@ -145,7 +145,7 @@ export async function readStore(files: readonly { day: string; path: string }[])
         if (list.length < 50) list.push(...n.args);
         s.seen.set(n.name, list);
       }
-      if (m.kind === "connection" && !writes(m.connection, m.tool) && !c.error && c.result !== undefined) {
+      if (m.kind === "connection" && !writes(m.connection, m.tool, c.args) && !c.error && c.result !== undefined) {
         const name = `${m.connection}.${m.tool}`;
         const list = s.reads.get(name) ?? [];
         list.push({ at, args: canonicalJson(sized(c.args)), result: c.result });
