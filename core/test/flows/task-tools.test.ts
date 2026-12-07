@@ -98,6 +98,26 @@ test("files: an agent attaches a deliverable to its task, lists and reads it, an
   expect(await l.q("select count(*)::int as n from core.attachments where task_id = $1", [theirs])).toEqual([{ n: 0 }]);
 }, 30_000);
 
+test("task_file_read shows an image to the model as an image part, and refuses an oversized or other-typed file with legacy's words", async () => {
+  w = await loopWorld();
+  const l = w;
+  const eng = await l.agent("eng");
+  const task = await agentTask(l, eng);
+  await l.settled(task);
+  const add = async (name: string, mime: string, bytes: Buffer) => String((await l.q("insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256) values ($1, $2, $3, $4, $5, md5($3)) returning id", [l.ws, task, name, mime, bytes]))[0]?.id);
+  const png = Buffer.from("not-really-a-png");
+  const [ok, big, zip] = [await add("shot.png", "image/png", png), await add("huge.jpg", "image/jpeg", Buffer.alloc(5 * 1024 * 1024 + 1)), await add("a.zip", "application/zip", Buffer.from("zip"))];
+  const n = await numberOf(l, task);
+  const r = await run(l, eng, () => agentTask(l, eng), ["task_file_read", { task: n, file: ok }], ["task_file_read", { task: n, file: big }], ["task_file_read", { task: n, file: zip }]);
+  expect(r.out[0]).toContain("Image shot.png");
+  expect(r.out[1]).toContain("huge.jpg is too large to view (over 5 MB)");
+  expect(r.out[2]).toContain("a.zip (application/zip) can't be read here: ask the user for a PDF, text or image version");
+  const body = l.bodies(eng).at(-1);
+  const parts = inputOf(body).flatMap((i) => (Array.isArray(i["content"]) ? i["content"] : []));
+  expect(parts.filter((p) => p.type === "input_image")).toEqual([{ type: "input_image", image_url: `data:image/png;base64,${png.toString("base64")}` }]);
+  expect(JSON.stringify(r.out)).not.toContain(png.toString("base64"));
+}, 30_000);
+
 test("task_block waits on tasks and resumes by itself once the last one closes; a cycle is refused", async () => {
   w = await loopWorld();
   const l = w;
