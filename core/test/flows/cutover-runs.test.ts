@@ -26,6 +26,17 @@ describe("run history and the vault map", () => {
     expect(await open.q("select count(*)::int as n from core.model_outputs where work_item = 'import-run-j-recent'")).toEqual([{ n: 3 }]);
   });
 
+  test("a finished Paperclip heartbeat run imports with its excerpts; a running one is owed, not history", async () => {
+    open = await importedWorld();
+    const { pc } = open;
+    await open.owner.pool.query(`create table cutover_pc.heartbeat_runs (id uuid primary key, agent_id uuid, issue_id uuid, status text, started_at timestamptz, finished_at timestamptz, created_at timestamptz, error text, stdout_excerpt text, stderr_excerpt text, usage_json jsonb)`);
+    await open.owner.pool.query("insert into cutover_pc.heartbeat_runs values (gen_random_uuid(), $1, $2, 'failed', now() - interval '2 hours', now() - interval '1 hour', now() - interval '2 hours', 'boom', 'said this', null, null), (gen_random_uuid(), $1, $2, 'running', now(), null, now(), null, null, null, null)", [pc.eng, pc.issue]);
+    await importLegacy(open.w.core.store, open.owner, open.src, "tail", { now: () => new Date(), settings: createSettings(open.w.core.store, NO_MODULES), only: ["runs"] });
+    const runs = await open.q("select state, why from core.attempts where id like 'import-pc-%'");
+    expect(runs).toEqual([{ state: "failed", why: "boom" }]);
+    expect(await open.q("select output->>'text' as text from core.model_outputs m join core.attempts a on a.work_item = m.work_item where a.id like 'import-pc-%'")).toEqual([{ text: "said this" }]);
+  });
+
   test("the vault map carries what the new core reads by name and lists the rest", async () => {
     open = await importedWorld();
     expect(open.vault.get("openrouter_key")).toBe("sk-or-legacy");

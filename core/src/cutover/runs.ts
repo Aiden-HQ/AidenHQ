@@ -141,17 +141,25 @@ async function writeRun(tx: Tx, ws: WorkspaceId, r: Run): Promise<void> {
   );
   const { items, omitted } = capped(r.items);
   const step = (n: number) => `import:${String(n).padStart(4, "0")}`;
-  // Items keep their own times; one without stays in order after the one before it.
+  // Items keep their own times; one without stays in order after the one before it. One statement per run: a month of
+  // runs is written while legacy is frozen.
+  const rows: { step: string; output: Record<string, unknown>; at: string }[] = [];
   let last = r.started.getTime();
   for (const [i, it] of items.entries()) {
     last = Math.max(last, it.at ?? last);
-    await tx.query("insert into core.model_outputs (workspace_id, work_item, step, output, at) values ($1, $2, $3, $4, $5) on conflict do nothing", [ws, r.id, step(i), JSON.stringify(it.output), new Date(last)]);
-    if (i === HEAD - 1 && omitted) await tx.query("insert into core.model_outputs (workspace_id, work_item, step, output, at) values ($1, $2, $3, $4, $5) on conflict do nothing", [ws, r.id, `${step(i)}:omitted`, JSON.stringify({ kind: "imported", type: "omitted", text: `${omitted} items left out` }), new Date(last)]);
+    rows.push({ step: step(i), output: it.output, at: new Date(last).toISOString() });
+    if (i === HEAD - 1 && omitted) rows.push({ step: `${step(i)}:omitted`, output: { kind: "imported", type: "omitted", text: `${omitted} items left out` }, at: new Date(last).toISOString() });
   }
-  if (r.ledger.length) await tx.query("insert into core.model_outputs (workspace_id, work_item, step, output, at) values ($1, $2, 'import:ledger', $3, $4) on conflict do nothing", [ws, r.id, JSON.stringify({ kind: "imported", type: "ledger", calls: r.ledger.map(({ run_id: _r, ...c }) => c) }), r.ended]);
+  if (r.ledger.length) rows.push({ step: "import:ledger", output: { kind: "imported", type: "ledger", calls: r.ledger.map(({ run_id: _r, ...c }) => c) }, at: r.ended.toISOString() });
+  await tx.query(
+    `insert into core.model_outputs (workspace_id, work_item, step, output, at)
+     select $1, $2, x.step, x.output, x.at from jsonb_to_recordset($3::jsonb) as x(step text, output jsonb, at timestamptz) on conflict do nothing`,
+    [ws, r.id, JSON.stringify(rows)],
+  );
 }
 
-const imported = async (store: Store, ws: WorkspaceId, id: string) => (await store.pool.query("select 1 from core.attempts where workspace_id = $1 and id = $2", [ws, id])).rowCount === 1;
+/** The runs an earlier stage already carried, read once: a re-run skips them without reading their logs again. */
+const carried = async (store: Store, ws: WorkspaceId) => new Set((await store.pool.query("select id from core.attempts where workspace_id = $1 and id like 'import-%'", [ws])).rows.map((r) => String(r.id)));
 const json = (s: string | null): unknown => {
   try {
     return s ? JSON.parse(s) : null;
@@ -161,7 +169,7 @@ const json = (s: string | null): unknown => {
 };
 
 /** The kernel's jobs in the window: each finished one an attempt (once), with its runner log's transcript and its ledger. */
-async function kernelRuns(ctx: StepCtx, cutoff: Date, counts: Counts): Promise<void> {
+async function kernelRuns(ctx: StepCtx, cutoff: Date, counts: Counts, done: Set<string>): Promise<void> {
   const { jobs, calls } = await withSqlite(ctx.src.root, [KERNEL], async (dbs) => {
     const db = dbs.get(KERNEL);
     if (!db) return { jobs: [], calls: [] };
@@ -178,7 +186,7 @@ async function kernelRuns(ctx: StepCtx, cutoff: Date, counts: Counts): Promise<v
     if (state === "owed") continue;
     counts.legacy++;
     const id = `import-run-${j.id}`;
-    if (await imported(ctx.owner, ctx.ws, id)) {
+    if (done.has(id)) {
       counts.imported++;
       continue;
     }
@@ -204,7 +212,7 @@ async function kernelRuns(ctx: StepCtx, cutoff: Date, counts: Counts): Promise<v
 }
 
 /** Paperclip's heartbeat runs in the window, from its snapshot: the excerpts it kept are the transcript. */
-async function paperclipRuns(ctx: StepCtx, cutoff: Date, counts: Counts): Promise<void> {
+async function paperclipRuns(ctx: StepCtx, cutoff: Date, counts: Counts, done: Set<string>): Promise<void> {
   const has = await ctx.owner.pool.query("select 1 from information_schema.tables where table_schema = $1 and table_name = 'heartbeat_runs'", [ctx.src.pcSchema]);
   if (!has.rowCount) return;
   const { rows } = await ctx.owner.pool.query(
@@ -216,7 +224,7 @@ async function paperclipRuns(ctx: StepCtx, cutoff: Date, counts: Counts): Promis
     if (PC_OWED.has(r.status)) continue;
     counts.legacy++;
     const id = `import-pc-${r.id}`;
-    if (await imported(ctx.owner, ctx.ws, id)) {
+    if (done.has(id)) {
       counts.imported++;
       continue;
     }
@@ -246,8 +254,9 @@ export async function importRuns(ctx: StepCtx): Promise<Counts> {
   const counts: Counts = { legacy: 0, imported: 0, dropped: {} };
   // The window starts at the first final stage; without one nothing was carried yet (verification names it).
   if (!cutoff) return counts;
-  await kernelRuns(ctx, cutoff, counts);
-  await paperclipRuns(ctx, cutoff, counts);
+  const done = await carried(ctx.owner, ctx.ws);
+  await kernelRuns(ctx, cutoff, counts, done);
+  await paperclipRuns(ctx, cutoff, counts, done);
   return counts;
 }
 
