@@ -6,6 +6,7 @@ import { z } from "zod";
 import { AgentPage, Agents, ModuleContents, Scorecard, Teammates, type BoardPorts } from "../../src/board/index.ts";
 import type { AgentId, WorkspaceId } from "../../src/kinds/index.ts";
 import type { LoadedModule, Registry } from "../../src/modhost/index.ts";
+import { seedDefault } from "../../src/settings/index.ts";
 import { close } from "../../src/work/index.ts";
 import { boardWorld, type BoardWorld } from "../board-fixture.ts";
 import { until } from "../until.ts";
@@ -54,6 +55,20 @@ test("agent reads carry each field's and grant's revision, and pausing every age
     ["alpha", "paused", 1],
     ["beta", "paused", 1],
   ]);
+});
+
+test("an agent's title and description save through the Board's settings route and come back on its page with the module's default", async () => {
+  const x = await open();
+  const a = await x.agent("alpha");
+  const sub = (field: string) => ({ kind: "agent", agent: a, field });
+  await x.tx((t) => seedDefault(t.tx, x.ws, { kind: "agent", agent: a, field: "description" }, "Module text."));
+  const saved = await x.call("POST", "/api/settings", { input: { changes: [{ subject: sub("description"), value: "Routes billing mail.", base: 0 }] } });
+  expect(saved.status).toBe(200);
+  const refused = await x.call("POST", "/api/settings", { input: { changes: [{ subject: sub("title"), value: "two\nlines", base: 0 }] } });
+  expect(refused.status).not.toBe(200);
+  const page = AgentPage.parse((await x.call("GET", "/api/agents/:key", { params: { key: "alpha" } })).body);
+  expect(page.settings.find((r) => r.subject.kind === "agent" && r.subject.field === "description")).toMatchObject({ value: "Routes billing mail.", default: "Module text.", overridden: true, rev: 1 });
+  expect(page.settings.some((r) => r.subject.kind === "agent" && r.subject.field === "title")).toBe(true);
 });
 
 test("an agent's page lists every connection it could be granted, so the last grant removed can be given again", async () => {
