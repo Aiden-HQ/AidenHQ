@@ -213,8 +213,6 @@ export function addedConnections(d: Deps): Added {
         if (short) return refuse("invalid", short);
         const bad = badUrl(def.url, d.net.allowHttp);
         if (bad) return refuse("invalid", bad);
-        const names = def.tools.filter((t) => t.on).map((t) => t.name);
-        if (new Set(names).size !== names.length) return refuse("invalid", "a tool is listed twice: each tool has one class");
         const owner = await takenBy(name);
         if (owner) return refuse("taken", `${name} is already a connection of ${owner}: pick another name`);
         const all = await rows();
