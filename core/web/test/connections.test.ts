@@ -240,6 +240,23 @@ describe("Setup flow", () => {
     expect(el.querySelector(".setup-step h2")?.textContent).toContain("Update the app");
   });
 
+  it("a flow link followed while the page is already open switches to that way", async () => {
+    const guide = {
+      module: "slack",
+      flows: [
+        { id: "create", label: "Create the app", steps: [{ id: "slack_config_token", kind: "paste", secret: "slack_config_token", title: "Make the app" }] },
+        { id: "update", label: "Update the app", steps: [{ id: "slack_config_token", kind: "paste", secret: "slack_config_token", title: "Update the app" }] },
+      ],
+    };
+    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), { "GET /api/connections": () => list, "GET /api/connections/setup/slack": () => guide });
+    expect(el.querySelector(".setup-step h2")?.textContent).toContain("Make the app");
+    location.hash = "#/connections/setup/slack?flow=update";
+    await act(async () => void window.dispatchEvent(new Event("hashchange")));
+    await settle();
+    location.hash = "";
+    expect(el.querySelector(".setup-step h2")?.textContent).toContain("Update the app");
+  });
+
   it("titles a step by its id when the module wrote no title", async () => {
     const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), { "GET /api/connections": () => list, "GET /api/connections/setup/slack": () => ({ module: "slack", flows: [{ id: "bot", label: "Bot", steps: [{ id: "slack_config_token", kind: "paste", secret: "slack_config_token" }] }] }) });
     expect(el.querySelector(".setup-step h2")?.textContent).toContain("Slack config token");

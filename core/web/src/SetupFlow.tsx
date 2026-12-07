@@ -66,7 +66,8 @@ function Ways({ module, flows, done, inline, onDone, onSignIn }: { module: strin
   useEffect(() => {
     const go = () => {
       const id = requestedStep();
-      const to = flows.find((f) => f.id === way && f.steps.some((s) => names(s, id))) ?? flows.find((f) => f.steps.some((s) => names(s, id)));
+      // A link that names the way opens it; one that names a step opens the way holding it.
+      const to = flows.find((f) => f.id === requestedFlow()) ?? flows.find((f) => f.id === way && f.steps.some((s) => names(s, id))) ?? flows.find((f) => f.steps.some((s) => names(s, id)));
       if (to) setWay(to.id);
       jumped((n) => n + 1);
     };
