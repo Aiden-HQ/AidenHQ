@@ -6,7 +6,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const FILE = "claude-check-canary-file", SKILL = "claude-check-canary-skill", PROMPT = "Summarise @";
+// Every request of a run (a leak may ride any of them), and whether the prompt's own model call was among them.
 const bodies: string[] = [];
+let prompted = false;
 const fail = (why: string): never => {
   console.error(`claude-check: ${why}`);
   process.exit(1);
@@ -16,12 +18,13 @@ const recorder = Bun.serve({
   hostname: "127.0.0.1",
   async fetch(req) {
     const body = await req.text();
-    if (req.method === "POST" && new URL(req.url).pathname === "/v1/messages" && body.includes(PROMPT)) bodies.push(body);
+    bodies.push(body);
+    if (req.method === "POST" && new URL(req.url).pathname === "/v1/messages" && body.includes(PROMPT)) prompted = true;
     return Response.json({ type: "error", error: { type: "authentication_error", message: "build check" } }, { status: 401 });
   },
 });
 
-// One prompt naming a planted file, in a config folder that also holds a skill; the model calls that carried it, as text.
+// One prompt naming a planted file, in a config folder that also holds a skill; every request the run made, as text.
 // `env` is the flag under test and the sign-in: a plan's OAuth token (the claude box) or a gateway bearer (a workload).
 async function sent(env: Record<string, string>, args: string[]): Promise<string> {
   const home = mkdtempSync("/tmp/claude-check-");
@@ -29,6 +32,7 @@ async function sent(env: Record<string, string>, args: string[]): Promise<string
   mkdirSync(join(home, "skills", "check"), { recursive: true });
   writeFileSync(join(home, "skills", "check", "SKILL.md"), `---\nname: check\ndescription: ${SKILL}\n---\nA check.\n`);
   bodies.length = 0;
+  prompted = false;
   const p = Bun.spawn(["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", "sonnet", ...args], {
     cwd: home,
     env: { PATH: process.env.PATH ?? "", HOME: home, CLAUDE_CONFIG_DIR: home, ANTHROPIC_BASE_URL: `http://127.0.0.1:${recorder.port}`, CLAUDE_CODE_MAX_RETRIES: "0", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", IS_SANDBOX: "1", ...env },
@@ -44,7 +48,7 @@ async function sent(env: Record<string, string>, args: string[]): Promise<string
   clearTimeout(timer);
   rmSync(home, { recursive: true, force: true });
   if (late) fail("claude did not finish within a minute");
-  if (bodies.length === 0) fail("claude sent no model call with the prompt");
+  if (!prompted) fail("claude sent no model call with the prompt");
   return bodies.join("\n");
 }
 
