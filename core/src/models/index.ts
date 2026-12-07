@@ -19,10 +19,11 @@ import {
 } from "./types.ts";
 
 export { buildRequest } from "./request.ts";
-export { createOpenRouter, IGNORED_UPSTREAMS, OPENROUTER, OPENROUTER_PICKS, ZDR_ROUTING } from "./providers/openrouter.ts";
+export { createOpenRouter, IGNORED_UPSTREAMS, OPENROUTER, OPENROUTER_KEY, OPENROUTER_PICKS, ZDR_ROUTING } from "./providers/openrouter.ts";
 export { createChatGPT } from "./providers/chatgpt.ts";
 export { CLIENT_ID as CHATGPT_CLIENT_ID, TOKENS as CHATGPT_TOKENS, read as readChatgptTokens, tokenSet as chatgptTokenSet, usable as chatgptUsable, TokenSet as ChatgptTokenSet } from "./providers/chatgpt-tokens.ts";
 export { createClaude, CLAUDE_PICKS, startClaudeBox } from "./providers/claude.ts";
+export { activeFromSettings } from "./live.ts";
 export { MAX_OUTPUT, MIN_OUTPUT } from "./prices.ts";
 export { GENERATION } from "./stream.ts";
 export { AgentModels, ModelError, ModelErrorKind, ROLES, Turn } from "./types.ts";
@@ -101,8 +102,10 @@ export function modelCall(
 
 type ModelsOptions = {
   providers: Provider[];
-  /** The install's one active provider (a setting from phase 5); unset is OpenRouter with its own picks. */
+  /** The install's chosen provider and picks, read on every call; undefined is OpenRouter with its own picks. */
   active(): { provider: string; picks?: Partial<Picks> } | undefined;
+  /** Why a provider can't take a call now (the Board's own reading of its connection); undefined when it can. */
+  ready?(provider: string): Promise<string | undefined>;
   log: Log;
   streamIdleMs?: number;
   refreshMs?: number;
@@ -149,12 +152,25 @@ export function createModels(o: ModelsOptions): Models {
     return (t.input * m.in + t.cached * m.cachedIn + t.output * m.out) / 1e6;
   };
 
-  void current().prices.refresh();
-  const timer = setInterval(() => void current().prices.refresh(), o.refreshMs ?? REFRESH_MS);
+  // The chosen provider may be uninstalled or malformed: that fails the calls, never the timer.
+  const refreshActive = async () => {
+    try {
+      await current().prices.refresh();
+    } catch (e) {
+      o.log("model catalog refresh failed", { err: String(e instanceof Error ? e.message : e).slice(0, 200) });
+    }
+  };
+  void refreshActive();
+  const timer = setInterval(() => void refreshActive(), o.refreshMs ?? REFRESH_MS);
   timer.unref();
 
   async function turn(r: TurnRequest, x: TurnPorts): Promise<{ value: Turn; receipt: Receipt }> {
     const { p, prices } = current();
+    const why = await o.ready?.(p.id);
+    if (why) {
+      await x.release();
+      throw new ModelError("auth", why, undefined, true);
+    }
     const { body, affinity } = buildRequest(r);
     const idleMs = p.idleMs ?? o.streamIdleMs ?? STREAM_IDLE_MS;
     const idle = new AbortController();

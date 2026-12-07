@@ -1,0 +1,213 @@
+{
+ "tables": {
+  "issue": {
+   "key": [
+    "repo",
+    "number"
+   ],
+   "rows": [
+    {
+     "url": "https://github.com/o/s/issues/3",
+     "body": null,
+     "kind": "issue",
+     "repo": "o/s",
+     "draft": false,
+     "state": "closed",
+     "title": "Old thing",
+     "author": "dev",
+     "labels": [
+      "wontfix"
+     ],
+     "number": 3,
+     "assignees": [],
+     "closed_at": "2026-11-12T09:00:00+00:00",
+     "merged_at": null,
+     "milestone": null,
+     "body_truncated": false,
+     "created_at_src": "2026-11-10T10:00:00+00:00",
+     "source_updated_at": "2026-11-12T09:00:00+00:00"
+    },
+    {
+     "url": "https://github.com/o/r/issues/1",
+     "body": "It crashes.",
+     "kind": "issue",
+     "repo": "o/r",
+     "draft": false,
+     "state": "open",
+     "title": "Crash on start",
+     "author": "dev",
+     "labels": [
+      "bug",
+      "p1"
+     ],
+     "number": 1,
+     "assignees": [
+      "dev",
+      "lead"
+     ],
+     "closed_at": null,
+     "merged_at": null,
+     "milestone": "v2",
+     "body_truncated": false,
+     "created_at_src": "2026-11-20T10:00:00+00:00",
+     "source_updated_at": "2026-11-25T09:00:00+00:00"
+    },
+    {
+     "url": "https://github.com/o/r/pull/2",
+     "body": "Retry the call.\n\nCo-authored-by: Claude <noreply@anthropic.com>",
+     "kind": "pr",
+     "repo": "o/r",
+     "draft": true,
+     "state": "open",
+     "title": "Add retries",
+     "author": "ci-bot[bot]",
+     "labels": [],
+     "number": 2,
+     "assignees": [],
+     "closed_at": null,
+     "merged_at": null,
+     "milestone": null,
+     "body_truncated": false,
+     "created_at_src": "2026-11-21T10:00:00+00:00",
+     "source_updated_at": "2026-11-26T09:00:00+00:00"
+    },
+    {
+     "url": "https://github.com/o/r/pull/4",
+     "body": "done",
+     "kind": "pr",
+     "repo": "o/r",
+     "draft": false,
+     "state": "closed",
+     "title": "Merged work",
+     "author": "lead",
+     "labels": [],
+     "number": 4,
+     "assignees": [],
+     "closed_at": "2026-11-28T08:00:00+00:00",
+     "merged_at": "2026-11-28T08:00:00+00:00",
+     "milestone": null,
+     "body_truncated": false,
+     "created_at_src": "2026-11-27T10:00:00+00:00",
+     "source_updated_at": "2026-11-28T08:00:00+00:00"
+    }
+   ]
+  },
+  "project": {
+   "key": [
+    "project"
+   ],
+   "rows": [
+    {
+     "org": "o",
+     "url": "https://github.com/orgs/o/projects/1",
+     "title": "Roadmap",
+     "closed": false,
+     "number": 1,
+     "project": "o/1",
+     "source_updated_at": "2026-11-29T09:00:00+00:00"
+    }
+   ]
+  },
+  "project_item": {
+   "key": [
+    "project",
+    "item_id"
+   ],
+   "rows": [
+    {
+     "url": "https://github.com/o/r/issues/1",
+     "repo": "o/r",
+     "state": "OPEN",
+     "title": "Crash on start",
+     "fields": {
+      "Notes": "needs design",
+      "Points": 3,
+      "Status": "Doing",
+      "Target": "2026-12-05",
+      "Iteration": {
+       "start": "2026-11-24",
+       "title": "Sprint 4"
+      }
+     },
+     "labels": [
+      "bug",
+      "p1"
+     ],
+     "number": 1,
+     "item_id": "PVTI_1",
+     "project": "o/1",
+     "removed": false,
+     "archived": false,
+     "assignees": [
+      "dev"
+     ],
+     "content_type": "Issue",
+     "source_updated_at": "2026-11-29T09:00:00+00:00"
+    },
+    {
+     "url": "https://github.com/o/r/pull/2",
+     "repo": "o/r",
+     "state": "OPEN",
+     "title": "Add retries",
+     "fields": {},
+     "labels": [],
+     "number": 2,
+     "item_id": "PVTI_2",
+     "project": "o/1",
+     "removed": false,
+     "archived": true,
+     "assignees": [],
+     "content_type": "PullRequest",
+     "source_updated_at": "2026-11-27T09:00:00+00:00"
+    },
+    {
+     "url": null,
+     "repo": null,
+     "state": null,
+     "title": "Idea",
+     "fields": {
+      "Status": "Todo"
+     },
+     "labels": [],
+     "number": null,
+     "item_id": "PVTI_3",
+     "project": "o/1",
+     "removed": false,
+     "archived": false,
+     "assignees": [],
+     "content_type": "DraftIssue",
+     "source_updated_at": "2026-11-27T10:00:00+00:00"
+    }
+   ]
+  },
+  "users": {
+   "key": [
+    "user_id"
+   ],
+   "rows": [
+    {
+     "email": null,
+     "handle": "dev",
+     "is_bot": false,
+     "user_id": "11",
+     "display_name": null
+    },
+    {
+     "email": null,
+     "handle": "lead",
+     "is_bot": false,
+     "user_id": "13",
+     "display_name": null
+    },
+    {
+     "email": null,
+     "handle": "ci-bot[bot]",
+     "is_bot": true,
+     "user_id": "12",
+     "display_name": null
+    }
+   ]
+  }
+ },
+ "events": []
+}

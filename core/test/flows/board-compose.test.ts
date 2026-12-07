@@ -4,6 +4,8 @@ import { createOTP } from "@better-auth/utils/otp";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { netPolicy } from "../../src/modhost/index.ts";
+import { fakeMcp } from "../fakes/mcp-server.ts";
 import { boardEventOf, firstRunRoutes, issueSetupLink } from "../../src/board/index.ts";
 import { createModels, createOpenRouter } from "../../src/models/index.ts";
 import { fakeServer, listed } from "../fake-openrouter.ts";
@@ -86,6 +88,113 @@ test("with the module host, 3a's sign-in routes and the Board answer on the same
   expect(session.status).toBe(401);
   expect(await session.json()).not.toHaveProperty("kind");
 });
+
+test("an owner-added connection saved through the mounted Board shows under Added by you", async () => {
+  const vendor = await fakeMcp({ tools: [{ name: "search", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }] });
+  cleanups.push(() => vendor.close());
+  const h = await hostWorld({ withBoard: true, dirs: { official: "/nonexistent" }, net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }) });
+  cleanups.push(() => h.close());
+  const http = h.core.http;
+  if (!http) throw new Error("the board option starts the listener");
+  const cookie = await signIn(h, http.url);
+  const post = (path: string, body: unknown) => fetch(`${http.url}${path}`, { method: "POST", headers: { cookie, origin: http.url, "content-type": "application/json" }, body: JSON.stringify(body) });
+
+  const tried = await post("/api/connections/added/try", { kind: "mcp", url: vendor.url, auth: { mode: "none" } });
+  expect(await tried.json()).toMatchObject({ ok: true, tools: [{ name: "search", proposed: "read" }] });
+  const saved = await post("/api/connections/added", { name: "notes", label: "Notes", kind: "mcp", url: vendor.url, auth: { mode: "none" }, tools: [{ name: "search", class: "read", on: true }] });
+  expect(saved.status).toBe(200);
+  const list = (await (await fetch(`${http.url}/api/connections`, { headers: { cookie } })).json()) as { added: { name: string; title: string }[]; tiles: { name: string }[] };
+  expect(list.added).toEqual([expect.objectContaining({ name: "notes", title: "Notes" })]);
+  expect(list.tiles.some((t) => t.name === "notes")).toBe(false);
+  // A stale save is a conflict the web can tell apart.
+  expect((await post("/api/connections/added", { name: "notes", kind: "mcp", url: vendor.url, auth: { mode: "none" }, tools: [] })).status).toBe(409);
+}, 60_000);
+
+// Signs the fixture's owner in for real on the mounted Board and returns the session cookie.
+async function signIn(h: Awaited<ReturnType<typeof hostWorld>>, url: string): Promise<string> {
+  await h.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [h.ownerId]));
+  if (typeof (await h.core.identity.signUp(h.ws, owner)) !== "string") throw new Error("sign-up failed");
+  const enrolled = await h.core.identity.enrollTotp(owner);
+  if (!("uri" in enrolled)) throw new Error(enrolled.why);
+  const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
+  const signed = await fetch(`${url}/api/sign-in`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, totp }) });
+  return signed.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");
+}
+
+test("a module's setup flow and a pasted secret go through the mounted Board to its worker and the vault", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ahq-setup-"));
+  mkdirSync(join(root, "kit", "src"), { recursive: true });
+  writeFileSync(
+    join(root, "kit", "manifest.yaml"),
+    `protocol: 2
+name: kit
+title: Kit
+description: A setup flow written by a test.
+worker: { entry: src/main.ts }
+connections:
+  kit_api:
+    transport: { kind: mcp, url: "https://kit.example.test/mcp", auth: { oauth: { register: preregistered, client: { id_secret: kit_client_id }, scopes: { always: [] } } } }
+    tools: { read: [] }
+  kit_bot:
+    transport: { kind: http, base: "https://kit.example.test", auth: { header: authorization, secret: kit_bot_token, prefix: "Bearer " } }
+    tools: { read: [] }
+setup_flows:
+  - id: app
+    label: App
+    steps:
+      - { id: way, kind: choose, values: [own, org], op: "setup:app.way" }
+      - { id: kit_client_id, kind: paste, secret: kit_client_id }
+`,
+  );
+  writeFileSync(join(root, "kit", "src", "main.ts"), `import { defineModule } from "@aidenhq/core-sdk";\nexport default defineModule({ setup: { app: { way: (input) => ({ chose: input.way }) } } });\n`);
+  const h = await hostWorld({ withBoard: true, dirs: { official: root }, livenessMs: 10_000 });
+  cleanups.push(() => h.close());
+  const http = h.core.http;
+  if (!http) throw new Error("the board option starts the listener");
+  const cookie = await signIn(h, http.url);
+  const post = (path: string, body: unknown) => fetch(`${http.url}${path}`, { method: "POST", headers: { cookie, origin: http.url, "content-type": "application/json" }, body: JSON.stringify(body) });
+
+  const flows = await fetch(`${http.url}/api/connections/setup/kit`, { headers: { cookie } });
+  expect(await flows.json()).toEqual({ module: "kit", flows: [{ id: "app", label: "App", steps: [{ id: "way", kind: "choose", values: ["own", "org"] }, { id: "kit_client_id", kind: "paste", secret: "kit_client_id" }] }] });
+  const chose = await post("/api/connections/setup/kit", { flow: "app", step: "way", input: { way: "own" } });
+  expect(await chose.json()).toEqual({ result: { chose: "own" } });
+  const pasted = await post("/api/connections/setup/kit", { flow: "app", step: "kit_client_id", input: { value: "client-from-setup" } });
+  expect(await pasted.json()).toEqual({ result: { saved: "kit_client_id" } });
+  expect(h.vault.vault.get("secrets/kit/kit_client_id")).toBe("client-from-setup");
+
+  const saved = await post("/api/secrets", { module: "kit", secret: "kit_client_id", value: "client-pasted-NEVER-RETURNED" });
+  expect(saved.status).toBe(200);
+  const body = await saved.text();
+  expect(body).not.toContain("NEVER-RETURNED");
+  expect(h.vault.vault.get("secrets/kit/kit_client_id")).toBe("client-pasted-NEVER-RETURNED");
+  // A pasted token a connection signs with makes that connection usable and connected; an empty value clears it.
+  expect((await post("/api/secrets", { module: "kit", secret: "kit_bot_token", value: "bot-token-NEVER-RETURNED" })).status).toBe(200);
+  expect((await h.host.credentials.get("kit_bot"))?.value).toBe("bot-token-NEVER-RETURNED");
+  expect(await h.host.credentials.headers({ connection: "kit_bot", account: "default" })).toEqual({ authorization: "Bearer bot-token-NEVER-RETURNED" });
+  expect((await h.q("select status from core.connections where name = 'kit_bot'"))[0]).toEqual({ status: "connected" });
+  expect((await post("/api/secrets", { module: "kit", secret: "kit_bot_token", value: "" })).status).toBe(200);
+  expect(await h.host.credentials.get("kit_bot")).toBeUndefined();
+  expect((await h.q("select status from core.connections where name = 'kit_bot'"))[0]).toEqual({ status: "needs_connect" });
+  expect(h.vault.vault.get("secrets/kit/kit_bot_token")).toBeUndefined();
+  // A secret the module doesn't declare is never written.
+  expect((await post("/api/secrets", { module: "kit", secret: "other_secret", value: "x" })).status).toBe(404);
+  expect(h.vault.vault.get("secrets/kit/other_secret")).toBeUndefined();
+
+  // An organisation's shared value goes over the owner's own and gives it back; a refused share writes nothing.
+  const own = () => h.vault.vault.get("secrets/kit/kit_client_id");
+  expect(await h.host.shareSecrets([{ module: "kit", secret: "kit_client_id", value: "org-a" }, { module: "kit", secret: "undeclared", value: "x" }], [])).toMatchObject({ code: "not_found" });
+  expect(own()).toBe("client-pasted-NEVER-RETURNED");
+  expect(await h.host.shareSecrets([{ module: "kit", secret: "kit_client_id", value: "org-a" }], [])).toEqual({ ok: true });
+  expect(own()).toBe("org-a");
+  expect(await h.host.shareSecrets([{ module: "kit", secret: "kit_client_id", value: "org-b" }], [])).toEqual({ ok: true });
+  expect(await h.host.shareSecrets([], [{ module: "kit", secret: "kit_client_id" }])).toEqual({ ok: true });
+  expect(own()).toBe("client-pasted-NEVER-RETURNED");
+  // A value the owner pastes while an organisation is chosen is theirs, and stays on the way back.
+  await h.host.shareSecrets([{ module: "kit", secret: "kit_client_id", value: "org-a" }], []);
+  expect((await post("/api/secrets", { module: "kit", secret: "kit_client_id", value: "mine-later" })).status).toBe(200);
+  await h.host.shareSecrets([], [{ module: "kit", secret: "kit_client_id" }]);
+  expect(own()).toBe("mine-later");
+}, 60_000);
 
 test("first run is mounted on the Board's listener: a setup link makes the owner, a session and the vault key", async () => {
   const vault = new Map<string, string>();
