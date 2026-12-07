@@ -90,3 +90,22 @@ test("a history page's pause is the page's retry delay, and the walk's position 
 test("a flood wait Telegram asked for is a rate limit with its length", async () => {
   await expect(telegram().fetch(scope, { ...window }, "history", {}, stub({ updates: [], rate_limited_ms: 31_000 }))).rejects.toEqual(new RateLimited("Telegram asked the account to wait", 31_000));
 });
+
+// A delete reaches a message this same page stored, which no read of the warehouse can see before the page commits.
+test("a delete after a post in the same page, in a chat muted by then, is applied", async () => {
+  const chat = { id: "9", type: "channel", title: "Synthetic Feed", folders: [], archived: false };
+  const post = { seq: 1, kind: "message", chat: { ...chat, muted: false }, message_id: "5", at: T0.toISOString(), sender_id: "20", outgoing: false, from_owner: false, bot: false, text: "synthetic", media: null, reply_to_message_id: null, thread_root_id: null, topic_id: null, mentions_me: false, replies_to_me: false, agent_sent: false };
+  const gone = { seq: 2, kind: "delete", chat: { ...chat, muted: true }, message_ids: ["5"] };
+  const ctx = { tools: { call: async (_c: string, tool: string) => ({ kind: "ok", result: tool === "telegram_notices" ? { notices: [] } : { updates: [post, gone], next: "2" } }) }, host: async (fn: string) => (fn === "sources.read" ? { rows: [] } : {}), notify: async () => undefined } as unknown as HostApi; // as: only the host functions the source calls are scripted
+  const p = await telegram().fetch(scope, { token: "0" }, "live", {}, ctx);
+  expect(p.items.map((i) => (i.tombstone ? "tombstone" : i.table))).toEqual(["chat", "message", "message"].map((t, i) => (i === 2 ? "tombstone" : t)));
+});
+
+test("a record that is not the shape the source reads is skipped, and the records behind it still land", async () => {
+  const bad = { seq: 1, kind: "reaction", chat: { id: "7", type: "dm", title: "t", muted: false, folders: [], archived: false }, message_id: "5", reactions: [{ reaction: "x", count: "many", mine: false }] };
+  const user = { seq: 2, kind: "user", user_id: "20", handle: null, display_name: null, is_bot: false };
+  const ctx = { tools: { call: async (_c: string, tool: string) => ({ kind: "ok", result: tool === "telegram_notices" ? { notices: [] } : { updates: [bad, user], next: "2" } }) }, host: async () => ({}), notify: async () => undefined } as unknown as HostApi; // as: only the host functions the source calls are scripted
+  const p = await telegram().fetch(scope, { token: "0" }, "live", {}, ctx);
+  expect(p).toMatchObject({ done: true, next: { token: "2" } });
+  expect(p.items.map((i) => i.table)).toEqual(["users"]);
+});

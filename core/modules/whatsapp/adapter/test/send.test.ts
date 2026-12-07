@@ -138,3 +138,10 @@ test("a send reaches the source's feed once, as a row that wakes no one, whether
   w.handle(message(CHAT, { id: "ID1", from_me: true, text: "first" }));
   expect((w.feed.page(0, 100).updates as Record<string, unknown>[]).filter((u) => u.kind === "message")).toMatchObject([{ message_id: "ID1", outgoing: true, agent_sent: true }]);
 });
+
+test("a sent message is stored and queued together: if the queue write fails, the message is not stored either", async () => {
+  const s = setup();
+  const send = sender({ onSent: () => { throw new Error("crash"); }, wa: () => s.wa.client, store: s.store, aliases: s.names, excluded: s.excluded, me: () => ME, id: () => "ID9" });
+  await send.dispatch("send", { chat_id: CHAT, text: "x" });
+  expect(s.store.db.prepare("SELECT COUNT(*) AS n FROM message WHERE id = 'ID9'").get()).toEqual({ n: 0 });
+});
