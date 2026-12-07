@@ -4,6 +4,42 @@ Every GitHub write goes out as one identity, picked by one rule. Companion to [c
 [approvals.md](approvals.md); the modules' own READMEs ([github](../../modules/github/README.md),
 [ship](../../modules/ship/README.md)) say what they write.
 
+## In the new core
+
+The rebuilt core (`core/`) keeps the rule, with the kernel choosing instead of a GitHub client:
+
+- **Declared once.** The github module's `github` connection declares an `app:` block (a product-only manifest key): a
+  `target` pattern that finds the repository in a REST path, and the permission each route needs (merges need `contents`,
+  other `/pulls` routes `pull_requests`, `/issues` `issues`, statuses, checks, actions, contents). The kernel's mint is
+  `githubCodeHost(...).app` (`core/src/sandbox/codehost.ts`), wired from `installApp` whether or not computers run.
+- **Writes bind when filed.** When a planned write is rendered (`core/src/modhost/tools.ts` `render`), every request must
+  name the same repository and a route; the App must be installed there with each permission accepted (read from the
+  installation's `permissions`). Then the write's account is `app`, stored and hashed with it, so review and the owner's
+  decision see who sends it. Anything else (a GraphQL step, a second repository, no installation, a permission not yet
+  accepted, no App) is filed as the owner's account. An App that is set up but unusable refuses the write (`app_broken`).
+- **No fallback.** The executor sends an `app` write only with a fresh App token for the same target and permissions. An
+  App removed or narrowed since filing, a mint that fails, or GitHub refusing the App (401/403, which also drops the cached
+  installation) fails the write with nothing sent as the owner. The credential store never resolves `app` to a saved
+  token.
+- **Reads follow legacy.** A credentialed REST `GET` of one repository goes as the App where it covers that route's
+  permission (read), else as the owner; GraphQL, searches and organization reads stay the owner's. A broken App fails the
+  read. A call bound to `app` (a write's recheck, status or delivered hook) reads as the owner where the App can't. An
+  answer the App got says so (`app: true` on `http.fetch`), so module code never takes it as news about the owner's
+  sign-in.
+
+### Organizations that refuse the owner's sign-in
+
+An organization whose SAML single sign-on the owner's sign-in hasn't authorized (GitHub's 403 with `X-GitHub-SSO:
+required; url=…`, or a search's 422 naming the org), or that restricts OAuth Apps, is a need on the connection, not a
+`problem`: every other organization still works. The github module reads these from its own answers and from the writes
+GitHub refuses (the executor's `hook:refused`), and raises a warning line per organization through the host function
+`connection.need` (the kernel's `reportNeed`, under the row lock, through `reportStatus`). The owner is told when a line
+appears, at most once a day per need. The next 2xx answer the owner's sign-in gets from that organization's
+`/repos/<org>/…` or `/orgs/<org>/…` clears it; a search or a `partial-results` answer never does. A public repository's
+answer can clear what a private one raised, which is why the notice is daily rather than per raise.
+
+The sections below describe the legacy core's github-mcp, live until the cutover.
+
 ## The rule
 
 `access.actorFor(target, op)` (github-mcp's `client.ts`) answers with the instance's **GitHub App** iff

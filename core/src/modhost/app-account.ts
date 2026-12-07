@@ -7,7 +7,7 @@ export const APP_ACCOUNT = "app";
 type Level = "read" | "write";
 /** The kernel's App: a token for one target and these permissions, undefined where it doesn't cover them, a throw when it is set up but unusable. */
 export type AppMint = { token(target: string, permissions: Record<string, Level>): Promise<string | undefined>; forget(target: string): void };
-export type AppNeed = { target: string; permissions: Record<string, Level> };
+type AppNeed = { target: string; permissions: Record<string, Level> };
 
 const TARGET = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
 const whole = (source: string) => new RegExp(`^(?:${source})$`);
