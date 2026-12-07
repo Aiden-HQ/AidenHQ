@@ -50,7 +50,7 @@ export async function lifecycles(tx: Tx, ws: WorkspaceId, decls: JourneyDecl[], 
       const id = subjectOf(e.source_id);
       const have = subjects.get(id);
       if (e.kind === d.start && !have) {
-        const b = typeof e.body === "object" && e.body !== null ? (e.body as Record<string, unknown>) : {};
+        const b = z.record(z.string(), z.unknown()).catch({}).parse(e.body);
         const url = typeof b.url === "string" && b.url.startsWith("https://") ? b.url : null;
         subjects.set(id, { title: text(b.text, 120) || null, url, startedAt: e.at, endedAt: null });
       } else if (e.kind === d.end && have && !have.endedAt) have.endedAt = e.at;
