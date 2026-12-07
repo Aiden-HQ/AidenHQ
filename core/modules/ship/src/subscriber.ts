@@ -128,14 +128,10 @@ const AUTHORED = new Set(["pull_request.synchronize", "issue_comment.created", "
 /** The quiet-PR bookkeeping: a person's open PR (no bot's, no fleet task's), and when its author last did anything. */
 async function watch(q: Query, e: Ev, n: number, fleet: boolean): Promise<Effect[]> {
   const repo = e.repo.toLowerCase();
-  // Ship's own close of a quiet PR, confirmed by the code host: only then is its closing note posted.
-  if (e.kind === "codehost.pr_changed" && e.data.change === "closed") {
-    const quiet = (await q("delete from watched where repo = $1 and number = $2 and nudged_at is not null returning 1", [repo, n])).rowCount > 0;
+  // Either word of the close (the code host's own, or the feed's) ends the watch; only a close the quiet duty asked for gets the closing words.
+  if (e.kind === "pull_request.closed" || (e.kind === "codehost.pr_changed" && e.data.change === "closed")) {
+    const quiet = (await q("delete from watched where repo = $1 and number = $2 returning closing", [repo, n])).rows[0]?.closing === true;
     return quiet ? [call(e.position, NOTE, { repo: e.repo, number: n, marker: CLOSED_MARKER, body: "Closing: no activity since the reminder. Reopen it any time." })] : [];
-  }
-  if (e.kind === "pull_request.closed") {
-    await q("delete from watched where repo = $1 and number = $2", [repo, n]);
-    return [];
   }
   // A reopened PR starts a fresh quiet period (its row went when it closed).
   if ((e.kind === "pull_request.opened" || e.kind === "pull_request.reopened") && !e.bot && !fleet) {
@@ -143,7 +139,7 @@ async function watch(q: Query, e: Ev, n: number, fleet: boolean): Promise<Effect
   } else if (e.kind === "pull_request.converted_to_draft" || e.kind === "pull_request.ready_for_review") {
     await q("update watched set draft = $3 where repo = $1 and number = $2", [repo, n, e.kind === "pull_request.converted_to_draft"]);
   } else if (AUTHORED.has(e.kind)) {
-    await q("update watched set activity = now(), nudged_at = null where repo = $1 and number = $2 and author = $3", [repo, n, e.author.toLowerCase()]);
+    await q("update watched set activity = now(), nudged_at = null, closing = false where repo = $1 and number = $2 and author = $3", [repo, n, e.author.toLowerCase()]);
   }
   return [];
 }
@@ -237,13 +233,12 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   r = { ...r, fork: r.fork || f.fork, can_modify: f.canModify, author: r.author ?? (f.author || null), task: r.task ?? f.task };
   const out: Effect[] = [];
   if (f.head !== r.head) {
-    // A fork's new commit that no fix of Ship's asked for is its author's: it needs a new hand-off.
+    // A fork's new commit is its author's: it needs a new hand-off.
     // (An adoption recorded before its head was known has none to compare.)
-    // Ship's own branch update at the old head makes the new one too.
-    const asked = r.fork && r.head !== "" && (await q("select 1 from fixes where repo = $1 and number = $2 and head = $3 and generation = $4 union all select 1 from asks where repo = $1 and number = $2 and head = $3 and kind = 'update'", [repo, n, r.head, r.generation])).rowCount > 0;
+    // Ship pushes nothing to a fork: any new head of a fork's PR is its author's.
     // A head made by a conflict fix, on a repo whose generated paths a workflow makes again, waits for that workflow's run.
     const regen = Boolean(s.generated?.ci) && r.head !== "" && (await q("select 1 from fixes where repo = $1 and number = $2 and head = $3 and marker like '%:conflicts'", [repo, n, r.head])).rowCount > 0;
-    if (r.fork && r.head !== "" && !asked && r.state === "active" && f.state === "open") return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "a new commit came from the fork, so it needs a new hand-off" }, out);
+    if (r.fork && r.head !== "" && r.state === "active" && f.state === "open") return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "a new commit came from the fork, so it needs a new hand-off" }, out);
     // A new head starts its own counters, and resumes a PR held by a cap or a stalled fix.
     await q("update adoptions set head = $3, head_at = now(), regen = $4, wakes = 0, merge_asked = null, merge_asked_at = null, state = case when state = 'held' and held_kind in ('cap', 'stall') then 'active' else state end, held_kind = case when state = 'held' and held_kind in ('cap', 'stall') then null else held_kind end where repo = $1 and number = $2", [repo, n, f.head, regen]);
     r = (await adoption(q, repo, n)) ?? r;

@@ -26,7 +26,7 @@ export type Book = {
   /** The PR's head is in a fork: no fix of the Engineer's can be pushed there. */
   fork: boolean;
   /** The repo's regenerating workflow owed a run on this head (made by a conflict fix): its newest run, and the head's age. */
-  regen: { workflow: string; run: "done" | "running" | "none"; ageMs: number } | null;
+  regen: { workflow: string; run: "done" | "failed" | "running" | "none"; ageMs: number } | null;
 };
 export type HoldKind = "cap" | "stall" | "fork";
 export type Decision =
@@ -77,15 +77,18 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   // A stacked PR whose parent merged moves onto the default branch, then takes it in: its diff was reviewed against the old base.
   if (f.retarget) return (b.asked.retarget ?? Infinity) >= ASK_AGAIN_MS ? { kind: "ask", ask: "retarget" } : { kind: "idle", why: "moving onto the default branch" };
   // A head made by a conflict fix waits for the workflow that makes the generated paths again; it holds if that never comes.
+  if (b.regen?.run === "failed") return { kind: "hold", hold: "stall", why: `the ${b.regen.workflow} workflow failed to regenerate the files` };
   if (b.regen && b.regen.run !== "done") return b.regen.ageMs >= REGEN_HOLD_MS ? { kind: "hold", hold: "stall", why: `the ${b.regen.workflow} workflow did not regenerate the files within 30 minutes` } : { kind: "idle", why: `waiting for ${b.regen.workflow} to regenerate the files` };
-  if (b.retargeted && b.asked.update === undefined) return { kind: "ask", ask: "update" };
+  // Ship pushes nothing to a fork's branch (no fix, no update): what a fork's PR needs there is a person's.
+  const update = (why: string): Decision => (b.fork ? { kind: "hold", hold: "fork", why: `${why}, and Ship doesn't push to a fork` } : { kind: "ask", ask: "update" });
+  if (b.retargeted && b.asked.update === undefined) return update("it must take the default branch in");
   const fix = wanted(s, f);
   // A fix already asked at this head is waited for; one whose task ended with nothing pushed needs a person.
   if (fix && b.fixAsked?.fix === fix) return b.fixAsked.ended ? { kind: "hold", hold: "stall", why: `the ${fix} fix ended without a new commit` } : { kind: "idle", why: `waiting for the ${fix} fix` };
   if (fix === "ci") {
     const title = f.checks.failing.every((n) => n.toLowerCase() === TITLE_CHECK) ? conventionalTitle(f.title) : undefined;
     if (title) return (b.asked.title ?? Infinity) >= ASK_AGAIN_MS ? { kind: "ask", ask: "title", title } : { kind: "idle", why: "the title was fixed; its check runs again" };
-    if (f.behind && b.asked.update === undefined) return { kind: "ask", ask: "update" };
+    if (f.behind && b.asked.update === undefined) return update("it is behind its base");
     if (b.asked.rerun === undefined) return { kind: "ask", ask: "rerun" };
     if (b.asked.rerun < RERUN_GRACE_MS) return { kind: "idle", why: "the red checks are being re-run" };
   }
@@ -100,7 +103,8 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   if (f.checks.state === "pending") return { kind: "idle", why: "checks are still running" };
   if (f.checks.state !== "green") return { kind: "idle", why: "a check is red and this repo's fixes don't cover it" };
   // Behind a branch that requires up-to-date PRs, or a repo that keeps every PR current: GitHub's update branch, once per head.
-  if ((f.behind || s.rebase === "behind") && b.asked.update === undefined) return { kind: "ask", ask: "update" };
+  if (f.behind && b.asked.update === undefined) return update("it is behind its base");
+  if (s.rebase === "behind" && !b.fork && b.asked.update === undefined) return { kind: "ask", ask: "update" };
   // The code host's own verdict (checks, code review, receipts, the merge queue) comes first: a merge is asked only when it says merge.
   if (!f.ready) return { kind: "idle", why: "waiting for the code host's merge verdict" };
   // A repo code review doesn't watch has no tier: its own `unwatched` rule says whether Ship merges it.

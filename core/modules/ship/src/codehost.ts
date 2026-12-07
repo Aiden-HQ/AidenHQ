@@ -135,8 +135,10 @@ export async function isMember(ctx: HostApi, repo: string, login: string): Promi
   return z.object({ member: z.boolean() }).loose().parse(await read(ctx, PERMISSION.connection, PERMISSION.tool, { repo, login })).member;
 }
 
-/** The newest run of one workflow at a head: done (completed, whatever its conclusion), running, or none yet. */
-export async function workflowRun(ctx: HostApi, repo: string, head: string, workflow: string): Promise<"done" | "running" | "none"> {
-  const r = z.object({ run: z.object({ status: z.string() }).loose().nullable() }).loose().parse(await read(ctx, WORKFLOW_RUN.connection, WORKFLOW_RUN.tool, { repo, head, workflow }));
-  return !r.run ? "none" : r.run.status === "completed" ? "done" : "running";
+/** The newest run of one workflow at a head: done (succeeded), failed (ended any other way), running, or none yet. */
+export async function workflowRun(ctx: HostApi, repo: string, head: string, workflow: string): Promise<"done" | "failed" | "running" | "none"> {
+  const r = z.object({ run: z.object({ status: z.string(), conclusion: z.string().nullable().optional() }).loose().nullable() }).loose().parse(await read(ctx, WORKFLOW_RUN.connection, WORKFLOW_RUN.tool, { repo, head, workflow }));
+  if (!r.run) return "none";
+  if (r.run.status !== "completed") return "running";
+  return r.run.conclusion === "success" ? "done" : "failed";
 }

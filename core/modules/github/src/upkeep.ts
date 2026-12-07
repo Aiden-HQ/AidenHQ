@@ -49,8 +49,8 @@ export const upkeepReads: Record<string, Read> = {
     z.object({ repo: repoArg, head, workflow: z.string().regex(WORKFLOW) }),
     async (a, { gh }) => {
       const { owner, name } = splitRepo(a.repo);
-      const all = z.object({ workflow_runs: z.array(Run) }).parse(await gh.get(`/repos/${owner}/${name}/actions/runs`, { head_sha: a.head, per_page: 100 })).workflow_runs;
-      const mine = all.filter((r) => r.head_sha === a.head && (r.path ?? "").split("@")[0] === `.github/workflows/${a.workflow}`).sort((x, y) => (x.created_at < y.created_at ? 1 : -1))[0];
+      const all = z.object({ workflow_runs: z.array(Run) }).parse(await gh.get(`/repos/${owner}/${name}/actions/workflows/${a.workflow}/runs`, { head_sha: a.head, per_page: 100 })).workflow_runs;
+      const mine = all.filter((r) => r.head_sha === a.head).sort((x, y) => (x.created_at < y.created_at ? 1 : -1))[0];
       return { run: mine ? { id: mine.id, status: mine.status, conclusion: mine.conclusion ?? null, created_at: mine.created_at } : null };
     },
   ),

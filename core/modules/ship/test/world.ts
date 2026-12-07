@@ -43,7 +43,7 @@ worker: { entry: src/main.ts }`,
   },
   github_issue_read: () => ({}),
   repo_permission: (a) => ({ member: a.login === "maya" }),
-  workflow_run: async (_a, ctx) => { const r = (await ctx.db.query("select f from facts")).rows[0].f.regenRun; return { run: r && r !== "none" ? { status: r === "done" ? "completed" : "in_progress" } : null }; },
+  workflow_run: async (_a, ctx) => { const r = (await ctx.db.query("select f from facts")).rows[0].f.regenRun; return { run: r && r !== "none" ? { status: r === "running" ? "in_progress" : "completed", conclusion: r === "done" ? "success" : r === "failed" ? "failure" : null } : null }; },
   branch_sweep: () => ({ branches: [{ branch: "agent/1/done", tip: "d".repeat(40), pr: 1 }] }),
   pr_merge: () => ({ merged: true }), github_issue_comment: () => ({}), pr_close: () => ({}), pr_update_branch: () => ({}), pr_rerun: () => ({}),
   branch_delete: () => ({}), pr_retarget: () => ({}), pr_update: () => ({}), pr_note: () => ({}), pr_assign: () => ({}),
@@ -60,7 +60,7 @@ worker: { entry: src/main.ts }`,
 export type WorldFacts = {
   state: "open" | "closed" | "merged"; head: string; headRef: string; title?: string; author?: string; draft: boolean; fork: boolean; canModify?: boolean; labels: string[];
   task: string | null; dirty: boolean; behind?: boolean; retarget?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[];
-  tier: "skip" | "trivial" | "standard" | "sensitive" | null; review: { passed: boolean; open_findings: number }; member_comments: number; regenRun?: "none" | "running" | "done";
+  tier: "skip" | "trivial" | "standard" | "sensitive" | null; review: { passed: boolean; open_findings: number }; member_comments: number; regenRun?: "none" | "running" | "done" | "failed";
 };
 const FACTS_OK: WorldFacts = { task: null, headRef: "agent/1/x", state: "open", head: "h1", draft: false, fork: false, labels: [], dirty: false, checks: { state: "green", failing: 0 }, tier: "standard", review: { passed: true, open_findings: 0 }, member_comments: 0 };
 

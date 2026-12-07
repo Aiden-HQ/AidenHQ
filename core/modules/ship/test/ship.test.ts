@@ -173,30 +173,29 @@ test("a red check that is only the title fixes the title in code, not with a cod
   expect(conventionalTitle("feat(api): add export")).toBeUndefined();
 });
 
-test("a fork PR is adopted only where its author lets maintainers push; its fixes and a new outside commit are a person's", async () => {
+test("a fork PR is adopted only where its author lets maintainers push; a new outside commit, a fix or an update there is a person's", async () => {
   h = await shipWorld();
   await h.setting("ship", ship);
   await h.facts({ fork: true, canModify: false, checks: { state: "pending", failing: 0 } });
   const refused = await feed(h, event("pull_request.labeled", { number: 20, label: "ship", actor: "maya", fork: true }));
   expect(calls(refused, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("Allow edits by maintainers") })]);
   expect(await rows(h, "select 1 from mod_ship.adoptions")).toEqual([]);
-  await h.facts({ fork: true, canModify: true, behind: true, review: { passed: false, open_findings: 0 } });
-  const adopted = await feed(h, event("pull_request.labeled", { number: 21, label: "ship", actor: "maya", fork: true }));
-  expect(calls(adopted, "pr_update_branch")).toEqual([{ repo: REPO, number: 21, head: "h1" }]);
+  await h.facts({ fork: true, canModify: true, checks: { state: "pending", failing: 0 } });
+  await feed(h, event("pull_request.labeled", { number: 21, label: "ship", actor: "maya", fork: true }));
   // The push gate learns where the head lives and that maintainers may push there.
   expect(await op(h, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" })).toMatchObject({ ship: { headRepo: "zed/api", canModify: true } });
-  // The head Ship's own branch update made carries on; one nobody at Ship asked for is the fork author's.
   await h.facts({ fork: true, canModify: true, head: "h2", checks: { state: "pending", failing: 0 } });
   await feed(h, event("pull_request.synchronize", { number: 21 }));
-  expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("active");
-  await h.facts({ fork: true, canModify: true, head: "h3", checks: { state: "pending", failing: 0 } });
-  await feed(h, event("pull_request.synchronize", { number: 21 }));
   expect((await rows(h, "select state, held_kind from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_kind: "fork" });
-  // A fresh hand-off takes the PR at its head again; a fix it would need can't be pushed to the fork, so that holds.
-  await h.facts({ fork: true, canModify: true, head: "h3", dirty: true });
+  // A fresh hand-off takes it at its head again; a fix or a branch update it needs is never pushed to the fork, so that holds.
+  await h.facts({ fork: true, canModify: true, head: "h2", dirty: true });
   const again = await feed(h, event("issue_comment.created", { number: 21, pr: true, fork: true }, { author: "maya", text: "/ship" }));
   expect(tasks(again)).toEqual([]);
   expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("can't push fixes to a fork") });
+  await h.facts({ fork: true, canModify: true, head: "h2", behind: true, review: { passed: false, open_findings: 0 } });
+  const behind = await feed(h, event("issue_comment.created", { number: 21, pr: true, fork: true }, { author: "maya", text: "/ship" }));
+  expect(calls(behind, "pr_update_branch")).toEqual([]);
+  expect((await rows(h, "select held_why from mod_ship.adoptions"))[0]?.held_why).toContain("doesn't push to a fork");
 });
 
 test("a head made by a conflict fix waits for the repo's regenerating workflow, and holds when it never runs", async () => {
@@ -220,6 +219,12 @@ test("a head made by a conflict fix waits for the repo's regenerating workflow, 
   await h.db.owner.pool.query("update mod_ship.adoptions set head_at = now() - interval '31 minutes'");
   await feed(h, event("status", { head: "h4", prs: [50] }));
   expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("regen.yml") });
+  // A regeneration that ran and failed is never read as done.
+  await h.facts({ head: "h4", dirty: true, regenRun: "none" });
+  await feed(h, event("issue_comment.created", { number: 50, pr: true }, { author: "maya", text: "/ship" }));
+  await h.facts({ head: "h5", regenRun: "failed" });
+  await feed(h, event("pull_request.synchronize", { number: 50 }));
+  expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("failed to regenerate") });
 });
 
 test("ship:stop pauses it, an assignee changes nothing, and a non-member's /ship adopts nothing", async () => {

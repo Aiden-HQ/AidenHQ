@@ -41,7 +41,10 @@ async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg): Promis
       // The row stays until the code host confirms the close (then its closing note is posted): a refused close is tried again.
       const f = await readFacts(ctx, w.repo, w.number);
       if (f.state !== "open") await q("delete from watched where repo = $1 and number = $2", [w.repo, w.number]);
-      else out.push(call(position, CLOSE, { ...pr, head: f.head, quiet_since: new Date(w.activity).toISOString() }));
+      else {
+        await q("update watched set closing = true where repo = $1 and number = $2", [w.repo, w.number]);
+        out.push(call(position, CLOSE, { ...pr, head: f.head, quiet_since: new Date(w.activity).toISOString() }));
+      }
     }
   }
   return out;

@@ -27,6 +27,9 @@ create table asks (
   primary key (repo, number, head, kind)
 );
 
+-- A quiet PR whose close the duty asked for: its closing words wait for the confirmed close.
+alter table watched add column closing boolean not null default false;
+
 -- The daily duties (quiet PRs, the branch sweep): when each last ran.
 create table duties (
   name text primary key,
