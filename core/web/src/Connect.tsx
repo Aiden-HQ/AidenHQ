@@ -97,7 +97,7 @@ function ScopePicker({ c, onCancel, onContinue }: { c: Connectable; onCancel: ()
   return (
     <Dialog open onClose={onCancel} title={`Connect ${c.label}`} actions={<><Button onClick={onCancel}>Cancel</Button><Button variant="primary" onClick={() => onContinue(groups.filter((g) => on.has(g.id)).map((g) => g.id))}>Continue</Button></>}>
       <div className="devsign">
-        <p className="devsign-lead">Tick what agents may do as you in {c.label}. Anything left unticked is never asked of {c.label}.</p>
+        <p className="devsign-lead">Tick what agents may do as you in {c.label}. Anything left unticked is never asked of {c.label}. Unticking asks for less this time; access you already gave can stay with {c.label} until you remove it in your {c.label} account settings.</p>
         {groups.map((g) => (
           <OptionCard key={g.id} type="checkbox" name="scope-group" value={g.id} checked={on.has(g.id)} onChange={(checked) => toggle(g.id, checked)} title={g.label} sub={g.scopes.join(", ")} />
         ))}

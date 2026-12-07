@@ -363,6 +363,20 @@ describe("Connect dialog", () => {
   });
 });
 
+describe("Change access per account", () => {
+  it("each healthy account of a connection with access to choose offers Change access of its own", async () => {
+    const groups = [{ id: "post", label: "Post as you", scopes: ["chat:write"], on: false }];
+    const two = tile("slack", { state: "connected", label: "Connected", action: { kind: "reconnect", label: "Change access" } }, { title: "Slack", account: "a", accounts: [{ id: "a", label: "Acme", state: "ok", primary: true }, { id: "b", label: "Beta", state: "ok" }], signin: { id: "slack", mode: "redirect", offer: false, phone: false, groups, granted: {}, readOnly: false, many: true } });
+    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => ({ ...list, tiles: [two] }) });
+    await act(async () => button(el, "Slack").click());
+    await settle();
+    const dlg = document.querySelector("dialog[aria-label=Slack]")!;
+    // The connection's own action, then one in each account's row.
+    const rows = [...dlg.querySelectorAll(".conn-lines li")].filter((li) => li.textContent?.includes("Change access"));
+    expect(rows).toHaveLength(2);
+  });
+});
+
 describe("Connect asks what the product may do", () => {
   const groups = [
     { id: "mail", label: "Read, draft and send your Outlook mail", scopes: ["Mail.ReadWrite", "Mail.Send"], on: true },
