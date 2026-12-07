@@ -333,12 +333,15 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       }),
     createTask: (name, { priority, parent, ...b }) =>
       local(`createTask:${name}`, async (w) => {
-        // The tool checked the parent when it was named; held here, so the check governs the insert.
+        // The tool checked the parent when it was named; held here, so the check governs the insert. Work filed under a
+        // task asked of its agent from outside stays external: a check-in lends it no more authority.
+        let authority = ref.authority;
         if (parent && parent !== i.task) {
-          const own = await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 for share", [i.ws, parent, i.agent]);
+          const own = await w.tx.query("select created_authority from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 for share", [i.ws, parent, i.agent]);
           if (!own.rowCount) throw new Error(`task ${parent} is no longer assigned to this agent`);
+          if (own.rows[0]?.created_authority === "external") authority = "external";
         }
-        const id = await createTask(w, { ...b, parent: parent ?? i.task, by: actor, authority: ref.authority, effect: key(`createTask:${name}`), route: true });
+        const id = await createTask(w, { ...b, parent: parent ?? i.task, by: actor, authority, effect: key(`createTask:${name}`), route: true });
         if (priority) {
           const r = await plan(w, id, { priority }, actor);
           if ("code" in r) throw new Error(`task ${id}: ${r.why}`);
