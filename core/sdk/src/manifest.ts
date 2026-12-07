@@ -87,9 +87,11 @@ const Transport = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("worker") }),
 ]);
 
+// `each`: the value at `at` is a list of objects, read as the list of each one's value at `each` (Graph's
+// `toRecipients: [{ emailAddress: { address } }]` against a list of addresses).
 // `route`: the pointer holds only on requests on this `METHOD /path` pattern (a plan that also posts other requests, such as
 // GitHub's issue then its project board); a given argument must reach at least one such request.
-const Pointer = z.strictObject({ arg: text, at: text, route: Regex.optional() });
+const Pointer = z.strictObject({ arg: text, at: text, each: text.optional(), route: Regex.optional() });
 // `recipient` lists several pointers for a message with To, Cc and Bcc; `raw` names the JSON body field that carries a
 // `mime` message as base64url; `related` is a multipart/related upload ({ metadata, media } as base64); a `fixed` key
 // `?name` pins a query parameter.
@@ -136,6 +138,11 @@ const Tools = z.strictObject({
 
 const Connection = z
   .strictObject({
+    // What the owner sees on the Connections page when the module's own title would repeat (`Slack (your account)`): the
+    // vendor's own words.
+    title: z.string().min(1).max(60).optional(),
+    // One line on what the connection is for while it is not set up.
+    why: z.string().min(1).max(200).optional(),
     transport: Transport,
     accounts: z.enum(["one", "many"]).default("one"),
     hosts: z.array(Host).optional(),
@@ -466,6 +473,8 @@ export const Manifest = z.strictObject({
   events: z.strictObject({ kinds: z.array(text) }).optional(),
   calls: Calls.optional(),
   migrations: z.boolean().optional(),
+  // The cutover (phase 8): the legacy files this module's `legacy_import` op reads, relative to the legacy root.
+  legacy_import: z.strictObject({ files: z.array(text).min(1) }).optional(),
   worker: z.strictObject({ entry: text }).optional(),
   license: text.optional(),
   replaces: z.array(name).optional(),

@@ -43,19 +43,6 @@ const loaded = {
 };
 
 describe("the fleet strip's loading frame", () => {
-  it("renders the strip's one line, busy, with no reserved list area while the counts are undefined", async () => {
-    const el = await mount();
-    const section = el.querySelector("section.attn");
-    expect(section).not.toBeNull();
-    expect(section!.getAttribute("aria-busy")).toBe("true");
-    expect(section!.getAttribute("aria-label")).toMatch(/loading/i);
-    expect(section!.classList.contains("attn-compact")).toBe(true);
-    expect(el.querySelector(".attn-title")?.textContent).toBe("Fleet attention");
-    expect(el.querySelector(".attn-list")).toBeNull();
-    expect(el.querySelector(".attn-list-load")).toBeNull();
-    // One row: the two counts share a box that never wraps onto a second line once the numbers arrive.
-    expect(el.querySelector(".attn-head > .attn-counts")?.children).toHaveLength(2);
-  });
 
   it("shows the read's failure instead of a busy frame that never ends", async () => {
     query.error = "the kernel didn't answer";

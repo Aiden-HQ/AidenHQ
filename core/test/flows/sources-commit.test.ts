@@ -244,9 +244,20 @@ test("replace removes only vanished rows in scope", () =>
     expect((await s.q("select path from src_test.file order by path")).map((r) => r.path)).toEqual(["a", "b", "c"]);
     await s.commit([replace]);
     expect((await s.q("select path from src_test.file order by path")).map((r) => r.path)).toEqual(["a", "c"]);
-    await s.commit([{ at: at(3000), replace: { table: "file", where: { size: 1 }, keys: [] } }]);
+    await s.commit([{ at: at(3000), replace: { table: "file", where: { nope: 1 }, keys: [] } }]);
     expect((await s.q("select path from src_test.file order by path")).map((r) => r.path)).toEqual(["a", "c"]);
-    expect((await s.q("select why from core.dispositions"))[0].why).toMatch(/key columns/);
+    expect((await s.q("select why from core.dispositions"))[0].why).toMatch(/declared columns/);
+    // A column that is not part of the key scopes it too (a comment is keyed by its id, scoped by its pull request).
+    await s.commit([{ at: at(4000), replace: { table: "file", where: { size: 1 }, keys: [{ repo: "r", pr: 2, path: "c" }] } }]);
+    expect((await s.q("select path from src_test.file order by path")).map((r) => r.path)).toEqual(["c"]);
+  }));
+
+test("replace scopes by a null column null-safely", () =>
+  run({}, async (s) => {
+    const f = (path: string, size?: number) => ({ at: at(1000), table: "file", row: { repo: "r", pr: 1, path, ...(size === undefined ? {} : { size }) } });
+    await s.commit([f("a"), f("b"), f("c", 1)]);
+    await s.commit([{ at: at(2000), replace: { table: "file", where: { repo: "r", size: null }, keys: [{ repo: "r", pr: 1, path: "a" }] } }]);
+    expect((await s.q("select path from src_test.file order by path")).map((r) => r.path)).toEqual(["a", "c"]);
   }));
 
 test("scoped reads stay in their schema and read only", () =>

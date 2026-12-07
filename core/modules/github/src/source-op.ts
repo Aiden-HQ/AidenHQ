@@ -1,0 +1,43 @@
+import { z, type HostApi } from "@aidenhq/core-sdk";
+import type { Config } from "./api.ts";
+import { githubSource } from "./source.ts";
+
+// The github source's ops (decl, scopes, start, fetch), answered from the source mapping over the host's http.fetch.
+// What to cover comes from the module's settings.
+const list = (v: unknown): string[] => z.array(z.string()).catch([]).parse(v);
+const Row = z.object({ value: z.unknown() });
+
+// settings.read answers { key: { value, rev } } for the module's own keys (an unset one reads as its declared default).
+function configOf(ctx: HostApi): Config {
+  const get = async (key: string) => list(z.record(z.string(), Row).parse(await ctx.host("settings.read", { keys: [key] }))[key]?.value);
+  return { orgs: () => get("github_orgs"), coverage: () => get("github_warehouse_coverage"), repos: () => get("github_repos") };
+}
+
+const Scoped = z.object({ account: z.string().optional(), scope: z.string() });
+const Start = Scoped.extend({ since: z.string(), now: z.string().optional() });
+// Where the host asks a fetch to read from (decided by the kernel; the module only reads it).
+const From = z.union([
+  z.strictObject({ since: z.string(), until: z.string(), page: z.string().exactOptional() }),
+  z.strictObject({ since: z.string(), page: z.string().exactOptional() }),
+  z.strictObject({ token: z.string(), repair: z.strictObject({ since: z.string(), page: z.string().exactOptional() }) }),
+  z.strictObject({ token: z.string(), page: z.string().exactOptional() }),
+]);
+const Fetch = Scoped.extend({ from: From, mode: z.enum(["live", "history"]), state: z.record(z.string(), z.unknown()) });
+
+export async function sourceOp(rest: string, input: unknown, ctx: HostApi): Promise<unknown> {
+  const op = rest.slice(rest.indexOf(".") + 1);
+  // "now" is the kernel's (the scope's live_since), so a replay at another time asks what its tape holds.
+  const kernelNow = op === "start" ? Start.parse(input).now : undefined;
+  const source = githubSource({ http: (req) => ctx.http.fetch(req), now: () => (kernelNow ? Date.parse(kernelNow) : Date.now()), config: configOf(ctx), warn: (m) => process.stderr.write(`${m}\n`) });
+  if (op === "decl") return { decl: source.decl, listen: false };
+  if (op === "scopes") return source.scopes(z.object({ account: z.string() }).parse(input).account);
+  if (op === "start") {
+    const a = Start.parse(input);
+    return source.start(a.scope, a.since === "now" ? "now" : new Date(a.since));
+  }
+  if (op === "fetch") {
+    const a = Fetch.parse(input);
+    return source.fetch(a.scope, a.from, a.mode, a.state);
+  }
+  throw new Error(`the github source has no op ${op}`);
+}

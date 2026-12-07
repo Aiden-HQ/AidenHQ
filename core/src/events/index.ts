@@ -27,8 +27,8 @@ export type OwnerNotice = z.infer<typeof OwnerNotice>;
  * Records an owner notice under its producer's stable key: a retry records nothing new. Returns the notice's id, the
  * idempotency key its delivery uses, and the notice as recorded, both the same on a retry.
  */
-export async function recordNotice(tx: Tx, ws: WorkspaceId, n: { source: string; key: string; actor: Actor; task: TaskId; notice: OwnerNotice }): Promise<{ id: string; notice: OwnerNotice }> {
-  const r = await append(tx, ws, { source: n.source, sourceId: n.key, kind: "notice.owner", actor: n.actor, taskId: n.task, body: OwnerNotice.parse(n.notice) });
+export async function recordNotice(tx: Tx, ws: WorkspaceId, n: { source: string; key: string; actor: Actor; task?: TaskId; notice: OwnerNotice }): Promise<{ id: string; notice: OwnerNotice }> {
+  const r = await append(tx, ws, { source: n.source, sourceId: n.key, kind: "notice.owner", actor: n.actor, ...(n.task ? { taskId: n.task } : {}), body: OwnerNotice.parse(n.notice) });
   const id = `${n.source}:${n.key}`;
   if (!("duplicate" in r)) return { id, notice: n.notice };
   const { rows } = await tx.query("select body from events.log where workspace_id = $1 and source = $2 and source_id = $3", [ws, n.source, n.key]);

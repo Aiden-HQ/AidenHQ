@@ -211,7 +211,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
       continue;
     }
     if (item.replace && !validReplace(tables, item.replace)) {
-      await bad("a replace may name only a declared table and its key columns", { table: item.replace.table });
+      await bad("a replace may name only a declared table, its declared columns in `where` and its key columns in `keys`", { table: item.replace.table });
       continue;
     }
     const problem = table && item.row ? rowProblem(table, item.row) : undefined;
@@ -299,11 +299,13 @@ function rowProblem(t: Table, row: Row): string | undefined {
   return undefined;
 }
 
+// `where` scopes the replace by equality on declared columns (a table keyed by its own id, like a comment, is scoped by the
+// pull request it belongs to); `keys` are the full keys just read.
 function validReplace(tables: Map<string, Table>, r: NonNullable<Item["replace"]>): boolean {
   const t = tables.get(r.table);
   if (!t) return false;
   const keyed = (o: Row) => Object.keys(o).every((c) => t.key.includes(c));
-  return keyed(r.where) && r.keys.every((k) => keyed(k) && t.key.every((c) => k[c] != null));
+  return Object.keys(r.where).every((c) => Object.hasOwn(t.cols, c)) && r.keys.every((k) => keyed(k) && t.key.every((c) => k[c] != null));
 }
 
 const toParam = (t: Table, c: string, v: Json | undefined) => (t.cols[c] === "jsonb" && v != null ? JSON.stringify(v) : (v ?? null));
@@ -378,7 +380,8 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
 async function replaceIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, r: NonNullable<Item["replace"]>) {
   const where = Object.keys(r.where);
   const vals = where.map((c) => toParam(t, c, r.where[c]));
-  const eq = where.map((c, i) => `${ident(c)} = $${i + 2}::${t.cols[c]}`);
+  // Null-safe: a `where` of null scopes to the rows whose column is null.
+  const eq = where.map((c, i) => `${ident(c)} IS NOT DISTINCT FROM $${i + 2}::${t.cols[c]}`);
   const rec = t.key.map((c) => `${ident(c)} ${t.cols[c]}`).join(", ");
   const match = t.key.map((c) => `x.${ident(c)} = d.${ident(c)}`).join(" AND ");
   await tx.query(

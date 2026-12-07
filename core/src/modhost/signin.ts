@@ -7,6 +7,7 @@ import type { Session } from "../identity/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
+import { ADDED_CALLBACK } from "./added.ts";
 import { ACCOUNT, connectionDir, type CredentialStore } from "./credentials.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
 import type { Vault } from "./moddb.ts";
@@ -443,8 +444,9 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       return { ok: true, ...(revoked === undefined ? {} : { revoked }) };
     },
 
-    // An adapter's pairing returns to no address, so it has no callback to route.
-    callbackPaths: () => [...new Set([...d.registry.modules.values()].flatMap((m) => (m.manifest.signins ?? []).filter((s) => m.manifest.connections?.[s.connection]?.transport.kind !== "adapter").map(pathOf)))].sort(),
+    // The owner-added connections' one path is served from the start, so one added later finishes without a restart; an
+    // adapter's pairing returns to no address, so it has no callback to route.
+    callbackPaths: () => [...new Set([ADDED_CALLBACK, ...[...d.registry.modules.values()].flatMap((m) => (m.manifest.signins ?? []).filter((s) => m.manifest.connections?.[s.connection]?.transport.kind !== "adapter").map(pathOf))])].sort(),
     stop() {
       for (const r of devices.values()) r.cancel();
       devices.clear();

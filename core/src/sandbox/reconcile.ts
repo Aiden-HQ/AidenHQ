@@ -1,4 +1,4 @@
-import { cpSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -10,7 +10,12 @@ import { closeEnvelope, interruptChildren, type TrueUp } from "../policy/index.t
 import type { Store, Tx } from "../store/index.ts";
 import { resumeWait, serialPass } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
-import { desiredRun, queuedExpiryMs, sandboxStep, type Completion, type ItemOwner, type SandboxEffect, type SandboxState, type StopReason } from "./decide.ts";
+import { BUILDKIT_IMAGE } from "../../launcher/protocol.ts";
+import { CheckSpec } from "./check.ts";
+import { BUILD_MS, BuildSpec } from "./prebuild.ts";
+import { checkVerdict, desiredRun, queuedExpiryMs, sandboxStep, type Completion, type ItemOwner, type SandboxEffect, type SandboxState, type StopReason } from "./decide.ts";
+import type { GitCache } from "./git.ts";
+import { resultHash, signReceipt, type Receipt } from "./receipts.ts";
 
 // The one mover of sandboxes: it drives the launcher toward what each row and its work item want. Launcher hints and
 // NOTIFY only wake it; the row is the record [R:core.sandbox-one-record]. One kernel holds it at a time (an advisory
@@ -23,8 +28,12 @@ export type ReconcileDeps = {
   mint(id: SandboxId, gen: number): string;
   // A skill's folder by id (the module host's skill index), copied read-only into the harness home.
   skillDir(ws: WorkspaceId, id: string): string | undefined;
-  // The computer image a session runs (prebuilt repo images are Task 8's).
+  // The computer image a session or check runs (prebuilt repo images are Task 8's).
   image(): string;
+  // The kernel's git cache: a check's workspace is a snapshot from it.
+  git: GitCache;
+  // The vault's `receipt_secret`, which signs a check's receipt (legacy's key, so receipts verify across both).
+  receiptSecret(): string;
   // The live setting `computers_max` for a workspace.
   computersMax(ws: WorkspaceId): number;
   now(): Date;
@@ -65,6 +74,8 @@ type Row = z.infer<typeof Row>;
 
 export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs: number } = { backstopMs: 5000 }) {
   const started = d.now();
+  // Checks whose context the launcher already holds for this generation (it answered busy while staging images).
+  const contexted = new Set<string>();
   let swept = false;
   let open = false;
   let closed = false;
@@ -121,7 +132,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const runs = new Map((await d.launcher.runs()).map((v) => [v.id, v]));
     // Running computers per workspace: rows the launcher has a container for, whatever their kind.
     const busy = new Map<string, number>();
-    for (const r of live) if (runs.get(r.id)?.state === "running") busy.set(r.workspace_id, (busy.get(r.workspace_id) ?? 0) + 1);
+    // A row whose launch the launcher is still staging (images, a base) holds a computer too.
+    for (const r of live) if (runs.get(r.id)?.state === "running" || [...contexted].some((k) => k.startsWith(`${r.id}:`))) busy.set(r.workspace_id, (busy.get(r.workspace_id) ?? 0) + 1);
     for (const r of live) {
       try {
         await one(r, runs.get(r.id), busy);
@@ -174,24 +186,48 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       if (e.kind === "stop") await d.launcher.stop(r.id, e.gen, "stop");
       if (e.kind === "ensure" || e.kind === "relaunch") {
         // A box waits for a computer, a relaunch too (its last one is gone); it stays launching until one frees.
-        if ((busy.get(r.workspace_id) ?? 0) >= d.computersMax(r.workspace_id)) continue;
-        if ((await ensure(r, e.gen)) === true) busy.set(r.workspace_id, (busy.get(r.workspace_id) ?? 0) + 1);
+        // A run already staging holds its computer (counted above) and goes on to start on it.
+        const held = contexted.has(`${r.id}:${e.gen}`);
+        if (!held && (busy.get(r.workspace_id) ?? 0) >= d.computersMax(r.workspace_id)) continue;
+        const out = await ensure(r, e.gen);
+        if (!held && (out === true || (out === false && contexted.has(`${r.id}:${e.gen}`)))) busy.set(r.workspace_id, (busy.get(r.workspace_id) ?? 0) + 1);
       }
     }
   }
 
   // The context first (skills; a checkpoint is copied by the launcher from the session it resumes), then the run.
   async function ensure(r: Row, gen: number): Promise<boolean | "refused"> {
+    if (r.kind === "check") return ensureCheck(r, gen);
+    if (r.kind === "build") return ensureBuild(r, gen);
     if (r.kind !== "session") return false;
-    const { rows } = await store.pool.query("select spec from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3", [r.workspace_id, r.id, gen]);
+    const { rows } = await store.pool.query("select spec, image from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3", [r.workspace_id, r.id, gen]);
     if (!rows[0]) return false;
     const spec = SessionSpec.parse(rows[0].spec);
+    // The repo image chosen at launch, else the computer image.
+    const image = z.string().nullable().parse(rows[0].image) ?? d.image();
     await d.launcher.context(r.id, await contextTar(spec.skills, (id) => d.skillDir(r.workspace_id, id)));
     const launch: LaunchSpec = {
-      kind: "session", image: d.image(), token: d.mint(r.id, gen), limits: SESSION_LIMITS, deadlineAt: spec.deadlineAt, sessionJson: spec,
+      kind: "session", image, token: d.mint(r.id, gen), limits: SESSION_LIMITS, deadlineAt: spec.deadlineAt, sessionJson: spec,
       ...(r.volume ? { volume: r.volume } : {}),
     };
     const out = await d.launcher.put(r.id, { gen, spec: launch });
+    // A repo image Docker no longer has: the session starts on the computer image, and the stale image row goes (the next
+    // prebuild pass builds its key again).
+    if ("refused" in out && out.refused.startsWith("no_image") && image !== d.image()) {
+      await store.tx(async (tx) => {
+        await tx.query("update core.sandboxes set image = null where workspace_id = $1 and id = $2", [r.workspace_id, r.id]);
+        await tx.query("delete from core.repo_images where workspace_id = $1 and image = $2", [r.workspace_id, image]);
+      });
+      return false;
+    }
+    return settleLaunch(r, gen, out);
+  }
+
+  async function launch_(r: Row, gen: number, launch: LaunchSpec): Promise<boolean | "refused"> {
+    return settleLaunch(r, gen, await d.launcher.put(r.id, { gen, spec: launch }));
+  }
+
+  async function settleLaunch(r: Row, gen: number, out: Awaited<ReturnType<LauncherClient["put"]>>): Promise<boolean | "refused"> {
     if ("busy" in out) return false;
     if ("refused" in out) {
       console.error(`sandbox: the launcher refused ${r.id}: ${out.refused}`);
@@ -201,20 +237,116 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     return true;
   }
 
-  // The exit transaction: the result, the spend settled and the waiting step resumed, all at once.
+  // A check's context is `ws/`, the snapshot (links left out), and `judge/`, the recipe's folder pinned when it was asked
+  // for; then the run. While the launcher answers busy (staging images), the context it already holds is not sent again.
+  async function ensureCheck(r: Row, gen: number): Promise<boolean | "refused"> {
+    const spec = CheckSpec.parse(r.spec);
+    const key = `${r.id}:${gen}`;
+    const { rows } = await store.pool.query("select judge from core.sandboxes where workspace_id = $1 and id = $2", [r.workspace_id, r.id]);
+    const judge = z.instanceof(Buffer).nullable().parse(rows[0]?.judge ?? null);
+    if (!contexted.has(key)) {
+      let tar: { file: string; done(): void };
+      try {
+        tar = await checkContext(d.git, spec, judge);
+      } catch (e) {
+        // No snapshot, no run: lost with no receipt, as legacy; asking again runs it again.
+        console.error(`sandbox: check ${r.id} has no snapshot`, e);
+        await exited({ ...r, gen }, { exit: "lost", why: "no_snapshot", checkpoint: null }, r.stop_reason);
+        return "refused";
+      }
+      try {
+        await d.launcher.context(r.id, Bun.file(tar.file));
+      } finally {
+        tar.done();
+      }
+      contexted.add(key);
+    }
+    const { command, timeoutMs, readOnly, images } = spec.recipe;
+    const out = await launch_(r, gen, { kind: "check", image: d.image(), command, timeoutMs, readOnly, repo: spec.repo, head: spec.sha, ...(judge ? { judge: "judge" } : {}), ...(images ? { images } : {}) });
+    if (out !== false) contexted.delete(key);
+    return out;
+  }
+
+  // A build's context is the repo's bundle and the generated Dockerfile; the launcher lays the base beside it.
+  async function ensureBuild(r: Row, gen: number): Promise<boolean | "refused"> {
+    const spec = BuildSpec.parse(r.spec);
+    const key = `${r.id}:${gen}`;
+    if (!contexted.has(key)) {
+      // The recorded head travels under its own ref too, in case the branch moved past it since.
+      const bundle = await d.git.bundle(spec.repo, ["HEAD"], { extra: [spec.head] });
+      const root = mkdtempSync(join(tmpdir(), "ahq-bld-"));
+      try {
+        cpSync(bundle.file, join(root, "repo.bundle"));
+        writeFileSync(join(root, "Dockerfile"), spec.dockerfile);
+        await run(["tar", "-cf", join(root, "..", `${r.id}.tar`), "-C", root, "repo.bundle", "Dockerfile"]);
+        await d.launcher.context(r.id, Bun.file(join(root, "..", `${r.id}.tar`)));
+      } finally {
+        bundle.done();
+        rmSync(root, { recursive: true, force: true });
+        rmSync(join(root, "..", `${r.id}.tar`), { force: true });
+      }
+      contexted.add(key);
+    }
+    const out = await launch_(r, gen, { kind: "build", builder: BUILDKIT_IMAGE, tag: spec.tag, timeoutMs: BUILD_MS, base: spec.base });
+    if (out !== false) contexted.delete(key);
+    return out;
+  }
+
+  // The exit transaction: the result, the spend settled and the waiting step resumed, all at once. A check that ran gets
+  // its receipt here, signed from the locked row's own spec and the launcher's record, never from what the box said.
   async function exited(r: Row, result: Completion, why: StopReason) {
     await store.tx(async (tx) => {
-      const u = await tx.query(
-        `update core.sandboxes set state = 'exited', result = $4, ended_at = now(), stop_reason = coalesce(stop_reason, $5), updated_at = now()
-         where workspace_id = $1 and id = $2 and gen = $3 and state in ('launching', 'running', 'stopping') returning wait`,
-        [r.workspace_id, r.id, r.gen, JSON.stringify(result), why],
+      const locked = await tx.query(
+        "select stop_reason from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3 and state in ('launching', 'running', 'stopping') for update",
+        [r.workspace_id, r.id, r.gen],
       );
-      if (!u.rowCount) return;
+      if (!locked.rowCount) return;
+      // A stop that committed first, or one this pass applied, leaves no receipt.
+      const stopped = z.string().nullable().parse(locked.rows[0]?.stop_reason) ?? why;
+      const receipt = r.kind === "check" && !stopped ? receiptOf(r, result) : undefined;
+      const u = await tx.query(
+        `update core.sandboxes set state = 'exited', result = $4, ended_at = now(), stop_reason = coalesce(stop_reason, $5), updated_at = now(), receipt = $6
+         where workspace_id = $1 and id = $2 and gen = $3 returning wait`,
+        [r.workspace_id, r.id, r.gen, JSON.stringify(result), why, receipt ? JSON.stringify(receipt) : null],
+      );
       if (r.envelope) await closeEnvelope(tx, { ws: r.workspace_id, id: r.envelope }, d.trueUp ? { trueUp: d.trueUp } : {});
-      await event(tx, r, r.kind === "check" ? "check.finished" : r.kind === "build" ? "build.finished" : "sandbox.exited", { gen: r.gen });
+      if (r.kind === "build") {
+        // The repo image is ready only when the launcher loaded and tagged it; anything else is failed, with why.
+        const built = BuildResult.safeParse(result);
+        const tag = built.success ? built.data.tag : null;
+        const why = built.success ? built.data.log.slice(-4000) : "";
+        if (!built.success) await tx.query("delete from core.repo_images where workspace_id = $1 and build_id = $2 and state = 'building'", [r.workspace_id, r.id]);
+        else await tx.query(
+          `update core.repo_images set state = $3, image = $4, built_at = case when $4::text is null then null else now() end, why = case when $4::text is null then $5 end
+           where workspace_id = $1 and build_id = $2 and state = 'building'`,
+          [r.workspace_id, r.id, tag ? "ready" : "failed", tag, why],
+        );
+      }
+      const verdict = r.kind === "check" ? { verdict: receipt?.verdict ?? "error" } : {};
+      await event(tx, r, r.kind === "check" ? "check.finished" : r.kind === "build" ? "build.finished" : "sandbox.exited", { gen: r.gen, ...verdict });
       // The wait as it stands now: collect may have moved it to its late wait in the meantime.
       const wait = z.string().nullable().parse(u.rows[0]?.wait);
       if (r.kind === "session" && wait) await resumeWait({ tx, ws: r.workspace_id, engine: d.engine }, wait, { exited: true });
+    });
+  }
+
+  // Only a run the launcher saw end has a receipt; a lost run, or one the kernel stopped before it ended, has none (a fail
+  // receipt would brand the head).
+  function receiptOf(r: Row, result: Completion): Receipt | undefined {
+    const done = CheckResult.safeParse(result);
+    if (!done.success) return undefined;
+    const spec = CheckSpec.parse(r.spec);
+    const v = checkVerdict(done.data, spec.run, spec.recipe.timeoutMs);
+    const text = done.data.result;
+    const secret = d.receiptSecret();
+    // An install with no receipt key signs nothing: the check ends with its record and no receipt, said loudly.
+    if (!secret) {
+      console.error(`sandbox: check ${r.id} ended with no receipt: the vault has no receipt_secret`);
+      return undefined;
+    }
+    return signReceipt(secret, {
+      check: r.id, repo: spec.repo, head: spec.sha, run: spec.run, judge: spec.judge, policy: spec.policy, hash: spec.recipe.hash,
+      verdict: v.verdict, ran: v.ran, summary: Array.from(v.summary).slice(0, 12_000).join(""), at: d.now().toISOString(), ...(text === null ? {} : { result: resultHash(text) }),
     });
   }
 
@@ -299,6 +431,30 @@ function completion(kind: Row["kind"], raw: unknown): Completion | null {
   if (raw === null || raw === undefined) return null;
   const parsed = kind === "session" ? SessionResult.safeParse(raw) : kind === "check" ? CheckResult.safeParse(raw) : kind === "build" ? BuildResult.safeParse(raw) : undefined;
   return parsed?.success ? parsed.data : null;
+}
+
+// The snapshot's tar file with the pinned `judge/` folder (the kernel's own tar of the module's files) appended.
+async function checkContext(git: GitCache, spec: CheckSpec, judge: Buffer | null): Promise<{ file: string; done(): void }> {
+  const tree = await git.archive(spec.repo, spec.sha, "ws/");
+  if (!judge) return tree;
+  const root = mkdtempSync(join(tmpdir(), "ahq-chk-"));
+  try {
+    writeFileSync(join(root, "judge.tar"), judge);
+    await run(["tar", "-xf", join(root, "judge.tar"), "-C", root]);
+    await run(["tar", "-rf", tree.file, "-C", root, "judge"]);
+    return tree;
+  } catch (e) {
+    tree.done();
+    throw e;
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function run(argv: string[]): Promise<void> {
+  const p = Bun.spawn(argv, { stdout: "ignore", stderr: "pipe", env: { PATH: process.env.PATH ?? "", COPYFILE_DISABLE: "1" } });
+  const [err, code] = await Promise.all([new Response(p.stderr).text(), p.exited]);
+  if (code !== 0) throw new Error(`${argv[0] ?? ""} failed: ${err.trim().slice(0, 300)}`);
 }
 
 async function contextTar(skills: string[], dirOf: (id: string) => string | undefined): Promise<Uint8Array<ArrayBuffer>> {

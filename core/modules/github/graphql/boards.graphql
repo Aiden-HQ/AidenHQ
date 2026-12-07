@@ -1,0 +1,8 @@
+query Boards($org: String!, $after: String) {
+  organization(login: $org) {
+    projectsV2(first: 50, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { number title url closed updatedAt }
+    }
+  }
+}

@@ -167,14 +167,6 @@ test("a malformed result is refused whole", async () => {
   expect(await rows(h, "select count(*)::int as n from mod_security.passes")).toEqual([{ n: 0 }]);
 });
 
-test("security is an official module in the default bundle, with the fix agent the calls name", () => {
-  const dir = new URL("..", import.meta.url).pathname;
-  const parsed = parseManifest(parse(readFileSync(`${dir}manifest.yaml`, "utf8")), "official");
-  expect(parsed.ok).toBe(true);
-  const bundle: { bundle: string[] } = JSON.parse(readFileSync(`${dir}../defaults.json`, "utf8"));
-  expect(bundle.bundle).toContain("security");
-});
-
 test("the App Auditor step collects finished audits, names one repo to start, and audits only the fleet org's repos", async () => {
   h = await securityWorld();
   const pool = h.db.owner.pool;

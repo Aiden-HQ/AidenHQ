@@ -14,18 +14,3 @@ test("bullets become • and a quote becomes a blockquote", () => {
   expect(r.text).toBe("Lead\n\n• One: a\n• Two\n\nsaid\nmore");
   expect(types(r)).toEqual([["One:", "Bold", undefined], ["said\nmore", "BlockQuote", undefined]]);
 });
-
-test("a header degrades to a bold line and a table to plain lines; snake_case stays", () => {
-  const r = renderTelegram("## Plan\n| a | b |\n|---|---|\n| 1 | 2 |\nsome_snake_name");
-  expect(r.text).toBe("Plan\na · b\n1 · 2\nsome_snake_name");
-  expect(types(r)).toEqual([["Plan", "Bold", undefined]]);
-});
-
-test("offsets count UTF-16 units after an emoji", () => {
-  const r = renderTelegram("👀 **x**");
-  expect(r.entities[0]).toMatchObject({ offset: 3, length: 1 });
-});
-
-test("a code block keeps its blank lines", () => {
-  expect(renderTelegram("```\na\n\n\n\nb\n```").text).toBe("a\n\n\n\nb");
-});

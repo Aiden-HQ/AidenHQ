@@ -8,7 +8,7 @@ import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { allowInsecureRequests } from "openid-client";
 import { authRoutes, buildIdOf, DEVICE_HEADER, isRaw, sseRoutes, startHub, type AnyRoute, type RawRoute, type Route } from "../../src/board/index.ts";
-import { WorkspaceId } from "../../src/kinds/index.ts";
+import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeIssuer } from "../fakes/oidc-issuer.ts";
 
@@ -594,16 +594,26 @@ async function member(b: Board, who = { email: "sam@example.com", name: "Sam", p
 test("the owner disables and re-enables a member, and can't disable themselves", async () => {
   const b = await setup();
   const m = await member(b);
+  // What the member holds before the disable: a session, a paired device and a pairing code not yet used.
+  const as = { user: UserId.parse(m.id), workspace: b.w.ws, role: "member" as const };
+  const paired = await b.w.core.identity.pairDevice(await b.w.core.identity.pairCode(as), "phone");
+  if (!("deviceKey" in paired)) throw new Error(paired.why);
+  const unused = await b.w.core.identity.pairCode(as);
+  expect(await b.w.core.identity.device(paired.deviceKey)).toBeDefined();
   expect((await b.post(`/api/people/${m.id}`, m.owned, { disabled: true })).status).toBe(200);
   expect(await b.w.core.identity.session(m.theirs)).toBeUndefined();
+  // Re-enabled, none of it comes back: the member signs in and pairs again.
   expect((await b.post(`/api/people/${m.id}`, m.owned, { disabled: false })).status).toBe(200);
-  expect(await b.w.core.identity.session(m.theirs)).toMatchObject({ role: "member" });
+  expect(await b.w.core.identity.session(m.theirs)).toBeUndefined();
+  expect(await b.w.core.identity.device(paired.deviceKey)).toBeUndefined();
+  expect(await b.w.core.identity.pairDevice(unused, "tablet")).toMatchObject({ code: "invalid_code" });
   const owned = await b.w.core.store.pool.query("select id from core.users where role = 'owner'");
   const own = await b.post(`/api/people/${owned.rows[0].id}`, m.owned, { disabled: true });
   expect([own.status, (await own.json()).code]).toEqual([403, "forbidden"]);
   expect((await b.post(`/api/people/${crypto.randomUUID()}`, m.owned, { disabled: true })).status).toBe(404);
   expect((await b.post(`/api/people/${m.id}`, m.owned, {})).status).toBe(400);
-  expect((await b.post(`/api/people/${m.id}`, m.theirs, { disabled: true })).status).toBe(403);
+  // Their old session ended with the disable.
+  expect((await b.post(`/api/people/${m.id}`, m.theirs, { disabled: true })).status).toBe(401);
 });
 
 test("a person the owner demoted from owner can't change anyone", async () => {

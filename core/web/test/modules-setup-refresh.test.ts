@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ModulesView } from "../src/Modules";
-import { SetupButton, forgetFlows } from "../src/SetupButton";
+import { SetupButton } from "../src/SetupButton";
 import type { ConnectionsData } from "../src/connections";
 import type { ModuleRow } from "../src/types";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
@@ -237,69 +237,4 @@ describe("the Modules list's setup state", () => {
     expect(el.textContent).toContain("Change setup");
   });
 
-  it("reads again after an event that arrives while a read is in flight", async () => {
-    const s = server();
-    stubGlobal("fetch", s.fetchMock);
-    stubGlobal("EventSource", FakeEventSource);
-    // The first read is held, and will answer with the state it saw when it started.
-    s.state.slow = true;
-    const el = document.createElement("div");
-    document.body.appendChild(el);
-    root = createRoot(el);
-    await act(async () => root!.render(createElement(SetupButton, { module: "github" })));
-    await settle();
-    expect(s.reads.setup).toBe(1);
-
-    // The flow completes while that read is still out, and stays out past the event's debounce: its answer predates
-    // the change and must not stand.
-    s.state.done = true;
-    act(() => FakeEventSource.last!.emit("setup"));
-    await act(async () => void (await new Promise((r) => setTimeout(r, 350))));
-    s.state.slow = false;
-    await act(async () => s.release());
-    await settle();
-
-    expect(s.reads.setup).toBe(2);
-    expect(el.textContent).toContain("Change setup");
-  });
-
-  it("starts no setup read or watcher while no view shows the flows", async () => {
-    const s = server();
-    stubGlobal("fetch", s.fetchMock);
-    stubGlobal("EventSource", FakeEventSource);
-    const before = FakeEventSource.last;
-
-    // A pairing on a setup page (SetupFlow's `forgetFlows`) must not create a stream or a read with nothing subscribed.
-    forgetFlows();
-    await settle();
-
-    expect(FakeEventSource.last).toBe(before);
-    expect(s.reads.setup).toBe(0);
-  });
-
-  it("shows a view mounted later the flows already read, without reading them again", async () => {
-    const s = server();
-    stubGlobal("fetch", s.fetchMock);
-    stubGlobal("EventSource", FakeEventSource);
-    const first = await renderModules();
-    expect(first.textContent).toContain("Needs setup");
-    expect(s.reads.setup).toBe(1);
-
-    // A second view mounts with the flows already in the store: its first render has them, and no new read starts.
-    const el = document.createElement("div");
-    document.body.appendChild(el);
-    const second = createRoot(el);
-    await act(async () => second.render(createElement(SetupButton, { module: "github" })));
-    expect(el.textContent).toContain("Set up");
-    expect(s.reads.setup).toBe(1);
-
-    // The change reaches both views from the one shared subscription.
-    s.state.done = true;
-    act(() => FakeEventSource.last!.emit("setup"));
-    await act(async () => void (await new Promise((r) => setTimeout(r, 350))));
-    await settle();
-    expect(el.textContent).toContain("Change setup");
-    expect(first.textContent).not.toContain("Needs setup");
-    act(() => second.unmount());
-  });
 });

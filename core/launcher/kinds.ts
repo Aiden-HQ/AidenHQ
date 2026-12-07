@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { EXTRA } from "./docker.ts";
 import { containerName, LABEL, type LaunchSpec, type Limits } from "./protocol.ts";
 
-export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[] };
+export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[]; baseDigest?: string };
 
 export const runDir = (state: string, id: string) => join(state, "runs", id);
 // One out folder per generation, made fresh by the launcher: a later generation never sees an earlier one's files.
@@ -16,6 +16,10 @@ export const secretsDir = (state: string, id: string, gen: number) => join(runDi
 // An app's own network and volume, named from its run id so every generation shares them (appnet.ts makes the network).
 export const appNetwork = (id: string) => `aidenhq-${id}`;
 export const appVolume = (id: string) => `aidenhq-${id}-data`;
+// A check's staged images, beside its context (an upload replaces `in/`) and removed with its containers.
+export const imagesDir = (state: string, id: string) => join(runDir(state, id), "images");
+// A build's base as an OCI layout (`docker save`), beside its context, and the digest of the manifest to build from.
+export const baseDir = (state: string, id: string) => join(runDir(state, id), "base");
 
 // Checks and builds carry no limits of their own on the wire.
 const FIXED: Limits = { memoryMb: 6144, cpus: 2, pids: 1024 };
@@ -62,7 +66,9 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
     const [cmd, ...rest] = spec.command;
     return [
       ...head(FIXED, { extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs) } }), "-e", "HOME=/aidenhq-out/home", "-w", "/workspace",
-      ...v(resolv, `${join(inn, "ws")}:/workspace${spec.readOnly ? ":ro" : ""}`, `${out}:/aidenhq-out`, ...(spec.judge ? [`${join(inn, spec.judge)}:/aidenhq-judge:ro`] : [])),
+      ...(spec.repo ? ["-e", `AIDENHQ_REPO=${spec.repo}`] : []), ...(spec.head ? ["-e", `AIDENHQ_HEAD=${spec.head}`] : []),
+      ...v(resolv, `${join(inn, "ws")}:/workspace${spec.readOnly ? ":ro" : ""}`, `${out}:/aidenhq-out`, ...(spec.judge ? [`${join(inn, spec.judge)}:/aidenhq-judge:ro`] : []),
+        ...(spec.images ? [`${imagesDir(c.state, id)}:/aidenhq-images:ro`] : [])),
       "--entrypoint", cmd ?? "", spec.image, ...rest,
     ];
   }
@@ -73,9 +79,14 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
     // Rootless BuildKit needs SETUID/SETGID for newuidmap, so no-new-privileges stays off; no shm, socket or secret.
     return [
       ...head(FIXED, { user: BUILD_USER, shm: false, hardened: false, extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs), [EXTRA.tag]: spec.tag } }),
-      "--cap-drop", "ALL", "--cap-add", "SETUID", "--cap-add", "SETGID", ...v(resolv, `${inn}:/ctx:ro`, `${out}:/out`),
+      "--cap-drop", "ALL", "--cap-add", "SETUID", "--cap-add", "SETGID",
+      // Under runc (development and CI; installs run gVisor) rootless BuildKit needs its own user namespace, which Docker's
+      // default seccomp and AppArmor profiles refuse, and a /proc of its own, which masked paths refuse.
+      ...(c.runtime === "runc" ? ["--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined", "--security-opt", "systempaths=unconfined"] : []),
+      ...v(resolv, `${inn}:/ctx:ro`, `${out}:/out`, ...(spec.base ? [`${baseDir(c.state, id)}:/base:ro`] : [])),
       "--entrypoint", "buildctl-daemonless.sh", spec.builder,
       "build", "--frontend", "dockerfile.v0", "--local", "context=/ctx", "--local", "dockerfile=/ctx",
+      ...(spec.base && c.baseDigest ? ["--oci-layout", "base=/base", "--opt", `context:base=oci-layout://base@${c.baseDigest}`] : []),
       "--output", `type=docker,name=${spec.tag},dest=/out/image.tar`, "--metadata-file", "/out/meta.json",
     ];
   }
