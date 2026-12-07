@@ -636,6 +636,27 @@ describe("Gmail writes", () => {
     expect(writes.map((c) => c.url.pathname)).toEqual([`${GM}/threads/t1/modify`]);
   });
 
+  it("still writes an untrash when the caller passed only one page and a message outside it is in Trash", async () => {
+    // The write removes TRASH from the whole thread, so a page of the caller's ids that is all in the Inbox proves nothing while
+    // another message the thread still holds is in Trash: the skip needs the thread's whole live set, not the reviewed page.
+    const passed = Array.from({ length: 10 }, (_, i) => `m${i + 1}`);
+    const g = google({ [`GET ${GM}/messages`]: { messages: [...passed, "m11"].map((id) => ({ id, threadId: "t1" })) }, [`GET ${GM}/threads/t1`]: { messages: [...passed, { id: "m11" }] }, [`POST ${GM}/threads/t1/modify`]: {} });
+    const impl = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname.startsWith(`${GM}/messages/m`)) {
+        g.calls.push({ method: init?.method ?? "GET", url });
+        return Response.json({ id: url.pathname.split("/").at(-1), threadId: "t1", labelIds: url.pathname.endsWith("m11") ? ["TRASH"] : ["INBOX"] });
+      }
+      return g.impl(input as string, init);
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", impl);
+
+    expect(await ws.gmailUntrash("t1", passed)).toMatchObject({ thread_id: "t1", untrashed: true });
+    const writes = g.calls.filter((c) => c.method === "POST");
+    expect(writes.map((c) => c.url.pathname)).toEqual([`${GM}/threads/t1/modify`]);
+    expect(writes[0]!.body).toEqual({ removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] });
+  });
+
   it("refuses an untrash when an id the caller read is gone from both id sources", async () => {
     const g = google({
       ...search("m1"),

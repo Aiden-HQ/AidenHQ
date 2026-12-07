@@ -851,12 +851,15 @@ export class Workspace {
   /**
    * Refuses only when an id the caller read is gone from the thread now. A message that arrived meanwhile cannot be reached
    * by a restore (it cannot lose content), so restore paths are guarded on the direction they protect rather than the exact set.
+   * Answers the thread's live ids, the set a restore that writes the whole thread must judge.
    */
-  private async assertNoneMissing(threadId: string, messageIds: string[]): Promise<void> {
-    const now = new Set(await this.threadMessageIds(threadId));
-    if (messageIds.some((id) => !now.has(id))) {
+  private async assertNoneMissing(threadId: string, messageIds: string[]): Promise<string[]> {
+    const now = await this.threadMessageIds(threadId);
+    const live = new Set(now);
+    if (messageIds.some((id) => !live.has(id))) {
       throw new Error("the thread changed since you read it: re-read it and ask the owner again");
     }
+    return now;
   }
 
   /**
@@ -890,14 +893,14 @@ export class Workspace {
    * trashed thread cannot gain content a restore could lose. A thread already back in the Inbox is success.
    */
   async gmailUntrash(threadId: string, messageIds: string[]): Promise<{ thread_id: string; untrashed: true }> {
-    await this.assertNoneMissing(threadId, messageIds);
-    // A thread already back in the Inbox (Gmail returns a replied thread to it) needs no write: report the restore as done. Out of
-    // Trash alone is not enough, since an archived thread has neither label and still needs INBOX; an unreadable label keeps the write.
+    // The write reaches the whole thread, so the labels are judged over the whole live thread too: a page of it that reads INBOX
+    // does not prove the thread restored when another message is still in Trash. Every batch is read; an unreadable label keeps
+    // the write. Out of Trash alone is not enough either, since an archived thread has neither label and still needs INBOX.
+    const live = await this.assertNoneMissing(threadId, messageIds);
     let inTrash = false;
     let inInbox = false;
-    for (let i = 0; i < messageIds.length && !inTrash; i += THREAD_META_BATCH) {
-      const labels = await Promise.all(messageIds.slice(i, i + THREAD_META_BATCH).map((id) => this.gmailMessage(id, "metadata")));
-      // Every batch is read: a later message still in Trash (or with an unreadable label) keeps the write.
+    for (let i = 0; i < live.length && !inTrash; i += THREAD_META_BATCH) {
+      const labels = await Promise.all(live.slice(i, i + THREAD_META_BATCH).map((id) => this.gmailMessage(id, "metadata")));
       inTrash = labels.some((m) => m?.labelIds === undefined || m.labelIds.includes("TRASH"));
       inInbox ||= labels.some((m) => (m?.labelIds ?? []).includes("INBOX"));
     }
