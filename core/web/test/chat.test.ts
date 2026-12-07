@@ -19,7 +19,7 @@ const comment = (id: string, who: "me" | "agent" | "connector", body: string, at
 });
 const thread = (o: Record<string, unknown> = {}) => ({
   id: "t-chat", identifier: "WOR-1", title: "Chat with Aiden", status: "open", priority: "none", labels: [], assignee: "a1", assigneeName: "Aiden", description: "", bucket: null, lane: null,
-  comments: [], files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null, ...o,
+  comments: [], files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null, modelPaused: null, ...o,
 });
 const agent = (key: string, name: string) => ({ id: `id-${key}`, key, name, model: "m", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 1, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: true });
 const chatRow = (id: string, title: string, o: Record<string, unknown> = {}) => ({ task: { id, identifier: `WOR-${id.length}`, title }, open: true, settled: false, current: false, updatedAt: "2026-12-01T08:00:00Z", link: null, ...o });
@@ -199,6 +199,27 @@ describe("Stop", () => {
     await settle();
     expect(el.querySelector("#ask-aiden .live-row .q-error")?.textContent).toBe("resolve the delivery this task waits on first");
     expect(el.querySelector("#ask-aiden .live-row.working")).not.toBeNull();
+  });
+});
+
+describe("a live run paused at the model provider", () => {
+  const paused = (modelPaused: Record<string, unknown>) =>
+    thread({ comments: [comment("c1", "me", "go")], attempts: [{ id: "at1", agent: "Aiden", state: "running", startedAt: new Date().toISOString(), endedAt: null, why: null }], lane: "working", modelPaused });
+  it("says the plan limit is reached and where to fix it, instead of is working, and keeps Stop", async () => {
+    const { el } = await open({ thread: paused({ state: "quota", message: "Model calls are paused (the key's credit or spend limit is reached)." }) });
+    const row = el.querySelector("#ask-aiden .live-row.paused")!;
+    expect(row).not.toBeNull();
+    expect(row.textContent).toContain("Paused:");
+    expect(row.textContent).toContain("credit or spend limit is reached");
+    expect(row.querySelector("a")?.getAttribute("href")).toBe("#/settings/model");
+    expect(row.textContent).toContain("Stop");
+    expect(el.querySelector("#ask-aiden .live-row.working")).toBeNull();
+    expect(row.textContent).not.toContain("is working");
+  });
+  it("says a lost sign-in resumes when it works again", async () => {
+    const { el } = await open({ thread: paused({ state: "auth", message: "the openrouter sign-in expired or was revoked." }) });
+    expect(el.querySelector("#ask-aiden .live-row.paused")?.textContent).toContain("sign-in works again");
+    expect(el.querySelector("#ask-aiden .live-row.working")).toBeNull();
   });
 });
 
