@@ -401,7 +401,7 @@ test("an Intake batch is read inline, a state read is served from the store, and
     models,
     route: (_h, body) =>
       outputs(body) === 0
-        ? { events: calls(call("a", "intake__intake_items", { after: "x" }), call("b", "intake__intake_rules", {}), call("c", "slack__slack_read_thread", { thread: "T9", limit: 50 }), call("d", "slack__slack_read_thread", { thread: "T10" })) }
+        ? { events: calls(call("a", "intake__intake_items", { after: "x" }), call("b", "intake__intake_rules", {}), call("c", "slack__slack_read_thread", { thread: "T9", limit: 50 }), call("d", "slack__slack_read_thread", { thread: "T10" }), call("e", "slack__slack_read_user_profile", { user_id: "U1" })) }
         : { events: answer("NO_REPLY") },
   });
   const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "inline");
@@ -421,14 +421,15 @@ test("an Intake batch is read inline, a state read is served from the store, and
     const reads = new Map([
       ["intake.intake_rules", [{ at: c.at - 1_000, args: "{}", result: "synthetic rules before" }, { at: c.at + 1_000, args: "{}", result: "synthetic rules after" }]],
       ["slack.slack_read_thread", [{ at: c.at + 1_000, args: '{"thread":"T10"}', result: "synthetic later thread" }]],
+      ["slack.slack_read_user_profile", [{ at: c.at + 1_000, args: '{"user_id":"U1"}', result: "synthetic profile" }]],
     ]);
-    const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["inbox-agent"], reads, tools: new Map([["intake.intake_items", [{ batch: "b3" }]], ["intake.intake_rules", [{}]], ["slack.slack_read_thread", [{ thread: "T" }]]]), log: () => undefined };
+    const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["inbox-agent"], reads, tools: new Map([["intake.intake_items", [{ batch: "b3" }]], ["intake.intake_rules", [{}]], ["slack.slack_read_thread", [{ thread: "T" }]], ["slack.slack_read_user_profile", [{ user_id: "U" }]]]), log: () => undefined };
     // The conversation's task open at the start, under its legacy number: the batch shows it as the item's open task.
     const r = await replayIntake(deps, [withThread], [{ task: "WOR-40", markers: ["source:conv-gamma"], assignee: "owner", status: "open" }]);
     // A thread the tape never read stays a miss.
     expect(r.runs[0]?.misses).toEqual(["slack.slack_read_thread"]);
     const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
-    for (const seen of ["itm-four", "synthetic rules before", "synthetic thread nine-full"]) expect(second).toContain(seen);
+    for (const seen of ["itm-four", "synthetic rules before", "synthetic thread nine-full", "synthetic profile"]) expect(second).toContain(seen);
     expect(second).not.toContain("nine-short");
     expect(second).not.toContain("synthetic rules after");
     expect(second).toMatch(/open_task\\+":\\+"40\\+"/);

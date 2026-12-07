@@ -199,19 +199,23 @@ const INLINE_READS: Record<string, (batch: Batch, q: Query) => Promise<string>> 
 const SIZING = new Set(["limit", "max_results", "num_results", "response_format", "format", "full"]);
 const sized = (args: unknown): unknown =>
   args && typeof args === "object" && !Array.isArray(args) ? Object.fromEntries(Object.entries(args).filter(([k]) => !SIZING.has(k))) : (args ?? null);
+// A read of who or what something is (a chat's info, a person's profile) changes rarely and carries no messages: a later
+// recording answers it too, like a state read.
+const STATIC_READ = /(_info|_profile|_owner|whoami)$/;
 // A read with no arguments at all: a source's state (Intake's rules, who the owner is), not a page of anything.
 const noArgs = (args: unknown) => args === null || args === undefined || canonicalJson(args) === "{}";
 
 /**
  * The same read (same tool, same arguments but sizing) as the store recorded it last at or before `at`; a read with no
- * arguments (a source's state, such as Intake's rules) falls back to the first after it. Never a later answer otherwise.
+ * arguments (a source's state, such as Intake's rules) or of who something is falls back to the first after it. Never a
+ * later answer otherwise.
  */
-function latest(list: readonly StoreRead[] | undefined, at: number, args: unknown): string | undefined {
+function latest(list: readonly StoreRead[] | undefined, at: number, tool: string, args: unknown): string | undefined {
   const want = canonicalJson(sized(args));
   const same = (list ?? []).filter((s) => s.args === want);
   const before = same.filter((s) => s.at <= at);
   if (before.length) return before.reduce((a, b) => (b.at > a.at ? b : a)).result;
-  return same.length && noArgs(args) ? same.reduce((a, b) => (b.at < a.at ? b : a)).result : undefined;
+  return same.length && (noArgs(args) || STATIC_READ.test(tool)) ? same.reduce((a, b) => (b.at < a.at ? b : a)).result : undefined;
 }
 
 type StoreRead = { at: number; args: string; result: string };
@@ -276,7 +280,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
       // The legacy agent read its batch by id; the new core delivers it inline, and these reads return that delivery.
       const inline = await INLINE_READS[`${c.connection}.${c.tool}`]?.(current.batch, q);
       if (inline !== undefined) return { kind: "ok", result: inline };
-      const stored = hit ? undefined : latest(d.reads?.get(`${c.connection}.${c.tool}`), o.clock.at, c.args);
+      const stored = hit ? undefined : latest(d.reads?.get(`${c.connection}.${c.tool}`), o.clock.at, c.tool, c.args);
       if (stored !== undefined) return { kind: "ok", result: stored };
       if (!hit) {
         current.misses.push(`${c.connection}.${c.tool}`);
