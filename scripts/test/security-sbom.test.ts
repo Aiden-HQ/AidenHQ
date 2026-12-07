@@ -492,6 +492,8 @@ test("security-sbom: the host target scans / with /home and /root excluded, and 
   // or ops/vm/pins.json clears a lockfile in a clone: the host target is only what the operator remediates.
   assert.ok(host.excludes.includes("./home/**"), JSON.stringify(host.excludes));
   assert.ok(host.excludes.includes("./root/**"), JSON.stringify(host.excludes));
+  // A cached .deb is not installed, and syft's deb-archive-cataloger would inventory it as one.
+  assert.ok(host.excludes.includes("./var/cache/apt/archives/**"), JSON.stringify(host.excludes));
   // Every exclusion is anchored at a top-level path, so none can cover the system package set, which stays scanned.
   assert.deepEqual(host.excludes.filter((p) => !p!.startsWith("./") && p !== "**/node_modules/**"), [], "each excluded path is top-level");
   const top = host.excludes.map((p) => p!.replace(/^\.\//, "").replace(/\/\*\*$/, ""));
